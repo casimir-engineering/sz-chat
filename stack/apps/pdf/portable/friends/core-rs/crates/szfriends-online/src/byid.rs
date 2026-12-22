@@ -22,8 +22,8 @@ use crate::signal::items::{tag, Item, ItemType};
 use crate::signal::{ReplayCache, SignalingSession};
 
 /// The host's budget for opens by Friends ID: 5 an hour per identity; a sixth would only be refused.
-const OPENS_PER_HOUR: usize = 5;
-const OPEN_WINDOW: f64 = 3600.0;
+pub const OPENS_PER_HOUR: usize = 5;
+pub const OPEN_WINDOW_SECONDS: u64 = 3600;
 /// Each step waits as long as an offer waits for its answer.
 const STEP_TIMEOUT: f64 = crate::driver::ANSWER_TIMEOUT;
 /// The holder lets go of its sid this long after RECEIVED, so the reply is forwarded first.
@@ -94,7 +94,7 @@ impl IdExchanges {
         frame: RequestFrame,
         now: f64,
     ) -> bool {
-        self.opens.retain(|at| now - at < OPEN_WINDOW);
+        self.opens.retain(|at| now - at < OPEN_WINDOW_SECONDS as f64);
         if friends_id.is_empty() || self.opens.len() >= OPENS_PER_HOUR || self.exchanges.len() >= EXCHANGES_MAX {
             return false;
         }

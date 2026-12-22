@@ -12,10 +12,10 @@ struct AddFriend: View {
     @State private var query = ""
 
     private func send(_ intent: String, _ fields: JSON, key: String) {
-        guard core.ready, busy.insert(key).inserted else { return }
         let owner = core.list.object("footer").text("friends_id")
+        guard core.ready, !owner.isEmpty, busy.insert(key).inserted else { return }
         if intent == "add_by_id" { requestStatus = "" }
-        core.call(intent, fields, failure: { error in
+        core.call(intent, fields, showResultMessage: intent != "add_by_id", failure: { error in
             guard owner == core.list.object("footer").text("friends_id") else { return }
             busy.remove(key)
             let message = error.text("message").nonempty ?? "Try again."
@@ -29,6 +29,16 @@ struct AddFriend: View {
                 requestStatus = result.text("message").nonempty ?? "Friend request sent."
             }
         })
+    }
+
+    private func sendID() {
+        let value = FriendsID.typed(id)
+        guard !value.isEmpty, value.utf8.count <= 128 else { return }
+        if value == FriendsID.typed(core.profile.object("id").text("friends_id")) {
+            requestStatus = "That’s your Friends ID."
+            return
+        }
+        send("add_by_id", ["friends_id": value], key: "id")
     }
 
     private func respond(_ intent: String, to entry: NearbyEntry) {
@@ -52,8 +62,9 @@ struct AddFriend: View {
             Section("Friends ID") {
                 HStack {
                     TextField("Friends ID", text:$id).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .submitLabel(.send).onSubmit { sendID() }
                         .disabled(busy.contains("id"))
-                    Button("Send request") { send("add_by_id", ["friends_id":trimmed], key:"id") }
+                    Button("Send request", action: sendID)
                         .buttonStyle(.borderless).disabled(trimmed.isEmpty || trimmed.utf8.count > 128 || busy.contains("id"))
                 }
                 FriendsIDScanControls(id: $id).disabled(busy.contains("id"))
@@ -169,10 +180,13 @@ struct AddFriend: View {
                 }
                 if request {
                     if warning {
-                        Text("Unverified ID. Compare codes before accepting.").font(.footnote).foregroundStyle(.orange)
+                        Text("Compare the verification code with your friend before accepting.").font(.footnote).foregroundStyle(.secondary)
                     }
                     HStack {
-                        if entry.allows("accept_request") {
+                        if warning {
+                            Button("Review request") { chat = entry.conversation }
+                                .buttonStyle(.borderedProminent).accessibilityLabel("Review request from \(name)")
+                        } else if entry.allows("accept_request") {
                             Button("Accept") { respond("accept_request",to:entry) }
                                 .buttonStyle(.borderedProminent).accessibilityLabel("Accept \(name)’s request")
                         }
@@ -180,8 +194,10 @@ struct AddFriend: View {
                             Button("Decline") { respond("decline_request",to:entry) }
                                 .buttonStyle(.bordered).accessibilityLabel("Decline \(name)’s request")
                         }
-                        Button("Details") { chat = entry.conversation }
-                            .buttonStyle(.borderless).accessibilityLabel("View request from \(name)")
+                        if !warning {
+                            Button("Details") { chat = entry.conversation }
+                                .buttonStyle(.borderless).accessibilityLabel("View request from \(name)")
+                        }
                     }
                 }
             }

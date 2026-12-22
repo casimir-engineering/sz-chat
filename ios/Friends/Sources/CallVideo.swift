@@ -74,17 +74,11 @@ private final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBuffer
 
     func screen(_ sample: CMSampleBuffer) {
         guard let image = CMSampleBufferGetImageBuffer(sample), slot.wait(timeout:.now()) == .success else { return }
+        defer { slot.signal() }
         let orientation = (CMGetAttachment(sample, key:RPVideoSampleOrientationKey as CFString,
                                             attachmentModeOut:nil) as? NSNumber)?.intValue
-        let rotation: Int
-        switch orientation {
-        case 3: rotation = 180
-        case 6: rotation = 90
-        case 8: rotation = 270
-        default: rotation = 0
-        }
+        guard let rotation = BroadcastWire.rotation(orientation ?? 1) else { return }
         // Consume ReplayKit's pixel buffer before its capture callback returns.
-        defer { slot.signal() }
         queue.sync {
             sender.encode(image,rotation:rotation,screen:true,textPriority:textPriority)
         }
@@ -117,6 +111,9 @@ final class CallVideo: ObservableObject {
     private var capture: VideoCapture?
     private var startingScreen = false
     private var screenOn = false
+    private var broadcast: BroadcastHost?
+    @Published private(set) var pickingBroadcast = false
+    var entireScreen: Bool { broadcast != nil && local == .screen }
     private var sendOff = false
     private var decoder: VideoDecoder?
     private let decode = DispatchQueue(label:"app.shenzhen.messenger.video.receive", qos:.userInitiated)
@@ -289,6 +286,10 @@ final class CallVideo: ObservableObject {
         if sendOff {
             fields["video_kind"] = "off"
             sendOff = false
+        } else if entireScreen, let broadcast, let sendFormat {
+            if let frame = broadcast.take(callID:callID,budget:budget,codec:sendFormat) {
+                frame.attach(to:&fields,kind:.screen)
+            }
         } else if local != .off, let frame = capture?.sender.take(), frame.codec == sendFormat {
             frame.attach(to:&fields, kind:local)
         }
@@ -414,12 +415,55 @@ final class CallVideo: ObservableObject {
         startCamera(front:!front)
     }
 
-    /// ReplayKit is intentionally app-only. No broadcast extension, clip, external preview or audio capture consumer.
     func setTextPriority(_ enabled: Bool) {
         guard local == .screen else { return }
+        broadcast?.textPriority = enabled
         capture?.setTextPriority(enabled)
     }
 
+    func prepareBroadcast(textPriority: Bool) {
+        guard canStart(), BroadcastHost.available, UIApplication.shared.isProtectedDataAvailable,
+              UIApplication.shared.applicationState == .active else { return }
+        guard let session = try? BroadcastHost(callID:call,textPriority:textPriority) else {
+            problem = "Couldn’t open the iOS broadcast picker."
+            return
+        }
+        resetView()
+        broadcast = session
+        asking = true
+        pickingBroadcast = true
+        session.started = { [weak self, weak session] in
+            guard let self, let session, self.broadcast === session else { return }
+            guard self.call == session.callID, self.canShare, self.pickingBroadcast,
+                  UIApplication.shared.isProtectedDataAvailable else { self.stop(); return }
+            self.pickingBroadcast = false
+            self.asking = false
+            self.local = .screen
+            self.sharingChanged?(true)
+        }
+        session.ended = { [weak self, weak session] in
+            guard let self, let session, self.broadcast === session else { return }
+            self.stop()
+        }
+    }
+
+    func cancelPicker() {
+        if pickingBroadcast { stop() }
+    }
+
+    /// While sharing another app, keep bitrate and codec feedback alive.
+    /// Do not activate remote decoding or any additional capture source.
+    func broadcastFeedback(_ response: JSON, callID: String) {
+        guard entireScreen else { return }
+        guard callID == call, response.flag("video_ready"), !response.flag("reconnecting"),
+              let codec = VideoFormat(rawValue:response.text("video_send_codec")),
+              support.send.contains(codec) else { stop(); return }
+        selectSender(codec)
+        budget = VideoBudget(response)
+        if paused != budget.paused { paused = budget.paused }
+    }
+
+    /// This option always uses app-only ReplayKit capture.
     func startScreen(textPriority: Bool = true) {
         guard canStart() else { return }
         let recorder = RPScreenRecorder.shared()
@@ -459,6 +503,10 @@ final class CallVideo: ObservableObject {
     }
 
     func stop() {
+        broadcast?.stop()
+        if entireScreen { sharingChanged?(false) }
+        broadcast = nil
+        pickingBroadcast = false
         cameraRequest = nil
         asking = false
         capture?.stop()

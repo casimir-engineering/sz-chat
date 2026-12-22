@@ -1,0 +1,372 @@
+import Foundation
+import Combine
+import PushKit
+import Security
+import UIKit
+import UserNotifications
+
+struct PushAccount: Equatable, Codable {
+    let friendsID: String
+    let deviceID: String
+}
+
+private struct PushRegistration: Codable {
+    let account: PushAccount
+    let environment: String
+    let target: String
+    let key: Data
+    var replay = PushReplay()
+    var messages = false
+    var calls = false
+    var messageToken: String?
+    var callToken: String?
+
+    static func create(account: PushAccount, environment: String) -> Self? {
+        var key = Data(count: 32)
+        let status = key.withUnsafeMutableBytes {
+            SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!)
+        }
+        guard status == errSecSuccess else { return nil }
+        return Self(account: account, environment: environment, target: UUID().uuidString.lowercased(), key: key)
+    }
+
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "app.shenzhen.messenger.push-wake",
+         kSecAttrAccount as String: "v1"]
+    }
+
+    static func load() -> Self? {
+        var query = Self.query
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func save() -> Bool {
+        guard let data = try? JSONEncoder().encode(self) else { return false }
+        let update = SecItemUpdate(Self.query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if update == errSecSuccess { return true }
+        guard update == errSecItemNotFound else { return false }
+        var add = Self.query
+        add[kSecValueData as String] = data
+        // Available when locked after first unlock, never migrated to another device.
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+}
+
+/// UIKit and PushKit deliver events on the main queue. The helper proves
+/// account ownership and contacts the opted-in provider on behalf of the app.
+final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
+    static let shared = PushWake()
+    private let environment: String?
+    private var registry: PKPushRegistry?
+    private var registration: PushRegistration?
+    private var messageToken: String?
+    private var callToken: String?
+    private var messageRequested = false
+    private var retryToken: DispatchWorkItem?
+    @Published private(set) var callsRegistered = false
+    private var messageAuthorized: Bool?
+    private var checkingPermission = false
+    private var presenting = false
+    private var request: UUID?
+    private var sent: TokenSet?
+    private var retryAt: TimeInterval = 0
+    private var retry: DispatchWorkItem?
+    private var fetches: [Fetch] = []
+
+    private struct TokenSet: Equatable {
+        let target: String
+        let messages: String?
+        let calls: String?
+    }
+
+    private final class Fetch {
+        let hint: PushEnvelope
+        let account: PushAccount
+        let completion: (UIBackgroundFetchResult) -> Void
+        var submitted = false
+
+        init(hint: PushEnvelope, account: PushAccount, completion: @escaping (UIBackgroundFetchResult) -> Void) {
+            self.hint = hint
+            self.account = account
+            self.completion = completion
+        }
+    }
+
+    private override init() {
+        #if targetEnvironment(simulator) || LOCAL_ONLY
+        environment = nil
+        #else
+        let value = Bundle.main.object(forInfoDictionaryKey: "SZPushEnvironment") as? String
+        environment = value.flatMap { ["development", "production"].contains($0) ? $0 : nil }
+        #endif
+        super.init()
+    }
+
+    func launch() {
+        guard let environment, let saved = PushRegistration.load(), saved.environment == environment else { return }
+        registration = saved
+        messageToken = saved.messageToken
+        callToken = saved.callToken
+        registerChannels(messages: saved.messages, calls: saved.calls && ringWhileLocked)
+    }
+
+    func focus(_ active: Bool) {
+        presenting = active
+        retry?.cancel()
+        retry = nil
+        if active {
+            retryAt = 0
+            permissionsChanged()
+        }
+        sync()
+    }
+
+    func permissionsChanged() {
+        guard environment != nil, presenting, !checkingPermission else { return }
+        checkingPermission = true
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checkingPermission = false
+                self.messageAuthorized = allowed
+                self.sync()
+            }
+        }
+    }
+
+    func disconnected() {
+        callsRegistered = false
+        request = nil
+        sent = nil
+    }
+
+    private func retryRegistration() {
+        request = nil
+        retryAt = ProcessInfo.processInfo.systemUptime + 30
+        retry?.cancel()
+        guard presenting else { retry = nil; return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.presenting else { return }
+            self.retry = nil
+            self.retryAt = 0
+            self.sync()
+        }
+        retry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+    }
+
+    private var ringWhileLocked: Bool { UserDefaults.standard.object(forKey: "backgroundCallRinging") as? Bool ?? true }
+
+    private func registerChannels(messages: Bool, calls: Bool) {
+        if messages != messageRequested {
+            messageRequested = messages
+            if messages { UIApplication.shared.registerForRemoteNotifications() }
+            else {
+                retryToken?.cancel()
+                retryToken = nil
+                UIApplication.shared.unregisterForRemoteNotifications()
+            }
+        }
+        if !messages { messageToken = nil }
+        if calls, registry == nil {
+            let next = PKPushRegistry(queue: .main)
+            next.delegate = self
+            registry = next
+            next.desiredPushTypes = [.voIP]
+        } else if !calls, let registry {
+            registry.desiredPushTypes = []
+            self.registry = nil
+        }
+        if !calls { callToken = nil; callsRegistered = false }
+    }
+
+    func sync() {
+        guard let environment else { return }
+        let core = Friends.shared
+        advanceFetch(core)
+        guard core.ready, let account = core.pushAccount else { return }
+        DirectCalls.shared.pushBindingChanged()
+        guard core.supportsPushWake else {
+            registerChannels(messages: false, calls: false)
+            if var saved = registration, saved.calls || saved.messages {
+                saved.calls = false
+                saved.messages = false
+                if saved.save() { registration = saved }
+            }
+            return
+        }
+        let prefs = core.settings.object("notifications").object("enabled")
+        let messagePreference = prefs.isEmpty ? registration?.messages == true : prefs.flag("value")
+        let messages = messagePreference && (messageAuthorized ?? (registration?.messages == true))
+        let calls = ringWhileLocked && core.supportsCalls
+        if registration?.account != account || registration?.environment != environment {
+            callsRegistered = false
+            request = nil
+            sent = nil
+            retry?.cancel()
+            retry = nil
+            retryAt = 0
+            guard let initial = PushRegistration.create(account: account, environment: environment), initial.save() else {
+                registration = nil
+                return
+            }
+            registration = initial
+        }
+        guard var local = registration else { return }
+        // Stop accepting revoked channels immediately, even if the provider is unreachable.
+        if (!messages && local.messages) || (!calls && local.calls) {
+            local.messages = local.messages && messages
+            local.calls = local.calls && calls
+            registration = local
+            _ = local.save()
+        }
+        if presenting || registry != nil || messageRequested { registerChannels(messages: messages, calls: calls) }
+        let desired = TokenSet(target: local.target, messages: messages ? messageToken : nil, calls: calls ? callToken : nil)
+        if desired.calls != sent?.calls, callsRegistered { callsRegistered = false }
+        guard presenting, sent != desired, request == nil, ProcessInfo.processInfo.systemUptime >= retryAt else { return }
+        let hasTokens = desired.messages != nil || desired.calls != nil
+        let hadTokens = local.messageToken != nil || local.callToken != nil ||
+            sent?.messages != nil || sent?.calls != nil
+        // An enabled registration may still be waiting for its first APNs token.
+        guard hasTokens || hadTokens else { return }
+        let generation = UUID()
+        request = generation
+        var fields: JSON = ["target": local.target]
+        if hasTokens {
+            fields["environment"] = environment
+            fields["wake_key"] = local.key.base64EncodedString()
+            if let token = desired.messages { fields["message_token"] = token }
+            if let token = desired.calls { fields["voip_token"] = token }
+        }
+        core.call(hasTokens ? "push_register" : "push_unregister", fields, showResultMessage: false, failure: { [weak self] _ in
+            guard let self, self.request == generation else { return }
+            self.retryRegistration()
+        }, done: { [weak self] _ in
+            guard let self, self.request == generation, var saved = self.registration,
+                  saved.target == desired.target else { return }
+            self.request = nil
+            self.sent = desired
+            saved.messages = desired.messages != nil && desired.messages == self.messageToken && self.messageRequested
+            saved.calls = desired.calls != nil && desired.calls == self.callToken && self.ringWhileLocked
+            saved.messageToken = desired.messages
+            saved.callToken = desired.calls
+            self.registration = saved
+            self.callsRegistered = saved.save() && saved.calls
+            self.sync()
+        })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.request == generation else { return }
+            self.retryRegistration()
+        }
+    }
+
+    private func encodedToken(_ bytes: Data) -> String? {
+        guard (16...256).contains(bytes.count) else { return nil }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func remoteToken(_ token: Data?) {
+        guard environment != nil else { return }
+        guard messageRequested else { return }
+        retryToken?.cancel()
+        retryToken = nil
+        guard let token, let encoded = encodedToken(token) else {
+            // A transient APNs error does not revoke a previously issued token.
+            // Avoid repeatedly submitting the same mailbox registration.
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.messageRequested else { return }
+                self.retryToken = nil
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+            retryToken = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+            return
+        }
+        messageToken = encoded
+        sync()
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
+        guard registry === self.registry, type == .voIP else { return }
+        callToken = encodedToken(credentials.token)
+        sync()
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+        guard registry === self.registry, type == .voIP else { return }
+        callToken = nil
+        sync()
+    }
+
+    private func verify(_ payload: [AnyHashable: Any], kind: PushEnvelope.Kind) -> (PushEnvelope, PushAccount, Bool)? {
+        guard let environment, var saved = registration, saved.environment == environment,
+              kind == .call ? saved.calls && ringWhileLocked : saved.messages && messageAuthorized != false else { return nil }
+        let now = Int(Date().timeIntervalSince1970)
+        guard let hint = PushEnvelope.validate(payload, expected: kind, target: saved.target, key: saved.key, now: now) else { return nil }
+        let fresh = saved.replay.record(hint, now: now)
+        if fresh {
+            guard saved.save() else { return nil }
+            registration = saved
+        }
+        return (hint, saved.account, fresh)
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
+                      for type: PKPushType, completion: @escaping () -> Void) {
+        guard type == .voIP else { completion(); return }
+        receiveCall(payload.dictionaryPayload, mustReport: true, completion: completion)
+    }
+
+    @available(iOS 26.4, *)
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingVoIPPushWith payload: PKPushPayload,
+                      metadata: PKVoIPPushMetadata, withCompletionHandler completion: @escaping () -> Void) {
+        receiveCall(payload.dictionaryPayload, mustReport: metadata.mustReport, completion: completion)
+    }
+
+    private func receiveCall(_ payload: [AnyHashable: Any], mustReport: Bool, completion: @escaping () -> Void) {
+        let verified = verify(payload, kind: .call)
+        DirectCalls.shared.receivePushCall(id: verified?.0.callID, account: verified?.1, fresh: verified?.2 == true,
+                                            mustReport: mustReport, completion: completion)
+    }
+
+    func receiveMessage(_ payload: [AnyHashable: Any], completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard fetches.count < 4, let (hint, account, fresh) = verify(payload, kind: .message), fresh else {
+            completion(.noData)
+            return
+        }
+        let work = Fetch(hint: hint, account: account, completion: completion)
+        fetches.append(work)
+        if fetches.count == 1 { DirectCalls.shared.pushRefresh(active: true) }
+        advanceFetch(Friends.shared)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 18) { [weak self, weak work] in
+            if let work { self?.finish(work, .failed) }
+        }
+    }
+
+    private func advanceFetch(_ core: Friends) {
+        guard let work = fetches.first, !work.submitted, let account = core.pushAccount, core.ready else { return }
+        guard account == work.account, core.supportsPushWake else { finish(work, .noData); return }
+        work.submitted = true
+        friends_foreground(true)
+        core.call("push_refresh", ["event": work.hint.event], showResultMessage: false, failure: { [weak self, weak work] _ in
+            if let work { self?.finish(work, .failed) }
+        }, done: { [weak self, weak work] result in
+            if let work { self?.finish(work, result.flag("changed") ? .newData : .noData) }
+        })
+    }
+
+    private func finish(_ work: Fetch, _ result: UIBackgroundFetchResult) {
+        guard let index = fetches.firstIndex(where: { $0 === work }) else { return }
+        fetches.remove(at: index)
+        if fetches.isEmpty { DirectCalls.shared.pushRefresh(active: false) }
+        work.completion(result)
+        if index == 0, !fetches.isEmpty { advanceFetch(Friends.shared) }
+    }
+}

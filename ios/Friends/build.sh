@@ -9,7 +9,9 @@ case "${1:-simulator}" in
 esac
 ./bridge.sh
 python3 prepare.py
-xcodegen generate
+broadcast=0
+if [[ "${1:-simulator}" == device ]]; then broadcast=1; fi
+python3 -B configure.py "${SZCHAT_BROADCAST:-$broadcast}" "${SZCHAT_PUSH:-0}"
 conditions='$(inherited)'
 if [[ "${LOCAL_ONLY:-0}" == 1 ]]; then conditions="$conditions LOCAL_ONLY"; fi
 xcodebuild -project SZMessenger.xcodeproj -scheme SZMessenger -configuration Debug -derivedDataPath DerivedData \

@@ -12,16 +12,17 @@
 //! `$SZFRIENDS_TEST_HOST_CA` naming the CA a `wss://` test host's certificate chains to, or, in a `netsim` test build
 //! with `$SZFRIENDS_TEST_REAL_HOST=1`, with the bundled list's real host for a device check over the Internet.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use szfriends_core::identity::Identity;
 use szfriends_core::nearby::is_better;
 use szfriends_core::session::{ChannelIdentity, HandshakeOptions, SecureChannel};
-use szfriends_core::store::{devices, unix_now, Relation, Store};
+use szfriends_core::store::{devices, unix_now, IdRequest, Relation, Store};
 use szfriends_core::wire::{Pattern, RouteMethod};
-use szfriends_online::byid::IdEvent;
+use szfriends_online::byid::{IdEvent, OPENS_PER_HOUR, OPEN_WINDOW_SECONDS};
 use szfriends_online::driver::{Friends, OnlineFriend};
 use szfriends_online::host::list::{bundled, pinned_keys, HostList};
 use szfriends_online::{Online, OnlineConfig, OnlineEvent};
@@ -97,6 +98,7 @@ pub struct OnlineRoutes {
     pub(super) online: Online,
     pub(super) directory: Arc<Mutex<Directory>>,
     available: bool,
+    id_requests: IdRetries,
     /// The web origin download links name (the signed list's `links`, else the main host's own).
     link_origin: Option<String>,
     /// Where receive_link opens a link as a guest: the first rendezvous host of the list.
@@ -213,7 +215,15 @@ impl OnlineRoutes {
             })
             .ok()?;
         log!("online: checking in with {}", if test_host { "the test host" } else { "the Friends host" });
-        Some(Self { online, directory, available: false, link_origin, guest, list: host_list })
+        Some(Self {
+            online,
+            directory,
+            available: false,
+            id_requests: IdRetries::default(),
+            link_origin,
+            guest,
+            list: host_list,
+        })
     }
 
     /// The friends and our other devices, the routes outside online, and every one with something waiting.
@@ -329,6 +339,102 @@ fn signalled_only(friend: [u8; 32]) -> impl Fn(Option<&[u8; 32]>, Pattern, Optio
     move |key, pattern, _token| pattern == Pattern::IK && key == Some(&friend)
 }
 
+#[derive(Debug)]
+enum IdProgress {
+    Waiting { until: Instant, misses: usize },
+    InFlight { number: u64, misses: usize },
+    Received,
+}
+
+/// Store entries outlive a host connection. Keep a single exchange per
+/// pending token and leave the existing driver and host budgets in force.
+#[derive(Debug, Default)]
+struct IdRetries {
+    requests: HashMap<[u8; 16], IdProgress>,
+    opens: VecDeque<Instant>,
+    next: u64,
+}
+
+impl IdRetries {
+    fn retain(&mut self, pending: impl Fn(&[u8; 16]) -> bool) {
+        self.requests.retain(|token, _| pending(token));
+    }
+
+    fn due(&self, token: &[u8; 16], now: Instant) -> Option<usize> {
+        match self.requests.get(token) {
+            None => Some(0),
+            Some(IdProgress::Waiting { until, misses }) if *until <= now => Some(*misses),
+            _ => None,
+        }
+    }
+
+    fn begin(&mut self, token: [u8; 16], now: Instant) -> Option<u64> {
+        let misses = self.due(&token, now)?;
+        while self.opens.front().is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(OPEN_WINDOW_SECONDS)) {
+            self.opens.pop_front();
+        }
+        if self.opens.len() >= OPENS_PER_HOUR {
+            return None;
+        }
+        let number = self.next;
+        self.next += 1;
+        self.opens.push_back(now);
+        self.requests.insert(token, IdProgress::InFlight { number, misses });
+        Some(number)
+    }
+
+    fn complete(&mut self, number: u64, received: bool, now: Instant) {
+        let Some(progress) = self.requests.values_mut().find(|progress| {
+            matches!(progress, IdProgress::InFlight { number: active, .. } if *active == number)
+        }) else {
+            return;
+        };
+        let IdProgress::InFlight { misses, .. } = *progress else { return };
+        *progress = if received {
+            IdProgress::Received
+        } else {
+            let seconds = [30, 90, 300, 900, 3600][misses.min(4)];
+            IdProgress::Waiting { until: now + Duration::from_secs(seconds), misses: misses + 1 }
+        };
+    }
+}
+
+#[cfg(test)]
+mod id_retry_tests {
+    use super::*;
+
+    #[test]
+    fn no_duplicate_while_in_flight_and_retry_only_without_receipt() {
+        let now = Instant::now();
+        let token = [1; 16];
+        let mut attempts = IdRetries::default();
+        let first = attempts.begin(token, now).unwrap();
+        assert!(attempts.begin(token, now + Duration::from_secs(45)).is_none());
+        attempts.complete(first, false, now);
+        assert!(attempts.begin(token, now + Duration::from_secs(29)).is_none());
+        let retry = attempts.begin(token, now + Duration::from_secs(30)).unwrap();
+        assert_ne!(first, retry);
+        attempts.complete(first, false, now + Duration::from_secs(30));
+        assert!(attempts.begin(token, now + Duration::from_secs(120)).is_none());
+        attempts.complete(retry, true, now + Duration::from_secs(31));
+        assert!(attempts.begin(token, now + Duration::from_secs(7200)).is_none());
+    }
+
+    #[test]
+    fn honors_shared_budget_and_forgets_cancelled_tokens() {
+        let now = Instant::now();
+        let mut attempts = IdRetries::default();
+        for id in 0..OPENS_PER_HOUR as u8 {
+            let number = attempts.begin([id; 16], now).unwrap();
+            attempts.complete(number, false, now);
+        }
+        attempts.retain(|_| false);
+        assert!(attempts.requests.is_empty());
+        assert!(attempts.begin([45; 16], now + Duration::from_secs(1)).is_none());
+        assert!(attempts.begin([45; 16], now + Duration::from_secs(OPEN_WINDOW_SECONDS)).is_some());
+    }
+}
+
 impl State {
     /// Asks the driver for a session with every friend who has something waiting (a message, a file, an answer) or
     /// something on its way to us and no session on a route better than a direct Internet connection, telling it
@@ -394,25 +500,45 @@ impl State {
             online.set_membership(&self.store, &me);
             online.refresh(&self.store, own_devices, routes, &wanted);
         }
+        self.offer_id_requests(None);
         self.trace_online_wanted();
     }
 
     /// Add by ID online: our pending request `token` to whoever holds its Friends ID, signed over that NN session.
     pub(crate) fn request_by_id_online(&mut self, token: &[u8; 16]) {
-        let Some(online) = self.online.as_ref().filter(|o| o.available) else { return };
-        let now = unix_now();
-        let Some(request) = self.store.pending_id_requests(now).into_iter().find(|r| &r.request_token == token) else {
+        self.offer_id_requests(Some(token));
+    }
+
+    fn offer_id_requests(&mut self, only: Option<&[u8; 16]>) {
+        if !self.online.as_ref().is_some_and(|online| online.available) || self.mobile_data_off() {
             return;
-        };
+        }
+        let wall = unix_now();
+        let clock = Instant::now();
+        let mut pending = self.store.pending_id_requests(wall);
+        if let Some(online) = self.online.as_mut() {
+            online.id_requests.retain(|token| pending.iter().any(|r| &r.request_token == token));
+            pending.retain(|request| online.id_requests.due(&request.request_token, clock).is_some());
+            // Give unsent requests priority over retries if the host budget is shared.
+            pending.sort_by_key(|request| online.id_requests.requests.contains_key(&request.request_token));
+        }
+        for request in pending.iter().filter(|request| only.is_none_or(|token| &request.request_token == token)) {
+            self.offer_id_request(request, wall, clock);
+        }
+    }
+
+    fn offer_id_request(&mut self, request: &IdRequest, now: f64, clock: Instant) {
         let day = szfriends_core::nearby::callbacks::callback_day(request.created_at, now);
         let Some(secret) = szfriends_core::nearby::callbacks::callback_secret_for_day(&request.callback_secret, day)
         else {
             return;
         };
         let Ok(identity) = Identity::from_secret_item(&self.identity.secret_item()) else { return };
-        let (target, token) = (request.target_friends_id.clone(), *token);
+        let (target, token) = (request.target_friends_id.clone(), request.request_token);
         let invite = self.store.invite_token_for_id_request(&request.conversation_id);
         let chain = self.chain_for_request_by_id();
+        let Some(online) = self.online.as_mut() else { return };
+        let Some(number) = online.id_requests.begin(token, clock) else { return };
         let frame = Box::new(move |h: &[u8]| {
             let mut frame = szfriends_identity::request_by_id::make_frame(&identity, &target, &token, &secret, h)?;
             // From a friend link: its invite, bound to this session (friend_links.rs).
@@ -424,7 +550,6 @@ impl State {
             }
             frame.encode().ok()
         });
-        let number = u64::from_be_bytes(token[..8].try_into().expect("8 bytes"));
         online.online.request_by_id(number, &request.target_friends_id, frame);
     }
 
@@ -503,7 +628,10 @@ impl State {
                     self.received_request_by_id(&frame, &handshake_hash);
                 }
             }
-            OnlineEvent::ById(IdEvent::Sent { received, .. }) => {
+            OnlineEvent::ById(IdEvent::Sent { request, received }) => {
+                if let Some(online) = self.online.as_mut() {
+                    online.id_requests.complete(request, received, Instant::now());
+                }
                 log!("online: an Add by ID request {}", if received { "reached its holder" } else { "found nobody" });
             }
             OnlineEvent::AttemptEnded { friend, entry } => self.trace_online_attempt(&friend, &entry),

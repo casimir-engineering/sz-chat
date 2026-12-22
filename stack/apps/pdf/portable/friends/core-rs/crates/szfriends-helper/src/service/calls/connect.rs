@@ -1,5 +1,6 @@
 //! A call is local until a pinned direct route exists. A cold start requests
-//! ordinary Friends discovery. Nothing about the call enters that discovery.
+//! ordinary Friends discovery. Only an enrolled mailbox can also receive a
+//! short-lived wake hint. The call itself always needs a direct connection.
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 
@@ -15,6 +16,8 @@ pub(super) struct Dial {
     // One pending offer per device. No retries after a decline or accept.
     waiting: HashSet<[u8; 32]>,
     attempted: HashSet<u64>,
+    #[cfg(feature = "online")]
+    wake_sent: HashSet<[u8; 32]>,
     ringing: BTreeMap<u64, ([u8; 32], Call)>,
 }
 impl Dial {
@@ -168,6 +171,8 @@ impl State {
                 seen: now,
                 waiting,
                 attempted: HashSet::new(),
+                #[cfg(feature = "online")]
+                wake_sent: HashSet::new(),
                 ringing: BTreeMap::new(),
             });
         } else {
@@ -202,6 +207,25 @@ impl State {
                 }
             }
         }
+        #[cfg(feature = "online")]
+        if d.started.elapsed() < Duration::from_secs(6) {
+            let targets = wake_targets(
+                d.started.elapsed(),
+                &d.wake_sent,
+                &d.waiting,
+                d.ringing.values().map(|(device, leg)| (*device, leg.heard != leg.started)),
+            );
+            if !targets.is_empty() {
+                if let Ok(Some(person)) = self.store.person_with_conversation(&d.conversation) {
+                    let trusted = person.relation == Relation::Friend && !person.key_change_pending;
+                    if let Some(root) = person.identity_key.filter(|_| trusted) {
+                        if self.wake_call(root, d.id, &targets) {
+                            d.wake_sent.extend(targets);
+                        }
+                    }
+                }
+            }
+        }
         let response = d.response(self);
         let discover = kind == "call_start" && !d.waiting.is_empty();
         self.calls.dial = Some(d);
@@ -211,4 +235,38 @@ impl State {
         }
         Some(Ok(response))
     }
+}
+
+// A suspended device may leave a seemingly live connection behind. Waking
+// an offline sibling immediately must not suppress the later check for it.
+#[cfg(feature = "online")]
+fn wake_targets(
+    elapsed: Duration,
+    sent: &HashSet<[u8; 32]>,
+    waiting: &HashSet<[u8; 32]>,
+    ringing: impl Iterator<Item = ([u8; 32], bool)>,
+) -> Vec<[u8; 32]> {
+    let silent = ringing.filter_map(|(key, heard)| {
+        (!heard && elapsed >= Duration::from_millis(900)).then_some(key)
+    });
+    waiting.iter().copied().chain(silent).filter(|key| !sent.contains(key)).take(64).collect()
+}
+
+#[cfg(all(test, feature = "online"))]
+#[test]
+fn wakes_each_silent_device_once_without_disturbing_answering_devices() {
+    let offline = [1; 32];
+    let sleeping = [2; 32];
+    let awake = [3; 32];
+    let waiting = HashSet::from([offline]);
+    let mut sent = HashSet::new();
+    let targets = |ms, sent: &HashSet<_>| {
+        wake_targets(Duration::from_millis(ms), sent, &waiting, [(sleeping, false), (awake, true)].into_iter())
+    };
+    assert_eq!(targets(0, &sent), [offline]);
+    sent.insert(offline);
+    assert!(targets(899, &sent).is_empty());
+    assert_eq!(targets(900, &sent), [sleeping]);
+    sent.insert(sleeping);
+    assert!(targets(1500, &sent).is_empty());
 }

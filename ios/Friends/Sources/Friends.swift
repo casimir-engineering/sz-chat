@@ -6,6 +6,7 @@ final class Friends: ObservableObject {
     static let shared = Friends()
     let plugin = FriendsPlugin()
     @Published var ready = false
+    private(set) var supportsPushWake = false
     @Published var profile: JSON = [:]
     @Published var list: JSON = [:]
     @Published var supportsCalls = false
@@ -54,6 +55,12 @@ final class Friends: ObservableObject {
     let alertDestination = PassthroughSubject<String, Never>()
     private(set) var vault: LocalVault?
     private var device = ""
+    var pushAccount: PushAccount? {
+        let id = profile.object("id").text("friends_id")
+        // Only the native profile's own-device row defines the local scope.
+        guard ready, !id.isEmpty, !device.isEmpty, list.object("footer").text("friends_id") == id else { return nil }
+        return PushAccount(friendsID: id, deviceID: device)
+    }
     private let saves = DispatchQueue(label: "app.shenzhen.messenger.cache")
     private var saveTask: DispatchWorkItem?
     private var selected: String?
@@ -85,6 +92,7 @@ final class Friends: ObservableObject {
     private var selection = UUID()
     private var failures: [String: (JSON) -> Void] = [:]
     private var pending: [String: (JSON) -> Void] = [:]
+    private var silentResults = Set<String>()
     private var request = 1
     private var frameLimit = 8 * 1024 * 1024
     private let writes = DispatchQueue(label: "app.shenzhen.messenger.frames")
@@ -159,6 +167,7 @@ final class Friends: ObservableObject {
             DispatchQueue.main.async {
                 let id = frame.text("id")
                 self.pending.removeValue(forKey:id)
+                self.silentResults.remove(id)
                 if let failure = self.failures.removeValue(forKey:id) {
                     failure(["code":oversized ? "frame_too_large" : "disconnected"])
                 } else {
@@ -172,8 +181,13 @@ final class Friends: ObservableObject {
         call(type, fields, failure:nil, done:done)
     }
 
-    func call(_ type: String, _ fields: JSON, failure: ((JSON) -> Void)?, done: ((JSON) -> Void)?) {
-        guard ready else { notice = "Friends is starting. Please try again."; return }
+    func call(_ type: String, _ fields: JSON, showResultMessage: Bool = true,
+              failure: ((JSON) -> Void)?, done: ((JSON) -> Void)?) {
+        guard ready else {
+            if let failure { failure(["code": "disconnected"]) }
+            else { notice = "Friends is starting. Please try again." }
+            return
+        }
         request += 1
         let id = String(request)
         var frame = fields
@@ -181,6 +195,7 @@ final class Friends: ObservableObject {
         frame["id"] = id
         failures[id] = failure
         pending[id] = done
+        if !showResultMessage { silentResults.insert(id) }
         write(frame)
     }
 
@@ -191,10 +206,11 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found"],
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
+            supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
             canSetFocus = (frame["capabilities"] as? [String] ?? []).contains("notifications")
             canPreview = (frame["capabilities"] as? [String] ?? []).contains("conversation.preview")
             ready = true
@@ -213,7 +229,9 @@ final class Friends: ObservableObject {
             #endif
         case "unavailable", "disconnected", "goodbye":
             PrivateNotifications.shared.reset()
+            PushWake.shared.disconnected()
             ready = false
+            supportsPushWake = false
             conversation = nil
             previews.removeAll()
             warm.removeAll()
@@ -224,6 +242,7 @@ final class Friends: ObservableObject {
             supportsGroupCalls = false
             supportsGroupMedia = false
             failures.removeAll()
+            silentResults.removeAll()
             supportsGroups = false
             supportsOwnerGroups = false
             groupRows.removeAll()
@@ -241,12 +260,13 @@ final class Friends: ObservableObject {
         case "snapshot":
             let data = frame.object("data")
             switch frame.text("view") {
-            case "profile": loadLocal(data); profile = data
+            case "profile": loadLocal(data); profile = data; PushWake.shared.sync()
             case "details": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
             case "list":
                 list = data
                 warmRows(data.rows("rows"))
                 PrivateNotifications.shared.deliver()
+                PushWake.shared.sync()
             case "groups" where supportsGroups:
                 groupRows = data.rows("groups").compactMap(GroupChat.row)
                 PrivateNotifications.shared.deliver()
@@ -258,7 +278,10 @@ final class Friends: ObservableObject {
                 let id = data.text("conversation_id")
                 if warm[id] != nil { previews[id] = data }
             case "join": join = data
-            case "settings": settings = data
+            case "settings":
+                settings = data
+                PushWake.shared.permissionsChanged()
+                PushWake.shared.sync()
             case "nearby" where nearbySession != nil: nearby = data
             case "conversation" where data.text("conversation_id") == selected:
                 chat = data
@@ -266,12 +289,14 @@ final class Friends: ObservableObject {
             default: break
             }
         case "reply":
-            let failure = failures.removeValue(forKey:frame.text("re"))
-            let done = pending.removeValue(forKey: frame.text("re"))
+            let id = frame.text("re")
+            let failure = failures.removeValue(forKey: id)
+            let done = pending.removeValue(forKey: id)
+            let silent = silentResults.remove(id) != nil
             if frame.flag("ok") {
                 let result = frame.object("result")
                 done?(result)
-                if !result.text("message").isEmpty { notice = result.text("message") }
+                if !silent && !result.text("message").isEmpty { notice = result.text("message") }
             } else {
                 let error = frame.object("error")
                 if let failure { failure(error); return }

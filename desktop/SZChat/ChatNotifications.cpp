@@ -3,6 +3,7 @@
 #include "ChatCallPanel.h"
 
 #include <QtWidgets/QApplication>
+#include <algorithm>
 
 using namespace ChatUi;
 
@@ -16,7 +17,11 @@ void ChatWindow::State::installAlerts() {
 		if (!target.isEmpty()) clearAlerts(target);
 	});
 	connect(host, &FriendsClient::closing, this, [this] { clearAlerts({}, true); });
-	connect(qApp, &QGuiApplication::applicationStateChanged, this, &State::focusAlerts);
+	connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+		if (state == Qt::ApplicationActive) openDeferredAlert();
+		focusAlerts();
+	});
+	connect(qApp, &QApplication::focusChanged, this, &State::focusAlerts);
 	connect(pages, &QStackedWidget::currentChanged, this, &State::focusAlerts);
 	connect(layers, &QStackedWidget::currentChanged, this, &State::focusAlerts);
 }
@@ -53,14 +58,21 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 	const auto target = str(request, "thread");
 	const auto key = str(request, "key");
 	if (kind.isEmpty() || target.isEmpty() || key.isEmpty()) return;
-	focusAlerts();
-	if (kind != "call" && target == focusThread) return;
 	const auto identity = target + QChar::Null + key;
-	if (kind != "call") {
+	const auto callId = str(request, "call");
+	if (kind == "call") {
+		if (callId.isEmpty() || std::any_of(alerts.cbegin(), alerts.cend(), [&](const Alert &alert) {
+			return alert.kind == "call" && alert.call == callId;
+		})) return;
+	} else {
 		if (seenAlerts.contains(identity)) return;
+		// Remember events even while the conversation is visible. A later
+		// replay must not announce a message the user was already reading.
 		seenAlerts.append(identity);
 		if (seenAlerts.size() > 512) seenAlerts.removeFirst();
 	}
+	focusAlerts();
+	if (kind != "call" && target == focusThread) return;
 	// Like Telegram Desktop's notification tokens, only random identifiers
 	// reach the OS. The destination and call id stay in this session.
 	auto group = token();
@@ -76,8 +88,8 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 	// a history. On Mac deliver one banner and one sound for the burst.
 	if (batch) {
 		for (auto i = pendingPreviews.begin(); i != pendingPreviews.end(); ++i) {
-			const auto pending = alerts.value(i.key());
-			if (pending.thread != target || pending.kind != kind) continue;
+			const auto pending = alerts.find(i.key());
+			if (pending == alerts.end() || pending->thread != target || pending->kind != kind) continue;
 			if (i->size() >= 3) i->removeFirst();
 			i->append(preview);
 			return;
@@ -100,7 +112,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 			Q_EMIT w->removeAlert(previous);
 		}
 	}
-	alerts.insert(handle, Alert{ ++nextAlert, target, group, kind, str(request, "call"), reply });
+	alerts.insert(handle, Alert{ ++nextAlert, target, group, kind, callId, reply });
 	auto content = QJsonObject{
 		{ "title", str(request, "title").simplified().left(160) },
 		{ "body", preview },
@@ -148,6 +160,27 @@ void ChatWindow::State::readAlert(QString target) {
 	host->unsubscribe(host->subscribe("conversation", {{ "conversation_id", target }}));
 }
 
+bool ChatWindow::State::openAlertThread(const QString &target) {
+	if (!currentCall.isEmpty() && !call->canCollapse()) return false;
+	const auto room = target.startsWith("group:");
+	const auto key = room ? target.mid(6) : target;
+	const auto row = room ? group(key) : contact(key);
+	if (row.isEmpty()) return false;
+	if (!currentCall.isEmpty()) showCall(false);
+	changeTab(room ? 2 : 0);
+	search->clear();
+	open(key, room, row);
+	clearAlerts(target);
+	return true;
+}
+
+void ChatWindow::State::openDeferredAlert() {
+	if (deferredAlertThread.isEmpty() || !online || !currentCall.isEmpty()
+		|| !w->isVisible() || w->isMinimized()) return;
+	const auto target = std::exchange(deferredAlertThread, {});
+	if (!openAlertThread(target)) deferredAlertThread = target;
+}
+
 void ChatWindow::State::handleAlert(QString handle, QString action, QString text) {
 	if (!online || !alerts.contains(handle)) return;
 	const auto alert = alerts.value(handle);
@@ -173,28 +206,24 @@ void ChatWindow::State::handleAlert(QString handle, QString action, QString text
 	const auto key = room ? target.mid(6) : target;
 	const auto row = room ? group(key) : contact(key);
 	if (action == "open") {
+		alerts.remove(handle);
+		Q_EMIT w->removeAlert(handle);
+		deferredAlertThread.clear();
 		w->reopen();
-		if (!currentCall.isEmpty() && !call->canCollapse()) return;
-		if (!currentCall.isEmpty()) showCall(false);
-		changeTab(room ? 2 : 0);
-		search->clear();
-		if (!row.isEmpty()) {
-			open(key, room, row);
-			clearAlerts(target);
-		}
+		if (!openAlertThread(target)) deferredAlertThread = target;
 	} else if (action == "markAsRead") {
 		readAlert(target);
 	} else if (action == "reply" && alert.reply && !row.isEmpty() && !flag(row, "blocked")
 		&& !text.trimmed().isEmpty() && text.toUtf8().size() <= (room ? 4096 : 32768)) {
-		// The notification is single-use. Keep editor drafts intact.
+		// Consume only this notification. The helper's read operation covers
+		// the whole chat, including messages the banner never showed.
 		alerts.remove(handle);
 		Q_EMIT w->removeAlert(handle);
 		send(room ? "send_group_message" : "send_message", {
 			{ room ? "group_id" : "conversation_id", key },
 			{ "client_token", token() }, { "text", text },
 		}, [=, this](bool ok, QJsonObject) {
-			if (ok) readAlert(target);
-			else {
+			if (!ok) {
 				w->reopen();
 				notify(tr("Reply wasn’t sent."));
 			}

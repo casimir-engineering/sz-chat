@@ -109,6 +109,8 @@ impl State {
         self.nearby_tick();
         #[cfg(feature = "online")]
         self.mailbox_step(None);
+        #[cfg(feature="online")]
+        self.wake_tick();
         self.probes_tick();
         self.boost_tick();
         self.direct_wifi_tick();

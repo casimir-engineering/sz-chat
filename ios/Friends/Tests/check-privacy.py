@@ -39,14 +39,37 @@ assert "AVAssetReferenceRestrictions.forbidAll" in viewer
 assert "allowsExternalPlayback = false" in viewer
 assert "NSPhotoLibraryUsageDescription" not in info
 assert "NSMicrophoneUsageDescription" in info
-assert info.get("UIBackgroundModes") == ["audio"]
+if "SZPushEnvironment" in info:
+    assert info["SZPushEnvironment"] in ("development", "production")
+    assert set(info.get("UIBackgroundModes", [])) == {"audio", "voip", "remote-notification"}
+else:
+    assert info.get("UIBackgroundModes") == ["audio"]
 system_calls = Path("Sources/CallSystem.swift").read_text()
 assert "config.includesCallsInRecents = false" in system_calls
 assert "provider.reportNewIncomingCall" in system_calls
 assert 'CXHandle(type:.generic,value:"SZ Chat")' in system_calls
 for token in ("phone.current.name", "phone.current.hostName", ".conversation", "PKPushRegistry"):
     assert token not in system_calls
-assert "if background { video.stop() }" in calls and "video.suspend(&fields)" in calls
+push = Path("Sources/PushWake.swift").read_text()
+assert 'kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly' in push
+assert 'kind: .call' in push and 'kind: .message' in push
+assert "metadata.mustReport" in push
+assert 'PushEnvelope.validate(payload' in push
+assert 'payload.count == 2' in Path("Sources/PushEnvelope.swift").read_text()
+assert 'guard saved.save() else { return nil }' in push
+assert "HMAC<SHA256>.isValidAuthenticationCode" in Path("Sources/PushEnvelope.swift").read_text()
+assert "if background && (!video.entireScreen || !UIApplication.shared.isProtectedDataAvailable)" in calls
+assert "protectedDataWillBecomeUnavailableNotification" in calls and "video.suspend(&fields)" in calls
+picker = Path("Sources/BroadcastPicker.swift").read_text()
+extension = Path("Broadcast/SampleHandler.swift").read_text()
+assert "RPSystemBroadcastPickerView" in picker and "button.showsMicrophoneButton = false" in picker
+assert "button.preferredExtension = BroadcastWire.bundle" in picker and "sendActions(" not in picker
+assert "guard sampleBufferType == .video" in extension
+assert "sender.encode(image,rotation:angle,screen:true" in extension
+for token in ("AVAudioSession", "audioMic", "audioApp", "AVAssetWriter", "URLSession", "UserDefaults"):
+    assert token not in extension
+assert "self.callID == callID" in Path("Sources/BroadcastHost.swift").read_text()
+assert "AES.GCM.seal" in Path("Sources/BroadcastWire.swift").read_text()
 assert "if !managed {" in Path("Sources/CallAudio.swift").read_text()
 assert "AVAudioApplication.requestRecordPermission" in calls
 assert "AVAudioApplication.requestRecordPermission" in Path("Sources/VoiceNote.swift").read_text()

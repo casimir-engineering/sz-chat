@@ -1,0 +1,38 @@
+include: [project.yml]
+targets:
+  SZMessenger:
+    dependencies:
+      - target: ScreenBroadcast
+        embed: true
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Broadcast/Screen.entitlements
+  ScreenBroadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Broadcast/SampleHandler.swift
+      - Sources/BroadcastWire.swift
+      - Sources/VideoFrames.swift
+      - Sources/VideoTuning.swift
+      - Sources/VideoCodec.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.shenzhen.messenger.ScreenBroadcast
+        SWIFT_VERSION: 5.0
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Broadcast/Screen.entitlements
+    info:
+      path: DerivedData/ScreenBroadcast-Info.plist
+      properties:
+        CFBundleDisplayName: SZ Chat
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          NSExtensionAttributes:
+            RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer

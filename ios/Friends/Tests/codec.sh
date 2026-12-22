@@ -9,6 +9,6 @@ if [[ $# == 0 ]]; then
     "$dir/video-test"
 else
     xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-        -target arm64-apple-ios17.0-simulator "${sources[@]}" Sources/CallVideo.swift Sources/GalleryPlayer.swift -o "$dir/video-test"
+        -target arm64-apple-ios17.0-simulator "${sources[@]}" Sources/{CallVideo,GalleryPlayer,BroadcastHost,BroadcastWire}.swift -o "$dir/video-test"
     xcrun simctl spawn "$1" "$dir/video-test"
 fi

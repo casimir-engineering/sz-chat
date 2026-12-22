@@ -192,8 +192,9 @@ internal class DirectCalls(
 
     private fun install(next: DirectCall?) {
         val before = call
+        val missed = missedInvitation(before, next, answering = busy || permission != null)
+            ?.takeIf { current() }
         if (next == null) {
-            val missed = before?.takeIf { it.phase == Phase.Incoming && !busy && permission == null }
             if (call != null || busy) reset()
             missed?.let(BackgroundCalls::missed)
             endedBeforeAnswer(before)?.let { error = it }
@@ -202,7 +203,10 @@ internal class DirectCalls(
         // A caller can cancel while Android is asking for permission and a
         // different invitation can arrive before the next poll. Forget the
         // previous answer, including consent, before presenting the new one.
-        if (before != null && before.key != next.key && next.phase == Phase.Incoming) reset()
+        if (before != null && before.key != next.key && next.phase == Phase.Incoming) {
+            reset()
+            missed?.let(BackgroundCalls::missed)
+        }
         if (!current() || !polling || !next.usable(consent) || call?.key?.let { it != next.key } == true ||
             (audio != null && next.phase != Phase.Active)) {
             hangUp(next.key)

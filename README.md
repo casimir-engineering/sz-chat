@@ -32,7 +32,7 @@ Open **Settings → App updates** on Android or **My profile → Check for updat
 Allow notifications after opening the app. On Android and Mac, direct messages and group posts can show sender names and previews. Open the chat from a banner, reply inline, or mark the conversation as read. The chat you’re reading stays quiet. Review your system’s lock-screen preview settings if your device is shared.
 
 - On Android, keep **Settings → Notifications and sounds → Background calls** enabled for incoming calls while other apps are open. Full-screen access lets the app present call controls on a locked phone. Android can delay or stop background work.
-- On iOS, alerts hide names and message contents. CallKit can ring while the app is connected. The preview lacks push wakeups for suspended apps. Screen sharing captures only SZ Chat.
+- On iOS, alerts hide names and message contents. CallKit can ring while the app is connected. Development builds can enable wakeups for messages and direct calls with APNs provisioning and a compatible Friends host. Whole-screen sharing requires a signed ReplayKit extension and shared App Group. Without these capabilities, the app uses local alerts and shares only SZ Chat. See [iOS setup and device checks](ios/Friends/README.md).
 - On Mac, closing the window keeps SZ Chat running. Quitting stops incoming alerts. Choose **Answer** or **Decline** on a call notification. Clicking the banner opens the call panel without answering.
 
 This developer preview has incomplete Telegram feature coverage and has not been independently audited. Use test accounts. Direct calls need a working peer connection. Network conditions and operating system background limits can affect connectivity.

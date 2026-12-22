@@ -25,6 +25,8 @@ QString video = "off";
 QString listToken, groupToken, lastOpen, focusThread;
 QJsonObject lastSend;
 int sent = 0;
+bool holdReply = false;
+QString heldReply;
 bool watching = false;
 bool deliverScreen = true;
 bool textPriority = true;
@@ -75,7 +77,8 @@ QString FriendsClient::send(const QString &type, QJsonObject fields) {
 	if (type == "send_message" || type == "send_group_message") {
 		++sent;
 		lastSend = fields;
-		QTimer::singleShot(0, this, [=, this] { Q_EMIT reply(id, true, {}, {}); });
+		if (holdReply) heldReply = id;
+		else QTimer::singleShot(0, this, [=, this] { Q_EMIT reply(id, true, {}, {}); });
 		return id;
 	}
 	if (type == "call_end") {
@@ -300,6 +303,8 @@ int main(int argc, char **argv) {
 	require(window.isHidden() && alerts == before && ends == 3 && permissions == 3,
 		"Hidden window stays private while incoming alert survives polling");
 	require(shown.size() == 1 && shown.value(callAlert)["title"] == "Fixture", "Caller name, one alert across polls");
+	client.notification({{ "kind", "call" }, { "thread", "fixture" }, { "key", "call:duplicate" }, { "call", "demo" }});
+	require(shown.size() == 1, "A second invitation for the same call cannot duplicate the native alert");
 	const auto declined = callAlert;
 	window.notificationAction(declined, "decline");
 	require(!shown.contains(declined) && window.isHidden(), "Decline without activating hidden window");
@@ -343,8 +348,9 @@ int main(int argc, char **argv) {
 	require(shown.value(lastAlert)["body"] == "See you\nTomorrow", "Direct message dedupe and grouping");
 	window.notificationAction(lastAlert, "reply", "OK");
 	window.notificationAction(lastAlert, "reply", "OK");
-	waitFor([&] { return lastOpen == "peer"; });
+	QApplication::processEvents();
 	require(sent == 1 && lastSend["text"] == "OK" && lastSend["conversation_id"] == "peer", "Exactly one inline reply");
+	require(lastOpen.isEmpty(), "A reply never marks unseen helper history read");
 	message["key"] = "message:two";
 	client.notification(message);
 	waitFor([&] { return shown.size() == 1; });
@@ -352,13 +358,17 @@ int main(int argc, char **argv) {
 	waitFor([&] { return focusThread == "peer"; });
 	const auto focusedPosts = posts;
 	message["key"] = "message:three";
+	message["body"] = "Already read";
 	client.notification(message);
 	require(shown.isEmpty() && focusedPosts == posts, "Focused conversation suppresses notifications");
 	window.showMinimized();
 	waitFor([&] { return focusThread.isEmpty(); });
+	client.notification(message);
 	message["key"] = "message:four";
+	message["body"] = "Still unread";
 	client.notification(message);
 	waitFor([&] { return shown.size() == 1; });
+	require(shown.value(lastAlert)["body"] == "Still unread", "Replay of a focused message stays suppressed after minimize");
 	client.withdrawal("peer");
 	require(shown.isEmpty(), "Read elsewhere withdraws delivered alerts");
 	message["key"] = "message:five";
@@ -366,12 +376,28 @@ int main(int argc, char **argv) {
 	waitFor([&] { return shown.size() == 1; });
 	window.notificationAction(lastAlert, "markAsRead");
 	require(shown.isEmpty() && window.isMinimized(), "Mark read without navigating");
+	message["key"] = "message:reply-original";
+	client.notification(message);
+	waitFor([&] { return shown.size() == 1; });
+	const auto original = lastAlert;
+	holdReply = true;
+	lastOpen = {};
+	window.notificationAction(original, "reply", "While you were typing");
+	require(!heldReply.isEmpty() && shown.isEmpty() && window.isMinimized(), "A background reply consumes only its own alert");
+	message["key"] = "message:arrives-before-ack";
+	client.notification(message);
+	waitFor([&] { return shown.size() == 1; });
+	const auto unseen = lastAlert;
+	client.reply(heldReply, true, {}, {});
+	holdReply = false;
+	require(shown.contains(unseen) && lastOpen.isEmpty(), "Reply must not read or clear a newer arrival");
+	client.withdrawal("peer");
 	auto room = QJsonObject{{ "kind", "group" }, { "thread", "group:room" }, { "key", "group:room:one" },
 		{ "title", "Hike" }, { "body", "Alex: Ready?" }};
 	client.notification(room);
 	waitFor([&] { return shown.size() == 1; });
 	window.notificationAction(lastAlert, "reply", "Ready");
-	require(sent == 2 && lastSend["group_id"] == "room", "Reply routed to group");
+	require(sent == 3 && lastSend["group_id"] == "room", "Reply routed to group");
 	QApplication::processEvents();
 	room["key"] = "group:room:two";
 	client.notification(room);
@@ -390,5 +416,15 @@ int main(int argc, char **argv) {
 	waitFor([&] { return polls >= afterBluetooth; });
 	require(watching && video == "camera", "Bluetooth video works both ways on the lowest video tier");
 	click("endCall");
+	phase = "incoming";
+	waitFor([&] { return ringing; });
+	message["key"] = "message:during-ring";
+	client.notification(message);
+	waitFor([&] { return shown.contains(lastAlert) && shown.value(lastAlert)["kind"] == "message"; });
+	window.notificationAction(lastAlert, "open");
+	require(ringing && lastOpen == "group:room", "A chat alert does not interrupt an incoming call");
+	phase = "idle";
+	waitFor([&] { return !ringing && lastOpen == "peer"; });
+	require(permissions == 4, "Opening a deferred chat never answers a call");
 	qInfo("Desktop call lifecycle, native notification routes, replies, read, focus, dedupe and cleanup passed");
 }

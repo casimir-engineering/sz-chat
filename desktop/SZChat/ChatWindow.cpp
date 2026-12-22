@@ -39,6 +39,7 @@ void ChatWindow::hideEvent(QHideEvent *event) {
 		else _state->endCall();
 	}
 	QMainWindow::hideEvent(event);
+	if (_state) _state->focusAlerts();
 }
 
 void ChatWindow::changeEvent(QEvent *event) {
@@ -364,6 +365,7 @@ void ChatWindow::State::stop(QString &subscription) {
 void ChatWindow::State::clearAccount() {
 	clearAlerts({}, true);
 	seenAlerts.clear();
+	deferredAlertThread.clear();
 	endCall();
 	if (dialog) dialog->reject();
 	callbacks.clear();
@@ -427,11 +429,13 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		}
 		account = next;
 		inbox = data;
+		openDeferredAlert();
 		refreshHeaderRoutes();
 		updateDial();
 		refreshList();
 	} else if (key == groupToken && view == u"groups") {
 		groupList = data;
+		openDeferredAlert();
 		refreshList();
 	} else if (key == nearbyToken && view == u"nearby") {
 		nearby = data;

@@ -28,6 +28,9 @@ final class DirectCalls: ObservableObject {
     private var observations: [NSObjectProtocol] = []
     private var background = false
     private var helperAwake: Bool?
+    private var pushInvite: (id: String, account: PushAccount)?
+    private var pushPolling = false
+    private var refreshingPush = false
     private var interrupted = false
     private var audioRecovery: DispatchWorkItem?
     private var audioRetries = 0
@@ -50,16 +53,18 @@ final class DirectCalls: ObservableObject {
                 self?.audioEvent(note)
             }
         }
+        observations.append(NotificationCenter.default.addObserver(
+            forName:UIApplication.protectedDataWillBecomeUnavailableNotification,
+            object:nil,queue:.main) { [weak self] _ in self?.video.stop() })
     }
 
-    // CallKit handles ringing when the app can receive an invite. A suspended
-    // or terminated process still requires a VoIP push to wake it. No silent
-    // audio, permanent background tasks or unapproved capture for keepalive.
+    // A verified wake temporarily reconnects the helper. No permanent
+    // background task or unapproved capture is used for keepalive.
     func lifecycle(_ phase: ScenePhase) {
         covered = phase != .active
         if covered && video.viewing { video.resetView() }
         if phase != .inactive { background = phase == .background }
-        if background { video.stop() }
+        if background && (!video.entireScreen || !UIApplication.shared.isProtectedDataAvailable) { video.stop() }
         updateReachability()
         let canPoll = CallPolicy.poll(ready:core.ready,supported:core.supportsCalls,background:background,
                                       ring:ringInBackground,hasCall:current.state != .idle)
@@ -83,10 +88,49 @@ final class DirectCalls: ObservableObject {
     }
 
     private func updateReachability() {
-        let awake = !background || current.state != .idle
+        let awake = !background || current.state != .idle || pushInvite != nil || refreshingPush
         guard helperAwake != awake else { return }
         helperAwake = awake
         friends_foreground(awake)
+    }
+
+    func pushRefresh(active: Bool) {
+        refreshingPush = active
+        updateReachability()
+    }
+
+    func receivePushCall(id: String?, account: PushAccount?, fresh: Bool, mustReport: Bool, completion: @escaping () -> Void) {
+        var eligibleID: String?
+        if let id, let account, ringInBackground {
+            if let local = core.pushAccount {
+                if local == account { eligibleID = id }
+            } else { eligibleID = id }
+        }
+        guard system.reportWake(id: eligibleID, fresh: fresh, required: mustReport, completion: completion),
+              let id = eligibleID, let account else { return }
+        pushInvite = (id, account)
+        updateReachability()
+        pushBindingChanged()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.finishPushCall(id) }
+    }
+
+    func pushBindingChanged() {
+        guard let wake = pushInvite, core.ready, let local = core.pushAccount else { return }
+        guard local == wake.account, core.supportsPushWake, core.supportsCalls else { finishPushCall(wake.id); return }
+        guard !pushPolling else { return }
+        pushPolling = true
+        // A cold start may have sent foreground before the embedded helper existed.
+        friends_foreground(true)
+        if !enabled { enabled = true }
+        if !busy && current.state == .idle { schedule(0) }
+    }
+
+    func finishPushCall(_ id: String) {
+        guard pushInvite?.id == id else { return }
+        pushInvite = nil
+        pushPolling = false
+        system.abandonWake(id)
+        updateReachability()
     }
 
     private func finishTask() {
@@ -112,6 +156,7 @@ final class DirectCalls: ObservableObject {
 
     func audioActivation(_ active: Bool) {
         interrupted = !active
+        if !active && (video.entireScreen || video.pickingBroadcast) { video.stop() }
         if active { ensureAudio() } else { stopAudio() }
     }
 
@@ -219,8 +264,14 @@ final class DirectCalls: ObservableObject {
         if current.state == .active && current.allowed && !current.reconnecting && !muted, let frame = audio?.frames.take() {
             fields["audio"] = frame
         }
+        if (video.entireScreen || video.pickingBroadcast) &&
+            (current.state != .active || !current.allowed || current.reconnecting || !current.canPublish ||
+             audio == nil || !UIApplication.shared.isProtectedDataAvailable) { video.stop() }
         if current.state == .active && current.allowed && audio != nil {
-            if background {
+            if video.entireScreen && covered {
+                video.capabilities(&fields,sending:true,receiving:false)
+                video.poll(&fields,callID:current.id)
+            } else if background {
                 video.suspend(&fields)
             } else {
                 video.capabilities(&fields,sending:current.canPublish,receiving:current.canReceive)
@@ -263,6 +314,8 @@ final class DirectCalls: ObservableObject {
             if self.current.state == .active && self.current.allowed && self.audio != nil && self.canShowVideo {
                 self.video.receive(result,callID:self.current.id,sending:self.current.canPublish,
                                    receiving:self.current.canReceive)
+            } else if self.video.entireScreen {
+                self.video.broadcastFeedback(result,callID:self.current.id)
             }
             let now = ProcessInfo.processInfo.systemUptime
             let interval = self.current.interval
@@ -279,6 +332,16 @@ final class DirectCalls: ObservableObject {
             if current.state != .idle || authorized != nil { clear() }
             if unreachable { core.notice = "Couldn’t establish a direct connection. Ask your friend to open SZ Chat and try again." }
             return
+        }
+        if let wake = pushInvite, next.state == .incoming {
+            guard let account = core.pushAccount else { return }
+            if next.id != wake.id || account != wake.account || next.conference || !next.allowed {
+                finishPushCall(wake.id)
+            } else if system.consumeDecline(wake.id) {
+                finishPushCall(wake.id)
+                release(next.id)
+                return
+            }
         }
         guard next.canFollow(current), (!next.conference || core.supportsGroupCalls),
               (!next.conferenceMedia || core.supportsGroupMedia), !(next.host && next.state == .incoming) else {
@@ -313,6 +376,7 @@ final class DirectCalls: ObservableObject {
             updateReachability()
             if next.state == .incoming { beginRingingTask() }
             system.register(next)
+            if pushInvite?.id == next.id { finishPushCall(next.id) }
         }
         if panel == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive }) {

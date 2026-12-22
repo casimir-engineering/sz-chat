@@ -160,7 +160,7 @@ impl State {
         // Online, the words no longer wait for being nearby.
         let message = strings.add_by_id_sent_message(friends_id, self.reaches_friends_online());
         let now = unix_now();
-        let pending: Vec<String> = self.store.pending_id_requests(now).into_iter().map(|r| r.conversation_id).collect();
+        let pending = self.store.pending_id_requests(now);
         // A row's Friends ID is whatever their PROFILE said: only a confirmed friend or blocked person, or our own
         // keyless request still out, stops a new request.
         for candidate in self.store.people_by_latest_interaction().unwrap_or_default() {
@@ -171,10 +171,12 @@ impl State {
             match candidate.relation {
                 Relation::Friend if confirmed => return Err(IntentError::new("already_friends")),
                 Relation::Blocked if confirmed => return Err(IntentError::new("blocked")),
-                Relation::OutgoingRequest
-                    if candidate.identity_key.is_none() && pending.contains(&candidate.conversation_id) =>
-                {
-                    return Ok(json!({"conversation_id": candidate.conversation_id, "message": message}));
+                Relation::OutgoingRequest if candidate.identity_key.is_none() => {
+                    if let Some(_request) = pending.iter().find(|r| r.conversation_id == candidate.conversation_id) {
+                        #[cfg(feature = "online")]
+                        self.request_by_id_online(&_request.request_token);
+                        return Ok(json!({"conversation_id": candidate.conversation_id, "message": message}));
+                    }
                 }
                 _ => {}
             }

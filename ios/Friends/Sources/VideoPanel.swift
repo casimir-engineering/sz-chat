@@ -148,12 +148,18 @@ struct VideoControls: View {
             if conference { Text("Everyone in this call can view your camera, including people who join later.") }
             else { Text("Your front camera will turn on. You can flip cameras or stop video during the call.") }
         }
-        .alert("Share SZ Chat with " + name + "?", isPresented:$confirmScreen) {
+        .alert("Share screen with " + name + "?", isPresented:$confirmScreen) {
             Button("Share SZ Chat") { video.startScreen(textPriority:textPriority) }
+            if BroadcastHost.available {
+                Button("Share entire screen…") { video.prepareBroadcast(textPriority:textPriority) }
+            }
             Button("Cancel", role:.cancel) {}
         } message: {
-            if conference { Text("Everyone in this call can see the chats and files you open in SZ Chat, including people who join later. Other apps and app audio are excluded.") }
-            else { Text("They’ll see the chats and files you open in SZ Chat. Other apps and app audio are excluded.") }
+            if conference { Text("Everyone in this call, including later arrivals, can see what you share. Choose Share SZ Chat to keep other apps private.") }
+            else { Text("Share SZ Chat shows only the chats and files you open here. App audio stays private.") }
+        }
+        .sheet(isPresented:Binding(get:{ video.pickingBroadcast },set:{ if !$0 { video.cancelPicker() } })) {
+            BroadcastPicker(name:name,conference:conference,cancel:video.cancelPicker)
         }
     }
 }
@@ -167,7 +173,7 @@ struct ScreenBar: View {
         HStack(spacing:6) {
             Button { phone.video.stop() } label: {
                 VStack(spacing:1) {
-                    Label("Stop sharing", systemImage:"stop.circle.fill").font(.subheadline.bold())
+                    Label(video.entireScreen ? "Stop broadcast" : "Stop sharing", systemImage:"stop.circle.fill").font(.subheadline.bold())
                     if video.paused { Text("Sharing paused").font(.caption2) }
                 }
             }

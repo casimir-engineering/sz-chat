@@ -25,6 +25,8 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 // Telegram NotificationsController.showExtraNotifications: one MessagingStyle
@@ -52,9 +54,12 @@ private fun account() = FriendsHost.list.value?.optJSONObject("footer")?.string(
 
 internal object MessageNotifications : NotificationPresenter {
     val target = MutableStateFlow<String?>(null)
-    private var focused: String? = null
+    private val focus = NoticeFocus()
+    private val focusUpdates = Mutex()
     var launcherVisible = false
     private val pending = mutableMapOf<String, MutableList<Request>>()
+    private val recent = NoticeReplayWindow()
+    private val revisions = NoticeRevisions()
     private val processing = mutableSetOf<String>()
     private var groupUpdate: Job? = null
 
@@ -81,6 +86,8 @@ internal object MessageNotifications : NotificationPresenter {
                     if (previous.isNotBlank() && previous != current) {
                         groupUpdate?.cancel()
                         pending.clear()
+                        recent.clear()
+                        revisions.clear()
                         manager.activeNotifications.filter { it.id == CHILD || it.id == IncomingNotifications.MISSED_ID }.forEach { manager.cancel(it.tag, it.id) }
                         manager.cancel(SUMMARY)
                     }
@@ -97,26 +104,24 @@ internal object MessageNotifications : NotificationPresenter {
     }
 
     suspend fun focus(context: Context, thread: String) {
-        focused = thread
+        val lease = focus.enter(thread)
         withdraw(context, thread)
         try {
-            if ("notifications" in FriendsHost.helperCapabilities()) {
-                runCatching { FriendsHost.call("set_focus", JSONObject().put("conversation_id", thread)) }
-            }
+            publishFocus(thread)
             awaitCancellation()
         } finally {
-            if (focused == thread) {
-                focused = null
-                withContext(NonCancellable) {
-                    runCatching { FriendsHost.call("set_focus", JSONObject().put("conversation_id", JSONObject.NULL)) }
-                }
-            }
+            if (focus.leave(lease)) withContext(NonCancellable) { publishFocus(null) }
+        }
+    }
+
+    private suspend fun publishFocus(thread: String?) = focusUpdates.withLock<Unit> {
+        if (focus.thread == thread && "notifications" in FriendsHost.helperCapabilities()) {
+            runCatching { FriendsHost.call("set_focus", JSONObject().put("conversation_id", thread ?: JSONObject.NULL)) }
         }
     }
 
     override fun post(context: Context, request: Request): Boolean {
         tasks.launch {
-            if (focused == request.thread || (launcherVisible && request.kind in setOf("link", "request"))) return@launch
             // The core can be ready one frame before the initial list.
             if (account().isBlank()) withTimeoutOrNull(5_000) {
                 FriendsHost.list.first { !it?.optJSONObject("footer")?.string("friends_id").isNullOrBlank() }
@@ -124,15 +129,16 @@ internal object MessageNotifications : NotificationPresenter {
             val account = account()
             if (account.isBlank()) return@launch
             val tag = noticeTag(account, request.thread)
+            if (!recent.remember(tag, request.key)) return@launch
+            if (focus.thread == request.thread || (launcherVisible && request.kind in setOf("link", "request"))) return@launch
             val batch = pending.getOrPut(tag) { mutableListOf() }
-            if (batch.any { it.key == request.key }) return@launch
             batch.add(request)
             if (batch.size > 1) return@launch
             // One sound for the complete burst already collected by Friends.
             delay(120)
             if (pending[tag] !== batch) return@launch
             pending.remove(tag)
-            if (account != account() || focused == request.thread || !Notifications.allowed(context)) return@launch
+            if (account != account() || focus.thread == request.thread || !Notifications.allowed(context)) return@launch
             runCatching { display(context, tag, batch) }.onFailure {
                 android.util.Log.w("SZChat.Notices", "Unable to show notification", it)
             }
@@ -146,6 +152,7 @@ internal object MessageNotifications : NotificationPresenter {
 
     private fun remove(context: Context, tag: String) {
         pending.remove(tag)
+        revisions.retired(tag)
         val manager = context.notifier()
         manager.cancel(tag, CHILD)
         manager.cancel(tag, IncomingNotifications.MISSED_ID)
@@ -241,6 +248,7 @@ internal object MessageNotifications : NotificationPresenter {
                 .setAuthenticationRequired(true).setShowsUserInterface(false).build())
         }
         manager.notify(tag, CHILD, builder.build())
+        revisions.posted(tag, revision)
         updateGroup(context)
     }
 
@@ -308,14 +316,18 @@ internal object MessageNotifications : NotificationPresenter {
         val parts = intent.data?.pathSegments ?: return
         if (parts.size != 2) return
         val (tag, revision) = parts
+        if (revision.isEmpty() || !revisions.accepts(tag, revision)) return
         if (intent.action == DISMISS) {
+            revisions.retired(tag)
             updateGroup(context)
             return
         }
         if (intent.action !in setOf(REPLY, READ) || !processing.add(revision)) return
         val manager = context.notifier()
-        fun current() = manager.activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag &&
-            it.notification.extras.getString(REVISION) == revision }?.notification
+        fun current() = if (revisions.accepts(tag, revision)) {
+            manager.activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag &&
+                it.notification.extras.getString(REVISION) == revision }?.notification
+        } else null
         try {
             if (current() == null) return
             FriendsHost.startForCallService()
@@ -325,20 +337,30 @@ internal object MessageNotifications : NotificationPresenter {
             val id = conversation(tag, owner) ?: error("Chat unavailable")
             if (owner != account() || current() == null) return
             val group = id.startsWith("group:")
-            if (intent.action == REPLY) {
+            val reply = intent.action == REPLY
+            if (reply) {
                 val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT)?.toString()
                 require(!text.isNullOrBlank())
                 val draft = Draft(text, token = revision)
                 if (group) FriendsHost.call("send_group_message", groupMessage(id.removePrefix("group:"), draft))
                 else draft.send(id)
             }
-            if (owner != account() || current() == null || tag in pending) return
-            if (!group) {
-                val result = FriendsHost.call("open_conversation", JSONObject().put("conversation_id", id))
-                val sub = result.string("subscription")
-                if (sub.isNotBlank()) FriendsHost.call("unsubscribe", JSONObject().put("subscription", sub))
+            when (noticeCompletion(reply, group, owner == account() && current() != null, tag in pending)) {
+                NoticeCompletion.Keep -> Unit
+                NoticeCompletion.DismissCard -> {
+                    // Preserve a later batch or a separate missed-call alert.
+                    revisions.retired(tag)
+                    manager.cancel(tag, CHILD)
+                    updateGroup(context)
+                }
+                NoticeCompletion.ReadGroup -> remove(context, tag)
+                NoticeCompletion.ReadConversation -> {
+                    val result = FriendsHost.call("open_conversation", JSONObject().put("conversation_id", id))
+                    val sub = result.string("subscription")
+                    if (sub.isNotBlank()) FriendsHost.call("unsubscribe", JSONObject().put("subscription", sub))
+                    if (owner == account() && current() != null && tag !in pending) remove(context, tag)
+                }
             }
-            if (current() != null) remove(context, tag)
         } catch (_: Exception) {
             current()?.let {
                 if (Notifications.allowed(context)) manager.notify(tag, CHILD,

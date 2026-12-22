@@ -87,6 +87,10 @@ impl State {
             return reply.error("not_ready", None, json!({}));
         };
         let kind = frame["type"].as_str().unwrap_or_default().to_owned();
+        #[cfg(feature="online")]
+        if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister") {
+            return self.push_intent(connection, frame, reply);
+        }
         if kind.starts_with("call_") {
             let answer = if self.removed_computer() || !audience.capabilities.contains("calls.direct") {
                 refused("not_allowed")

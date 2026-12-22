@@ -38,6 +38,7 @@ private:
 	QHash<QString, Alert> alerts;
 	QHash<QString, QStringList> pendingPreviews;
 	QStringList seenAlerts;
+	QString deferredAlertThread;
 	QString focusThread;
 	bool supportsFocus = false;
 	void installAlerts();
@@ -45,6 +46,8 @@ private:
 	void clearAlerts(QString thread = {}, bool includeCalls = false);
 	void finishRing(bool missed);
 	void readAlert(QString target);
+	bool openAlertThread(const QString &target);
+	void openDeferredAlert();
 	struct Draft {
 		QString text;
 		QStringList paths;

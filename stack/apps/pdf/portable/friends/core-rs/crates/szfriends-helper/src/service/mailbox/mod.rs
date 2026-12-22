@@ -5,6 +5,7 @@ pub mod radio;
 mod receive;
 mod send;
 mod window;
+pub(super) mod wake;
 
 use super::State;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -48,6 +49,8 @@ fn roster(store: &Store, root: &Key) -> Option<HashSet<Key>> {
 pub(super) struct Mailbox {
     generation: Option<u64>,
     registered: bool,
+    wake: bool,
+    wake_pending: bool,
     dir: PathBuf,
     next: f64,
     since: f64,
@@ -93,7 +96,7 @@ impl Mailbox {
                 if fs::create_dir_all(&dir).is_err() {
                     return;
                 }
-                *self = Self { generation: r["generation"].as_u64(), dir, ..Self::default() };
+                *self = Self { generation: r["generation"].as_u64(), wake: r["wake"] == true, dir, ..Self::default() };
             } else {
                 let Some(req) = self.window.pending.front() else {
                     return;
@@ -233,6 +236,14 @@ impl Mailbox {
 
     fn response(&mut self, state: &mut State, req: Value, r: Value) {
         let op = r["op"].as_str().unwrap_or_default();
+        if matches!(op, "mailbox_wake_register" | "mailbox_wake_unregister") {
+            self.wake_pending=false;
+            if let Some((_,_,_,reply))=state.wakes.registration.take() {
+                if r["ok"]==true {reply.ok(json!({}));}
+                else {reply.error("unavailable",None,json!({}));}
+            }
+            return;
+        }
         if r["ok"] != true {
             if matches!(op, "mailbox_begin" | "mailbox_put") {
                 self.failed_upload(state, r["error"].as_str().unwrap_or_default());

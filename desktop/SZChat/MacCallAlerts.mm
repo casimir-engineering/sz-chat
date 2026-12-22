@@ -80,6 +80,8 @@ NSSet<UNNotificationCategory *> *categories() {
 
 - (void)stop {
 	for (NSString *token in _active.allObjects) [self withdraw:token];
+	[NSAppleEventManager.sharedAppleEventManager removeEventHandlerForEventClass:kCoreEventClass
+		andEventID:kAEReopenApplication];
 	if (_center.delegate == self) _center.delegate = nil;
 }
 
@@ -170,9 +172,6 @@ void InstallMacCallAlerts(ChatWindow *window) {
 	});
 	QObject::connect(window, &ChatWindow::removeAlert, window, [alerts](QString token) {
 		[alerts withdraw:token.toNSString()];
-	});
-	QObject::connect(qApp, &QApplication::applicationStateChanged, window, [window](Qt::ApplicationState state) {
-		if (state == Qt::ApplicationActive && window->isHidden()) window->reopen();
 	});
 	QObject::connect(qApp, &QApplication::aboutToQuit, window, [alerts] { [alerts stop]; });
 }

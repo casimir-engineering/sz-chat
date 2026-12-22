@@ -11,6 +11,14 @@ final class CallSystem: NSObject, CXProviderDelegate {
     private var binding = CallBinding()
     private var ending = Set<UUID>()
     private var pendingAnswer: CXAnswerCallAction?
+    private struct Provisional {
+        let callID: String
+        let uuid: UUID
+        var answer: CXAnswerCallAction?
+        var declined = false
+    }
+    private var provisional: Provisional?
+    private var reported: [String: (uuid: UUID, until: Date)] = [:]
     private var started = false
     private var connected = false
     private(set) var activated = false
@@ -29,10 +37,10 @@ final class CallSystem: NSObject, CXProviderDelegate {
         provider.setDelegate(self,queue:.main)
     }
 
-    private func update() -> CXCallUpdate {
+    private func update(provisional: Bool = false) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type:.generic,value:"SZ Chat")
-        update.localizedCallerName = phone?.current.conference == true ? "Group call" : "Voice call"
+        update.localizedCallerName = !provisional && phone?.current.conference == true ? "Group call" : "Voice call"
         update.supportsDTMF = false
         update.supportsHolding = false
         update.supportsGrouping = false
@@ -40,7 +48,74 @@ final class CallSystem: NSObject, CXProviderDelegate {
         return update
     }
 
+    /// PushKit's required report happens synchronously, before the helper
+    /// connection. The provisional UUID carries no peer or conversation.
+    func reportWake(id callID: String?, fresh: Bool, required: Bool, completion: @escaping () -> Void) -> Bool {
+        reported = reported.filter { $0.value.until > .now }
+        if let callID {
+            let live = phone?.current.id == callID ? binding.uuid : nil
+            if let seen = live ?? (provisional?.callID == callID ? provisional?.uuid : nil) {
+                if required { provider.reportNewIncomingCall(with: seen, update: update(provisional: true)) { _ in completion() } }
+                else { completion() }
+                return false
+            }
+            if fresh, reported[callID] == nil, binding.uuid == nil, provisional == nil {
+                let uuid = UUID()
+                provisional = Provisional(callID: callID, uuid: uuid)
+                if reported.count < 128 { reported[callID] = (uuid, Date().addingTimeInterval(30)) }
+                provider.reportNewIncomingCall(with: uuid, update: update(provisional: true)) { [weak self] error in
+                    completion()
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if self.provisional?.uuid != uuid && self.binding.uuid != uuid {
+                            if error == nil { self.provider.reportCall(with: uuid, endedAt: nil, reason: .failed) }
+                        } else if error != nil {
+                            self.abandonWake(callID)
+                            if self.binding.uuid == uuid { self.reset(); self.phone?.end() }
+                            self.phone?.finishPushCall(callID)
+                        }
+                    }
+                }
+                return true
+            }
+        }
+        if required {
+            // Older iOS requires an API report even for an invalid or late
+            // delivery. Immediately end it without associating it with media.
+            let uuid = callID.flatMap { reported[$0]?.uuid } ?? UUID()
+            provider.reportNewIncomingCall(with: uuid, update: update(provisional: true)) { [weak self] error in
+                if error == nil { self?.provider.reportCall(with: uuid, endedAt: nil, reason: .failed) }
+                completion()
+            }
+        } else { completion() }
+        return false
+    }
+
+    func abandonWake(_ callID: String) {
+        guard let wake = provisional, wake.callID == callID else { return }
+        provisional = nil
+        wake.answer?.fail()
+        if !wake.declined { provider.reportCall(with: wake.uuid, endedAt: nil, reason: .failed) }
+    }
+
+    func consumeDecline(_ callID: String) -> Bool {
+        guard let wake = provisional, wake.callID == callID, wake.declined else { return false }
+        provisional = nil
+        return true
+    }
+
     func register(_ call: CallState) {
+        if let wake = provisional, wake.callID == call.id, call.state == .incoming, call.allowed, !wake.declined {
+            guard let id = binding.register(call, as: wake.uuid) else { return }
+            provisional = nil
+            provider.reportCall(with: id, updated: update())
+            if let answer = wake.answer {
+                pendingAnswer = answer
+                CallAudio.prepareSession()
+                phone?.answerFromSystem()
+            }
+            return
+        }
         guard let id = binding.register(call) else { return }
         if call.state == .incoming {
             provider.reportNewIncomingCall(with:id,update:update()) { [weak self] error in
@@ -124,6 +199,11 @@ final class CallSystem: NSObject, CXProviderDelegate {
 
     func providerDidReset(_ provider: CXProvider) {
         ending.removeAll()
+        if let wake = provisional {
+            provisional = nil
+            wake.answer?.fail()
+            phone?.finishPushCall(wake.callID)
+        }
         guard managed else { return }
         reset()
         phone?.end()
@@ -140,6 +220,11 @@ final class CallSystem: NSObject, CXProviderDelegate {
     }
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+        if let wake = provisional, wake.uuid == action.callUUID, !wake.declined {
+            guard wake.answer == nil else { action.fail(); return }
+            provisional?.answer = action
+            return
+        }
         guard let phone, binding.matches(action.callUUID,phone.current), phone.current.state == .incoming,
               pendingAnswer == nil, !phone.busy else { action.fail(); return }
         pendingAnswer = action
@@ -155,6 +240,13 @@ final class CallSystem: NSObject, CXProviderDelegate {
 
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         if ending.remove(action.callUUID) != nil { action.fulfill(); return }
+        if let wake = provisional, wake.uuid == action.callUUID {
+            wake.answer?.fail()
+            provisional?.answer = nil
+            provisional?.declined = true
+            action.fulfill()
+            return
+        }
         guard let phone, binding.matches(action.callUUID,phone.current) else { action.fail(); return }
         reset()
         phone.end()
@@ -165,6 +257,9 @@ final class CallSystem: NSObject, CXProviderDelegate {
         guard let call = action as? CXCallAction else { return }
         if ending.remove(call.callUUID) != nil {
             provider.reportCall(with:call.callUUID,endedAt:nil,reason:.failed)
+        } else if let wake = provisional, wake.uuid == call.callUUID {
+            abandonWake(wake.callID)
+            phone?.finishPushCall(wake.callID)
         } else if binding.uuid == call.callUUID {
             if action === pendingAnswer { pendingAnswer = nil }
             phone?.end()

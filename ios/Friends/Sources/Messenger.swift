@@ -33,6 +33,7 @@ struct Messenger: App {
             .onChange(of: phase, initial:true) { _, phase in
                 DirectCalls.shared.lifecycle(phase)
                 core.sceneChanged(active: phase == .active)
+                PushWake.shared.focus(phase == .active)
                 if phase == .inactive { core.flush() }
                 if phase == .active {
                     FriendsNotifications.shared.report()

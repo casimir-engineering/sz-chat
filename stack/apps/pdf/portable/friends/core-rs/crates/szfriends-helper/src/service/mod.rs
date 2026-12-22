@@ -431,6 +431,8 @@ pub(crate) struct State {
     pub online: Option<online::OnlineRoutes>,
     #[cfg(feature = "online")]
     mailbox: mailbox::Mailbox,
+    #[cfg(feature="online")]
+    wakes: mailbox::wake::Wakes,
     /// The download links the online thread serves.
     #[cfg(feature = "online")]
     pub links: links::LinkShelf,

@@ -219,6 +219,11 @@ void ChatWindow::State::updateCalls(const QJsonObject &state) {
 		showCall(false);
 		notify(tr("Call ended"));
 	}
+	if (currentCall.isEmpty() && !deferredAlertThread.isEmpty()) {
+		// Closing the window also ends a call. Recheck visibility after
+		// that event before honoring a notification clicked during a call.
+		QTimer::singleShot(0, this, &State::openDeferredAlert);
+	}
 	updateDial();
 }
 

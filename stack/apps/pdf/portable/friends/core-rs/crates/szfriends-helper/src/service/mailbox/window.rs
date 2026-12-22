@@ -26,7 +26,9 @@ impl Window {
         let mut saved = req.clone();
         // Keep correlation fields, never the bulk data.
         if let Some(fields) = saved.as_object_mut() {
-            fields.remove("data");
+            for private in ["data", "wake_key", "voip_token", "message_token"] {
+                fields.remove(private);
+            }
         }
         self.pending.push_back(saved);
         o.online.links(move |_, host| {

@@ -28,6 +28,49 @@ precondition(ids.scanned(codes: [], text: ["abacus-able\u{202E}"]) == nil)
 precondition(FriendsID(wordList: nil).code("abacus-able") == nil)
 print("Friends ID recognition tests passed")
 
+let wakeTarget = "64adebad-9529-4cf4-8f22-df12918475dd"
+let wakeEvent = "d41a5ca4-fc23-47da-a1ca-8ca17828e1df"
+let wakeTime = 1_700_000_000
+let wakeKey = Data(0..<32)
+var wake: JSON = ["v": 1, "kind": "call", "target": wakeTarget, "event": wakeEvent, "issued": wakeTime,
+                  "expires": wakeTime + 25, "call": "0123456789abcdef0123456789abcdef",
+                  "mac": "UoiSy9STBffntByRY9Pnpuq/SvEhelvkWGUCbBSzBlo="]
+func checkWake(_ value: JSON, kind: PushEnvelope.Kind = .call, target: String = wakeTarget,
+               now: Int = wakeTime) -> PushEnvelope? {
+    let aps: JSON = kind == .call ? [:] : ["content-available":1]
+    return PushEnvelope.validate(["aps": aps, "sz_wake": value], expected: kind, target: target, key: wakeKey, now: now)
+}
+let callWake = checkWake(wake)!
+precondition(callWake.callID == "0123456789abcdef0123456789abcdef")
+precondition(checkWake(wake, target: wakeEvent) == nil)
+precondition(checkWake(wake, now: wakeTime + 25) == nil)
+precondition(checkWake(wake, now: wakeTime - 6) == nil)
+var changedWake = wake
+changedWake["call"] = String(repeating: "f", count: 32)
+precondition(checkWake(changedWake) == nil)
+changedWake = wake
+changedWake["v"] = true
+precondition(checkWake(changedWake) == nil)
+changedWake = wake
+changedWake["caller"] = "Private name"
+precondition(checkWake(changedWake) == nil)
+var replay = PushReplay()
+precondition(replay.record(callWake, now: wakeTime))
+precondition(!replay.record(callWake, now: wakeTime + 1))
+var restoredReplay = try JSONDecoder().decode(PushReplay.self, from: JSONEncoder().encode(replay))
+precondition(!restoredReplay.record(callWake, now: wakeTime + 2))
+wake["kind"] = "message"
+wake["expires"] = wakeTime + 290
+wake["call"] = nil
+wake["mac"] = "AX+w5B5q9ChIdh5702z3TJ9JUa6fQExXZ0hWkWjmlAY="
+precondition(checkWake(wake, kind: .message)?.kind == .message)
+for invalid in [JSON(), ["content-available":true], ["content-available":1,"alert":"text"], ["sound":"default"]] {
+    precondition(PushEnvelope.validate(["aps":invalid,"sz_wake":wake],expected:.message,
+                                        target:wakeTarget,key:wakeKey,now:wakeTime) == nil)
+}
+precondition(checkWake(wake, kind: .call) == nil)
+print("Push wake HMAC, account scope, expiry and persisted replay checks passed")
+
 var draft = Draft(body: "Yes!", quote: Draft.excerpt("one\r\n\r\ntwo"))
 precondition(draft.outgoing == "> one\n> \n> two\n\nYes!")
 precondition(Draft.parse(draft.outgoing) == (draft.quote, draft.body))

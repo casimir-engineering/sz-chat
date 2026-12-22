@@ -3,6 +3,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 binary=$(mktemp -t szchat-tests)
 trap 'rm -f "$binary"' EXIT
-swiftc Sources/{ConversationTools,AlertIdentity,FriendsID,GroupChat,NearbyDirectory,Route,Solar,VoiceFrames,CallLifecycle,PrivateMedia,VideoFrames,VideoGallery,VideoTuning}.swift Tests/main.swift -o "$binary"
+swiftc Sources/{ConversationTools,AlertIdentity,FriendsID,GroupChat,NearbyDirectory,PushEnvelope,Route,Solar,VoiceFrames,CallLifecycle,PrivateMedia,VideoFrames,VideoGallery,VideoTuning}.swift Tests/main.swift -o "$binary"
 "$binary"
 python3 Tests/check-privacy.py

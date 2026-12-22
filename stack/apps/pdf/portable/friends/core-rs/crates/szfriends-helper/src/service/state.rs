@@ -33,6 +33,8 @@ impl State {
             capabilities.push("links".to_owned());
             // It reaches friends over the Internet: its words say "online" where they would say only "nearby".
             capabilities.push("online".to_owned());
+            #[cfg(all(feature="online", target_os="ios"))]
+            capabilities.push("push.wake.v1".to_owned());
         }
         let fast_transfers =
             fast_setting && !(test_home && std::env::var_os(ENV_TEST_FAST_TRANSFERS).is_some_and(|v| v == "0"));
@@ -89,6 +91,8 @@ impl State {
             online,
             #[cfg(feature = "online")]
             mailbox: Default::default(),
+            #[cfg(feature="online")]
+            wakes: Default::default(),
             #[cfg(feature = "online")]
             links,
             #[cfg(feature = "online")]

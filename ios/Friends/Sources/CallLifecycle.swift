@@ -21,9 +21,8 @@ struct CallBinding {
     private(set) var uuid: UUID?
     private var invite: CallState?
 
-    mutating func register(_ call: CallState) -> UUID? {
+    mutating func register(_ call: CallState, as value: UUID = UUID()) -> UUID? {
         guard uuid == nil, call.state != .idle, call.state != .incoming || call.allowed else { return nil }
-        let value = UUID()
         uuid = value
         invite = call
         return value

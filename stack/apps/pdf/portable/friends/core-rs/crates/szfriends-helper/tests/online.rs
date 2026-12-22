@@ -83,16 +83,20 @@ static ONLINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The local host and its coturn, named to the helpers started from now on; None (with why) when it cannot run.
 fn local_host() -> Option<(LocalHost, Temp)> {
+    local_host_with_relay(true)
+}
+
+fn local_host_with_relay(relay: bool) -> Option<(LocalHost, Temp)> {
     let Some(server) = host::server_dir() else {
         eprintln!("SZFRIENDS_HOST_SERVER_DIR is not set: make friends-core-rs-online-check sets it");
         return None;
     };
-    if let Some(why) = host::unavailable(&server, true) {
+    if let Some(why) = host::unavailable(&server, relay) {
         eprintln!("skipped: {why}");
         return None;
     }
     let dir = Temp::new("online-host");
-    let host = LocalHost::start(&server, &dir.0, true);
+    let host = LocalHost::start(&server, &dir.0, relay);
     std::env::set_var(ENV_TEST_HOST_LIST, &host.list_path);
     std::env::set_var(ENV_TEST_HOST_KEYS, &host.keys_path);
     std::env::remove_var(ENV_TEST_LOOPBACK);
@@ -106,6 +110,34 @@ fn links_between_two_rust_helpers() {
     online_links::friend_link();
     online_links::receive_link();
     drop(host);
+}
+
+#[test]
+fn queued_id_request_is_offered_when_the_host_becomes_available() {
+    let _guard = ONLINE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_host, _dir)) = local_host_with_relay(false) else { return };
+    let (a, b) = (Temp::new("byid-offline-a"), Temp::new("byid-offline-b"));
+    std::env::set_var(ENV_STATE_DIR, &a.0);
+    let mut recipient = Client::connect_with(&b.0, &["nearby.requests"]);
+    let profile = recipient.subscribe("profile", json!({}));
+    let ready = recipient.snapshot(&profile, "a reserved Friends ID", |p| p["id"]["state"] == "reserved");
+    let target = ready["data"]["id"]["friends_id"].as_str().unwrap();
+    let host_list = std::env::var_os(ENV_TEST_HOST_LIST).expect("loopback fixture");
+    std::env::remove_var(ENV_TEST_HOST_LIST);
+    {
+        let mut requester = Client::connect(&a.0);
+        requester.send("set_name", json!({"name": "Offline requester"}));
+        let sent = requester.send("add_by_id", json!({"friends_id": target}));
+        assert!(sent["conversation_id"].is_string());
+    }
+    std::env::set_var(ENV_TEST_HOST_LIST, host_list);
+    // The queued token was created with no host. Checking in must send it
+    // without typing the ID again or discovering the recipient on the LAN.
+    let _requester = Client::connect(&a.0);
+    let list = recipient.subscribe("list", json!({}));
+    recipient.snapshot(&list, "queued request offered at check-in", |data| {
+        data["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["request_direction"] == "incoming"))
+    });
 }
 
 #[test]

@@ -10,7 +10,21 @@ final class PrivacyDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         PrivateNotifications.shared.install()
+        PushWake.shared.launch()
         return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        PushWake.shared.remoteToken(token)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        PushWake.shared.remoteToken(nil)
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        PushWake.shared.receiveMessage(userInfo, completion: completionHandler)
     }
 }
 
@@ -54,7 +68,9 @@ final class PrivateNotifications {
         let content = UNMutableNotificationContent()
         content.title = "SZ Chat"
         content.body = "Open the app to see your updates."
-        if post.silent != true && UserDefaults.standard.object(forKey: "messageSounds") as? Bool != false {
+        let defaults = UserDefaults.standard
+        let sounds = defaults.object(forKey: "messageSounds") == nil || defaults.bool(forKey: "messageSounds")
+        if post.silent != true && sounds {
             content.sound = .default
         }
         if post.kind == "join" { content.categoryIdentifier = "request" }
@@ -131,6 +147,7 @@ final class PrivateNotifications {
 }
 
 struct NotificationsSettings: View {
+    @ObservedObject private var wake = PushWake.shared
     @EnvironmentObject var core: Friends
     @AppStorage("backgroundCallRinging") private var ringing = true
     @AppStorage("messageSounds") private var sounds = true
@@ -152,9 +169,14 @@ struct NotificationsSettings: View {
             } footer: { Text("Notifications hide names, messages and file details.") }
             Section {
                 Toggle("Ring while locked", isOn: $ringing)
-            } footer: { Text("Calls can ring while SZ Chat is connected. iOS can suspend background connections.") }
+            } footer: {
+                Text(ringing && wake.callsRegistered && core.supportsPushWake
+                     ? "Direct calls can wake SZ Chat while locked."
+                     : "Calls need a live connection. iOS may pause it in the background.")
+            }
         }
         .navigationTitle("Notifications and sounds")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: ringing) { PushWake.shared.sync() }
     }
 }
