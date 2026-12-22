@@ -224,10 +224,18 @@ struct Chat: View {
                     }
                 }
                 .onChange(of: viewport.size.height) { _, _ in
-                    if followingLatest { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
+                    guard followingLatest else { return }
+                    // Scroll after SwiftUI applies the new inset. Doing this during
+                    // layout jumps to the final position ahead of the keyboard.
+                    DispatchQueue.main.async {
+                        guard followingLatest, !draggingHistory else { return }
+                        withAnimation(reduced ? nil : .timingCurve(0.22, 0.42, 0.27, 1, duration: 0.29)) {
+                            proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom)
+                        }
+                    }
                 }
                 .onChange(of: focused) { _, isFocused in
-                    if isFocused {
+                    if isFocused && !followingLatest {
                         followingLatest = true
                         proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom)
                     }

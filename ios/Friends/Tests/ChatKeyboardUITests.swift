@@ -16,6 +16,11 @@ final class ChatKeyboardUITests: XCTestCase {
         composer.tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let last = app.staticTexts["Earlier message 120"].firstMatch
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            last.isHittable && last.frame.maxY <= composer.frame.minY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 4), .completed, "Keyboard covered the last message")
         let message = "Keyboard stays open"
         composer.typeText(message)
         let send = app.buttons["Send"].firstMatch
