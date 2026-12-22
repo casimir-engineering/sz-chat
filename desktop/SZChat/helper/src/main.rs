@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_os = "macos", any(feature = "online", feature = "device-qa")))]
+mod alerts;
+
 use std::env;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -64,8 +67,10 @@ fn main() -> ExitCode {
     let start = || {
         let path = state.path.join("keys");
         let keys: KeyStores = Arc::new(move || Box::new(szfriends_identity::keystore::FileKeyStore::new(path.clone())));
-        Resettable::start(state.path.clone(), keys, state.received_defaults())
-            as Arc<dyn szfriends_helper::presentation::Presentation>
+        let service = Resettable::start(state.path.clone(), keys, state.received_defaults());
+        #[cfg(all(target_os = "macos", any(feature = "online", feature = "device-qa")))]
+        let service = Arc::new(alerts::Desktop(service));
+        service as Arc<dyn szfriends_helper::presentation::Presentation>
     };
     match serve_private_child(&state, start, policy) {
         Ok(Outcome::Exited(_)) => ExitCode::SUCCESS,

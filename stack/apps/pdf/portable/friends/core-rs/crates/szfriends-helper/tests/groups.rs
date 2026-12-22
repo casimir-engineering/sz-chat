@@ -88,6 +88,15 @@ fn members(a: &Temp, b: &Temp, c: &Temp) -> (String, String, String, String) {
     (ab, ba, ac, bc)
 }
 
+fn notices(home: &Temp) -> Vec<Value> {
+    let text = std::fs::read_to_string(home.0.join("notifications.jsonl")).unwrap_or_default();
+    text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+}
+
+fn chat(home: &Temp) -> Client {
+    Client::connect_with(&home.0, &["notifications.focus", "szchat.notifications"])
+}
+
 #[test]
 fn live_helpers_require_unanimous_membership_and_keep_group_history_separate() {
     let _lock = TEST.lock().unwrap_or_else(|e| e.into_inner());
@@ -95,7 +104,7 @@ fn live_helpers_require_unanimous_membership_and_keep_group_history_separate() {
     std::env::set_var(ENV_STATE_DIR, &a.0);
     std::env::set_var(ENV_TEST_LOOPBACK, &net.0);
     let (ab, ba, ac, _) = members(&a, &b, &c);
-    let (mut ada, mut bo, mut cheng) = (Client::connect(&a.0), Client::connect(&b.0), Client::connect(&c.0));
+    let (mut ada, mut bo, mut cheng) = (chat(&a), chat(&b), chat(&c));
     for client in [&mut ada, &mut bo, &mut cheng] {
         client.send("activate", json!({}));
     }
@@ -115,6 +124,8 @@ fn live_helpers_require_unanimous_membership_and_keep_group_history_separate() {
     for (cl, s) in [(&mut ada, &ta), (&mut bo, &tb), (&mut cheng, &tc)] {
         cl.snapshot(s, "all members joined", |d| d["can_send"] == true && d["members"].as_array().unwrap().len() == 3);
     }
+    let route = format!("group:{}", gid.as_str().unwrap());
+    cheng.send("set_focus", json!({"conversation_id": route}));
     let id = ada.send("send_group_message", text.clone())["message_id"].clone();
     assert_eq!(ada.send("send_group_message", text)["message_id"], id);
     for (cl, s) in [(&mut bo, &tb), (&mut cheng, &tc)] {
@@ -125,10 +136,22 @@ fn live_helpers_require_unanimous_membership_and_keep_group_history_separate() {
         });
     }
     ada.snapshot(&ta, "two independent ACKs", |d| d["messages"][0]["state"] == "delivered");
+    assert!(!notices(&c).iter().any(|n| n["kind"] == "group"));
+    assert!(!notices(&a).iter().any(|n| n["kind"] == "group"));
+    let cards: Vec<_> = notices(&b).into_iter().filter(|n| n["kind"] == "group").collect();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["title"], "Sunday plan");
+    assert_eq!(cards[0]["thread"], route);
+    assert_eq!(cards[0]["body"], "Ada: Which trail?");
+    bo.send("set_focus", json!({"conversation_id":route}));
+    assert!(notices(&b).iter().any(|n| n["withdraw"]["thread"] == route));
+    cheng.send("set_focus", json!({"conversation_id":null}));
+    cheng.send("set_notifications", json!({"preview":false}));
     bo.send("send_group_message", json!({"group_id":gid,"text":"The south loop","client_token":"group-response-001"}));
     cheng.snapshot(&tc, "Bo replies", |d| {
         d["messages"][1]["sender"] == "Bo" && d["messages"][1]["text"] == "The south loop"
     });
+    assert!(notices(&c).iter().any(|n| n["thread"] == route && n["body"] == "New message"));
     ada.snapshot(&ta, "Bo replies", |d| d["messages"][1]["sender"] == "Bo");
     let direct = bo.send("open_conversation", json!({"conversation_id":ba}))["subscription"].clone();
     bo.snapshot(direct.as_str().unwrap(), "no group items in direct thread", |d| {
@@ -381,7 +404,7 @@ fn creator_distributes_signed_posts_without_guest_friendships_or_backfill() {
     std::env::set_var(ENV_TEST_LOOPBACK, &net.0);
     let (ab, _) = seed::befriend(&a.0, &b.0, ("Ada", "Bo")).unwrap();
     let (ac, _) = seed::befriend(&a.0, &c.0, ("Ada", "Cheng")).unwrap();
-    let (mut ada, mut bo, mut cheng) = (Client::connect(&a.0), Client::connect(&b.0), Client::connect(&c.0));
+    let (mut ada, mut bo, mut cheng) = (chat(&a), chat(&b), chat(&c));
     for client in [&mut ada, &mut bo, &mut cheng] {
         client.send("activate", json!({}));
     }
@@ -427,6 +450,10 @@ fn creator_distributes_signed_posts_without_guest_friendships_or_backfill() {
     });
     assert_eq!(last["data"]["messages"].as_array().unwrap().len(), 1);
     assert_eq!(last["data"]["members"].as_array().unwrap().len(), 2);
+    let alerts: Vec<_> = notices(&c).into_iter().filter(|n| n["kind"] == "group").collect();
+    assert_eq!(alerts.len(), 1, "No duplicate or earlier posts");
+    assert_eq!(alerts[0]["title"], "Walking group");
+    assert!(alerts[0]["body"].as_str().unwrap().ends_with(": Where should we meet?"));
     // Reply back the other way. A guest can only send through their friend, the creator.
     cheng.send("send_group_message", json!({"text":"Park gate","group_id":gid,"client_token":"guest-post-000002"}));
     bo.snapshot(&tb, "reply without a guest session", |d| d["messages"][2]["text"] == "Park gate");

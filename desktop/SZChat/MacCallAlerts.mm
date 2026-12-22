@@ -1,36 +1,68 @@
+// Adapted from Telegram Desktop, platform/mac/notifications_manager_mac_un.mm.
+// The opaque route token, user actions and in-flight cancellation follow UNManager.
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
 
 #include "ChatWindow.h"
+#include "ChatStyle.h"
+
+#include <QtCore/QTemporaryDir>
 
 #include <QtCore/QPointer>
 #include <QtWidgets/QApplication>
 
-// The main thread owns the current invitation. No peer, call or account
-// identifiers leave the app. A click may reopen the UI but never answer.
-@interface SZCallAlerts : NSObject<UNUserNotificationCenterDelegate>
+namespace {
+
+UNNotificationCategory *category(NSString *name, NSArray<UNNotificationAction *> *actions) {
+	return [UNNotificationCategory categoryWithIdentifier:name actions:actions intentIdentifiers:@[]
+		options:UNNotificationCategoryOptionCustomDismissAction];
+}
+
+NSSet<UNNotificationCategory *> *categories() {
+	const auto secure = UNNotificationActionOptionAuthenticationRequired;
+	const auto reply = [UNTextInputNotificationAction actionWithIdentifier:@"reply"
+		title:@"Reply" options:secure textInputButtonTitle:@"Send" textInputPlaceholder:@""];
+	const auto read = [UNNotificationAction actionWithIdentifier:@"markAsRead" title:@"Mark as Read" options:secure];
+	const auto answer = [UNNotificationAction actionWithIdentifier:@"answer" title:@"Answer"
+		options:secure | UNNotificationActionOptionForeground];
+	const auto decline = [UNNotificationAction actionWithIdentifier:@"decline" title:@"Decline"
+		options:UNNotificationActionOptionDestructive];
+	return [NSSet setWithObjects:category(@"message", @[reply, read]),
+		category(@"read", @[read]), category(@"call", @[answer, decline]), nil];
+}
+
+} // namespace
+
+@interface SZChatAlerts : NSObject<UNUserNotificationCenterDelegate>
 - (instancetype)initWithWindow:(ChatWindow *)window;
-- (void)ring;
+- (void)post:(NSString *)token content:(const QJsonObject &)info;
+- (void)withdraw:(NSString *)token;
 - (void)stop;
 @end
 
-@implementation SZCallAlerts {
+@implementation SZChatAlerts {
 	QPointer<ChatWindow> _window;
-	NSString *_token;
+	NSMutableSet<NSString *> *_active;
+	UNUserNotificationCenter *_center;
 }
 
 - (instancetype)initWithWindow:(ChatWindow *)window {
 	self = [super init];
 	if (self) {
 		_window = window;
+		_active = [NSMutableSet set];
 		[NSAppleEventManager.sharedAppleEventManager setEventHandler:self
 			andSelector:@selector(reopen:reply:)
 			forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
-		const auto center = UNUserNotificationCenter.currentNotificationCenter;
-		center.delegate = self;
-		[center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+		_center = UNUserNotificationCenter.currentNotificationCenter;
+		_center.delegate = self;
+		// Previous processes' route tokens cannot identify this session.
+		[_center removeAllPendingNotificationRequests];
+		[_center removeAllDeliveredNotifications];
+		[_center setNotificationCategories:categories()];
+		[_center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
 			completionHandler:^(BOOL granted, NSError *error) {
-				if (error) qWarning("Unable to request call notifications (%ld).", long(error.code));
+				if (error) qWarning("Unable to request notifications (%ld).", long(error.code));
 			}];
 	}
 	return self;
@@ -40,50 +72,72 @@
 	if (_window) _window->reopen();
 }
 
-- (void)removeAlert:(NSString *)token {
-	const auto center = UNUserNotificationCenter.currentNotificationCenter;
-	[center removePendingNotificationRequestsWithIdentifiers:@[token]];
-	[center removeDeliveredNotificationsWithIdentifiers:@[token]];
+- (void)withdraw:(NSString *)token {
+	[_active removeObject:token];
+	[_center removePendingNotificationRequestsWithIdentifiers:@[token]];
+	[_center removeDeliveredNotificationsWithIdentifiers:@[token]];
 }
 
 - (void)stop {
-	if (!_token) return;
-	[self removeAlert:_token];
-	_token = nil;
+	for (NSString *token in _active.allObjects) [self withdraw:token];
+	if (_center.delegate == self) _center.delegate = nil;
 }
 
-- (void)ring {
-	if (_token) return;
-	NSString *token = _token = NSUUID.UUID.UUIDString;
+- (void)post:(NSString *)token content:(const QJsonObject &)info {
+	if ([_active containsObject:token]) return;
+	[_active addObject:token];
 	const auto content = [UNMutableNotificationContent new];
-	content.title = @"Incoming call";
-	content.body = @"Open SZ Chat to answer or decline.";
-	// Use the notification sound path so macOS can honor Focus and mute.
-	content.sound = UNNotificationSound.defaultSound;
+	content.title = info.value("title").toString().toNSString();
+	content.body = info.value("body").toString().toNSString();
+	content.threadIdentifier = info.value("group").toString().toNSString();
+	content.categoryIdentifier = info.value("category").toString().toNSString();
+	if (info.value("kind") != "missed") {
+		content.sound = [UNNotificationSound soundNamed:info.value("kind") == "call"
+			? @"call_incoming.caf" : @"msg_incoming.caf"];
+	}
+	// Telegram renders the userpic into a temporary attachment. Keep it
+	// private and alive until the notification center takes its copy.
+	const auto temp = std::make_shared<QTemporaryDir>();
+	if (temp->isValid() && !info.value("title").toString().isEmpty()) {
+		ChatUi::Avatar avatar(info.value("avatar").toObject(), info.value("title").toString(), 96);
+		const auto path = temp->filePath("avatar.png");
+		if (avatar.grab().save(path, "PNG")) {
+			const auto photo = [UNNotificationAttachment attachmentWithIdentifier:@"userpic"
+				URL:[NSURL fileURLWithPath:path.toNSString()] options:nil error:nullptr];
+			if (photo) content.attachments = @[photo];
+		}
+	}
 	const auto request = [UNNotificationRequest requestWithIdentifier:token content:content trigger:nil];
-	[UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:request
-		withCompletionHandler:^(NSError *error) {
-			if (error) qWarning("Unable to post call notification (%ld).", long(error.code));
-			dispatch_async(dispatch_get_main_queue(), ^{
-				// Cancellation may have raced with delivery to Notification Center.
-				if (![self->_token isEqual:token]) [self removeAlert:token];
-			});
-		}];
+	__weak SZChatAlerts *weakSelf = self;
+	[_center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			(void)temp;
+			SZChatAlerts *owner = weakSelf;
+			if (!owner) return;
+			if (error) {
+				[owner->_active removeObject:token];
+				qWarning("Unable to post notification (%ld).", long(error.code));
+			}
+			// The user may have opened the chat or ended a call while
+			// macOS was still processing the asynchronous request.
+			if (![owner->_active containsObject:token]) [owner withdraw:token];
+		});
+	}];
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
 		willPresentNotification:(UNNotification *)notification
 		withCompletionHandler:(void (^)(UNNotificationPresentationOptions))complete {
 	dispatch_async(dispatch_get_main_queue(), ^{
-		if (![self->_token isEqual:notification.request.identifier]) {
+		if (!self->_window || ![self->_active containsObject:notification.request.identifier]) {
 			complete(UNNotificationPresentationOptionNone);
 			return;
 		}
-		// The active call panel is already a full visual alert.
-		complete(self->_window && self->_window->isActiveWindow() && self->_window->isVisible()
-				&& !self->_window->isMinimized()
-			? UNNotificationPresentationOptionSound
-			: UNNotificationPresentationOptionSound | UNNotificationPresentationOptionBanner);
+		const auto inPanel = [notification.request.content.categoryIdentifier isEqual:@"call"]
+			&& self->_window->isActiveWindow() && self->_window->isVisible() && !self->_window->isMinimized();
+		complete(inPanel ? UNNotificationPresentationOptionSound
+			: UNNotificationPresentationOptionSound | UNNotificationPresentationOptionBanner
+				| UNNotificationPresentationOptionList);
 	});
 }
 
@@ -91,9 +145,16 @@
 		didReceiveNotificationResponse:(UNNotificationResponse *)response
 		withCompletionHandler:(void (^)(void))complete {
 	dispatch_async(dispatch_get_main_queue(), ^{
-		if (self->_window && [self->_token isEqual:response.notification.request.identifier]
-				&& [response.actionIdentifier isEqual:UNNotificationDefaultActionIdentifier]) {
-			self->_window->reopen();
+		const auto token = response.notification.request.identifier;
+		if (self->_window && [self->_active containsObject:token]) {
+			const auto identifier = response.actionIdentifier;
+			const auto action = [identifier isEqual:UNNotificationDefaultActionIdentifier] ? @"open"
+				: [identifier isEqual:UNNotificationDismissActionIdentifier] ? @"dismiss" : identifier;
+			const auto text = [response isKindOfClass:UNTextInputNotificationResponse.class]
+				? ((UNTextInputNotificationResponse *)response).userText : @"";
+			[self withdraw:token];
+			self->_window->notificationAction(QString::fromNSString(token),
+				QString::fromNSString(action), QString::fromNSString(text));
 		}
 		complete();
 	});
@@ -103,10 +164,12 @@
 
 void InstallMacCallAlerts(ChatWindow *window) {
 	qApp->setQuitOnLastWindowClosed(false);
-	const auto alerts = [[SZCallAlerts alloc] initWithWindow:window];
-	QObject::connect(window, &ChatWindow::ringingChanged, window, [alerts](bool ringing) {
-		if (ringing) [alerts ring];
-		else [alerts stop];
+	const auto alerts = [[SZChatAlerts alloc] initWithWindow:window];
+	QObject::connect(window, &ChatWindow::postAlert, window, [alerts](QString token, QJsonObject info) {
+		[alerts post:token.toNSString() content:info];
+	});
+	QObject::connect(window, &ChatWindow::removeAlert, window, [alerts](QString token) {
+		[alerts withdraw:token.toNSString()];
 	});
 	QObject::connect(qApp, &QApplication::applicationStateChanged, window, [window](Qt::ApplicationState state) {
 		if (state == Qt::ApplicationActive && window->isHidden()) window->reopen();

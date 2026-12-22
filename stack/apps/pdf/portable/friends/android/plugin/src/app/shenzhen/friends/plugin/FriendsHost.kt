@@ -263,6 +263,7 @@ object FriendsHost : SZFriends.Listener {
             .put("embedded_helper", JSONObject.NULL)
             .put("capabilities", JSONArray(capabilities()).apply {
                 if (config.releaseHints) put("szchat.updates")
+                if (Notifications.presenter != null) put("szchat.notifications")
             })
             .put("open_formats", JSONArray(config.openFormats))
             .put("locale", "en")

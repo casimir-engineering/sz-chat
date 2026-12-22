@@ -48,7 +48,13 @@ internal class DirectCalls(
     override var call by mutableStateOf<DirectCall?>(null)
         private set
     var confirm by mutableStateOf<DialRequest?>(null)
-    var permission by mutableStateOf<DialRequest?>(null)
+    private var permissionRequest by mutableStateOf<DialRequest?>(null)
+    var permission: DialRequest?
+        get() = permissionRequest
+        set(value) {
+            permissionRequest = value
+            if (value?.incoming != null) BackgroundCalls.refresh()
+        }
     var error by mutableStateOf<String?>(null)
     override var muted by mutableStateOf(false)
         private set
@@ -153,6 +159,7 @@ internal class DirectCalls(
         if (permission !== target) return
         permission = null
         updateAvailability()
+        BackgroundCalls.refresh()
     }
 
     fun setListening(value: Boolean) {
@@ -186,7 +193,9 @@ internal class DirectCalls(
     private fun install(next: DirectCall?) {
         val before = call
         if (next == null) {
+            val missed = before?.takeIf { it.phase == Phase.Incoming && !busy && permission == null }
             if (call != null || busy) reset()
+            missed?.let(BackgroundCalls::missed)
             endedBeforeAnswer(before)?.let { error = it }
             return
         }

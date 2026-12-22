@@ -101,6 +101,31 @@ struct UpdateTests {
         } catch UpdateFailure.invalid {}
         precondition(!FileManager.default.fileExists(atPath: archive.path))
         print("Verified pinned manifest and archive tag, 416 and invalid 206 recovery, bounded retries")
+        func local(_ path: String) -> URL { URL(string: path, relativeTo: base)!.absoluteURL }
+        let mirrors = [local("/mirror-redirect/"), local("/mirror/")]
+        let partial = MacUpdateFeed(base: local("/partial/"), key: key, relays: mirrors)
+        let (same, original) = try await partial.latest(minimum: 31)
+        precondition(same.sha256 == release.sha256 && original.path.hasPrefix("/partial/"))
+        _ = try await partial.download(same, from: original, to: fixtures) { _ in }
+        try release.checkFile(archive)
+        for path in ["/blocked/", "/portal/"] {
+            let fallback = MacUpdateFeed(base: local(path), key: key, relays: mirrors)
+            let (offer, url) = try await fallback.latest(minimum: 32)
+            precondition(offer.sha256 == release.sha256 && url.path == "/mirror/builds/32/SZChat-macos-arm64.zip")
+            try Data("junk".utf8).write(to: archive)
+            _ = try await fallback.download(offer, from: url, to: fixtures) { _ in }
+            try release.checkFile(archive)
+        }
+        let untrusted = MacUpdateFeed(base: local("/blocked/"), key: prod.key, relays: mirrors)
+        do {
+            _ = try await untrusted.latest()
+            fatalError("Accepted an unsigned mirror")
+        } catch UpdateFailure.invalid {}
+        do {
+            _ = try await partial.latest(minimum: 33)
+            fatalError("Accepted a stale mirror")
+        } catch UpdateFailure.invalid {}
+        print("Verified blocked GitHub, captive portal, exact mirror paths, cross-source resume, signature and rollback guards")
         let damaged = root.appendingPathComponent("bad.zip")
         try Data("damaged".utf8).write(to: damaged)
         refused { try release.checkFile(damaged) }

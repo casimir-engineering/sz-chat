@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QJsonObject>
 #include <QtWidgets/QMainWindow>
 #include <memory>
 
@@ -13,9 +14,12 @@ public:
 	~ChatWindow() override;
 
 	void reopen();
+	void notificationAction(QString token, QString action, QString text = {});
 
 Q_SIGNALS:
 	void ringingChanged(bool ringing);
+	void postAlert(QString token, QJsonObject content);
+	void removeAlert(QString token);
 
 protected:
 	void closeEvent(QCloseEvent *event) override;

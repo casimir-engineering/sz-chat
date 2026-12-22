@@ -24,6 +24,8 @@ public:
 Q_SIGNALS:
 	void ready(QJsonObject welcome);
 	void closing();
+	void notification(QJsonObject request);
+	void withdrawal(QString thread);
 	void disconnected(QString reason);
 	void snapshot(QString token, QString view, QJsonObject data);
 	void reply(QString id, bool ok, QJsonObject result, QJsonObject error);

@@ -52,12 +52,40 @@ def fixture(parent, number):
 
 
 ranges = []
+mirror_ranges = []
+unexpected = []
 
 
 class InterruptOnce(GitHubHandler):
     def do_GET(self):
         name = self.path.rsplit("/", 1)[-1]
         tagged = self.server.release_path + "/download/"
+        if self.headers.get("Cookie") or self.headers.get("Authorization"):
+            unexpected.append("credentials")
+        if self.path.startswith("/blocked/"):
+            return self.empty(403)
+        if self.path.startswith("/portal/"):
+            self.send_head(200, {"Content-Length": 6})
+            self.wfile.write(b"<html>")
+            return
+        if self.path.startswith("/mirror-redirect/"):
+            return self.empty(302, Location=tagged + "forbidden/" + name)
+        if self.path.startswith(tagged + "forbidden/"):
+            unexpected.append("relay redirect")
+            return self.empty(403)
+        if self.path.startswith(("/partial/", "/mirror/")):
+            if self.path.startswith("/mirror/") and self.path not in (
+                "/mirror/latest/SZChat-macos-arm64.json", "/mirror/builds/32/SZChat-macos-arm64.zip"
+            ):
+                unexpected.append("mirror URL")
+                return self.empty(404)
+            if name.endswith(".zip"):
+                offset = self.headers.get("Range")
+                mirror_ranges.append((self.path.split("/")[1], offset))
+                if self.path.startswith("/partial/") and offset.startswith("bytes=4194304-"):
+                    return self.empty(503)
+            self.path = "/_github_asset/release-32/" + name
+            return super().do_GET()
         if self.path.startswith("/changed-tag/"):
             return self.empty(302, Location=tagged + "redirect/" + name)
         if self.path.startswith(tagged + "redirect/"):
@@ -101,5 +129,9 @@ with tempfile.TemporaryDirectory(prefix="szchat-mac-update-") as tmp:
             sp.run([root / "test", root, base], timeout=60, check=True)
             assert len(ranges) == 9 and ranges[1] == ranges[2] and ranges[2].startswith("bytes=4194304-"), ranges
             assert ranges[3:] == ["bytes=4-4194307", None] * 3, ranges
+            assert not unexpected, unexpected
+            assert [root for root, _ in mirror_ranges[:3]] == ["partial", "partial", "mirror"], mirror_ranges
+            assert mirror_ranges[1][1] == mirror_ranges[2][1] and mirror_ranges[1][1].startswith("bytes=4194304-")
+            assert mirror_ranges[3][1].startswith("bytes=4-") and mirror_ranges[5][1].startswith("bytes=0-")
         finally:
             server.shutdown()

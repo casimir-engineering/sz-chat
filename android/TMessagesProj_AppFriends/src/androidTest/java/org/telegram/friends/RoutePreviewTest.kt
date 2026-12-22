@@ -30,6 +30,7 @@ import org.json.JSONObject
 // instrumentation APK, separate from the application and the real Friends store.
 class RoutePreviewTest : Instrumentation() {
     private var hold = false
+    private var notificationsOnly = false
     private var composerOnly = false
     private var routesOnly = false
     private lateinit var screen: MainActivity
@@ -51,6 +52,7 @@ class RoutePreviewTest : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         hold = arguments?.getString("hold") == "true"
+        notificationsOnly = arguments?.getString("notifications") == "true"
         composerOnly = arguments?.getString("composer") == "true"
         routesOnly = arguments?.getString("routes") == "true"
         start()
@@ -644,8 +646,8 @@ class RoutePreviewTest : Instrumentation() {
             check(FriendsHome.isolated(targetContext))
             check(FriendsHome.role(targetContext) == FriendsHome.Role.Standalone)
             check(SZFriends.role() == "standalone")
-            verifyOfflineNative()
-            runVideoFilterTest()
+            if (!notificationsOnly) verifyOfflineNative()
+            if (!notificationsOnly) runVideoFilterTest()
             check(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
             val dirs = java.util.concurrent.CompletableFuture<JSONObject>()
             SZFriends.command("dirs", JSONObject()) { data, _ -> dirs.complete(JSONObject(data!!)) }
@@ -666,15 +668,19 @@ class RoutePreviewTest : Instrumentation() {
             val request = Request(secret, "message", "messages", secret, secret, secret, null, secret,
                 ReplyLabels(secret, secret, secret), silent = true)
             check(Notifications.post(targetContext, request)) { "Grant notifications on the disposable emulator first" }
-            SystemClock.sleep(300)
-            val post = manager.activeNotifications.first { it.notification.extras.getString(Notification.EXTRA_TEXT) == "New activity" }
-            check(post.tag != secret && post.notification.group != secret)
-            check(!post.notification.extras.toString().contains(secret))
-            check(post.notification.actions.isNullOrEmpty())
-            check(post.notification.visibility == Notification.VISIBILITY_SECRET)
+            SystemClock.sleep(600)
+            val post = manager.activeNotifications.first { it.notification.channelId == "szchat.messages" }
+            check(post.tag != secret && post.notification.group != "szchat.dialogs")
+            check(post.notification.extras.toString().contains(secret))
+            check(!post.notification.publicVersion.extras.toString().contains(secret))
+            check(post.notification.actions.map { it.title.toString() }.containsAll(listOf("Reply", "Mark as read")))
+            check(post.notification.visibility == Notification.VISIBILITY_PRIVATE)
             check(post.notification.flags and Notification.FLAG_LOCAL_ONLY != 0)
             Notifications.withdraw(targetContext, secret)
+            SystemClock.sleep(350)
+            check(manager.activeNotifications.none { it.tag == post.tag })
             checkIncomingNotifications(targetContext)
+            if (notificationsOnly) return@runCatching
             val vault = ChatVault(targetContext, "local-test")
             val draft = Draft(secret)
             vault.write(ChatIndex().edit("contact", draft).pin("contact"))
@@ -773,7 +779,7 @@ class RoutePreviewTest : Instrumentation() {
             if (hold) SystemClock.sleep(7000)
         }
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
-            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: if (routesOnly) "LAN, direct internet and Bluetooth glyph pixels verified for carrying, idle and discovered routes" else if (composerOnly) "Composer focus, keyboard, rapid sends and delayed messages verified" else "Private handoffs, notifications, encrypted drafts, theme controls, navigation, Nearby request controls, group and call UI fixtures, AVC decoding, per-source viewing consent, video controls and six routes, native call idle and native groups verified")
+            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: if (notificationsOnly) "Private message and call notification checks passed" else if (routesOnly) "LAN, direct internet and Bluetooth glyph pixels verified for carrying, idle and discovered routes" else if (composerOnly) "Composer focus, keyboard, rapid sends and delayed messages verified" else "Private handoffs, notifications, encrypted drafts, theme controls, navigation, Nearby request controls, group and call UI fixtures, AVC decoding, per-source viewing consent, video controls and six routes, native call idle and native groups verified")
         })
     }
 }

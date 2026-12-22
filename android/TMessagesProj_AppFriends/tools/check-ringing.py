@@ -44,7 +44,8 @@ def locked(d, covered=False):
 
 
 def idle(d):
-    return "types=0x40000000 " in service(d) and "id=5379 " not in notification(d)
+    status = service(d)
+    return "foregroundId=5378" in status and "types=0x40000000 " in status and "id=5379 " not in notification(d)
 
 
 def no_capture(d):
@@ -62,18 +63,21 @@ def ring(a, b):
     elapsed = time.monotonic() - start
     record = notification(b)
     assert all(s in record for s in ("incoming-calls", "category=call", "importance=4", "INSISTENT", "actions=2")), record
-    assert "types=0x40000000 " in service(b)
+    status = service(b)
+    assert "foregroundId=5378" in status and "types=0x40000000 " in status
     no_capture(b)
     print("PASS Android ringtone, no capture, observed after %.2fs" % elapsed, flush=True)
 
 
-def shade(b, button):
+def shade(b, button, caller=None):
     b.shell("cmd statusbar expand-notifications")
     time.sleep(.6)
     nodes = b.screen()
     # Android decorates CallStyle actions with icons and Unicode bidi controls.
     controls = {s: next((n for n in nodes if s in n["text"]), None) for s in ("Decline", "Answer")}
     assert all(controls.values()), "missing call actions"
+    if caller is not None:
+        assert any(caller in n["text"] + n["content-desc"] for n in nodes), "missing caller name"
     b.shell(tap(controls[button]))
 
 
@@ -119,12 +123,12 @@ def background(a, b):
     assert APP not in focus(b)
     ring(a, b)
     assert APP not in focus(b)
-    shade(b, "Decline")
+    shade(b, "Decline", a.name)
     b.shell("cmd statusbar collapse")
     ended(a, b, False, declined=True)
     print("PASS notification decline without opening app", flush=True)
     ring(a, b)
-    shade(b, "Answer")
+    shade(b, "Answer", a.name)
     connected(a, b, False)
     a.press("End call")
     ended(a, b, False)

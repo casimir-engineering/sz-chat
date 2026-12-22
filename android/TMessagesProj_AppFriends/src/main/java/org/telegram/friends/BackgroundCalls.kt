@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.home.HomeService
 import app.shenzhen.friends.plugin.FriendsHost
+import app.shenzhen.friends.notify.Notifications
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -51,7 +52,7 @@ internal object BackgroundCalls {
     private var service: CallService? = null
     private var key: CallKey? = null
     private var token by mutableStateOf<String?>(null)
-    private var ringing = false
+    private var ringingToken: String? = null
     var client by mutableStateOf<DirectCalls?>(null)
         private set
 
@@ -122,6 +123,13 @@ internal object BackgroundCalls {
     fun matches(token: String): Boolean =
         token == this.token && key != null && client?.call?.key == key
 
+    fun missed(call: DirectCall) {
+        if (::app.isInitialized && key == call.key) {
+            refresh()
+            IncomingNotifications.missed(app, call)
+        }
+    }
+
     private val listening get() = monitor && (client != null || reconnect != null)
 
     // A transient helper restart must not strand a background listener. Stop
@@ -141,30 +149,32 @@ internal object BackgroundCalls {
         if (!::app.isInitialized) return
         val calls = client
         val call = calls?.call
-        val incoming = call?.phase == Phase.Incoming
-        val active = call != null && !incoming
-        if (!active && calls?.busy != true) microphone = false
-        if (ringing && (call?.key != key || !incoming || calls?.busy == true)) {
-            IncomingNotifications.cancel(app)
-            ringing = false
-        }
+        if ((call == null || call.phase == Phase.Incoming) && calls?.busy != true) microphone = false
         if (key != call?.key) {
             key = call?.key
             token = key?.let { UUID.randomUUID().toString() }
         }
-        if (call != null && incoming && calls?.busy == false && !ringing) {
-            ringing = true
-            IncomingNotifications.show(app, requireNotNull(token), call.key.conference)
+        val alert = call?.takeUnless { it.phase == Phase.Incoming &&
+            (calls?.busy == true || calls?.permission != null || !IncomingNotifications.canNotify(app)) }
+        val alertToken = token.takeIf { alert != null }
+        val ringToken = alertToken.takeIf { alert?.phase == Phase.Incoming }
+        if (ringingToken != ringToken) {
+            if (ringingToken != null) IncomingNotifications.cancel(app)
+            ringingToken = ringToken?.takeIf {
+                IncomingNotifications.show(app, it, requireNotNull(alert), fullScreen = resumed.isEmpty())
+            }
         }
+        val ongoing = alert?.takeUnless { it.phase == Phase.Incoming }
         val current = service
         if (!listening && !microphone) {
             current?.let { detach(it); it.finish() }
         } else if (current != null) {
-            if (!current.promote(listening, microphone, token.takeIf { active }, call?.key?.conference == true)) {
+            if (!current.promote(listening, microphone, alertToken.takeIf { ongoing != null },
+                    ongoing, calls?.startedAt)) {
                 // A while-in-use grant can be lost between an answer tap and Android's
                 // service callback. Preserve the listener without claiming microphone access.
                 microphone = false
-                if (!listening || !current.promote(true, false, null, false)) {
+                if (!listening || !current.promote(true, false, null, null, null)) {
                     detach(current)
                     current.finish()
                     return
@@ -188,7 +198,8 @@ internal object BackgroundCalls {
         if (action == IncomingNotifications.DECLINE || action == IncomingNotifications.END) {
             val current = client
             val fresh = matches(intent?.getStringExtra(IncomingNotifications.TOKEN).orEmpty())
-            if (current != null && canEndFromNotification(action, fresh, current.call?.phase, current.busy)) {
+            if (current != null && canEndFromNotification(action, fresh, current.call?.phase,
+                    current.busy || current.permission != null)) {
                 current.end()
             }
             return service === sender
@@ -205,6 +216,7 @@ internal object BackgroundCalls {
         service = sender
         refresh()
         if (service !== sender) return false
+        Notifications.hostService(sender, true)
         HomeService.Presence.callService(true)
         if (intent == null && reconnect != null) FriendsHost.startForCallService()
         return true
@@ -213,6 +225,7 @@ internal object BackgroundCalls {
     fun detach(sender: CallService) {
         if (service !== sender) return
         service = null
+        Notifications.hostService(sender, false)
         HomeService.Presence.callService(false)
         client?.setListening(false)
         client?.setMicrophoneService(false)
@@ -221,7 +234,8 @@ internal object BackgroundCalls {
 
 class CallService : Service() {
     private data class Status(
-        val listening: Boolean, val microphone: Boolean, val token: String?, val connecting: Boolean,
+        val listening: Boolean, val microphone: Boolean, val token: String?, val phase: Phase?,
+        val name: String?, val hostName: String?, val group: Boolean, val startedAt: Long?, val connecting: Boolean,
     )
     private var status: Status? = null
     private var owner: DirectCalls? = null
@@ -238,15 +252,26 @@ class CallService : Service() {
         return if (status?.listening == true) START_STICKY else START_NOT_STICKY
     }
 
-    internal fun promote(listening: Boolean, microphone: Boolean, token: String?, group: Boolean): Boolean {
+    internal fun promote(
+        listening: Boolean, microphone: Boolean, token: String?, call: DirectCall?,
+        startedAt: Long?,
+    ): Boolean {
         val connecting = BackgroundCalls.client == null || (microphone && token == null)
-        val next = Status(listening, microphone, token, connecting)
-        if (status == next) return true
+        val next = Status(listening, microphone, token, call?.phase, call?.name, call?.hostName,
+            call?.key?.conference == true, startedAt, connecting)
+        val previous = status
+        if (previous == next) return true
         val types = callServiceTypes(Build.VERSION.SDK_INT, listening, microphone)
         return try {
-            val notification = if (token == null) IncomingNotifications.ongoing(this, connecting)
-                else IncomingNotifications.active(this, token, group)
-            startForeground(IncomingNotifications.SERVICE_ID, notification, types)
+            val notification = if (token == null || call == null) IncomingNotifications.ongoing(this, connecting)
+                else IncomingNotifications.active(this, token, call, startedAt)
+            if (previous == null || previous.listening != listening || previous.microphone != microphone) {
+                startForeground(IncomingNotifications.SERVICE_ID, notification, types)
+            } else {
+                // The background listener must remain foreground. Restarting it from a
+                // background callback can be refused by Android, leaving calls unreachable.
+                IncomingNotifications.updateStatus(this, notification)
+            }
             status = next
             true
         } catch (e: Exception) {

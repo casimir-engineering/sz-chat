@@ -11,6 +11,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.Uri
+import android.os.SystemClock
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -18,6 +20,8 @@ import androidx.core.app.Person
 internal object IncomingNotifications {
     const val SERVICE_ID = 5378
     private const val RING_ID = 5379
+    const val MISSED_ID = 5380
+    private const val MISSED_CHANNEL = "missed-calls"
     const val INCOMING_CHANNEL = "incoming-calls"
     private const val SERVICE_CHANNEL = "call-service"
     const val VIEW = "app.shenzhen.messenger.VIEW_CALL"
@@ -44,6 +48,11 @@ internal object IncomingNotifications {
                 setShowBadge(false)
             })
         }
+        if (system.getNotificationChannel(MISSED_CHANNEL) == null) {
+            system.createNotificationChannel(NotificationChannel(
+                MISSED_CHANNEL, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT
+            ))
+        }
         if (system.getNotificationChannel(SERVICE_CHANNEL) == null) {
             system.createNotificationChannel(NotificationChannel(
                 SERVICE_CHANNEL, "Call status", NotificationManager.IMPORTANCE_LOW
@@ -59,105 +68,179 @@ internal object IncomingNotifications {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return false
-        val system = manager(context)
-        return system.areNotificationsEnabled() &&
-            system.getNotificationChannel(INCOMING_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+        return manager(context).areNotificationsEnabled() &&
+            manager(context).getNotificationChannel(INCOMING_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun canFullScreen(context: Context) =
         Build.VERSION.SDK_INT < 34 || manager(context).canUseFullScreenIntent()
 
-    // Never update the extras of an old Answer button to refer to a new call.
-    // The receiving component also checks the token against the live call.
-    private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
+    private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+
+    private fun actionIntent(intent: Intent, token: String, action: String) = intent.setAction(action)
+        // Intent identity includes the call, so updating a new notification cannot rebind an old button.
+        .setData(Uri.fromParts("szchat-call", token, null)).putExtra(TOKEN, token)
 
     private fun open(context: Context, token: String, action: String) = PendingIntent.getActivity(
-        context, RING_ID, Intent(context, IncomingCallActivity::class.java)
-            .setAction(action).putExtra(TOKEN, token)
+        context, RING_ID, actionIntent(Intent(context, IncomingCallActivity::class.java), token, action)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), FLAGS
     )
 
     private fun stop(context: Context, token: String, action: String) = PendingIntent.getService(
-        context, RING_ID, Intent(context, CallService::class.java).setAction(action).putExtra(TOKEN, token), FLAGS
+        context, RING_ID, actionIntent(Intent(context, CallService::class.java), token, action), FLAGS
     )
 
-    // No contact, account, message or conference identifiers in system UI or on a wearable.
-    private fun caller(group: Boolean) = Person.Builder().setName(if (group) "Group call" else "Voice call").build()
+    private fun openInbox(context: Context) = PendingIntent.getActivity(context, SERVICE_ID,
+        Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    private fun callType(call: DirectCall) = if (call.key.conference) "group call" else "voice call"
+
+    private fun caller(call: DirectCall): String =
+        sequenceOf(call.name, call.hostName).map { it.filterNot(Char::isISOControl).trim() }
+            .firstOrNull { it.isNotEmpty() } ?: if (call.key.conference) "Group call" else "Unknown caller"
 
     private fun base(context: Context, channel: String) = NotificationCompat.Builder(context, channel)
         .setSmallIcon(R.drawable.msg_calls)
-        .setOngoing(true)
         .setLocalOnly(true)
         .setAllowSystemGeneratedContextualActions(false)
-        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
 
-    private fun incoming(context: Context, token: String, group: Boolean, fullScreen: Boolean): Notification {
+    private fun redacted(
+        context: Context, channel: String, title: String, intent: PendingIntent, ongoing: Boolean,
+    ): NotificationCompat.Builder = base(context, channel)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setCategory(NotificationCompat.CATEGORY_CALL)
+        .setContentTitle(title)
+        .setContentIntent(intent)
+        .setOngoing(ongoing)
+        .setShowWhen(!ongoing)
+
+    private fun incoming(
+        context: Context, token: String, call: DirectCall, fullScreen: Boolean, callStyle: Boolean,
+    ): Notification {
         val view = open(context, token, VIEW)
         val answer = open(context, token, ANSWER)
         val decline = stop(context, token, DECLINE)
+        val label = "Incoming ${callType(call)}"
+        val public = redacted(context, INCOMING_CHANNEL, label, view, ongoing = true)
+            .addAction(R.drawable.msg_endcall, "Decline", decline)
+            .addAction(R.drawable.msg_calls, "Answer", answer).build()
         val builder = base(context, INCOMING_CHANNEL)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setContentTitle(if (group) "Incoming group call" else "Incoming voice call")
+            .setContentTitle(caller(call))
+            .setContentText(label)
             .setContentIntent(view)
-            .setTimeoutAfter(30_000) // Fail closed if the listener process dies mid-ring.
-        if (fullScreen) {
-            builder.setFullScreenIntent(view, true)
-                .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller(group), decline, answer))
+            .setPublicVersion(public)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setTimeoutAfter(30_000)
+        if (fullScreen) builder.setFullScreenIntent(view, true)
+        if (callStyle && Build.VERSION.SDK_INT >= 31) {
+            builder.setStyle(NotificationCompat.CallStyle.forIncomingCall(
+                Person.Builder().setName(caller(call)).build(), decline, answer
+            ))
         } else {
-            // Android rejects standalone CallStyle without a full-screen intent.
             builder.addAction(R.drawable.msg_endcall, "Decline", decline)
                 .addAction(R.drawable.msg_calls, "Answer", answer)
         }
-        // The system handles channel settings, ring volume, vibration and Do Not Disturb.
-        // Removing this notification also stops the ringtone.
+        // Use Android's ringtone, vibration, channel settings and Do Not Disturb policy.
         return builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
     }
 
-    @SuppressLint("MissingPermission") // Checked in canNotify. Revocation can race with notify.
-    fun show(context: Context, token: String, group: Boolean): Boolean {
+    @SuppressLint("MissingPermission")
+    fun show(context: Context, token: String, call: DirectCall, fullScreen: Boolean): Boolean {
         ensureChannels(context)
         if (!canNotify(context)) return false
-        val system = manager(context)
-        return postIncoming(context, token, group) { system.notify(RING_ID, it) }
+        return postIncoming(context, token, call, fullScreen) { manager(context).notify(RING_ID, it) }
     }
 
-    internal fun postIncoming(context: Context, token: String, group: Boolean, post: (Notification) -> Unit): Boolean {
-        fun attempt(fullScreen: Boolean): Boolean = try {
-            post(incoming(context, token, group, fullScreen))
+    internal fun postIncoming(
+        context: Context, token: String, call: DirectCall, fullScreen: Boolean = true,
+        post: (Notification) -> Unit,
+    ): Boolean {
+        fun attempt(wake: Boolean, callStyle: Boolean): Boolean = try {
+            post(incoming(context, token, call, wake, callStyle))
             true
         } catch (_: SecurityException) {
             false
         } catch (_: IllegalArgumentException) {
             false
         }
-        // Android 14+ turns a denied full-screen request into an extended heads-up
-        // alert, including on a sleeping display. Let System UI make that choice.
-        // Only retry with ordinary actions if the platform rejects the notification.
-        return attempt(fullScreen = true) || attempt(fullScreen = false)
+        // A device without full-screen access can show Android's heads-up fallback.
+        return attempt(fullScreen, callStyle = fullScreen) ||
+            (fullScreen && attempt(wake = false, callStyle = false))
     }
 
     fun cancel(context: Context) = manager(context).cancel(RING_ID)
 
+    @SuppressLint("MissingPermission")
+    fun updateStatus(context: Context, notification: Notification) {
+        manager(context).notify(SERVICE_ID, notification)
+    }
+
     private fun status(context: Context): NotificationCompat.Builder {
         ensureChannels(context)
         return base(context, SERVICE_CHANNEL)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
     }
 
     fun ongoing(context: Context, connecting: Boolean = false): Notification = status(context)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setContentTitle(if (connecting) "Connecting…" else "Ready for calls")
-        .setContentIntent(PendingIntent.getActivity(context, SERVICE_ID,
-            Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        .setContentTitle(if (connecting) "Connecting for calls…" else "Background calls")
+        .setContentIntent(openInbox(context))
         .setVisibility(NotificationCompat.VISIBILITY_SECRET)
         .build()
 
-    fun active(context: Context, token: String, group: Boolean): Notification = status(context)
-        .setCategory(NotificationCompat.CATEGORY_CALL)
-        .setContentIntent(open(context, token, VIEW))
-        .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller(group), stop(context, token, END)))
-        .build()
+    fun active(context: Context, token: String, call: DirectCall, startedAt: Long?): Notification {
+        val view = open(context, token, VIEW)
+        val end = stop(context, token, END)
+        val label = if (call.phase == Phase.Outgoing) "Calling…" else "Ongoing ${callType(call)}"
+        val builder = status(context)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentTitle(caller(call))
+            .setContentText(label)
+            .setContentIntent(view)
+            .setPublicVersion(redacted(context, SERVICE_CHANNEL, label, view, ongoing = true)
+                .addAction(R.drawable.msg_endcall, "End call", end).build())
+        if (startedAt != null) {
+            builder.setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - startedAt))
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setStyle(NotificationCompat.CallStyle.forOngoingCall(
+                Person.Builder().setName(caller(call)).build(), end
+            ))
+        } else builder.addAction(R.drawable.msg_endcall, "End call", end)
+        return builder.build()
+    }
+
+    @SuppressLint("MissingPermission")
+    fun missed(context: Context, call: DirectCall) {
+        ensureChannels(context)
+        if (!manager(context).areNotificationsEnabled()) return
+        val title = "Missed ${callType(call)}"
+        val tag = MessageNotifications.callTag(call)
+        val inbox = MessageNotifications.openChat(context, tag)
+        val notification = base(context, MISSED_CHANNEL)
+            .setCategory(Notification.CATEGORY_MISSED_CALL)
+            .setContentTitle(title)
+            .setContentText(caller(call))
+            .setContentIntent(inbox)
+            .setAutoCancel(true)
+            .setPublicVersion(redacted(context, MISSED_CHANNEL, title, inbox, ongoing = false).build())
+            .build()
+        try {
+            manager(context).notify(tag, MISSED_ID, notification)
+        } catch (_: SecurityException) {
+            // Permission may have been revoked as the call ended.
+        }
+    }
 }

@@ -50,6 +50,7 @@ void ChatWindow::State::open(
 	filling = false;
 	refreshComposer();
 	pages->setCurrentWidget(thread);
+	focusAlerts();
 	refreshList();
 	updateDial();
 	chatToken = grouped

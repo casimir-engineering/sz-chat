@@ -87,8 +87,8 @@ class Phone:
     def start(self):
         self.shell("am start -W -n " + ACTIVITY)
 
-    def setup(self):
-        assert "Success" in self.adb("install", "--no-incremental", str(APK))
+    def setup(self, apk=APK):
+        assert "Success" in self.adb("install", "--no-incremental", str(apk))
         for p in ["POST_NOTIFICATIONS", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE"]:
             self.shell(f"pm grant {APP} android.permission.{p}")
         self.shell("settings put secure show_ime_with_hard_keyboard 1; settings put system screen_off_timeout 1800000")
@@ -127,6 +127,9 @@ def inbox(d):
     # an idempotent tab selection, never an invitation or a message.
     d.press("Chats")
     state = d.screen()
+    if find(state, "Direct voice call") and find(state, "Back"):
+        d.shell(tap(find(state, "Back")))
+        state = d.screen()
     if find(state, "Profile visibility") and find(state, "Chats"):
         d.shell(tap(find(state, "Chats")))
     d.wait("New message")
@@ -183,9 +186,9 @@ def prepare_wifi(phones):
     print("PASS virtual Wi-Fi", {d.serial: d.ip for d in phones}, flush=True)
 
 
-def pair(a, b, third=None):
+def pair(a, b, third=None, apk=APK):
     prepare_wifi([a, b, third] if third else [a, b])
-    both(Phone.setup, a, b)
+    both(lambda phone: phone.setup(apk), a, b)
     a.press("Invite " + b.name, 35)
     b.press("Accept " + a.name, 25)
     both(lambda d: d.press("Stop"), a, b)
@@ -193,8 +196,18 @@ def pair(a, b, third=None):
     def open_chat(d):
         # Navigate from the stable inbox. Nearby discoveries can change
         # order between an accessibility dump and a coordinate tap.
-        inbox(d)
-        d.press((b if d is a else a).name)
+        name = (b if d is a else a).name
+        nodes = d.screen()
+        if find(nodes, "Direct voice call") and find(nodes, name):
+            return
+        try:
+            inbox(d)
+        except AssertionError:
+            nodes = d.screen()
+            if find(nodes, "Direct voice call") and find(nodes, name):
+                return
+            raise
+        d.press(name)
         d.wait("Direct voice call")
 
     both(open_chat, a, b)
@@ -266,6 +279,9 @@ def make_group(a, b, c):
     time.sleep(.6)
     assert "mInputShown=true" in a.shell("dumpsys input_method")
     both(lambda d: d.press("Back"), a, b)
+    for phone in (a, b):
+        if find(phone.screen(), "New message") is None:
+            inbox(phone)
     a.wait("New message")
     assert "mInputShown=false" in a.shell("dumpsys input_method"), "Keyboard left open in inbox"
     a.press("Nearby")
@@ -273,6 +289,17 @@ def make_group(a, b, c):
     c.press("Accept " + a.name, 25)
     c.press("Stop")
     both(inbox, a, c)
+    create_group(a, b, c)
+    b.press("Message")
+    b.shell("input text HelloRoom")
+    b.press("Send to group")
+    both(lambda d: d.wait("HelloRoom"), a, c)
+    assert "mInputShown=true" in b.shell("dumpsys input_method")
+    b.shell("input keyevent BACK")
+    print("PASS guest message delivered to both peers with keyboard open", flush=True)
+
+
+def create_group(a, b, c):
     a.press("New message")
     a.press("New group")
     a.press("Group name")
@@ -289,13 +316,6 @@ def make_group(a, b, c):
 
     both(join, b, c)
     print("Created and joined LANRoom", flush=True)
-    b.press("Message")
-    b.shell("input text HelloRoom")
-    b.press("Send to group")
-    both(lambda d: d.wait("HelloRoom"), a, c)
-    assert "mInputShown=true" in b.shell("dumpsys input_method")
-    b.shell("input keyevent BACK")
-    print("PASS guest message delivered to both peers with keyboard open", flush=True)
 
 
 def group_call(a, b, c):

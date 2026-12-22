@@ -153,6 +153,7 @@ void ChatWindow::State::suspendCallVideo() {
 void ChatWindow::State::setRinging(bool value) {
 	if (ringing == value) return;
 	ringing = value;
+	if (!value) finishRing(false);
 	Q_EMIT w->ringingChanged(value);
 	if (value) QApplication::alert(w, 3000);
 }
@@ -176,7 +177,11 @@ void ChatWindow::State::updateCalls(const QJsonObject &state) {
 		: tr("Sharing screen · SZ Chat");
 	if (w->windowTitle() != title) w->setWindowTitle(title);
 	const auto incoming = phase == u"incoming";
-	if (!incoming || key.isEmpty() || flag(state, "busy")) setRinging(false);
+	if (ringing && (!incoming || key != currentCall || flag(state, "busy"))) {
+		if (flag(state, "available") && !flag(state, "busy")
+			&& (phase == u"idle" || (incoming && key != currentCall))) finishRing(true);
+		setRinging(false);
+	}
 	if (!key.isEmpty() && (phase == u"active" || phase == u"outgoing" || incoming)) {
 		const auto changed = key != currentCall;
 		currentCall = key;
@@ -194,7 +199,19 @@ void ChatWindow::State::updateCalls(const QJsonObject &state) {
 		if (changed || (compact && !call->canCollapse())) {
 			showCall(true);
 		}
-		if (incoming && !flag(state, "busy")) setRinging(true);
+		if (incoming && !flag(state, "busy") && !ringing) {
+			setRinging(true);
+			const auto groupCall = flag(state, "conference");
+			const auto target = (groupCall ? u"group:"_q : QString()) + str(state, "conversation_id");
+			const auto name = str(display, "name");
+			const auto caller = str(state, "host_name");
+			incomingAlert({
+				{ "kind", "call" }, { "key", "call:" + key }, { "call", key },
+				{ "thread", target }, { "title", name },
+				{ "body", groupCall ? (caller.isEmpty() ? tr("Incoming group call") : tr("%1 is calling the group").arg(caller))
+					: tr("Incoming voice call") },
+			});
+		}
 		if (compact) updateStrip();
 	} else if (!currentCall.isEmpty()) {
 		currentCall.clear();

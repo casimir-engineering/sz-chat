@@ -92,15 +92,11 @@ suspend fun watchChat(id: String, highlight: String?, update: (String, JSONObjec
         subscription
     }
     try {
-        if ("notifications" in FriendsHost.helperCapabilities()) FriendsHost.call("set_focus", fields)
         awaitCancellation()
     } finally {
         withContext(NonCancellable) {
             FriendsHost.unwatch(sub)
             runCatching { FriendsHost.call("unsubscribe", JSONObject().put("subscription", sub)) }
-            if ("notifications" in FriendsHost.helperCapabilities()) {
-                runCatching { FriendsHost.call("set_focus", JSONObject().put("conversation_id", JSONObject.NULL)) }
-            }
         }
     }
 }

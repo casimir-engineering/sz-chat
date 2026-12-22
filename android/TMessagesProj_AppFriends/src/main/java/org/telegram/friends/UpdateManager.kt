@@ -167,11 +167,17 @@ internal object Updates {
         val context = currentCoroutineContext()
         return try {
             state.value = UpdateState("Checking…", busy = true)
-            val github = GitHubRelease()
-            val body = github.fetchRelease()
-            val next = Release.parse(body, BuildConfig.UPDATE_KEY)
+            val sources = updateSources()
             val highest = prefs.getInt("highest", 0)
-            if (highest > build && next.build < highest) throw UntrustedUpdate()
+            val old = runCatching { saved() }.getOrNull()
+            val (selected, body, next) = sources.firstVerified { source ->
+                context.ensureActive()
+                val raw = source.fetchRelease()
+                val signed = Release.parse(raw, BuildConfig.UPDATE_KEY)
+                if ((highest > build && signed.build < highest) ||
+                    (old?.build == signed.build && old.sha256 != signed.sha256)) throw UntrustedUpdate()
+                Triple(source, raw, signed)
+            }
             if (next.build <= build) {
                 prefs.edit().remove("manifest").remove("requested").putLong("checked", System.currentTimeMillis()).apply()
                 notices.cancel(NOTICE)
@@ -179,8 +185,6 @@ internal object Updates {
                 state.value = UpdateState("Up to date")
                 return false
             }
-            val old = runCatching { saved() }.getOrNull()
-            if (old?.build == next.build && old.sha256 != next.sha256) throw UntrustedUpdate()
             candidate = next
             val download = prefs.getInt("requested", 0) == next.build
             if (!download) prefs.edit().remove("requested").apply()
@@ -196,16 +200,27 @@ internal object Updates {
             if (!file.exists()) {
                 val part = File(folder, "${next.build}.part")
                 state.value = UpdateState("Downloading…", next, busy = true, progress = 0f)
-                next.download(github, part, { context.isActive && (download || auto.value) }) {
-                    state.value = UpdateState("Downloading…", next, busy = true, progress = it.toFloat() / next.size)
+                val downloads = listOf(selected) + sources.drop(1).filter { it !== selected }
+                downloads.firstVerified { source ->
+                    try {
+                        next.download(source, part, { context.isActive && (download || auto.value) }) {
+                            state.value = UpdateState("Downloading…", next, busy = true, progress = it.toFloat() / next.size)
+                        }
+                        context.ensureActive()
+                        if (!part.renameTo(staging)) throw IOException()
+                        state.value = UpdateState("Verifying…", next, busy = true)
+                        next.verify(app, staging)
+                    } catch (bad: UntrustedUpdate) {
+                        part.delete()
+                        staging.delete()
+                        throw bad
+                    }
                 }
-                context.ensureActive()
-                if (!part.renameTo(staging)) throw IOException()
+                if (!staging.renameTo(file)) throw IOException()
+            } else {
+                state.value = UpdateState("Verifying…", next, busy = true)
+                next.verify(app, file)
             }
-            state.value = UpdateState("Verifying…", next, busy = true)
-            val source = if (file.exists()) file else staging
-            next.verify(app, source)
-            if (source == staging && !staging.renameTo(file)) throw IOException()
             prefs.edit().remove("requested").apply()
             state.value = UpdateState("Ready to install", next, ready = true)
             if (prefs.getInt("notified", 0) != next.build) runCatching { notifyReady(next) }

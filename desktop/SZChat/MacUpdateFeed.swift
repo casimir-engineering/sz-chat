@@ -73,22 +73,31 @@ private final class UpdateTransport: NSObject, URLSessionDownloadDelegate {
 struct MacUpdateFeed: Sendable {
     let base: URL
     let key: Data
+    private let relays: [URL]
     private let session: URLSession
 
-    init(base: URL, key: Data) {
+    init(base: URL, key: Data, relays: [URL] = []) {
         self.base = base
         self.key = key
+        self.relays = relays
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 75
+        config.timeoutIntervalForRequest = 12
+        config.httpAdditionalHeaders = ["User-Agent": "SZChat-Updater"]
         self.session = URLSession(configuration: config, delegate: UpdateTransport(), delegateQueue: nil)
     }
 
     static let production = MacUpdateFeed(
         base: URL(string: "https://github.com/casimir-engineering/sz-chat/releases/latest/download/")!,
-        key: Data(base64Encoded: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw6/tX30nugT2QETh/Yifwnl21pIq8ots/CIJ135mHIR0J9jir6B1Ud4p3UdeNk9yKJKCLh2iLnAvJ7aVxa6sSw==")!
+        key: Data(base64Encoded: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw6/tX30nugT2QETh/Yifwnl21pIq8ots/CIJ135mHIR0J9jir6B1Ud4p3UdeNk9yKJKCLh2iLnAvJ7aVxa6sSw==")!,
+        // Release mirrors from the signed Friends host list v4. Never follow
+        // a peer-supplied host, redirect, path or version string.
+        relays: [
+            URL(string: "https://friends.meerkat.orgabots.com/sz-chat/")!,
+            URL(string: "https://friends-iroh.numberslabs.com/sz-chat/")!,
+        ]
     )
 
     private static let asset = "SZChat-macos-arm64"
@@ -131,29 +140,53 @@ struct MacUpdateFeed: Sendable {
         return next
     }
 
-    func latest() async throws -> (MacRelease, URL) {
+    private func mirrorArchive(_ root: URL, _ build: Int) -> URL {
+        root.appendingPathComponent("builds/\(build)/\(Self.asset).zip")
+    }
+
+    func latest(minimum: Int = 0) async throws -> (MacRelease, URL) {
+        var failure = UpdateFailure.unavailable
+        for root in [base] + relays {
+            try Task.checkCancellation()
+            do {
+                let result = try await manifest(root)
+                guard result.0.build >= minimum else { throw UpdateFailure.invalid }
+                return result
+            } catch UpdateFailure.invalid {
+                failure = .invalid
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
+        throw failure
+    }
+
+    private func manifest(_ root: URL) async throws -> (MacRelease, URL) {
+        let mirror = root != base
         let filename = Self.asset + ".json"
-        var url = base.appendingPathComponent(filename)
+        var url = (mirror ? root.appendingPathComponent("latest") : root).appendingPathComponent(filename)
         var source: URL?
         for hop in 0...4 {
-            let (bytes, response) = try await session.bytes(from: url)
+            let (bytes, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: 7))
             defer { bytes.task.cancel() }
-            if let next = try redirect(response, from: url, filename: filename, hop: hop, pin: &source) {
+            if !mirror, let next = try redirect(response, from: url, filename: filename, hop: hop, pin: &source) {
                 url = next
                 continue
             }
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateFailure.unavailable }
+            guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateFailure.unavailable }
             var data = Data()
             for try await byte in bytes {
                 guard data.count < MacRelease.maxManifest else { throw UpdateFailure.invalid }
                 data.append(byte)
             }
-            return (try MacRelease.verify(data, key: key), (source ?? base).appendingPathComponent(Self.asset + ".zip"))
+            let release = try MacRelease.verify(data, key: key)
+            let archive = mirror ? mirrorArchive(root, release.build) : (source ?? base).appendingPathComponent(Self.asset + ".zip")
+            return (release, archive)
         }
         throw UpdateFailure.invalid
     }
 
-    private func range(from source: URL, requested: String?) async throws -> (URL, HTTPURLResponse) {
+    private func range(from source: URL, mirror: Bool, requested: String?) async throws -> (URL, HTTPURLResponse) {
         var url = source
         var pin = source.path.hasPrefix(Self.repository) ? source.deletingLastPathComponent() : nil
         for hop in 0...4 {
@@ -162,12 +195,12 @@ struct MacUpdateFeed: Sendable {
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             let (tmp, response) = try await session.download(for: request)
             do {
-                if let next = try redirect(response, from: url, filename: Self.asset + ".zip", hop: hop, pin: &pin) {
+                if !mirror, let next = try redirect(response, from: url, filename: Self.asset + ".zip", hop: hop, pin: &pin) {
                     try? FileManager.default.removeItem(at: tmp)
                     url = next
                     continue
                 }
-                guard let http = response as? HTTPURLResponse else { throw UpdateFailure.unavailable }
+                guard let http = response as? HTTPURLResponse, http.url == url else { throw UpdateFailure.unavailable }
                 return (tmp, http)
             } catch {
                 try? FileManager.default.removeItem(at: tmp)
@@ -178,6 +211,30 @@ struct MacUpdateFeed: Sendable {
     }
 
     func download(_ release: MacRelease, from source: URL, to directory: URL, progress: @Sendable (Int) async -> Void) async throws -> URL {
+        // Every candidate must supply this exact signed build, size and digest.
+        // The relay cannot select the version during an interrupted download.
+        let mirrors = relays.map { mirrorArchive($0, release.build) }
+        let name = Self.asset + ".zip"
+        guard mirrors.contains(source) || source == base.appendingPathComponent(name)
+                || (source.host == base.host && permitted(source, filename: name)) else { throw UpdateFailure.invalid }
+        var failure = UpdateFailure.unavailable
+        for url in [source] + mirrors.filter({ $0 != source }) {
+            try Task.checkCancellation()
+            do {
+                return try await transfer(release, from: url, mirror: mirrors.contains(url), to: directory, progress: progress)
+            } catch UpdateFailure.invalid {
+                failure = .invalid
+            } catch UpdateFailure.unavailable {
+                continue
+            } catch is URLError {
+                try Task.checkCancellation()
+            }
+        }
+        throw failure
+    }
+
+    private func transfer(_ release: MacRelease, from source: URL, mirror: Bool, to directory: URL,
+                          progress: @Sendable (Int) async -> Void) async throws -> URL {
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let archive = directory.appendingPathComponent(release.sha256 + ".part")
@@ -195,12 +252,31 @@ struct MacUpdateFeed: Sendable {
         var offset = Int(try output.seekToEnd())
         var retryFull = false
         do {
-            guard offset <= release.size else { throw UpdateFailure.invalid }
-            while offset < release.size {
+            if offset > release.size {
+                try output.truncate(atOffset: 0)
+                try output.seek(toOffset: 0)
+                offset = 0
+            }
+            var resumed = offset > 0
+            while true {
+                if offset == release.size {
+                    try output.synchronize()
+                    do {
+                        try release.checkFile(archive)
+                        return archive
+                    } catch UpdateFailure.invalid where resumed {
+                        // The prefix may have come from a blocked or corrupt
+                        // source. Give this source one clean attempt.
+                        try output.truncate(atOffset: 0)
+                        try output.seek(toOffset: 0)
+                        resumed = false
+                        offset = 0
+                    }
+                }
                 try Task.checkCancellation()
                 let end = (retryFull ? release.size : min(offset + 4 * 1024 * 1024, release.size)) - 1
                 let requested = retryFull ? nil : "bytes=\(offset)-\(end)"
-                let (tmp, http) = try await range(from: source, requested: requested)
+                let (tmp, http) = try await range(from: source, mirror: mirror, requested: requested)
                 defer { try? files.removeItem(at: tmp) }
                 let bytes = try Data(contentsOf: tmp, options: .mappedIfSafe)
                 switch http.statusCode {
@@ -213,6 +289,7 @@ struct MacUpdateFeed: Sendable {
                     try output.truncate(atOffset: 0)
                     try output.seek(toOffset: 0)
                     offset = 0
+                    resumed = false
                     retryFull = true
                     continue
                 case 200:
@@ -220,6 +297,7 @@ struct MacUpdateFeed: Sendable {
                     try output.truncate(atOffset: 0)
                     try output.seek(toOffset: 0)
                     offset = 0
+                    resumed = false
                 default:
                     throw UpdateFailure.unavailable
                 }
@@ -227,12 +305,9 @@ struct MacUpdateFeed: Sendable {
                 offset += bytes.count
                 await progress(offset * 100 / release.size)
             }
-            try output.synchronize()
-            try release.checkFile(archive)
         } catch UpdateFailure.invalid {
             try? files.removeItem(at: archive)
             throw UpdateFailure.invalid
         }
-        return archive
     }
 }

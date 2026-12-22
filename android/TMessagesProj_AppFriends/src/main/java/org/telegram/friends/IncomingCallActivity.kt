@@ -26,12 +26,15 @@ class IncomingCallActivity : ComponentActivity() {
         if (action == IncomingNotifications.ANSWER && BackgroundCalls.client?.call?.phase == Phase.Incoming) {
             answer = true
         }
-        // An unlocked call window must go behind the keyguard on subsequent lock.
+        updateLockScreen()
+        setTurnScreenOn(locked && BackgroundCalls.client?.call?.phase == Phase.Incoming)
+        return true
+    }
+
+    private fun updateLockScreen() {
         locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false ||
             getSystemService(PowerManager::class.java)?.isInteractive != true
         setShowWhenLocked(locked)
-        setTurnScreenOn(true)
-        return true
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,7 +62,15 @@ class IncomingCallActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!isFinishing) BackgroundCalls.setForeground(this, true)
+        if (!isFinishing) {
+            updateLockScreen()
+            BackgroundCalls.setForeground(this, true)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !isFinishing) updateLockScreen()
     }
 
     override fun onPause() {

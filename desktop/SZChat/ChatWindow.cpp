@@ -46,6 +46,8 @@ void ChatWindow::changeEvent(QEvent *event) {
 		_state->suspendCallVideo();
 	}
 	QMainWindow::changeEvent(event);
+	if (_state && (event->type() == QEvent::ActivationChange || event->type() == QEvent::WindowStateChange))
+		_state->focusAlerts();
 }
 
 ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
@@ -81,6 +83,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	split->setSizes({ st::sideWidth, st::windowWidth - st::sideWidth });
 	buildSidebar(side);
 	buildBody(body);
+	installAlerts();
 	sunset.setInterval(60000);
 	connect(&sunset, &QTimer::timeout, this, [this] {
 		if (TelegramUi::sunsetDark() != palette.dark) theme();
@@ -359,6 +362,8 @@ void ChatWindow::State::stop(QString &subscription) {
 }
 
 void ChatWindow::State::clearAccount() {
+	clearAlerts({}, true);
+	seenAlerts.clear();
 	endCall();
 	if (dialog) dialog->reject();
 	callbacks.clear();
@@ -377,6 +382,7 @@ void ChatWindow::State::clearAccount() {
 
 void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	const auto capabilities = welcome[u"capabilities"].toArray();
+	supportsFocus = capabilities.contains(u"notifications"_q);
 	groups = capabilities.contains(u"groups"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
 	online = true;
@@ -393,6 +399,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 
 void ChatWindow::State::onDisconnect(const QString &reason) {
 	online = false;
+	focusThread.clear();
 	listToken.clear();
 	groupToken.clear();
 	nearbyToken.clear();

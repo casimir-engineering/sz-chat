@@ -15,6 +15,7 @@ online = [
 ]
 
 [dependencies]
+serde_json = "1"
 szfriends-contract = { path = "../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-contract" }
 szfriends-identity = { path = "../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-identity" }
 szfriends-helper = { path = "../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper", default-features = false }

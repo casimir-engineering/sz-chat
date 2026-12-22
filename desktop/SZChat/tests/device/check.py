@@ -37,11 +37,12 @@ def environment(root):
     return dict(env, HOME=str(root), CFFIXED_USER_HOME=str(root), XDG_DATA_HOME=str(root/"data"))
 
 class Peer:
-    def __init__(self, test, name, cmd, env, profile=None):
+    def __init__(self, test, name, cmd, env, profile=None, notifications=False):
         self.name = name
         self.count = 0
         self.views = {}
         self.frames = queue.Queue()
+        self.alerts = []
         self.process = sp.Popen(cmd, env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=test.log)
         test.peers.append(self)
         self.conn = None
@@ -57,7 +58,8 @@ class Peer:
             self.send(dict(type="hello", id="0", protocol=dict(major=1,minor=0,min_major=1),
                 client=dict(app_id="app.shenzhen.szchat", app_name="SZ Chat", app_version="0.5.0",
                             toolkit="qt6",reveal_in="Files", pid=os.getpid()),
-                embedded_helper=None, capabilities=["drop.files","files.private","groups","calls.direct"],
+                embedded_helper=None, capabilities=["drop.files","files.private","groups","calls.direct"]
+                    + (["notifications.focus","szchat.notifications"] if notifications else []),
                 open_formats=["txt"], locale="en"))
         else:
             reader = self.process.stdout
@@ -87,6 +89,8 @@ class Peer:
             raise TimeoutError(self.name + " frame")
         if item is None:
             raise RuntimeError(self.name + " exited")
+        if item["type"].startswith("szchat."):
+            self.alerts.append(item)
         if item["type"] == "snapshot":
             self.views[item["subscription"]] = item["data"]
         return item

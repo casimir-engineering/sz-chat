@@ -7,6 +7,7 @@ import app.shenzhen.friends.notify.Notifications
 import kotlinx.coroutines.CompletableDeferred
 import android.os.Bundle
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import android.widget.ImageButton
@@ -48,6 +49,7 @@ class Messenger : Application() {
         Updates.start(this)
         if (BuildConfig.UPDATE_TEST) return
         check(FriendsHome.isolated(this)) { "A local Friends identity is required" }
+        MessageNotifications.install(this)
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", privateFormats,
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
     }
@@ -63,6 +65,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         Updates.foreground()
         if (BuildConfig.UPDATE_TEST) return
+        MessageNotifications.launcherVisible = true
         BackgroundCalls.setForeground(this, true)
         updateCallService()
         if (Build.VERSION.SDK_INT >= 33 && backgroundCallsEnabled(this) && Notifications.wantedOnceAlone(this)) {
@@ -77,6 +80,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        MessageNotifications.launcherVisible = false
         if (!BuildConfig.UPDATE_TEST) BackgroundCalls.setForeground(this, false)
         super.onPause()
     }
@@ -93,6 +97,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         BackgroundCalls.attach(this)
+        if (savedInstanceState == null) MessageNotifications.open(intent)
+        addOnNewIntentListener { MessageNotifications.open(it) }
         enableEdgeToEdge()
         setContent {
             TelegramTheme {
@@ -180,6 +186,41 @@ private fun MessengerScreens() {
         val current = page
         if ((current is Page.Group && current.account != account) ||
             (current is Page.NewGroup && current.account != account)) page = Page.Chats
+    }
+    val target by MessageNotifications.target.collectAsState()
+    LaunchedEffect(target, ready, list, groupList?.data) {
+        val route = target ?: return@LaunchedEffect
+        if (!ready || account.isBlank()) return@LaunchedEffect
+        val direct = list?.entries("rows")?.firstOrNull {
+            route == noticeTag(account, it.string("conversation_id"))
+        }
+        val group = groupList?.data?.entries("groups")?.firstOrNull {
+            route == noticeTag(account, "group:" + it.string("group_id"))
+        }
+        page = when {
+            route == "inbox" -> Page.Chats
+            route == noticeTag(account, "join") -> Page.Settings
+            direct != null -> Page.Chat(direct.string("conversation_id"))
+            group != null -> Page.Group(account, group.string("group_id"))
+            groupList != null && groupList.data == null && !groupList.failure -> return@LaunchedEffect
+            else -> Page.People()
+        }
+        preview = null
+        scanning?.complete(null)
+        MessageNotifications.target.compareAndSet(route, null)
+    }
+    val currentThread = when (val selected = page) {
+        is Page.Chat -> selected.id
+        is Page.Group -> "group:" + selected.id
+        else -> null
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(currentThread, ready, account, lifecycleOwner) {
+        if (ready && account.isNotEmpty() && currentThread != null) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                MessageNotifications.focus(context, currentThread)
+            }
+        }
     }
     CallOverlay(ready, account)
     LaunchedEffect(page, library.loaded) {

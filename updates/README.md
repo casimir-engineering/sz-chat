@@ -1,6 +1,28 @@
 # SZ Chat releases
 
-SZ Chat checks the latest public [GitHub release](https://github.com/casimir-engineering/sz-chat/releases/latest) for signed update manifests. The release includes the Android ARM64 APK and Apple Silicon macOS ZIP. The iOS development target has no release channel.
+SZ Chat checks the latest public [GitHub release](https://github.com/casimir-engineering/sz-chat/releases/latest) for signed update manifests. The release includes the Android ARM64 APK and Apple Silicon macOS ZIP. Android build 30 and Mac build 32 add HTTPS fallback for update checks and downloads. The iOS development target has no release channel.
+
+## Upgrade path
+
+Android 29 and Mac 31 have GitHub-only updaters. If GitHub is blocked, those installations need a manual upgrade to a correctly signed mirror-capable client. Older previews need a manual upgrade regardless of network access. Keep the existing app data. A desktop app must be running to check for updates. A connected Friends peer can advertise a higher build to trigger a check. Publishing alone sends no device push.
+
+## Signed mirrors
+
+The clients have two fixed HTTPS roots from Friends host list v4. They try GitHub first, then the mirrors as needed. No peer can select an update URL. Mirror responses cannot redirect.
+
+- `https://friends.meerkat.orgabots.com/sz-chat/`
+- `https://friends-iroh.numberslabs.com/sz-chat/`
+
+Append the appropriate path to either root. The build directory comes from the signed manifest. The examples below use Android 30 and Mac 32.
+
+| Platform | Manifest path | Example package path |
+| --- | --- | --- |
+| Android ARM64 | `latest/SZChat-android-arm64.json` | `builds/30/SZChat-android-arm64.apk` |
+| Mac ARM64 | `latest/SZChat-macos-arm64.json` | `builds/32/SZChat-macos-arm64.zip` |
+
+Run `python3 -B updates/mirror.py "$MIRROR_ROOT"` under an unprivileged account to pull public GitHub assets. The mirror needs only the public key in [release-public.pem](release-public.pem). Keep the release signing key off the hosts. Serve the manifest and package paths over HTTPS with byte-range support. The mirror verifies both platforms before switching its `latest` symlink. It rejects older builds and changes to a published build’s digest, and retains the last three packages per platform.
+
+Clients independently verify the signed metadata, package size, SHA-256 and platform signing identity. A resumed download must match the complete signed file even if its bytes came from multiple sources. These are caches of public releases. They do not carry call media or hold private message data as part of the update flow.
 
 ## Package a release
 
@@ -46,7 +68,7 @@ Use simple release tags such as `v0.5.0-preview.1` and publish as Latest so both
 
 ## Feed format
 
-Clients obtain `SZChat-{platform}.json` via the repository's `releases/latest/download/` URL, then download that release's corresponding APK or ZIP by tag. Each JSON envelope carries `payload` and `signature` as standard Base64 and is at most 16 KiB. The DER signature uses ECDSA P-256 with SHA-256 over the exact decoded UTF-8 payload bytes. The payload keeps its existing fields `schema` (1), `platform`, `build`, `version`, `size`, `sha256` (lowercase hex), `file`, and `notes`. The signed `file` is the canonical build name such as `29.apk` or `31.zip`. The upload asset uses the stable platform name shown above. Clients verify the manifest signature and build and the installer's size, digest and platform signature.
+Clients obtain `SZChat-{platform}.json` via the repository's `releases/latest/download/` URL, then download that release's corresponding APK or ZIP by tag. Each JSON envelope carries `payload` and `signature` as standard Base64 and is at most 16 KiB. The DER signature uses ECDSA P-256 with SHA-256 over the exact decoded UTF-8 payload bytes. The payload keeps its existing fields `schema` (1), `platform`, `build`, `version`, `size`, `sha256` (lowercase hex), `file`, and `notes`. The signed `file` is the canonical build name such as `30.apk` or `32.zip`. The upload asset uses the stable platform name shown above. Clients verify the manifest signature and build and the installer's size, digest and platform signature.
 
 ## Local verification
 
@@ -57,15 +79,15 @@ test_dir=$(mktemp -d)
 openssl ecparam -name prime256v1 -param_enc named_curve -genkey -noout -out "$test_dir/key.pem"
 openssl pkey -in "$test_dir/key.pem" -pubout -out "$test_dir/public.pem"
 printf 'disposable release test artifact\n' > "$test_dir/fixture.apk"
-python3 -B updates/package_release.py --stage "$test_dir/preview-0.5-29" \
-  --key "$test_dir/key.pem" --platform android-arm64 --build 29 \
+python3 -B updates/package_release.py --stage "$test_dir/preview-0.5-30" \
+  --key "$test_dir/key.pem" --platform android-arm64 --build 30 \
   --version 0.5 --artifact "$test_dir/fixture.apk"
-python3 -B updates/github_emulator.py --root "$test_dir" --tag preview-0.5-29 --port 8086
+python3 -B updates/github_emulator.py --root "$test_dir" --tag preview-0.5-30 --port 8086
 ```
 
 The manifest is under `http://127.0.0.1:8086/casimir-engineering/sz-chat/releases/latest/download/SZChat-android-arm64.json`. Switch the latest release in a test by replacing the `latest-tag` file under the fixture root with the desired tag and a newline. The earlier tag stays available for tagged downloads.
 
-For installation tests, supply a native artifact signed with the platform's test identity and a client configured with the loopback origin and disposable public key. The [Android emulator test](../android/TMessagesProj_AppFriends/tools/check-updater.py) builds and serves a signed higher build of the isolated updater-test variant. The [macOS test](../desktop/SZChat/tests/update.py) exercises the update flow with an isolated origin and temporary keys.
+For installation tests, supply a native artifact signed with the platform's test identity and a client configured with the loopback origin and disposable public key. The [Android emulator test](../android/TMessagesProj_AppFriends/tools/check-updater.py) builds and serves a signed higher build of the isolated updater-test variant. The [macOS test](../desktop/SZChat/tests/update.py) uses isolated origins and temporary keys to exercise blocked GitHub, captive portal responses, refused mirror redirects, cross-source resumption, stale releases and rollback. The loopback tests do not establish public mirror availability.
 
 ```sh
 python3 -B -m unittest discover -s updates -v

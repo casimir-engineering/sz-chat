@@ -21,7 +21,9 @@ namespace {
 QString phase = "incoming";
 QString offered = "camera";
 QString video = "off";
-QString listToken;
+QString listToken, groupToken, lastOpen, focusThread;
+QJsonObject lastSend;
+int sent = 0;
 bool watching = false;
 bool deliverScreen = true;
 bool textPriority = true;
@@ -52,15 +54,29 @@ FriendsClient::~FriendsClient() = default;
 bool FriendsClient::isReady() const { return true; }
 void FriendsClient::unsubscribe(const QString &) {}
 void FriendsClient::start() {
-	Q_EMIT ready({ { "capabilities", QJsonArray{ "calls.direct" } } });
+	Q_EMIT ready({ { "capabilities", QJsonArray{ "calls.direct", "groups", "notifications" } } });
 }
-QString FriendsClient::subscribe(const QString &view, QJsonObject) {
-	require(view == "list", "Only local list requested");
-	listToken = QString::number(++_counter);
-	return listToken;
+QString FriendsClient::subscribe(const QString &view, QJsonObject params) {
+	const auto token = QString::number(++_counter);
+	if (view == "list") listToken = token;
+	else if (view == "groups") groupToken = token;
+	else if (view == "conversation") lastOpen = params["conversation_id"].toString();
+	else if (view == "group_conversation") lastOpen = "group:" + params["group_id"].toString();
+	else require(false, "Unexpected subscription");
+	return token;
 }
 QString FriendsClient::send(const QString &type, QJsonObject fields) {
 	const auto id = QString::number(++_counter);
+	if (type == "set_focus") {
+		focusThread = fields["conversation_id"].toString();
+		return id;
+	}
+	if (type == "send_message" || type == "send_group_message") {
+		++sent;
+		lastSend = fields;
+		QTimer::singleShot(0, this, [=, this] { Q_EMIT reply(id, true, {}, {}); });
+		return id;
+	}
 	if (type == "call_end") {
 		require(fields["call_id"] == "demo", "End the current call");
 		++ends;
@@ -125,6 +141,17 @@ int main(int argc, char **argv) {
 	auto window = ChatWindow(&client);
 	auto ringing = false;
 	auto alerts = 0;
+	QString callAlert, lastAlert;
+	QHash<QString, QJsonObject> shown;
+	int posts = 0;
+	QObject::connect(&window, &ChatWindow::postAlert, &window, [&](QString token, QJsonObject data) {
+		require(!shown.contains(token) && !data.contains("thread") && !data.contains("call_id"), "Opaque, unique token");
+		shown.insert(token, data);
+		lastAlert = token;
+		if (data["kind"] == "call") callAlert = token;
+		++posts;
+	});
+	QObject::connect(&window, &ChatWindow::removeAlert, &window, [&](QString token) { shown.remove(token); });
 	QObject::connect(&window, &ChatWindow::ringingChanged, &window, [&](bool now) {
 		require(ringing != now, "Ringing transitions exactly once");
 		ringing = now;
@@ -260,17 +287,22 @@ int main(int argc, char **argv) {
 	waitFor([&] { return polls >= next; });
 	require(window.isHidden() && alerts == before && ends == 3 && permissions == 3,
 		"Hidden window stays private while incoming alert survives polling");
+	require(shown.size() == 1 && shown.value(callAlert)["title"] == "Fixture", "Caller name, one alert across polls");
+	const auto declined = callAlert;
+	window.notificationAction(declined, "decline");
+	require(!shown.contains(declined) && window.isHidden(), "Decline without activating hidden window");
 	window.reopen();
-	waitFor([&] { return visible("answerCall"); });
-	click("endCall");
 	require(ends == 4 && !ringing && permissions == 3,
 		"Reopen and decline without permission or capture");
 	window.showMinimized();
 	phase = "incoming";
 	waitFor([&] { return ringing; });
 	require(window.isMinimized() && alerts == before + 1, "Minimized incoming alert");
+	window.notificationAction(declined, "answer");
+	require(ringing && permissions == 3, "Expired invitation cannot answer a later call");
 	phase = "idle";
 	waitFor([&] { return !ringing; });
+	require(shown.size() == 1 && shown.value(lastAlert)["kind"] == "missed", "One missed alert on caller cancellation");
 	window.reopen();
 	require(!visible("answerCall") && !window.isMinimized() && permissions == 3,
 		"Caller cancellation clears alert and controls");
@@ -278,5 +310,68 @@ int main(int argc, char **argv) {
 	waitFor([&] { return ringing; });
 	client.disconnected("Offline");
 	require(!ringing && !visible("answerCall"), "Helper disconnect clears incoming alert");
-	qInfo("Desktop call window lifecycle and incoming alerts passed");
+	require(shown.isEmpty(), "No notices after disconnect");
+	phase = "idle";
+	client.start();
+	client.snapshot(listToken, "list", {
+		{ "footer", QJsonObject{{ "friends_id", "test" }} },
+		{ "rows", QJsonArray{ QJsonObject{{ "conversation_id", "peer" }, { "title", "Alex" }} } },
+	});
+	client.snapshot(groupToken, "groups", {{ "groups", QJsonArray{
+		QJsonObject{{ "group_id", "room" }, { "title", "Hike" }, { "state", "active" }}
+	} }});
+	auto message = QJsonObject{{ "kind", "message" }, { "key", "message:one" }, { "thread", "peer" },
+		{ "title", "Alex" }, { "body", "See you" }, { "reply", QJsonObject() }};
+	client.notification(message);
+	client.notification(message);
+	message["key"] = "message:burst";
+	message["body"] = "Tomorrow";
+	client.notification(message);
+	waitFor([&] { return shown.size() == 1; });
+	require(shown.value(lastAlert)["body"] == "See you\nTomorrow", "Direct message dedupe and grouping");
+	window.notificationAction(lastAlert, "reply", "OK");
+	window.notificationAction(lastAlert, "reply", "OK");
+	waitFor([&] { return lastOpen == "peer"; });
+	require(sent == 1 && lastSend["text"] == "OK" && lastSend["conversation_id"] == "peer", "Exactly one inline reply");
+	message["key"] = "message:two";
+	client.notification(message);
+	waitFor([&] { return shown.size() == 1; });
+	window.notificationAction(lastAlert, "open");
+	waitFor([&] { return focusThread == "peer"; });
+	const auto focusedPosts = posts;
+	message["key"] = "message:three";
+	client.notification(message);
+	require(shown.isEmpty() && focusedPosts == posts, "Focused conversation suppresses notifications");
+	window.showMinimized();
+	waitFor([&] { return focusThread.isEmpty(); });
+	message["key"] = "message:four";
+	client.notification(message);
+	waitFor([&] { return shown.size() == 1; });
+	client.withdrawal("peer");
+	require(shown.isEmpty(), "Read elsewhere withdraws delivered alerts");
+	message["key"] = "message:five";
+	client.notification(message);
+	waitFor([&] { return shown.size() == 1; });
+	window.notificationAction(lastAlert, "markAsRead");
+	require(shown.isEmpty() && window.isMinimized(), "Mark read without navigating");
+	auto room = QJsonObject{{ "kind", "group" }, { "thread", "group:room" }, { "key", "group:room:one" },
+		{ "title", "Hike" }, { "body", "Alex: Ready?" }};
+	client.notification(room);
+	waitFor([&] { return shown.size() == 1; });
+	window.notificationAction(lastAlert, "reply", "Ready");
+	require(sent == 2 && lastSend["group_id"] == "room", "Reply routed to group");
+	QApplication::processEvents();
+	room["key"] = "group:room:two";
+	client.notification(room);
+	waitFor([&] { return shown.size() == 1; });
+	window.notificationAction(lastAlert, "open");
+	waitFor([&] { return focusThread == "group:room"; });
+	require(lastOpen == "group:room" && shown.isEmpty(), "Group click restores correct conversation");
+	phase = "incoming";
+	waitFor([&] { return ringing; });
+	window.notificationAction(callAlert, "answer");
+	waitFor([&] { return visible("callCamera"); });
+	require(!ringing && permissions == 4 && shown.isEmpty(), "Explicit answer requests microphone once");
+	click("endCall");
+	qInfo("Desktop call lifecycle, native notification routes, replies, read, focus, dedupe and cleanup passed");
 }

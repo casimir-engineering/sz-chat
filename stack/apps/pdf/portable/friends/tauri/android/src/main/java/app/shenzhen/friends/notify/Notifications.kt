@@ -52,7 +52,25 @@ class Request(
 
 class ReplyLabels(val label: String, val placeholder: String, val send: String)
 
+// A standalone chat host can present the core's already-authorized requests
+// itself. Other embedded Friends clients retain their original privacy policy.
+interface NotificationPresenter {
+  fun post(context: Context, request: Request): Boolean
+  fun withdraw(context: Context, thread: String)
+}
+
 object Notifications {
+  @Volatile var presenter: NotificationPresenter? = null
+  @Volatile private var hostServiceRunning = false
+
+  /** An active host foreground service already keeps the embedded core reachable. */
+  fun hostService(context: Context, running: Boolean) {
+    if (presenter == null || hostServiceRunning == running) return
+    hostServiceRunning = running
+    if (preferences(context).getBoolean(BACKGROUND_ON, false)) {
+      runCatching { setBackground(context, true, null, null, null) }
+    }
+  }
   const val MESSAGES = "friends.messages"
   const val FILES = "friends.files"
   const val REQUESTS = "friends.requests"
@@ -97,7 +115,8 @@ object Notifications {
     val editor = preferences(context).edit()
     for ((id, name) in names) editor.putString(CHANNEL_NAME + id, name)
     editor.apply()
-    for (id in listOf(MESSAGES, FILES, REQUESTS, BACKGROUND)) ensureChannel(context, id)
+    if (presenter == null) for (id in listOf(MESSAGES, FILES, REQUESTS)) ensureChannel(context, id)
+    ensureChannel(context, BACKGROUND)
   }
 
   fun ensureChannel(context: Context, id: String) {
@@ -152,6 +171,7 @@ object Notifications {
 
   fun post(context: Context, request: Request): Boolean {
     if (!allowed(context)) return false
+    presenter?.let { return it.post(context.applicationContext, request) }
     if (FriendsHome.isolated(context)) {
       ensureChannel(context, MESSAGES)
       val launcher = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return false
@@ -219,6 +239,7 @@ object Notifications {
 
   /** Removes the delivered notifications of one conversation. */
   fun withdraw(context: Context, thread: String) {
+    presenter?.let { return it.withdraw(context.applicationContext, thread) }
     if (Build.VERSION.SDK_INT < 23) return
     val manager = manager(context)
     for (shown in manager.activeNotifications) {
@@ -332,7 +353,7 @@ object Notifications {
     editor.apply()
     if (!on) cancelRestarted(context)
     val intent = Intent(context, ReachableService::class.java)
-    if (on) {
+    if (on && !hostServiceRunning) {
       ContextCompat.startForegroundService(context, intent)
     } else {
       context.stopService(intent)

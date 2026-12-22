@@ -109,6 +109,8 @@ QJsonObject hello(bool calls) {
 		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups" };
 #ifdef SZCHAT_MAC_UPDATES
 	caps.append("szchat.updates");
+	caps.append("szchat.notifications");
+	caps.append("notifications.focus");
 #endif
 	if (calls) {
 		caps.append("calls.direct");
@@ -297,6 +299,10 @@ struct FriendsClient::Session final : QObject {
 			deadline.stop();
 			ready = true;
 			Q_EMIT owner->ready(frame);
+		} else if (type == "szchat.notification") {
+			Q_EMIT owner->notification(frame.value("request").toObject());
+		} else if (type == "szchat.withdraw") {
+			Q_EMIT owner->withdrawal(frame.value("thread").toString());
 		} else if (type == "goodbye") {
 			fail(tr("The local Friends service closed the connection."));
 		} else if (type == "snapshot") {

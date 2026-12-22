@@ -224,6 +224,7 @@ impl State {
         }
         let Some(device) = session.channel.remote_identity().copied() else { return };
         let Some(wire) = frame.get(tag::ID) else { return };
+        let cursor = self.group_notice_cursor();
         match self.store.receive_group_with_targets(conversation, &device, frame) {
             Ok(targets) => {
                 if owner {
@@ -232,6 +233,9 @@ impl State {
                     self.send_ack(id, wire);
                 }
                 self.group_changed(targets);
+                if let Some(seq) = cursor {
+                    self.notify_new_group_post(seq);
+                }
             }
             Err(StoreError::Invalid(_)) => {
                 // Generic refusal without disclosing which identity failed a membership check.

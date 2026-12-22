@@ -178,6 +178,48 @@ struct Transfer {
 }
 
 impl State {
+    // Only interactive chat clients consume group alerts. Capture the sequence
+    // immediately before an authenticated frame commits. Duplicate frames,
+    // rejected posts and history already present at launch produce no alert.
+    pub(super) fn group_notice_cursor(&self) -> Option<i64> {
+        if !self.clients.values().any(|c| c.audience.has("szchat.notifications")) || !self.notify.may_post() {
+            return None;
+        }
+        self.store.connection().query_row("SELECT coalesce(max(seq),0) FROM group_history", [], |r| r.get(0)).ok()
+    }
+
+    pub(super) fn notify_new_group_post(&mut self, cursor: i64) {
+        // A frame commits at most one post. Owner-routed posts carry their
+        // author's signed alias, which need not be a local contact.
+        let row = self.store.connection().query_row(
+            "SELECT h.gid,t.title,h.mid,h.body,h.sent,coalesce(f.name,p.alias,'Member'),h.seq
+             FROM group_history h JOIN group_threads t ON t.gid=h.gid
+             LEFT JOIN group_posts p ON p.gid=h.gid AND p.mid=h.mid AND p.sender=h.sender
+             LEFT JOIN group_members m ON m.gid=h.gid AND m.root=h.sender
+             LEFT JOIN friends f ON f.conversation_id=m.conv AND f.identity_pk=h.sender
+             WHERE h.seq>?1 AND h.token IS NULL AND h.body!='' ORDER BY h.seq DESC LIMIT 1",
+            [cursor],
+            |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?,
+                    r.get::<_,f64>(4)?, r.get::<_,String>(5)?, r.get::<_,i64>(6)?)),
+        );
+        let Ok((id, title, mid, text, sent, sender, seq)) = row else { return };
+        let thread = format!("group:{id}");
+        if self.notify_focused(&thread) || !self.notify.may_post() {
+            return;
+        }
+        let body = if self.notify.prefs.preview {
+            format!("{sender}: {}", text.trim().chars().take(256).collect::<String>())
+        } else {
+            "New message".to_string()
+        };
+        self.notify.post(Request {
+            key: format!("{thread}:{seq}:{mid}"), kind: "group", channel: "messages",
+            conversation_id: None, thread, title, body,
+            time: szfriends_core::presentation::time::rfc3339(sent),
+            reply: None, open: self.notify_open(None),
+        });
+    }
+
     /// After every input: what the store gained is decided now, and bursts whose second is up are posted.
     pub(crate) fn notify_pass(&mut self, dirty: bool) {
         let now = unix_now();
@@ -396,7 +438,19 @@ impl State {
                 continue;
             };
             let facts = self.person_facts(&person);
-            if let Some(request) = self.burst_request(&builder, &facts, &burst) {
+            if burst.kind == BurstKind::Messages && self.notify.prefs.preview && burst.entries.len() > 1
+                && self.clients.values().any(|c| c.audience.has("szchat.notifications"))
+            {
+                // Supply the conversation history for MessagingStyle. The UI
+                // groups these entries into one alert per conversation.
+                for entry in burst.entries.into_iter().rev().take(10).rev() {
+                    let one = Burst { conversation: burst.conversation.clone(), kind: burst.kind,
+                                      first_at: burst.first_at, entries: vec![entry] };
+                    if let Some(request) = self.burst_request(&builder, &facts, &one) {
+                        self.notify.post(request);
+                    }
+                }
+            } else if let Some(request) = self.burst_request(&builder, &facts, &burst) {
                 self.notify.post(request);
             }
         }
@@ -561,7 +615,7 @@ impl State {
             .notify
             .delivered
             .iter()
-            .filter(|(t, _)| t.as_str() != JOIN_THREAD)
+            .filter(|(t, _)| t.as_str() != JOIN_THREAD && !t.starts_with("group:"))
             .map(|(t, s)| (t.clone(), *s))
             .collect();
         for (thread, seen_unread) in threads {
@@ -580,6 +634,7 @@ impl State {
 
     /// The person opened a conversation: its notifications go.
     pub(crate) fn notify_read(&mut self, conversation: &str) {
+        self.notify.bursts.retain(|b| b.conversation != conversation);
         self.notify.withdraw(conversation);
     }
 
@@ -606,7 +661,7 @@ impl State {
                 self.notify.focus.insert(client, conversation.clone());
                 self.notify_remember(client);
                 // Looking at it now: what is on screen needs no banner.
-                self.notify.bursts.retain(|b| b.conversation != conversation);
+                self.notify_read(&conversation);
             }
             None => _ = self.notify.focus.remove(&client),
         }
@@ -619,6 +674,7 @@ impl State {
         background: Option<bool>,
         mobile_data: Option<bool>,
     ) {
+        let redact = preview == Some(false) && self.notify.prefs.preview;
         let prefs = &mut self.notify.prefs;
         let mobile_data_before = prefs.mobile_data;
         prefs.enabled = enabled.unwrap_or(prefs.enabled);
@@ -626,7 +682,10 @@ impl State {
         prefs.background = background.unwrap_or(prefs.background);
         prefs.mobile_data = mobile_data.unwrap_or(prefs.mobile_data);
         prefs.save(self.store.state_dir());
-        if !self.notify.prefs.enabled {
+        if !self.notify.prefs.enabled || redact {
+            for thread in self.notify.delivered.keys().cloned().collect::<Vec<_>>() {
+                self.notify.withdraw(&thread);
+            }
             self.notify.bursts.clear();
         }
         if self.notify.prefs.mobile_data != mobile_data_before {

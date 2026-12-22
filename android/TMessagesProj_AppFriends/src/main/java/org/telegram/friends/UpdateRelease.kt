@@ -101,22 +101,34 @@ internal fun releaseRedirect(url: URL, origin: URL, name: String, fixture: Boole
 
 // Never persist GitHub's expiring CDN links. Resolve the release tag again
 // on every check, retaining it for that check's payload and ranged requests.
-internal class GitHubRelease(private val connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }) {
+// HTTPS names from the signed Friends bootstrap v4. A relay is a cache
+// only. No runtime peer, JSON field or redirect can add an update origin.
+internal val updateMirrors = listOf(
+    "https://friends.meerkat.orgabots.com/sz-chat/",
+    "https://friends-iroh.numberslabs.com/sz-chat/",
+)
+
+internal class GitHubRelease(private val relay: String? = null, private val connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }) {
+    init { require(relay == null || relay in updateMirrors) }
     private val origin = URL(BuildConfig.UPDATE_BASE)
     private var pinned: URL? = null
-    fun open(name: String, offset: Long = 0): HttpURLConnection {
-        var url = URL(pinned ?: origin, name)
+    fun open(name: String, offset: Long = 0, build: Int? = null): HttpURLConnection {
+        var url = if (relay == null) URL(pinned ?: origin, name) else {
+            val path = if (build == null) "latest/$ASSET.json" else "builds/$build/$ASSET.apk"
+            URL(relay + path)
+        }
         repeat(5) {
             val http = connect(url)
             try {
-                http.connectTimeout = 12_000
-                http.readTimeout = 30_000
+                http.connectTimeout = 5_000
+                http.readTimeout = if (build == null) 8_000 else 30_000
                 http.instanceFollowRedirects = false
                 http.useCaches = false
                 http.setRequestProperty("Accept-Encoding", "identity")
                 http.setRequestProperty("Cache-Control", "no-cache")
                 if (offset > 0) http.setRequestProperty("Range", "bytes=$offset-")
                 if (http.responseCode !in listOf(301, 302, 303, 307, 308)) return http
+                if (relay != null) throw UntrustedUpdate()
                 url = URL(url, http.getHeaderField("Location") ?: throw UntrustedUpdate())
                 if (!releaseRedirect(url, origin, name, BuildConfig.UPDATE_TEST)) throw UntrustedUpdate()
                 if (url.host == origin.host && url.path.startsWith(TAGGED)) {
@@ -164,7 +176,7 @@ internal fun Release.download(github: GitHubRelease, part: File, active: () -> B
     }
     while (true) {
         if (!active()) throw CancellationException()
-        val connection = github.open("$ASSET.apk", offset)
+        val connection = github.open("$ASSET.apk", offset, build)
         try {
             val status = connection.responseCode
             val invalidRange = status == 206 && (
@@ -208,4 +220,21 @@ private fun Release.receive(connection: HttpURLConnection, part: File, offset: L
             if (total != size) throw IOException("Interrupted")
         }
     }
+}
+
+internal fun updateSources(): List<GitHubRelease> = buildList {
+    add(GitHubRelease())
+    if (!BuildConfig.UPDATE_TEST) updateMirrors.forEach { add(GitHubRelease(it)) }
+}
+
+// A captive portal or a proxy can return HTML with status 200. Verify before
+// choosing the source. Preserve the most informative error if every source fails.
+internal inline fun <T> List<GitHubRelease>.firstVerified(attempt: (GitHubRelease) -> T): T {
+    var error: Exception? = null
+    for (source in this) {
+        try { return attempt(source) }
+        catch (e: UntrustedUpdate) { error = e }
+        catch (e: IOException) { if (error == null) error = e }
+    }
+    throw error ?: IOException("No update sources")
 }

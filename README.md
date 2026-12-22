@@ -7,9 +7,20 @@
 - Android 10 or newer on ARM64 needs `SZChat-android-arm64.apk`. Open it and confirm Android’s installation prompt. This preview retains its local preview signing identity.
 - Apple Silicon with macOS 26 or newer needs `SZChat-macos-arm64.zip`. Extract the archive and move SZ Chat to Applications. This Developer ID build is unnotarized. macOS may block first launch.
 
-Android build 29 and Mac build 31 introduce in-app updates. Install this release manually once if you have an earlier preview. Keep your existing app data. A build signed with a different identity cannot upgrade the existing installation.
+## Updates
 
-Choose **Settings → App updates** on Android or **My profile → Check for updates** on Mac. The clients check GitHub daily and when a connected Friends peer advertises a newer release. Android schedules network jobs and lets you turn off auto-download. Mac checks while running and catches up on wake or launch. Both apps verify signed metadata, package integrity and signing identity before offering installation. Confirm installation when convenient.
+Android 30 and Mac 32 add two HTTPS mirrors for signed updates. SZ Chat checks GitHub first. If the check or download fails, it can try the Friends mirrors at `friends.meerkat.orgabots.com` and `friends-iroh.numberslabs.com`. The same release signature, build, file integrity and app signing checks apply everywhere.
+
+Android 29 and Mac 31 only check GitHub. If that service is blocked, install a newer signed package manually once. Earlier previews also need a manual upgrade. Keep the existing app data and use the same signing identity.
+
+Open **Settings → App updates** on Android or **My profile → Check for updates** on Mac. The apps check daily and when a connected Friends peer advertises a newer build. Android can schedule downloads in the background and lets you turn off **Auto-download**. The Mac checks while running and catches up on wake or launch. Choose when to install.
+
+## Notifications
+
+Allow notifications after opening the app. Direct messages and group posts can show sender names and previews. Open the chat from a banner, reply inline, or mark the conversation as read. The chat you’re reading stays quiet. Review your system’s lock-screen preview settings if your device is shared.
+
+- On Android, keep **Settings → Background calls** enabled for incoming calls while other apps are open. Full-screen access lets the app present call controls on a locked phone. Android can delay or stop background work.
+- On Mac, closing the window keeps SZ Chat running. Quitting stops incoming alerts. Choose **Answer** or **Decline** on a call notification. Clicking the banner opens the call panel without answering.
 
 This developer preview has incomplete Telegram feature coverage and has not been independently audited. Use test accounts. Direct calls need a working peer connection. Network conditions and operating system background limits can affect connectivity.
 

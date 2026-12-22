@@ -3417,6 +3417,7 @@ dependencies = [
 name = "szchat-helper"
 version = "0.5.0"
 dependencies = [
+ "serde_json",
  "szfriends-contract",
  "szfriends-helper",
  "szfriends-identity",

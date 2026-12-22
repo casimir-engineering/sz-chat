@@ -25,6 +25,6 @@ fn two_clients_receive_release_hints_from_live_friends() {
     let other = two.subscribe("list", json!({}));
     for (client, token) in [(&mut one, before), (&mut two, other)] {
         let snapshot = client.snapshot(&token, "peer release hint", |v| v["szchat_update"].is_object());
-        assert_eq!(snapshot["data"]["szchat_update"], json!({"android":29,"macos":31}));
+        assert_eq!(snapshot["data"]["szchat_update"], json!({"android":30,"macos":32}));
     }
 }

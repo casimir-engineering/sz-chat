@@ -21,7 +21,7 @@ From the root of this desktop checkout run
 
 ## Mac updates
 
-Open My profile and choose Check for updates. New build hints from Friends trigger a signed release check on GitHub. The Mac app follows the release tag and downloads the ZIP from that release. On launch and every minute it checks whether 24 hours have elapsed since the last successful check. Missed checks run when the Mac wakes. Downloads continue in the background while the app is open. A failed download can reuse complete 4 MiB ranges.
+Open My profile and choose Check for updates. New build hints from Friends trigger a signed release check on GitHub. The Mac app follows the release tag and downloads the ZIP from that release. If GitHub is blocked or unavailable, the app can check the two built-in Friends mirrors and resume the same signed build there. It refuses redirects from mirrors. On launch and every minute it checks whether 24 hours have elapsed since the last successful check. Missed checks run when the Mac wakes. Downloads continue in the background while the app is open. A failed download can reuse complete 4 MiB ranges.
 
 Choose Restart to update to install. An active call or pending draft blocks the restart. The updater checks the P-256 signature on the release metadata, package size, SHA-256, increasing build number and macOS compatibility. It verifies the candidate app and helper against their respective installed signing requirements. The app needs a writable installation directory for the atomic swap. If the new executable fails to start or exits within three seconds, SZ Chat attempts to restore the previous app. The isolated test client and Linux builds omit this updater.
 
@@ -37,16 +37,20 @@ After moving from an ad hoc build, macOS can ask for Bluetooth access once more.
 
 The app starts its own helper on demand. The helper checks the connecting process against its parent PID and user. The client checks the helper executable and socket and verifies the helper PID and user. The app uses its own identity, separate from other desktop Friends clients. Only one running copy can use that profile.
 
-Profiles are kept under `~/Library/Application Support/SZChat/Friends` on macOS and `$XDG_DATA_HOME/SZChat/Friends` on Linux, normally `~/.local/share/SZChat/Friends`. The development helper uses private directories and mode 0600 files for identity keys. They have no additional Keychain or Secret Service wrapping. Local history and downloaded files rely on filesystem protection. Use encrypted storage. The helper keeps message notifications off. The macOS application handles incoming call alerts separately. The normal build can contact Friends infrastructure and discover devices. Quitting ends the dedicated service after the last connection leaves.
+Profiles are kept under `~/Library/Application Support/SZChat/Friends` on macOS and `$XDG_DATA_HOME/SZChat/Friends` on Linux, normally `~/.local/share/SZChat/Friends`. The development helper uses private directories and mode 0600 files for identity keys. They have no additional Keychain or Secret Service wrapping. Local history and downloaded files rely on filesystem protection. Use encrypted storage. The macOS app receives message notifications from its own private helper and handles calls in the same notification center. Native alerts contain names, message previews and chat avatars. Use the macOS Show Previews setting to hide details while locked. The normal build can contact Friends infrastructure and discover devices. Quitting ends the dedicated service after the last connection leaves.
 
 SZ Chat previews received JPEG and PNG images up to 12 MiB and 16 megapixels, with each edge at most 8,192 pixels. UTF-8 TXT previews allow up to 512 KiB. Previews stay inside the app and only open files in the profile’s private Downloads or received directory. Other formats have no desktop preview.
+
+## Notifications on macOS
+
+While SZ Chat is running, direct messages and group posts arrive in Notification Center. Select a banner to open the chat, reply inline, or choose **Mark as Read**. Messages in the chat you are reading stay quiet. Closing the window or minimizing it allows notifications again. The system controls permissions, previews, Focus and sound. Dismissing a call alert leaves the invitation available in the app.
 
 ## Direct calls on macOS
 
 Open a private chat and select the phone. Both people need a direct connection and a running client. The microphone starts after acceptance. The call uses Opus and tries encrypted UDP, with direct TCP or ICE fallback. A direct Bluetooth LE L2CAP session can also carry calls. If a direct path is unavailable, the call fails. Linux calls are disabled.
 
-- Allow notifications when macOS asks. The app sends one system alert per incoming invitation. It contains no caller or group name. macOS controls the sound, visual alerts and Focus restrictions. Check **System Settings → Notifications → SZ Chat** if you miss alerts.
-- Clicking the red close button ends the current call. SZ Chat stays running for the next call. Click the Dock icon or an incoming call notification to reopen it. Choose **Answer** or **Decline** in the app. Use **Quit SZ Chat** to stop receiving calls.
+- Allow notifications when macOS asks. Incoming alerts show the caller or group name. Answer and Decline work directly from the notification. Clicking the banner only opens the call panel. macOS controls the sound, visual alerts and Focus restrictions. Check **System Settings → Notifications → SZ Chat** if you miss alerts.
+- Clicking the red close button ends the current call. SZ Chat stays running for the next call. Click the Dock icon or an incoming call notification to reopen it. You can also **Answer** or **Decline** in the app. Use **Quit SZ Chat** to stop receiving calls.
 - Start video asks for camera access. Incoming cameras require View. A shared screen opens automatically in the visible call window, even when another app has keyboard focus. Hide keeps it closed for the rest of that call unless you select View again.
 - Share screen opens the system picker after confirmation. Choose a window to limit exposure. A full display can include private chats and notifications. System audio stays off.
 - **Text priority** defaults to on and can be changed before or during sharing. SZ Chat remembers it on this Mac. With limited bandwidth, a local Core Image mask keeps detail around text-like strokes and reduces background texture. There is no sharpening, OCR or explicit per-region encoder budget. At high rates the mask is bypassed.

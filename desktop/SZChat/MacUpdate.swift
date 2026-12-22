@@ -81,7 +81,7 @@ public final class MacUpdate: NSObject {
                 if pendingPush > highest { tick() }
             }
             do {
-                let (update, source) = try await feed.latest()
+                let (update, source) = try await feed.latest(minimum: highest)
                 guard update.build >= highest else { throw UpdateFailure.invalid }
                 if update.build > highest {
                     settings.set(update.build, forKey: "update.highest")

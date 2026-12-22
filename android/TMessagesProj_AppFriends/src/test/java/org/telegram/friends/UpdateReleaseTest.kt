@@ -113,6 +113,36 @@ class UpdateReleaseTest {
         }
     }
 
+    @Test fun fallbackSkipsOutageAndInvalidFeedAndResumesDirectly() = withPartial { part ->
+        val blocked = GitHubRelease { throw java.io.IOException("offline") }
+        val portal = GitHubRelease(updateMirrors.first()) { Reply(it, 200, "<html>") }
+        val base = updateMirrors.last()
+        val replies = mutableListOf<Reply>()
+        val mirror = GitHubRelease(base) { url ->
+            when (url.toString()) {
+                base + "latest/SZChat-android-arm64.json" -> Reply(url, 200, sign(valid()))
+                base + "builds/42/$asset" -> Reply(url, 206, "cdef", "bytes 2-5/6")
+                else -> error("Unexpected URL $url")
+            }.also { replies.add(it) }
+        }
+        val selected = listOf(blocked, portal, mirror).firstVerified {
+            assertEquals(42, Release.parse(it.fetchRelease(), key).build)
+            it
+        }
+        release.download(selected, part, { true }) {}
+        assertEquals("abcdef", part.readText())
+        assertEquals("bytes=2-", replies.last().getRequestProperty("Range"))
+        assertTrue(replies.all { it.closed })
+    }
+
+    @Test fun mirrorOriginsAreFixedAndForbidRedirects() {
+        assertThrows(IllegalArgumentException::class.java) { GitHubRelease("https://other.test/") }
+        val redirect = GitHubRelease(updateMirrors.first()) {
+            Reply(it, 302, location = "https://github.com${prefix}preview-42/$asset")
+        }
+        assertThrows(UntrustedUpdate::class.java) { redirect.open(asset, build = 42) }
+    }
+
     @Test fun rejectedResumeRetriesOnceWithoutRange() {
         for (scenario in 0..3) withPartial { part ->
             val replies = mutableListOf<Reply>()

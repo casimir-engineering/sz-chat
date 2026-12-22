@@ -22,8 +22,29 @@ public:
 	State(ChatWindow *window, FriendsClient *client);
 	void suspendCallVideo();
 	void endCall();
+	void focusAlerts();
+	void handleAlert(QString token, QString action, QString text);
 
 private:
+	quint64 nextAlert = 0;
+	struct Alert {
+		quint64 sequence = 0;
+		QString thread;
+		QString groupToken;
+		QString kind;
+		QString call;
+		bool reply = false;
+	};
+	QHash<QString, Alert> alerts;
+	QHash<QString, QStringList> pendingPreviews;
+	QStringList seenAlerts;
+	QString focusThread;
+	bool supportsFocus = false;
+	void installAlerts();
+	void incomingAlert(QJsonObject request);
+	void clearAlerts(QString thread = {}, bool includeCalls = false);
+	void finishRing(bool missed);
+	void readAlert(QString target);
 	struct Draft {
 		QString text;
 		QStringList paths;

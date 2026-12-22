@@ -10,6 +10,7 @@ import threading
 import unittest
 
 from github_emulator import DEFAULT_REPOSITORY, GitHubServer
+from mirror import pull
 from protocol import encode, unpack
 
 
@@ -75,6 +76,35 @@ class UpdateTests(unittest.TestCase):
                 break
             status, response, body = self.request(response["Location"], method, headers)
         return status, response, body
+
+    def test_mirror_activates_complete_releases_only(self):
+        root = self.work / "mirror"
+        def fetch(name, destination, limit):
+            data = (self.stage / name).read_bytes()
+            self.assertLessEqual(len(data), limit)
+            destination.write_bytes(data)
+
+        self.sign()
+        self.sign(31, "macos-arm64")
+        pull(root, self.public_key, fetch)
+        original = (root / "latest").resolve()
+        old = self.stage
+        self.stage = self.work / "preview-2"
+        self.sign(30)
+        self.sign(32, "macos-arm64")
+        artifact = self.stage / "SZChat-macos-arm64.zip"
+        artifact.write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            pull(root, self.public_key, fetch)
+        self.assertEqual((root / "latest").resolve(), original)
+        artifact.write_bytes(self.payload)
+        pull(root, self.public_key, fetch)
+        published = (root / "latest").resolve()
+        self.assertNotEqual(original, published)
+        self.stage = old
+        with self.assertRaisesRegex(ValueError, "rollback"):
+            pull(root, self.public_key, fetch)
+        self.assertEqual((root / "latest").resolve(), published)
 
     def test_flat_assets_and_unchanged_signature_protocol(self):
         notes = "Version améliorée 🚀"

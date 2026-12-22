@@ -32,7 +32,9 @@ known Telegram and analytics namespaces.
 
 ## App updates
 
-**Settings → App updates** shows the installed build. A persisted daily network job checks the latest GitHub release. Android can delay jobs while idle. Opening the app catches up on overdue checks. Connected Friends peers can also prompt a check by advertising a higher build number. A peer cannot supply a URL or package.
+**Settings → App updates** shows the installed build. Android 30 adds fallback to [two fixed HTTPS mirrors](../../updates/README.md#signed-mirrors) if the GitHub check or download fails. Each source uses the same release key. Relay redirects are rejected. Android 29 checks GitHub only. If GitHub is blocked, install a newer signed build manually once. Keep the existing app data.
+
+A persisted daily network job checks the latest GitHub release. Android can delay jobs while idle. Opening the app catches up on overdue checks. Connected Friends peers can also prompt a check by advertising a higher build number. A peer cannot supply a URL or package.
 
 Turn off **Auto-download** to download individual builds manually. Interrupted transfers resume across process restarts. The app verifies the release signature, size, hash, package, signer, SDK compatibility and increasing build number. Tap **Install update** to confirm with Android. If Android asks to allow installs from this app, return and tap **Install update** again. Finish any active call first.
 
@@ -102,7 +104,8 @@ extracted panel directory to the stack’s
 - The app opts into the stack's isolated mode. It avoids guest IPC, keeps
   received files and logs in private storage, blocks public Downloads,
   disables automatic backups, screen capture, WebView metrics and generated
-  notification replies. System notifications omit conversation content.
+  notification replies. User-written inline replies are available. System
+  notifications can contain sender names and message previews.
   The isolated plugin rejects external file opening, sharing, locating and
   URL handoffs. The native viewer previews common images and text in process.
   Android, user clipboard actions in editable fields or the embedded panel,
@@ -120,6 +123,12 @@ extracted panel directory to the stack’s
 - The microphone records an AAC voice attachment after a permission prompt. Stop, preview, attach and send separately. A recording stops if the app loses focus. Attachments stay in app-private storage. Physical microphone capture has not been tested.
 - The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. The Friends panel assets warm after first draw. Opening Nearby or the Friends panel can prompt for discovery access.
 
+## Message notifications
+
+Allow notifications after opening SZ Chat. Build 30 groups direct messages, files and group posts by chat, with up to ten recent entries in a conversation alert. Tap a notification to open its chat. For supported messages, use **Reply** or **Mark as read** without switching away from another app. Reading a chat suppresses new alerts for that conversation and clears earlier ones.
+
+The system can show names and previews. The app supplies a generic **New message** version when Android hides sensitive content. Use Android’s lock-screen and **Messages** channel settings to control visibility and sound.
+
 ## Calls, video and screen sharing
 
 Use the phone button in a friend’s chat to request a direct voice call. A direct
@@ -128,8 +137,7 @@ a separate action and microphone permission. The microphone starts only after
 the app resumes with permission and both parties accept the call.
 
 **Background calls** is on by default. Open SZ Chat once and allow
-notifications. The silent **Ready for calls** notification means the
-Friends listener is running. Change the ringtone, vibration and importance
+notifications. A silent **Background calls** status indicates the listener is running. **Connecting for calls…** indicates that it is reconnecting. Change the ringtone, vibration and importance
 in Android’s **Incoming calls** channel. Android controls volume and Do
 Not Disturb. The separate Friends setting for background file and message
 delivery does not control the call listener.
@@ -138,8 +146,12 @@ delivery does not control the call listener.
   With full-screen alerts enabled, an incoming call wakes the locked screen.
   Without full-screen permission the phone can still ring while its display
   stays asleep. Wake the phone and expand the alert to see the buttons.
-  Only the call controls are available in the locked call window. Caller names, chat content
-  and video remain private. Declining or hanging up dismisses the alert.
+  The app supplies a redacted public notification for incoming and ongoing calls.
+  Android’s lock-screen settings control what is visible. Declining or hanging up
+  dismisses the alert. A missed-call alert opens the corresponding chat.
+- Android 12 and newer can show the system call style. Older versions and
+  devices that reject it use separate Answer and Decline buttons. The active
+  call notification has an End call action.
 - Under **Settings → Background calls**, follow any prompt to enable
   notifications or full-screen calls. **Allow calls in deep sleep** is
   optional and opens Android’s battery permission dialog. It can increase
