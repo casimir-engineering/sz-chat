@@ -81,7 +81,7 @@ fn timeout_and_missing_dependency_trigger_idr_and_bitrate_reduction_then_recover
     tx.rate.sent(Instant::now());
     tx.feedback(&rx.report().unwrap());
     assert!(tx.need);
-    assert_eq!(tx.kbps(true), 256);
+    assert_eq!(tx.kbps(true), 32);
     rx.receive(&image(4, 400).fragment(0, true), true);
     assert!(!rx.ready.is_empty() && !rx.need);
 }
@@ -89,6 +89,7 @@ fn timeout_and_missing_dependency_trigger_idr_and_bitrate_reduction_then_recover
 #[test]
 fn bounded_pacing_congestion_and_capture_stop() {
     let mut tx = Tx::default();
+    tx.rate.tile_budget(480);
     let frame = json!({"video_kind":"camera","video":STANDARD.encode(image(1,MAX).bytes)});
     tx.input(&frame, true);
     assert!(tx.pending.is_none(), "an audio-only peer never receives video");
@@ -108,6 +109,7 @@ fn bounded_pacing_congestion_and_capture_stop() {
     assert!(!tx.ready());
     tx.feedback(&[1, 255, 0]);
     assert!(tx.ready());
+    tx.rate.tile_budget(480);
     tx.last = None;
     tx.input(&frame, false);
     assert!(tx.pending.is_none(), "slow stream must shed an oversized IDR");
@@ -140,7 +142,8 @@ fn constrained_voice_holds_video_then_radio_recovers_below_its_cap() {
         true
     });
     assert_eq!(output["video_paused"], true);
-    assert_eq!(output["video_kbps"], 96);
+    assert_eq!(output["video_kbps"], 12);
+    assert_eq!(output["video_frame_bytes"], 2240);
     assert_eq!(output["video_send_codec"], "avc");
     video.poll(&json!({"video_kind":"off"}), &mut output, false, |_, _, _| true);
     video.constrained = false;
@@ -153,9 +156,10 @@ fn constrained_voice_holds_video_then_radio_recovers_below_its_cap() {
         }
         true
     });
-    assert_eq!(fragments, 2);
+    assert_eq!(fragments, 1, "radio fragments must be paced");
     assert_eq!(output["video_paused"], false);
-    assert_eq!(output["video_kbps"], 96);
+    assert_eq!(output["video_kbps"], 12);
+    assert_eq!(output["video_frame_bytes"], 2240);
 }
 
 #[test]
@@ -232,6 +236,7 @@ fn gallery_radio_headroom_preserves_voice_then_admits_an_extra_camera() {
     hub.tx.wire_v2 = true;
     hub.tx.peer = Some(Instant::now());
     hub.tx.rate.stream(true, false, true);
+    hub.tx.rate.tile_budget(256);
     let cameras: Vec<_> = (1..=3).map(|n| focus::Source { id: [n; 12], kind: 1 }).collect();
     let mut available = cameras.clone();
     assert_eq!(hub.tile_rate(false, &mut available), 128);
@@ -347,6 +352,7 @@ fn rejecting_new_capture_keeps_a_partially_sent_key_and_its_accepted_delta() {
         let mut tx = Tx::default();
         let mut rx = Rx::default();
         tx.feedback(&[1, 255, 0]);
+        tx.rate.tile_budget(480);
         let key = image(1, 36_000).bytes;
         let delta = vec![0, 0, 1, 0x41, 0x80];
         let mut over_budget = delta.clone();
@@ -417,4 +423,26 @@ fn hold_survives_pause_but_cannot_reopen_or_change_a_source() {
     hold[8] = 4;
     video.receive(HOLD, &hold, false);
     assert!(video.rx.last.is_none() && video.rx.source == 0);
+}
+
+#[test]
+fn short_fragments_require_negotiated_radio_v2_and_one_stride_per_frame() {
+    let mut picture = image(1, 1600);
+    picture.meta = Some(Format::validate(Codec::Avc, &picture.bytes, None).unwrap());
+    let first = picture.fragment_at(0, RADIO_SHORT);
+    for (radio, short_ok, udp) in [(true, false, false), (false, true, false), (true, true, true)] {
+        let mut rx = Rx { radio, short_ok, expected: Some(Codec::Avc), ..Default::default() };
+        rx.receive(&first, udp);
+        assert!(rx.batch.is_none() && rx.ready.is_empty());
+    }
+    let mut rx = Rx { radio: true, short_ok: true, expected: Some(Codec::Avc), ..Default::default() };
+    rx.receive(&first, false);
+    assert!(rx.batch.is_some());
+    rx.receive(&picture.fragment(1, false), false);
+    assert!(rx.batch.is_none() && rx.ready.is_empty() && rx.need);
+    picture.seq = 2;
+    for index in (0..picture.bytes.len().div_ceil(RADIO_SHORT)).rev() {
+        rx.receive(&picture.fragment_at(index, RADIO_SHORT), false);
+    }
+    assert_eq!(rx.ready.front().unwrap().0.bytes, picture.bytes);
 }

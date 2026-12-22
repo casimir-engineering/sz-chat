@@ -24,6 +24,7 @@ private const val VIDEO_FRAGMENT = """
     uniform vec2 loss;
     uniform bool screen;
     uniform bool textPriority;
+    uniform bool constrainedCamera;
     uniform vec4 faces[4];
     uniform vec4 weights;
     varying vec2 uv;
@@ -39,6 +40,10 @@ private const val VIDEO_FRAGMENT = """
     vec3 desaturate(vec3 rgb, float amount) {
         return mix(rgb, vec3(dot(rgb, luma)), amount);
     }
+    float faceDetail(vec4 face) {
+        vec2 d = (uv - face.xy) / max(face.zw * 0.59, vec2(0.02));
+        return 1.0 - smoothstep(0.68, 1.36, dot(d, d));
+    }
     void main() {
         vec3 rgb = texture2D(source, uv).rgb;
         if (loss.x <= 0.0 || (screen && !textPriority)) {
@@ -46,6 +51,28 @@ private const val VIDEO_FRAGMENT = """
             return;
         }
         float confidence = max(max(weights.x, weights.y), max(weights.z, weights.w));
+        if (constrainedCamera) {
+            vec4 masks = vec4(faceDetail(faces[0]), faceDetail(faces[1]),
+                              faceDetail(faces[2]), faceDetail(faces[3])) * weights;
+            float keep = max(max(masks.x, masks.y), max(masks.z, masks.w));
+            // Quiet fine detail and sensor noise while face tracking starts or
+            // temporarily loses the subject, while retaining the whole scene.
+            vec2 d = 2.5 * pixel;
+            vec3 near = (texture2D(source, uv + vec2(-d.x, -d.y)).rgb +
+                         texture2D(source, uv + vec2( d.x, -d.y)).rgb +
+                         texture2D(source, uv + vec2(-d.x,  d.y)).rgb +
+                         texture2D(source, uv + vec2( d.x,  d.y)).rgb) * 0.25;
+            vec3 quiet = desaturate(mix(rgb, near, loss.y), loss.x * 0.72);
+            // A heavily blurred, mostly neutral background costs few bits even
+            // with camera motion. Fade the effect with the detector's confidence.
+            vec3 broad = (texture2D(source, uv + vec2(-0.07, -0.07)).rgb +
+                          texture2D(source, uv + vec2( 0.07, -0.07)).rgb +
+                          texture2D(source, uv + vec2(-0.07,  0.07)).rgb +
+                          texture2D(source, uv + vec2( 0.07,  0.07)).rgb) * 0.25;
+            vec3 background = mix(vec3(0.34), vec3(dot(broad, luma)), 0.045);
+            gl_FragColor = vec4(mix(mix(quiet, background, confidence), rgb, keep), 1.0);
+            return;
+        }
         if (loss.y <= 0.0 || (!screen && confidence <= 0.0)) {
             gl_FragColor = vec4(desaturate(rgb, loss.x), 1.0);
             return;
@@ -109,6 +136,7 @@ internal class VideoFilter(
     private val screen: Boolean,
     private val faces: FaceMasks = FaceMasks(),
     private val strength: FilterStrength = FilterStrength(),
+    private val inputSize: Size = size,
     private val onError: () -> Unit,
 ) : AutoCloseable {
     private val display = EGL.eglGetDisplay(EGL.EGL_DEFAULT_DISPLAY)
@@ -128,6 +156,9 @@ internal class VideoFilter(
     private var transform = -1
     private var lossUniform = -1
     private var priorityUniform = -1
+    private var constrainedUniform = -1
+    private var constrainedCamera = false
+    private var paused = false
     var textPriority = true
     private var masksUniform = -1
     private var weightsUniform = -1
@@ -187,6 +218,7 @@ internal class VideoFilter(
             transform = GL.glGetUniformLocation(program, "transform")
             lossUniform = GL.glGetUniformLocation(program, "loss")
             priorityUniform = GL.glGetUniformLocation(program, "textPriority")
+            constrainedUniform = GL.glGetUniformLocation(program, "constrainedCamera")
             masksUniform = GL.glGetUniformLocation(program, "faces[0]")
             weightsUniform = GL.glGetUniformLocation(program, "weights")
             GL.glUniform1i(GL.glGetUniformLocation(program, "screen"), if (screen) 1 else 0)
@@ -202,7 +234,7 @@ internal class VideoFilter(
             check(GL.glGetError() == GL.GL_NO_ERROR)
             val source = SurfaceTexture(texture[0])
             producer = source
-            source.setDefaultBufferSize(size.width, size.height)
+            source.setDefaultBufferSize(inputSize.width, inputSize.height)
             surface = Surface(source)
             source.setOnFrameAvailableListener({
                 if (!pending && !ended) {
@@ -230,11 +262,32 @@ internal class VideoFilter(
         }
     }
 
-    fun update(kbps: Int) {
+    fun update(kbps: Int) = update(VideoPlan(kbps))
+
+    fun update(plan: VideoPlan, maxFps: Int = 30) {
         check(Looper.myLooper() == handler.looper)
-        val fps = frameRate(if (screen) Source.Screen else Source.Camera, kbps).coerceIn(1, 30)
+        if (paused != plan.paused) moveNext(SystemClock.uptimeMillis())
+        paused = plan.paused
+        val fps = plan.fps(if (screen) Source.Screen else Source.Camera).coerceIn(1, maxFps)
         minInterval = 1000L / fps
-        tier = videoTier(kbps)
+        tier = plan.tier
+        constrainedCamera = plan.constrained && !screen
+    }
+
+    fun paceCamera(bytes: Int, kbps: Int) {
+        if (!constrainedCamera || paused) return
+        // kb/s is also bits per millisecond. Delay after large pictures so
+        // the next capture cannot immediately refill the send queue.
+        moveNext(maxOf(next, SystemClock.uptimeMillis() + (bytes * 8L + kbps - 1) / kbps))
+    }
+
+    private fun moveNext(time: Long) {
+        if (next == time) return
+        next = time
+        if (pending) {
+            handler.removeCallbacks(paint)
+            handler.postAtTime(paint, next)
+        }
     }
 
     private fun draw() {
@@ -242,11 +295,13 @@ internal class VideoFilter(
         next = SystemClock.uptimeMillis() + minInterval
         check(EGL.eglMakeCurrent(display, window, window, context))
         source.updateTexImage() // Always take the most recent frame.
+        if (paused) return // Drain the camera surface without feeding the encoder.
         source.getTransformMatrix(matrix)
         GL.glUniformMatrix4fv(transform, 1, false, matrix, 0)
         val now = SystemClock.elapsedRealtime()
         strength.sample(now, tier)
         GL.glUniform2f(lossUniform, strength.chroma, strength.smoothing)
+        GL.glUniform1i(constrainedUniform, if (constrainedCamera) 1 else 0)
         if (screen) GL.glUniform1i(priorityUniform, if (textPriority) 1 else 0)
         if (!screen) {
             weights.fill(0f)

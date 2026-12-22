@@ -88,6 +88,7 @@ internal fun callablePeer(row: JSONObject?) = row != null &&
 internal const val SAMPLE_HZ = 48000
 internal const val FRAME_MS = 20L
 internal const val FRAME_BYTES = SAMPLE_HZ * 2 / 50
+internal const val PLAYBACK_FRAMES = 6
 private const val FRAME_CHARS = (FRAME_BYTES + 2) / 3 * 4
 
 internal fun pollFields(call: DirectCall?, consent: CallKey?, muted: Boolean, frame: ByteArray?): JSONObject {
@@ -103,7 +104,7 @@ internal fun pollFields(call: DirectCall?, consent: CallKey?, muted: Boolean, fr
 internal fun receivedAudio(result: JSONObject, previous: CallKey?, current: DirectCall?): List<ByteArray> {
     if (current?.phase != Phase.Active || current.reconnecting || previous != current.key) return emptyList()
     val packets = result.optJSONArray("audio") ?: return emptyList()
-    return (maxOf(0, packets.length() - 3) until packets.length()).mapNotNull { i ->
+    return (maxOf(0, packets.length() - PLAYBACK_FRAMES) until packets.length()).mapNotNull { i ->
         val packet = packets.opt(i) as? String ?: return@mapNotNull null
         if (packet.length != FRAME_CHARS) return@mapNotNull null
         runCatching { Base64.getDecoder().decode(packet) }.getOrNull()?.takeIf { it.size == FRAME_BYTES }
@@ -113,10 +114,10 @@ internal fun receivedAudio(result: JSONObject, previous: CallKey?, current: Dire
 
 // Time spent awaiting capture, sending and receiving already counts toward
 // the frame interval. A late poll must never add another sleep.
-internal fun pollDelay(phase: Phase?, elapsed: Long): Long {
+internal fun pollDelay(phase: Phase?, elapsed: Long, queuedAudio: Boolean = false): Long {
     val interval = when (phase) {
         null -> 800L
-        Phase.Active -> FRAME_MS
+        Phase.Active -> if (queuedAudio) FRAME_MS / 2 else FRAME_MS
         else -> 250L
     }
     return (interval - elapsed).coerceAtLeast(0L)

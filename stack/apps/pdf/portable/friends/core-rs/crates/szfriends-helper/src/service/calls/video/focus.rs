@@ -253,7 +253,7 @@ impl Video {
         if !self.endpoint.host {
             self.endpoint = Endpoint { host: true, number: Some(number()), ..Default::default() };
             self.rx = Rx::default();
-            self.tx.reset();
+            self.tx.begin_mixer();
             self.tx.source = 0;
             self.receive_codec = None;
         }

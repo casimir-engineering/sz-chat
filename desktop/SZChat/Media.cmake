@@ -57,5 +57,5 @@ target_include_directories(SZChatWidgets PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_directories(SZChatWidgets PUBLIC "${_swift_bin}/../lib/swift/macosx" "${_media_sdk}/usr/lib/swift")
 target_link_libraries(SZChatWidgets PUBLIC "${_media_lib}"
     "-framework AVFoundation" "-framework AVFAudio" "-framework CoreMedia" "-framework CoreVideo"
-    "-framework VideoToolbox" "-framework CoreImage" "-framework ScreenCaptureKit"
+    "-framework Vision" "-framework VideoToolbox" "-framework CoreImage" "-framework ScreenCaptureKit"
     "-framework CoreGraphics" "-framework Foundation" "-framework ImageIO")

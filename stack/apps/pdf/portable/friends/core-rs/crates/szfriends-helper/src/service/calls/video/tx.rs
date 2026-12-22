@@ -2,11 +2,15 @@ use super::*;
 use std::collections::VecDeque;
 
 pub(super) struct Sending {
+    stride: usize,
     pub(super) image: Picture,
+    key: bool,
     index: usize,
     udp: bool,
 }
+
 pub(super) struct Tx {
+    pub(super) short_ok: bool,
     pub(super) selected: Option<Codec>,
     pub(super) local_v2: bool,
     pub(super) wire_v2: bool,
@@ -20,11 +24,15 @@ pub(super) struct Tx {
     queue: VecDeque<Sending>,
     pub(super) last: Option<Instant>,
     debt: f64,
+    next_fragment: Option<Instant>,
+    short_write: Option<Instant>,
+    mixer: bool,
     pub(super) burst: Option<Instant>,
 }
 impl Default for Tx {
     fn default() -> Self {
         Self {
+            short_ok: false,
             selected: Some(Codec::Avc),
             local_v2: false,
             wire_v2: false,
@@ -38,6 +46,9 @@ impl Default for Tx {
             queue: VecDeque::new(),
             last: None,
             debt: 0.0,
+            next_fragment: None,
+            short_write: None,
+            mixer: false,
             burst: None,
         }
     }
@@ -49,6 +60,8 @@ impl Tx {
     fn clear_frames(&mut self) {
         self.pending = None;
         self.queue.clear();
+        self.next_fragment = None;
+        self.short_write = None;
     }
     pub(super) fn reset(&mut self) {
         self.clear_frames();
@@ -56,6 +69,18 @@ impl Tx {
         self.burst = None;
         self.debt = 0.0;
         self.rate = rate::Rate::default();
+        if self.mixer {
+            self.rate.tile_budget(480);
+        }
+    }
+    pub(super) fn begin_mixer(&mut self) {
+        self.mixer = true;
+        self.reset();
+    }
+    pub(super) fn fallback_to_stream(&mut self) {
+        self.resync();
+        self.rate.fallback_to_stream();
+        self.need = self.source != 0;
     }
     fn resync(&mut self) {
         self.clear_frames();
@@ -93,13 +118,22 @@ impl Tx {
             return;
         }
         self.peer = Some(Instant::now());
-        if need == 1 {
+        // A report generated before a paced key arrived can reach us while
+        // its fragments are still in flight. Finish that repair
+        // first. Expiring the queued key already requests a replacement.
+        if need == 1
+            && !((self.rate.radio_limit().is_some() || self.rate.narrow_ip_limit().is_some())
+                && self.pending.iter().chain(&self.queue).any(|frame| frame.key))
+        {
             self.need = true;
         }
         self.rate.report(Instant::now(), loss);
     }
     pub(super) fn input(&mut self, v: &Value, udp: bool) -> Option<u64> {
-        if self.pending.as_ref().is_some_and(|p| p.image.at.elapsed() >= DEADLINE || (p.udp && !udp)) {
+        let radio = self.rate.radio_limit().is_some();
+        if self.pending.as_ref().is_some_and(|p| {
+            p.image.at.elapsed() >= assembly_deadline(radio, p.image.bytes.len()) || (p.udp && !udp)
+        }) {
             self.drop_frame();
         }
         if self.rate.tick(Instant::now(), udp, self.ready()) || self.rate.paused() {
@@ -173,10 +207,12 @@ impl Tx {
         let elapsed = self.last.map_or(1.0, |t| t.elapsed().as_secs_f64());
         self.debt = (self.debt - rate * elapsed).max(0.0);
         self.last = Some(now);
-        let allowance = (rate * 0.45).max(8192.0);
+        let allowance = self.rate.radio_limit().map_or((rate * 0.45).max(8192.0), |n| n as f64 * 1.5);
         let burst = key && self.burst.is_none_or(|t| t.elapsed() > Duration::from_millis(500));
         if elapsed < 0.010
             || !udp && bytes.len() > MAX_STREAM
+            || self.rate.radio_limit().is_some_and(|cap| bytes.len() > cap)
+            || self.rate.narrow_ip_limit().is_some_and(|cap| bytes.len() > cap)
             || self.rate.probing() && bytes.len() > 20 * 1024
             || !burst && self.debt + bytes.len() as f64 > allowance
         {
@@ -200,13 +236,32 @@ impl Tx {
             bytes,
             at: now,
         };
-        let sending = Sending { image, index: 0, udp };
+        let stride = if self.short_ok && self.wire_v2 && !udp && self.kbps(false) <= 48 {
+            RADIO_SHORT
+        } else {
+            size(udp)
+        };
+        let sending = Sending { stride, image, key, index: 0, udp };
         if self.pending.is_some() {
             self.queue.push_back(sending);
         } else {
             self.pending = Some(sending);
         }
         barrier
+    }
+    pub(super) fn sample_writer(&mut self, busy: bool) {
+        if let Some(start) = self.short_write {
+            let now = Instant::now();
+            let elapsed = now.duration_since(start);
+            if elapsed >= Duration::from_millis(35) {
+                if busy {
+                    self.rate.slow_writer(now);
+                }
+                self.short_write = None;
+            } else if !busy {
+                self.short_write = None;
+            }
+        }
     }
     pub(super) fn pump(&mut self, mut send: impl FnMut(bool, Vec<u8>) -> bool) {
         self.pump_bounded(usize::MAX, &mut send)
@@ -221,25 +276,146 @@ impl Tx {
             return;
         }
         let high = self.kbps(true) >= 1600;
+        // The wire budget includes per-fragment overhead. Let keys borrow
+        // additional airtime to finish within the assembly deadline. A busy
+        // writer defers this fragment, preserving the dependency chain.
+        let radio = self.rate.radio_limit().is_some();
+        let paced = radio || self.rate.narrow_ip_limit().is_some() || (bound == usize::MAX && self.rate.pace_ip());
+        let now = Instant::now();
+        let mut next = self.next_fragment.unwrap_or(now);
+        if paced {
+            next = next.max(now - Duration::from_millis(20));
+        }
         let Some(p) = self.pending.as_mut() else { return };
-        let limit = match (p.udp, self.rate.probing()) {
-            (true, true) => 2,
-            (false, true) => 4,
-            (true, false) if high => 16,
-            (true, false) => 12,
-            (false, false) => 8,
+        let kbps = self.rate.kbps(p.udp) as usize;
+        let bytes_per_sec = kbps * if p.key { 250 } else { 190 };
+        let limit = match (paced, p.udp, self.rate.probing()) {
+            (true, _, _) => 1,
+            (_, true, true) => 2,
+            (_, false, true) => 4,
+            (_, true, false) if high => 16,
+            (_, true, false) => 12,
+            (_, false, false) => 8,
         };
         for _ in 0..limit.min(bound) {
-            if !send(p.udp, p.image.fragment(p.index, p.udp)) {
-                self.drop_frame();
+            if paced && now < next {
                 return;
             }
+            if !send(p.udp, p.image.fragment_at(p.index, p.stride)) {
+                if !paced {
+                    self.drop_frame();
+                }
+                return;
+            }
+            if paced {
+                let bytes = (p.image.bytes.len() - p.index * p.stride).min(p.stride);
+                next += Duration::from_micros(((bytes + 80) * 1_000_000 / bytes_per_sec) as u64);
+                self.next_fragment = Some(next);
+                if radio && p.stride == RADIO_SHORT && bytes >= 150 {
+                    self.short_write = Some(now);
+                }
+            }
             p.index += 1;
-            if p.index * size(p.udp) >= p.image.bytes.len() {
+            if p.index * p.stride >= p.image.bytes.len() {
                 self.pending = self.queue.pop_front();
                 self.rate.sent(Instant::now());
                 return;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::calls::video::{tests::image, Rx};
+
+    #[test]
+    fn key_request_does_not_duplicate_a_radio_repair_in_flight() {
+        let mut tx = Tx::default();
+        tx.rate.stream(true, false, true);
+        tx.peer = Some(Instant::now() - Duration::from_millis(200));
+        let key = json!({"video_kind":"camera", "video":STANDARD.encode(image(1, 1400).bytes)});
+        tx.input(&key, false);
+        tx.pump(|_, _| true);
+        assert!(tx.pending.is_some());
+        tx.feedback(&[1, 255, 1]);
+        assert!(!tx.need);
+
+        tx.drop_frame();
+        assert!(tx.need);
+    }
+
+    #[test]
+    fn narrow_stream_key_survives_busy_writer_and_assembly_jitter() {
+        let mut tx = Tx::default();
+        tx.rate.tile_budget(48);
+        tx.peer = Some(Instant::now());
+        let picture = image(1, NARROW_IP_MAX);
+        let bytes = STANDARD.encode(&picture.bytes);
+        tx.input(&json!({"video_kind":"camera", "video":bytes}), false);
+        let mut rx = Rx::default();
+        tx.pump(|direct, fragment| {
+            assert!(!direct);
+            rx.receive(&fragment, direct);
+            true
+        });
+        let stalled = Duration::from_millis(420);
+        tx.pending.as_mut().unwrap().image.at -= stalled;
+        rx.batch.as_mut().unwrap().image.at -= stalled;
+        tx.next_fragment = Some(Instant::now());
+        tx.pump(|_, _| false);
+        tx.input(&Value::Null, false);
+        assert_eq!(tx.pending.as_ref().unwrap().index, 1);
+        assert!(!tx.need, "a busy speech writer must defer the key fragment");
+        for _ in 1..picture.bytes.len().div_ceil(STREAM) {
+            tx.next_fragment = Some(Instant::now());
+            tx.pump(|direct, fragment| {
+                rx.receive(&fragment, direct);
+                true
+            });
+        }
+        assert!(tx.pending.is_none());
+        let mut out = json!({});
+        rx.drain(&Value::Null, &mut out);
+        assert_eq!(out["video"], bytes);
+        assert_eq!(rx.report(), Some([1, 0, 0]));
+
+        let next = image(2, NARROW_IP_MAX);
+        rx.receive(&next.fragment(0, false), false);
+        rx.batch.as_mut().unwrap().image.at -= NARROW_IP_DEADLINE;
+        rx.receive(&next.fragment(1, false), false);
+        assert!(rx.need && rx.batch.is_none(), "expired repair must not consume more airtime");
+    }
+
+    #[test]
+    fn oversized_ip_key_requests_a_replacement_and_the_next_capped_key_recovers() {
+        for (rate, cap) in [(32, 2200), (48, 3300)] {
+            let mut tx = Tx::default();
+            tx.rate.tile_budget(rate);
+            tx.peer = Some(Instant::now());
+            let over = STANDARD.encode(image(1, cap + 1).bytes);
+            tx.input(&json!({"video_kind":"camera", "video":over}), true);
+            assert!(tx.pending.is_none() && tx.need);
+            assert_eq!(tx.seq, 0);
+
+            tx.last = Some(Instant::now() - Duration::from_millis(20));
+            tx.burst = None;
+            let fitted = STANDARD.encode(image(2, 2200).bytes);
+            tx.input(&json!({"video_kind":"camera", "video":fitted}), true);
+            assert_eq!(tx.seq, 1);
+            let mut rx = Rx::default();
+            for _ in 0..2 {
+                tx.next_fragment = Some(Instant::now());
+                tx.pump(|udp, bytes| {
+                    rx.receive(&bytes, udp);
+                    true
+                });
+            }
+            assert!(tx.pending.is_none() && !tx.need);
+            let mut out = json!({});
+            rx.drain(&Value::Null, &mut out);
+            assert_eq!(out["video"], fitted);
         }
     }
 }

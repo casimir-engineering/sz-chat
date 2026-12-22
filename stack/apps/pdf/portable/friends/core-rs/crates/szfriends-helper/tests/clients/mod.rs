@@ -346,12 +346,12 @@ pub fn voice(a: &mut Client, b: &mut Client, ab: &str, ba: &str) {
     let mut received = [0; 2];
     let mut udp = [false; 2];
     // A generated 64x48 blue constrained-baseline IDR and an H.264 filler NAL. The access unit spans
-    // several datagrams or stream polls. No camera, screen recording or microphone is used.
+    // two datagrams or four stream polls at the conservative IP startup rate.
     let mut picture = STANDARD
         .decode("AAAAAWdCwArZBHsBEAAAAwAQAAADACjxImSAAAAAAWjLg8sgAAABZYiEBLxGKAAMxMcAAX1o4AAiQycnJ111111114A=")
         .unwrap();
     picture.extend_from_slice(&[0, 0, 0, 1, 12]);
-    picture.resize(8200, 0xff);
+    picture.resize(2199, 0xff);
     picture.push(0x80);
     let picture = STANDARD.encode(picture);
     let mut video = [0; 2];
@@ -392,7 +392,13 @@ pub fn voice(a: &mut Client, b: &mut Client, ab: &str, ba: &str) {
                 assert_eq!(data, picture);
                 assert_eq!(v["video_kind"], if i == 1 { "camera" } else { "screen" });
                 assert_eq!(v["video_rotation"], if i == 1 { 90 } else { 270 });
-                assert!((96..=3200).contains(&v["video_kbps"].as_u64().unwrap()));
+                let rate = v["video_kbps"].as_u64().unwrap();
+                let range = match v["transport"].as_str() {
+                    Some("bluetooth") => 12..=256,
+                    Some("mixed") => 12..=3200,
+                    _ => 32..=3200,
+                };
+                assert!(range.contains(&rate), "unexpected video rate {rate} on {}", v["transport"]);
                 video[i] += 1;
             }
             assert_ne!(v["state"], "idle");

@@ -33,7 +33,14 @@ for permission in ("REQUEST_INSTALL_PACKAGES", "RECEIVE_BOOT_COMPLETED", "USE_FU
 assert re.search(r"app.shenzhen.friends.ISOLATED.*\n.*android:value.*0xffffffff", manifest)
 for forbidden in ("HomeService", "GuestService", "AccessActivity", "ReplyReceiver"):
     assert forbidden not in manifest, forbidden
+panel = re.compile(r"\b(?:FriendsPanel|FriendsSettings|warmFriendsPages|WebView)\s*\(|\bPanelPage\.get\s*\(")
+for source in pathlib.Path("src/main/java").rglob("*.kt"):
+    assert not panel.search(source.read_text()), f"Embedded UI loader in {source}"
 with zipfile.ZipFile(apk) as package:
+    web_assets = [name for name in package.namelist() if name.startswith("assets/") and (
+        name.startswith("assets/friends-panel/") or name.endswith((".html", ".js", ".css"))
+    )]
+    assert not web_assets, f"Embedded UI assets in APK: {web_assets}"
     native = {name for name in package.namelist() if name.endswith(".so")}
     lib = "lib/arm64-v8a/libszfriends_android.so"
     # Exact arm64 libraries from Tesseract4Android 4.9.0 (standard, no OpenMP).

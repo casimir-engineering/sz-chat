@@ -105,13 +105,72 @@ struct AutoFraming {
     }
 }
 
+/// The direct Bluetooth link needs to admit the first keyframe before the
+/// remote end knows a video source is available. Match the helper's radio
+/// ladder even when an older helper omits the per-frame limit.
+struct RadioVideoTier {
+    let rate: Int
+    let bytes: Int
+    let cameraFPS: Double
+    let cameraEdge: Int
+    let screenFPS: Double
+    let screenEdge: Int
+
+    private static let tiers = [
+        RadioVideoTier(rate:12, bytes:2240, cameraFPS:2, cameraEdge:192, screenFPS:1, screenEdge:256),
+        RadioVideoTier(rate:24, bytes:3360, cameraFPS:3, cameraEdge:432, screenFPS:1, screenEdge:320),
+        RadioVideoTier(rate:48, bytes:5040, cameraFPS:4, cameraEdge:432, screenFPS:2, screenEdge:448),
+        RadioVideoTier(rate:96, bytes:7840, cameraFPS:6, cameraEdge:432, screenFPS:3, screenEdge:576),
+        RadioVideoTier(rate:160, bytes:11200, cameraFPS:8, cameraEdge:448, screenFPS:4, screenEdge:672),
+        RadioVideoTier(rate:256, bytes:15680, cameraFPS:10, cameraEdge:576, screenFPS:5, screenEdge:768),
+    ]
+
+    static func at(_ kbps: Int) -> RadioVideoTier {
+        tiers.last(where:{ $0.rate <= kbps }) ?? tiers[0]
+    }
+}
+
+/// Leave room for encrypted framing and speech. VideoToolbox's average
+/// rate alone does not limit the burst from a large reference picture.
+struct VideoBurstLimit {
+    let payloadKbps: Int
+    let bytes: Int
+
+    static func forSource(rate: Int, screen: Bool, radio: Bool) -> VideoBurstLimit? {
+        if !radio && rate < 96 {
+            return rate < 48 ? VideoBurstLimit(payloadKbps:24,bytes:2200) : VideoBurstLimit(payloadKbps:36,bytes:3300)
+        }
+        #if os(macOS)
+        if radio && !screen && rate == 24 { return VideoBurstLimit(payloadKbps:16,bytes:8 * 224) }
+        #endif
+        return nil
+    }
+}
+
 struct VideoTuning {
     let screen: Bool
     let kbps: Int
     let fps: Double
     let longest: Int
+    let burstLimit: VideoBurstLimit?
+    var encoderKbps: Int { burstLimit?.payloadKbps ?? kbps }
     private(set) var saturation: Double
     private(set) var backgroundRadius: Double
+
+    /// Qualcomm's AVC and HEVC decoders require both axes to be at
+    /// least 96 pixels. Keep that floor even after repeated IDR retries.
+    /// A very wide window gets padding instead of stretching or cropping.
+    func dimensions(width: Int, height: Int, edgeLimit: Int, radio: Bool) -> (content: CGSize, canvas: CGSize) {
+        let long = Double(max(width,height))
+        let short = Double(min(width,height))
+        let target = radio && !screen && (24...96).contains(kbps) ? 240.0 : 1080.0
+        let desired = min(1, Double(min(longest,edgeLimit)) / long, target / short)
+        let minimum = min(1, 256 / long, max(96 / short, 192 / long))
+        let scale = max(desired,minimum)
+        let w = max(2, Int(Double(width) * scale) & ~1)
+        let h = max(2, Int(Double(height) * scale) & ~1)
+        return (CGSize(width:w,height:h), CGSize(width:max(96,w),height:max(96,h)))
+    }
 
     mutating func smooth(from last: VideoTuning, elapsed: Double) {
         guard screen == last.screen && kbps < 1600 else { return }
@@ -121,8 +180,28 @@ struct VideoTuning {
         if backgroundRadius < 0.04 { backgroundRadius = 0 }
     }
 
-    init(screen: Bool, kbps: Int, datagram: Bool) {
+    init(screen: Bool, kbps: Int, datagram: Bool, radio: Bool = false) {
         self.screen = screen
+        if radio {
+            let tier = RadioVideoTier.at(kbps)
+            self.kbps = tier.rate
+            burstLimit = VideoBurstLimit.forSource(rate:tier.rate,screen:screen,radio:true)
+            fps = screen ? tier.screenFPS : (burstLimit != nil ? 2 : tier.cameraFPS)
+            longest = screen ? tier.screenEdge : tier.cameraEdge
+            saturation = min(0.56, Double(tier.rate) / 480)
+            backgroundRadius = screen ? 2.5 - saturation : max(2, 4 - Double(tier.rate) / 96)
+            return
+        }
+        burstLimit = VideoBurstLimit.forSource(rate:kbps,screen:screen,radio:false)
+        if burstLimit != nil {
+            let probe = kbps < 48
+            self.kbps = probe ? 32 : 48
+            fps = screen ? 1 : (probe ? 2 : 3)
+            longest = screen ? (probe ? 320 : 448) : (probe ? 256 : 320)
+            saturation = probe ? 0.06 : 0.10
+            backgroundRadius = screen ? 2.5 : (probe ? 3.8 : 3.6)
+            return
+        }
         let budget = min(datagram ? 3200 : 480,max(96,kbps))
         self.kbps = budget
         let tier = [96,160,256,360,480,720,1000,1600,2400,3200].lastIndex(where:{ $0 <= budget }) ?? 0

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionManager
 import android.util.Log
 import android.view.Surface
@@ -23,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.DialogProperties
@@ -34,6 +36,7 @@ internal data class VideoActions(
     val startScreen: () -> Unit,
     val flip: () -> Unit,
     val stop: () -> Unit,
+    val cameraSending: Boolean = false,
 )
 
 @Composable
@@ -75,7 +78,7 @@ internal fun videoActions(video: CallVideo, group: Boolean): VideoActions {
                 catch (_: Exception) { video.result(Source.Camera, false) }
             }
         }
-    }, startScreen = { confirm = true }, video::switchCamera, video::stop)
+    }, startScreen = { confirm = true }, video::switchCamera, video::stop, video.cameraSending)
 }
 
 @Composable
@@ -96,7 +99,7 @@ internal fun VideoButtons(actions: VideoActions) {
                 CallControl(R.drawable.msg_screencast, "Share screen", click = actions.startScreen)
             }
             Source.Camera -> {
-                CallControl(R.drawable.msg_videocall, "Stop video", selected = true, click = actions.stop)
+                CallControl(R.drawable.msg_videocall, "Stop video", selected = actions.cameraSending, click = actions.stop)
                 CallControl(R.drawable.msg_photo_switch2, "Flip camera", click = actions.flip)
             }
             Source.Screen -> CallControl(R.drawable.msg_screencast_off, "Stop sharing", selected = true, click = actions.stop)
@@ -166,13 +169,58 @@ internal fun VideoTexture(
 @Composable
 internal fun CameraPreview(video: CallVideo, modifier: Modifier) {
     key(video, video.front) {
-        val orientation = androidx.compose.ui.platform.LocalConfiguration.current.orientation
-        LaunchedEffect(orientation) { video.rotate() }
-        val image = video.localShape
-        val portrait = (image?.degrees ?: 90) % 180 != 0
-        VideoTexture(modifier.width(90.dp).aspectRatio(if (portrait) .75f else 4f / 3f)
-            .clip(RoundedCornerShape(14.dp)).background(Color.Black), "Your camera preview", image,
-            video.front, attach = video::cameraPreview)
+        val host = LocalView.current
+        var degrees by remember(host) { mutableIntStateOf((host.display?.rotation ?: 0) * 90) }
+        DisposableEffect(host) {
+            val manager = host.context.getSystemService(DisplayManager::class.java)
+            val listener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(id: Int) = Unit
+                override fun onDisplayRemoved(id: Int) = Unit
+                override fun onDisplayChanged(id: Int) {
+                    val display = host.display
+                    if (display?.displayId == id) degrees = display.rotation * 90
+                }
+            }
+            manager?.registerDisplayListener(listener, null)
+            degrees = (host.display?.rotation ?: 0) * 90
+            onDispose { manager?.unregisterDisplayListener(listener) }
+        }
+        val shape = video.localShape
+        val updateTransform by rememberUpdatedState<(TextureView) -> Unit> { view ->
+            val w = view.width.toFloat()
+            val h = view.height.toFloat()
+            if (shape != null && w > 0f && h > 0f) {
+                val fit = shape.fit(w, h, degrees)
+                view.setTransform(Matrix().apply {
+                    setScale(fit.scaleX, fit.scaleY, w / 2f, h / 2f)
+                    postRotate(fit.degrees.toFloat(), w / 2f, h / 2f)
+                })
+            }
+        }
+        AndroidView(
+            modifier = modifier.width(90.dp).aspectRatio(shape?.aspectRatio(degrees) ?: .75f)
+                .clip(RoundedCornerShape(14.dp)).background(Color.Black),
+            factory = { context ->
+                TextureView(context).apply {
+                    isOpaque = false
+                    contentDescription = "Your camera preview"
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                            video.cameraPreview(texture)
+                            updateTransform(this@apply)
+                        }
+                        override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+                            updateTransform(this@apply)
+                        }
+                        override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                            video.cameraPreview(null)
+                            return true
+                        }
+                        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+                    }
+                }
+            }, update = updateTransform,
+        )
     }
 }
 

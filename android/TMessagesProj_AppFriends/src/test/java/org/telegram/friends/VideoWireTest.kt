@@ -6,18 +6,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoWireTest {
-    @Test fun automaticViewingOnlyOpensVisibleScreens() {
-        val offer = RemoteOffer(Source.Screen)
+    @Test fun automaticViewingKeepsLocalCaptureOffAndRespectsVisibilityAndHide() {
         val empty = VideoSources()
-        assertTrue(offer.autoScreen(empty, false, true, false, Source.Off))
-        assertTrue(offer.autoScreen(empty, false, true, false, Source.Camera))
-        assertFalse(offer.autoScreen(empty, false, true, false, Source.Screen))
-        assertFalse(offer.autoScreen(empty, false, false, false, Source.Off))
-        assertFalse(offer.autoScreen(empty, false, true, true, Source.Off))
-        assertFalse(offer.autoScreen(empty, true, true, false, Source.Off))
-        assertFalse(offer.update(Source.Camera).autoScreen(empty, false, true, false, Source.Off))
-        assertFalse(offer.update(Source.Off).autoScreen(empty, false, true, false, Source.Off))
-        assertFalse(offer.allow(offer, Source.Off).autoScreen(empty, false, true, false, Source.Off))
+        for (kind in listOf(Source.Camera, Source.Screen)) {
+            val offer = RemoteOffer(kind)
+            assertTrue(offer.autoView(empty, false, true, false, Source.Off))
+            assertTrue(offer.autoView(empty, false, true, false, Source.Camera))
+            assertFalse(offer.autoView(empty, false, true, false, Source.Screen))
+            assertFalse(offer.autoView(empty, false, false, false, Source.Off))
+            assertFalse(offer.autoView(empty, false, true, true, Source.Off))
+            assertFalse(offer.autoView(empty, true, true, false, Source.Off))
+            assertFalse(offer.update(Source.Off).autoView(empty, false, true, false, Source.Off))
+            assertFalse(offer.allow(offer, Source.Off).autoView(empty, false, true, false, Source.Off))
+        }
     }
 
     @Test fun automaticGroupDisplayRespectsPinsAndRequiresTheSoleScreen() {
@@ -25,13 +26,18 @@ class VideoWireTest {
         val screen = Publisher("two", "Kai", Source.Screen)
         val directory = VideoSources(listOf(camera, screen), selected = screen)
         val offer = RemoteOffer(Source.Screen, publisher = screen.id)
-        fun visible(sources: VideoSources) = offer.autoScreen(sources, true, true, false, Source.Off)
+        fun visible(sources: VideoSources) = offer.autoView(sources, true, true, false, Source.Off)
         assertTrue(visible(directory))
         assertFalse(visible(directory.copy(selected = null)))
         assertFalse(visible(directory.copy(selected = camera)))
         assertFalse(visible(directory.copy(focus = camera.id)))
         assertFalse(visible(directory.copy(available = listOf(camera.copy(kind = Source.Screen), screen))))
-        assertFalse(offer.update(Source.Screen, "other").autoScreen(directory, true, true, false, Source.Off))
+        assertFalse(offer.update(Source.Screen, "other").autoView(directory, true, true, false, Source.Off))
+        val cameraOffer = RemoteOffer(Source.Camera, publisher = camera.id)
+        val selected = directory.copy(selected = camera)
+        assertTrue(cameraOffer.autoView(selected, true, true, false, Source.Off))
+        assertFalse(cameraOffer.autoView(selected.copy(available = listOf(camera, screen.copy(kind = Source.Camera))),
+            true, true, false, Source.Off))
     }
 
     private val sps = "6742c016d900a03db0110000030001000003001e0f162e48"
@@ -73,6 +79,66 @@ class VideoWireTest {
         assertNull(baselineSize(sps.copyOf(6)))
         assertNull(baselineSize(sps.clone().apply { this[1] = 100 }))
         assertNull(baselineSize(ByteArray(128) { 0 }))
+    }
+
+    @Test fun tinyBluetoothAvcAndHevcUseSoftwareWhenHardwareHasA96PixelMinimum() {
+        // Generated solid-color AVC Baseline and HEVC Main IDRs with their parameter sets.
+        val avc = "AAAAAWdCwArcIL+XARAAAAMAEAAAAwBA8SJ4AAAAAWjODyyAAAAAAWWIhAS8RigADMTHAAF9aOAAIkMnJycnJycnXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXgA=="
+        val hevc = "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAHpKAkAAAAAFCAQEBYAAAAwCQAAADAAADAB6gFCBh8mWSpJMrwFoCAAADAAIAAAMABBAAAAABRAHBcrRiQAAAAAEoAa90WkDrAoJ//e7Wg9XUT+JPUVGEe5JcppCnNAgiQA=="
+        for ((codec, encoded, shape) in listOf(
+            Triple(Coding.AVC, avc, 128 to 72), Triple(Coding.HEVC, hevc, 160 to 90)
+        )) {
+            val (width, height) = shape
+            val fields = JSONObject().put("video", encoded).put("video_key", true)
+                .put("video_codec", codec.tag).put("video_width", width).put("video_height", height)
+            val frame = requireNotNull(ReceivedFrame.from(fields, codec)).checked()
+            assertTrue(frame.key)
+            assertEquals(shape, frame.size)
+            assertEquals("software", selectVideoDecoder(width, height, "hardware", listOf("software")) {
+                it == "software" || height >= 96
+            })
+        }
+        assertEquals("hardware", selectVideoDecoder(128, 96, "hardware", listOf("software")) { true })
+        assertNull(selectVideoDecoder(640, 360, "hardware", listOf("software")) { it == "software" })
+    }
+
+    @Test fun asymmetricReceiveDoesNotDependOnOurSendBitrate() {
+        assertTrue(preferSmallDecoder("c2.qti.hevc.decoder", 240, 426))
+        assertTrue(preferSmallDecoder("OMX.qcom.avc.decoder", 192, 144))
+        assertFalse(preferSmallDecoder("c2.qti.avc.decoder", 1280, 720))
+        assertFalse(preferSmallDecoder("c2.other.avc.decoder", 320, 240))
+    }
+
+    @Test fun slowBluetoothUsesSoftwareAt426By240ButKeepsNormalHardwarePreference() {
+        val software = listOf("unsupported", "software")
+        fun supported(device: String) = device != "unsupported"
+        assertEquals("hardware", selectVideoDecoder(426, 240, "hardware", software, supports = ::supported))
+        assertEquals("software", selectVideoDecoder(426, 240, "hardware", software,
+            preferSoftware = true, supports = ::supported))
+        assertEquals("software", selectVideoDecoder(240, 426, "hardware", software,
+            preferSoftware = true, supports = ::supported))
+        assertEquals("hardware", selectVideoDecoder(640, 360, "hardware", software,
+            preferSoftware = true, supports = ::supported))
+        assertEquals("hardware", selectVideoDecoder(426, 240, "hardware", listOf("unsupported"),
+            preferSoftware = true, supports = ::supported))
+    }
+
+    @Test fun decoderStartupRenewsOnceAtConfigureAndWaitsDuringMissingInput() {
+        val startup = DecoderStartup()
+        assertFalse(startup.stalled(3000))
+        startup.received(2750)
+        assertFalse(startup.stalled(3000))
+        startup.received(2913)
+        assertTrue(startup.stalled(3000))
+        assertTrue(startup.configured())
+        assertFalse(startup.configured())
+        startup.queued(2913)
+        assertFalse(startup.stalled(5913))
+        startup.queued(5300)
+        assertFalse(startup.stalled(5913))
+        startup.queued(5650)
+        assertTrue(startup.stalled(5913))
+        assertFalse(startup.stalled(7513))
     }
 
     @Test fun parseThreeFourByteAndLengthPrefixes() {

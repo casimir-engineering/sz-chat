@@ -54,7 +54,7 @@ void ChatWindow::State::installCalls(QVBoxLayout *layout, QWidget *content) {
 	layers->addWidget(content);
 	call = new ChatCallPanel();
 	call->setTextPriority = [this](bool enabled) { engine->setTextPriority(enabled); };
-	engine->canPresentScreen = [this] {
+	engine->canPresentVideo = [this] {
 		// A presentation can stay alongside another app. A focus change
 		// alone should not revoke the viewer or restart its decoder.
 		const auto state = QApplication::applicationState();

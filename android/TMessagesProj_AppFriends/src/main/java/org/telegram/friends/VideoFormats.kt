@@ -40,6 +40,26 @@ internal data class CodecSupport(val send: Set<Coding>, val receive: Set<Coding>
 internal fun validSize(w: Int, h: Int) =
     w in 16..1920 && h in 16..1920 && minOf(w, h) <= 1080 && w % 2 == 0 && h % 2 == 0
 
+// The peer's dimensions are independent of our upload budget. Some
+// Qualcomm decoders buffer many frames even with low-latency requested.
+// Only prefer software for small pictures validated from the bitstream.
+internal fun preferSmallDecoder(name: String, width: Int, height: Int) =
+    (name.startsWith("c2.qti.") || name.startsWith("OMX.qcom.", ignoreCase = true)) &&
+        maxOf(width, height) <= 480 && minOf(width, height) <= 240
+
+internal fun <T> selectVideoDecoder(
+    width: Int, height: Int, preferred: T, software: List<T>,
+    preferSoftware: Boolean = false, supports: (T) -> Boolean,
+): T? {
+    if (!validSize(width, height)) return null
+    val hardware = preferred.takeIf(supports)
+    if (hardware != null && !preferSoftware) return hardware
+    // These low-rate pictures fit the CPU budget of an Android software decoder.
+    val longest = if (preferSoftware) 480 else 320
+    if (maxOf(width, height) > longest || minOf(width, height) > 240) return hardware
+    return software.firstOrNull(supports) ?: hardware
+}
+
 internal data class AccessUnit(
     val bytes: ByteArray, val key: Boolean, val config: List<ByteArray> = emptyList(),
     val size: Pair<Int, Int>? = null,

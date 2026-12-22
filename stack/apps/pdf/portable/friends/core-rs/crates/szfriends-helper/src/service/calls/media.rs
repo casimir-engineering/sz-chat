@@ -12,6 +12,8 @@ const RATES: [i32; 7] = [6000, 8000, 10000, 12000, 20000, 32000, 56000];
 const TICKS: [usize; 7] = [3, 3, 2, 1, 1, 1, 1];
 const LEGACY_MIN: usize = 3;
 const MAX_LEVEL: usize = RATES.len() - 1;
+const IP_REORDER: Duration = Duration::from_millis(40);
+const PLAYBACK_WINDOW: Duration = Duration::from_millis(100);
 pub(super) struct Media {
     encoder: Encoder,
     decoder: Decoder,
@@ -21,6 +23,9 @@ pub(super) struct Media {
     adaptive: bool,
     bluetooth: bool,
     clean_reports: u8,
+    video_budget: Option<u32>,
+    prompt_writes: u8,
+    previous_write: Option<Instant>,
     started: Instant,
     input: Vec<i16>,
     queued_at: Option<Instant>,
@@ -48,6 +53,9 @@ impl Media {
             adaptive: false,
             bluetooth: false,
             clean_reports: 0,
+            video_budget: None,
+            prompt_writes: 0,
+            previous_write: None,
             started: Instant::now(),
             input: Vec::with_capacity(3 * SAMPLES),
             queued_at: None,
@@ -100,6 +108,14 @@ impl Media {
         self.level = level;
         let _ = self.configure();
     }
+    pub fn set_video_budget(&mut self, budget: Option<u32>, shared: bool) {
+        self.video_budget = budget
+            .filter(|_| self.adaptive)
+            .map(|rate| if self.bluetooth && shared { rate.min(12) } else { rate });
+        if self.bluetooth && shared && self.video_budget.is_some() && self.level > 1 {
+            self.change_level(1);
+        }
+    }
     pub fn constrained(&self) -> bool {
         let recent_audio = self.last_sent.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
         let recent_pressure = self.reduced.is_some_and(|at| at.elapsed() < Duration::from_secs(2));
@@ -107,22 +123,44 @@ impl Media {
         // kb/s for many clean windows. A microphone tick is not new loss.
         // Allow a bounded video probe after two healthy IP reports while
         // retaining the conservative audio ladder and L2CAP startup limit.
-        let recovering = !self.bluetooth && self.clean_reports >= 2;
-        (self.level < LEGACY_MIN && (recent_pressure || (recent_audio && !recovering)))
+        // Require proof of spare capacity above the 6 kb/s speech floor.
+        // The former 12 kb/s gate also required 20 ms packets, spending
+        // most of the remaining bandwidth on headers before video began.
+        if self.bluetooth {
+            // A series of speech packets drained inside one tick is a
+            // better startup signal than waiting for three audio upgrades.
+            let recovering = (self.prompt_writes >= 8 && self.clean_reports >= 1) || self.clean_reports >= 5;
+            return (self.level == 0 && !recovering && (recent_pressure || recent_audio))
+                || self.queued_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(120));
+        }
+        let recovering = self.clean_reports >= 2;
+        (self.level < LEGACY_MIN && !recovering && (recent_pressure || recent_audio))
             || self.queued_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(80))
     }
     pub fn link_feedback(&mut self, backlog: usize) {
+        if self.bluetooth {
+            if let Some(sent) = self.previous_write.take() {
+                if backlog == 0 && sent.elapsed() < Duration::from_millis(38) {
+                    self.prompt_writes = self.prompt_writes.saturating_add(1);
+                }
+            }
+        }
         // A single video burst may be thousands of bytes. Only a queue that
         // stays occupied across polls is a useful signal of writer pressure.
         if backlog < 192 {
             self.queued_at = None;
-        } else if self.queued_at.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(120) {
+        } else if self.queued_at.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(120)
+            && (!self.bluetooth || self.reduced.is_none_or(|at| at.elapsed() >= Duration::from_millis(400)))
+        {
             self.feedback(20);
-            self.queued_at = None;
+            if !self.bluetooth {
+                self.queued_at = None;
+            }
         }
     }
     pub fn feedback(&mut self, loss: u8) {
-        self.clean_reports = if loss <= 1 && self.queued_at.is_none() {
+        let transient = self.bluetooth && self.queued_at.is_some_and(|t| t.elapsed() < Duration::from_millis(80));
+        self.clean_reports = if loss <= 1 && (self.queued_at.is_none() || transient) {
             self.clean_reports.saturating_add(1)
         } else {
             0
@@ -144,6 +182,7 @@ impl Media {
             }
         };
         if loss >= 6 && self.adaptive {
+            self.prompt_writes = 0;
             self.good = 0;
             if self.reduced.is_some_and(|t| now.duration_since(t) < Duration::from_millis(400)) {
                 return;
@@ -155,6 +194,20 @@ impl Media {
             };
             self.reduced = Some(now);
         }
+        // After congestion, upgrading from 40 to 20 ms packets doubles
+        // the packet overhead. Let narrow video recover before upgrading
+        // both tracks together. Never lower already healthy IP speech here.
+        let ceiling = match self.video_budget {
+            Some(0..=48) if !self.bluetooth => 2,
+            Some(49..=96) if !self.bluetooth => 4,
+            Some(_) if !self.bluetooth => MAX_LEVEL,
+            Some(0..=12) => 1,
+            Some(13..=24) => 2,
+            Some(25..=48) => 3,
+            Some(49..=96) => 4,
+            _ => MAX_LEVEL,
+        };
+        let target = target.min(ceiling.max(self.level));
         if target > self.level && self.queued_at.is_none() {
             self.good += 1;
             if self.good >= self.growth {
@@ -185,7 +238,8 @@ impl Media {
             return None;
         }
         let now = Instant::now();
-        if self.last_sent.is_some_and(|t| now.duration_since(t) > Duration::from_millis(45)) {
+        let capture_gap = Duration::from_millis(if self.adaptive && !self.bluetooth { 80 } else { 45 });
+        if self.last_sent.is_some_and(|t| now.duration_since(t) > capture_gap) {
             self.input.clear();
         }
         self.last_sent = Some(now);
@@ -206,6 +260,7 @@ impl Media {
         self.input.clear();
         let len = result.ok()?;
         self.tx = self.tx.checked_add(1)?;
+        if self.bluetooth { self.previous_write = Some(Instant::now()); }
         packet.truncate(8 + len);
         Some(packet)
     }
@@ -255,14 +310,23 @@ impl Media {
     }
     pub fn drain(&mut self) -> Vec<String> {
         let mut out = Vec::new();
-        while let Some((&seq, (at, _))) = self.pending.first_key_value() {
+        let ip = self.adaptive && !self.bluetooth;
+        let (wait, packets) = if ip { (IP_REORDER, 2) } else { (Duration::from_millis(14), 1) };
+        while let Some((&seq, (at, p))) = self.pending.first_key_value() {
             let gap = seq.saturating_sub(self.expected.unwrap_or(seq));
-            // Allow one poll for reordering only if there is a hole.
-            if gap > 0 && self.pending.len() == 1 && at.elapsed() < Duration::from_millis(14) {
+            let age = at.elapsed();
+            // Wait for a gap without adding latency to in-order audio.
+            if gap > 0 && self.pending.len() <= packets && age < wait {
                 break;
             }
-            let (_, (at, p)) = self.pending.pop_first().unwrap();
-            if at.elapsed() > Duration::from_millis(100) {
+            // Keep fresh coalesced packets for the next poll if their PCM
+            // won't fit in this response's playback buffer.
+            let ticks = self.decoder.get_nb_samples(p).unwrap_or(SAMPLES) / SAMPLES;
+            if ip && !out.is_empty() && out.len() + ticks > 3 && age <= PLAYBACK_WINDOW {
+                break;
+            }
+            let (_, (_, p)) = self.pending.pop_first().unwrap();
+            if age > PLAYBACK_WINDOW {
                 self.account(seq);
                 continue;
             }
@@ -398,6 +462,9 @@ mod tests {
                 rx.receive(p);
             }
             assert_eq!(rx.drain().len(), 3);
+            while !rx.pending.is_empty() {
+                assert_eq!(rx.drain().len(), 3);
+            }
             assert_eq!(rx.report(), Some(0));
         }
         rx.receive(&packets[8]);
@@ -408,8 +475,36 @@ mod tests {
         // actual sequence gap must reach the bitrate controller.
         rx.receive(&packets[10]);
         rx.receive(&packets[11]);
+        rx.pending.get_mut(&10).unwrap().0 -= IP_REORDER;
         assert_eq!(rx.drain().len(), 3);
-        assert_eq!(rx.report(), Some(33));
+        assert_eq!(rx.report(), Some(50));
+    }
+
+    #[test]
+    fn adaptive_ip_preserves_bundled_speech_through_capture_and_arrival_jitter() {
+        let mut tx = Media::new().unwrap();
+        let mut rx = Media::new().unwrap();
+        tx.set_link(true, false);
+        tx.change_level(1);
+        rx.set_link(true, false);
+        let pcm = STANDARD.encode([0u8; SAMPLES * 2]);
+        let packets: Vec<_> = (0..12)
+            .filter_map(|_| {
+                tx.last_sent = Some(Instant::now() - Duration::from_millis(55));
+                tx.encode(&pcm)
+            })
+            .collect();
+        assert_eq!(packets.len(), 4);
+        rx.receive(&packets[0]);
+        assert_eq!(rx.drain().len(), 3);
+        rx.receive(&packets[2]);
+        rx.receive(&packets[3]);
+        assert!(rx.drain().is_empty());
+        rx.receive(&packets[1]);
+        for _ in 0..3 {
+            assert_eq!(rx.drain().len(), 3);
+        }
+        assert_eq!(rx.report(), Some(0));
     }
 
     #[test]
@@ -459,7 +554,6 @@ mod tests {
         m.feedback(18);
         m.reduced = Some(Instant::now() - Duration::from_millis(810));
         m.feedback(18);
-        m.reduced = Some(Instant::now() - Duration::from_secs(3));
         m.last_sent = Some(Instant::now());
         assert_eq!(m.bitrate(), 8000);
         assert!(m.constrained());
@@ -467,7 +561,10 @@ mod tests {
         assert!(m.constrained(), "one report is insufficient");
         m.feedback(0);
         assert_eq!(m.bitrate(), 8000, "voice still recovers conservatively");
-        assert!(!m.constrained(), "healthy audio frames cannot renew a stale video pause");
+        assert!(!m.constrained(), "clean speech can clear a recent video pause");
+        m.queued_at = Some(Instant::now() - Duration::from_millis(90));
+        assert!(m.constrained(), "an occupied writer still defers video");
+        m.link_feedback(0);
         m.feedback(18);
         assert!(m.constrained(), "renewed loss still protects voice");
         let mut radio = Media::new().unwrap();
@@ -493,6 +590,64 @@ mod tests {
         assert!(m.constrained());
         assert_eq!((m.frame_ms(), m.bitrate()), (60, 6000));
         for _ in 0..80 {
+            m.feedback(0);
+        }
+        assert_eq!((m.frame_ms(), m.bitrate()), (20, 56000));
+    }
+    #[test]
+    fn narrow_ip_recovery_spaces_voice_and_picture_upgrades() {
+        let mut m = Media::new().unwrap();
+        m.set_link(true, false);
+        m.set_video_budget(Some(32), true);
+        m.feedback(0);
+        assert_eq!(m.bitrate(), 32000);
+        m.feedback(20);
+        m.reduced = None;
+        m.feedback(20);
+        m.reduced = None;
+        for _ in 0..30 {
+            m.feedback(0);
+        }
+        assert_eq!((m.frame_ms(), m.bitrate()), (40, 10000));
+        assert!(!m.constrained());
+        m.set_video_budget(Some(96), true);
+        for _ in 0..30 {
+            m.feedback(0);
+        }
+        assert_eq!(m.bitrate(), 20000);
+        m.set_video_budget(None, true);
+        for _ in 0..30 {
+            m.feedback(0);
+        }
+        assert_eq!(m.bitrate(), 56000);
+    }
+    #[test]
+    fn shared_radio_reserves_airtime_by_bundling_low_bitrate_speech() {
+        let mut m = Media::new().unwrap();
+        m.set_link(true, true);
+        m.change_level(MAX_LEVEL);
+        m.set_video_budget(Some(24), true);
+        for _ in 0..15 {
+            m.feedback(0);
+        }
+        assert_eq!((m.frame_ms(), m.bitrate()), (60, 8000));
+
+        m.queued_at = Some(Instant::now() - Duration::from_millis(100));
+        assert!(!m.constrained());
+        m.queued_at = Some(Instant::now() - Duration::from_millis(140));
+        m.link_feedback(400);
+        assert!(m.constrained());
+        assert_eq!(m.bitrate(), 6000);
+
+        m.link_feedback(0);
+        m.last_sent = Some(Instant::now());
+        assert!(m.constrained());
+        m.prompt_writes = 8;
+        m.feedback(0);
+        assert!(!m.constrained());
+
+        m.set_video_budget(None, false);
+        for _ in 0..70 {
             m.feedback(0);
         }
         assert_eq!((m.frame_ms(), m.bitrate()), (20, 56000));

@@ -13,6 +13,21 @@ if [[ -z "${FRIENDS_SO:-}" ]]; then
 fi
 stage="$PWD/build/stage"
 mkdir -p "$stage"/{assets/friends-licenses,jniLibs/arm64-v8a}
+# Remove assets left by earlier builds of the embedded Friends pages.
+python3 - "$stage/assets" <<'PY'
+from pathlib import Path
+import shutil
+import sys
+
+assets = Path(sys.argv[1])
+panel = assets / "friends-panel"
+if panel.is_dir() and not panel.is_symlink():
+    shutil.rmtree(panel)
+else:
+    panel.unlink(missing_ok=True)
+for dependency in ("react", "react-dom", "scheduler"):
+    (assets / "friends-licenses" / f"{dependency}-LICENSE.txt").unlink(missing_ok=True)
+PY
 # No home services, account sharing or guest IPC. App manifest opts into ISOLATED.
 sed '/<!-- home-only:begin -->/,/<!-- home-only:end -->/d' "$friends/tauri/android/src/main/AndroidManifest.xml" > "$stage/AndroidManifest.xml"
 cp "$so" "$stage/jniLibs/arm64-v8a/"
@@ -22,18 +37,10 @@ cp ../LICENSE "$stage/assets/Telegram-LICENSE.txt"
 licenses="$stage/assets/friends-licenses"
 CRATE_LICENCES_PACKAGE=szfriends-android PATH="$(rustup run stable rustc --print sysroot)/bin:$PATH" \
   python3 "$friends/core-rs/tools/crate-licences.py" "$friends/core-rs/Cargo.toml" aarch64-linux-android "$licenses/CRATE-NOTICES.txt"
-modules=$friends/../../../3d/node_modules
-if [[ ! -d "$modules/react" ]]; then
-  modules=$(cd "$(git -C "$friends" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)/apps/3d/node_modules
-fi
-for js in react react-dom scheduler; do
-  cp "$modules/$js/LICENSE" "$licenses/$js-LICENSE.txt"
-done
 for dir in "$friends"/core-rs/vendor/*; do
   for notice in "$dir"/LICENSE*; do
     if [[ -f "$notice" ]]; then cp "$notice" "$licenses/$(basename "$dir")-$(basename "$notice")"; fi
   done
 done
-"$friends/android/panel/build.sh" "$stage/assets/friends-panel"
 if [[ $# == 0 ]]; then set -- assembleDebug; fi
 exec "$friends/android/package/gradlew" -p "$PWD" -PfriendsStage="$stage" "$@"

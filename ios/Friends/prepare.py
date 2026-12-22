@@ -1,0 +1,51 @@
+"""Compile the same Friends iOS sources as Tauri and Telegram's own bubble renderer."""
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+out = Path("Generated")
+out.mkdir(exist_ok=True)
+plugin = Path("../../stack/apps/pdf/portable/friends/tauri/ios/Sources")
+shutil.copyfile(plugin.parents[2] / "service/identity/wordlist/friends-id-words-v1.txt", out / "friends-id-words-v1.txt")
+subprocess.run(["xcrun", "swift", "icon.swift"], check=True)
+cases = []
+for source in sorted(plugin.glob("*.swift")):
+    code = source.read_text().replace("import Tauri\n", "").replace("import SwiftRs\n", "")
+    if source.name == "NetworkDiscovery.swift":
+        assert "DirectTCPPath" in code and "connection.currentPath?.remoteEndpoint" in code
+        assert "directTcp: path.tcp" in code and "directTcp: path?.tcp" in code
+    elif source.name == "Notifications.swift":
+        # Replace the plugin's preview and deep-link behavior only in this native client.
+        start = code.index("    let info = response.notification.request.content.userInfo")
+        end = code.index("    completionHandler()", start)
+        code = code[:start] + """    DispatchQueue.main.async { PrivateNotifications.shared.respond(response) }
+""" + code[end:]
+        start = code.index("  @objc public func notifyPost")
+        end = code.index("  @objc public func notifyBackground", start)
+        code = code[:start] + code[end:]
+        cases.extend(['case "notifyPost": try PrivateNotifications.shared.post(invoke)',
+                      'case "notifyWithdraw": try PrivateNotifications.shared.withdraw(invoke)'])
+    for name, throws in re.findall(r'@objc public func (\w+)\(_ invoke: Invoke\)( throws)?', code):
+        if name in {"pickFiles", "share", "openUrl"}:
+            continue
+        cases.append(f'case "{name}": {"try " if throws else ""}self.{name}(invoke)')
+    (out / source.name).write_text(code)
+assert any("keychainRead" in case for case in cases)
+(out / "Commands.swift").write_text("""
+extension FriendsPlugin {
+    func dispatch(_ command: String, _ invoke: Invoke) throws {
+        switch command {
+""" + "\n".join("        " + case for case in cases) + """
+        default: invoke.reject("Unknown Friends command")
+        }
+    }
+}
+""")
+source = Path("../submodules/TelegramPresentationData/Sources/ChatMessageBubbleImages.swift")
+code = source.read_text()
+start = code.index("public enum MessageBubbleImageNeighbors")
+end = code.index("func mediaBubbleCornerImage")
+renderer = code.index("public func messageBubbleImage", code.index("public func messageBubbleArguments"))
+stop = code.index("public enum MessageBubbleActionButtonPosition")
+(out / "TelegramBubble.swift").write_text("import UIKit\n" + code[start:end] + code[renderer:stop])

@@ -1,0 +1,102 @@
+"""Regression guard for the generated native dispatch table and outgoing notification boundary."""
+from pathlib import Path
+import plistlib
+
+source = Path("Sources/Privacy.swift").read_text()
+commands = Path("Generated/Commands.swift").read_text()
+notifier = Path("Generated/Notifications.swift").read_text()
+info = plistlib.loads(Path("Generated/Info.plist").read_bytes())
+for key in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace", "CFBundleURLTypes"):
+    assert not info.get(key), key
+for command in ("openUrl", "share", "pickFiles"):
+    assert f'case "{command}"' not in commands
+assert 'case "notifyPost": try PrivateNotifications.shared.post(invoke)' in commands
+assert 'case "notifyWithdraw": try PrivateNotifications.shared.withdraw(invoke)' in commands
+assert "UNNotificationRequest(" not in notifier
+assert "UIApplication.shared.open(" not in notifier
+assert 'content.title = "SZ Chat"' in source
+assert 'content.body = "Open the app to see your updates."' in source
+for token in ("content.userInfo", "content.attachments", "content.threadIdentifier", "args.title", "args.body"):
+    assert token not in source, token
+assert 'state.join("received")' in Path("Bridge/src/lib.rs").read_text()
+for swift in Path("Sources").glob("*.swift"):
+    for api in ("ShareLink(", "UIActivityViewController(", "UIPasteboard.", "UIApplication.shared.open("):
+        assert api not in swift.read_text(), (swift, api)
+client = Path("Sources/Friends.swift").read_text()
+for capability in ("files.private", "notifications.focus", "notifications.ask", "szchat.notifications"):
+    assert f'"{capability}"' in client
+assert 'core.sceneChanged(active: phase == .active)' in Path("Sources/Messenger.swift").read_text()
+assert 'let next = sceneActive ? selected : nil' in client
+assert 'call("set_focus", ["conversation_id": NSNull()])' in client
+assert 'options: [.authenticationRequired, .foreground]' in source
+assert info["CFBundleDisplayName"] == "SZ Chat"
+assert not any(k.startswith("NSLocation") for k in info)
+assert "kSecAttrAccessibleWhenUnlockedThisDeviceOnly" in Path("Sources/ConversationTools.swift").read_text()
+viewer = Path("Sources/Media.swift").read_text()
+calls = Path("Sources/DirectCalls.swift").read_text()
+assert "AVAudioPlayer(data:" in viewer
+assert "AVAssetReferenceRestrictions.forbidAll" in viewer
+assert "allowsExternalPlayback = false" in viewer
+assert "NSPhotoLibraryUsageDescription" not in info
+assert "NSMicrophoneUsageDescription" in info
+assert info.get("UIBackgroundModes") == ["audio"]
+system_calls = Path("Sources/CallSystem.swift").read_text()
+assert "config.includesCallsInRecents = false" in system_calls
+assert "provider.reportNewIncomingCall" in system_calls
+assert 'CXHandle(type:.generic,value:"SZ Chat")' in system_calls
+for token in ("phone.current.name", "phone.current.hostName", ".conversation", "PKPushRegistry"):
+    assert token not in system_calls
+assert "if background { video.stop() }" in calls and "video.suspend(&fields)" in calls
+assert "if !managed {" in Path("Sources/CallAudio.swift").read_text()
+assert "AVAudioApplication.requestRecordPermission" in calls
+assert "AVAudioApplication.requestRecordPermission" in Path("Sources/VoiceNote.swift").read_text()
+assert "next.state != .active || next.allowed" in calls
+assert "authorized?.person == next.conversation, authorized?.id == next.id" in calls
+assert "AVAudioRecorder" not in Path("Sources/CallAudio.swift").read_text()
+assert all(cap in Path("Sources/Friends.swift").read_text() for cap in ["calls.direct","calls.group","calls.group.media"])
+assert "authorized?.group == next.group, authorized?.host == next.host" in calls
+assert "GroupChat.canHost(self.core.chat,id:id)" in calls
+assert "if canPublish" in Path("Sources/VideoPanel.swift").read_text()
+assert "selection.current == expected" in Path("Sources/CallVideo.swift").read_text()
+assert "self.decoder === decoder && self.viewing" in Path("Sources/CallVideo.swift").read_text()
+assert "CISharpen" not in Path("Sources/VideoCodec.swift").read_text()
+video = Path("Sources/CallVideo.swift").read_text()
+panel = Path("Sources/VideoPanel.swift").read_text()
+assert info.get("NSCameraUsageDescription")
+assert "AVCaptureDevice.requestAccess(for:.video)" in video
+assert "recorder.isMicrophoneEnabled = false" in video
+assert "recorder.isCameraEnabled = false" in video
+assert "if type == .video" in video
+assert "guard viewing" in video
+gallery = Path("Sources/GalleryPlayer.swift").read_text()
+assert "self.decoder === decoder" in gallery and "tile.invalidate()" in gallery
+assert "gallery.attach(to:&fields,viewing:viewing)" in video
+assert "View group video" in panel
+assert 'video.capabilities(&fields,sending:current.canPublish,receiving:current.canReceive)' in calls
+for field in ("video_ready", "video_encoders", "video_decoders"):
+    assert field in Path("Sources/VideoFrames.swift").read_text()
+assert "metadataObjectTypes = [.face]" in video
+assert "RequireHardwareAcceleratedVideoEncoder" in Path("Sources/VideoCodec.swift").read_text()
+assert 'response.flag("video_ready") && !response.flag("reconnecting")' in video
+assert "Share SZ Chat" in panel and "Stop sharing" in panel
+assert '@AppStorage("screenTextPriority")' in panel and 'video.setTextPriority(enabled)' in panel
+assert 'input.setTextPriority(textPriority)' in video and 'screen:true,textPriority:textPriority' in video
+assert 'clean && video.viewing && phone.current.state == .active' in calls
+assert 'Button { clean = false }' in calls and 'Button { clean = true }' in calls
+assert '.allowsHitTesting(false).accessibilityHidden(true)' in calls
+assert 'GalleryStage(video:video,player:video.player,clean:clean)' in panel
+assert 'if !clean && video.viewing && !video.gallery.supported' in panel
+assert "self.current.allowed && self.audio != nil && self.canShowVideo" in calls
+assert "!covered && UIApplication.shared.isProtectedDataAvailable && panel?.windowScene?.activationState == .foregroundActive" in calls
+assert "if covered && video.viewing { video.resetView() }" in calls
+for api in ("startRecording(", "RPSystemBroadcastPickerView", "RPBroadcastActivityViewController",
+            "AVAssetWriter", "AVCaptureMovieFileOutput", "AVMediaType.audio", "FileManager.", "UserDefaults."):
+    assert api not in video and api not in panel and api not in gallery, api
+network = Path("Generated/NetworkDiscovery.swift").read_text()
+assert network.count("directTcp: path") == 2
+assert "connection.currentPath?.remoteEndpoint" in network
+assert "transportProtocol is NWProtocolTCP.Options" in network
+for plugin in Path("Generated").glob("*.swift"):
+    if plugin.name != "NetworkDiscovery.swift":
+        assert "directTcp" not in plugin.read_text(), plugin
+print("Privacy regression checks passed")

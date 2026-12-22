@@ -66,20 +66,53 @@ enum DetailProbe {
         return Double(sum)/4096
     }
 
-    static func measure(_ codec: VideoFormat, _ kbps: Int, _ screen: Bool, _ detect: Bool, priority: Bool = true) -> [Double] {
+    // Exercise the sender's actual byte limit and retry policy. The
+    // encoder alone can produce a first key the sender would discard.
+    static func radioPacket(_ source: CVPixelBuffer, _ codec: VideoFormat, _ detect: Bool, _ kbps: Int) -> VideoPacket {
+        let sender = VideoSender()
+        sender.select(codec)
+        defer { sender.stop() }
+        func next(_ rate: Int) -> VideoPacket {
+            sender.feedback(VideoBudget(["route":"bluetooth","video_kbps":rate]))
+            let deadline = ProcessInfo.processInfo.systemUptime + 4
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                sender.queue.sync {
+                    sender.observe(detect ? faces.map { $0.bounds } : [])
+                    sender.encode(source,screen:false)
+                }
+                RunLoop.main.run(until:Date().addingTimeInterval(0.02))
+                if let packet = sender.take() { return packet }
+            }
+            fatalError("No Bluetooth camera frame")
+        }
+        // Let the detection weights settle on the probe frames first.
+        _ = next(12)
+        _ = next(12)
+        return next(kbps)
+    }
+
+    static func directPacket(_ source: CVPixelBuffer, _ codec: VideoFormat, _ kbps: Int, _ screen: Bool, _ detect: Bool, _ priority: Bool) -> VideoPacket? {
         let encoder = VideoEncoder(codec:codec)
         defer { encoder.stop() }
         let done = DispatchSemaphore(value:0)
         var packet: VideoPacket?
-        let source = chart(screen)
         precondition(encoder.encode(source,rotation:0,kbps:kbps,requestKey:true,screen:screen,textPriority:priority,
                                     faces:detect ? faces : []) { result in
             packet = result
             done.signal()
         })
         precondition(done.wait(timeout:.now()+5) == .success)
+        return packet
+    }
+
+    static func measure(_ codec: VideoFormat, _ kbps: Int, _ screen: Bool, _ detect: Bool, priority: Bool = true, radio: Bool = false) -> [Double] {
+        let source = chart(screen)
+        let packet = radio ? radioPacket(source,codec,detect,kbps) : directPacket(source,codec,kbps,screen,detect,priority)
         guard let frame = packet, let image = VideoDecoder().decode(frame) else {
             fatalError("Could not decode test card")
+        }
+        if radio {
+            precondition(frame.bytes.count <= 1792 && image.height == 240)
         }
         let d = centers.map { detail(image,$0) }
         let scene = screen ? (priority ? "priority on" : "priority off") : detect ? "two faces" : "no faces"
@@ -90,6 +123,8 @@ enum DetailProbe {
 
     static func main() {
         for codec in [VideoFormat.hevc, .avc] {
+            let radioFaces = measure(codec,24,false,true,radio:true)
+            let radioNoFaces = measure(codec,24,false,false,radio:true)
             let neutral = measure(codec,2400,false,true)
             let scarce = measure(codec,360,false,true)
             let empty = measure(codec,360,false,false)
@@ -102,6 +137,8 @@ enum DetailProbe {
             precondition(limited[2] < plain[2] * 0.5)
             precondition(abs(text[2]-full[2]) < 3)
             for i in 0..<2 {
+                precondition(radioFaces[i] > 5 && radioFaces[i] > radioFaces[2] * 2)
+                precondition(abs(radioNoFaces[i]-radioNoFaces[2]) < 3)
                 precondition(neutral[i] > 8 && abs(neutral[i]-neutral[2]) < 3)
                 precondition(abs(empty[i]-empty[2]) < 3)
                 precondition(scarce[i] > scarce[2] * 1.2)

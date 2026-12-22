@@ -1,0 +1,192 @@
+import SwiftUI
+
+struct AddFriend: View {
+    @EnvironmentObject var core: Friends
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var id = ""
+    @State private var directory = NearbyDirectory()
+    @State private var busy = Set<String>()
+    @State private var chat: String?
+    @State private var account = ""
+    @State private var requestStatus = ""
+    @State private var query = ""
+
+    private func send(_ intent: String, _ fields: JSON, key: String) {
+        guard core.ready, busy.insert(key).inserted else { return }
+        let owner = core.list.object("footer").text("friends_id")
+        if intent == "add_by_id" { requestStatus = "" }
+        core.call(intent, fields, failure: { error in
+            guard owner == core.list.object("footer").text("friends_id") else { return }
+            busy.remove(key)
+            let message = error.text("message").nonempty ?? "Try again."
+            if intent == "add_by_id" { requestStatus = message }
+            else { core.notice = message }
+        }, done: { result in
+            guard owner == core.list.object("footer").text("friends_id") else { return }
+            busy.remove(key)
+            if intent == "add_by_id" {
+                id = ""
+                requestStatus = result.text("message").nonempty ?? "Friend request sent."
+            }
+        })
+    }
+
+    private func respond(_ intent: String, to entry: NearbyEntry) {
+        // A touch may span a new snapshot. Send only an action still offered for that same person.
+        let rows = directory.pending + directory.people(core.nearby.rows("people"))
+        guard let current = rows.first(where: { $0.id == entry.id }), current.allows(intent),
+              current.row.flag("unconfirmed_answer") == entry.row.flag("unconfirmed_answer") else { return }
+        let fields = intent == "send_request" ? ["nearby_id":entry.nearby] : ["conversation_id":entry.conversation]
+        send(intent, fields, key:entry.id)
+    }
+
+    var body: some View {
+        let data = core.nearby
+        let people = directory.people(data.rows("people"))
+        let filter = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requests = visible(directory.pending, matching: filter)
+        let accepted = visible(directory.accepted, matching: filter)
+        let discovered = visible(people, matching: filter)
+        let trimmed = FriendsID.typed(id)
+        Form {
+            Section("Friends ID") {
+                HStack {
+                    TextField("Friends ID", text:$id).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .disabled(busy.contains("id"))
+                    Button("Send request") { send("add_by_id", ["friends_id":trimmed], key:"id") }
+                        .buttonStyle(.borderless).disabled(trimmed.isEmpty || trimmed.utf8.count > 128 || busy.contains("id"))
+                }
+                FriendsIDScanControls(id: $id).disabled(busy.contains("id"))
+                if !requestStatus.isEmpty { Text(requestStatus).font(.footnote).foregroundStyle(.secondary) }
+            }
+            Section("Nearby") {
+                let visibility = data.object("visibility")
+                let action = visibility.object("action").text("action")
+                let visible = action == "stop_visibility"
+                if visible || action == "start_visibility" {
+                    HStack {
+                        if visible {
+                            Label(visibility.text("remaining_label"),systemImage:"dot.radiowaves.left.and.right")
+                                .monospacedDigit().accessibilityLabel(visibility.text("remaining_accessibility_label"))
+                            Spacer()
+                        }
+                        Button(visible ? "Stop" : "Show me for 5 minutes") {
+                            guard NearbyEntry.offers(core.nearby.object("visibility").object("action"), intent: action) else { return }
+                            send(action, [:], key:"visibility")
+                        }
+                            .buttonStyle(.borderless).disabled(busy.contains("visibility"))
+                    }
+                    Text("People nearby can see your name and picture while you’re visible.").font(.footnote).foregroundStyle(.secondary)
+                }
+                ForEach(["alert", "note"], id:\.self) { key in
+                    let notice = data.object(key)
+                    if !notice.isEmpty {
+                        VStack(alignment:.leading,spacing:4) {
+                            if !notice.text("title").isEmpty { Text(notice.text("title")).bold() }
+                            let body = notice.text("body") + notice.text("text")
+                            if !body.isEmpty { Text(body).font(.footnote).foregroundStyle(.secondary) }
+                            if NearbyEntry.offers(notice.object("action"), intent: "activate") {
+                                Button(notice.object("action").text("label")) {
+                                    guard NearbyEntry.offers(core.nearby.object(key).object("action"), intent: "activate") else { return }
+                                    send("activate", [:], key:"activate")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if people.count + directory.pending.count + directory.accepted.count > 7 || !query.isEmpty {
+                TextField("Search people", text: $query).autocorrectionDisabled()
+            }
+            if !requests.isEmpty { Section("Requests") { entries(requests) } }
+            if !accepted.isEmpty { Section("New friends") { entries(accepted) } }
+            if !discovered.isEmpty {
+                Section("People nearby") { entries(discovered) }
+            } else if !filter.isEmpty && requests.isEmpty && accepted.isEmpty {
+                Text("No matches").foregroundStyle(.secondary)
+            } else if directory.pending.isEmpty && directory.accepted.isEmpty && !data.object("empty").text("title").isEmpty {
+                Text(data.object("empty").text("title")).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Add a friend").navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item:$chat) { Chat(id:$0) }
+        .animation(reduced ? nil : .smooth(duration:0.24), value:(directory.pending + directory.accepted + people).map { $0.id + $0.kind.rawValue })
+        .disabled(!core.ready)
+        .onReceive(core.$list) { snapshot in
+            let owner = snapshot.object("footer").text("friends_id")
+            if account != owner {
+                account = owner
+                directory = NearbyDirectory()
+                busy.removeAll()
+                id = ""
+                query = ""
+                requestStatus = ""
+            }
+            directory.update(snapshot.rows("rows"))
+        }
+        .task(id:core.ready) {
+            guard core.ready else { busy.removeAll(); return }
+            // Each mounted task owns its subscription until SwiftUI cancels that same task.
+            let owner = UUID()
+            core.watchNearby(true, owner:owner)
+            defer { core.watchNearby(false, owner:owner) }
+            let lifetime = AsyncStream<Void> { _ in }
+            for await _ in lifetime {}
+        }
+    }
+
+    private func visible(_ entries: [NearbyEntry], matching query: String) -> [NearbyEntry] {
+        guard !query.isEmpty else { return entries }
+        return entries.filter { $0.row.text("title").localizedCaseInsensitiveContains(query) }
+    }
+
+    private func entries(_ entries: [NearbyEntry]) -> some View {
+        ForEach(entries) { entry in
+            let name = entry.row.text("title")
+            let request = entry.kind == .incoming
+            let warning = request && entry.row.flag("unconfirmed_answer")
+            let detail = entry.kind == .outgoing ? "Pending" : request ? entry.row.text("subtitle") :
+                entry.kind == .friend ? entry.row.text("status_label") : entry.row.object("found").text("label")
+            VStack(alignment:.leading,spacing:8) {
+                HStack(spacing:12) {
+                    Avatar(row:entry.row)
+                    VStack(alignment:.leading, spacing:3) {
+                        Text(name).font(.headline).lineLimit(2)
+                        if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+                    }
+                    Spacer(minLength:2)
+                    if busy.contains(entry.id) { ProgressView() }
+                    else if entry.canRequest {
+                        Button("Invite") { respond("send_request",to:entry) }
+                            .buttonStyle(.borderedProminent).accessibilityLabel("Invite \(name)")
+                    } else if entry.kind == .outgoing {
+                        Button("Cancel") { respond("cancel_request",to:entry) }
+                            .buttonStyle(.bordered).accessibilityLabel("Cancel request to \(name)")
+                    } else if entry.kind == .friend {
+                        Button("Chat") { chat = entry.conversation }
+                            .buttonStyle(.bordered).accessibilityLabel("Chat with \(name)")
+                    }
+                }
+                if request {
+                    if warning {
+                        Text("Unverified ID. Compare codes before accepting.").font(.footnote).foregroundStyle(.orange)
+                    }
+                    HStack {
+                        if entry.allows("accept_request") {
+                            Button("Accept") { respond("accept_request",to:entry) }
+                                .buttonStyle(.borderedProminent).accessibilityLabel("Accept \(name)’s request")
+                        }
+                        if entry.allows("decline_request") {
+                            Button("Decline") { respond("decline_request",to:entry) }
+                                .buttonStyle(.bordered).accessibilityLabel("Decline \(name)’s request")
+                        }
+                        Button("Details") { chat = entry.conversation }
+                            .buttonStyle(.borderless).accessibilityLabel("View request from \(name)")
+                    }
+                }
+            }
+            .buttonBorderShape(.capsule).disabled(busy.contains(entry.id))
+            .transition(.opacity.combined(with:.move(edge:.top)))
+        }
+    }
+}

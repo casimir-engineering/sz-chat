@@ -1,0 +1,160 @@
+import CryptoKit
+import SwiftUI
+import UIKit
+import UserNotifications
+
+final class PrivacyDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, shouldAllowExtensionPointIdentifier identifier: UIApplication.ExtensionPointIdentifier) -> Bool {
+        identifier != .keyboard
+    }
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        PrivateNotifications.shared.install()
+        return true
+    }
+}
+
+/// The notification carries an opaque, account-scoped identifier. Resolve it
+/// from the current account's chat list after unlock, even on a cold start.
+final class PrivateNotifications {
+    static let shared = PrivateNotifications()
+    private let center = UNUserNotificationCenter.current()
+    private var pending: [(id: String, action: String, text: String, at: Date)] = []
+    private var transient = [String:String]()
+    private struct Post: Decodable {
+        let thread: String
+        let channel: String
+        let kind: String
+        let reply: [String:String]?
+        let silent: Bool?
+    }
+
+    func install() {
+        FriendsNotifications.shared.install()
+        let reply = UNTextInputNotificationAction(identifier: "reply", title: "Reply",
+            options: [.authenticationRequired, .foreground], textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+        let read = UNNotificationAction(identifier: "read", title: "Mark as read", options: [.authenticationRequired])
+        func category(_ name: String, _ actions: [UNNotificationAction]) -> UNNotificationCategory {
+            UNNotificationCategory(identifier: name, actions: actions, intentIdentifiers: [])
+        }
+        center.setNotificationCategories([category("chat", [reply,read]), category("group", [reply]),
+                                          category("file", [read]), category("request", []), category("contact", [])])
+    }
+
+    private func tag(_ thread: String) -> String? {
+        guard let vault = Friends.shared.vault else { return nil }
+        return vault.alertID(thread: thread)
+    }
+
+    func post(_ invoke: Invoke) throws {
+        let post = try invoke.parseArgs(Post.self)
+        let thread = post.thread
+        let id = tag(thread) ?? transient[thread] ?? UUID().uuidString
+        if Friends.shared.vault == nil { transient[thread] = id }
+        let content = UNMutableNotificationContent()
+        content.title = "SZ Chat"
+        content.body = "Open the app to see your updates."
+        if post.silent != true && UserDefaults.standard.object(forKey: "messageSounds") as? Bool != false {
+            content.sound = .default
+        }
+        if post.kind == "join" { content.categoryIdentifier = "request" }
+        else if post.channel == "requests" { content.categoryIdentifier = "contact" }
+        else if post.kind == "group" { content.categoryIdentifier = "group" }
+        else { content.categoryIdentifier = post.reply != nil ? "chat" : "file" }
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) {
+            invoke.resolve(["done": $0 == nil])
+        }
+    }
+
+    func clear(_ thread: String) {
+        let ids = [tag(thread),transient.removeValue(forKey: thread)].compactMap { $0 }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    func withdraw(_ invoke: Invoke) throws {
+        clear(try invoke.parseArgs(NotifyThreadArgs.self).thread)
+        invoke.resolve(["done": true])
+    }
+
+    func respond(_ response: UNNotificationResponse) {
+        let action = response.actionIdentifier
+        guard [UNNotificationDefaultActionIdentifier, "read", "reply"].contains(action) else { return }
+        let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
+        if action == "reply" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        let request = response.notification.request
+        if request.content.categoryIdentifier == "request" {
+            Friends.shared.alertDestination.send("")
+            return
+        }
+        pending.append((request.identifier, action, text, Date()))
+        deliver()
+        DispatchQueue.main.asyncAfter(deadline: .now()+20) { [weak self] in self?.deliver() }
+    }
+
+    func reset() {
+        transient.removeAll()
+        pending.removeAll()
+    }
+
+    func deliver() {
+        pending.removeAll { Date().timeIntervalSince($0.at) >= 20 }
+        let core = Friends.shared
+        guard !pending.isEmpty, core.ready, let storage = core.vault,
+              UIApplication.shared.isProtectedDataAvailable else { return }
+        let rows = core.list.rows("rows") + core.groupRows
+        let batch = pending
+        pending.removeAll()
+        for item in batch {
+            guard let id = rows.lazy.map({ $0.text("conversation_id") }).first(where: {
+                !$0.isEmpty && (storage.alertID(thread: $0) == item.id || self.transient[$0] == item.id)
+            }) else { pending.append(item); continue }
+            let group = GroupChat.rawID(id)
+            if item.action == "read" {
+                if group == nil {
+                    core.call("open_conversation", ["conversation_id":id]) { response in
+                        let sub = response.text("subscription")
+                        if !sub.isEmpty { core.call("unsubscribe", ["subscription":sub]) }
+                    }
+                }
+            } else {
+                core.alertDestination.send(id)
+                if item.action == "reply" {
+                    let fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
+                                        "text":item.text, "client_token":UUID().uuidString]
+                    core.call(group == nil ? "send_message" : "send_group_message", fields)
+                }
+            }
+            clear(id)
+        }
+    }
+}
+
+struct NotificationsSettings: View {
+    @EnvironmentObject var core: Friends
+    @AppStorage("backgroundCallRinging") private var ringing = true
+    @AppStorage("messageSounds") private var sounds = true
+    var body: some View {
+        let options = core.settings.object("notifications")
+        Form {
+            Section {
+                Toggle("Message notifications", isOn: Binding(
+                    get: { options.object("enabled").flag("value") },
+                    set: { core.call("set_notifications", ["enabled": $0, "preview": false]) }
+                )).disabled(options.isEmpty)
+                if options.object("action").text("action") == "allow_notifications" {
+                    Button("Allow notifications") { core.call("allow_notifications") }
+                }
+                if options.object("action").text("settings_target") == "notifications" {
+                    Text("Allow notifications in iPhone Settings → Notifications → SZ Chat.").foregroundStyle(.secondary)
+                }
+                Toggle("Sound", isOn: $sounds)
+            } footer: { Text("Notifications hide names, messages and file details.") }
+            Section {
+                Toggle("Ring while locked", isOn: $ringing)
+            } footer: { Text("Calls can ring while SZ Chat is connected. iOS can suspend background connections.") }
+        }
+        .navigationTitle("Notifications and sounds")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}

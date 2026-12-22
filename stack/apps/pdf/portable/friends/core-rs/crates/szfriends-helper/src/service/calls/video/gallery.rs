@@ -60,7 +60,7 @@ impl Video {
             }
             BUDGET if ep.guest && !udp && data.len() == 2 => {
                 let limit = u16::from_be_bytes(data.try_into().unwrap());
-                if limit == 0 || (96..=3200).contains(&limit) {
+                if limit == 0 || (12..=3200).contains(&limit) {
                     g.budget = Some(limit);
                 }
             }
@@ -165,7 +165,7 @@ impl Video {
         if g.serial == 0 {
             return None;
         }
-        let limit = if (96..=3200).contains(&kbps) { kbps as u16 } else { 0 };
+        let limit = if (12..=3200).contains(&kbps) { kbps as u16 } else { 0 };
         if g.budget == Some(limit) && g.sent.is_some_and(|t| t.elapsed() < REFRESH) {
             return None;
         }
@@ -189,7 +189,7 @@ impl Video {
         } else {
             extras.truncate((kbps as usize / 96).saturating_sub(1));
         }
-        (kbps / (extras.len() as u32 + 1)).clamp(96, 480)
+        (kbps / (extras.len() as u32 + 1)).clamp(if self.radio { 12 } else { 96 }, 480)
     }
 
     pub(in crate::service::calls) fn queue_tile(

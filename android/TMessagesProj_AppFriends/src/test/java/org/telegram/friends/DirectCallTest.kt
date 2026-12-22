@@ -19,7 +19,11 @@ class DirectCallTest {
         assertEquals(3L, pollDelay(Phase.Active, 17))
         assertEquals(0L, pollDelay(Phase.Active, 20))
         assertEquals(0L, pollDelay(Phase.Active, 42))
+        assertEquals(10L, pollDelay(Phase.Active, 0, queuedAudio = true))
+        assertEquals(2L, pollDelay(Phase.Active, 8, queuedAudio = true))
+        assertEquals(0L, pollDelay(Phase.Active, 10, queuedAudio = true))
         assertEquals(241L, pollDelay(Phase.Incoming, 9))
+        assertEquals(241L, pollDelay(Phase.Incoming, 9, queuedAudio = true))
         assertEquals(800L, pollDelay(null, 0))
     }
 
@@ -97,7 +101,7 @@ class DirectCallTest {
         val frames = JSONArray()
         repeat(9) { n -> frames.put(Base64.getEncoder().encodeToString(ByteArray(1920) { n.toByte() })) }
         val received = receivedAudio(JSONObject().put("audio", frames), key, direct)
-        assertEquals(listOf(6, 7, 8), received.map { it.first().toInt() })
+        assertEquals(listOf(3, 4, 5, 6, 7, 8), received.map { it.first().toInt() })
     }
 
     @Test fun malformedSessionOrRelayFailsClosed() {

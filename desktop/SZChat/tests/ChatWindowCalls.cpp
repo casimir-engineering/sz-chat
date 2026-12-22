@@ -19,6 +19,7 @@
 namespace {
 
 QString phase = "incoming";
+QString route = "lan";
 QString offered = "camera";
 QString video = "off";
 QString listToken, groupToken, lastOpen, focusThread;
@@ -89,9 +90,10 @@ QString FriendsClient::send(const QString &type, QJsonObject fields) {
 	}
 	const auto state = QJsonObject{
 		{ "state", phase }, { "call_id", "demo" }, { "conversation_id", "fixture" },
-		{ "route", "lan" }, { "name", "Fixture" }, { "video_kind", offered },
+		{ "route", route }, { "name", "Fixture" }, { "video_kind", offered },
 		{ "video_ready", true }, { "video_send_codec", "hevc" },
-		{ "video_receive_codec", "avc" }, { "video_kbps", polls },
+		{ "video_receive_codec", "avc" }, { "video_kbps", route == "bluetooth" ? 12 : polls },
+		{ "video_frame_bytes", route == "bluetooth" ? 2240 : 0 },
 	};
 	QTimer::singleShot(0, this, [=, this] { Q_EMIT reply(id, true, state, {}); });
 	return id;
@@ -117,11 +119,11 @@ void ChatMedia::stop() {
 QJsonObject ChatMedia::poll() { return {}; }
 void ChatMedia::receive(const QJsonObject &input) {
 	textPriority = input["desktop_text_priority"].toBool(true);
-	if (input["desktop_auto_screen"].toBool()) {
-		require(watching && offered == "screen", "Only an offered screen opens automatically");
+	if (input["desktop_auto_view"].toBool()) {
+		require(watching && phase == "active", "Auto-view requires an answered call");
 		if (!deliverScreen) return;
 		auto image = QImage(320, 180, QImage::Format_RGB32);
-		image.fill(QColor(0x3a7492));
+		image.fill(QColor(offered == "camera" ? 0x7a352a : 0x3a7492));
 		Q_EMIT frame(image, offered, false);
 	}
 }
@@ -186,10 +188,15 @@ int main(int argc, char **argv) {
 	window.show();
 	client.start();
 	answer();
-	require(!watching && video == "off", "No automatic camera");
-	offered = "screen";
-	waitFor([&] { return watching; });
 	const auto stage = window.findChild<QWidget*>("callStage");
+	const auto displayedColor = [&] {
+		const auto frame = stage->grab().toImage();
+		return frame.pixelColor(frame.width()/2, frame.height()/2);
+	};
+	waitFor([&] { return watching && displayedColor() == QColor(0x7a352a); });
+	require(video == "off", "Automatic incoming camera never enables local capture");
+	offered = "screen";
+	waitFor([&] { return watching && displayedColor() == QColor(0x3a7492); });
 	require(stage && video == "off", "Viewing a screen does not transmit anything");
 	const auto displayed = stage->grab().toImage();
 	require(displayed.pixelColor(displayed.width()/2, displayed.height()/2) == QColor(0x3a7492),
@@ -225,6 +232,11 @@ int main(int argc, char **argv) {
 	require(watching, "A stalled screen clears stale content without losing viewing");
 	deliverScreen = true;
 	waitFor([&] { return stage->grab().toImage() == displayed; });
+	offered = "camera";
+	waitFor([&] { return watching && displayedColor() == QColor(0x7a352a); });
+	require(video == "off", "Camera replaces the presentation without starting capture");
+	offered = "screen";
+	waitFor([&] { return watching && displayedColor() == QColor(0x3a7492); });
 	click("viewVideo");
 	const auto afterHide = polls + 3;
 	waitFor([&] { return polls >= afterHide; });
@@ -367,11 +379,16 @@ int main(int argc, char **argv) {
 	window.notificationAction(lastAlert, "open");
 	waitFor([&] { return focusThread == "group:room"; });
 	require(lastOpen == "group:room" && shown.isEmpty(), "Group click restores correct conversation");
+	route = "bluetooth";
 	phase = "incoming";
 	waitFor([&] { return ringing; });
 	window.notificationAction(callAlert, "answer");
 	waitFor([&] { return visible("callCamera"); });
 	require(!ringing && permissions == 4 && shown.isEmpty(), "Explicit answer requests microphone once");
+	click("callCamera");
+	const auto afterBluetooth = polls + 5;
+	waitFor([&] { return polls >= afterBluetooth; });
+	require(watching && video == "camera", "Bluetooth video works both ways on the lowest video tier");
 	click("endCall");
 	qInfo("Desktop call lifecycle, native notification routes, replies, read, focus, dedupe and cleanup passed");
 }

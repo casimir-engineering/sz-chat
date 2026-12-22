@@ -7,6 +7,18 @@
 - Android 10 or newer on ARM64 needs `SZChat-android-arm64.apk`. Open it and confirm Android’s installation prompt. This preview retains its local preview signing identity.
 - Apple Silicon with macOS 26 or newer needs `SZChat-macos-arm64.zip`. Extract the archive and move SZ Chat to Applications. This Developer ID build is unnotarized. macOS may block first launch.
 
+## iOS development builds
+
+The [iOS client](ios/Friends/README.md) targets iOS 17 and later. It uses the same in-process Friends helper. Build it in Xcode with your own development identity. The repository contains no provisioning profiles or signed iPhone packages. iOS uses the system’s app distribution and signing model.
+
+## Contacts and calls
+
+On Android and iOS, tap a chat title for **Contact info**. Back returns to the conversation. Open **Settings** to edit your profile, show a QR code or manage **Devices**. Device requests open directly from Chats.
+
+Android 31 and Mac 33 can send adaptive camera video on a direct Bluetooth connection. Tap **Start video** during an answered call. Incoming video opens automatically in a visible call. **Hide** stops automatic viewing. Each person controls their own camera. Speech takes priority, so the picture can slow down, pause or resume as capacity changes.
+
+On IP links, video can fall to 32 or 48 kbps, pause for speech and return to higher quality without another call. Each direction adapts separately. On Android, software AVC can reach 720p at 24 fps on capable devices. The [two-emulator check](android/TMessagesProj_AppFriends/tools/check-adaptation.py) exercises congestion and recovery with generated camera input. Physical Bluetooth results depend on the devices and radio conditions.
+
 ## Updates
 
 Android 30 and Mac 32 support two configured HTTPS mirrors for signed updates. SZ Chat checks GitHub first. If the check or download fails, it can try the Friends mirrors at `friends.meerkat.orgabots.com` and `friends-iroh.numberslabs.com`. The same release signature, build, file integrity and app signing checks apply everywhere.
@@ -17,9 +29,10 @@ Open **Settings → App updates** on Android or **My profile → Check for updat
 
 ## Notifications
 
-Allow notifications after opening the app. Direct messages and group posts can show sender names and previews. Open the chat from a banner, reply inline, or mark the conversation as read. The chat you’re reading stays quiet. Review your system’s lock-screen preview settings if your device is shared.
+Allow notifications after opening the app. On Android and Mac, direct messages and group posts can show sender names and previews. Open the chat from a banner, reply inline, or mark the conversation as read. The chat you’re reading stays quiet. Review your system’s lock-screen preview settings if your device is shared.
 
-- On Android, keep **Settings → Background calls** enabled for incoming calls while other apps are open. Full-screen access lets the app present call controls on a locked phone. Android can delay or stop background work.
+- On Android, keep **Settings → Notifications and sounds → Background calls** enabled for incoming calls while other apps are open. Full-screen access lets the app present call controls on a locked phone. Android can delay or stop background work.
+- On iOS, alerts hide names and message contents. CallKit can ring while the app is connected. The preview lacks push wakeups for suspended apps. Screen sharing captures only SZ Chat.
 - On Mac, closing the window keeps SZ Chat running. Quitting stops incoming alerts. Choose **Answer** or **Decline** on a call notification. Clicking the banner opens the call panel without answering.
 
 This developer preview has incomplete Telegram feature coverage and has not been independently audited. Use test accounts. Direct calls need a working peer connection. Network conditions and operating system background limits can affect connectivity.
@@ -28,8 +41,9 @@ This developer preview has incomplete Telegram feature coverage and has not been
 
 This repository contains the client build inputs, the changed Friends implementation, the selected upstream sources and the [release tools](updates/README.md). Keep the directories together. The Swift sources under ios are shared with macOS.
 
-- [Android prerequisites and tests](android/TMessagesProj_AppFriends/README.md). From the repository root run `npm ci --ignore-scripts --prefix stack/apps/3d` to install the panel dependencies without running the separate 3D app’s asset scripts. Then run `./android/TMessagesProj_AppFriends/build.sh :assemblePreview :testDebugUnitTest` and `./android/TMessagesProj_AppFriends/verify-preview.sh`.
+- [Android prerequisites and tests](android/TMessagesProj_AppFriends/README.md). From the repository root run `./android/TMessagesProj_AppFriends/build.sh :assemblePreview :testDebugUnitTest` and `./android/TMessagesProj_AppFriends/verify-preview.sh`.
+- [iOS prerequisites and simulator tests](ios/Friends/README.md). Run `cd ios/Friends && ./build.sh` for the simulator. For a locally signed development build use `python3 -B device.py` from that directory.
 - [Mac prerequisites and tests](desktop/SZChat/README.md). Run `./desktop/SZChat/build.sh` with a Developer ID Application identity or `SZCHAT_LOCAL_ONLY=1 ./desktop/SZChat/build.sh` for a local test build.
 - [Release verification and emulator tests](updates/README.md). The public verification key is in [release-public.pem](updates/release-public.pem). Private signing keys are excluded.
 
-The Android and desktop clients include modified source and UI resources from [Telegram Android](https://github.com/DrKLO/Telegram) and [Telegram Desktop](https://github.com/telegramdesktop/tdesktop). See [Android license](android/LICENSE), [desktop license](desktop/LICENSE), [desktop notices](desktop/LEGAL), [Friends license](stack/apps/pdf/portable/friends/LICENSE) and [Friends notices](stack/apps/pdf/portable/friends/NOTICE). Third-party components retain their respective terms.
+The iOS client uses the bubble renderer from [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS). The Android and desktop clients include modified source and UI resources from [Telegram Android](https://github.com/DrKLO/Telegram) and [Telegram Desktop](https://github.com/telegramdesktop/tdesktop). See [Android license](android/LICENSE), [desktop license](desktop/LICENSE), [desktop notices](desktop/LEGAL), [Friends license](stack/apps/pdf/portable/friends/LICENSE) and [Friends notices](stack/apps/pdf/portable/friends/NOTICE). Third-party components retain their respective terms.

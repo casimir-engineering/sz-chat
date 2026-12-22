@@ -18,6 +18,7 @@ struct VideoSelection: Equatable {
     private(set) var choices: [VideoSource] = []
     private(set) var current: VideoSource?
     private(set) var focus = ""
+    private(set) var conference = false
     private(set) var multiple = false
     private var continuing = false
 
@@ -35,7 +36,7 @@ struct VideoSelection: Equatable {
     /// Return true whenever the caller must discard the picture and decoder, including in-flight callbacks.
     mutating func update(_ response: JSON, ready: Bool) -> Bool {
         let previous = self
-        let conference = response["conference"] as? Bool == true
+        conference = response["conference"] as? Bool == true
         multiple = conference && response["conference_media"] as? Bool == true
         continuing = conference && response["continuing"] as? Bool == true
         let available = ready && response["reconnecting"] as? Bool != true
@@ -62,7 +63,7 @@ struct VideoSelection: Equatable {
                 current = VideoSource(id:"",name:conference ? response.text("host_name") : "",kind:kind)
             }
         }
-        return previous.current != current || previous.multiple != multiple
+        return previous.current != current || previous.multiple != multiple || previous.conference != conference
             || previous.continuing != continuing || previous.focus != focus
     }
 }

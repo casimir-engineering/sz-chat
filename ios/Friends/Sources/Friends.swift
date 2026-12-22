@@ -1,0 +1,390 @@
+import Combine
+import Foundation
+import SwiftUI
+
+final class Friends: ObservableObject {
+    static let shared = Friends()
+    let plugin = FriendsPlugin()
+    @Published var ready = false
+    @Published var profile: JSON = [:]
+    @Published var list: JSON = [:]
+    @Published var supportsCalls = false
+    @Published var supportsGroupCalls = false
+    @Published var supportsGroupMedia = false
+    @Published var supportsGroups = false
+    @Published var supportsOwnerGroups = false
+    @Published var groupRows: [JSON] = []
+    @Published var nearby: JSON = [:]
+    private var nearbySubscription = ""
+    private var nearbySession: UUID?
+
+    private var nearbyOwners = Set<UUID>()
+
+    // Navigation and appearance changes can briefly mount the old and new views together.
+    func watchNearby(_ visible: Bool, owner: UUID? = nil) {
+        if let owner {
+            if visible {
+                nearbyOwners.insert(owner)
+                if nearbySession != nil { return }
+            } else {
+                nearbyOwners.remove(owner)
+                if !nearbyOwners.isEmpty { return }
+            }
+        } else { nearbyOwners.removeAll() }
+        nearbySession = nil
+        if ready && !nearbySubscription.isEmpty { call("unsubscribe", ["subscription":nearbySubscription]) }
+        nearbySubscription = ""
+        nearby = [:]
+        guard visible, ready else { return }
+        let session = UUID()
+        nearbySession = session
+        call("subscribe", ["view":"nearby"]) { [weak self] result in
+            guard let self else { return }
+            let key = result.text("subscription")
+            if self.nearbySession == session { self.nearbySubscription = key }
+            else if !key.isEmpty { self.call("unsubscribe", ["subscription":key]) }
+        }
+    }
+
+    @Published var settings: JSON = [:]
+    @Published var join: JSON = [:]
+    @Published var chat: JSON = [:]
+    @Published var notice: String?
+    @Published private(set) var local = ChatState()
+    let alertDestination = PassthroughSubject<String, Never>()
+    private(set) var vault: LocalVault?
+    private var device = ""
+    private let saves = DispatchQueue(label: "app.shenzhen.messenger.cache")
+    private var saveTask: DispatchWorkItem?
+    private var selected: String?
+    private var sceneActive = false
+    private var canSetFocus = false
+    private(set) var focusedThread: String?
+
+    func sceneChanged(active: Bool) {
+        sceneActive = active
+        publishFocus()
+    }
+
+    private func publishFocus() {
+        guard ready, canSetFocus else { return }
+        let next = sceneActive ? selected : nil
+        guard focusedThread != next else { return }
+        focusedThread = next
+        if let next {
+            PrivateNotifications.shared.clear(next)
+            call("set_focus", ["conversation_id": next])
+        } else {
+            call("set_focus", ["conversation_id": NSNull()])
+        }
+    }
+    private var conversation: String?
+    private var canPreview = false
+    private var previews: [String: JSON] = [:]
+    private var warm: [String: String] = [:]
+    private var selection = UUID()
+    private var failures: [String: (JSON) -> Void] = [:]
+    private var pending: [String: (JSON) -> Void] = [:]
+    private var request = 1
+    private var frameLimit = 8 * 1024 * 1024
+    private let writes = DispatchQueue(label: "app.shenzhen.messenger.frames")
+
+    private init() {
+        FriendsNotifications.shared.install()
+        try? FileManager.default.removeItem(at:PendingMedia.staging)
+        friends_start()
+    }
+
+    private func loadLocal(_ data: JSON) {
+        let next = data.object("devices").rows("rows").first { $0.flag("this_computer") }?.text("device_id") ?? ""
+        guard device != next else { return }
+        flush()
+        device = next
+        vault = nil
+        local = ChatState()
+        guard !next.isEmpty else { return }
+        saves.async {
+            do {
+                let storage = try LocalVault(device: next)
+                var state = try storage.read()
+                DispatchQueue.main.async {
+                    guard self.device == next else { return }
+                    state.drafts.merge(self.local.drafts) { _, fresh in fresh }
+                    state.pinned.formUnion(self.local.pinned)
+                    state.archived.formUnion(self.local.archived)
+                    self.local = state
+                    self.vault = storage
+                    PrivateNotifications.shared.deliver()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.device == next else { return }
+                    self.notice = "Local drafts and pinned chats are unavailable. Changes will stay in memory."
+                }
+            }
+        }
+    }
+
+    func flush() {
+        guard let item = saveTask else { return }
+        saveTask = nil
+        item.cancel()
+        guard let vault else { return }
+        let state = local
+        do { try saves.sync { try vault.write(state) } }
+        catch { notice = "Couldn’t save changes on this device." }
+    }
+
+    func edit(_ mutate: (inout ChatState) -> Void) {
+        mutate(&local)
+        guard let vault else { return }
+        saveTask?.cancel()
+        let state = local
+        let task = DispatchWorkItem { [weak self] in
+            do { try vault.write(state) }
+            catch { DispatchQueue.main.async { self?.notice = "Couldn’t save changes on this device." } }
+        }
+        saveTask = task
+        saves.asyncAfter(deadline: .now() + .milliseconds(250), execute: task)
+    }
+
+    private func write(_ frame: JSON) {
+        let limit = frameLimit
+        writes.async {
+            let bytes = try? JSONSerialization.data(withJSONObject:frame, options:[.withoutEscapingSlashes])
+            if let bytes, bytes.count <= limit, String(decoding:bytes,as:UTF8.self).withCString({ friends_send($0) }) {
+                return
+            }
+            let oversized = (bytes?.count ?? 0) > limit
+            DispatchQueue.main.async {
+                let id = frame.text("id")
+                self.pending.removeValue(forKey:id)
+                if let failure = self.failures.removeValue(forKey:id) {
+                    failure(["code":oversized ? "frame_too_large" : "disconnected"])
+                } else {
+                    self.notice = oversized ? "This request exceeds the Friends size limit." : "Friends is disconnected. Please try again."
+                }
+            }
+        }
+    }
+
+    func call(_ type: String, _ fields: JSON = [:], done: ((JSON) -> Void)? = nil) {
+        call(type, fields, failure:nil, done:done)
+    }
+
+    func call(_ type: String, _ fields: JSON, failure: ((JSON) -> Void)?, done: ((JSON) -> Void)?) {
+        guard ready else { notice = "Friends is starting. Please try again."; return }
+        request += 1
+        let id = String(request)
+        var frame = fields
+        frame["type"] = type
+        frame["id"] = id
+        failures[id] = failure
+        pending[id] = done
+        write(frame)
+    }
+
+    func receive(_ frame: JSON) {
+        switch frame.text("type") {
+        case "connected":
+            let client: JSON = ["app_id": "app.shenzhen.messenger", "app_name": "SZ Chat",
+                                "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
+                                "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
+            write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found"],
+                   "open_formats": PrivateMedia.formats, "locale": "en"])
+        case "welcome":
+            frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
+            canSetFocus = (frame["capabilities"] as? [String] ?? []).contains("notifications")
+            canPreview = (frame["capabilities"] as? [String] ?? []).contains("conversation.preview")
+            ready = true
+            for view in ["list", "profile", "join", "settings"] { call("subscribe", ["view": view]) }
+            supportsCalls = (frame["capabilities"] as? [String] ?? []).contains("calls.direct")
+            supportsGroups = (frame["capabilities"] as? [String] ?? []).contains("groups")
+            supportsGroupCalls = supportsCalls && supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("calls.group")
+            supportsGroupMedia = supportsGroupCalls && (frame["capabilities"] as? [String] ?? []).contains("calls.group.media")
+            supportsOwnerGroups = (frame["capabilities"] as? [String] ?? []).contains("groups.owner")
+            if supportsGroups { call("subscribe", ["view": "groups"]) }
+            if let selected { open(selected) }
+            #if LOCAL_ONLY || targetEnvironment(simulator)
+            if !ProcessInfo.processInfo.arguments.contains("-noDiscovery") { call("activate") }
+            #else
+            call("activate")
+            #endif
+        case "unavailable", "disconnected", "goodbye":
+            PrivateNotifications.shared.reset()
+            ready = false
+            conversation = nil
+            previews.removeAll()
+            warm.removeAll()
+            canPreview = false
+            focusedThread = nil
+            canSetFocus = false
+            supportsCalls = false
+            supportsGroupCalls = false
+            supportsGroupMedia = false
+            failures.removeAll()
+            supportsGroups = false
+            supportsOwnerGroups = false
+            groupRows.removeAll()
+            pending.removeAll()
+            loadLocal([:])
+            profile = [:]
+            list = [:]
+            chat = [:]
+            join = [:]
+            settings = [:]
+            watchNearby(false)
+            if frame.text("type") == "unavailable" {
+                notice = "Couldn’t open Friends. Unlock this device and restart the app."
+            }
+        case "snapshot":
+            let data = frame.object("data")
+            switch frame.text("view") {
+            case "profile": loadLocal(data); profile = data
+            case "details": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
+            case "list":
+                list = data
+                warmRows(data.rows("rows"))
+                PrivateNotifications.shared.deliver()
+            case "groups" where supportsGroups:
+                groupRows = data.rows("groups").compactMap(GroupChat.row)
+                PrivateNotifications.shared.deliver()
+            case "group_conversation" where supportsGroups:
+                guard let data = GroupChat.snapshot(data), selected == data.text("conversation_id") else { return }
+                chat = data
+                conversation = frame.text("subscription")
+            case "conversation_preview":
+                let id = data.text("conversation_id")
+                if warm[id] != nil { previews[id] = data }
+            case "join": join = data
+            case "settings": settings = data
+            case "nearby" where nearbySession != nil: nearby = data
+            case "conversation" where data.text("conversation_id") == selected:
+                chat = data
+                conversation = frame.text("subscription")
+            default: break
+            }
+        case "reply":
+            let failure = failures.removeValue(forKey:frame.text("re"))
+            let done = pending.removeValue(forKey: frame.text("re"))
+            if frame.flag("ok") {
+                let result = frame.object("result")
+                done?(result)
+                if !result.text("message").isEmpty { notice = result.text("message") }
+            } else {
+                let error = frame.object("error")
+                if let failure { failure(error); return }
+                notice = GroupChat.reason(error.text("code"))
+                    ?? (error.text("message").isEmpty ? "Friends could not complete this action." : error.text("message"))
+            }
+        default: break
+        }
+    }
+
+    // Read-only subscriptions never mark anything read. Bound memory and keep room for active views.
+    private func warmRows(_ rows: [JSON]) {
+        guard canPreview else { return }
+        let eligible = rows.filter { !$0.flag("blocked") && !$0.text("conversation_id").isEmpty }
+        let keys = local.ordered(eligible.map { $0.text("conversation_id") }, archive: false)
+        let top = Set(keys.prefix(6))
+        for (id, key) in warm where !top.contains(id) {
+            if !key.isEmpty { call("unsubscribe", ["subscription": key]) }
+            warm.removeValue(forKey: id)
+            previews.removeValue(forKey: id)
+        }
+        for id in top where warm[id] == nil {
+            warm[id] = ""
+            call("subscribe", ["view": "conversation_preview", "params": ["conversation_id": id]]) { [weak self] result in
+                guard let self else { return }
+                let key = result.text("subscription")
+                if self.warm[id] != nil { self.warm[id] = key }
+                else { self.call("unsubscribe", ["subscription": key]) }
+            }
+        }
+    }
+
+    func visibleChat(_ id: String) -> JSON {
+        if chat.text("conversation_id") == id { return chat }
+        if let preview = previews[id] { return preview }
+        guard let row = (groupRows + list.rows("rows")).first(where: { $0.text("conversation_id") == id }) else { return [:] }
+        let route = row.object("route")
+        let header: JSON = ["title":row.text("title"), "route":route,
+                            "subtitle":GroupChat.rawID(id) == nil ? route.text("label") : row.text("group_summary")]
+        return ["header":header, "composer":["visible":!row.text("drop_label").isEmpty, "enabled":false]]
+    }
+
+    func open(_ id: String, at message: String? = nil) {
+        PrivateNotifications.shared.clear(id)
+        close()
+        selected = id
+        publishFocus()
+        let request = selection
+        if ready {
+            var fields: JSON = ["conversation_id": id]
+            if let message { fields["message_id"] = message }
+            var intent = "open_conversation"
+            if let raw = GroupChat.rawID(id) {
+                guard supportsGroups else { return }
+                intent = "subscribe"
+                fields = ["view":"group_conversation", "params":["group_id":raw]]
+            }
+            call(intent, fields) { [weak self] result in
+                if self?.selection != request && self?.conversation != result.text("subscription") {
+                    self?.call("unsubscribe", ["subscription": result.text("subscription")])
+                }
+            }
+        }
+    }
+
+    func close() {
+        if ready, let conversation { call("unsubscribe", ["subscription": conversation]) }
+        selection = UUID()
+        selected = nil
+        publishFocus()
+        conversation = nil
+        chat = [:]
+    }
+
+    func earlier() {
+        if let conversation { call("load_earlier", ["subscription": conversation]) }
+    }
+
+    func send(_ media: PendingMedia, to conversation: String) {
+        guard ready, chat.text("conversation_id") == conversation, chat.object("composer").flag("enabled"),
+              GroupChat.rawID(conversation) == nil else { notice = "This conversation is unavailable."; return }
+        do {
+            let target = try media.commit()
+            let file = ["path":target.path, "display_name":target.lastPathComponent]
+            call("send_files", ["conversation_id":conversation, "files":[file], "client_token":media.id.uuidString])
+        } catch { notice = "This attachment could not be saved." }
+    }
+
+    func attach(_ urls: [URL], to conversation: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            do {
+                let root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil,
+                                      create: true).appendingPathComponent("Friends/Outgoing", isDirectory: true)
+                var files: [JSON] = []
+                for source in urls.prefix(100) {
+                    let scoped = source.startAccessingSecurityScopedResource()
+                    defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+                    let attrs = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard attrs.isRegularFile == true, attrs.isSymbolicLink != true else { throw CocoaError(.fileReadUnsupportedScheme) }
+                    let name = plainFileName(source.lastPathComponent)
+                    let folder = root.appendingPathComponent(UUID().uuidString)
+                    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let target = folder.appendingPathComponent(name)
+                    try fm.copyItem(at: source, to: target)
+                    files.append(["path": target.path, "display_name": name])
+                }
+                DispatchQueue.main.async {
+                    self.call("send_files", ["conversation_id": conversation, "files": files, "client_token": UUID().uuidString])
+                }
+            } catch {
+                DispatchQueue.main.async { self.notice = "The selected files could not be copied." }
+            }
+        }
+    }
+}

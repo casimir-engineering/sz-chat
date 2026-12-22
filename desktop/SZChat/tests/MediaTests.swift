@@ -142,17 +142,22 @@ enum MediaTests {
         let receiveList = poll()["video_decoders"] as! [String]
         print("Verified encoders",send,"decoders",receiveList)
         precondition(!send.contains("av1") && send.contains("avc"))
-        var automatic: JSON = ["video_ready":true,"video_receive_codec":"avc","desktop_auto_screen":true]
+        var automatic: JSON = ["video_ready":true,"video_receive_codec":"avc","desktop_auto_view":true]
         VideoFormat.avc.probe.attach(to:&automatic,kind:.screen)
         receive(automatic)
         until { !images.isEmpty }
         precondition(images.count == 1 && images.first?.2 == "screen")
         VideoFormat.avc.probe.attach(to:&automatic,kind:.camera)
         receive(automatic)
+        until { images.count == 2 }
+        precondition(images.last?.2 == "camera")
+        media.setViewing(false)
+        automatic["desktop_auto_view"] = false
+        receive(automatic)
         RunLoop.main.run(until:Date().addingTimeInterval(0.1))
-        precondition(images.count == 1)
+        precondition(images.count == 2)
         images.removeAll()
-        print("First shared screen keyframe decoded automatically, camera remained closed")
+        print("Automatic screen and incoming camera keyframes decoded, explicit Hide persisted")
         let capture = DesktopCapture()
         let synthetic = buffer()
         for codec in VideoFormat.allCases where receiveList.contains(codec.rawValue) {
@@ -267,8 +272,8 @@ enum MediaTests {
             capture.submit(synthetic,screen:false)
             var recovered: VideoPacket?
             until { recovered = capture.sender.take(); return recovered != nil }
-            precondition(recovered!.key && recovered!.width == (probe ? 320 : 640))
-            precondition(!probe || recovered!.bytes.count <= 20 * 1024)
+            precondition(recovered!.key && recovered!.width == (probe ? 256 : 640))
+            precondition(!probe || recovered!.bytes.count <= 2200)
         }
         print("Paused sender dropped queued frames, resumed with a bounded probe and a fresh key.")
         capture.sender.select(nil)

@@ -82,7 +82,7 @@ struct ChatCallEngine::Session final : QObject {
 		state["camera"] = source == "camera";
 		state["screen"] = source == "screen";
 		state["viewing"] = viewing;
-		state["auto_screen"] = autoScreen;
+		state["auto_view"] = autoView;
 		state["text_priority"] = textPriority;
 		state["video_kind"] = remote();
 		if (state == published) return;
@@ -115,8 +115,8 @@ struct ChatCallEngine::Session final : QObject {
 		aborting = false;
 		muted = false;
 		viewing = false;
-		autoScreen = false;
-		screenHidden = false;
+		autoView = false;
+		videoHidden = false;
 		source.clear();
 		peer.clear();
 		pending.clear();
@@ -127,7 +127,7 @@ struct ChatCallEngine::Session final : QObject {
 		if (enabled) next.start(0);
 #ifdef Q_OS_MACOS
 		videoWindow.invalidate();
-		videoSent = videoReceived = 0;
+		videoSent = videoReceived = videoWidth = videoHeight = videoPeak = videoKeys = 0;
 #endif
 		publish();
 	}
@@ -189,7 +189,7 @@ struct ChatCallEngine::Session final : QObject {
 			if (call.value("conference_media").toBool()) {
 				fields["video_focus"] = focus;
 				if (ChatGallery::supported(call)) {
-					fields["video_gallery"] = viewing && !autoScreen;
+					fields["video_gallery"] = viewing && !autoView;
 					fields["video_grid"] = viewing && grid;
 				}
 			} else if (call.value("conference").toBool()) {
@@ -207,7 +207,15 @@ struct ChatCallEngine::Session final : QObject {
 		}
 		if (!id().isEmpty()) fields["call_id"] = id();
 #ifdef Q_OS_MACOS
-		if (fields.contains("video")) ++videoSent;
+		if (fields.contains("video")) {
+			++videoSent;
+			videoKeys += int(fields["video_key"].toBool());
+			videoWidth = fields["video_width"].toInt();
+			videoHeight = fields["video_height"].toInt();
+			const auto data = fields["video"].toString();
+			const auto bytes = int(data.size() / 4) * 3 - int(data.endsWith('=')) - int(data.endsWith("=="));
+			videoPeak = qMax(videoPeak, bytes);
+		}
 #endif
 		send(Request::Poll, "call_poll", fields);
 	}
@@ -299,7 +307,7 @@ struct ChatCallEngine::Session final : QObject {
 				"conference", "host", "host_name", "group_id", "participants",
 				"conference_media", "continuing", "reconnecting", "continuity_ready",
 				"video_sources", "video_source", "video_source_name", "video_gallery",
-				"video_send_codec", "video_receive_codec", "video_kbps",
+				"video_send_codec", "video_receive_codec", "video_kbps", "video_frame_bytes",
 				"video_paused", "video_probing" }) {
 			if (result.contains(field)) call.insert(field, result.value(field));
 		}
@@ -310,12 +318,14 @@ struct ChatCallEngine::Session final : QObject {
 			if (videoWindow.elapsed() >= 2000) {
 				if (videoReceived || videoSent || !source.isEmpty() || viewing) {
 					static const auto log = os_log_create("app.shenzhen.szchat", "call-video");
-					os_log(log, "Video intervalMs=%{public}d sent=%{public}d received=%{public}d targetKbps=%{public}d paused=%{public}d udp=%{public}d",
+					os_log(log, "Video intervalMs=%{public}d sent=%{public}d received=%{public}d targetKbps=%{public}d paused=%{public}d udp=%{public}d bluetooth=%{public}d width=%{public}d height=%{public}d peakBytes=%{public}d keys=%{public}d",
 						int(videoWindow.elapsed()), videoSent, videoReceived, result["video_kbps"].toInt(),
-						int(result["video_paused"].toBool()), int(result["transport"].toString() == "udp"));
+						int(result["video_paused"].toBool()), int(result["transport"].toString() == "udp"),
+						int(route == "bluetooth" || result["transport"].toString() == "bluetooth"),
+						videoWidth, videoHeight, videoPeak, videoKeys);
 				}
 				videoWindow.restart();
-				videoSent = videoReceived = 0;
+				videoSent = videoReceived = videoWidth = videoHeight = videoPeak = videoKeys = 0;
 			}
 #endif
 			if (!media) beginMedia();
@@ -326,18 +336,18 @@ struct ChatCallEngine::Session final : QObject {
 			}
 			if (media && !source.isEmpty() && !canSend()) share({});
 			if (!media) return;
-			if (!viewing || autoScreen) {
-				const auto present = shouldPresentScreen();
+			if (!viewing || autoView) {
+				const auto present = shouldPresentVideo();
 				if (present != viewing) view(present, present);
 			}
 			if (!media) return;
 			auto input = result;
-			input["desktop_auto_screen"] = autoScreen;
+			input["desktop_auto_view"] = autoView;
 			input["desktop_text_priority"] = textPriority;
-			input["desktop_group_view"] = viewing && !autoScreen && keepGallery;
+			input["desktop_group_view"] = viewing && !autoView && keepGallery;
 			input["video_focus"] = focus;
 			input["video_grid"] = grid;
-			input["desktop_tiles"] = viewing && !autoScreen && ChatGallery::tiled(input);
+			input["desktop_tiles"] = viewing && !autoView && ChatGallery::tiled(input);
 			media->receive(input);
 			if (!media) return;
 		}
@@ -361,7 +371,7 @@ struct ChatCallEngine::Session final : QObject {
 		});
 		connect(current, &ChatMedia::viewingFailed, this, [=, this](QString message) {
 			if (media != current) return;
-			screenHidden = true;
+			videoHidden = true;
 			view(false);
 			Q_EMIT owner->error(message);
 		});
@@ -382,7 +392,7 @@ struct ChatCallEngine::Session final : QObject {
 		connect(current, &ChatMedia::frame, this, [=, this](QImage image, QString kind, bool local) {
 			if (media != current || !videoSource(kind)) return;
 			if (local && kind == source) Q_EMIT owner->localFrame(image);
-			if (!local && viewing && kind == remote() && (!autoScreen || shouldPresentScreen())) {
+			if (!local && viewing && kind == remote() && (!autoView || shouldPresentVideo())) {
 				Q_EMIT owner->remoteFrame(image);
 			}
 		});
@@ -408,15 +418,17 @@ struct ChatCallEngine::Session final : QObject {
 			|| (!key.isEmpty() && !offered(call, key))) return;
 		if (!ChatGallery::supported(call)) view(false);
 		// Choosing a pin or the grid explicitly opens the group viewer.
-		if (forceGrid || !key.isEmpty()) autoScreen = false;
+		if (forceGrid || !key.isEmpty()) autoView = false;
 		grid = forceGrid;
 		focus = key;
 		publish();
 	}
 
-	bool shouldPresentScreen() const {
-		if (screenHidden || grid || !focus.isEmpty() || remote() != "screen" || !canView()
-				|| !owner->canPresentScreen || !owner->canPresentScreen()) return false;
+	bool shouldPresentVideo() const {
+		if (videoHidden || grid || !focus.isEmpty() || !canView()
+				|| !owner->canPresentVideo || !owner->canPresentVideo()) return false;
+		if (!call.value("conference").toBool()) return true;
+		if (remote() != "screen") return false;
 		if (!call.value("conference_media").toBool()) return true;
 		auto screens = 0;
 		for (const auto item : call.value("video_sources").toArray()) {
@@ -454,7 +466,7 @@ struct ChatCallEngine::Session final : QObject {
 	void view(bool value, bool automatic = false) {
 		if (!media || viewing == value || (value && !canView())) return;
 		viewing = value;
-		autoScreen = automatic;
+		autoView = automatic;
 		if (!value && ChatGallery::supported(call)) {
 			focus.clear();
 			grid = false;
@@ -474,6 +486,10 @@ struct ChatCallEngine::Session final : QObject {
 	QElapsedTimer videoWindow;
 	int videoSent = 0;
 	int videoReceived = 0;
+	int videoWidth = 0;
+	int videoHeight = 0;
+	int videoPeak = 0;
+	int videoKeys = 0;
 #endif
 	Request request = Request::Poll;
 	QString pending;
@@ -492,8 +508,8 @@ struct ChatCallEngine::Session final : QObject {
 	bool authorized = false;
 	bool muted = false;
 	bool viewing = false;
-	bool autoScreen = false;
-	bool screenHidden = false;
+	bool autoView = false;
+	bool videoHidden = false;
 	bool textPriority = QSettings().value("calls/textPriority", true).toBool();
 	bool grid = false;
 
@@ -553,6 +569,6 @@ void ChatCallEngine::setTextPriority(bool enabled) {
 }
 
 void ChatCallEngine::setViewing(bool enabled) {
-	if (_session->media) _session->screenHidden = !enabled;
+	if (_session->media) _session->videoHidden = !enabled;
 	_session->view(enabled);
 }

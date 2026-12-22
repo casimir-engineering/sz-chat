@@ -20,6 +20,12 @@ internal fun validRotation(value: Int) = value in 0..270 && value % 90 == 0
 
 internal data class CompressedFrame(val data: String, val source: Source, val rotation: Int, val key: Boolean,
     val coding: Coding, val width: Int, val height: Int) {
+    val byteCount get() = data.length / 4 * 3 - when {
+        data.endsWith("==") -> 2
+        data.endsWith("=") -> 1
+        else -> 0
+    }
+
     fun put(fields: JSONObject) {
         require(source != Source.Off && validRotation(rotation))
         require(validSize(width, height))
@@ -151,14 +157,14 @@ internal class RemoteOffer(
     fun hide() = if (viewing) RemoteOffer(source, publisher = publisher) else this
 }
 
-// A single shared screen can open in a visible accepted call. This never
-// grants gallery access, opens a camera, or changes a participant selection.
-internal fun RemoteOffer.autoScreen(
+// Incoming video can open in a visible accepted call. This never starts
+// local capture, opens the gallery, or changes a participant selection.
+internal fun RemoteOffer.autoView(
     directory: VideoSources, group: Boolean, visible: Boolean, hidden: Boolean, local: Source,
 ): Boolean {
-    if (!visible || hidden || viewing || source != Source.Screen || local == Source.Screen) return false
+    if (!visible || hidden || viewing || source == Source.Off || local == Source.Screen) return false
     if (!group) return publisher.isEmpty()
-    val sole = directory.available.singleOrNull { it.kind == Source.Screen } ?: return false
+    val sole = directory.available.singleOrNull { it.kind == source } ?: return false
     return directory.focus.isEmpty() && directory.selected == sole && publisher == sole.id
 }
 

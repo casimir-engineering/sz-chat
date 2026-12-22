@@ -1,0 +1,131 @@
+import CryptoKit
+import Foundation
+import Security
+
+/// Replies travel as ordinary Friends text so older clients can display them.
+struct Draft: Codable, Equatable {
+    var body = ""
+    var quote = ""
+    var token = UUID().uuidString
+
+    static func excerpt(_ text: String) -> String {
+        String(text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
+    }
+
+    var outgoing: String {
+        guard !quote.isEmpty else { return body }
+        return quote.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n") + "\n\n" + body
+    }
+
+    static func parse(_ text: String) -> (quote: String, body: String) {
+        guard text.hasPrefix("> "), let boundary = text.range(of: "\n\n") else { return ("", text) }
+        let lines = text[..<boundary.lowerBound].components(separatedBy: "\n")
+        let quote = lines.map { String($0.dropFirst(2)) }.joined(separator: "\n")
+        guard lines.allSatisfy({ $0.hasPrefix("> ") }), !quote.isEmpty, quote.count <= 240,
+              !text[boundary.upperBound...].isEmpty else { return ("", text) }
+        return (quote, String(text[boundary.upperBound...]))
+    }
+}
+
+struct ChatState: Codable, Equatable {
+    var drafts: [String: Draft] = [:]
+    var pinned: Set<String> = []
+    var archived: Set<String> = []
+
+    mutating func update(_ draft: Draft, in id: String) {
+        if draft.body.isEmpty && draft.quote.isEmpty { drafts.removeValue(forKey: id) }
+        else { drafts[id] = draft }
+    }
+
+    mutating func acknowledge(_ token: String, in id: String) {
+        if drafts[id]?.token == token { drafts.removeValue(forKey: id) }
+    }
+
+    mutating func togglePin(_ id: String) {
+        archived.remove(id)
+        if !pinned.insert(id).inserted { pinned.remove(id) }
+    }
+
+    mutating func toggleArchive(_ id: String) {
+        pinned.remove(id)
+        if !archived.insert(id).inserted { archived.remove(id) }
+    }
+
+    func ordered(_ ids: [String], archive: Bool) -> [String] {
+        let rows = ids.filter { archived.contains($0) == archive }
+        return rows.filter(pinned.contains) + rows.filter { !pinned.contains($0) }
+    }
+
+    static func canForward(_ row: [String: Any], from source: String) -> Bool {
+        // The Friends helper emits drop_label only for an accepted friend with no pending identity change.
+        guard let id = row["conversation_id"] as? String, !id.isEmpty, id != source, id != "you",
+              row["blocked"] as? Bool == false, let allowed = row["drop_label"] as? String else { return false }
+        return !allowed.isEmpty
+    }
+}
+
+/// The key stays on this phone. Nothing is stored in preferences, in a synced folder or in plaintext on disk.
+struct LocalVault {
+    let url: URL
+    let key: SymmetricKey
+    let context: Data
+
+    init(device: String, root: URL, key: SymmetricKey) {
+        let context = Data(("SZ Chat chat state v1 " + device).utf8)
+        self.context = context
+        let name = SHA256.hash(data: context).map { String(format: "%02x", $0) }.joined()
+        self.url = root.appendingPathComponent("chat-state-" + name)
+        self.key = key
+    }
+
+    init(device: String) throws {
+        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                               appropriateFor: nil, create: false).appendingPathComponent("Friends")
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "app.shenzhen.messenger.local",
+            kSecAttrAccount as String: "chat-state-v1",
+            kSecAttrSynchronizable as String: false
+        ]
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let bytes = result as? Data, bytes.count == 32 else { throw VaultError.locked }
+            self.init(device: device, root: root, key: SymmetricKey(data: bytes))
+        case errSecItemNotFound:
+            let key = SymmetricKey(size: .bits256)
+            var add = query
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            add[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw VaultError.locked }
+            self.init(device: device, root: root, key: key)
+        default: throw VaultError.locked
+        }
+    }
+
+    enum VaultError: Error { case locked, missingBox }
+
+    func read() throws -> ChatState {
+        guard FileManager.default.fileExists(atPath: url.path) else { return ChatState() }
+        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
+        let bytes = try AES.GCM.open(box, using: key, authenticating: context)
+        return try JSONDecoder().decode(ChatState.self, from: bytes)
+    }
+
+    func write(_ state: ChatState) throws {
+        let bytes = try JSONEncoder().encode(state)
+        guard let data = try AES.GCM.seal(bytes, using: key, authenticating: context).combined else {
+            throw VaultError.missingBox
+        }
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+    }
+}

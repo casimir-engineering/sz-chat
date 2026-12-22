@@ -246,7 +246,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
     }
     val active = call?.phase == Phase.Active
     val incoming = call?.phase == Phase.Incoming
-    if (active && !locked && video != null && video.remote == Source.Screen &&
+    if (active && !locked && video != null && video.remote != Source.Off &&
         !video.viewing && !video.prompt && call?.reconnecting != true) {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         val state by lifecycle.currentStateAsState()
@@ -256,7 +256,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
             val visible = lifecycle.currentState == Lifecycle.State.RESUMED &&
                 context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false &&
                 context.getSystemService(PowerManager::class.java)?.isInteractive == true
-            if (client.call?.phase == Phase.Active) video.showScreen(offer, group, visible)
+            if (client.call?.phase == Phase.Active) video.showIncomingVideo(offer, group, visible)
         }
     }
     val gallery = video?.gallery
@@ -348,6 +348,8 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                     video?.sendingPaused == true && sending != null && sending.source != Source.Off ->
                         (if (sending.source == Source.Screen) "Sharing paused" else "Video paused") +
                             (if (client.muted) " · Microphone off" else " · Weak connection")
+                    sending?.source == Source.Camera && video?.cameraSending == false ->
+                        if (video.cameraReducing) "Adjusting camera video for Bluetooth…" else "Waiting to send camera video…"
                     sending?.source == Source.Screen -> if (client.muted) "Sharing screen · Microphone off" else "Sharing your screen"
                     video?.interrupted == Source.Screen -> "Screen sharing stopped · Voice call continues"
                     video?.interrupted == Source.Camera -> "Camera stopped · Voice call continues"

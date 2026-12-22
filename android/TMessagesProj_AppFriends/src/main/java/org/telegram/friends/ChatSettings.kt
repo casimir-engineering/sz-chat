@@ -1,0 +1,252 @@
+package org.telegram.friends
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import app.shenzhen.friends.embed.SZFriends
+import app.shenzhen.friends.home.FriendsHome
+import app.shenzhen.friends.plugin.FriendsAvatar
+import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+/** One protocol subscription for the lifetime of this screen and account. */
+@Composable
+internal fun nativeView(view: String): JSONObject? {
+    val list by FriendsHost.list.collectAsState()
+    val ready by FriendsHost.ready.collectAsState()
+    val account = list?.optJSONObject("footer")?.string("friends_id").orEmpty()
+    var data by remember(account, ready, view) { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(account, ready, view) {
+        if (!ready || account.isEmpty()) return@LaunchedEffect
+        while (isActive) {
+            var subscription: String? = null
+            try {
+                withContext(NonCancellable) {
+                    val routed = FriendsHost.request(FriendsHost.HOST, "subscribe", JSONObject().put("view", view))
+                    val id = routed.reply.optJSONObject("result")?.string("subscription")
+                    if (id.isNullOrBlank()) return@withContext
+                    subscription = id
+                    fun update(frame: JSONObject) {
+                        if (FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") == account)
+                            frame.optJSONObject("data")?.let { data = it }
+                    }
+                    routed.snapshot?.let(::update)
+                    FriendsHost.watch(id, ::update)
+                }
+                if (subscription == null) break
+                awaitCancellation()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                delay(1500)
+            } finally {
+                subscription?.let { id ->
+                    FriendsHost.unwatch(id)
+                    withContext(NonCancellable) {
+                        runCatching { FriendsHost.call("unsubscribe", JSONObject().put("subscription", id), 2000) }
+                    }
+                }
+            }
+        }
+    }
+    return data
+}
+
+@Composable
+internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
+                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit) {
+    val list by FriendsHost.list.collectAsState()
+    val footer = list?.optJSONObject("footer")
+    val id = footer?.string("friends_id").orEmpty()
+    var qr by remember(id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Header("Settings", back = back) { ThemeToggle() }
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Edit profile", onClick = profile)
+                .padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                FriendsAvatar(footer?.optJSONObject("avatar"), 64.dp)
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text(footer?.string("name").orEmpty().ifBlank { "My profile" }, fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (id.isNotEmpty()) Text("@$id", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
+                }
+                if (id.isNotEmpty()) TelegramButton(R.drawable.msg_qrcode, "My QR code") { qr = true }
+            }
+            HorizontalDivider(thickness = 0.5.dp)
+            SettingsLink(R.drawable.msg_edit, "Edit profile", profile)
+            SettingsLink(R.drawable.msg_notifications, "Notifications and sounds", notifications)
+            SettingsLink(R.drawable.msg_newphone, "Devices", devices)
+            SettingsLink(R.drawable.msg_filled_storageusage, "Data and storage", storage)
+            AppearanceLink(appearance)
+            if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
+        }
+    }
+    val bitmap by key(id) { produceState<android.graphics.Bitmap?>(null, id) {
+        if (id.isNotEmpty()) value = withContext(Dispatchers.Default) { runCatching { friendsIdBitmap(id) }.getOrNull() }
+    } }
+    if (qr) ProfileCode(id, bitmap) { qr = false }
+}
+
+@Composable
+private fun ProfileCode(id: String, bitmap: android.graphics.Bitmap?, close: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(onDismissRequest = close, title = { Text("@$id") }, text = {
+        bitmap?.let { Image(it.asImageBitmap(), "My QR code", Modifier.fillMaxWidth().aspectRatio(1f)) }
+    }, confirmButton = {
+        TextButton(onClick = {
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Username", id))
+            close()
+        }) { Text("Copy username") }
+    }, dismissButton = { TextButton(onClick = close) { Text("Close") } })
+}
+
+@Composable
+private fun SettingsLink(icon: Int, title: String, open: () -> Unit, destructive: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 58.dp).padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(icon), null, Modifier.size(26.dp), tint = if (destructive) colors.error else colors.primary)
+        Text(title, Modifier.weight(1f).padding(start = 20.dp), fontSize = 17.sp,
+            color = if (destructive) colors.error else colors.onSurface)
+    }
+    HorizontalDivider(Modifier.padding(start = 64.dp), thickness = 0.5.dp)
+}
+
+@Composable
+private fun Preference(title: String, value: Boolean, note: String = "", set: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(value, role = Role.Switch, onValueChange = set)
+        .heightIn(min = 58.dp).padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Text(title, fontSize = 17.sp)
+            if (note.isNotBlank()) Text(note, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(value, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun settingsAction(): (String, JSONObject) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    return { action, fields ->
+        scope.launch {
+            try { FriendsHost.call(action, fields) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { Toast.makeText(context, "Couldn’t save changes", Toast.LENGTH_SHORT).show() }
+        }
+    }
+}
+
+@Composable
+internal fun AlertSettings(settings: JSONObject?, back: () -> Unit) {
+    val context = LocalContext.current
+    val block = settings?.optJSONObject("notifications")
+    val run = settingsAction()
+    Column(Modifier.fillMaxSize()) {
+        Header("Notifications and sounds", back = back)
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            for (field in listOf("enabled", "preview", "background", "mobile_data")) {
+                val option = block?.optJSONObject(field) ?: continue
+                val note = when (field) {
+                    "preview" -> "When off, alerts show only the sender."
+                    "background" -> "Receive messages and files while the app is closed. Uses more battery."
+                    "mobile_data" -> "Allow mobile data even when Wi-Fi is connected."
+                    else -> option.string("note")
+                }
+                Preference(option.string("label"), option.optBoolean("value"), note) {
+                    run("set_notifications", JSONObject().put(field, it))
+                }
+            }
+            BackgroundCallSettings()
+            SettingsLink(R.drawable.msg_notifications, "Android notification settings", {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
+            })
+        }
+    }
+}
+
+@Composable
+internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
+    val run = settingsAction()
+    val auto = settings?.optJSONObject("auto_accept")
+    var pending by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        Header("Data and storage", back = back)
+        LazyColumn {
+            item {
+                Column(Modifier.padding(18.dp)) {
+                    Text("Received files", fontSize = 17.sp)
+                    Text("Stored privately in SZ Chat", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (auto != null) {
+                item { Text(auto.string("label"), Modifier.padding(18.dp), color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold) }
+                val friends = auto.entries("friends")
+                if (friends.isEmpty()) item { Text("Manage this in Contact info.", Modifier.padding(horizontal = 18.dp)) }
+                items(friends, key = { it.string("conversation_id") }) { friend ->
+                    Preference(friend.string("title"), friend.optBoolean("enabled")) {
+                        run("set_auto_accept", JSONObject().put("conversation_id", friend.string("conversation_id")).put("enabled", it))
+                    }
+                }
+            }
+            for (field in listOf("history", "reset")) {
+                val row = settings?.optJSONObject(field) ?: continue
+                if (row.optJSONObject("confirm") != null) item {
+                    SettingsLink(R.drawable.msg_delete, if (field == "history") "Delete history" else "Reset account",
+                        { pending = field }, destructive = true)
+                }
+            }
+        }
+    }
+    val field = pending ?: return
+    val confirm = settings?.optJSONObject(field)?.optJSONObject("confirm") ?: return
+    AlertDialog(onDismissRequest = { pending = null }, title = { Text(confirm.string("title")) },
+        text = { Text(confirm.string("body")) }, confirmButton = {
+            TextButton(onClick = {
+                pending = null
+                if (field == "history") run("delete_history", JSONObject())
+                else run("reset_friends", JSONObject().put("confirm", "reset"))
+            }) { Text(confirm.string("confirm_label"), color = MaterialTheme.colorScheme.error) }
+        }, dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } })
+}
+
+@Composable
+internal fun AccountNotice(notice: FriendsHome.Notice) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        when (notice) {
+            is FriendsHome.Notice.Moving -> Text("Moving your account from ${notice.from}…")
+            is FriendsHome.Notice.Asking -> Text("Approve access in ${notice.home}")
+            is FriendsHome.Notice.Outdated -> {
+                Text("Update ${notice.apps.joinToString(" and ")} to use your account")
+                TextButton(onClick = { SZFriends.startAnyway() }) { Text("Create a new account") }
+            }
+            is FriendsHome.Notice.NotAllowed -> {
+                Text("Allow access in ${notice.home} to continue")
+                TextButton(onClick = { SZFriends.askAgain() }) { Text("Ask again") }
+            }
+        }
+    }
+}

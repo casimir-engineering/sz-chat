@@ -339,11 +339,14 @@ internal class DirectCalls(
             val previous = call
             val stream = audio
             val frame = if (stream != null && !captureMuted) stream.microphone() else null
+            var dispatchedAt = 0L
             gate.withLock {
                 if (ticket != revision || busy || !polling) return@withLock
                 try {
-                    val fields = pollFields(previous, consent, captureMuted, frame)
+                    val fields = pollFields(previous, consent, captureMuted, stream?.microphoneBytes(frame))
                     if (previous?.phase == Phase.Active && previous.usable(consent)) video?.append(fields)
+                    if (fields.has("audio")) stream?.submittedFrame()
+                    dispatchedAt = SystemClock.elapsedRealtime()
                     val response = request("call_poll", fields)
                     if (ticket != revision || !polling) return@withLock
                     val next = readCall(response, groupsEnabled)
@@ -360,7 +363,14 @@ internal class DirectCalls(
                 }
             }
             if (previous != call) BackgroundCalls.refresh()
-            val wait = pollDelay(call?.phase, SystemClock.elapsedRealtime() - started)
+            val now = SystemClock.elapsedRealtime()
+            val queuedAudio = stream === audio && stream?.microphoneQueued() == true
+            val phase = call?.phase
+            // Recover a short capture backlog without sending polls back to
+            // back after waiting for a frame. The helper rejects PCM sent
+            // less than 7 ms apart.
+            val wait = maxOf(pollDelay(phase, now - started, queuedAudio),
+                if (phase == Phase.Active && dispatchedAt != 0L) pollDelay(phase, now - dispatchedAt, true) else 0L)
             if (call == null) withTimeoutOrNull(wait) { wake.receive() } else delay(wait)
         }
     }

@@ -19,14 +19,35 @@ fn client(home: &Temp) -> Client {
     c
 }
 
-fn publish(i: usize) -> String {
+fn picture(bytes: usize) -> String {
     let mut image = STANDARD
         .decode("AAAAAWdCwArZBHsBEAAAAwAQAAADACjxImSAAAAAAWjLg8sgAAABZYiEBLxGKAAMxMcAAX1o4AAiQycnJ111111114A=")
         .unwrap();
     image.extend_from_slice(&[0, 0, 0, 1, 12]);
-    image.resize(2300 + i * 100, 0xff);
+    image.resize(bytes - 1, 0xff);
     image.push(0x80);
     STANDARD.encode(image)
+}
+
+fn publish(i: usize) -> [String; 3] {
+    [1400, 1900, 2400].map(|base| picture(base + i * 100))
+}
+
+fn capture<'a>(frames: &'a [String; 3], state: &Value, screen: bool, tick: usize) -> Option<&'a str> {
+    if state["video_send_codec"] != "avc" || state["video_paused"] == true {
+        return None;
+    }
+    let (profile, camera_fps, screen_fps) = match state["video_kbps"].as_u64().unwrap_or(96) {
+        ..=32 => (0, 2, 1),
+        ..=48 => (1, 3, 1),
+        _ => (2, 8, 5),
+    };
+    let fps = if screen { screen_fps } else { camera_fps };
+    ((tick * fps) % 50 < fps).then_some(frames[profile].as_str())
+}
+
+fn publisher(frames: &[[String; 3]], data: &str) -> usize {
+    frames.iter().position(|sizes| sizes.iter().any(|bytes| bytes == data)).unwrap()
 }
 
 fn setup(count: usize) -> (Vec<Temp>, Vec<Client>, Vec<Value>) {
@@ -107,15 +128,16 @@ fn scenario() {
                     _ => 0,
                 };
                 let mut req = json!({"call_id":ids[i],"video_ready":true,"video_encoders":["avc"],"video_decoders":["avc"],"video_focus":if phase==0||phase==5 {""} else {&tokens[target]}});
+                let screen = i == 2 && phase >= 3;
                 if phase == 5 && i == 2 {
                     req["video_kind"] = json!("off");
-                } else if last[i]["video_send_codec"] == "avc" && tick % 6 == 0 {
-                    req["video_kind"] = json!(if i == 2 && phase >= 3 { "screen" } else { "camera" });
+                } else if let Some(frame) = capture(&frames[i], &last[i], screen, tick) {
+                    req["video_kind"] = json!(if screen { "screen" } else { "camera" });
                     req["video_key"] = json!(true);
                     req["video_codec"] = json!("avc");
                     req["video_width"] = json!(64);
                     req["video_height"] = json!(48);
-                    req["video"] = json!(frames[i]);
+                    req["video"] = json!(frame);
                 }
                 let r = peer.send("call_poll", req);
                 assert_eq!(r["state"], "active");
@@ -132,7 +154,7 @@ fn scenario() {
                     assert!(!source.to_string().contains("Private"));
                 }
                 if let Some(bytes) = r["video"].as_str() {
-                    let origin = frames.iter().position(|f| f == bytes).unwrap();
+                    let origin = publisher(&frames, bytes);
                     assert_ne!(i, origin, "self echo");
                     let source = sources.iter().find(|s| s["id"] == r["video_source"]).unwrap();
                     assert_eq!(
@@ -228,12 +250,13 @@ fn gallery() {
                 let grid = phase == 4;
                 let mut input = json!({"call_id":ids[i],"video_ready":true,"video_encoders":["avc"],"video_decoders":["avc"],
                     "video_gallery":true,"video_focus":if pin {mei.as_str()} else {""},"video_grid":grid});
-                if tick % 6 == 0 && last[i]["video_send_codec"] == "avc" {
-                    input["video"] = json!(frames[i]);
+                let screen = i == 2 && (2..=4).contains(&phase);
+                if let Some(frame) = capture(&frames[i], &last[i], screen, tick) {
+                    input["video"] = json!(frame);
                     input["video_codec"] = json!("avc");
                     input["video_width"] = json!(64);
                     input["video_height"] = json!(48);
-                    input["video_kind"] = json!(if i == 2 && (2..=4).contains(&phase) { "screen" } else { "camera" });
+                    input["video_kind"] = json!(if screen { "screen" } else { "camera" });
                     input["video_key"] = json!(true);
                 }
                 let r = peer.send("call_poll", input);
@@ -250,7 +273,7 @@ fn gallery() {
                     let mut current = std::collections::HashSet::new();
                     for image in std::iter::once(&r).chain(tiles) {
                         let Some(data) = image["video"].as_str() else { continue };
-                        let n = frames.iter().position(|s| s == data).unwrap();
+                        let n = publisher(&frames, data);
                         assert!(current.insert(n));
                         assert_ne!(n, i);
                         let row = sources.iter().find(|s| s["id"] == image["video_source"]).unwrap();
@@ -327,8 +350,8 @@ fn five() {
                 let mut req = json!({"call_id":ids[i],"video_ready":true,
                     "video_encoders":["avc"],"video_decoders":["avc"],"video_gallery":!hidden,"video_focus":""});
                 let kind = |n: usize| if n >= 5 - screens { "screen" } else { "camera" };
-                if tick % 6 == 0 && last[i]["video_send_codec"] == "avc" {
-                    req["video"] = json!(frames[i]);
+                if let Some(frame) = capture(&frames[i], &last[i], kind(i) == "screen", tick) {
+                    req["video"] = json!(frame);
                     req["video_width"] = json!(64);
                     req["video_height"] = json!(48);
                     req["video_codec"] = json!("avc");
@@ -352,7 +375,7 @@ fn five() {
                         let Some(bytes) = frame["video"].as_str() else {
                             continue;
                         };
-                        let n = frames.iter().position(|p| p == bytes).unwrap();
+                        let n = publisher(&frames, bytes);
                         assert_ne!(i, n, "self echo");
                         assert!(!mask[n], "duplicate");
                         mask[n] = true;

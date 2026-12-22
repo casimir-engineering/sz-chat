@@ -18,7 +18,7 @@ public:
 
 	QJsonObject state() const;
 	// Only the visible foreground call window may open a presentation.
-	std::function<bool()> canPresentScreen;
+	std::function<bool()> canPresentVideo;
 
 public Q_SLOTS:
 	void start(QString conversationId);

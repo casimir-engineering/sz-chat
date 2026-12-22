@@ -111,7 +111,7 @@ int main(int argc, char **argv) {
 	auto client = FriendsClient();
 	auto engine = ChatCallEngine(&client);
 	auto foreground = false;
-	engine.canPresentScreen = [&] { return foreground; };
+	engine.canPresentVideo = [&] { return foreground; };
 	auto errors = 0;
 	QObject::connect(&engine, &ChatCallEngine::error, &app, [&] { ++errors; });
 	const auto reply = [&](QString command, QJsonObject data) {
@@ -168,7 +168,7 @@ int main(int argc, char **argv) {
 	assert(!watching && !watchingDuringReceive);
 	foreground = true;
 	reply("call_poll", active("screen"));
-	assert(watchingDuringReceive && engine.state()["auto_screen"].toBool() && source.isEmpty());
+	assert(watchingDuringReceive && engine.state()["auto_view"].toBool() && source.isEmpty());
 	foreground = false;
 	reply("call_poll", active("screen"));
 	assert(!watchingDuringReceive);
@@ -176,11 +176,11 @@ int main(int argc, char **argv) {
 	reply("call_poll", active("screen"));
 	assert(watchingDuringReceive);
 	reply("call_poll", active("camera"));
-	assert(!watchingDuringReceive && source.isEmpty());
+	assert(watchingDuringReceive && engine.state()["auto_view"].toBool() && source.isEmpty());
 	reply("call_poll", active("screen"));
 	engine.setViewing(false);
 	reply("call_poll", active("screen"));
-	assert(!watchingDuringReceive && !engine.state()["auto_screen"].toBool());
+	assert(!watchingDuringReceive && !engine.state()["auto_view"].toBool());
 	engine.setViewing(true);
 	engine.setMuted(false);
 	engine.setCamera(true);
@@ -337,7 +337,7 @@ int main(int argc, char **argv) {
 	participants[0] = QJsonObject{{"id","a"},{"kind","screen"},{"name","Ada"}};
 	presentation["video_sources"] = participants;
 	reply("call_poll", presentation);
-	assert(watchingDuringReceive && engine.state()["auto_screen"].toBool());
+	assert(watchingDuringReceive && engine.state()["auto_view"].toBool());
 	const auto automatic = take("call_poll");
 	assert(!automatic.fields["video_gallery"].toBool());
 	participants[1] = QJsonObject{{"id","b"},{"kind","screen"},{"name","Bo"}};

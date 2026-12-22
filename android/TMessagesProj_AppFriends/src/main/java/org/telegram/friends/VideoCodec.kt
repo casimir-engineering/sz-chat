@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.SystemClock
+import android.util.Log
 import android.util.Size
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -17,7 +18,7 @@ import kotlin.math.abs
 internal data class VideoShape(val width: Int, val height: Int, val degrees: Int)
 internal data class CodecRef(val name: String, val profile: Int, val lowLatency: Boolean,
                              val caps: MediaCodecInfo.VideoCapabilities, val roi: Boolean = false,
-                             val software: Boolean = false)
+                             val software: Boolean = false, val smallSoftware: List<CodecRef> = emptyList())
 internal data class EncoderFormat(val coding: Coding, val device: CodecRef, val size: Size)
 internal data class CodecHardware(
     val encoders: Map<Coding, CodecRef>,
@@ -41,7 +42,7 @@ internal fun discoverHardware(): CodecHardware {
             for (device in devices.filter { it.isEncoder == sending && coding.mime in it.supportedTypes }) {
                 // Prefer hardware in each direction. With no usable hardware
                 // codec, Android's AVC baseline can still carry the call.
-                if (device.isSoftwareOnly && (coding != Coding.AVC || isNotEmpty())) continue
+                if (device.isSoftwareOnly && (coding != Coding.AVC || coding in this)) continue
                 val caps = runCatching { device.getCapabilitiesForType(coding.mime) }.getOrNull() ?: continue
                 if (sending && MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface !in caps.colorFormats) continue
                 val profile = profiles.firstOrNull { p -> caps.profileLevels.any { it.profile == p } } ?: continue
@@ -56,7 +57,23 @@ internal fun discoverHardware(): CodecHardware {
             }
         }
     }
-    return CodecHardware(candidates(true), candidates(false))
+    val decoders = candidates(false).mapValues { (coding, preferred) ->
+        if (preferred.software) preferred else {
+            val software = devices.mapNotNull { device ->
+                if (device.isEncoder || !device.isSoftwareOnly || coding.mime !in device.supportedTypes) {
+                    return@mapNotNull null
+                }
+                val caps = runCatching { device.getCapabilitiesForType(coding.mime) }.getOrNull()
+                    ?: return@mapNotNull null
+                val video = caps.videoCapabilities ?: return@mapNotNull null
+                val low = Build.VERSION.SDK_INT >= 30 &&
+                    caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+                CodecRef(device.name, preferred.profile, low, video, software = true)
+            }
+            preferred.copy(smallSoftware = software)
+        }
+    }
+    return CodecHardware(candidates(true), decoders)
 }
 
 internal fun encoderFormat(
@@ -94,7 +111,7 @@ internal class CallEncoder(
         private set
     private var lastOffsets = ""
 
-    fun start(spec: EncoderFormat, kbps: Int, fps: Int, allowHints: Boolean = false): Surface {
+    fun start(spec: EncoderFormat, kbps: Int, fps: Int, allowHints: Boolean = false, keyInterval: Int = 2): Surface {
         this.spec = spec
         assembler = FrameAssembler(spec.coding)
         val format = MediaFormat.createVideoFormat(spec.coding.mime, spec.size.width, spec.size.height).apply {
@@ -104,10 +121,10 @@ internal class CallEncoder(
             }
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_PROFILE, spec.device.profile)
-            setInteger(MediaFormat.KEY_BIT_RATE, kbps * 1000)
+            setInteger(MediaFormat.KEY_BIT_RATE, encoderBitrate(kbps))
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, keyInterval)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_LATENCY, 0)
@@ -138,8 +155,10 @@ internal class CallEncoder(
     }
 
     fun setRate(kbps: Int) {
-        codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000) })
+        codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, encoderBitrate(kbps)) })
     }
+
+    private fun encoderBitrate(kbps: Int) = spec.device.caps.bitrateRange.clamp(kbps * 1000)
 
     fun requestKey() {
         needKey = true
@@ -198,6 +217,39 @@ internal class CallEncoder(
     }
 }
 
+internal class DecoderStartup {
+    private var configured = false
+    private var pictureAt = -1L
+    private var previousPictureAt = -1L
+    private var inputAt = -1L
+    private var previousInputAt = -1L
+
+    fun received(now: Long) {
+        previousPictureAt = pictureAt
+        pictureAt = now
+    }
+
+    fun queued(now: Long) {
+        previousInputAt = inputAt
+        inputAt = now
+    }
+
+    // One fresh deadline for the decoder's first configuration. Repeated
+    // parameter sets or intermediate formats must not keep postponing it.
+    fun configured(): Boolean {
+        if (configured) return false
+        configured = true
+        return true
+    }
+
+    fun stalled(now: Long): Boolean {
+        val prior = if (configured) previousInputAt else previousPictureAt
+        val last = if (configured) inputAt else pictureAt
+        // A lone key or a quiet/paused stream cannot establish decoder failure.
+        return prior >= 0 && now - prior in 0L..2500L && now - last in 0L..1500L
+    }
+}
+
 internal class CallDecoder(
     private val handler: Handler,
     private val devices: Map<Coding, CodecRef>,
@@ -217,23 +269,74 @@ internal class CallDecoder(
     private var rotation = 0
     private var rendered = false
     private var invalid = 0
+    private var expected: Coding? = null
+    private var failedType: Coding? = null
+    private var startup: Runnable? = null
+    private var observed = 0
+    private var queued = 0
+    private var rejected = 0
+    private var lastSize: Pair<Int, Int>? = null
+    private var software = false
+    private var startupProgress = DecoderStartup()
 
-    fun attach(next: Surface?, initial: ReceivedFrame? = null) {
+    fun attach(next: Surface?, initial: ReceivedFrame? = null, selected: Coding? = initial?.coding) {
         close()
         surface = next
         if (next != null) {
+            selected?.let(::watchStartup)
             if (initial?.key == true && authorized(initial.coding)) receive(initial)
             else requestKey()
         }
     }
 
-    private fun configure(type: Coding, unit: AccessUnit, output: Surface) {
+    fun select(type: Coding?) {
+        if (expected == type) return
         reset()
+        if (type != null && surface?.isValid == true) watchStartup(type)
+    }
+
+    private fun watchStartup(type: Coding) {
+        if (expected != type) {
+            clearStartup()
+            expected = type
+        }
+        if (startup != null || rendered || failedType == type || !authorized(type)) return
+        val deadline = Runnable {
+            startup = null
+            if (expected == type && !rendered && authorized(type)) {
+                if (startupProgress.stalled(SystemClock.elapsedRealtime())) fallback(type, "no_first_picture")
+                else {
+                    requestKey()
+                    watchStartup(type)
+                }
+            }
+        }
+        startup = deadline
+        handler.postDelayed(deadline, STALE_VIDEO_MS)
+    }
+
+    private fun clearStartup() {
+        startup?.let(handler::removeCallbacks)
+        startup = null
+    }
+
+    private fun configure(type: Coding, unit: AccessUnit, output: Surface) {
+        if (rendered) startupProgress = DecoderStartup()
+        releaseCodec()
         val (width, height) = requireNotNull(unit.size)
-        val device = requireNotNull(devices[type])
-        check(device.caps.isSizeSupported(width, height))
+        lastSize = width to height
+        val primary = requireNotNull(devices[type])
+        val preferSoftware = preferSmallDecoder(primary.name, width, height)
+        val device = selectVideoDecoder(width, height, primary, primary.smallSoftware, preferSoftware) {
+            runCatching { it.caps.isSizeSupported(width, height) }.getOrDefault(false)
+        } ?: run {
+            fallback(type, "unsupported_dimensions")
+            return
+        }
+        software = device.software
         size = width to height
         coding = type
+        progress(type, "configure")
         val format = MediaFormat.createVideoFormat(type.mime, width, height).apply {
             // AV1's sized sequence OBU is carried directly in every keyframe.
             if (type != Coding.AV1) unit.config.forEachIndexed { i, bytes ->
@@ -249,15 +352,23 @@ internal class CallDecoder(
         instance.configure(format, output, null, 0)
         instance.start()
         configuration = unit.config
-        handler.postDelayed({ if (codec === instance && !rendered && authorized(type)) fallback(type) }, 3000)
+        if (startupProgress.configured()) {
+            clearStartup()
+            watchStartup(type)
+        }
     }
 
     fun receive(frame: ReceivedFrame) {
         val output = surface?.takeIf { it.isValid } ?: return
-        if (!authorized(frame.coding)) return
+        if (!authorized(frame.coding) || failedType == frame.coding) return
+        watchStartup(frame.coding)
+        observed++
+        startupProgress.received(SystemClock.elapsedRealtime())
+        frame.size?.let { lastSize = it }
         val unit = runCatching { frame.checked() }.getOrNull()
         if (unit == null) {
-            if (++invalid >= 5) fallback(frame.coding) else lost()
+            rejected++
+            if (++invalid >= 5) fallback(frame.coding, "invalid_access_units") else lost()
             return
         }
         invalid = 0
@@ -266,6 +377,7 @@ internal class CallDecoder(
                 if (coding != frame.coding || configuration.size != unit.config.size ||
                     configuration.indices.any { !configuration[it].contentEquals(unit.config[it]) }) {
                     configure(frame.coding, unit, output)
+                    if (codec == null) return
                 }
                 needsKey = false
             } else if (coding != frame.coding || needsKey || pending != null ||
@@ -276,7 +388,7 @@ internal class CallDecoder(
             rotation = frame.degrees
             pending = unit.bytes
             feed()
-        } catch (_: Exception) { fallback(frame.coding) }
+        } catch (_: Exception) { fallback(frame.coding, "configure_or_input") }
     }
 
     fun lost() { needsKey = true; requestKey() }
@@ -291,12 +403,14 @@ internal class CallDecoder(
         buffer.clear()
         buffer.put(bytes)
         instance.queueInputBuffer(index, 0, bytes.size, System.nanoTime() / 1000, 0)
+        queued++
+        startupProgress.queued(SystemClock.elapsedRealtime())
     }
 
     override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
         if (this.codec !== codec) return
         free.addLast(index)
-        try { feed() } catch (_: Exception) { coding?.let(::fallback) }
+        try { feed() } catch (_: Exception) { coding?.let { fallback(it, "input") } }
     }
 
     override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
@@ -304,22 +418,53 @@ internal class CallDecoder(
         val type = coding ?: return
         try {
             if (!authorized(type)) { codec.releaseOutputBuffer(index, false); return }
+            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0 ||
+                (info.size == 0 && info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0)) {
+                codec.releaseOutputBuffer(index, false)
+                return
+            }
             codec.releaseOutputBuffer(index, true)
-            rendered = true
+            if (!rendered) {
+                rendered = true
+                clearStartup()
+                progress(type, "first_picture")
+            }
             size?.let { show(VideoShape(it.first, it.second, rotation)) }
-        } catch (_: Exception) { fallback(type) }
+        } catch (_: Exception) { fallback(type, "output") }
     }
     override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
     override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) {
-        if (this.codec === codec) coding?.let(::fallback)
+        if (this.codec === codec) coding?.let { fallback(it, "codec_error") }
     }
 
-    private fun fallback(type: Coding) {
+    private fun progress(type: Coding, event: String) {
+        val dimensions = lastSize?.let { "${it.first}x${it.second}" } ?: "-"
+        Log.i("SZChat.Calls", "video rx event=$event codec=${type.tag} size=$dimensions " +
+            "software=$software received=$observed rejected=$rejected queued=$queued")
+    }
+
+    private fun fallback(type: Coding, reason: String) {
+        progress(type, reason)
         reset()
+        failedType = type
         if (authorized(type)) failed(type)
     }
 
     fun reset() {
+        clearStartup()
+        expected = null
+        failedType = null
+        observed = 0
+        queued = 0
+        rejected = 0
+        invalid = 0
+        lastSize = null
+        software = false
+        startupProgress = DecoderStartup()
+        releaseCodec()
+    }
+
+    private fun releaseCodec() {
         free.clear()
         pending = null
         size = null

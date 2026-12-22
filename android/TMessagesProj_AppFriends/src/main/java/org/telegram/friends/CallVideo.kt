@@ -25,7 +25,7 @@ internal class CallVideo(
     probe: () -> CodecHardware = ::discoverHardware,
 ) {
     private var hardware = CodecHardware(emptyMap(), emptyMap())
-    private var support = hardware.capabilities
+    @Volatile private var support = hardware.capabilities
     private var transmit by mutableStateOf<Coding?>(null)
     @Volatile private var receive: Coding? = null
     val ready get() = transmit != null
@@ -53,12 +53,12 @@ internal class CallVideo(
     fun toggleControls() {
         controlsHidden = viewing && !controlsHidden
     }
-    private var screensHidden = false
+    private val hiddenVideo = mutableSetOf<Source>()
     var front by mutableStateOf(true)
         private set
     var awaiting by mutableStateOf(Source.Off)
         private set
-    var localShape by mutableStateOf<VideoShape?>(null)
+    var localShape by mutableStateOf<CameraPreviewShape?>(null)
         private set
     var remoteShape by mutableStateOf<VideoShape?>(null)
         private set
@@ -89,10 +89,17 @@ internal class CallVideo(
     private val sender by publishing
     private var txStart = 0L
     private var txFrames = 0
+    private var txBytes = 0
+    private var txSize = "-"
     private var publisher: VideoPublisher? = null
-    private var plan = VideoPlan()
+    @Volatile private var plan = VideoPlan()
     var sendingPaused by mutableStateOf(false)
         private set
+    var cameraSending by mutableStateOf(false)
+        private set
+    var cameraReducing by mutableStateOf(false)
+        private set
+    private var lastCameraFrame = 0L
     private var latest = OutgoingFrames(plan)
     private val requestKey = AtomicBoolean(false)
     private var lastRequest = -1000L
@@ -102,6 +109,19 @@ internal class CallVideo(
     private val decoding = AtomicBoolean()
     private val skipped = AtomicBoolean()
     @Volatile private var decoder: CallDecoder? = null
+    // The first offer and its keyframe arrive in the same poll, before
+    // Compose creates the TextureView. Keep only that one compressed key
+    // for the next draw. Nothing is decoded until the visible view attaches.
+    private var openingKey: ReceivedFrame? = null
+    private val expireOpeningKey = Runnable { openingKey = null }
+    private fun clearOpeningKey() {
+        main.removeCallbacks(expireOpeningKey)
+        openingKey = null
+    }
+    private var rxLogAt = 0L
+    private var rxPackets = 0
+    private var rxMetadataRejected = 0
+    private var rxHandedToDecoder = 0
 
     init {
         handler.post {
@@ -120,6 +140,7 @@ internal class CallVideo(
         support = support.failed(type, encoder)
         if (encoder && transmit == type) {
             latest.block()
+            clearCameraStatus()
             if (support.send.isEmpty()) {
                 transmit = null
                 stop()
@@ -142,7 +163,7 @@ internal class CallVideo(
         // A prior individual selection or gesture must not become the
         // selected publisher when the group session closes.
         sources = sources.choose(null)
-        screensHidden = false
+        hiddenVideo.clear()
         offer = RemoteOffer()
         gallery = GallerySession(main, handler, hardware.decoders, { requestKey.set(true) },
             { removeCodec(it, false) })
@@ -154,7 +175,7 @@ internal class CallVideo(
         if (disposed || receive == null || viewing) return
         val selected = offer.allow(expected, source)
         if (!selected.viewing) return
-        if (selected.source == Source.Screen) screensHidden = false
+        hiddenVideo.remove(selected.source)
         lateinit var active: CallDecoder
         active = CallDecoder(handler, hardware.decoders, { shape ->
             main.post {
@@ -163,7 +184,8 @@ internal class CallVideo(
                     remoteShape = shape
                 }
             }
-        }, { if (decoder === active) requestKey.set(true) }, { decoder === active && receive == it },
+        }, { if (decoder === active) requestKey.set(true) },
+            { decoder === active && receive == it && it in support.receive },
             { type -> main.post { if (decoder === active) removeCodec(type, false) } })
         decoder = active
         offer = selected
@@ -185,19 +207,21 @@ internal class CallVideo(
         }
     }
 
-    fun showScreen(expected: RemoteOffer, group: Boolean, visible: Boolean) {
+    fun showIncomingVideo(expected: RemoteOffer, group: Boolean, visible: Boolean) {
         if (disposed || prompt || reconnecting || viewing || expected !== offer) return
-        if (expected.autoScreen(sources, group, visible, screensHidden, source)) view(expected)
+        if (expected.autoView(sources, group, visible, expected.source in hiddenVideo, source)) view(expected)
     }
 
     // Explicit Hide survives activity recreation and interruptions in the
     // stream. Closing a decoder during onPause is a separate operation.
     fun dismissVideo() {
-        if (remote == Source.Screen || gallery != null) screensHidden = true
+        if (remote != Source.Off) hiddenVideo.add(remote)
+        if (gallery != null) hiddenVideo.addAll(listOf(Source.Camera, Source.Screen))
         hide()
     }
 
     fun hide() {
+        clearOpeningKey()
         controlsHidden = false
         main.removeCallbacks(checkPicture)
         gallery?.close()
@@ -243,6 +267,7 @@ internal class CallVideo(
         val paused = plan.copy(paused = true, probing = false)
         plan = paused
         sendingPaused = true
+        clearCameraStatus()
         val codec = transmit ?: return
         val active = publisher ?: return
         sender.post { active.feedback(codec, paused, false) }
@@ -314,6 +339,10 @@ internal class CallVideo(
                     stopped()
                 }
             }
+        }, oversized = {
+            main.post {
+                if (publisher === active && source == Source.Camera && !cameraSending) cameraReducing = true
+            }
         })
         active.textPriority = textPriority
         publisher = active
@@ -325,6 +354,7 @@ internal class CallVideo(
         publisher = null
         latest = OutgoingFrames(plan)
         localShape = null
+        clearCameraStatus()
         if (old != null) sender.post { old.close() }
     }
 
@@ -334,11 +364,6 @@ internal class CallVideo(
         val lens = front
         val active = publisher()
         sender.post { active.startCamera(lens, texture) }
-    }
-
-    fun rotate() {
-        val active = publisher ?: return
-        sender.post { active.refreshOrientation() }
     }
 
     fun switchCamera() {
@@ -352,13 +377,20 @@ internal class CallVideo(
         val active = decoder
         if (active == null || expected !== offer) { surface?.release(); return }
         remoteShape = null
-        handler.post { if (decoder === active) active.attach(surface) else surface?.release() }
+        val initial = openingKey?.takeIf { surface != null && it.coding == receive }
+        clearOpeningKey()
+        handler.post {
+            if (decoder === active) active.attach(surface, initial, receive)
+            else surface?.release()
+        }
     }
 
     fun stop() {
         if (source != Source.Off) announceOff = true
         source = Source.Off
         txFrames = 0
+        txBytes = 0
+        txSize = "-"
         txStart = 0
         sharing = false
         discardPublisher()
@@ -367,18 +399,38 @@ internal class CallVideo(
         if (old != null) ProjectionService.cancel(old)
     }
 
+    private fun clearCameraStatus() {
+        cameraSending = false
+        cameraReducing = false
+        lastCameraFrame = 0L
+    }
+
     fun append(fields: JSONObject) {
         if (disposed) return
         support.advertise(fields)
         if (conferenceMedia) gallery?.layout?.append(fields) ?: sources.append(fields)
         if (reconnecting) return
+        val now = SystemClock.elapsedRealtime()
         if (announceOff) {
             fields.put("video_kind", "off")
             announceOff = false
-        } else if (source != Source.Off && !plan.paused) latest.take()?.takeIf {
-            it.coding == transmit && it.coding in support.send && it.source == source
-        }?.put(fields)
-        val now = SystemClock.elapsedRealtime()
+        } else if (source != Source.Off) {
+            if (plan.bluetooth) fields.put("video_kind", source.tag)
+            if (!plan.paused) latest.take()?.takeIf {
+                it.coding == transmit && it.coding in support.send && it.source == source &&
+                    it.byteCount <= plan.pictureLimit
+            }?.let {
+                it.put(fields)
+                txBytes += it.byteCount
+                txSize = "${it.width}x${it.height}"
+                if (source == Source.Camera) {
+                    lastCameraFrame = now
+                    cameraSending = true
+                    cameraReducing = false
+                }
+            }
+        }
+        if (cameraSending && now - lastCameraFrame >= STALE_VIDEO_MS) cameraSending = false
         if (source != Source.Off) {
             // Frames submitted for transport, before network adaptation.
             if (txStart == 0L) txStart = now
@@ -387,9 +439,11 @@ internal class CallVideo(
             if (elapsed >= 2000) {
                 val fps = (txFrames * 1000L + elapsed / 2) / elapsed
                 Log.i("SZChat.Calls", "video tx source=${source.tag} frames=$txFrames fps=$fps " +
-                    "stream=${plan.stream} targetKbps=${plan.kbps} paused=${plan.paused} probing=${plan.probing}")
+                    "size=$txSize bytes=$txBytes bluetooth=${plan.bluetooth} stream=${plan.stream} targetKbps=${plan.kbps} paused=${plan.paused} probing=${plan.probing}")
                 txStart = now
                 txFrames = 0
+                txBytes = 0
+                txSize = "-"
             }
         }
         val refresh = if (gallery == null) 400L else 800L
@@ -417,10 +471,11 @@ internal class CallVideo(
         val receiving = if (support.stale(fields, receive, false)) receive else support.selected(fields, false)
         canReceive = receiving != null
         if (receive != receiving) {
+            clearOpeningKey()
             receive = receiving
             remoteShape = null
             decoder?.let { player ->
-                handler.post { player.reset() }
+                handler.post { if (decoder === player && receive == receiving) player.select(receiving) }
                 requestKey.set(true)
             }
         }
@@ -441,13 +496,14 @@ internal class CallVideo(
         val prior = plan
         plan = VideoPlan.read(fields)
         sendingPaused = plan.paused
+        if (changed || prior.bluetooth != plan.bluetooth || plan.paused && !prior.paused) clearCameraStatus()
         val active = publisher
         if (active != null && send != null) {
             val idr = fields.optBoolean("video_request_idr")
             val now = SystemClock.elapsedRealtime()
             val next = plan
             val slot = latest
-            val restart = changed || prior.paused != next.paused || (!prior.probing && next.probing)
+            val restart = changed || next.needsKeyAfter(prior)
             val epoch = if (restart) slot.block() else null
             if (changed || prior != next || idr || now - lastFeedback > 1000) {
                 lastFeedback = now
@@ -457,6 +513,7 @@ internal class CallVideo(
                 }
             }
         }
+        val previousOffer = offer
         if (conferenceMedia) {
             val previous = sources.selected
             sources = sources.update(fields)
@@ -477,10 +534,34 @@ internal class CallVideo(
             if (receiving == null || receiving !in support.receive) return
             if (fields.has("video_kind")) offered(videoSource(fields.string("video_kind")))
         }
-        // A hidden stream never reaches the decoder.
-        val player = decoder ?: return
-        val packet = ReceivedFrame.from(fields, receiving) ?: return
-        if (!decoding.compareAndSet(false, true)) { skipped.set(true); requestKey.set(true); return }
+        if (offer !== previousOffer && !conferenceMedia && remote != Source.Off &&
+            remote !in hiddenVideo && source != Source.Screen && fields.optBoolean("video_key")) {
+            openingKey = ReceivedFrame.from(fields, receiving)
+            main.postDelayed(expireOpeningKey, 600)
+        }
+        receivePicture(fields, receiving)
+    }
+
+    private fun receivePicture(fields: JSONObject, receiving: Coding) {
+        if (fields.string("video").isEmpty()) return
+        rxPackets++
+        val player = decoder
+        // Count admission separately from codec progress without storing or decoding hidden video.
+        val packet = if (player != null) ReceivedFrame.from(fields, receiving) else null
+        if (player != null && packet == null) rxMetadataRejected++
+        val startDecode = packet != null && decoding.compareAndSet(false, true)
+        if (startDecode) rxHandedToDecoder++
+        val now = SystemClock.elapsedRealtime()
+        if (rxLogAt == 0L || now - rxLogAt >= 2000) {
+            Log.i("SZChat.Calls", "video rx packets=$rxPackets metadataRejected=$rxMetadataRejected " +
+                "toDecoder=$rxHandedToDecoder codec=${receiving.tag} viewer=${player != null}")
+            rxLogAt = now
+            rxPackets = 0
+            rxMetadataRejected = 0
+            rxHandedToDecoder = 0
+        }
+        if (player == null || packet == null) return
+        if (!startDecode) { skipped.set(true); requestKey.set(true); return }
         handler.post {
             try {
                 if (decoder === player && receive == packet.coding) {

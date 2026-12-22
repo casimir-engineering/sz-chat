@@ -6,6 +6,14 @@ local.properties
 *.jks
 *.keystore
 *.p12
+*.ipa
+*.mobileprovision
+*.p8
+*.xcuserstate
+/ios/Friends/DerivedData/
+/ios/Friends/Generated/
+/ios/Friends/*.xcodeproj/
+/ios/Friends/Bridge/target/
 /android/TMessagesProj_AppFriends/build/
 /desktop/out/
 /stack/apps/pdf/portable/build/

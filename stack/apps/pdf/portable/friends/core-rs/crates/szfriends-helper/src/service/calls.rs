@@ -354,6 +354,9 @@ impl State {
                     }
                 }
             }
+            video::RADIO_CAP if c.route == "bluetooth" && c.phase == Phase::Active => {
+                c.video.receive(step, data, false);
+            }
             video::HOLD if !c.conference && c.phase == Phase::Active => c.video.receive(step, data, false),
             video::FRAME | video::REPORT | video::FRAME2 | video::REPORT2 | video::OFF if c.phase == Phase::Active => {
                 c.video.receive(step, data, false);

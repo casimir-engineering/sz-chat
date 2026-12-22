@@ -651,8 +651,8 @@ void ChatCallPanel::setCall(const QJsonObject &state, const QJsonObject &avatar)
 		|| str(_call, "video_focus") != str(state, "video_focus")))
 		|| flag(_call, "continuing") != flag(state, "continuing")
 		|| !flag(state, "viewing") || flag(state, "screen")) _wantView = false;
-	if (flag(state, "auto_screen") && flag(state, "viewing") && !flag(state, "screen")
-			&& str(state, "video_kind") == u"screen" && sourceOffered(state)) _wantView = true;
+	if (flag(state, "auto_view") && flag(state, "viewing") && !flag(state, "screen")
+			&& sourceOffered(state)) _wantView = true;
 	_call = state;
 	const auto status = str(state, "state");
 	if (active() && !previous) {

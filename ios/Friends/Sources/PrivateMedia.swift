@@ -1,0 +1,79 @@
+import Foundation
+
+enum PrivateMedia {
+    enum Kind: Equatable { case photo, voice, video, text }
+    static let photos = ["png", "jpg", "jpeg", "webp", "heic", "heif"]
+    static let videos = ["mov", "mp4", "m4v"]
+    static let texts = ["txt", "md", "csv", "json", "log"]
+    static let formats = photos + videos + texts + ["m4a"]
+    static let limit = 500_000_000
+
+    static var root: URL {
+        FileManager.default.urls(for:.applicationSupportDirectory, in:.userDomainMask)[0]
+            .appendingPathComponent("Friends", isDirectory:true)
+    }
+
+    static func inspect(_ file: URL, below directory: URL) -> Kind? {
+        guard file.isFileURL, file.resolvingSymlinksInPath().path.hasPrefix(directory.resolvingSymlinksInPath().path + "/"),
+              let attrs = try? file.resourceValues(forKeys:[.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]),
+              attrs.isRegularFile == true, attrs.isSymbolicLink != true, let size = attrs.fileSize,
+              size > 0 && size <= limit else { return nil }
+        let ext = file.pathExtension.lowercased()
+        if videos.contains(ext) {
+            // Only local ISO base media. Reject renamed playlists before invoking AVFoundation.
+            guard let handle = try? FileHandle(forReadingFrom:file) else { return nil }
+            defer { try? handle.close() }
+            guard let bytes = try? handle.read(upToCount:12), bytes.count == 12,
+                  bytes[4..<8] == Data("ftyp".utf8) else { return nil }
+            return .video
+        }
+        guard size <= 32 * 1024 * 1024 else { return nil }
+        if photos.contains(ext) { return .photo }
+        if texts.contains(ext) { return .text }
+        return ext == "m4a" ? .voice : nil
+    }
+}
+
+/// A new item has an isolated private folder and is removed if its preview is dismissed.
+/// A confirmed send moves the folder to the helper's persistent outgoing area.
+final class PendingMedia: Identifiable, @unchecked Sendable {
+    let id = UUID()
+    let url: URL
+    static var staging: URL { PrivateMedia.root.appendingPathComponent("Composer", isDirectory:true) }
+    enum Failure: Error { case unsupported }
+
+    init(name: String) throws {
+        let folder = Self.staging.appendingPathComponent(id.uuidString, isDirectory:true)
+        url = folder.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at:folder, withIntermediateDirectories:true)
+        #if os(iOS)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath:folder.path)
+        #endif
+    }
+
+    convenience init(importing file: URL) throws {
+        let ext = file.pathExtension.lowercased()
+        let isVideo = PrivateMedia.videos.contains(ext)
+        guard isVideo || PrivateMedia.photos.contains(ext) else { throw Failure.unsupported }
+        let attrs = try file.resourceValues(forKeys:[.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard file.isFileURL, attrs.isRegularFile == true, attrs.isSymbolicLink != true,
+              let size = attrs.fileSize, size > 0 && size <= PrivateMedia.limit else { throw Failure.unsupported }
+        try self.init(name:(isVideo ? "Video." : "Photo.") + ext)
+        try FileManager.default.copyItem(at:file, to:url)
+        #if os(iOS)
+        try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete], ofItemAtPath:url.path)
+        #endif
+        guard PrivateMedia.inspect(url, below:Self.staging) != nil else { throw Failure.unsupported }
+    }
+
+    func commit() throws -> URL {
+        guard PrivateMedia.inspect(url, below:Self.staging) != nil else { throw Failure.unsupported }
+        let destination = PrivateMedia.root.appendingPathComponent("Outgoing", isDirectory:true)
+        try FileManager.default.createDirectory(at:destination, withIntermediateDirectories:true)
+        let folder = destination.appendingPathComponent(id.uuidString)
+        try FileManager.default.moveItem(at:url.deletingLastPathComponent(), to:folder)
+        return folder.appendingPathComponent(url.lastPathComponent)
+    }
+
+    deinit { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
+}

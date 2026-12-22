@@ -29,7 +29,7 @@ import org.json.JSONObject
 import org.telegram.ui.Components.EditTextSuggestionsFix
 
 @Composable
-fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, ready: Boolean, preview: (String) -> Unit, home: () -> Unit, more: () -> Unit) {
+fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, ready: Boolean, preview: (String) -> Unit, home: () -> Unit, more: (JSONObject?) -> Unit) {
     val inbox by FriendsHost.list.collectAsState()
     val ownerId = inbox?.optJSONObject("footer")?.string("friends_id").orEmpty()
     val firstRow = remember(id, inbox) {
@@ -40,6 +40,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
         if (ready && snapshot == null && highlight == null) recentChats.get(id, ready, inbox) else null
     }
     var pending by remember(id, ownerId, ready) { mutableStateOf<PendingAction?>(null) }
+    var advancedItem by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
     var forward by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var sent by remember { mutableIntStateOf(0) }
@@ -91,6 +92,21 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
             }
         }
     }
+    advancedItem?.let { itemId ->
+        val item = data?.entries("items")?.singleOrNull { it.string("item_id") == itemId }
+        if (item != null) TransferOptions(item, { advancedItem = null }) { kind, fields ->
+            advancedItem = null
+            scope.launch {
+                try {
+                    FriendsHost.call(kind, fields)
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: Exception) {
+                    error = failure.message ?: "Couldn’t perform that action."
+                }
+            }
+        }
+    }
     forward?.let { message ->
         ForwardDialog(id, message, { forward = null }) { name ->
             forward = null
@@ -100,14 +116,14 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     Column(Modifier.fillMaxSize()) {
         Header(header?.string("title") ?: "Chat",
             data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() },
-            home, connection(route, firstRow?.optJSONObject("found"))) {
+            home, connection(route, firstRow?.optJSONObject("found")),
+            onTitleClick = if (ready && header != null) ({ more(request) }) else null) {
             if (ready) DirectCallButton(firstRow)
-            TelegramButton(R.drawable.msg_contacts, "Conversation details and actions", onClick = more)
         }
         Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
             ChatPattern()
             when {
-                request != null -> Button(onClick = more, modifier = Modifier.align(Alignment.Center)) {
+                request != null -> Button(onClick = { more(request) }, modifier = Modifier.align(Alignment.Center)) {
                     Text(request.string("title").ifBlank { "Review friend request" })
                 }
                 display != null -> {
@@ -119,7 +135,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                         contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { item ->
                             MessageBubble(
-                                item, more, data != null, composer?.optBoolean("enabled") == true,
+                                item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true,
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
                                 onReply = { draft.value = draft.value.replyingTo(it) },
                                 onForward = { forward = it },
@@ -131,7 +147,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                                         action.string("action") in setOf("open", "open_file") ->
                                             runCatching { privatePreview(item, action, preview) }
                                                 .onFailure { error = it.message ?: "Couldn’t preview this file." }
-                                        else -> more()
+                                        else -> advancedItem = item.string("item_id")
                                     }
                                 },
                             )

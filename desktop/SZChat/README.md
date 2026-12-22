@@ -51,7 +51,7 @@ Open a private chat and select the phone. Both people need a direct connection a
 
 - Allow notifications when macOS asks. Incoming alerts show the caller or group name. Answer and Decline work directly from the notification. Clicking the banner only opens the call panel. macOS controls the sound, visual alerts and Focus restrictions. Check **System Settings → Notifications → SZ Chat** if you miss alerts.
 - Clicking the red close button ends the current call. SZ Chat stays running for the next call. Click the Dock icon or an incoming call notification to reopen it. You can also **Answer** or **Decline** in the app. Use **Quit SZ Chat** to stop receiving calls.
-- Start video asks for camera access. Incoming cameras require View. A shared screen opens automatically in the visible call window, even when another app has keyboard focus. Hide keeps it closed for the rest of that call unless you select View again.
+- Start video asks for camera access. After you answer a one-to-one call, incoming video opens in the visible call window without taking keyboard focus. It never starts your camera. Hide keeps it closed for the rest of that call unless you select View again.
 - Share screen opens the system picker after confirmation. Choose a window to limit exposure. A full display can include private chats and notifications. System audio stays off.
 - **Text priority** defaults to on and can be changed before or during sharing. SZ Chat remembers it on this Mac. With limited bandwidth, a local Core Image mask keeps detail around text-like strokes and reduces background texture. There is no sharpening, OCR or explicit per-region encoder budget. At high rates the mask is bypassed.
 - **Hide controls** expands incoming video or a presentation within the call window. Click the video or press Escape to restore the controls. In a grid, clicking a tile still pins it. Hiding the controls keeps your microphone and camera in their current state.
@@ -61,6 +61,8 @@ Open a private chat and select the phone. Both people need a direct connection a
 The creator opens an active group and selects the phone button to invite joined members. Guests see the group and creator before answering. In an updated call, everyone can use Camera or Share Screen. Several people can present at once. Select **View group video** to watch up to four remote feeds, including new cameras and shared screens in this call. Click a tile to focus on that person at higher quality when bandwidth permits. The menu lists everyone presenting. A single shared screen opens automatically. If you selected View group video, Automatic returns to the grid when the presentation ends or a second screen appears. Otherwise cameras stay closed. Choose Grid to keep seeing everyone, then Automatic to follow presentations again. Hide, minimize or reconnect to end viewing. On calls without gallery support each new camera needs a separate View action.
 
 Choose Leave to exit. A remaining participant can take over audio mixing automatically when the current mixer leaves or disconnects. Mixed transport means this Mac has a separate direct connection to each participant and can access their media. A warning appears if some connections are unprepared. Continuation needs at least two compatible people with a working direct path. Older calls allow only the creator to present and end when the creator leaves.
+
+Run `./SZChat/tests/bluetooth-video.sh` to exercise the Bluetooth bitrate ladder, per-frame byte limits, pause and resume with synthetic video and the native HEVC and AVC codecs. This tests encoding and decoding locally without opening a Bluetooth link.
 
 Run `./SZChat/tests/detail.sh` for the synthetic Apple codec detail check. It uses generated textures and screen strokes, without starting a camera or microphone.
 
@@ -107,7 +109,7 @@ PCM samples by 256 after microphone processing. It only affects that launch.
 Quit and reopen normally to restore full microphone level.
 
 For camera checks, run the same script with `--video cameras`. Start both
-cameras and select **View incoming video** on both receivers. Keep the two
+cameras and check that the Mac shows the incoming camera without a click. Keep the two
 feeds active together for at least ten seconds and end while both are live.
 For sharing, run separate calls with `--video mac-screen` and
 `--video phone-screen`. Share a moving test window. Keep the receiving Mac call window visible and

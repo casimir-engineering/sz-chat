@@ -1,7 +1,7 @@
 //! Pictures (`avatars/`): set_picture's rules and words (`SZFriendsPictureIntent.m`, `SZFriendsPictureErrors.m`), a
 //! friend's picture from their PROFILE, and the content-addressed `<state>/pictures/<sha256>.jpg` both are kept as.
 //! Animals work everywhere. Photos are decoded and re-encoded by ImageIO on macOS (szfriends-helper-sys's media.m);
-//! elsewhere a photo cannot be chosen yet and a friend's photo shows as their initials.
+//! Android checks and re-encodes 256 × 256 JPEG avatars. Other targets fall back to initials.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ enum Failure {
     /// Encoding or writing failed: the catalog's general words for `internal`.
     Internal,
     /// A photo where this helper has no way to decode one yet.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(any(target_os = "macos", target_os = "android", target_os = "ios"), allow(dead_code))]
     Unavailable,
 }
 
@@ -240,11 +240,99 @@ fn normalized_own(bytes: &[u8], crop: Option<(f64, f64, f64)>) -> Result<Vec<u8>
     })
 }
 
+/// Android's picker already crops and rotates locally. Treat its JPEG just
+/// like an incoming avatar. Reject large or progressive frames before pixel
+/// allocation, and re-encode from pixels so no source metadata survives.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn mobile_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
+    use jpeg_encoder::{ColorType, Encoder};
+    const SIDE: u16 = 256;
+    const PIXELS: usize = SIDE as usize * SIDE as usize;
+
+    if bytes.len() > MAX_OUTPUT_BYTES || !bytes.starts_with(&[0xff, 0xd8]) || !bytes.ends_with(&[0xff, 0xd9]) {
+        return None;
+    }
+    let mut input = bytes;
+    let mut decoder = Decoder::new(&mut input);
+    decoder.set_max_decoding_buffer_size(PIXELS * 3);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    if info.width != SIDE || info.height != SIDE || info.coding_process != CodingProcess::DctSequential {
+        return None;
+    }
+    let color = match info.pixel_format {
+        PixelFormat::L8 => ColorType::Luma,
+        PixelFormat::RGB24 => ColorType::Rgb,
+        _ => return None,
+    };
+    let pixels = decoder.decode().ok()?;
+    if !input.is_empty() || pixels.len() != PIXELS * info.pixel_format.pixel_bytes() {
+        return None;
+    }
+    for quality in [90, 82, 72, 60, 45] {
+        let mut output = Vec::new();
+        Encoder::new(&mut output, quality).encode(&pixels, SIDE, SIDE, color).ok()?;
+        if output.len() <= MAX_OUTPUT_BYTES {
+            return Some(output);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod android_picture_tests {
+    use super::{mobile_jpeg, MAX_OUTPUT_BYTES};
+    use jpeg_encoder::{ColorType, Encoder};
+
+    fn photo(side: u16, progressive: bool, color: ColorType, channels: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = Encoder::new(&mut bytes, 90);
+        encoder.set_progressive(progressive);
+        encoder.add_app_segment(1, b"Exif\0\0private-location").unwrap();
+        let data = vec![120; usize::from(side).pow(2) * channels];
+        encoder.encode(&data, side, side, color).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn normalizes_color_and_grayscale_without_metadata() {
+        for (color, channels) in [(ColorType::Rgb, 3), (ColorType::Luma, 1)] {
+            let source = photo(256, false, color, channels);
+            let output = mobile_jpeg(&source).unwrap();
+            assert!(source.windows(8).any(|v| v == b"location"));
+            assert!(!output.windows(8).any(|v| v == b"location"));
+            assert!(output.len() <= MAX_OUTPUT_BYTES);
+            assert!(mobile_jpeg(&output).is_some());
+        }
+    }
+
+    #[test]
+    fn rejects_non_avatar_inputs_before_storage() {
+        for source in [
+            photo(257, false, ColorType::Rgb, 3),
+            photo(256, true, ColorType::Rgb, 3),
+            photo(256, false, ColorType::Cmyk, 4),
+            vec![0xff, 0xd8, 0xff, 0xd9],
+        ] {
+            assert!(mobile_jpeg(&source).is_none());
+        }
+        let mut image = photo(256, false, ColorType::Rgb, 3);
+        assert!(mobile_jpeg(&image[..image.len() - 2]).is_none());
+        assert!(mobile_jpeg(&[image.as_slice(), image.as_slice()].concat()).is_none());
+        image.resize(MAX_OUTPUT_BYTES + 1, 0);
+        image.extend_from_slice(&[0xff, 0xd9]);
+        assert!(mobile_jpeg(&image).is_none());
+    }
+}
+
 /// A friend's photo checked and re-encoded; None draws their initials.
 fn normalized_received(jpeg: &[u8]) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     return szfriends_helper_sys::macos::media::received_picture(jpeg).ok();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return mobile_jpeg(jpeg);
+    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
     {
         let _ = jpeg;
         None
@@ -323,8 +411,16 @@ impl State {
                 let jpeg = normalized_own(&bytes, crop)?;
                 store_jpeg(&jpeg, &self.picture_directory()).ok_or(Failure::Internal)
             }
-            // No photo pipeline here yet: animals only.
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Choice::Image(bytes, crop) => {
+                // Never silently publish pixels outside the user's chosen crop.
+                if crop.is_some_and(|rect| rect != (0.0, 0.0, 256.0)) {
+                    return Err(Failure::CropOffImage);
+                }
+                let jpeg = mobile_jpeg(&bytes).ok_or(Failure::Unreadable)?;
+                store_jpeg(&jpeg, &self.picture_directory()).ok_or(Failure::Internal)
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
             Choice::Image(..) => Err(Failure::Unavailable),
         }
     }

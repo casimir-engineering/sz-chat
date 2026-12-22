@@ -29,8 +29,9 @@ internal class VideoPublisher(
     plan: VideoPlan,
     private val output: (CompressedFrame) -> Boolean,
     private val codecFailed: (Coding) -> Unit,
-    private val previewReady: (VideoShape) -> Unit,
+    private val previewReady: (CameraPreviewShape) -> Unit,
     private val failed: () -> Unit,
+    private val oversized: () -> Unit = {},
 ) {
     private var encoder: CallEncoder? = null
     private var filter: VideoFilter? = null
@@ -51,17 +52,26 @@ internal class VideoPublisher(
     private var cameraInfo: CameraCharacteristics? = null
     private var preview: Surface? = null
     private var texture: SurfaceTexture? = null
-    private var previewSize: Size? = null
     private var display: VirtualDisplay? = null
     private var projection: MediaProjection? = null
     private var closed = false
     private val software get() = devices[coding]?.software == true
-    private fun bounded(value: VideoPlan) = if (software && value.kbps > 720) value.copy(kbps = 720) else value
+    private var softwareHd = Runtime.getRuntime().availableProcessors() >= 4 &&
+        !(context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice ?: true)
+    private fun bounded(value: VideoPlan): VideoPlan {
+        if (!software) return value
+        if (softwareHd && value.kbps >= 720 &&
+            (context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0) >=
+                android.os.PowerManager.THERMAL_STATUS_MODERATE) softwareHd = false
+        val limit = if (softwareHd) 1600 else 720
+        return if (value.kbps > limit) value.copy(kbps = limit) else value
+    }
     private var plan = bounded(plan)
     private val kbps get() = plan.kbps
     private var configured = this.plan
     private var fps = 0
     private val changes = CaptureChanges(source)
+    private val frameBudget = VideoFrameBudget()
     private var front = true
     private var width = context.resources.displayMetrics.widthPixels
     private var height = context.resources.displayMetrics.heightPixels
@@ -117,12 +127,29 @@ internal class VideoPublisher(
 
     private fun format(): EncoderFormat {
         val device = requireNotNull(devices[coding])
+        if (plan.constrained) {
+            val ratio = if (source == Source.Camera) 4.0 / 3 else width.toDouble() / height
+            val landscape = ratio >= 1.0
+            val shape = if (landscape) ratio else 1 / ratio
+            val sizes = listOf(64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 272, 288, 320, 384, 480, 576, 640)
+                .map { long ->
+                    val short = ((long / shape / 16).roundToInt() * 16).coerceAtLeast(48)
+                    if (landscape) Size(long, short) else Size(short, long)
+                }
+            val pixels = if (source == Source.Camera) plan.tier.cameraPixels else plan.tier.screenPixels
+            val reduced = (pixels * (4 - frameBudget.reductions) / 4).coerceAtLeast(64 * 48)
+            val supported = sizes.filter { device.caps.areSizeAndRateSupported(it.width, it.height, fps.toDouble()) }
+            // Some encoders have a fixed minimum picture size. Only go above the budget
+            // when there is no smaller supported shape, and always enforce encoded bytes.
+            val preferred = supported.filter { it.width * it.height <= reduced }
+            return encoderFormat(coding, device, preferred.ifEmpty { supported }, ratio, reduced, fps)
+        }
         if (source == Source.Camera) {
             val sizes = requireNotNull(cameraInfo?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP))
             val matching = sizes.getOutputSizes(SurfaceTexture::class.java).toSet()
             val eligible = sizes.getOutputSizes(MediaCodec::class.java).filter {
                 it in matching && (!plan.stream || maxOf(it.width, it.height) <= 768) &&
-                    (!software || maxOf(it.width, it.height) <= 640)
+                    (!software || maxOf(it.width, it.height) <= (if (softwareHd && kbps >= 720) 1280 else 640))
             }
             val ratio = if (kbps < 160 || plan.stream) 4.0 / 3 else 16.0 / 9
             val budget = if (plan.stream && kbps >= 160) 640 * 480 else videoTier(kbps).cameraPixels
@@ -148,36 +175,75 @@ internal class VideoPublisher(
     @Suppress("DEPRECATION")
     private fun configure() {
         releaseEncoder()
-        fps = frameRate(source, kbps)
-        if (software) fps = minOf(fps, if (source == Source.Camera) 15 else 10)
+        fps = plan.fps(source)
+        if (software) fps = minOf(fps, when {
+            source == Source.Screen -> 10
+            softwareHd -> 24
+            else -> 15
+        })
         changes.configured(SystemClock.elapsedRealtime())
         configured = plan
         if (unavailable || plan.paused) return
         val spec = try { format() } catch (_: Exception) { encoderFailure(); return }
         lateinit var active: CallEncoder
         active = CallEncoder(handler, source, ::degrees, { frame ->
-            // The recovery path accepts one small independently decodable picture.
-            if (plan.probing && frame.data.length > ((20 * 1024 + 2) / 3) * 4) false else output(frame)
+            if (plan.paused) {
+                true
+            } else if (plan.constrained && frame.byteCount > plan.pictureLimit) {
+                oversized()
+                val previousRate = targetRate()
+                val resize = frameBudget.rejected(keepSize = source == Source.Camera && kbps >= 24)
+                val rateChangeFailed = !resize && previousRate != targetRate() &&
+                    runCatching { active.setRate(targetRate()) }.isFailure
+                if (resize || rateChangeFailed) {
+                    handler.post { if (!closed && encoder === active) attempt { configure() } }
+                }
+                // Request a new IDR. An oversized reference must not reset
+                // the receiver's already valid frames or enter the audio queue.
+                false
+            } else if (plan.probing && frame.byteCount > 20 * 1024) {
+                false
+            } else {
+                frameBudget.accepted()
+                output(frame).also { accepted ->
+                    if (accepted && plan.constrained && source == Source.Camera) {
+                        filter?.paceCamera(frame.byteCount, targetRate())
+                    }
+                }
+            }
         }, {
             if (encoder === active) encoderFailure()
         })
         encoder = active
-        val tier = videoTier(kbps)
-        val surface = try { active.start(spec, kbps, fps, allowHints && tier.faceBias > 0) }
+        val tier = plan.tier
+        val keyInterval = if (plan.constrained && source == Source.Camera) 8 else 2
+        val surface = try { active.start(spec, targetRate(), fps, allowHints && tier.faceBias > 0, keyInterval) }
         catch (_: Exception) { encoderFailure(); return }
         val size = spec.size
+        val captureSize = if (plan.constrained && source == Source.Camera) {
+            val candidates = requireNotNull(cameraInfo?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP))
+                .getOutputSizes(SurfaceTexture::class.java)
+            candidates.minByOrNull {
+                abs(it.width.toDouble() / it.height - 4.0 / 3) * 5 +
+                    abs(it.width * it.height - 640 * 480).toDouble() / (640 * 480)
+            } ?: error("No camera preview format")
+        } else size
         val hot = (context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0) >=
                 android.os.PowerManager.THERMAL_STATUS_MODERATE
-        if (filtered && !hot && tier.chromaLoss > 0f) filter = runCatching {
-            VideoFilter(surface, size, handler, source == Source.Screen, faces, strength) {
+        if (filtered && (plan.constrained || !hot) && tier.chromaLoss > 0f) filter = runCatching {
+            VideoFilter(surface, size, handler, source == Source.Screen, faces, strength, captureSize) {
                 handler.post {
                     if (!closed && encoder === active) {
                         filtered = false
                         attempt { configure() }
                     }
                 }
-            }.also { it.textPriority = textPriority; it.update(kbps) }
+            }.also { it.textPriority = textPriority; it.update(plan, fps) }
         }.getOrNull()
+        if (plan.constrained && source == Source.Camera && filter == null) {
+            encoderFailure()
+            return
+        }
         val target = filter?.input ?: surface
         if (source == Source.Screen) {
             val dpi = context.resources.displayMetrics.densityDpi
@@ -193,11 +259,11 @@ internal class VideoPublisher(
         }
         val device = requireNotNull(camera)
         val view = requireNotNull(texture)
-        view.setDefaultBufferSize(size.width, size.height)
+        view.setDefaultBufferSize(captureSize.width, captureSize.height)
         val local = Surface(view)
         preview = local
-        previewSize = size
-        refreshOrientation()
+        previewReady(CameraPreviewShape(captureSize.width, captureSize.height,
+            cameraInfo?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0, front))
         device.createCaptureSession(listOf(target, local), object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(created: CameraCaptureSession) {
                 if (closed || encoder !== active) { created.close(); return }
@@ -210,7 +276,7 @@ internal class VideoPublisher(
                     ranges?.minByOrNull { abs(it.upper - fps) + abs(it.lower - fps) }?.let {
                         capture.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
                     }
-                    val tracking = faceTracking(capture, size)
+                    val tracking = faceTracking(capture, captureSize)
                     try {
                         created.setRepeatingRequest(capture.build(), tracking, handler)
                     } catch (_: Exception) {
@@ -292,13 +358,9 @@ internal class VideoPublisher(
         }
     }
 
-    fun refreshOrientation() {
-        if (!closed) previewSize?.let { previewReady(VideoShape(it.width, it.height, degrees())) }
-    }
-
     private fun updateHints(now: Long): Boolean {
         val active = encoder ?: return true
-        if (!active.hints || active.updateHints(faces.sample(now), videoTier(kbps))) return true
+        if (!active.hints || active.updateHints(faces.sample(now), plan.tier)) return true
         encoderFailure()
         return false
     }
@@ -312,10 +374,21 @@ internal class VideoPublisher(
             handler.post { if (encoder == null && !unavailable) attempt { configure() } }
             return
         }
+        if (softwareHd && software && source == Source.Camera && kbps >= 720) {
+            // A camera and codec may each advertise HD yet fail when the
+            // preview, encoder and remote decoder are running together.
+            softwareHd = false
+            plan = bounded(plan)
+            releaseEncoder()
+            handler.post { if (encoder == null && !unavailable) attempt { configure() } }
+            return
+        }
         unavailable = true
         releaseEncoder()
         codecFailed(coding)
     }
+
+    private fun targetRate() = frameBudget.payloadKbps(plan, source)
 
     fun feedback(selected: Coding, next: VideoPlan, idr: Boolean) {
         attempt {
@@ -326,9 +399,18 @@ internal class VideoPublisher(
                 unavailable = false
                 allowHints = true
             }
+            val hadSoftwareHd = softwareHd
             plan = bounded(next)
+            val thermalFallback = hadSoftwareHd && !softwareHd && source == Source.Camera
+            val warmCamera = !codecChanged && previous.constrained && plan.constrained && previous.bluetooth == plan.bluetooth &&
+                source == Source.Camera && filter != null && encoder != null
+            val enteringNarrow = !configured.constrained && plan.constrained
+            if (codecChanged || previous.bluetooth != plan.bluetooth || enteringNarrow ||
+                (plan.constrained && plan.kbps > previous.kbps && plan.kbps > configured.kbps)) frameBudget.reset()
             if (next.paused) {
-                if (!previous.paused) {
+                if (warmCamera) {
+                    filter?.update(plan, fps)
+                } else if (!previous.paused || encoder != null) {
                     releaseEncoder()
                     faces = FaceMasks()
                 }
@@ -336,13 +418,24 @@ internal class VideoPublisher(
             }
             if (unavailable) return
             val now = SystemClock.elapsedRealtime()
-            val refresh = codecChanged || previous.paused || (plan.probing && !previous.probing) ||
-                changes.due(now, configured, plan, filter != null, allowHints && devices[coding]?.roi == true)
+            // Keep the existing format for a short congestion probe. A new
+            // camera starts at the small probe format, and repeated oversize
+            // pictures can still trigger a lower format on an active camera.
+            val keepProbeFormat = warmCamera && plan.probing
+            val refresh = codecChanged || thermalFallback || previous.bluetooth != plan.bluetooth || enteringNarrow ||
+                (!warmCamera && (previous.paused || plan.probing && !previous.probing)) ||
+                (!keepProbeFormat &&
+                    changes.due(now, configured, plan, filter != null, allowHints && devices[coding]?.roi == true))
             if (refresh && (projection != null || camera != null)) {
                 configure()
-            } else if (previous.kbps != kbps) {
-                try { encoder?.setRate(kbps) } catch (_: Exception) { encoderFailure(); return }
-                filter?.update(kbps)
+            } else if (previous != plan) {
+                if (previous.kbps != kbps || previous.paused) {
+                    try { encoder?.setRate(targetRate()) } catch (_: Exception) {
+                        if (warmCamera) configure() else encoderFailure()
+                        return
+                    }
+                }
+                filter?.update(plan, fps)
             }
             if (updateHints(now) && idr) encoder?.requestKey()
         }

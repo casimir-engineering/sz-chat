@@ -13,7 +13,7 @@ The upstream Telegram build and its original source remain separate.
 The build expects this repository and the Shenzhen stack under the same
 parent directory, named `android` and `stack`. Use JDK 17, Android SDK 36,
 NDK with cargo-ndk, rustup stable with the aarch64-linux-android target,
-Python 3, node and the stack's apps/3d dependencies. The helper script uses
+and Python 3. The helper script uses
 the stack's Gradle 8.13 wrapper. Run from this directory.
 
 ```sh
@@ -68,20 +68,18 @@ phone with `ANDROID_SERIAL` and run `tools/check-id.sh`. The script runs the
 packaged recognizer on generated light and dark images, a rotated frame
 and QR samples. It uses temporary files and leaves the camera closed.
 
-To check the packaged Settings and People screens with simulated bridge
-responses, extract `assets/friends-panel` from the preview and pass the
-extracted panel directory to the stack’s
-`node apps/pdf/portable/friends/android/panel/test-id.mjs` test.
-
 ## What works
 
 - Each installation has its own Friends account. **Add friends** in the
   header or **New message** opens the ID field directly. Type or scan
   the ID, review it, then tap **Send request**.
-- In **Settings** edit **Your name**, show your QR code or link a profile.
-  **Photo, links and devices** opens the picture and device controls.
-  Device requests have their own banner in Chats. The settings panel uses
-  packaged assets with WebView networking off.
+- In **Settings** choose **Edit profile**, **My QR code** or **Devices**.
+  **Devices** lists the linked devices and pending approvals. Device
+  requests also have their own entry in Chats.
+- Tap a chat title for **Contact info**. Back returns to the same conversation.
+  Profile, QR, device linking, notification preferences, data management,
+  shared files and contact actions use native screens. The preview verifier
+  rejects bundled panel assets and embedded panel loaders.
 - Open **Nearby** beside **Chats** to find visible people. **Invite** sends a
   request. **Compare** shows the code from the private conversation preview
   without marking any messages read. Accept, decline or withdraw in the tab.
@@ -108,7 +106,7 @@ extracted panel directory to the stack’s
   notifications can contain sender names and message previews.
   The isolated plugin rejects external file opening, sharing, locating and
   URL handoffs. The native viewer previews common images and text in process.
-  Android, user clipboard actions in editable fields or the embedded panel,
+  Android, user clipboard actions,
   enabled accessibility services and keyboards remain trusted. Private storage is
   not a claim of separate database encryption.
 - Offline mailbox delivery depends on a compatible host, published device
@@ -121,7 +119,7 @@ extracted panel directory to the stack’s
 - Adjust message text size, bubble corners and wallpaper pattern in the same screen. The sample uses the active wallpaper and bubble settings. The app retains Telegram easing, spring animations on replies and animated message placement.
 - Tap and hold a chat to pin, archive, mark unread locally or discard a draft. Tap and hold a message to reply or forward. Swipe a bubble left to quote it. Quotes are plain text inside the encrypted message. The receiver cannot prove the quoted author or content. Forwarding requires an explicit destination and confirmation.
 - The microphone records an AAC voice attachment after a permission prompt. Stop, preview, attach and send separately. A recording stops if the app loses focus. Attachments stay in app-private storage. Physical microphone capture has not been tested.
-- The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. The Friends panel assets warm after first draw. Opening Nearby or the Friends panel can prompt for discovery access.
+- The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. Opening Nearby can prompt for discovery access.
 
 ## Message notifications
 
@@ -152,7 +150,7 @@ delivery does not control the call listener.
 - Android 12 and newer can show the system call style. Older versions and
   devices that reject it use separate Answer and Decline buttons. The active
   call notification has an End call action.
-- Under **Settings → Background calls**, follow any prompt to enable
+- Under **Settings → Notifications and sounds → Background calls**, follow any prompt to enable
   notifications or full-screen calls. **Allow calls in deep sleep** is
   optional and opens Android’s battery permission dialog. It can increase
   battery use. Direct Friends calling relies on a live connection without
@@ -165,8 +163,10 @@ delivery does not control the call listener.
 - A shared screen opens automatically during an active direct call when the
   call window is visible, the phone is unlocked and you aren't sharing your
   own screen. Tap **Hide video** to close it and keep talking. It stays hidden
-  for this call until you choose **View shared screen**. Cameras require
-  **View incoming video**. If the incoming picture stalls for three seconds,
+  for this call until you choose **View shared screen**. Incoming camera video
+  also opens while the call is visible and the phone is unlocked. It leaves
+  your own camera off. **Hide video** keeps that type of video hidden for
+  this call until you choose to view it again. If the incoming picture stalls for three seconds,
   **Waiting for video…** replaces the last picture until frames return.
 - Tap the incoming picture to hide call controls, labels and your preview.
   Tap again or press Back to restore them. This keeps the call, camera and
@@ -184,9 +184,11 @@ delivery does not control the call listener.
   Face geometry stays in memory on this device and never enters call packets.
 - Each direction negotiates hardware video separately, preferring AV1, then
   HEVC, then AVC (H.264). A direction without usable hardware can use
-  Android’s software AVC codec. Software publishing caps the camera at
-  640 pixels on its long side and 15 fps, screen capture at 960 pixels
-  and 10 fps, and the stream at 720 kbps. A failed codec drops out for the current call. Voice
+  Android’s software AVC codec. With four or more CPU cores and adequate
+  memory, the software encoder can use 720p at 24 fps up to 1,600 kbps.
+  Under thermal pressure or on less capable devices it falls back to a
+  640-pixel long edge at up to 15 fps and 720 kbps. Software screen capture
+  uses up to 960 pixels at 10 fps. A failed codec drops out for the current call. Voice
   continues even if there is no compatible video format. Each keyframe carries
   its own configuration. The app uses sized AV1 OBUs and Annex B for HEVC
   and AVC, and rejects frames over 128 KiB or above 1920 × 1080 in either
@@ -310,6 +312,33 @@ the UI and reads diagnostics. No call or message uses ADB port forwarding.
 Pass a third disposable serial as the last argument to create a group
 after fresh Nearby pairing, accept both invitations, send a group message,
 start a three-way call and verify ongoing audio after the host leaves.
+
+For two-way rate adaptation, boot both disposable AVDs with
+`-no-audio -camera-front emulated -camera-back emulated -gpu host` and
+a userdebug image with `tc`, `netem` and `u32`. Software rendering on both
+AVDs can starve the audio and video threads even on an idle network.
+Run the two-device check above, leave the two peer chats open, then run
+
+```sh
+adb -s emulator-5622 root
+adb -s emulator-5624 root
+python3 tools/check-adaptation.py emulator-5622 emulator-5624
+```
+
+The script compares the installed APK hashes, starts one call with both
+cameras, and applies each bandwidth, delay, jitter and loss profile to
+peer traffic in both directions. It reads Android audio frame progress,
+rendered video counters and queue statistics. It removes the temporary
+queues and hangs up even if a phase fails. The final ten seconds
+of clean and restored service must show sustained 720p transmission and
+at least 18 rendered frames per second on each receiver. Use an otherwise
+idle host with four or more cores assigned to each AVD. Add
+`--asymmetric` before the serials for an extra low-uplink phase. In a
+separate call, use `--steady` to isolate the effect of rate caps at
+128, 384 and 1,500 kbps without added loss or jitter. Queue overflow can
+still drop packets if the sender overshoots the cap.
+The counters measure delivery. Sound quality, hardware codecs and actual
+Bluetooth performance require separate checks.
 
 For group video tests use three fresh AVDs with emulated cameras
 (`-camera-front emulated -camera-back emulated`) and a unique Wi-Fi

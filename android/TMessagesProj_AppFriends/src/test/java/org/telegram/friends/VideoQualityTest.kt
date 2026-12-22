@@ -42,7 +42,7 @@ class VideoQualityTest {
     }
 
     @Test fun qualityTiersProtectResolutionAndUseNeutralTopEnd() {
-        val rates = listOf(96, 160, 256, 360, 480, 720, 1000, 1600, 2400, 3200)
+        val rates = listOf(32, 48, 96, 160, 256, 360, 480, 720, 1000, 1600, 2400, 3200)
         for (rate in rates) {
             val tier = videoTier(rate)
             assertEquals(rate, tier.rate)
@@ -75,14 +75,117 @@ class VideoQualityTest {
         assertEquals(0f, ramp.smoothing)
     }
 
+    @Test fun neutralColorAtTheSameResolutionDoesNotReopenTheCamera() {
+        val changes = CaptureChanges(Source.Camera)
+        changes.configured(0)
+        for (at in listOf(5000L, 8000L)) {
+            assertFalse(changes.due(at, VideoPlan(720), VideoPlan(1600), filtered = true, roi = false))
+        }
+    }
+
     @Test fun streamLimitsFollowTheActiveCarrier() {
         fun plan(link: String, rate: Int) = VideoPlan.read(JSONObject().put("transport", link).put("video_kbps", rate))
         assertTrue(plan("bluetooth", 96).stream)
-        assertEquals(256, plan("bluetooth", 1600).kbps)
+        assertEquals(12, plan("bluetooth", 1600).kbps) // Older helper has no picture limit.
         assertEquals(480, plan("ice", 720).kbps)
         assertTrue(plan("mixed", 480).stream)
         assertFalse(plan("mixed", 720).stream)
         assertFalse(plan("udp", 480).stream)
+    }
+
+    @Test fun narrowIpKeepsItsCarrierAndLimitsBurstSize() {
+        for (link in listOf("udp", "tcp", "ice")) {
+            val fields = JSONObject().put("transport", link).put("video_kbps", 48)
+            val low = VideoPlan.read(fields)
+            assertTrue(low.constrained && !low.bluetooth)
+            assertEquals(link != "udp", low.stream)
+            assertEquals(3300, low.pictureLimit)
+            assertEquals(3, low.fps(Source.Camera))
+            val probe = VideoPlan.read(fields.put("video_probing", true).put("video_paused", true))
+            assertTrue(probe.constrained && !probe.paused && !probe.bluetooth)
+            assertEquals(2200, probe.pictureLimit)
+            assertEquals(2, probe.fps(Source.Camera))
+            assertFalse(CaptureChanges(Source.Camera).due(6000, probe, VideoPlan(32, stream = low.stream), true, false))
+        }
+    }
+
+    @Test fun fallingPictureCapsInvalidateQueuedReferencesBeforeTheNextDelta() {
+        assertTrue(VideoPlan(48).needsKeyAfter(VideoPlan(96)))
+        assertTrue(VideoPlan(32).needsKeyAfter(VideoPlan(48)))
+        assertFalse(VideoPlan(48).needsKeyAfter(VideoPlan(32)))
+        assertFalse(VideoPlan(32).needsKeyAfter(VideoPlan(32, probing = true)))
+        assertTrue(VideoPlan(32, probing = true).needsKeyAfter(VideoPlan(32, paused = true)))
+    }
+
+    @Test fun briefPromotionsDoNotBounceCameraBetweenNarrowAndHd() {
+        val changes = CaptureChanges(Source.Camera)
+        changes.configured(0)
+        fun due(at: Long, rate: Int) =
+            changes.due(at, VideoPlan(48), VideoPlan(rate), filtered = true, roi = false)
+        assertFalse(due(4000, 96))
+        assertFalse(due(5000, 48))
+        assertFalse(due(6100, 96))
+        assertFalse(due(8100, 720))
+        assertTrue(due(10100, 1000))
+    }
+
+    @Test fun bluetoothPreservesLowRatesAndLimitsIndependentlyOfTheIpTiers() {
+        val fields = JSONObject().put("transport", "bluetooth")
+        val limits = listOf(2240, 3360, 5040, 7840, 11200, 15680)
+        for ((index, rate) in listOf(12, 24, 48, 96, 160, 256).withIndex()) {
+            val plan = VideoPlan.read(fields.put("video_kbps", rate).put("video_frame_bytes", limits[index]))
+            assertEquals(rate, plan.kbps)
+            assertEquals(limits[index], plan.frameBytes)
+            assertTrue(plan.bluetooth && plan.stream)
+            if (rate >= 24) assertEquals(320 * 240, plan.tier.cameraPixels)
+            if (rate == 24) assertEquals(2, plan.fps(Source.Camera))
+        }
+        fields.put("video_paused", true)
+        assertTrue(VideoPlan.read(fields).paused)
+        val probe = VideoPlan.read(fields.put("video_probing", true))
+        assertFalse(probe.paused)
+        assertEquals(12, probe.kbps)
+        assertEquals(2, probe.fps(Source.Camera))
+        assertEquals(1, probe.fps(Source.Screen))
+        assertEquals(2240, probe.frameBytes)
+        assertEquals(128 * 96, probe.tier.cameraPixels)
+        assertEquals(2240, VideoPlan.read(JSONObject().put("route", "bluetooth")).frameBytes)
+    }
+
+    @Test fun bluetoothCameraLeavesWireHeadroomAndReducesRateBeforeChangingSize() {
+        val recovery = VideoFrameBudget()
+        assertEquals(16, recovery.cameraKbps(24))
+        repeat(2) { assertFalse(recovery.rejected(keepSize = true)) }
+        assertEquals(12, recovery.cameraKbps(24))
+        assertEquals(0, recovery.reductions)
+        repeat(2) { assertFalse(recovery.rejected(keepSize = true)) }
+        assertEquals(8, recovery.cameraKbps(24))
+        assertEquals(0, recovery.reductions)
+        assertFalse(recovery.rejected(keepSize = true))
+        assertTrue(recovery.rejected(keepSize = true))
+        assertEquals(1, recovery.reductions)
+        assertEquals(6, recovery.cameraKbps(24))
+        recovery.reset()
+        assertEquals(16, recovery.cameraKbps(24))
+    }
+
+    @Test fun repeatedOversizedPicturesShrinkTheEncoderWithoutForcingAConnectionPause() {
+        val recovery = VideoFrameBudget()
+        assertFalse(recovery.rejected())
+        recovery.accepted()
+        assertFalse(recovery.rejected())
+        assertTrue(recovery.rejected())
+        for (expected in 2..3) {
+            assertFalse(recovery.rejected())
+            assertTrue(recovery.rejected())
+            assertEquals(expected, recovery.reductions)
+        }
+        repeat(4) { assertFalse(recovery.rejected()) }
+        recovery.reset()
+        assertEquals(0, recovery.reductions)
+        val key = CompressedFrame("AQIDBAU=", Source.Camera, 90, true, Coding.AVC, 128, 96)
+        assertEquals(5, key.byteCount)
+        assertEquals(4, key.copy(data = "AQIDBA==").byteCount)
     }
 
     @Test fun pausePreservesCapabilitiesAndRecoveryRequiresFreshKey() {
@@ -91,7 +194,7 @@ class VideoQualityTest {
         assertEquals(480, VideoPlan.read(fields.put("transport", "tcp")).kbps)
         assertTrue(VideoPlan.read(fields.put("video_paused", true)).paused)
         val plan = VideoPlan.read(fields.put("video_paused", false).put("video_probing", true))
-        assertTrue(!plan.paused && plan.probing && plan.kbps == 96)
+        assertTrue(!plan.paused && plan.probing && plan.kbps == 32)
         val slot = OutgoingFrames(VideoPlan())
         val key = CompressedFrame("sample", Source.Camera, 90, true, Coding.HEVC, 320, 240)
         slot.put(key)

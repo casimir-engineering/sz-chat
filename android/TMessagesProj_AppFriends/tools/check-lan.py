@@ -68,7 +68,10 @@ class Phone:
         xml = self.adb("exec-out", "uiautomator", "dump", "/dev/tty")
         if not xml.startswith("<?"):
             return []
-        return [n.attrib for n in ET.fromstring(xml.split("</hierarchy>")[0] + "</hierarchy>").iter("node")]
+        nodes = [n.attrib for n in ET.fromstring(xml.split("</hierarchy>")[0] + "</hierarchy>").iter("node")]
+
+        assert not any(n["class"] == "android.webkit.WebView" and n["package"] == APP for n in nodes)
+        return nodes
 
     def wait(self, label, timeout=14):
         until = time.monotonic() + timeout
@@ -94,12 +97,25 @@ class Phone:
         self.shell("settings put secure show_ime_with_hard_keyboard 1; settings put system screen_off_timeout 1800000")
         self.start()
         self.press("Settings")
-        nodes = self.wait("Your name", 25)
+        self.press("Edit profile")
+        self.press("Display name", 25)
+        nodes = self.wait("Save")
         field = next(n for n in nodes if n["class"].endswith("EditText"))
         self.shell(f"{tap(field)}; sleep .35; input text {self.name}; input keyevent ENTER")
         self.wait(self.name)
         if "mInputShown=true" in self.shell("dumpsys input_method"):
             self.shell("input keyevent BACK")
+        self.press("Back")
+        self.wait("My QR code")
+        self.press("My QR code")
+        self.wait("Copy username")
+        self.press("Close")
+        for label, control in [("Devices", "Rename"), ("Notifications and sounds", "Background calls"),
+                               ("Data and storage", "Delete history"), ("Appearance", "Sunset"),
+                               ("App updates", "SZ Chat")]:
+            self.press(label)
+            self.wait(control)
+            self.press("Back")
         self.press("Back")
         home = self.wait("New message")
         assert not find(home, self.name) and not find(home, "Friends"), "Unexpected profile menu in Chats"
@@ -212,6 +228,21 @@ def pair(a, b, third=None, apk=APK):
 
     both(open_chat, a, b)
     print("PASS Nearby acceptance and both chats", flush=True)
+
+
+def contact_details(phone, peer):
+    chat = phone.wait("Direct voice call")
+    assert not any(node["class"].endswith("ImageButton") and
+                   node["content-desc"] == "Conversation details and actions" for node in chat), \
+        "Conversation still has a separate contacts button"
+    phone.press(peer.name)
+    details = phone.wait("Contact info")
+    assert find(details, peer.name) and find(details, "Message")
+    phone.wait("Copy", 20)
+    phone.press("Back")
+    chat = phone.wait("Direct voice call")
+    assert find(chat, peer.name) and not find(chat, "New message"), "Back did not return to the same chat"
+    print("PASS native contact info from chat header and Back to the same chat", flush=True)
 
 
 def call(a, b, first=True):
@@ -511,6 +542,7 @@ if __name__ == "__main__":
     left, right = Phone(sys.argv[1], "Alpha" + suffix), Phone(sys.argv[2], "Bravo" + suffix)
     third = Phone(sys.argv[3], "Cedar" + suffix) if len(sys.argv) == 4 else None
     pair(left, right, third)
+    contact_details(left, right)
     # Advertise the third account only after the other two have left Nearby.
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         setup = pool.submit(third.setup) if third else None

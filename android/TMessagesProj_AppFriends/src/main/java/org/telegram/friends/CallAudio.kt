@@ -7,22 +7,35 @@ import android.media.*
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
-// One writer per direction. Read the totals only after both jobs have joined.
+// Read the totals after the audio jobs have joined.
 // A successful AudioTrack write says nothing about volume or audibility.
 internal class CallAudioCounts {
     private var captured = 0L
+    private var submitted = 0L
+    private var received = 0L
     private var played = 0L
     private var nonSilent = 0L
+    private var underruns = 0
+    private val captureDiscarded = AtomicLong()
+    private val playbackDiscarded = AtomicLong()
 
     fun capturedFrame() { captured++ }
+    fun submittedFrame() { submitted++ }
+    fun receivedFrame() { received++ }
+    fun captureDiscarded() { captureDiscarded.incrementAndGet() }
+    fun playbackDiscarded() { playbackDiscarded.incrementAndGet() }
+    fun trackUnderruns(count: Int) { underruns = count }
 
     fun playbackFrame(bytes: ByteArray, written: Int) {
         if (bytes.size != FRAME_BYTES || written != FRAME_BYTES) return
@@ -30,7 +43,9 @@ internal class CallAudioCounts {
         if (bytes.any { it != 0.toByte() }) nonSilent++
     }
 
-    fun summary() = "audio captured=$captured played=$played nonSilent=$nonSilent"
+    fun summary() = "audio captured=$captured played=$played nonSilent=$nonSilent submitted=$submitted " +
+        "received=$received captureDiscarded=${captureDiscarded.get()} playbackDiscarded=${playbackDiscarded.get()} " +
+        "underruns=$underruns"
 }
 
 // One short-lived audio session per accepted call. Nothing is written to disk,
@@ -38,7 +53,13 @@ internal class CallAudioCounts {
 internal class CallAudio(private val context: Context) {
     // Calls may be redialled before the previous IO job has restored its
     // route. A late clearCommunicationDevice() must not reset the next call.
-    private companion object { val audioSession = Mutex() }
+    private companion object {
+        val audioSession = Mutex()
+        const val CAPTURE_FRAMES = 4
+    }
+
+    data class Capture(val bytes: ByteArray, val version: Int, val at: Long)
+    private data class Playback(val bytes: ByteArray, val at: Long)
 
     private val manager = requireNotNull(context.getSystemService(AudioManager::class.java))
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -46,8 +67,11 @@ internal class CallAudio(private val context: Context) {
         .setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE).build()
     private val stopped = AtomicBoolean(false)
     private val counts = CallAudioCounts()
-    private val captured = Channel<ByteArray>(1, BufferOverflow.DROP_OLDEST)
-    private val incoming = Channel<ByteArray>(3, BufferOverflow.DROP_OLDEST)
+    // Limit delay while retaining recent speech during a slow helper poll or
+    // while consecutive 60 ms transport packets arrive in a burst.
+    private val captured = Channel<Capture>(CAPTURE_FRAMES, BufferOverflow.DROP_OLDEST) { counts.captureDiscarded() }
+    private val incoming = Channel<Playback>(PLAYBACK_FRAMES, BufferOverflow.DROP_OLDEST) { counts.playbackDiscarded() }
+    private val resetPlayback = Channel<Unit>(Channel.CONFLATED)
     @Volatile var muted = false
         private set
     @Volatile private var muteVersion = 0
@@ -56,7 +80,7 @@ internal class CallAudio(private val context: Context) {
     fun mute(value: Boolean) {
         muted = value
         muteVersion++
-        captured.tryReceive()
+        while (captured.tryReceive().isSuccess) counts.captureDiscarded()
     }
 
     fun stop() {
@@ -64,13 +88,29 @@ internal class CallAudio(private val context: Context) {
         mute(true)
         captured.cancel()
         incoming.cancel()
+        resetPlayback.cancel()
     }
 
-    suspend fun microphone(): ByteArray? = withTimeoutOrNull(FRAME_MS) { captured.receiveCatching().getOrNull() }
-    fun dropPending() { while (incoming.tryReceive().isSuccess) Unit }
+    suspend fun microphone(): Capture? = withTimeoutOrNull(FRAME_MS) { captured.receiveCatching().getOrNull() }
+    fun microphoneBytes(frame: Capture?): ByteArray? {
+        if (frame == null) return null
+        if (muted || frame.version != muteVersion || SystemClock.elapsedRealtime() - frame.at > CAPTURE_FRAMES * FRAME_MS) {
+            counts.captureDiscarded()
+            return null
+        }
+        return frame.bytes
+    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun microphoneQueued() = !muted && !captured.isEmpty
+    fun submittedFrame() = counts.submittedFrame()
+    fun dropPending() {
+        while (incoming.tryReceive().isSuccess) counts.playbackDiscarded()
+        resetPlayback.trySend(Unit)
+    }
 
     fun enqueue(bytes: ByteArray) {
-        if (!stopped.get() && bytes.size == FRAME_BYTES) incoming.trySend(bytes)
+        if (!stopped.get() && bytes.size == FRAME_BYTES &&
+            incoming.trySend(Playback(bytes, SystemClock.elapsedRealtime())).isSuccess) counts.receivedFrame()
     }
 
     @Suppress("DEPRECATION")
@@ -201,7 +241,10 @@ internal class CallAudio(private val context: Context) {
                 if (count == 0) { delay(3); continue }
                 offset += count
                 if (offset == FRAME_BYTES) {
-                    if (!muted && version == muteVersion && captured.trySend(bytes).isSuccess) counts.capturedFrame()
+                    if (!muted && version == muteVersion) {
+                        val frame = Capture(bytes, version, SystemClock.elapsedRealtime())
+                        if (captured.trySend(frame).isSuccess) counts.capturedFrame()
+                    }
                     bytes = ByteArray(FRAME_BYTES)
                     offset = 0
                 }
@@ -222,7 +265,7 @@ internal class CallAudio(private val context: Context) {
             val track = AudioTrack.Builder().setAudioAttributes(attrs).setAudioFormat(format(mask))
                 .apply { if (lowLatency) setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(maxOf(minimum, FRAME_BYTES * if (lowLatency) 2 else 4)).build()
+                .setBufferSizeInBytes(maxOf(minimum, FRAME_BYTES * PLAYBACK_FRAMES)).build()
             if (track.state != AudioTrack.STATE_INITIALIZED) {
                 track.release()
                 error("Audio output unavailable")
@@ -231,18 +274,64 @@ internal class CallAudio(private val context: Context) {
         }
         val track = try { open(true) } catch (_: RuntimeException) { open(false) }
         try {
-            check(track.state == AudioTrack.STATE_INITIALIZED)
+            var timing = AudioPlayout()
+            var writtenSamples = 0L
+            fun applyPrefill() {
+                val threshold = timing.prefill * FRAME_BYTES / 2
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        track.setStartThresholdInFrames(minOf(track.bufferSizeInFrames, threshold))
+                    } else {
+                        track.setBufferSizeInFrames(threshold)
+                    }
+                }
+            }
+            applyPrefill()
             track.play()
-            for (bytes in incoming) {
+            fun flush() {
+                track.pause()
+                track.flush()
+                timing = AudioPlayout()
+                writtenSamples = 0
+                applyPrefill()
+                track.play()
+            }
+            while (!stopped.get() && currentCoroutineContext().isActive) {
+                val frame = select<Playback?> {
+                    resetPlayback.onReceiveCatching {
+                        if (it.isSuccess) flush()
+                        null
+                    }
+                    incoming.onReceiveCatching { it.getOrNull() }
+                } ?: continue
+                if (timing.observe(frame.at, track.underrunCount)) applyPrefill()
+                val bytes = frame.bytes
                 var offset = 0
                 while (offset < bytes.size && !stopped.get() && currentCoroutineContext().isActive) {
+                    if (resetPlayback.tryReceive().isSuccess) {
+                        flush()
+                        counts.playbackDiscarded()
+                        break
+                    }
+                    if (offset == 0) {
+                        val head = track.playbackHeadPosition.toLong() and 0xffff_ffffL
+                        val queued = ((writtenSamples - head).toInt()).coerceIn(0, track.bufferSizeInFrames)
+                        if (timing.tooLate(SystemClock.elapsedRealtime() - frame.at, queued.toLong())) {
+                            counts.playbackDiscarded()
+                            break
+                        }
+                    }
                     val n = track.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
                     check(n >= 0)
-                    if (n == 0) delay(2) else offset += n
+                    if (n == 0) delay(2) else {
+                        offset += n
+                        writtenSamples += n / 2
+                    }
                 }
                 counts.playbackFrame(bytes, offset)
             }
         } finally {
+            counts.trackUnderruns(track.underrunCount)
             runCatching { track.pause(); track.flush() }
             track.release()
         }

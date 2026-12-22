@@ -1,0 +1,491 @@
+import AVFoundation
+import ReplayKit
+import SwiftUI
+
+/// Each source owns a fresh encoder. Back pressure drops a capture before encoding rather
+/// than accumulating old screen contents or sending an incomplete dependency chain.
+private final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureMetadataOutputObjectsDelegate {
+    let sender = VideoSender()
+    private var queue: DispatchQueue { sender.queue }
+    private var videoOutput: AVCaptureVideoDataOutput?
+    private let slot = DispatchSemaphore(value:1)
+    let camera = AVCaptureSession()
+    var failure: (() -> Void)?
+    // Read and write this flag only on the serial capture queue.
+    private var textPriority = true
+    func setTextPriority(_ enabled: Bool) {
+        queue.async { [weak self] in self?.textPriority = enabled }
+    }
+
+    private func fail() {
+        DispatchQueue.main.async { [weak self] in self?.failure?() }
+    }
+
+    func startCamera(front: Bool, angle: CGFloat, ready: @escaping () -> Void) {
+        queue.async { [self] in
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for:.video, position:front ? .front : .back),
+                  let input = try? AVCaptureDeviceInput(device:device), camera.canAddInput(input) else { fail(); return }
+            camera.automaticallyConfiguresApplicationAudioSession = false
+            if camera.canSetSessionPreset(.hd1920x1080) { camera.sessionPreset = .hd1920x1080 }
+            else if camera.canSetSessionPreset(.hd1280x720) { camera.sessionPreset = .hd1280x720 }
+            else if camera.canSetSessionPreset(.vga640x480) { camera.sessionPreset = .vga640x480 }
+            camera.addInput(input)
+            let output = AVCaptureVideoDataOutput()
+            output.alwaysDiscardsLateVideoFrames = true
+            output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+            output.setSampleBufferDelegate(self, queue:queue)
+            guard camera.canAddOutput(output) else { fail(); return }
+            camera.addOutput(output)
+            videoOutput = output
+            let metadata = AVCaptureMetadataOutput()
+            if camera.canAddOutput(metadata) {
+                camera.addOutput(metadata)
+                if metadata.availableMetadataObjectTypes.contains(.face) {
+                    metadata.setMetadataObjectsDelegate(self, queue:queue)
+                    metadata.metadataObjectTypes = [.face]
+                }
+            }
+            if let link = output.connection(with:.video), link.isVideoRotationAngleSupported(angle) {
+                link.videoRotationAngle = angle
+            }
+            guard !sender.cancelled else { return }
+            camera.startRunning()
+            guard camera.isRunning else { fail(); return }
+            DispatchQueue.main.async(execute:ready)
+        }
+    }
+
+    // Keep only transient bounds in output coordinates.
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        let sensor = sender.sensor
+        guard let videoOutput, let link = videoOutput.connection(with:.video), sensor.width > 0 else { return }
+        let boxes = objects.compactMap { object -> CGRect? in
+            guard object.type == .face, let rect = videoOutput.transformedMetadataObject(for:object, connection:link)?.bounds else { return nil }
+            if rect.maxX <= 1 && rect.maxY <= 1 { return rect }
+            return rect.applying(CGAffineTransform(scaleX:1/sensor.width,y:1/sensor.height))
+        }
+        sender.observe(boxes)
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if let image = CMSampleBufferGetImageBuffer(sample) { sender.encode(image,screen:false) }
+    }
+
+    func screen(_ sample: CMSampleBuffer) {
+        guard let image = CMSampleBufferGetImageBuffer(sample), slot.wait(timeout:.now()) == .success else { return }
+        let orientation = (CMGetAttachment(sample, key:RPVideoSampleOrientationKey as CFString,
+                                            attachmentModeOut:nil) as? NSNumber)?.intValue
+        let rotation: Int
+        switch orientation {
+        case 3: rotation = 180
+        case 6: rotation = 90
+        case 8: rotation = 270
+        default: rotation = 0
+        }
+        // Consume ReplayKit's pixel buffer before its capture callback returns.
+        defer { slot.signal() }
+        queue.sync {
+            sender.encode(image,rotation:rotation,screen:true,textPriority:textPriority)
+        }
+    }
+
+    func stop() {
+        sender.stop()
+        queue.async { [self] in
+            if camera.isRunning { camera.stopRunning() }
+        }
+    }
+}
+
+final class CallVideo: ObservableObject {
+    @Published private(set) var local: VideoKind = .off
+    @Published private(set) var selection = VideoSelection()
+    @Published private(set) var gallery = VideoGallery()
+    let player = GalleryPlayer()
+    var remote: VideoKind { selection.current?.kind ?? .off }
+    @Published private var viewingMode = VideoViewing.waiting
+    var viewing: Bool { viewingMode.active }
+    @Published private(set) var camera: AVCaptureSession?
+    @Published private(set) var picture: CGImage?
+    @Published private(set) var asking = false
+    @Published private(set) var front = true
+    @Published var problem: String?
+    var sharingChanged: ((Bool) -> Void)?
+    private var call = ""
+    private var budget = VideoBudget()
+    private var capture: VideoCapture?
+    private var startingScreen = false
+    private var screenOn = false
+    private var sendOff = false
+    private var decoder: VideoDecoder?
+    private let decode = DispatchQueue(label:"app.shenzhen.messenger.video.receive", qos:.userInitiated)
+    private var decoding = false
+    private var waitingForKey = false
+    private var lastRequest: TimeInterval = -.infinity
+    private var cameraRequest: UUID?
+    @Published private(set) var receivesVideo = false
+    @Published private(set) var canShare = false
+    @Published private(set) var paused = false
+    @Published private var support = VideoSupport()
+    private var sendFormat: VideoFormat?
+    private var receiveFormat: VideoFormat?
+    private var missedKeys = 0
+
+    func capabilities(_ fields: inout JSON, sending: Bool = true, receiving: Bool = true) {
+        var advertised = support
+        if !sending { advertised.send = [] }
+        if !receiving { advertised.receive = [] }
+        advertised.advertise(&fields)
+    }
+
+    /// Withdraw both directions while covered. The camera and ReplayKit
+    /// require a fresh user action on return. A manual Hide stays in effect.
+    func suspend(_ fields: inout JSON) {
+        capabilities(&fields,sending:false,receiving:false)
+        fields["video_kind"] = "off"
+        fields["video_gallery"] = false
+        sendOff = false
+    }
+
+    private func selectSender(_ codec: VideoFormat?) {
+        guard sendFormat != codec else { return }
+        sendFormat = codec
+        canShare = codec != nil
+        capture?.sender.select(codec)
+    }
+
+    private func selectReceiver(_ codec: VideoFormat?) {
+        guard receiveFormat != codec else { return }
+        receiveFormat = codec
+        receivesVideo = codec != nil
+        missedKeys = 0
+        if viewing && !gallery.supported {
+            picture = nil
+            decoder = codec == nil ? nil : VideoDecoder()
+            waitingForKey = codec != nil
+            decoding = false
+        }
+    }
+
+    private func failed(_ codec: VideoFormat, sending: Bool) {
+        support.failed(codec,sending:sending)
+        if sending {
+            selectSender(nil)
+            if support.send.isEmpty {
+                stop()
+                problem = "Camera and screen sharing aren’t available. Your voice call can continue."
+            }
+        } else {
+            selectReceiver(nil)
+            if support.receive.isEmpty {
+                resetView()
+                problem = "This device can’t display the incoming video."
+            }
+        }
+    }
+
+
+    // Called only after the voice call's peer, direct route and user acceptance are verified.
+    func receive(_ response: JSON, callID: String, sending: Bool = true, receiving: Bool = true) {
+        if call != callID {
+            clear()
+            call = callID
+            decode.async { [weak self] in
+                let formats = VideoSupport.probe()
+                DispatchQueue.main.async {
+                    guard let self, self.call == callID else { return }
+                    self.support = formats
+                }
+            }
+        }
+        let ready = response.flag("video_ready") && !response.flag("reconnecting")
+        var next = selection
+        let changed = next.update(response,ready:ready && receiving)
+        var updated = gallery
+        let reset = updated.update(response,selection:next,ready:ready && receiving)
+        let revoke = (updated.supported || gallery.supported) ? reset : changed
+        if viewing && revoke {
+            resetView()
+            updated.choose(.automatic)
+        }
+        if updated != gallery { gallery = updated }
+        if next != selection { selection = next }
+        guard ready else {
+            if receivesVideo || canShare || local != .off || asking {
+                stop()
+                resetView()
+                selectSender(nil)
+                selectReceiver(nil)
+            }
+            return
+        }
+        let sender = sending ? VideoFormat(rawValue:response.text("video_send_codec")) : nil
+        let receiver = receiving ? VideoFormat(rawValue:response.text("video_receive_codec")) : nil
+        if let sender, support.send.contains(sender) {
+            selectSender(sender)
+        } else {
+            selectSender(nil)
+            // Only wait for a downgrade if the helper is still reporting the failed codec.
+            if sender == nil && (local != .off || asking) { stop() }
+        }
+        if let receiver, support.receive.contains(receiver) {
+            selectReceiver(receiver)
+        } else {
+            selectReceiver(nil)
+            if receiver == nil && viewing && !gallery.supported { resetView() }
+        }
+        // Select the incoming direct feed or sole group presentation
+        // before processing its first keyframe. This never starts capture.
+        let allowed = receiving && !asking && !startingScreen && local != .screen
+            && (gallery.supported ? canViewGroup : receivesVideo)
+        let follow = viewingMode.following(selection, gallery:gallery, permitted:allowed)
+        if follow != viewingMode {
+            if follow == .automatic {
+                if gallery.supported { openGroup(.automatic) }
+                else if let source = selection.current { open(source, mode:.automatic) }
+            } else { resetView() }
+        }
+        budget = VideoBudget(response)
+        if paused != budget.paused { paused = budget.paused }
+        capture?.sender.feedback(budget)
+        if gallery.supported {
+            guard viewing, local != .screen else { return }
+            player.receive(response,gallery:gallery,formats:support.receive) { [weak self] codec in
+                guard let self, self.viewing else { return }
+                self.failed(codec,sending:false)
+            }
+            return
+        }
+        guard viewing, let decoder, remote != .off, local != .screen,
+              let packet = VideoPacket(frame:response), packet.codec == receiveFormat else { return }
+        guard !decoding else { waitingForKey = true; return }
+        if waitingForKey && !packet.key { return }
+        decoding = true
+        waitingForKey = false
+        decode.async { [weak self] in
+            let image = decoder.decode(packet)
+            DispatchQueue.main.async {
+                guard let self, self.decoder === decoder && self.viewing else { return }
+                self.decoding = false
+                if let image {
+                    self.picture = image
+                    self.missedKeys = 0
+                } else {
+                    self.waitingForKey = true
+                    if packet.key {
+                        self.missedKeys += 1
+                        if self.missedKeys >= 2 { self.failed(packet.codec,sending:false) }
+                    }
+                }
+            }
+        }
+    }
+
+    func poll(_ fields: inout JSON, callID: String) {
+        guard callID == call, !call.isEmpty else { return }
+        selection.attach(to:&fields)
+        gallery.attach(to:&fields,viewing:viewing)
+        if sendOff {
+            fields["video_kind"] = "off"
+            sendOff = false
+        } else if local != .off, let frame = capture?.sender.take(), frame.codec == sendFormat {
+            frame.attach(to:&fields, kind:local)
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if (waitingForKey || player.needsKey) && viewing && now - lastRequest >= (gallery.supported ? 1.0 : 0.35) {
+            fields["video_request_idr"] = true
+            lastRequest = now
+        }
+    }
+
+    var canViewGroup: Bool {
+        gallery.supported && !gallery.catalog.isEmpty && !support.receive.isEmpty
+    }
+
+    func viewGroup() { openGroup(.requested) }
+
+    private func openGroup(_ mode: VideoViewing) {
+        guard !call.isEmpty, canViewGroup, !asking, local != .screen else { return }
+        lastRequest = -.infinity
+        player.display(gallery.visible)
+        viewingMode = mode
+    }
+
+    func layout(_ mode: VideoGallery.Layout) {
+        guard viewing && gallery.supported && gallery.layout != mode else { return }
+        gallery.choose(mode)
+        guard gallery.layout == mode else { return }
+        viewingMode = .requested
+        player.display(gallery.visible)
+        lastRequest = -.infinity
+    }
+
+    func focus(_ id: String) {
+        guard !gallery.supported else { return }
+        var next = selection
+        guard next.select(id) else { return }
+        resetView()
+        selection = next
+    }
+
+    func view(_ expected: VideoSource) { open(expected, mode:.requested) }
+
+    private func open(_ expected: VideoSource, mode: VideoViewing) {
+        guard !call.isEmpty, !gallery.supported, receivesVideo, selection.current == expected, local != .screen, !asking else { return }
+        lastRequest = -.infinity
+        decoder = VideoDecoder()
+        waitingForKey = true
+        viewingMode = mode
+    }
+
+    func hide() {
+        viewingMode = .hidden
+        resetView()
+    }
+
+    func resetView() {
+        player.display([])
+        if gallery.supported { gallery.choose(.automatic) }
+        picture = nil
+        decoder = nil
+        decoding = false
+        waitingForKey = false
+        if viewingMode != .hidden { viewingMode = .waiting }
+    }
+
+    private func source() -> VideoCapture {
+        let input = VideoCapture()
+        capture = input
+        input.sender.select(sendFormat)
+        input.sender.feedback(budget)
+        input.sender.failure = { [weak self, weak input] codec in
+            guard let self, let input, self.capture === input, self.sendFormat == codec else { return }
+            self.failed(codec,sending:true)
+        }
+        input.failure = { [weak self, weak input] in
+            guard let self, let input, self.capture === input else { return }
+            self.stop()
+            self.problem = "Video isn’t available. Your voice call can continue."
+        }
+        return input
+    }
+
+    private func canStart() -> Bool {
+        guard !call.isEmpty && !asking && !startingScreen && local == .off else { return false }
+        guard canShare else { problem = "This connection does not support video."; return false }
+        problem = nil
+        return true
+    }
+
+    func startCamera(front useFront: Bool = true) {
+        guard canStart() else { return }
+        front = useFront
+        let request = UUID()
+        cameraRequest = request
+        asking = true
+        AVCaptureDevice.requestAccess(for:.video) { [weak self] allowed in
+            DispatchQueue.main.async {
+                guard let self, self.cameraRequest == request else { return }
+                self.cameraRequest = nil
+                self.asking = false
+                guard allowed else { self.problem = "Allow camera access for SZ Chat in Settings to share video."; return }
+                let input = self.source()
+                let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+                let angle: CGFloat
+                switch scene?.interfaceOrientation {
+                case .landscapeLeft: angle = useFront ? 0 : 180
+                case .landscapeRight: angle = useFront ? 180 : 0
+                case .portraitUpsideDown: angle = 270
+                default: angle = 90
+                }
+                self.local = .camera
+                input.startCamera(front:useFront, angle:angle) { [weak self, weak input] in
+                    guard let self, let input, self.capture === input else { return }
+                    self.camera = input.camera
+                }
+            }
+        }
+    }
+
+    func flip() {
+        guard local == .camera else { return }
+        stop()
+        startCamera(front:!front)
+    }
+
+    /// ReplayKit is intentionally app-only. No broadcast extension, clip, external preview or audio capture consumer.
+    func setTextPriority(_ enabled: Bool) {
+        guard local == .screen else { return }
+        capture?.setTextPriority(enabled)
+    }
+
+    func startScreen(textPriority: Bool = true) {
+        guard canStart() else { return }
+        let recorder = RPScreenRecorder.shared()
+        guard recorder.isAvailable, !recorder.isRecording else {
+            problem = "Screen sharing is unavailable right now."
+            return
+        }
+        resetView()
+        let input = source()
+        asking = true
+        startingScreen = true
+        input.setTextPriority(textPriority)
+        recorder.isMicrophoneEnabled = false
+        recorder.isCameraEnabled = false
+        recorder.startCapture(handler:{ [weak input] sample, type, error in
+            if error != nil { DispatchQueue.main.async { input?.failure?() }; return }
+            if type == .video { input?.screen(sample) }
+        }, completionHandler:{ [weak self, weak input] error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.startingScreen = false
+                guard let input, self.capture === input else {
+                    if error == nil { recorder.stopCapture(handler:nil) }
+                    return
+                }
+                self.asking = false
+                guard error == nil else {
+                    self.stop()
+                    self.problem = "Screen sharing did not start."
+                    return
+                }
+                self.screenOn = true
+                self.local = .screen
+                self.sharingChanged?(true)
+            }
+        })
+    }
+
+    func stop() {
+        cameraRequest = nil
+        asking = false
+        capture?.stop()
+        capture = nil
+        camera = nil
+        if screenOn {
+            screenOn = false
+            RPScreenRecorder.shared().stopCapture(handler:nil)
+            sharingChanged?(false)
+        }
+        if local != .off { sendOff = true }
+        local = .off
+    }
+
+    func clear() {
+        stop()
+        resetView()
+        viewingMode = .waiting
+        selection = VideoSelection()
+        gallery = VideoGallery()
+        sendOff = false
+        problem = nil
+        call = ""
+        budget = VideoBudget()
+        paused = false
+        support = VideoSupport()
+        selectSender(nil)
+        selectReceiver(nil)
+    }
+}

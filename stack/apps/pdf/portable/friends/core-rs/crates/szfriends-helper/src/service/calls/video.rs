@@ -15,6 +15,11 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use tx::Tx;
 
+// Optional per-call capability. Older helpers ignore unknown steps and
+// continue receiving the original 560-byte stream fragments.
+pub(super) const RADIO_CAP: u8 = 31;
+const RADIO_SHORT: usize = 224;
+const SHORT_INDEX: u16 = 0x8000;
 pub(super) const HOLD: u8 = 30;
 pub(super) const FRAME: u8 = 7;
 pub(super) const REPORT: u8 = 8;
@@ -26,8 +31,25 @@ const HEADER: usize = 16;
 const DATAGRAM: usize = 1100; // 1100 + 16 header + 25 authenticated path overhead < 1200
 const STREAM: usize = 560; // also fits the original 600-byte CALL field
 const DEADLINE: Duration = Duration::from_millis(300);
+const NARROW_IP_DEADLINE: Duration = Duration::from_millis(600);
+const NARROW_IP_MAX: usize = 3 * DATAGRAM;
+// One 2,240-byte radio key can take four paced writes. Only assembly
+// gets this grace. Completed pictures still expire after 300 ms in the UI queue.
+const RADIO_DEADLINE: Duration = Duration::from_millis(1200);
 const IDLE: Duration = Duration::from_millis(4200);
 const MAX_STREAM: usize = 8 * STREAM * 10;
+
+fn assembly_deadline(radio: bool, bytes: usize) -> Duration {
+    if radio {
+        RADIO_DEADLINE
+    } else if bytes <= NARROW_IP_MAX {
+        // A paced compact key can take about 270 ms before writer contention
+        // or network jitter. Preserve it while bounding repair latency.
+        NARROW_IP_DEADLINE
+    } else {
+        DEADLINE
+    }
+}
 
 fn kind(type_id: u8) -> &'static str {
     match type_id {
@@ -53,14 +75,18 @@ struct Picture {
     bytes: Vec<u8>,
 }
 impl Picture {
+    #[cfg(test)]
     fn fragment(&self, index: usize, udp: bool) -> Vec<u8> {
-        let stride = size(udp);
+        self.fragment_at(index, size(udp))
+    }
+    fn fragment_at(&self, index: usize, stride: usize) -> Vec<u8> {
         let start = index * stride;
         let end = (start + stride).min(self.bytes.len());
         let mut data = Vec::with_capacity(HEADER + end - start);
         data.extend_from_slice(&self.seq.to_be_bytes());
         data.extend_from_slice(&(self.bytes.len() as u32).to_be_bytes());
-        data.extend_from_slice(&(index as u16).to_be_bytes());
+        let marker = if stride == RADIO_SHORT { SHORT_INDEX } else { 0 };
+        data.extend_from_slice(&((index as u16) | marker).to_be_bytes());
         data.push(self.kind);
         data.push(self.rotation);
         if let Some(meta) = self.meta {
@@ -71,6 +97,7 @@ impl Picture {
     }
 }
 struct Batch {
+    stride: usize,
     image: Picture,
     udp: bool,
     have: Vec<bool>,
@@ -78,6 +105,8 @@ struct Batch {
 }
 #[derive(Default)]
 struct Rx {
+    radio: bool,
+    short_ok: bool,
     expected: Option<Codec>,
     format: Option<Format>,
     floor: u64,
@@ -135,7 +164,9 @@ impl Rx {
         self.ready.clear();
     }
     fn expire(&mut self) {
-        if self.batch.as_ref().is_some_and(|b| b.image.at.elapsed() >= DEADLINE) {
+        if self.batch.as_ref().is_some_and(|b| {
+            b.image.at.elapsed() >= assembly_deadline(self.radio, b.image.bytes.len())
+        }) {
             self.discard();
         }
         if self.ready.front().is_some_and(|(image, _)| image.at.elapsed() >= DEADLINE) {
@@ -149,9 +180,8 @@ impl Rx {
         }
     }
     fn receive(&mut self, data: &[u8], udp: bool) {
-        let stride = size(udp);
         let header = HEADER + if self.expected.is_some() { 5 } else { 0 };
-        if !(header + 1..=header + stride).contains(&data.len()) {
+        if !(header + 1..=header + size(udp)).contains(&data.len()) {
             return;
         }
         let meta = match self.expected {
@@ -163,7 +193,16 @@ impl Rx {
         };
         let seq = u64::from_be_bytes(data[..8].try_into().unwrap());
         let total = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
-        let index = u16::from_be_bytes(data[12..14].try_into().unwrap()) as usize;
+        let raw_index = u16::from_be_bytes(data[12..14].try_into().unwrap());
+        let stride = if raw_index & SHORT_INDEX != 0 {
+            if udp || !self.radio || !self.short_ok || self.expected.is_none() {
+                return;
+            }
+            RADIO_SHORT
+        } else {
+            size(udp)
+        };
+        let index = usize::from(raw_index & !SHORT_INDEX);
         let (kind, rotation) = (data[14], data[15]);
         let start = index * stride;
         if !(1..=MAX).contains(&total)
@@ -189,10 +228,11 @@ impl Rx {
             }
             let n = total.div_ceil(stride);
             let image = Picture { meta, seq, kind, rotation, at: Instant::now(), bytes: vec![0; total] };
-            self.batch = Some(Batch { image, udp, have: vec![false; n], left: n });
+            self.batch = Some(Batch { stride, image, udp, have: vec![false; n], left: n });
         }
         let b = self.batch.as_mut().unwrap();
-        if b.udp != udp
+        if b.stride != stride
+            || b.udp != udp
             || b.image.meta != meta
             || b.image.kind != kind
             || b.image.rotation != rotation
@@ -214,7 +254,10 @@ impl Rx {
         if b.left != 0 {
             return;
         }
-        let image = self.batch.take().unwrap().image;
+        let mut image = self.batch.take().unwrap().image;
+        if assembly_deadline(self.radio, total) != DEADLINE {
+            image.at = Instant::now();
+        }
         self.floor = seq;
         let Some(format) = Format::validate(self.expected.unwrap_or(Codec::Avc), &image.bytes, self.format)
             .filter(|f| image.meta.is_none_or(|m| m == *f))
@@ -308,11 +351,7 @@ impl Video {
     }
 
     pub(super) fn switch_to_stream(&mut self) {
-        // Keep the call, publisher and monotonic sequence. Drop incomplete
-        // UDP fragments and request a new key at a conservative stream rate.
-        self.tx.reset();
-        self.tx.rate.tile_budget(256);
-        self.tx.need = self.tx.source != 0;
+        self.tx.fallback_to_stream();
     }
 
     pub(super) fn audio_pressure(&mut self, loss: u8) {
@@ -347,6 +386,7 @@ impl Video {
     }
     pub fn receive(&mut self, step: u8, data: &[u8], udp: bool) {
         match step {
+            RADIO_CAP if !udp && data == [1] => self.tx.short_ok = true,
             TILE | 28 | 29 => self.gallery_receive(step, data, udp),
             FRAME | FRAME2
                 if self.receive_codec.is_some() && self.tx.ready() && (step == FRAME2) == self.tx.wire_v2 =>
@@ -406,6 +446,7 @@ impl Video {
         }
         self.select();
         let Self { rx, tx, .. } = self;
+        rx.radio = self.radio;
         if let Some(seq) = self.barrier.take() {
             send(false, OFF, seq.to_be_bytes().to_vec());
         }
@@ -425,6 +466,7 @@ impl Video {
         if !udp {
             let active = tx.source != 0 || matches!(v["video_kind"].as_str(), Some("camera" | "screen"));
             tx.rate.stream(self.radio, self.constrained, active);
+            tx.rate.share_radio(self.radio && rx.source != 0);
         }
         if let Some(through) = tx.input(v, udp) {
             send(false, OFF, through.to_be_bytes().to_vec());
@@ -441,6 +483,9 @@ impl Video {
         }
         let step = if tx.wire_v2 { FRAME2 } else { FRAME };
         tx.pump(|direct, bytes| send(direct, step, bytes));
+        if let Some(bytes) = tx.rate.radio_limit() {
+            out["video_frame_bytes"] = json!(bytes);
+        }
         out["video_paused"] = json!(tx.rate.paused());
         out["video_probing"] = json!(tx.rate.probing());
         out["video_request_idr"] = json!(tx.need && tx.selected.is_some() && !tx.rate.paused());
@@ -491,14 +536,26 @@ impl State {
         let udp = call.udp.as_ref().is_some_and(udp::Path::ready);
         let mut video = std::mem::take(&mut call.video);
         video.radio = call.route == "bluetooth";
+        if video.radio && !video.rx.short_ok && v["video_ready"] == true {
+            video.rx.short_ok = self.video_control(call, RADIO_CAP, vec![1]);
+        }
         video.constrained = call.media.as_ref().is_some_and(|m| m.constrained());
+        let video_radio = video.radio;
+        let writer_busy = video_radio && self.audio_backlog(call.link) >= 192;
+        video.tx.sample_writer(writer_busy);
         video.poll(v, out, udp, |direct, step, bytes| {
             if direct {
                 call.udp.as_mut().is_some_and(|path| path.video(&bytes, step == FRAME2))
+            } else if video_radio && matches!(step, FRAME | FRAME2) && self.audio_backlog(call.link) >= 192 {
+                false
             } else {
                 self.video_control(call, step, bytes)
             }
         });
+        if let Some(m) = &mut call.media {
+            let budget = (video.tx.source != 0).then(|| video.tx.kbps(udp));
+            m.set_video_budget(budget, video.rx.source != 0);
+        }
         if !call.conference {
             if let Some(data) = video.hold_notice() {
                 self.video_control(call, HOLD, data);

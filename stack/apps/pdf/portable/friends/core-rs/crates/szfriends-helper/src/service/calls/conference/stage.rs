@@ -166,6 +166,7 @@ impl Room {
         };
         let mut need_key = HashSet::new();
         let mut host_rate = 0;
+        let mut radio_limit = None;
         let mut host_need = false;
         let mut host_viewers = 0;
         let mut probing = true;
@@ -300,6 +301,9 @@ impl Room {
             } else if result["video_send_codec"] == name(encoder) && encoder != 0 {
                 host_viewers += 1;
                 if result["video_paused"] != true {
+                    if let Some(bytes) = result["video_frame_bytes"].as_u64() {
+                        radio_limit = Some(radio_limit.map_or(bytes, |cap: u64| cap.min(bytes)));
+                    }
                     host_rate = host_rate.max(result["video_kbps"].as_u64().unwrap_or(96));
                     host_need |= result["video_request_idr"] == true;
                     probing &= result["video_probing"] == true;
@@ -331,7 +335,10 @@ impl Room {
             out["video_kind"] = json!("off");
         }
         let requested = budgets.get(&stage.id(1)).copied().unwrap_or(u32::MAX);
-        let available = if host_viewers == 0 { 480 } else { host_rate.max(96) };
+        let available = if host_viewers == 0 { 480 } else { host_rate.max(12) };
+        if let Some(bytes) = radio_limit {
+            out["video_frame_bytes"] = json!(bytes);
+        }
         out["video_kbps"] = json!(available.min(u64::from(requested)));
         out["video_paused"] = json!(host_viewers > 0 && host_rate == 0);
         out["video_probing"] = json!(host_rate > 0 && probing);

@@ -33,6 +33,11 @@ class RoutePreviewTest : Instrumentation() {
     private var notificationsOnly = false
     private var composerOnly = false
     private var routesOnly = false
+    private var bluetoothVideoOnly = false
+    private var callVideoOnly = false
+    private var cameraPreviewOnly = false
+    private var callGalleryOnly = false
+    private var settingsOnly = false
     private lateinit var screen: MainActivity
     private fun saveAppearance(name: String) {
         check(find("Color theme") != null)
@@ -55,6 +60,11 @@ class RoutePreviewTest : Instrumentation() {
         notificationsOnly = arguments?.getString("notifications") == "true"
         composerOnly = arguments?.getString("composer") == "true"
         routesOnly = arguments?.getString("routes") == "true"
+        bluetoothVideoOnly = arguments?.getString("bluetoothVideo") == "true"
+        callVideoOnly = arguments?.getString("callVideo") == "true"
+        cameraPreviewOnly = arguments?.getString("cameraPreview") == "true"
+        settingsOnly = arguments?.getString("settings") == "true"
+        callGalleryOnly = arguments?.getString("callGallery") == "true"
         start()
     }
 
@@ -130,7 +140,7 @@ class RoutePreviewTest : Instrumentation() {
         }
     }
 
-    private fun checkChatControls() {
+    private fun checkChatControls(incomingVideoOnly: Boolean = false, galleryOnly: Boolean = false) {
         val calls = CallFixture()
         // Permit the test emulator's AVC decoder for the generated color bars.
         fun makeVideo(full: Boolean) = CallVideo(targetContext, { error(it) }, {}, conferenceMedia = full) {
@@ -208,13 +218,16 @@ class RoutePreviewTest : Instrumentation() {
             check(video.remoteShape == VideoShape(320, 240, 90)) { "Synthetic AVC decode failed: " + video.remoteShape }
         }
         offer("camera")
-        SystemClock.sleep(500)
-        assertHidden()
-        saveScreen("call-video-offer")
-        navigate("View incoming video", "Hide video")
-        decode("camera")
+        decode("camera") // No View tap or local camera consent.
+        check(video.source == Source.Off)
+        check(find("Hide video") != null)
         navigate("Hide video", "View incoming video")
         offer("camera")
+        waitForIdleSync()
+        assertHidden()
+        offer("off")
+        offer("camera")
+        waitForIdleSync()
         assertHidden()
         offer("screen")
         decode("screen") // No View tap. Confirm rendering and recovery on the same source.
@@ -257,6 +270,7 @@ class RoutePreviewTest : Instrumentation() {
         check(video.remote == Source.Off && calls.call?.phase == Phase.Active)
         navigate("End call", "Call ended")
         check(calls.call == null)
+        if (incomingVideoOnly) return
         runOnMainSync { calls.dial() }
         waitForIdleSync()
         SystemClock.sleep(250)
@@ -414,11 +428,28 @@ class RoutePreviewTest : Instrumentation() {
         navigate("View group video", "Grid")
         galleryRender(both)
         runOnMainSync {
+            calls.call = checkNotNull(calls.call).copy(continuing = true, reconnecting = true)
             room.receive(JSONObject().put("reconnecting", true))
             check(room.gallery == null && !JSONObject().also(room::append).has("video_gallery"))
         }
         cleared()
+        // Both layouts expose "Leave call". Wait for the regular call
+        // surface's reconnect status so accessibility cannot click the
+        // gallery button that Compose is about to remove.
+        val reconnectStatus = "Waiting for a direct connection…"
+        val reconnectDeadline = SystemClock.elapsedRealtime() + 4000
+        do {
+            if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+            if (find(reconnectStatus, exact = true) != null && find("Grid", exact = true) == null) break
+            check(SystemClock.elapsedRealtime() < reconnectDeadline) { "Gallery did not return to the reconnecting call controls" }
+            SystemClock.sleep(32)
+        } while (true)
         navigate("Leave call", "Call ended")
+        check(calls.call == null)
+        if (galleryOnly) {
+            runOnMainSync { room.close() }
+            return
+        }
         runOnMainSync {
             room.close()
             calls.conference(true, true)
@@ -623,6 +654,16 @@ class RoutePreviewTest : Instrumentation() {
     }
 
     override fun onStart() {
+        if (bluetoothVideoOnly) {
+            val result = runCatching {
+                check(Settings.Global.getInt(targetContext.contentResolver, Settings.Global.AIRPLANE_MODE_ON) == 1)
+                runBluetoothCodecTest()
+            }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("stream", result.getOrNull() ?: result.exceptionOrNull()?.stackTraceToString())
+            })
+            return
+        }
         val result = runCatching {
             check(Settings.Global.getInt(targetContext.contentResolver, Settings.Global.AIRPLANE_MODE_ON) == 1)
             targetContext.getSharedPreferences("appearance", 0).edit().clear().apply()
@@ -640,12 +681,38 @@ class RoutePreviewTest : Instrumentation() {
                 runComposerProbe(activity, ::saveScreen)
                 return@runCatching
             }
+            if (cameraPreviewOnly) {
+                checkCameraPreview(activity)
+                return@runCatching
+            }
+            if (callVideoOnly || callGalleryOnly) {
+                checkChatControls(incomingVideoOnly = !callGalleryOnly, galleryOnly = callGalleryOnly)
+                return@runCatching
+            }
             val started = SystemClock.elapsedRealtime()
             while (!FriendsHost.ready.value && SystemClock.elapsedRealtime() - started < 5000) SystemClock.sleep(50)
             check(FriendsHost.ready.value)
             check(FriendsHome.isolated(targetContext))
             check(FriendsHome.role(targetContext) == FriendsHome.Role.Standalone)
             check(SZFriends.role() == "standalone")
+            if (settingsOnly) {
+                navigate("Settings", "My QR code")
+                saveScreen("settings")
+                navigate("Edit profile", "Display name")
+                saveScreen("profile")
+                navigate("Devices", "Rename")
+                saveScreen("devices")
+                navigate("Back", "Display name")
+                navigate("Back", "My QR code")
+                navigate("Notifications and sounds", "Background calls")
+                saveScreen("alerts")
+                navigate("Back", "My QR code")
+                navigate("Data and storage", "Delete history")
+                saveScreen("storage")
+                navigate("Back", "My QR code")
+                navigate("Back", "New message")
+                return@runCatching
+            }
             if (!notificationsOnly) verifyOfflineNative()
             if (!notificationsOnly) runVideoFilterTest()
             check(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
@@ -779,7 +846,16 @@ class RoutePreviewTest : Instrumentation() {
             if (hold) SystemClock.sleep(7000)
         }
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
-            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: if (notificationsOnly) "Private message and call notification checks passed" else if (routesOnly) "LAN, direct internet and Bluetooth glyph pixels verified for carrying, idle and discovered routes" else if (composerOnly) "Composer focus, keyboard, rapid sends and delayed messages verified" else "Private handoffs, notifications, encrypted drafts, theme controls, navigation, Nearby request controls, group and call UI fixtures, AVC decoding, per-source viewing consent, video controls and six routes, native call idle and native groups verified")
+            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: when {
+                settingsOnly -> "Native account screens, nested device navigation and Back verified"
+                notificationsOnly -> "Private message and call notification checks passed"
+                routesOnly -> "LAN, direct internet and Bluetooth glyph pixels verified for carrying, idle and discovered routes"
+                composerOnly -> "Composer focus, keyboard, rapid sends and delayed messages verified"
+                callGalleryOnly -> "Gallery reconnect returned to call controls and Leave call ended the call"
+                callVideoOnly -> "Incoming camera and screen opened in visible calls, honored Hide, and left local capture off"
+                cameraPreviewOnly -> "Synthetic Camera2 preview streamed through both lenses and all four display rotations"
+                else -> "Private handoffs, notifications, encrypted drafts, theme controls, navigation, Nearby request controls, group and call UI fixtures, AVC decoding, video controls and six routes, native call idle and native groups verified"
+            })
         })
     }
 }

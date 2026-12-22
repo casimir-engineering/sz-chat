@@ -116,9 +116,10 @@ public final class DesktopMedia: NSObject {
             response.flag("conference_media") && response.flag("conference") && !response.flag("reconnecting")
         let changed = selection.update(response,ready:receive != nil)
         if changed && !group { setViewing(false) }
-        // The very first screen frame may arrive with the offer. Open its
+        // The very first video frame may arrive with the offer. Open its
         // decoder after selection, before consuming this same keyframe.
-        let present = response.flag("desktop_auto_screen") && remote == .screen && screen == nil
+        let eligible = remote == .screen || (remote == .camera && !response.flag("conference"))
+        let present = response.flag("desktop_auto_view") && eligible && screen == nil
         let opening = present && !viewing
         if opening { viewing = true }
         if changed || opening || format != receiver {

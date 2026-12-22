@@ -1,0 +1,198 @@
+import SwiftUI
+import AVFoundation
+
+/// During app sharing, only the persistent control bar intercepts touches. The underlying
+/// app remains interactive, including navigation, while screen sharing is active.
+final class CallWindow: UIWindow {
+    var sharing = false {
+        didSet { accessibilityViewIsModal = !sharing }
+    }
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard sharing else { return super.point(inside:point, with:event) }
+        let bar = CGRect(x:bounds.midX - 165, y:safeAreaInsets.top + 54, width:330, height:64)
+        return bar.contains(point)
+    }
+}
+
+private final class PreviewSurface: UIView {
+    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+}
+
+struct LocalCamera: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    func makeUIView(context: Context) -> UIView {
+        let surface = PreviewSurface()
+        (surface.layer as? AVCaptureVideoPreviewLayer)?.videoGravity = .resizeAspectFill
+        return surface
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        (view.layer as? AVCaptureVideoPreviewLayer)?.session = session
+    }
+}
+
+struct VideoStage: View {
+    @ObservedObject var video: CallVideo
+    var clean = false
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if video.viewing && video.gallery.supported {
+                GalleryStage(video:video,player:video.player,clean:clean)
+            } else if video.viewing {
+                if let picture = video.picture {
+                    Image(decorative:picture, scale:1).resizable().scaledToFit()
+                        .accessibilityLabel(video.remote == .screen ? "Shared screen" : "Incoming camera")
+                } else {
+                    Label("Waiting for video…", systemImage:"video").foregroundStyle(.white)
+                }
+            }
+            if let camera = video.camera, !video.viewing || (!clean && !video.gallery.supported) {
+                if video.viewing {
+                    LocalCamera(session:camera).frame(width:96,height:140)
+                        .clipShape(RoundedRectangle(cornerRadius:14))
+                        .padding(8).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottomTrailing)
+                } else { LocalCamera(session:camera) }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius:clean ? 0 : 18))
+        .overlay(alignment:.topTrailing) {
+            if !clean && video.viewing && !video.gallery.supported {
+                Button { video.hide() } label: {
+                    Label("Hide video", systemImage:"eye.slash").padding(9).background(.black.opacity(0.7), in:Capsule())
+                }
+                .font(.caption.bold()).padding(8)
+            }
+        }
+    }
+}
+
+struct VideoControls: View {
+    @ObservedObject var video: CallVideo
+    let name: String
+    let canPublish: Bool
+    let conference: Bool
+    @AppStorage("screenTextPriority") private var textPriority = true
+    @State private var confirmScreen = false
+    @State private var confirmCamera = false
+
+    var body: some View {
+        VStack(spacing:10) {
+            if video.canViewGroup && !video.viewing {
+                VStack(spacing:4) {
+                    Button { video.viewGroup() } label: {
+                        Label("View group video",systemImage:"square.grid.2x2.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(video.asking)
+                    Text("Includes new cameras and shared screens in this call.")
+                        .font(.caption).foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            if !video.gallery.supported && video.selection.multiple && !video.selection.choices.isEmpty {
+                Menu {
+                    Button { video.focus("") } label: {
+                        Label("Automatic",systemImage:video.selection.focus.isEmpty ? "checkmark" : "arrow.triangle.2.circlepath")
+                    }
+                    ForEach(video.selection.choices) { item in
+                        Button { video.focus(item.id) } label: {
+                            Label(item.label,systemImage:video.selection.focus == item.id
+                                  ? "checkmark" : item.kind == .screen ? "rectangle.on.rectangle" : "video.fill")
+                        }
+                    }
+                } label: {
+                    HStack(spacing:6) {
+                        Image(systemName:"person.2.fill")
+                        Text(verbatim:video.selection.current?.label ?? "Choose video").lineLimit(1)
+                        Image(systemName:"chevron.up.chevron.down").font(.caption)
+                    }
+                }
+                .accessibilityHint("Choose whose video to view")
+            }
+            if let source = video.selection.current, !video.gallery.supported && video.receivesVideo && !video.viewing {
+                Button { video.view(source) } label: {
+                    Label(source.kind == .screen ? "View shared screen" : "View camera",
+                          systemImage:source.kind == .screen ? "rectangle.on.rectangle" : "video.fill")
+                }
+                .accessibilityHint(Text(verbatim:source.label))
+                .buttonStyle(.borderedProminent)
+                .disabled(video.asking)
+            }
+            if video.paused && video.local == .camera {
+                Label("Video paused · Voice continues",systemImage:"wifi.exclamationmark")
+                    .font(.footnote).accessibilityAddTraits(.updatesFrequently)
+            }
+            if let problem = video.problem { Text(problem).font(.footnote).multilineTextAlignment(.center) }
+            if canPublish {
+                HStack(spacing:12) {
+                    if video.local == .camera {
+                        Button { video.stop() } label: { Label("Stop video", systemImage:"video.slash.fill") }.tint(.red)
+                        Button { video.flip() } label: { Label("Flip", systemImage:"camera.rotate.fill") }
+                    } else {
+                        Button { confirmCamera = true } label: { Label("Camera", systemImage:"video.fill") }
+                        Button { confirmScreen = true } label: { Label("Share screen", systemImage:"rectangle.on.rectangle") }
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .disabled(video.asking || (!video.canShare && video.local == .off))
+            }
+        }
+        .alert("Share camera with " + name + "?", isPresented:$confirmCamera) {
+            Button("Start video") { video.startCamera() }
+            Button("Cancel", role:.cancel) {}
+        } message: {
+            if conference { Text("Everyone in this call can view your camera, including people who join later.") }
+            else { Text("Your front camera will turn on. You can flip cameras or stop video during the call.") }
+        }
+        .alert("Share SZ Chat with " + name + "?", isPresented:$confirmScreen) {
+            Button("Share SZ Chat") { video.startScreen(textPriority:textPriority) }
+            Button("Cancel", role:.cancel) {}
+        } message: {
+            if conference { Text("Everyone in this call can see the chats and files you open in SZ Chat, including people who join later. Other apps and app audio are excluded.") }
+            else { Text("They’ll see the chats and files you open in SZ Chat. Other apps and app audio are excluded.") }
+        }
+    }
+}
+
+struct ScreenBar: View {
+    @ObservedObject var phone: DirectCalls
+    @ObservedObject var video: CallVideo
+    @AppStorage("screenTextPriority") private var textPriority = true
+
+    var body: some View {
+        HStack(spacing:6) {
+            Button { phone.video.stop() } label: {
+                VStack(spacing:1) {
+                    Label("Stop sharing", systemImage:"stop.circle.fill").font(.subheadline.bold())
+                    if video.paused { Text("Sharing paused").font(.caption2) }
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.75)
+            Toggle(isOn:$textPriority) {
+                Text("Text priority").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                    .padding(.horizontal,7).frame(height:34)
+                    .foregroundStyle(textPriority ? Color(uiColor:UIColor(rgb:0x941327)) : .white)
+                    .background(textPriority ? Color.white : Color.white.opacity(0.14), in:Capsule())
+                    .frame(height:44)
+            }
+            .toggleStyle(.button).buttonStyle(.plain)
+            .accessibilityHint("Keep text clearer when bandwidth is low")
+            .onChange(of:textPriority) { _, enabled in video.setTextPriority(enabled) }
+            Button { phone.mute() } label: {
+                Image(systemName:phone.muted ? "mic.slash.fill" : "mic.fill").frame(width:36,height:40)
+            }.accessibilityLabel(phone.muted ? "Unmute" : "Mute")
+            Button { phone.end() } label: {
+                Image(systemName:"phone.down.fill").frame(width:36,height:40)
+            }.accessibilityLabel(phone.current.conference ? "Leave call" : "End call")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal,12).frame(maxWidth:330).frame(height:48)
+        .background(Color(uiColor:UIColor(rgb:0xaf172e)),in:Capsule())
+        .padding(.top,60)
+        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+    }
+}

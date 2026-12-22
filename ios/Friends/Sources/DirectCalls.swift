@@ -1,0 +1,602 @@
+import AVFoundation
+import SwiftUI
+
+/// All helper events and lifecycle changes are serialized by the app's main queue.
+/// An invite never authorizes microphone access. Consent is bound to both person and call.
+final class DirectCalls: ObservableObject {
+    static let shared = DirectCalls()
+    private var core: Friends { Friends.shared }
+    @Published private(set) var current = CallState()
+    @Published private(set) var covered = true
+    @Published private(set) var muted = false
+    @Published private(set) var speaker = false
+    @Published private(set) var busy = false
+    @Published private(set) var since = Date()
+    @Published var problem: String?
+    private var enabled = false
+    private var permissionPrompt = false
+    private var afterPrompt: (() -> Void)?
+    private var deadline: TimeInterval?
+    private var token = UUID()
+    private var authorized: (person:String, id:String, group:String, host:Bool)?
+    private var audio: CallAudio?
+    let video = CallVideo()
+    private var panel: CallWindow?
+    private var scheduled: DispatchWorkItem?
+    private var watchdog: DispatchWorkItem?
+    private lazy var system = CallSystem(self)
+    private var observations: [NSObjectProtocol] = []
+    private var background = false
+    private var helperAwake: Bool?
+    private var interrupted = false
+    private var audioRecovery: DispatchWorkItem?
+    private var audioRetries = 0
+    private var audioCheck: TimeInterval = 0
+    private var stalls = 0
+    private var lastStall: TimeInterval = -.infinity
+    private var callTask = UIBackgroundTaskIdentifier.invalid
+    private var ringInBackground: Bool {
+        UserDefaults.standard.object(forKey:"backgroundCallRinging") as? Bool ?? true
+    }
+
+    private init() {
+        video.sharingChanged = { [weak self] sharing in self?.panel?.sharing = sharing }
+        let events: [Notification.Name] = [
+            AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
+            AVAudioSession.mediaServicesWereResetNotification, .AVAudioEngineConfigurationChange
+        ]
+        observations = events.map { name in
+            NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] note in
+                self?.audioEvent(note)
+            }
+        }
+    }
+
+    // CallKit handles ringing when the app can receive an invite. A suspended
+    // or terminated process still requires a VoIP push to wake it. No silent
+    // audio, permanent background tasks or unapproved capture for keepalive.
+    func lifecycle(_ phase: ScenePhase) {
+        covered = phase != .active
+        if covered && video.viewing { video.resetView() }
+        if phase != .inactive { background = phase == .background }
+        if background { video.stop() }
+        updateReachability()
+        let canPoll = CallPolicy.poll(ready:core.ready,supported:core.supportsCalls,background:background,
+                                      ring:ringInBackground,hasCall:current.state != .idle)
+        guard canPoll else {
+            if enabled { enabled = false; end() }
+            return
+        }
+        if !covered, enabled, let action = afterPrompt {
+            afterPrompt = nil
+            permissionPrompt = false
+            action()
+        }
+        if !enabled {
+            enabled = true
+            schedule(0)
+        } else if phase == .active && !busy && current.state == .idle {
+            schedule(0)
+        }
+        if current.state == .active && !system.managed && background { stopAudio() }
+        if phase == .active { ensureAudio() }
+    }
+
+    private func updateReachability() {
+        let awake = !background || current.state != .idle
+        guard helperAwake != awake else { return }
+        helperAwake = awake
+        friends_foreground(awake)
+    }
+
+    private func finishTask() {
+        guard callTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(callTask)
+        callTask = .invalid
+    }
+
+    private func beginRingingTask() {
+        guard callTask == .invalid else { return }
+        callTask = UIApplication.shared.beginBackgroundTask(withName:"Answer call") { [weak self] in
+            self?.finishTask()
+        }
+    }
+
+    private func stopAudio() {
+        audioRecovery?.cancel()
+        audioRecovery = nil
+        let old = audio
+        audio = nil
+        old?.stop()
+    }
+
+    func audioActivation(_ active: Bool) {
+        interrupted = !active
+        if active { ensureAudio() } else { stopAudio() }
+    }
+
+    private func audioEvent(_ note: Notification) {
+        guard current.state == .active else { return }
+        switch note.name {
+        case AVAudioSession.interruptionNotification:
+            guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+            audioActivation(type == AVAudioSession.InterruptionType.ended.rawValue)
+        case AVAudioSession.routeChangeNotification:
+            speaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+            guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let change = AVAudioSession.RouteChangeReason(rawValue:reason),
+                  change == .oldDeviceUnavailable || change == .newDeviceAvailable else { return }
+            restartAudio()
+        case AVAudioSession.mediaServicesWereResetNotification:
+            restartAudio()
+        default:
+            if let audio, audio.owns(note.object), !audio.running { restartAudio() }
+        }
+    }
+
+    private func restartAudio() {
+        stopAudio()
+        let id = current.id
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.current.id == id else { return }
+            self.audioRecovery = nil
+            self.ensureAudio()
+        }
+        audioRecovery = work
+        DispatchQueue.main.asyncAfter(deadline:.now() + 0.15,execute:work)
+    }
+
+    private func ensureAudio() {
+        guard audioRecovery == nil, current.state == .active, current.allowed,
+              authorized?.id == current.id else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let audio {
+            guard now >= audioCheck, !interrupted, !current.reconnecting else { return }
+            audioCheck = now + 0.5
+            // A failed route switch can leave a running engine with no tap
+            // callbacks. Attempt clean sessions, then use plain input once.
+            if now - lastStall > 20 { stalls = 0 }
+            guard !audio.running || (!muted && audio.monitor.stalled(at:now)) else { return }
+            lastStall = now
+            stalls += 1
+            guard stalls <= 3 else {
+                end()
+                core.notice = "The microphone stopped responding. Try calling again."
+                return
+            }
+            restartAudio()
+            return
+        }
+        let granted = AVAudioApplication.shared.recordPermission == .granted
+        guard granted else { end(); return }
+        guard CallPolicy.capture(active:true,allowed:current.allowed,granted:granted,managed:system.managed,
+                                 activated:system.activated,covered:covered,interrupted:interrupted) else { return }
+        let stream = CallAudio()
+        do {
+            try stream.start(managed:system.managed,processing:audioRetries < 2 && stalls < 3,
+                             muted:muted || current.reconnecting)
+            audio = stream
+            audioCheck = now + 2.5
+            audioRetries = 0
+            finishTask()
+            speaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+        } catch {
+            stream.stop()
+            audioRetries += 1
+            if audioRetries < 4 { restartAudio() }
+            else {
+                end()
+                core.notice = "Audio isn’t available for this call."
+            }
+        }
+    }
+
+    private func invalidate() {
+        token = UUID()
+        scheduled?.cancel()
+        watchdog?.cancel()
+        scheduled = nil
+        watchdog = nil
+    }
+
+    private func schedule(_ seconds: TimeInterval) {
+        guard enabled else { return }
+        scheduled?.cancel()
+        let next = DispatchWorkItem { [weak self] in self?.poll() }
+        scheduled = next
+        DispatchQueue.main.asyncAfter(deadline:.now() + seconds, execute:next)
+    }
+
+    private var canShowVideo: Bool {
+        !covered && UIApplication.shared.isProtectedDataAvailable && panel?.windowScene?.activationState == .foregroundActive
+    }
+
+    private func poll() {
+        guard enabled && core.ready && !busy else { return }
+        if background && current.state == .idle && !ringInBackground { return }
+        var fields = JSON()
+        if current.state != .idle { fields["call_id"] = current.id }
+        if current.state == .active && current.allowed && !current.reconnecting && !muted, let frame = audio?.frames.take() {
+            fields["audio"] = frame
+        }
+        if current.state == .active && current.allowed && audio != nil {
+            if background {
+                video.suspend(&fields)
+            } else {
+                video.capabilities(&fields,sending:current.canPublish,receiving:current.canReceive)
+                if canShowVideo && !current.reconnecting { video.poll(&fields, callID:current.id) }
+            }
+        }
+        send("call_poll", fields)
+    }
+
+    private func send(_ intent: String, _ fields: JSON) {
+        invalidate()
+        let generation = token
+        let start = ProcessInfo.processInfo.systemUptime
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.token == generation else { return }
+            self.end()
+        }
+        watchdog = timeout
+        DispatchQueue.main.asyncAfter(deadline:.now() + 5, execute:timeout)
+        core.call(intent, fields, failure:{ [weak self] _ in
+            guard let self, self.token == generation else { return }
+            self.end()
+            if intent != "call_poll" { self.core.notice = "Couldn’t start a direct call. Both devices need a direct Friends connection." }
+        }, done:{ [weak self] result in
+            guard let self else { return }
+            let next = CallState(result)
+            guard self.token == generation && self.enabled else {
+                if intent != "call_poll" && next.state != .idle { self.release(next.id) }
+                return
+            }
+            self.watchdog?.cancel()
+            if self.busy { self.busy = false }
+            let requested = fields.text("group_id")
+            if intent == "call_start", next.group == requested, next.host == !requested.isEmpty,
+               next.conversation == (requested.isEmpty ? fields.text("conversation_id") : requested),
+               next.state == .outgoing || next.state == .active {
+                self.authorized = (next.conversation,next.id,next.group,next.host)
+            }
+            self.update(next, frames:result["audio"] as? [String] ?? [])
+            if self.current.state == .active && self.current.allowed && self.audio != nil && self.canShowVideo {
+                self.video.receive(result,callID:self.current.id,sending:self.current.canPublish,
+                                   receiving:self.current.canReceive)
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let interval = self.current.interval
+            // Keep a steady sample clock across scheduler jitter. Never burst to catch up.
+            let target = max((self.deadline ?? start) + interval, start + interval * 0.5)
+            self.deadline = self.current.state == .active ? max(now,target) : nil
+            self.schedule(max(0, (self.deadline ?? (start + interval)) - now))
+        })
+    }
+
+    private func update(_ next: CallState, frames: [String]) {
+        if next.state == .idle {
+            let unreachable = current.connecting
+            if current.state != .idle || authorized != nil { clear() }
+            if unreachable { core.notice = "Couldn’t establish a direct connection. Ask your friend to open SZ Chat and try again." }
+            return
+        }
+        guard next.canFollow(current), (!next.conference || core.supportsGroupCalls),
+              (!next.conferenceMedia || core.supportsGroupMedia), !(next.host && next.state == .incoming) else {
+            release(next.id)
+            clear()
+            return
+        }
+        if next.state != .incoming {
+            guard authorized?.person == next.conversation, authorized?.id == next.id,
+                  authorized?.group == next.group, authorized?.host == next.host,
+                  next.state != .active || next.allowed else {
+                release(next.id)
+                clear()
+                return
+            }
+        } else if current.id != next.id {
+            clear()
+        }
+        if current.reconnecting != next.reconnecting || current.continuing != next.continuing {
+            audio?.frames.mute(muted || next.reconnecting)
+            video.resetView()
+        }
+        let first = current.state == .idle
+        if next.state == .incoming && (!next.allowed || (first && background && !ringInBackground)) {
+            release(next.id)
+            clear()
+            return
+        }
+        if next.state == .active && current.state != .active { since = Date() }
+        if current != next { current = next }
+        if first {
+            updateReachability()
+            if next.state == .incoming { beginRingingTask() }
+            system.register(next)
+        }
+        if panel == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }) {
+            let window = CallWindow(windowScene:scene)
+            scene.windows.forEach { $0.endEditing(true) }
+            window.windowLevel = .normal + 1
+            window.accessibilityViewIsModal = true
+            window.rootViewController = UIHostingController(rootView:CallPanel(phone:self, video:video))
+            window.rootViewController?.view.backgroundColor = .clear
+            window.backgroundColor = .clear
+            window.alpha = UIAccessibility.isReduceMotionEnabled ? 1 : 0
+            window.isHidden = false
+            if window.alpha == 0 { UIView.animate(withDuration:0.2) { window.alpha = 1 } }
+            panel = window
+        }
+        guard next.state == .active else { return }
+        system.active()
+        ensureAudio()
+        if !next.reconnecting { audio?.receive(frames) }
+    }
+
+    func start(_ conversation: String) {
+        guard current.state == .idle,
+              core.list.rows("rows").contains(where: { $0.text("conversation_id") == conversation && ChatState.canForward($0, from:"") })
+        else { return }
+        permission { [weak self] in self?.send("call_start", ["conversation_id":conversation]) }
+    }
+
+    func startGroup(_ id: String) {
+        guard current.state == .idle, core.supportsGroupCalls, GroupChat.canHost(core.chat,id:id),
+              let group = GroupChat.rawID(id) else { return }
+        permission { [weak self] in
+            guard let self else { return }
+            guard self.core.supportsGroupCalls && GroupChat.canHost(self.core.chat,id:id) else { self.end(); return }
+            self.send("call_start",["group_id":group])
+        }
+    }
+
+    func accept() {
+        if system.managed { system.answer() } else { answerFromSystem() }
+    }
+
+    func answerFromSystem() {
+        let invite = current
+        guard invite.state == .incoming else { return }
+        permission { [weak self] in
+            guard let self else { return }
+            self.authorized = (invite.conversation,invite.id,invite.group,invite.host)
+            self.send("call_accept", ["call_id":invite.id])
+        }
+    }
+
+    private func permission(_ action: @escaping () -> Void) {
+        guard enabled && !busy else { return }
+        invalidate()
+        busy = true
+        let generation = token
+        let status = AVAudioApplication.shared.recordPermission
+        if status == .granted { action(); return }
+        if background {
+            end()
+            core.notice = "Allow microphone access in SZ Chat before answering while locked."
+            return
+        }
+        permissionPrompt = status == .undetermined
+        if permissionPrompt && current.state == .incoming { keepInvite(generation) }
+        AVAudioApplication.requestRecordPermission { [weak self] granted in
+            DispatchQueue.main.async {
+                guard let self, self.enabled && self.token == generation else { return }
+                guard granted else {
+                    self.permissionPrompt = false
+                    let message = "Allow microphone access for SZ Chat in Settings to make or answer calls."
+                    self.end()
+                    self.core.notice = message
+                    return
+                }
+                if self.covered {
+                    self.afterPrompt = action
+                } else {
+                    self.permissionPrompt = false
+                    action()
+                }
+            }
+        }
+    }
+
+    // The helper expires an unpolled call after three seconds. While iOS displays the
+    // permission sheet, refresh just this pending invite without opening an audio session.
+    private func keepInvite(_ generation: UUID) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.5) { [weak self] in
+            guard let self, self.enabled, self.core.ready, self.permissionPrompt, self.token == generation,
+                  self.current.state == .incoming else { return }
+            self.core.call("call_poll", ["call_id":self.current.id], failure:{ [weak self] _ in
+                if self?.token == generation { self?.end() }
+            }, done:{ [weak self] value in
+                guard let self, self.token == generation else { return }
+                let answer = CallState(value)
+                guard answer.canFollow(self.current), !answer.host, answer.state == .incoming else { self.end(); return }
+                self.keepInvite(generation)
+            })
+        }
+    }
+
+    func mute() {
+        applyMute(!muted)
+        system.mute(muted)
+    }
+
+    func applyMute(_ value: Bool) {
+        muted = value
+        audio?.frames.mute(muted || current.reconnecting)
+    }
+
+    func toggleSpeaker() {
+        do {
+            try AVAudioSession.sharedInstance().overrideOutputAudioPort(speaker ? .none : .speaker)
+            speaker.toggle()
+        } catch { problem = "The selected audio output is unavailable." }
+    }
+
+    private func release(_ id: String) {
+        if core.ready && !id.isEmpty { core.call("call_end", ["call_id":id], failure:{ _ in }, done:nil) }
+    }
+
+    func end() {
+        invalidate()
+        let id = current.id
+        clear(local:true)
+        release(id)
+        schedule(0.8)
+    }
+
+    private func clear(local: Bool = false) {
+        system.finish(local:local,unanswered:current.state == .incoming)
+        finishTask()
+        video.clear()
+        stopAudio()
+        interrupted = false
+        audioRetries = 0
+        stalls = 0
+        lastStall = -.infinity
+        panel?.isHidden = true
+        panel = nil
+        authorized = nil
+        deadline = nil
+        afterPrompt = nil
+        permissionPrompt = false
+        current = CallState()
+        updateReachability()
+        muted = false
+        speaker = false
+        busy = false
+        problem = nil
+    }
+}
+
+private struct CallPanel: View {
+    @ObservedObject var phone: DirectCalls
+    @ObservedObject var video: CallVideo
+    @State private var handoffWarning = false
+    @State private var clean = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        Group {
+            if video.local == .screen { ScreenBar(phone:phone,video:video) }
+            else if clean && video.viewing && phone.current.state == .active {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    VideoStage(video:video,clean:true)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    Button { clean = false } label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show call controls")
+                }
+            } else { conversation }
+        }
+        .onChange(of:video.viewing) { _, viewing in if !viewing { clean = false } }
+        .task(id:phone.current.needsContinuityHint) {
+            handoffWarning = false
+            guard phone.current.needsContinuityHint else { return }
+            do { try await Task.sleep(for:.seconds(2.5)) } catch { return }
+            if !Task.isCancelled { handoffWarning = true }
+        }
+        .privacySensitive()
+        .overlay { if phone.covered { Color.black.ignoresSafeArea() } }
+    }
+
+    private var conversation: some View {
+        let call = phone.current
+        let stage = video.local == .camera || video.viewing
+        return ZStack {
+            LinearGradient(colors:[Color(uiColor:UIColor(rgb:0x367ba1)), Color(uiColor:UIColor(rgb:0x112038))],
+                           startPoint:.topLeading, endPoint:.bottomTrailing).ignoresSafeArea()
+            VStack(spacing:stage ? 10 : 16) {
+                if !stage {
+                    Spacer()
+                    Image(systemName:call.conference ? "person.3.fill" : "person.fill").font(.system(size:50)).frame(width:112, height:112)
+                        .background(.white.opacity(0.18), in:Circle()).accessibilityHidden(true)
+                }
+                if stage {
+                    HStack(spacing:8) {
+                        Image(systemName:call.conference ? "person.3.fill" : "lock.fill")
+                        Text(verbatim:call.name).font(.headline).lineLimit(1)
+                        Spacer(minLength:0)
+                        if call.conference {
+                            Text("\(call.participants) in call").font(.caption)
+                        }
+                        Text(phone.since,style:.timer).monospacedDigit().font(.subheadline)
+                            .fixedSize(horizontal:true,vertical:false)
+                        if video.viewing {
+                            Button { clean = true } label: {
+                                Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)
+                            }
+                            .accessibilityLabel("Hide call controls")
+                            .accessibilityHint("Tap the video to bring them back")
+                        }
+                    }
+                    if call.reconnecting { Text("Reconnecting…").font(.caption.bold()) }
+                    else if call.needsContinuityHint && handoffWarning {
+                        Text("Some people may disconnect if you leave.").font(.caption)
+                    } else if call.continuing { Text("Host left · Call continues").font(.caption) }
+                } else {
+                    Text(verbatim:call.name).font(.largeTitle.bold()).lineLimit(2)
+                    if call.state == .active { Text(phone.since, style:.timer).monospacedDigit().font(.title3) }
+                    else { Text(call.state == .incoming ? "Incoming call" : call.connecting ? "Connecting…" : "Calling…").font(.title3) }
+                }
+                if call.conference && !stage {
+                    if call.reconnecting {
+                        Label("Reconnecting…",systemImage:"arrow.triangle.2.circlepath").font(.subheadline.bold())
+                    } else {
+                        Label(call.host ? "Group call · You’re hosting" : "Group call",systemImage:"person.3.fill")
+                            .font(.subheadline.bold())
+                    }
+                    if call.state == .active {
+                        Text("\(call.participants) in call" + (call.continuing ? " · Host left" : "")).font(.caption)
+                        if call.needsContinuityHint && handoffWarning {
+                            Text("Some people may disconnect if you leave.").font(.caption)
+                                .foregroundStyle(.white.opacity(0.8)).transition(.opacity)
+                        }
+                    } else if !call.host {
+                        let name = call.hostName.isEmpty ? "The host" : call.hostName
+                        Text(verbatim:name + (call.conferenceMedia
+                            ? " mixes voices. Anyone can share video. Members may connect directly if the host leaves."
+                            : " mixes voices. Only the host can share video."))
+                            .font(.footnote).fixedSize(horizontal:false,vertical:true)
+                    }
+                } else if !stage { Label("Direct Friends call", systemImage:"lock.fill").font(.subheadline) }
+                if !stage && !call.transport.isEmpty {
+                    Text(call.transport + " · Opus" + (call.bitrate > 0 ? " · \(call.bitrate / 1000) kbps" : ""))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+                }
+                if let problem = phone.problem { Text(problem) }
+                if stage { VideoStage(video:video) } else { Spacer() }
+                if call.state == .active { VideoControls(video:video,name:call.name,canPublish:call.canPublish,conference:call.conference) }
+                HStack(alignment:.top, spacing:28) {
+                    if call.state == .active {
+                        control(phone.muted ? "Unmute" : "Mute", symbol:phone.muted ? "mic.slash.fill" : "mic.fill",
+                                color:phone.muted ? .blue : .white.opacity(0.2), action:phone.mute)
+                    }
+                    control(call.state == .incoming ? "Decline" : call.conference && (call.conferenceMedia || !call.host) ? "Leave" : "End", symbol:"phone.down.fill", color:.red, action:phone.end)
+                    if call.state == .incoming {
+                        control("Answer", symbol:"phone.fill", color:.green, action:phone.accept).disabled(phone.busy)
+                    } else if call.state == .active {
+                        control("Speaker", symbol:phone.speaker ? "speaker.wave.3.fill" : "speaker.fill",
+                                color:phone.speaker ? .blue : .white.opacity(0.2), action:phone.toggleSpeaker)
+                    }
+                }
+                .padding(.bottom,stage ? 4 : 26)
+            }
+            .padding().multilineTextAlignment(.center).foregroundStyle(.white)
+        }
+        .animation(reduced ? nil : .spring(response:0.3, dampingFraction:0.94), value:call.state)
+    }
+
+    private func control(_ title: String, symbol: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action:action) {
+            VStack {
+                Image(systemName:symbol).font(.title2).frame(width:64,height:64).background(color, in:Circle())
+                Text(title).font(.caption)
+            }
+        }
+        .accessibilityLabel(title)
+    }
+}
