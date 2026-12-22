@@ -1,0 +1,18 @@
+{
+  "type": "reply",
+  "re": "83",
+  "ok": true,
+  "result": {
+    "friends": [
+      {
+        "conversation_id": "c_mei",
+        "name": "Mei Lin",
+        "folders": [
+          {"folder_id": "9a3d5e7f1b2c4d60", "name": "Site visit", "kind": "folder",
+           "path": "/Users/tester/Documents/Site visit", "items": null},
+          {"folder_id": "e4b8c2d6a0f13579", "name": "Unified Download", "kind": "list", "path": null, "items": 2}
+        ]
+      }
+    ]
+  }
+}

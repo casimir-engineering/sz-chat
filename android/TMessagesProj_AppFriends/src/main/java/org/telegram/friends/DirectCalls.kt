@@ -1,0 +1,358 @@
+package org.telegram.friends
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import androidx.compose.runtime.*
+import app.shenzhen.friends.embed.SZFriends
+import app.shenzhen.friends.plugin.FriendsException
+import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+
+internal data class DialRequest(
+    val peer: String, val name: String, val incoming: CallKey? = null, val group: GroupSession? = null,
+) {
+    fun startFields() = JSONObject().put(if (group != null) "group_id" else "conversation_id", peer)
+    fun matches(key: CallKey): Boolean = peer == key.peer && when {
+        incoming != null -> key == incoming
+        group != null -> key.conference && key.host
+        else -> !key.conference
+    }
+}
+
+internal interface CallControls {
+    val call: DirectCall?
+    val muted: Boolean
+    val micUnavailable: Boolean get() = false
+    val speaker: Boolean
+    val busy: Boolean
+    val startedAt: Long? get() = null
+    fun end(reason: String? = null)
+    fun mute()
+    fun route()
+}
+
+// Main-thread state for a single signed-in identity. The helper enforces a
+// direct authenticated transport. A call on another device grants no access
+// to this microphone. One poll at a time, including while changing state.
+internal class DirectCalls(
+    private val context: Context,
+    private val account: String,
+    private val scope: CoroutineScope,
+) : CallControls {
+    override var call by mutableStateOf<DirectCall?>(null)
+        private set
+    var confirm by mutableStateOf<DialRequest?>(null)
+    var permission by mutableStateOf<DialRequest?>(null)
+    var error by mutableStateOf<String?>(null)
+    override var muted by mutableStateOf(false)
+        private set
+    override var micUnavailable by mutableStateOf(false)
+        private set
+    override var speaker by mutableStateOf(false)
+        private set
+    override var busy by mutableStateOf(false)
+        private set
+    override var startedAt by mutableStateOf<Long?>(null)
+        private set
+    private var consent: CallKey? = null
+    private var audio: CallAudio? = null
+    private var audioJob: Job? = null
+    private val gate = Mutex()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private var revision = 0
+    private var closed = false
+    private var listening = false
+    private var microphoneService = false
+    private var resumed = false
+    var video by mutableStateOf<CallVideo?>(null)
+        private set
+    private val microphoneAllowed get() = resumed || microphoneService || video?.sharing == true
+    private val captureMuted get() = muted || !microphoneAllowed || call?.reconnecting == true
+    private val polling get() = !closed && canPollCalls(
+        resumed, listening, microphoneService || video?.sharing == true, call?.phase, busy || consent != null,
+        video?.prompt == true || holdingIncoming(call, permission?.incoming),
+    )
+
+    fun belongsTo(id: String) = !closed && id == account
+
+    val groupsEnabled = groupCallsEnabled(FriendsHost.helperCapabilities())
+    val groupMedia = groupsEnabled && "calls.group.media" in FriendsHost.helperCapabilities()
+
+    private fun current() = FriendsHost.ready.value && SZFriends.role() == "standalone" &&
+        FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") == account
+
+    private suspend fun request(intent: String, fields: JSONObject): JSONObject {
+        check(current())
+        return withContext(Dispatchers.Default) {
+            check(current())
+            FriendsHost.call(intent, fields, timeoutMs = 3000)
+        }
+    }
+
+    private fun hangUp(key: CallKey) {
+        // Queue the decline before the next idle poll. Otherwise the helper
+        // can return the same invitation and ring again while ending it.
+        FriendsHost.scope.launch(Dispatchers.Main.immediate) {
+            gate.withLock { runCatching { request("call_end", key.fields()) } }
+        }
+    }
+
+    private fun reset() {
+        revision++
+        startedAt = null
+        video?.close()
+        video = null
+        audio?.stop()
+        audioJob?.cancel()
+        audioJob = null
+        audio = null
+        muted = false
+        micUnavailable = false
+        speaker = false
+        call = null
+        confirm = null
+        permission = null
+        consent = null
+        busy = false
+    }
+
+    override fun end(reason: String?) {
+        val key = call?.key
+        reset()
+        if (key != null) hangUp(key)
+        error = reason
+        BackgroundCalls.refresh()
+    }
+
+    fun shutdown() {
+        closed = true
+        end()
+        wake.trySend(Unit)
+    }
+
+    fun setForeground(value: Boolean) {
+        resumed = value
+        if (!value) {
+            // Never leave a camera publisher or private video decoder running
+            // behind another app. Projection has its own visible service.
+            video?.let {
+                if (it.source == Source.Camera) it.stop()
+                if (it.viewing) it.hide()
+            }
+        }
+        updateAvailability()
+    }
+
+    fun cancelPermission(target: DialRequest) {
+        if (permission !== target) return
+        permission = null
+        updateAvailability()
+    }
+
+    fun setListening(value: Boolean) {
+        listening = value
+        updateAvailability()
+    }
+
+    fun setMicrophoneService(value: Boolean) {
+        microphoneService = value
+        updateAvailability()
+    }
+
+    private fun updateAvailability() {
+        if (!polling && !keepDuringPermission(call, permission) && (call != null || busy)) end()
+        audio?.let { if (it.muted != captureMuted) it.mute(captureMuted) }
+        wake.trySend(Unit)
+    }
+
+    override fun mute() {
+        val engine = audio ?: return
+        micUnavailable = false
+        muted = !muted
+        engine.mute(captureMuted)
+    }
+
+    override fun route() {
+        if (audio?.route(!speaker) == true) speaker = !speaker
+        else error = "That audio output isn’t available."
+    }
+
+    private fun install(next: DirectCall?) {
+        val before = call
+        if (next == null) {
+            if (call != null || busy) reset()
+            endedBeforeAnswer(before)?.let { error = it }
+            return
+        }
+        // A caller can cancel while Android is asking for permission and a
+        // different invitation can arrive before the next poll. Forget the
+        // previous answer, including consent, before presenting the new one.
+        if (before != null && before.key != next.key && next.phase == Phase.Incoming) reset()
+        if (!current() || !polling || !next.usable(consent) || call?.key?.let { it != next.key } == true ||
+            (audio != null && next.phase != Phase.Active)) {
+            hangUp(next.key)
+            reset()
+            return
+        }
+        if (call == null) { confirm = null; permission = null; error = null }
+        call = next
+        if (next.phase != Phase.Active) return
+        if (startedAt == null) startedAt = SystemClock.elapsedRealtime()
+        if (video == null || video?.conferenceMedia != next.conferenceMedia) {
+            video?.close()
+            video = CallVideo(context, { error = it }, ::updateAvailability,
+                allowSend = next.canPublish, conferenceMedia = next.conferenceMedia)
+        }
+        if (before != null && (before.reconnecting != next.reconnecting || before.continuing != next.continuing)) {
+            if (next.reconnecting || !before.continuing) video?.suspendMedia()
+            audio?.dropPending()
+            audio?.mute(captureMuted)
+        }
+        if (audio == null) {
+            val stream = CallAudio(context)
+            if (captureMuted) stream.mute(true)
+            audio = stream
+            fun unavailable() {
+                scope.launch {
+                    if (audio === stream) end("The microphone or audio output is unavailable.")
+                }
+            }
+            audioJob = scope.launch {
+                try {
+                    stream.run(::unavailable) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (audio === stream) {
+                                stream.mute(true)
+                                muted = true
+                                micUnavailable = true
+                            }
+                        }
+                    }
+                }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { unavailable() }
+            }
+        }
+    }
+
+    private fun allowed(request: DialRequest): Boolean {
+        if (request.incoming != null) return call?.phase == Phase.Incoming && request.incoming == call?.key &&
+            request.incoming.peer == request.peer
+        if (request.group != null) {
+            val current = request.group.data
+            return call == null && groupsEnabled && !request.group.failure && callableGroup(current, request.peer) &&
+                current?.string("title") == request.name
+        }
+        val row = FriendsHost.list.value?.entries("rows")?.firstOrNull { it.string("conversation_id") == request.peer }
+        return call == null && callablePeer(row) && row?.string("title") == request.name
+    }
+
+    fun connect(target: DialRequest) {
+        if (closed || !resumed || busy || permission != null) return
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        if (!current() || !allowed(target)) {
+            confirm = null
+            if (call == null) error = "This call is no longer available."
+            return
+        }
+        confirm = null
+        busy = true
+        val ticket = ++revision
+        // The action and the permission grant both belong to a visible
+        // activity. Promote before waiting for the helper or opening audio.
+        BackgroundCalls.startMicrophone(context)
+        scope.launch {
+            gate.withLock {
+                if (revision != ticket || !microphoneAllowed || !allowed(target)) {
+                    if (ticket == revision) {
+                        busy = false
+                        if (resumed) error = "This call is no longer available."
+                    }
+                    return@withLock
+                }
+                try {
+                    val result = if (target.incoming == null) {
+                        request("call_start", target.startFields())
+                    } else request("call_accept", target.incoming.fields())
+                    val next = readCall(result, groupsEnabled)
+                    if (revision != ticket || !polling) {
+                        next?.let { hangUp(it.key) }
+                        return@withLock
+                    }
+                    if (next?.phase == Phase.Incoming && target.incoming != next.key) {
+                        busy = false
+                        install(next)
+                        return@withLock
+                    }
+                    if (next == null || !target.matches(next.key) || next.phase == Phase.Incoming) {
+                        next?.let { hangUp(it.key) }
+                        end("This call is no longer available.")
+                        return@withLock
+                    }
+                    consent = next.key
+                    busy = false
+                    install(next)
+                } catch (failure: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (revision == ticket) end(when ((failure as? FriendsException)?.code) {
+                        "not_allowed" -> "A direct connection is required. Calls can’t use a relay."
+                        "busy" -> "There’s already a call in progress."
+                        else -> "Couldn’t connect the call. Check the direct connection and try again."
+                    })
+                }
+            }
+            BackgroundCalls.refresh()
+            wake.trySend(Unit)
+        }
+    }
+
+    // A single process-owned poller follows the account across activities.
+    // Without a listening service, idle polling sleeps when the UI hides.
+    suspend fun poll() {
+        while (!closed && currentCoroutineContext().isActive) {
+            if (!polling) {
+                wake.receive()
+                continue
+            }
+            if (!current()) {
+                if (call != null || busy) end()
+                delay(250)
+                continue
+            }
+            val ticket = revision
+            val started = SystemClock.elapsedRealtime()
+            val previous = call
+            val stream = audio
+            val frame = if (stream != null && !captureMuted) stream.microphone() else null
+            gate.withLock {
+                if (ticket != revision || busy || !polling) return@withLock
+                try {
+                    val fields = pollFields(previous, consent, captureMuted, frame)
+                    if (previous?.phase == Phase.Active && previous.usable(consent)) video?.append(fields)
+                    val response = request("call_poll", fields)
+                    if (ticket != revision || !polling) return@withLock
+                    val next = readCall(response, groupsEnabled)
+                    install(next)
+                    if (audio != null) {
+                        if (previous?.reconnecting != true) {
+                            receivedAudio(response, previous?.key, next).forEach { audio?.enqueue(it) }
+                        }
+                        if (next?.phase == Phase.Active && next.key == previous?.key) video?.receive(response)
+                    }
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (ticket == revision && call != null) end("Direct connection lost. Call ended.")
+                }
+            }
+            if (previous != call) BackgroundCalls.refresh()
+            val wait = pollDelay(call?.phase, SystemClock.elapsedRealtime() - started)
+            if (call == null) withTimeoutOrNull(wait) { wake.receive() } else delay(wait)
+        }
+    }
+}

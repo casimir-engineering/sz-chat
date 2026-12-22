@@ -1,0 +1,211 @@
+package org.telegram.friends
+
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import app.shenzhen.friends.plugin.FriendsAvatar
+import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+internal val secureGroupDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+
+@Composable
+private fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String) {
+    val inbox by FriendsHost.list.collectAsState()
+    val contacts = remember(inbox) { inbox?.entries("rows")?.associateBy { it.string("conversation_id") }.orEmpty() }
+    val guest = distributed(data) && !data.optBoolean("is_creator")
+    val first = remember(data) { firstGroupMembers(data) }
+    // Dropping the old scope also cancels pending pages after a roster change.
+    key(data.string("group_id"), guest, data.optInt("joined_count"), data.optInt("member_count"),
+        data.optBoolean("has_more_members"), first.size) {
+        val scope = rememberCoroutineScope()
+        val extra = remember { mutableStateListOf<JSONObject>() }
+        var filter by remember { mutableStateOf("") }
+        var more by remember { mutableStateOf(!guest && distributed(data) && data.optBoolean("has_more_members")) }
+        var loading by remember { mutableStateOf(false) }
+        var failed by remember { mutableStateOf(false) }
+        val rows = remember(first, extra.size, filter) {
+            val people = first + extra
+            if (filter.isBlank()) people else people.filter { it.string("name").contains(filter.trim(), true) }
+        }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+            item {
+                Text(heading, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                Text(groupExplanation(data), Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 20.sp)
+                if (data.string("state") == "invited") Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 6.dp), fontSize = 14.sp)
+                if (guest) Text("Only the creator sees the full list.", Modifier.padding(top = 4.dp),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = .78f), fontSize = 14.sp)
+                if (first.size + extra.size > 12) {
+                    OutlinedTextField(filter, { filter = it.take(120) },
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp), label = { Text("Search loaded members") },
+                        singleLine = true, shape = CircleShape)
+                    Text("${first.size + extra.size} of ${data.optInt("member_count")} loaded", fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (rows.isEmpty() && filter.isNotBlank()) Text("No matches in loaded members", Modifier.padding(top = 8.dp))
+            }
+            items(rows) { member ->
+                GroupMember(member, contacts[member.string("conversation_id")], inbox)
+            }
+            if (more) item {
+                TextButton(enabled = !loading, onClick = {
+                    loading = true
+                    scope.launch {
+                        try {
+                            val offset = first.size + extra.size
+                            val page = feed.members(offset)
+                            val next = groupPageOffset(page, offset)
+                            val entries = page.entries("members")
+                            check(next - offset == entries.size)
+                            extra.addAll(entries)
+                            more = page.optBoolean("has_more_members")
+                            failed = false
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { failed = true }
+                        finally { loading = false }
+                    }
+                }) { Text(when { loading -> "Loading members…"; failed -> "Retry loading members"; else -> "Load more members" }) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?) {
+    val self = member.optBoolean("self")
+    val name = if (self) "You" else member.string("name").ifBlank { "Member" }
+    val avatar = if (self) inbox?.optJSONObject("footer")?.optJSONObject("avatar") else row?.optJSONObject("avatar")
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        FriendsAvatar(avatar ?: remember(name) { initialsAvatar(name) }, 40.dp)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(name, maxLines = 2,
+                fontWeight = FontWeight.Medium, overflow = TextOverflow.Ellipsis)
+            Text(when {
+                member.optBoolean("creator") -> "Creator"
+                member.optBoolean("declined") -> "Declined"
+                member.optBoolean("joined") -> "Joined"
+                else -> "Invited"
+            }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+internal fun GroupConversation(id: String, groups: GroupFeed?, draft: MutableState<Draft>, loaded: Boolean, home: () -> Unit) {
+    val feed = groups(groups != null, groups?.account.orEmpty(), id)
+    val data = feed?.data
+    val summary = data ?: groups?.data?.entries("groups")?.firstOrNull { it.string("group_id") == id }
+    GroupContent(id, feed, summary, draft, loaded, home)
+}
+
+@Composable
+internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?, draft: MutableState<Draft>,
+                          loaded: Boolean, home: () -> Unit) {
+    val data = feed?.data
+    val invited = data?.string("state") == "invited"
+    val send = loaded && canSendGroup(data)
+    val title = summary?.string("title").orEmpty().ifBlank { "Group" }
+    var members by remember { mutableStateOf(false) }
+    var decline by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var forward by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val list = rememberLazyListState()
+    var sent by remember(id) { mutableIntStateOf(0) }
+    val history = remember(data) { data?.let(::groupBubbles).orEmpty() }
+    val composer = remember { JSONObject().put("placeholder", "Message").put("enabled", true)
+        .put("max_text_bytes", GROUP_BYTES).put("send_label", "Send to group") }
+    fun perform(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try { block() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (e: Exception) { error = groupFailure(e, !distributed(data)) }
+            finally { busy = false }
+        }
+    }
+    val away = followMessages(list, history, sent)
+    Column(Modifier.fillMaxSize()) {
+        Header(title, summary?.let(::groupSummary).orEmpty(), home) {
+            GroupCallButton(id, feed)
+            TelegramButton(R.drawable.msg_groups, if (distributed(data)) "Group details" else "Group members", enabled = data != null) { members = true }
+        }
+        if (groupUnavailable(summary)) Text(GROUP_DEVICE_NOTICE,
+            Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
+            ChatPattern()
+            when {
+                feed == null -> Text("Group unavailable", Modifier.align(Alignment.Center))
+                feed.failure -> Button(onClick = { feed.revision++ }, Modifier.align(Alignment.Center)) { Text("Retry") }
+                data == null -> Unit
+                history.isEmpty() -> Column(Modifier.align(Alignment.Center).padding(16.dp)) {
+                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface.copy(alpha = .94f)) {
+                        Box(Modifier.padding(18.dp)) {
+                            GroupRoster(data, feed, if (send) "Start the conversation" else groupState(data))
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
+                        contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
+                        items(history, key = { it.string("item_id") }) { item ->
+                            MessageBubble(item, { members = true }, true, send,
+                                onReply = { draft.value = draft.value.replyingTo(it) },
+                                onForward = { forward = it }, onAction = {},
+                                modifier = Modifier.animateItem(null, tween(160), null))
+                        }
+                        if (data.optBoolean("has_earlier")) item {
+                            TextButton(onClick = { perform { feed.earlier() } }, enabled = !busy) { Text("Show earlier messages") }
+                        }
+                    }
+                    if (away || data.optBoolean("has_later")) SmallFloatingActionButton({
+                        if (data.optBoolean("has_later")) feed.revision++
+                        scope.launch { list.animateScrollToItem(0) }
+                    },
+                        Modifier.align(Alignment.BottomEnd).padding(8.dp), shape = CircleShape,
+                        containerColor = MaterialTheme.colorScheme.surface) {
+                        Icon(painterResource(R.drawable.msg_arrow_back), "Newest messages", Modifier.size(24.dp).rotate(-90f))
+                    }
+                }
+            }
+        }
+        error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
+        if (invited) Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { decline = true }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Decline") }
+            Button(onClick = { perform { feed.answer(true) } }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Join group") }
+        }
+        if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed) { error = it }
+    }
+    if (members && data != null) AlertDialog(onDismissRequest = { members = false }, properties = secureGroupDialog,
+        title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = { GroupRoster(data, feed, groupSummary(data)) },
+        confirmButton = { TextButton(onClick = { members = false }) { Text("Done") } })
+    if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, properties = secureGroupDialog,
+        title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },
+        confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },
+        dismissButton = { TextButton(onClick = { decline = false }) { Text("Cancel") } })
+    forward?.let { message ->
+        ForwardDialog(groupKey(id), message, { forward = null }) { forward = null }
+    }
+}

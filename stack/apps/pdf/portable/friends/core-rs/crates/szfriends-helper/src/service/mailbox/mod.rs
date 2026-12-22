@@ -1,0 +1,281 @@
+//! Store and forward over the existing authenticated host connection.
+//! The live outbox stays authoritative. Reservation is not delivery.
+mod content;
+pub mod radio;
+mod receive;
+mod send;
+mod window;
+
+use super::State;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use szfriends_core::store::{
+    devices, unix_now, OutboxEntry, OutboxEvent, OutboxKind, Person, Relation, Store, TransferState,
+};
+use szfriends_mailbox_crypto as crypto;
+
+type Key = [u8; 32];
+const CHUNK: usize = 32768;
+const MAX_ITEM: u64 = 2_147_483_648;
+const POLL: f64 = 8.0;
+
+fn key(value: &Value) -> Option<Key> {
+    hex::decode(value.as_str()?).ok()?.try_into().ok()
+}
+
+fn trusted(person: &Person) -> bool {
+    person.relation == Relation::Friend && !person.key_change_pending && person.identity_key.is_some()
+}
+
+fn roster(store: &Store, root: &Key) -> Option<HashSet<Key>> {
+    let friend = store.person_with_identity_key(root).ok()??;
+    if !trusted(&friend) || friend.identity_key != Some(*root) {
+        return None;
+    }
+    let devices = devices::devices_of_root(store.connection(), root).ok()?;
+    if devices.is_empty() {
+        return Some(HashSet::from([*root]));
+    }
+    let chain = devices::chain_for_root(store.connection(), root).ok()??;
+    Some(chain.authorized_devices().map(|d| d.device_key).collect())
+}
+
+#[derive(Default)]
+pub(super) struct Mailbox {
+    generation: Option<u64>,
+    registered: bool,
+    dir: PathBuf,
+    next: f64,
+    since: f64,
+    window: window::Window,
+    queue: VecDeque<Job>,
+    grants: HashSet<Key>,
+    pub(super) stored: HashSet<String>,
+    pub(super) full: HashSet<String>,
+    incoming: Option<Value>,
+    outgoing: Option<send::Upload>,
+    preparing: Option<std::sync::mpsc::Receiver<Option<(Value, tempfile::TempDir)>>>,
+    waiting: HashMap<String, String>,
+}
+
+enum Job {
+    Request(Value),
+    Receive(Value),
+    Check(Key, String, f64),
+    Send(Key, OutboxEntry),
+}
+
+impl State {
+    pub(super) fn mailbox_step(&mut self, reply: Option<Value>) {
+        if reply.is_none() && self.mailbox.generation.is_none() {
+            return;
+        }
+        let mut mail = std::mem::take(&mut self.mailbox);
+        mail.step(self, reply);
+        self.mailbox = mail;
+    }
+}
+
+impl Mailbox {
+    fn step(&mut self, state: &mut State, reply: Option<Value>) {
+        let now = unix_now();
+        if let Some(r) = reply {
+            if r["op"] == "ready" {
+                let Some(host) = r["host"].as_str() else {
+                    return;
+                };
+                use sha2::{Digest, Sha256};
+                let dir = state.store.state_dir().join("mailbox").join(hex::encode(Sha256::digest(host)));
+                if fs::create_dir_all(&dir).is_err() {
+                    return;
+                }
+                *self = Self { generation: r["generation"].as_u64(), dir, ..Self::default() };
+            } else {
+                let Some(req) = self.window.pending.front() else {
+                    return;
+                };
+                if r["op"] != req["type"] || r["req"] != req["req"] {
+                    return;
+                }
+                let req = self.window.pending.pop_front().expect("checked");
+                if r["ok"] != true {
+                    self.window.pending.clear();
+                }
+                self.response(state, req, r);
+            }
+        }
+        let Some(generation) = self.generation else {
+            return;
+        };
+        if !self.window.pending.is_empty() {
+            if now - self.since > 45.0 {
+                if let Some(o) = &state.online {
+                    o.online.links(move |_, h| h.retry_mailbox(generation));
+                }
+                *self = Self::default();
+            }
+            return;
+        }
+        if state.mobile_data_off() || state.store.in_batch() {
+            return;
+        }
+        if let Some(task) = self.preparing.take() {
+            let sealed = match task.try_recv() {
+                Ok(done) => done,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.preparing = Some(task);
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            };
+            if let Some((begin, temp)) = sealed {
+                if let Some(up) = self.outgoing.as_mut() {
+                    if up.active(state).is_some()
+                        && fs::rename(temp.path().join("sealed"), &up.path).is_ok()
+                        && up.save(&begin).is_some()
+                        && up.active(state).is_some()
+                    {
+                        self.front(begin);
+                    } else {
+                        up.clear();
+                    }
+                }
+            }
+        }
+        if self.queue.is_empty() {
+            if self.next > now {
+                return;
+            }
+            self.next = now + POLL;
+            if !self.registered {
+                self.front(json!({"type":"mailbox_key","key":STANDARD.encode(crypto::certificate(&state.identity))}));
+            } else {
+                self.refresh(state, now);
+            }
+        }
+        // A group can reach many friends. Page through offline work without
+        // collecting everyone's pending payloads, yielding to calls and UI intents.
+        let started = std::time::Instant::now();
+        for _ in 0..32 {
+            if started.elapsed() >= std::time::Duration::from_millis(3) {
+                break;
+            }
+            let Some(job) = self.queue.pop_front() else { return };
+            let req = match job {
+                Job::Request(req) => Some(req),
+                Job::Receive(item) => self.download(state, item),
+                Job::Check(root, conv, through) => {
+                    if state.sessions.live_for(&conv).is_none() {
+                        for entry in state.store.pending_outbox(&conv).unwrap_or_default().into_iter().rev() {
+                            if matches!(entry.kind, OutboxKind::Message | OutboxKind::Offer | OutboxKind::Group)
+                                && entry.queued_at <= through
+                            {
+                                self.queue.push_front(Job::Send(root, entry));
+                            }
+                        }
+                    }
+                    None
+                }
+                Job::Send(root, entry) => self.start_upload(state, root, entry),
+            };
+            let Some(req) = req else {
+                continue;
+            };
+            self.dispatch(state, generation, req);
+            return;
+        }
+        if !self.queue.is_empty() {
+            let _ = state.input.send(super::Input::Deferred(Box::new(|s| s.mailbox_step(None))));
+        }
+    }
+    fn front(&mut self, req: Value) {
+        if self
+            .window
+            .pending
+            .front()
+            .is_some_and(|n| n["type"] == req["type"] && n["offset"] == req["offset"] && n["id"] == req["id"])
+        {
+            return;
+        }
+        self.queue.push_front(Job::Request(req));
+    }
+    pub(super) fn prompt(&mut self, delay: f64) {
+        self.next = self.next.min(unix_now() + delay);
+    }
+    fn refresh(&mut self, state: &mut State, now: f64) {
+        let Ok(people) = state.store.people_by_latest_interaction() else {
+            return;
+        };
+        let wanted: HashSet<_> = people.iter().filter(|p| trusted(p)).filter_map(|p| p.identity_key).collect();
+        let path = self.dir.join("grants.json");
+        if let Ok(bytes) = fs::read(&path) {
+            if let Ok(old) = serde_json::from_slice::<HashSet<Key>>(&bytes) {
+                self.grants.extend(old.difference(&wanted));
+            }
+        }
+        for root in self.grants.symmetric_difference(&wanted) {
+            self.queue.push_back(Job::Request(
+                json!({"type":"mailbox_grant","sender":hex::encode(root),"allow":wanted.contains(root)}),
+            ));
+        }
+        self.queue.push_back(Job::Request(json!({"type":"mailbox_list"})));
+        for p in people.into_iter().filter(trusted) {
+            let Some(root) = p.identity_key else {
+                continue;
+            };
+            self.queue.push_back(Job::Check(root, p.conversation_id, now - 2.0));
+        }
+    }
+
+    fn response(&mut self, state: &mut State, req: Value, r: Value) {
+        let op = r["op"].as_str().unwrap_or_default();
+        if r["ok"] != true {
+            if matches!(op, "mailbox_begin" | "mailbox_put") {
+                self.failed_upload(state, r["error"].as_str().unwrap_or_default());
+            }
+            return;
+        }
+        match op {
+            "mailbox_key" => {
+                self.registered = true;
+                self.next = 0.0;
+            }
+            "mailbox_grant" => {
+                if let Some(k) = key(&req["sender"]) {
+                    if req["allow"] == true {
+                        self.grants.insert(k);
+                    } else {
+                        self.grants.remove(&k);
+                    }
+                    if let Ok(bytes) = serde_json::to_vec(&self.grants) {
+                        let _ = fs::write(self.dir.join("grants.json"), bytes);
+                    }
+                }
+            }
+            "mailbox_list" => {
+                if let Some(next) = r["next"].as_u64().filter(|n| *n > req["after"].as_u64().unwrap_or(0)) {
+                    self.front(json!({"type":"mailbox_list","after":next}));
+                }
+                if let Some(items) = r["items"].as_array() {
+                    for item in items.iter().take(32).rev() {
+                        self.queue.push_front(Job::Receive(item.clone()));
+                    }
+                }
+            }
+            "mailbox_keys" => {
+                self.prepare(state, &r);
+            }
+            "mailbox_begin" | "mailbox_put" => {
+                self.progress(state, &r);
+            }
+            "mailbox_get" => {
+                self.chunk(state, &r, &req);
+            }
+            _ => {}
+        }
+    }
+}

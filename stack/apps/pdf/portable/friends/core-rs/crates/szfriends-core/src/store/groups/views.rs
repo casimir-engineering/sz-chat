@@ -1,0 +1,145 @@
+//! Group subscription data. Local names only; group keys and wire envelopes never enter a view.
+use super::*;
+
+impl Group {
+    fn summary(&self, c: &Connection) -> Result<Value> {
+        let preview = if self.agreed() {
+            c.query_row(
+                "SELECT body FROM group_history WHERE gid=?1 AND body!='' ORDER BY seq DESC LIMIT 1",
+                [&self.id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_default()
+            .chars()
+            .take(140)
+            .collect::<String>()
+        } else {
+            String::new()
+        };
+        let state = self.state();
+        let mut summary = json!({"group_id":self.id,"title":self.title,"state":state,"member_count":self.members.len(),"is_creator":self.members.iter().any(|m|m.conv.is_none() && m.key==self.owner),
+            "can_send":state=="active","preview":preview,"updated_at":self.updated});
+        if !self.single_device && state == "unavailable" {
+            summary["unavailable_reason"] = json!(SINGLE_DEVICE);
+        }
+        Ok(summary)
+    }
+
+    fn messages(&self, c: &Connection, limit: usize, offset: usize) -> Result<Vec<Value>> {
+        if !self.agreed() {
+            return Ok(vec![]);
+        }
+        let mut rows=c.prepare("SELECT mid,sender,body,sent FROM group_history WHERE gid=?1 AND body!='' ORDER BY seq DESC LIMIT ?2 OFFSET ?3")?;
+        let mut receipts =
+            c.prepare("SELECT count(*),sum(state=?3),sum(state=?4) FROM outbox WHERE item_id=?1 AND kind=?2")?;
+        let mut messages = Vec::new();
+        let mut cursor = rows.query(params![self.id, limit as i64, offset as i64])?;
+        while let Some(row) = cursor.next()? {
+            let mid: String = row.get(0)?;
+            let key: Key = row.get(1)?;
+            let sender = self.members.iter().find(|m| m.key == key).ok_or(INVALID)?;
+            let outgoing = sender.conv.is_none();
+            let state = if outgoing {
+                let (n, delivered, failed): (i64, Option<i64>, Option<i64>) = receipts.query_row(
+                    params![mid, OutboxKind::Group as i64, OutboxState::Delivered as i64, OutboxState::Failed as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                if n != self.members.len() as i64 - 1 || failed.unwrap_or(0) > 0 {
+                    "failed"
+                } else if delivered == Some(n) {
+                    "delivered"
+                } else {
+                    "queued"
+                }
+            } else {
+                "received"
+            };
+            messages.push(json!({"message_id":mid,"sender":sender.name,"sender_conversation_id":sender.conv.as_deref().unwrap_or("you"),
+                "text":row.get::<_,String>(2)?,"sent_at":row.get::<_,f64>(3)?,"outgoing":outgoing,"state":state}));
+        }
+        Ok(messages)
+    }
+}
+
+impl Store {
+    pub fn groups_view(&self) -> Result<Value> {
+        let mut groups = Vec::new();
+        let c = &self.conn;
+        if installed(c)? {
+            let mut stmt = c.prepare("SELECT gid FROM group_threads ORDER BY updated DESC,gid")?;
+            for gid in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let gid = gid?;
+                if owner::managed(c, &gid)? {
+                    groups.push(owner::summary(c, &gid)?);
+                    continue;
+                }
+                let group = Group::load(c, &gid)?;
+                groups.push(group.summary(c)?);
+            }
+        }
+        Ok(json!({"groups":groups}))
+    }
+
+    pub fn group_view(&self, gid: &str, limit: usize) -> Result<Value> {
+        let c = &self.conn;
+        if owner::managed(c, gid)? {
+            return owner::view(c, gid, limit);
+        }
+        let g = local_group(c, gid)?;
+        let mut data = g.summary(c)?;
+        let members: Vec<Value> = g
+            .members
+            .iter()
+            .map(|m| {
+                json!({"name":m.name,
+            "conversation_id":m.conv.as_deref().unwrap_or("you"),"self":m.conv.is_none(),"creator":g.owner==m.key,
+            "joined":m.answer==1,"declined":m.answer<0})
+            })
+            .collect();
+        // A snapshot must stay within the IPC frame budget, even for all-escaped text.
+        let offset = limit.saturating_sub(300);
+        let limit = limit.min(300);
+        let mut messages = g.messages(c, limit + 1, offset)?;
+        data["has_earlier"] = json!(messages.len() > limit);
+        data["has_later"] = json!(offset > 0);
+        messages.truncate(limit);
+        messages.reverse();
+        data["messages"] = Value::Array(messages);
+        data["members"] = Value::Array(members);
+        Ok(data)
+    }
+}
+
+// Live conference authority is independent of the paged member list. Only the
+// original creator can host. Guests never need access to one another's keys.
+impl Store {
+    pub fn conference_members(&self, gid: &str) -> Result<Vec<String>> {
+        let c = &self.conn;
+        let me = own(c)?;
+        let mut stmt = c.prepare(
+            "SELECT m.conv FROM group_members m JOIN group_threads t USING(gid)
+            WHERE m.gid=?1 AND t.owner=?2 AND m.answer=1 AND m.conv IS NOT NULL",
+        )?;
+        let list = stmt.query_map(params![gid, me], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(list)
+    }
+    pub fn conference_peer(&self, gid: &str, conv: &str, key: &Key, hosting: bool) -> Result<bool> {
+        let c = &self.conn;
+        // Recheck authorization on the authenticated device, including linked
+        // device changes since the invitation. Never trust a display name.
+        let me = own(c)?;
+        let creator = if hosting { &me } else { key };
+        Ok(friend(c, conv)? == *key
+            && original_only(c, &me)?
+            && original_only(c, key)?
+            && c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_threads t
+             JOIN group_members a USING(gid) JOIN group_members b USING(gid)
+             WHERE t.gid=?1 AND t.owner=?2 AND a.root=?3 AND a.answer=1 AND a.conv IS NULL
+             AND b.root=?4 AND b.answer=1 AND b.conv=?5)",
+                params![gid, creator, me, key, conv],
+                |r| r.get(0),
+            )?)
+    }
+}

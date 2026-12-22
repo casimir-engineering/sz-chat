@@ -1,0 +1,407 @@
+//! An inbox is a source of authenticated Friends frames, never a second conversation database.
+//! Keep only ciphertext while disconnected or waiting for the person to accept a file.
+use super::*;
+use std::fs::OpenOptions;
+use szfriends_core::store::{Direction, Item, ItemKind};
+use szfriends_core::wire::{tag, Frame, FrameType};
+
+struct Delivery {
+    sender: Key,
+    device: Key,
+    id: Key,
+    size: u64,
+}
+
+impl Delivery {
+    fn parse(item: &Value) -> Option<Self> {
+        let size = item["size"].as_u64()?;
+        if !(1..=MAX_ITEM).contains(&size) {
+            return None;
+        }
+        Some(Self { sender: key(&item["sender"])?, device: key(&item["device"])?, id: key(&item["id"])?, size })
+    }
+
+    fn allowed(&self, store: &Store) -> Option<Person> {
+        if !roster(store, &self.sender)?.contains(&self.device) {
+            return None;
+        }
+        store.person_with_identity_key(&self.sender).ok()?
+    }
+
+    fn path(&self, dir: &Path) -> PathBuf {
+        // Never interpret a path or name supplied by the relay. Two senders can independently choose the same id.
+        dir.join(format!("in-{}-{}.part", hex::encode(self.sender), hex::encode(self.id)))
+    }
+
+    fn get(&self, offset: u64) -> Value {
+        json!({"type":"mailbox_get","sender":hex::encode(self.sender),"id":hex::encode(self.id),"offset":offset})
+    }
+
+    fn receipt(&self, saved: bool) -> Value {
+        let kind = if saved { "mailbox_ack" } else { "mailbox_decline" };
+        json!({"type":kind,"sender":hex::encode(self.sender),"id":hex::encode(self.id)})
+    }
+}
+
+impl Mailbox {
+    pub(super) fn download(&mut self, state: &mut State, item: Value) -> Option<Value> {
+        let delivery = Delivery::parse(&item)?;
+        let person = delivery.allowed(&state.store)?;
+        let id = hex::encode(delivery.id);
+        let path = delivery.path(&self.dir);
+        let offset = match fs::symlink_metadata(&path) {
+            Ok(m) if !m.is_file() => return None,
+            Ok(m) if m.len() == delivery.size => {
+                if state.store.in_batch() {
+                    return None;
+                }
+                if let Some(transfer) = self.waiting.get(&id) {
+                    if !person.auto_accept
+                        && state.store.transfer(transfer).ok()?.is_some_and(|r| {
+                            r.conversation_id == person.conversation_id && r.state == TransferState::WaitingForYou
+                        })
+                    {
+                        return None;
+                    }
+                }
+                let me = state.identity.public_key();
+                if devices::is_revoked_device(state.store.connection(), &me).ok()? {
+                    return None;
+                }
+                let root = devices::root_for_device(state.store.connection(), &me).ok()?.unwrap_or(me);
+                let file = File::open(&path).ok()?;
+                let Some(mut content) =
+                    content::Content::open(&state.identity, &root, &delivery.device, &delivery.id, file, &self.dir)
+                else {
+                    // A torn download, failed signature or unsupported suite is never acknowledged.
+                    let _ = fs::remove_file(path);
+                    return None;
+                };
+                let wire = hex::encode(content.frame.get(tag::ID)?);
+                let saved = match content.frame.frame_type {
+                    FrameType::Message if content.frame.get(tag::GROUP).is_some() => {
+                        if !content.eof() {
+                            return None;
+                        }
+                        match state.store.receive_group_with_targets(
+                            &person.conversation_id,
+                            &delivery.device,
+                            &content.frame,
+                        ) {
+                            Ok(targets) => {
+                                // State temporarily lends us its mailbox while processing a reply.
+                                if !targets.is_empty() {
+                                    self.prompt(2.1);
+                                }
+                                state.group_changed(targets);
+                                true
+                            }
+                            Err(szfriends_core::store::StoreError::Invalid(_)) => false,
+                            Err(_) => return None,
+                        }
+                    }
+                    FrameType::Message => {
+                        if !content.eof() {
+                            return None;
+                        }
+                        if message(&mut state.store, &person, &content.frame, wire)? {
+                            state.changed();
+                        }
+                        true
+                    }
+                    FrameType::Offer => {
+                        let transfer = offer(state, &person, &content.frame, &wire, &delivery.device)?;
+                        if transfer.state == TransferState::WaitingForYou {
+                            self.waiting.insert(id, wire);
+                            return None;
+                        }
+                        finish(state, &mut content, transfer)?
+                    }
+                    _ => return None,
+                };
+                self.waiting.remove(&id);
+                let _ = fs::remove_file(path);
+                return Some(delivery.receipt(saved));
+            }
+            // Only whole chunks can be resumed. A partial final write is discarded and overwritten.
+            Ok(m) if m.len() < delivery.size => m.len() / CHUNK as u64 * CHUNK as u64,
+            Ok(_) => {
+                fs::remove_file(&path).ok()?;
+                0
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(_) => return None,
+        };
+        self.incoming = Some(item);
+        Some(delivery.get(offset))
+    }
+
+    pub(super) fn chunk(&mut self, state: &mut State, r: &Value, req: &Value) -> Option<()> {
+        let item = self.incoming.take()?;
+        // Interrupt the download promptly if the sender is blocked or the signing device was revoked.
+        let delivery = Delivery::parse(&item)?;
+        let person = state.store.person_with_identity_key(&delivery.sender).ok()??;
+        if !trusted(&person) || devices::is_revoked_device(state.store.connection(), &delivery.device).ok()? {
+            return None;
+        }
+        self.append(item, delivery, r, req)
+    }
+
+    fn append(&mut self, item: Value, delivery: Delivery, r: &Value, req: &Value) -> Option<()> {
+        let offset = req["offset"].as_u64()?;
+        if offset >= delivery.size
+            || r["offset"] != req["offset"]
+            || key(&req["id"])? != delivery.id
+            || key(&req["sender"])? != delivery.sender
+        {
+            return None;
+        }
+        let bytes = STANDARD.decode(r["data"].as_str()?).ok()?;
+        if bytes.len() as u64 != (delivery.size - offset).min(CHUNK as u64) {
+            return None;
+        }
+        let path = delivery.path(&self.dir);
+        let mut file = OpenOptions::new().create(true).write(true).truncate(false).open(&path).ok()?;
+        if file.metadata().ok()?.len() < offset {
+            return None;
+        }
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.write_all(&bytes).ok()?;
+        let next = offset + bytes.len() as u64;
+        if next < delivery.size {
+            self.incoming = Some(item);
+            self.front(delivery.get(next));
+        } else {
+            // Recheck the friend's current authorization and process outside any live session's store batch.
+            self.queue.push_front(Job::Receive(item));
+        }
+        Some(())
+    }
+}
+
+fn message(store: &mut Store, person: &Person, frame: &Frame, wire: String) -> Option<bool> {
+    let item = Item {
+        item_id: wire,
+        conversation_id: person.conversation_id.clone(),
+        kind: ItemKind::Message,
+        direction: Direction::Incoming,
+        text: Some(frame.text(tag::TEXT)?.to_owned()),
+        transfer_id: None,
+        sent_at: frame.integer(tag::SENT_AT).map_or_else(unix_now, |ms| ms as f64 / 1000.0),
+        received_at: unix_now(),
+        via_assistant: frame.integer(tag::VIA_ASSISTANT) == Some(1),
+    };
+    // Store::insert_item also recognizes an earlier live delivery or a synchronized deletion.
+    store.insert_item(&item).ok()
+}
+
+fn offer(
+    state: &mut State,
+    person: &Person,
+    frame: &Frame,
+    wire: &str,
+    device: &Key,
+) -> Option<szfriends_core::store::TransferRecord> {
+    let digest = frame.get(tag::DIGEST)?.try_into().ok()?;
+    let size = frame.integer(tag::SIZE)?;
+    let mut record = state
+        .store
+        .record_incoming_offer(
+            wire,
+            &person.conversation_id,
+            frame.text(tag::NAME)?,
+            frame.text(tag::FILE_TYPE),
+            size,
+            &digest,
+            unix_now(),
+        )
+        .ok()?;
+    // A duplicate id cannot replace a previously accepted file with unrelated bytes.
+    if record.digest != digest || record.size != size {
+        return None;
+    }
+    if record.state == TransferState::WaitingForYou {
+        state.sessions.offer_devices.insert(wire.to_owned(), *device);
+        state.changed();
+        if person.auto_accept {
+            state.accept_offer(wire, true);
+            record = state.store.transfer(wire).ok()??;
+        }
+    }
+    Some(record)
+}
+
+fn finish(
+    state: &mut State,
+    content: &mut content::Content,
+    transfer: szfriends_core::store::TransferRecord,
+) -> Option<bool> {
+    match transfer.state {
+        TransferState::Received => return Some(true),
+        TransferState::Declined | TransferState::Cancelled => return Some(false),
+        TransferState::Receiving => {}
+        _ => return None,
+    }
+    let wire = &transfer.transfer_id;
+    let conv = &transfer.conversation_id;
+    // The live path may already be writing this same offer. Let it finish, or resume its durable prefix later.
+    if state.finishing.contains_key(wire)
+        || state.sessions.map.values().any(|s| s.receivers.contains_key(wire) || s.block_receivers.contains(wire))
+    {
+        return None;
+    }
+    state.store.flush_progress().ok()?;
+    let resume = state.store.transfer(wire).ok()??.verified_bytes;
+    content.copy(&mut state.store, wire, conv, transfer.size, resume)?;
+    let published = state.store.finish_transfer(wire, &transfer.digest, conv);
+    state.changed();
+    (!published.ok()?.as_os_str().is_empty()).then_some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use szfriends_identity::Identity;
+
+    #[test]
+    fn cached_message_is_bound_to_a_trusted_device_and_inserted_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let sender = Identity::generate();
+        let receiver = Identity::generate();
+        let mut person = Person::new(Relation::Friend);
+        person.identity_key = Some(sender.public_key());
+        store.save_person(&person).unwrap();
+
+        let me = receiver.public_key();
+        let sender_hex = hex::encode(sender.public_key());
+        let frame = Frame::new(FrameType::Message)
+            .with(tag::ID, [7; 16])
+            .with(tag::SENT_AT, 123456u64.to_be_bytes())
+            .with(tag::TEXT, b"offline".to_vec());
+        let file = dir.path().join("sealed");
+        let source = content::Source { frame, file: None };
+        let meta = source.seal(&sender, &me, vec![(me, crypto::certificate(&receiver))], &file).unwrap();
+        let item = json!({"sender":sender_hex,"device":sender_hex,"id":meta["id"],"size":meta["size"]});
+        let delivery = Delivery::parse(&item).unwrap();
+        assert!(delivery.allowed(&store).is_some());
+        let mut wrong = item.clone();
+        wrong["device"] = json!(hex::encode(me));
+        assert!(Delivery::parse(&wrong).unwrap().allowed(&store).is_none());
+
+        let mut inbox = Mailbox { dir: dir.path().to_owned(), ..Default::default() };
+        let bytes = fs::read(file).unwrap();
+        let received = json!({"offset":0,"data":STANDARD.encode(bytes)});
+        let req = delivery.get(0);
+        let path = delivery.path(dir.path());
+        let id = delivery.id;
+        inbox.append(item, delivery, &received, &req).unwrap();
+        assert!(matches!(inbox.queue.pop_front(), Some(Job::Receive(_))));
+        let mut content =
+            content::Content::open(&receiver, &me, &sender.public_key(), &id, File::open(path).unwrap(), dir.path())
+                .unwrap();
+        assert!(content.eof());
+        let wire = hex::encode(content.frame.get(tag::ID).unwrap());
+        assert_eq!(message(&mut store, &person, &content.frame, wire.clone()), Some(true));
+        assert_eq!(message(&mut store, &person, &content.frame, wire), Some(false));
+        person.relation = Relation::Blocked;
+        store.save_person(&person).unwrap();
+        let blocked = Delivery {
+            sender: sender.public_key(),
+            device: sender.public_key(),
+            id,
+            size: meta["size"].as_u64().unwrap(),
+        };
+        assert!(blocked.allowed(&store).is_none());
+    }
+
+    #[test]
+    fn chunks_reject_malformed_offsets_and_lengths_before_touching_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inbox = Mailbox { dir: dir.path().to_owned(), ..Default::default() };
+        let item = json!({"sender":"11".repeat(32),"device":"22".repeat(32),"id":"33".repeat(32),"size":CHUNK+1});
+        let delivery = || Delivery::parse(&item).unwrap();
+        let req = delivery().get(0);
+        let path = delivery().path(dir.path());
+        let mut r = json!({"offset":1,"data":STANDARD.encode(vec![5;CHUNK])});
+        assert!(inbox.append(item.clone(), delivery(), &r, &req).is_none());
+        assert!(inbox.append(item.clone(), delivery(), &json!({"offset":0,"data":"YQ=="}), &req).is_none());
+        assert!(!path.exists());
+        r["offset"] = json!(0);
+        inbox.append(item.clone(), delivery(), &r, &req).unwrap();
+        let Some(Job::Request(next)) = inbox.queue.pop_front() else {
+            panic!("missing next chunk request");
+        };
+        assert_eq!(next["offset"], CHUNK);
+        inbox.append(item.clone(), delivery(), &json!({"offset":CHUNK,"data":"YQ=="}), &next).unwrap();
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(bytes.len(), CHUNK + 1);
+        assert_eq!(bytes[CHUNK], b'a');
+    }
+
+    #[test]
+    fn file_stays_private_until_acceptance_and_resumes_the_durable_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let sender = Identity::generate();
+        let receiver = Identity::generate();
+        let mut person = Person::new(Relation::Friend);
+        person.identity_key = Some(sender.public_key());
+        store.save_person(&person).unwrap();
+        let conv = &person.conversation_id;
+        let me = receiver.public_key();
+        let id = [11; 16];
+        let wire = hex::encode(id);
+        let bytes = vec![42; CHUNK * 5 + 137];
+        let size = bytes.len() as u64;
+        let plain = dir.path().join("source");
+        let encrypted = dir.path().join("envelope");
+        let destination = dir.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        store.set_publish_folder(&wire, destination.clone());
+        fs::write(&plain, &bytes).unwrap();
+        let digest = szfriends_core::store::file_digest(&plain, size).unwrap();
+        let frame = Frame::new(FrameType::Offer)
+            .with(tag::ID, id)
+            .with(tag::SIZE, size.to_be_bytes())
+            .with(tag::NAME, b"sample.dat".to_vec())
+            .with(tag::DIGEST, digest);
+        let source = content::Source { frame, file: Some((File::open(&plain).unwrap(), size)) };
+        let meta = source.seal(&sender, &me, vec![(me, crypto::certificate(&receiver))], &encrypted).unwrap();
+        let mut content = content::Content::open(
+            &receiver,
+            &me,
+            &sender.public_key(),
+            &key(&meta["id"]).unwrap(),
+            File::open(encrypted).unwrap(),
+            dir.path(),
+        )
+        .unwrap();
+        let frame = &content.frame;
+        let record = store
+            .record_incoming_offer(
+                &wire,
+                conv,
+                frame.text(tag::NAME).unwrap(),
+                None,
+                frame.integer(tag::SIZE).unwrap(),
+                &digest,
+                unix_now(),
+            )
+            .unwrap();
+        assert_eq!(record.state, TransferState::WaitingForYou);
+        let output = destination.join("sample.dat");
+        assert!(!output.exists());
+        store.accept_transfer(&wire).unwrap();
+        let offset = CHUNK + 31;
+        store.append_chunk(&wire, 0, &bytes[..offset], conv).unwrap();
+        store.flush_progress().unwrap();
+        let resume = store.transfer(&wire).unwrap().unwrap().verified_bytes;
+        assert_eq!(resume, offset as u64);
+        content.copy(&mut store, &wire, conv, size, resume).unwrap();
+        assert!(!output.exists());
+        assert_eq!(store.finish_transfer(&wire, &digest, conv).unwrap(), output);
+        assert_eq!(store.transfer(&wire).unwrap().unwrap().state, TransferState::Received);
+        assert_eq!(fs::read(output).unwrap(), bytes);
+    }
+}

@@ -1,0 +1,391 @@
+# SZ Chat for Android
+
+An independent Android app target in the Telegram Android checkout. It uses the
+Friends Android plugin, JNI and Rust core from the sibling stack checkout.
+The launcher, chat list and conversation screens are native Kotlin/Compose.
+The Gradle source filter imports Telegram's day/night themes, wallpaper, icon
+resources, input fixes and animation classes. No Telegram identity, MTProto
+engine, Telegram services or Firebase dependencies are part of this APK.
+The upstream Telegram build and its original source remain separate.
+
+## Build
+
+The build expects this repository and the Shenzhen stack under the same
+parent directory, named `android` and `stack`. Use JDK 17, Android SDK 36,
+NDK with cargo-ndk, rustup stable with the aarch64-linux-android target,
+Python 3, node and the stack's apps/3d dependencies. The helper script uses
+the stack's Gradle 8.13 wrapper. Run from this directory.
+
+```sh
+./build.sh :assemblePreview :assembleDebug :assembleDebugAndroidTest testDebugUnitTest lintDebug
+./verify-preview.sh
+```
+
+The script rebuilds the JNI library when Rust sources change unless
+you set `FRIENDS_SO` to supply a prebuilt library. The preview is
+`build/outputs/apk/preview/SZMessenger-preview.apk` for ARM64 Android 10 or
+later. This non-debuggable preview uses the local test signing key. It is
+not a store release. A different signing key cannot update it in place.
+The verifier checks the APK signature, JNI bytes, disabled backup, disabled
+cleartext support, isolated identity, native library list and absence of
+known Telegram and analytics namespaces.
+
+## App updates
+
+**Settings → App updates** shows the installed build. A persisted daily network job checks the latest GitHub release. Android can delay jobs while idle. Opening the app catches up on overdue checks. Connected Friends peers can also prompt a check by advertising a higher build number. A peer cannot supply a URL or package.
+
+Turn off **Auto-download** to download individual builds manually. Interrupted transfers resume across process restarts. The app verifies the release signature, size, hash, package, signer, SDK compatibility and increasing build number. Tap **Install update** to confirm with Android. If Android asks to allow installs from this app, return and tap **Install update** again. Finish any active call first.
+
+See [updater verification](../../updates/README.md) for the isolated phone and tablet tests.
+
+## Scanning a Friends ID
+
+Choose **Scan ID or QR code** to use the back camera or **Choose image** to
+read a picture selected through Android. Align printed words with the
+center guide. Review the recognized ID before sending any request. An ID
+alone does not verify the other person's identity.
+
+Camera2 sends preview frames only to the viewfinder and an in-process
+analyzer. ZXing 3.5.4 reads plain two- or three-word Friends ID QR codes.
+The decoded QR must match the canonical spelling, apart from case, an
+optional @ prefix and Unicode hyphens. Tesseract4Android 4.9.0 reads printed
+text using the bundled English model. It copies only the model to private
+no-backup storage. No runtime downloads, remote OCR or scanning intents
+are used. The scanner takes a temporary image grant, does not keep it,
+and never saves camera frames or copies the selected picture to disk.
+
+Gradle resolves only the Tesseract4Android module from JitPack. The standard
+AAR has SHA-256 `bce5d6413a1a5ae3d7240033fbbc851ba3217d0a08d9769400e17a077f42cb2a`.
+The APK verifier checks the four native OCR library hashes, the pinned
+model digest, the Friends word list and the scanner notices packaged
+under `assets/scanner-licenses` and `assets/tessdata`.
+
+To test without accessing a personal account, build the preview and test
+APK with `./build.sh :assemblePreview :assembleDebugAndroidTest`. Select the
+phone with `ANDROID_SERIAL` and run `tools/check-id.sh`. The script runs the
+packaged recognizer on generated light and dark images, a rotated frame
+and QR samples. It uses temporary files and leaves the camera closed.
+
+To check the packaged Settings and People screens with simulated bridge
+responses, extract `assets/friends-panel` from the preview and pass the
+extracted panel directory to the stack’s
+`node apps/pdf/portable/friends/android/panel/test-id.mjs` test.
+
+## What works
+
+- Each installation has its own Friends account. **Add friends** in the
+  header or **New message** opens the ID field directly. Type or scan
+  the ID, review it, then tap **Send request**.
+- In **Settings** edit **Your name**, show your QR code or link a profile.
+  **Photo, links and devices** opens the picture and device controls.
+  Device requests have their own banner in Chats. The settings panel uses
+  packaged assets with WebView networking off.
+- Open **Nearby** beside **Chats** to find visible people. **Invite** sends a
+  request. **Compare** shows the code from the private conversation preview
+  without marking any messages read. Accept, decline or withdraw in the tab.
+  **Chat** opens the native conversation. Back returns to Nearby.
+- Requests can remain after discovery ends. **Friend requests** also includes
+  requests by ID. An unverified ID carries a warning. Only accept if the
+  codes on both screens match. The `nearby.requests` capability provides the
+  request direction and warning directly from Friends.
+- Opening Nearby starts discovery. Your name and photo become visible to
+  strangers only when you choose **Show for 5 min**. Visibility can continue
+  after you leave the tab. Select **Stop** to end it early.
+- Chat titles and excerpts, local message and file search, unread indicators,
+  drafts during navigation, text and attachments, file
+  acceptance, in-app previews, retry and more actions use the Friends helper.
+  The store owns the outbox. A pending message carries one retry token.
+- Connection glyphs come from Friends and update from the helper's route
+  and nearby snapshots in both the list and chat. Active transfers use
+  route colors. Idle routes use the secondary text color. A VPN adds a
+  shield. The accessible description includes the helper's route words.
+- The app opts into the stack's isolated mode. It avoids guest IPC, keeps
+  received files and logs in private storage, blocks public Downloads,
+  disables automatic backups, screen capture, WebView metrics and generated
+  notification replies. System notifications omit conversation content.
+  The isolated plugin rejects external file opening, sharing, locating and
+  URL handoffs. The native viewer previews common images and text in process.
+  Android, user clipboard actions in editable fields or the embedded panel,
+  enabled accessibility services and keyboards remain trusted. Private storage is
+  not a claim of separate database encryption.
+- Offline mailbox delivery depends on a compatible host, published device
+  keys and authorized peers. A locally queued item is not proof of relay
+  acceptance or of delivery to another device.
+
+## Appearance and conversations
+
+- Open Settings → Appearance. Day and Night override the system setting. Sunset uses the SZ Launcher sky model and city list, with a time-zone default and manual city picker. Sunset changes the wallpaper through dawn and dusk. Its light and dark threshold matches the launcher. It never reads launcher preferences or requests location. The toolbar toggle chooses Day or Night directly.
+- Adjust message text size, bubble corners and wallpaper pattern in the same screen. The sample uses the active wallpaper and bubble settings. The app retains Telegram easing, spring animations on replies and animated message placement.
+- Tap and hold a chat to pin, archive, mark unread locally or discard a draft. Tap and hold a message to reply or forward. Swipe a bubble left to quote it. Quotes are plain text inside the encrypted message. The receiver cannot prove the quoted author or content. Forwarding requires an explicit destination and confirmation.
+- The microphone records an AAC voice attachment after a permission prompt. Stop, preview, attach and send separately. A recording stops if the app loses focus. Attachments stay in app-private storage. Physical microphone capture has not been tested.
+- The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. The Friends panel assets warm after first draw. Opening Nearby or the Friends panel can prompt for discovery access.
+
+## Calls, video and screen sharing
+
+Use the phone button in a friend’s chat to request a direct voice call. A direct
+path may take time to connect. The call cannot use a relay. Answering requires
+a separate action and microphone permission. The microphone starts only after
+the app resumes with permission and both parties accept the call.
+
+**Background calls** is on by default. Open SZ Chat once and allow
+notifications. The silent **Ready for calls** notification means the
+Friends listener is running. Change the ringtone, vibration and importance
+in Android’s **Incoming calls** channel. Android controls volume and Do
+Not Disturb. The separate Friends setting for background file and message
+delivery does not control the call listener.
+
+- When another app is open, answer or decline in the Android notification.
+  With full-screen alerts enabled, an incoming call wakes the locked screen.
+  Without full-screen permission the phone can still ring while its display
+  stays asleep. Wake the phone and expand the alert to see the buttons.
+  Only the call controls are available in the locked call window. Caller names, chat content
+  and video remain private. Declining or hanging up dismisses the alert.
+- Under **Settings → Background calls**, follow any prompt to enable
+  notifications or full-screen calls. **Allow calls in deep sleep** is
+  optional and opens Android’s battery permission dialog. It can increase
+  battery use. Direct Friends calling relies on a live connection without
+  a central push server. Android can suspend network access during
+  [Doze](https://developer.android.com/training/monitoring-device-state/doze-standby).
+- Reopen the app after a force-stop, phone restart or update. Network
+  loss, manufacturer power restrictions or a stopped listener can prevent
+  ringing. The listener never restores microphone consent after process death.
+
+- A shared screen opens automatically during an active direct call when the
+  call window is visible, the phone is unlocked and you aren't sharing your
+  own screen. Tap **Hide video** to close it and keep talking. It stays hidden
+  for this call until you choose **View shared screen**. Cameras require
+  **View incoming video**. If the incoming picture stalls for three seconds,
+  **Waiting for video…** replaces the last picture until frames return.
+- Tap the incoming picture to hide call controls, labels and your preview.
+  Tap again or press Back to restore them. This keeps the call, camera and
+  viewing session running. Android's privacy indicators remain visible.
+- **Start video** asks Android for camera access if needed. **Flip camera** and
+  **Stop video** control your own camera. On supported front cameras, Camera2
+  face bounds guide a smooth crop. The crop widens for multiple faces and
+  returns to the full frame if faces disappear. This needs no face IDs,
+  landmarks or cloud service. Other cameras keep normal framing.
+  On constrained connections the GPU preserves detected faces while softening
+  their surroundings. The masks fade when detections stop. Without detections
+  the camera keeps full luminance detail. On Android 15 or newer, camera
+  encoders that advertise [region-of-interest support](https://developer.android.com/reference/android/media/MediaCodecInfo.CodecCapabilities#FEATURE_Roi)
+  also receive [temporary quality hints](https://developer.android.com/reference/android/media/MediaCodec#PARAMETER_KEY_QP_OFFSET_RECTS).
+  Face geometry stays in memory on this device and never enters call packets.
+- Each direction negotiates hardware video separately, preferring AV1, then
+  HEVC, then AVC (H.264). A direction without usable hardware can use
+  Android’s software AVC codec. Software publishing caps the camera at
+  640 pixels on its long side and 15 fps, screen capture at 960 pixels
+  and 10 fps, and the stream at 720 kbps. A failed codec drops out for the current call. Voice
+  continues even if there is no compatible video format. Each keyframe carries
+  its own configuration. The app uses sized AV1 OBUs and Annex B for HEVC
+  and AVC, and rejects frames over 128 KiB or above 1920 × 1080 in either
+  orientation.
+- **Share screen** requires separate confirmation and Android’s system consent
+  dialog each time. The selected app or display may include notifications.
+  SZ Chat keeps its own windows protected. Starting a share hides incoming
+  video. In a group with participant sharing, you can explicitly choose
+  **View** again. Use **Stop sharing** in SZ Chat or the system notification.
+  **Text priority** starts on. Change it during sharing and the device
+  remembers your choice. At 720 kbps and below the GPU preserves thin
+  strokes and strong colored edges while simplifying competing texture.
+  The encoder keeps its existing bitrate target. This uses local contrast
+  and stroke continuity, without OCR, sharpening or a second video stream.
+  The 1,000 kbps tier reduces color slightly. Turning the switch off or
+  reaching 1,600 kbps bypasses both color reduction and detail filtering.
+  It can bypass filtering under thermal load or on unsupported hardware.
+  Frame rate drops below 720 kbps. Direct TCP and recovery probes have
+  smaller frame budgets. If the connection gets too weak, SZ Chat pauses
+  outgoing video to preserve audio. Your existing choice of camera or shared
+  screen resumes with a fresh keyframe when the link recovers. Stop video
+  or sharing to withdraw permission at any time.
+- After acceptance, audio can continue when you press Home or lock your
+  phone. The ongoing call notification has a hangup control. Leaving
+  the app stops the camera and hides received video. Screen sharing uses
+  Android’s projection service and stops on lock.
+
+### Group calls and Bluetooth
+
+With a compatible Friends helper, the creator of an active group can tap
+**Call group** and confirm. The creator’s device mixes audio from encrypted
+direct connections. The participant count includes you.
+
+- In a group call with participant sharing, anyone can start their camera
+  or share a screen. Tap the publisher name to choose among the available
+  cameras and screens. **Automatic** lets the call pick an available stream.
+  A sole shared screen opens automatically if no publisher is pinned.
+  Tap **View** to see a camera or reopen a hidden screen. Changing the
+  publisher or switching between camera and screen clears the old picture.
+  Hiding video leaves your own camera or share unchanged.
+- **View group video** allows up to four current or new cameras and screens
+  to appear during this viewing session. **Auto** expands the only shared
+  screen and restores the grid when there are zero or multiple screens.
+  **Grid** keeps the tiles visible. Tap a tile's pin button to expand it, or choose **Pin
+  video** for participants outside the grid. Pinch and pan on an expanded
+  screen, or double-tap to zoom and reset. Pinning or expanding the only
+  screen drops the other streams so the presenter can use the available
+  bandwidth. Some devices support fewer simultaneous hardware decoders.
+  **Hide video**, leaving the foreground, a handover or loss of all feeds
+  ends the viewing session. Older calls keep the individual **View** flow.
+- Tap **Leave call** to disconnect. If the creator leaves, another
+  participant’s device may take over mixing. While reconnecting, the app
+  pauses outgoing audio and video. Your mute choice stays in effect.
+  Incoming cameras need another **View** after reconnection. If no direct
+  connection is available, the call ends.
+- Older group calls keep host-only video and screen sharing. The host’s
+  **End call** disconnects everyone. Guests can still leave individually.
+
+The **Direct · Bluetooth** label means an authenticated Friends connection
+over Bluetooth LE L2CAP. It is independent of your audio output. Support
+depends on both devices, radio availability and Nearby devices permission
+(location permission on Android 10–11). The app never uses a relay for calls.
+
+## Groups
+
+Choose **New message** → **New group**. Enter a name and invite at least
+two friends. Search, select all matches, or use **Selected** to review your
+choices. Confirm the invitation list before sending. Each person needs their
+original device with no linked devices. Groups support text up to 4096 UTF-8
+bytes per message.
+
+- With a Friends helper advertising `groups.owner`, the default group has no
+  seven-friend limit. Only the creator needs to be friends with each invitee.
+  Chat starts as soon as the first invitee joins. The creator’s device
+  distributes messages to joined members. Messages queue while the creator is
+  offline. New members receive no earlier history.
+- The creator can browse members in pages of 500 and search the loaded pages.
+  Guests see only themselves and the creator in group details. Members see
+  who wrote each message. For other guests the chat shows the signed profile
+  name and a short group-specific label. **Accepted by creator** acknowledges
+  receipt by the creator’s device. Delivery to other members can still be pending.
+- Turn on **Direct group** for two to seven invited friends who are all friends
+  with one another. Everyone must accept. Members can chat while the creator
+  is offline after setup. Existing direct groups keep these rules. Helpers
+  without `groups.owner` offer only direct groups.
+
+## Verification
+
+### Android clients on one network
+
+`tools/check-lan.py` drives the signed preview through its public Android
+UI. Use two or three fresh English Android 15 ARM64 emulators with names starting
+with `szlan`, 720 × 1600 displays at 300 dpi, software keyboards, and a
+shared emulator Wi-Fi network (`AndroidWifi`). Start them
+with `-no-window -no-audio -no-snapshot` on an isolated test network.
+It refuses physical devices or AVDs that already have the app installed.
+Before installation it checks every IPv4 lease on the selected AVDs,
+including secondary addresses. If leases are missing or overlap, it cycles
+virtual Wi-Fi on the affected AVDs one at a time. It verifies each device
+has a unique address and can ping every peer before installing the app.
+If routing still fails, it renews both endpoints once and repeats every ping.
+A second failure stops the check before installation.
+It installs the preview, enables the software keyboard, sets a 30-minute
+screen timeout, grants Nearby and notification permissions, creates test
+identities and makes each briefly discoverable. The microphone prompt
+is exercised from the call UI. Dispose of the test AVDs afterwards.
+
+With the two test AVDs on ports 5622 and 5624, run
+
+```sh
+python3 tools/check-lan.py emulator-5622 emulator-5624
+```
+
+It pairs via Nearby, calls immediately after acceptance, checks the route
+label, reciprocal Wi-Fi UDP sockets and advancing capture and playback
+frame counters, then mutes, unmutes and hangs up. It sends 16 consecutive
+messages and checks their order, latest bubble bounds, focus, keyboard,
+delivery and the unsent next draft. The receiving client for the next
+call visits Home and resumes before the reverse call. ADB only drives
+the UI and reads diagnostics. No call or message uses ADB port forwarding.
+Pass a third disposable serial as the last argument to create a group
+after fresh Nearby pairing, accept both invitations, send a group message,
+start a three-way call and verify ongoing audio after the host leaves.
+
+For group video tests use three fresh AVDs with emulated cameras
+(`-camera-front emulated -camera-back emulated`) and a unique Wi-Fi
+address on each. The test shares a disposable AVD’s entire display, switches
+to the launcher and checks that the viewer renders the remote screen.
+It also tests two guest cameras, pinning one, automatic screen focus,
+a mixed camera and screen grid, returning to camera and host departure.
+
+```sh
+python3 tools/check-lan.py --gallery emulator-5672 emulator-5676 emulator-5674
+```
+Run the same command with `--auto-screen` instead of `--gallery` on fresh
+AVDs to check the initial viewing behavior. A guest shares the screen.
+The sender toggles Text priority during the same projection. Both other
+participants must render it without touching View. The host hides call
+controls, checks fresh frames, then restores controls with a tap and Back.
+One viewer hides
+the presentation and the other must close it when the guest stops.
+
+The guests are friends with the creator, but have no direct friendship
+with each other. The test reads fresh remote texture counts from
+`SZChat.Calls` and checks the Android audio frame counters after handoff.
+These checks do not assess audible quality or verify pixel content.
+
+### Background and locked calls
+
+Use a new pair of silent Android 15 ARM64 `szlan*` emulators with
+the same display and Wi-Fi settings. On the receiver, set a disposable PIN,
+enable instant lock with the power button and leave it unlocked.
+Keep the default ringtone, grant full-screen notifications if necessary
+and disable host sound with `-no-audio`. Run the following on fresh AVDs.
+
+```sh
+python3 tools/check-ringing.py emulator-5642 emulator-5644
+```
+
+The [test](tools/check-ringing.py) waits beyond the Friends helper’s normal
+20-second suspension delay. It checks Android’s ringtone owner, absence
+of capture before Answer, both notification buttons, secure screen wake,
+caller cancellation, decline, direct UDP, two-way audio frame counters,
+release of the microphone and keyguard restoration. It never enters a PIN.
+Virtual audio cannot measure speech quality, loudness or physical vibration.
+
+### Offline instrumentation
+
+Local tests cover parsing, idempotency, file staging, action handling,
+reply and forwarding rules, private draft restoration, group restrictions,
+voice consent, video framing, display consent, solar thresholds and route snapshots. The instrumentation APK exercises the actual
+Friends JNI startup and isolated mode, external file handoff and public-download refusal, notification
+redaction, encrypted state, real theme navigation and six accessible route variants using synthetic route data.
+It checks native idle call polling and the groups subscription offline. Call and group
+controls use test sessions, including a 1,200-contact picker and both group
+invitation modes. Nearby fixtures exercise visibility, invitations, comparison,
+withdrawal, acceptance, decline and chat navigation with synthetic data.
+They never turn on real discovery or advertise a profile. A generated H.264 color-bar frame tests the decoder after
+View, including hiding and changing sources. A separate synthetic hardware
+loopback (`runCodecLoopbackTest`) tests available MediaCodec surfaces and
+production frame packing. On one phone, HEVC and AVC encoded and rendered
+successfully and the AV1 decoder rendered generated keys. AV1 encoding remains
+untested on hardware. These tests never place a call, request camera access or
+capture a display. Two-device audio, camera capture, screen sharing and
+end-to-end video still need hardware checks.
+It requires a disposable ARM64 emulator with airplane mode enabled, Wi-Fi
+off and notifications granted to the test app. Run with only that emulator
+selected via ANDROID_SERIAL.
+
+```sh
+adb install -r build/outputs/apk/debug/SZMessenger-debug.apk
+adb install -r build/outputs/apk/androidTest/debug/SZMessenger-debug-androidTest.apk
+adb shell pm grant app.shenzhen.messenger android.permission.POST_NOTIFICATIONS
+adb shell am instrument -w app.shenzhen.messenger.test/org.telegram.friends.RoutePreviewTest
+adb shell settings put secure show_ime_with_hard_keyboard 1
+adb shell am instrument -w -e composer true app.shenzhen.messenger.test/org.telegram.friends.RoutePreviewTest
+```
+
+The composer mode delays both group send responses and message snapshots.
+It verifies immediate touch-up submission, canceled gestures, duplicate
+taps, draft preservation, IME visibility and scrolling as the editor grows.
+
+Manual checks on an isolated Android 15 emulator used a synthetic friend
+record. They covered the profile, chat list, message and file queuing,
+history after restart, search and the system file picker. These checks did
+not establish cross-device delivery, hostile-network behavior or public
+relay reachability.
+
+## Scope
+
+This target does not yet reuse the full DialogsActivity and ChatActivity
+or implement all Telegram features. Channels, bots, Telegram
+accounts and history, and other Telegram-hosted services are not available.
+The controls shown reflect features the current Friends core can provide.

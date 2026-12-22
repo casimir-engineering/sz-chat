@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Exercise the signed preview on fresh silent szlan* API 35 emulators.
+Start unlocked with a disposable PIN set on the receiver and instant power-button lock.
+No PIN is read, set, entered or saved here. Leave notifications at their default volume
+and use emulator -no-audio. End with the receiver still behind its secure keyguard.
+"""
+import hashlib
+import re
+import runpy
+import sys
+import time
+import uuid
+from pathlib import Path
+
+lan = runpy.run_path(str(Path(__file__).with_name("check-lan.py")))
+Phone, both, find, tap = (lan[k] for k in ("Phone", "both", "find", "tap"))
+APP, APK = lan["APP"], lan["APK"]
+
+
+def expect(test, label, timeout=12):
+    end = time.monotonic() + timeout
+    while not test():
+        if time.monotonic() > end:
+            raise AssertionError(label)
+        time.sleep(.25)
+
+
+def notification(d):
+    return d.shell("dumpsys notification --noredact | grep -E 'NotificationRecord.*id=5379 |mSoundNotificationKey='")
+
+
+def service(d):
+    return d.shell("dumpsys activity services " + APP + " | grep 'foregroundId=5378' || true")
+
+
+def focus(d):
+    return d.shell("dumpsys window | grep mCurrentFocus")
+
+
+def locked(d, covered=False):
+    state = d.shell("dumpsys window policy")
+    return ("showing=true" in state and "secure=true" in state and
+            "occluded=" + str(covered).lower() in state)
+
+
+def idle(d):
+    return "types=0x40000000 " in service(d) and "id=5379 " not in notification(d)
+
+
+def no_capture(d):
+    pid = d.shell("pidof " + APP)
+    assert pid.isdigit()
+    assert not re.search(r"(?m)^\s*yes\s+\d+\s+" + pid + r"\s+", d.shell("dumpsys media.audio_flinger"))
+
+
+def ring(a, b):
+    expect(lambda: idle(b), "monitor missing before call")
+    a.press("Direct voice call")
+    a.press("Call")
+    start = time.monotonic()
+    expect(lambda: f"mSoundNotificationKey=0|{APP}|5379|" in notification(b), "no Android ringtone")
+    elapsed = time.monotonic() - start
+    record = notification(b)
+    assert all(s in record for s in ("incoming-calls", "category=call", "importance=4", "INSISTENT", "actions=2")), record
+    assert "types=0x40000000 " in service(b)
+    no_capture(b)
+    print("PASS Android ringtone, no capture, observed after %.2fs" % elapsed, flush=True)
+
+
+def shade(b, button):
+    b.shell("cmd statusbar expand-notifications")
+    time.sleep(.6)
+    nodes = b.screen()
+    # Android decorates CallStyle actions with icons and Unicode bidi controls.
+    controls = {s: next((n for n in nodes if s in n["text"]), None) for s in ("Decline", "Answer")}
+    assert all(controls.values()), "missing call actions"
+    b.shell(tap(controls[button]))
+
+
+def connected(a, b, keyguard):
+    left, right = both(lambda d: d.wait("Mute"), a, b)
+    assert find(left, "Direct · Local network")
+    if keyguard:
+        assert locked(b, covered=True) and not find(right, a.name)
+    else:
+        assert find(right, "Direct · Local network")
+    for src, dst in ((a, b), (b, a)):
+        assert re.search(r"udp +ESTAB.*" + re.escape(dst.ip) + r":\d+", src.shell("ss -tun 2>/dev/null"))
+        assert "types=0x40000080 " in service(src)
+    assert "id=5379 " not in notification(b)
+    if not keyguard:
+        b.shell("input keyevent HOME")
+        time.sleep(.8)
+    before = both(Phone.audio, a, b)
+    time.sleep(2)
+    after = both(Phone.audio, a, b)
+    delta = [[y - x for x, y in zip(old, new)] for old, new in zip(before, after)]
+    assert min(map(min, delta)) > 24000, delta
+    print("PASS direct UDP, advancing capture/playback", delta, flush=True)
+
+
+def ended(a, b, keyguard, declined=False):
+    expect(lambda: idle(a) and idle(b), "leftover call notification or microphone service")
+    expect(lambda: APP not in focus(b), "call activity still visible")
+    if keyguard:
+        expect(lambda: locked(b), "keyguard not restored")
+    no_capture(b)
+    if declined:
+        dialog = a.wait("Call wasn’t answered.")
+        a.shell(tap(find(dialog, "OK")))
+    a.wait("Direct voice call")
+    assert "5379|" not in notification(b)
+
+
+def background(a, b):
+    b.shell("input keyevent HOME")
+    # Go past the Friends helper's 20-second background grace period.
+    time.sleep(23)
+    assert APP not in focus(b)
+    ring(a, b)
+    assert APP not in focus(b)
+    shade(b, "Decline")
+    b.shell("cmd statusbar collapse")
+    ended(a, b, False, declined=True)
+    print("PASS notification decline without opening app", flush=True)
+    ring(a, b)
+    shade(b, "Answer")
+    connected(a, b, False)
+    a.press("End call")
+    ended(a, b, False)
+    print("PASS notification answer, Home during audio, remote hangup", flush=True)
+
+
+def lockscreen(a, b):
+    for index, action in enumerate(("Cancel", "Decline", "Answer")):
+        b.shell("input keyevent 223")
+        expect(lambda: locked(b) and "mWakefulness=Asleep" in b.shell("dumpsys power"), "not securely asleep")
+        if index == 0:
+            time.sleep(23)
+        ring(a, b)
+        expect(lambda: "IncomingCallActivity" in focus(b) and locked(b, covered=True), "no secure call window")
+        nodes = b.wait("Answer")
+        assert find(nodes, "Decline") and find(nodes, "SZ Chat")
+        assert all(a.name not in n["text"] + n["content-desc"] for n in nodes)
+        assert "mWakefulness=Awake" in b.shell("dumpsys power")
+        if action == "Cancel":
+            a.press("End call")
+        else:
+            b.shell(tap(find(nodes, action)))
+            if action == "Answer":
+                connected(a, b, True)
+                a.press("End call")
+        ended(a, b, True, declined=action == "Decline")
+        print("PASS secure lock, wake,", action, "and keyguard restored", flush=True)
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 3 or sys.argv[1] == sys.argv[2]:
+        sys.exit("Use python3 tools/check-ringing.py with two distinct disposable emulator serials")
+    suffix = uuid.uuid4().hex[:4]
+    a, b = Phone(sys.argv[1], "Alpha" + suffix), Phone(sys.argv[2], "Bravo" + suffix)
+    assert "secure=true" in b.shell("dumpsys window policy"), "Set a PIN on the disposable receiver first"
+    print("APK", hashlib.sha256(APK.read_bytes()).hexdigest(), flush=True)
+    lan["pair"](a, b)
+    lan["call"](a, b)
+    background(a, b)
+    lockscreen(a, b)

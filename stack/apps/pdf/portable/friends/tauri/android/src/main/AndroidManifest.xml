@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What Shenzhen Friends needs on Android (ADR 0015 § 10), merged into the app's manifest. NsdManager needs only the
+  install-time network permissions. The Bluetooth ones are asked for only when the person turns Friends on (the
+  `activate` intent), never at launch:
+  - Android 12 and later: Bluetooth scan, advertise and connect, declared as never used for location;
+  - Android 11 and earlier: Bluetooth scanning required location, so fine location is declared for those levels only.
+  No storage permission: received files go to the public Downloads through MediaStore (Android 10 and later, which
+  needs none); on Android 9 and earlier they stay in the app's private directory and leave it through the share sheet.
+  Notifications (ADR 0017): POST_NOTIFICATIONS, asked with the Bluetooth permissions (Android 13 and later); "Stay
+  reachable in the background" runs ReachableService, a specialUse foreground service, from the app; after a restart
+  of the phone BootReceiver says Friends stopped (Android starts no app by itself) and its tap opens the app;
+  ReplyReceiver takes a message notification's Reply. ShareActivity is "Send to a friend" in the share sheet: files
+  from any app go to the app's own activity, and Friends opens to choose who receives them.
+  One Friends per phone (ADR 0030): HomeService, guarded by a signature permission, is how the apps with Friends find
+  each other (the <queries> below) and how the home serves the others; HomeActivity is the home's own transparent
+  activity a guest opens when the home needs one. The meta-data `szfriends.home` says whether this app can run the
+  core from that service (`home`, an app with the embedded library) or not (`guest`): a Tauri app overrides it in its
+  own manifest with tools:replace="android:value".
+  Apps from other developers (ADR 0031) bind to GuestService (no permission: it asks the person through
+  AccessActivity and checks their answer on every call). The published library (android/package) leaves out what is
+  between the home-only markers: an app from another developer is never a home, and declaring the signature
+  permission there would stop the apps above from installing beside it.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Mobile data beside Wi-Fi (nearby/CellularPath.kt): a request that keeps the cellular network up. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />
+
+    <!-- The Wi-Fi Direct boost (ADR 0019): Android 13 and later, asked with Bluetooth's (the same "Nearby devices"). -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="tiramisu" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- home-only:begin -->
+    <permission
+        android:name="app.shenzhen.friends.permission.HOME"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="app.shenzhen.friends.permission.HOME" />
+    <!-- The prompt for apps from other developers (AccessActivity) keeps other apps' windows off itself. -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <!-- home-only:end -->
+
+    <queries>
+        <intent>
+            <action android:name="app.shenzhen.friends.action.HOME" />
+        </intent>
+        <intent>
+            <action android:name="app.shenzhen.friends.action.GUEST" />
+        </intent>
+        <!-- The release apps with Friends, by name as well: Android sends a package's broadcasts only to apps that
+             saw it, so without these an update that first gives an app a HomeService (SZ Files 0.1 to 0.2) would
+             not reach the package watchers of the apps already running (FriendsHome.watchPackages). -->
+        <package android:name="com.intuition.szfiles" />
+        <package android:name="com.intuition.shenzhenpdf" />
+        <package android:name="com.shenzhen3d.viewer" />
+        <!-- Show in SZ Files on a received file (FriendsPlugin.share, openFile). -->
+        <intent>
+            <action android:name="com.intuition.szfiles.action.SHOW_FILE" />
+        </intent>
+    </queries>
+
+    <!-- Open on a received app (an APK): the system's installer, once the person allows this app to install apps. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+
+    <application>
+        <provider
+            android:name="com.shenzhen.friends.FriendsShareProvider"
+            android:authorities="${applicationId}.szfriends.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/szfriends_share_paths" />
+        </provider>
+
+        <!-- "Send to a friend" in the system's share sheet, for any file (FriendsPlugin.kt, ShareActivity). -->
+        <activity
+            android:name="com.shenzhen.friends.ShareActivity"
+            android:exported="true"
+            android:label="Send to a friend"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name="app.shenzhen.friends.notify.ReachableService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Stay reachable to friends" />
+        </service>
+        <receiver
+            android:name="app.shenzhen.friends.notify.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name="app.shenzhen.friends.notify.ReplyReceiver"
+            android:exported="false" />
+
+        <!-- home-only:begin -->
+        <service
+            android:name="app.shenzhen.friends.home.HomeService"
+            android:exported="true"
+            android:permission="app.shenzhen.friends.permission.HOME">
+            <intent-filter>
+                <action android:name="app.shenzhen.friends.action.HOME" />
+            </intent-filter>
+            <meta-data
+                android:name="szfriends.home"
+                android:value="home" />
+        </service>
+        <activity
+            android:name="app.shenzhen.friends.home.HomeActivity"
+            android:exported="true"
+            android:permission="app.shenzhen.friends.permission.HOME"
+            android:excludeFromRecents="true"
+            android:noHistory="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Apps from other developers (ADR 0031). -->
+        <service
+            android:name="app.shenzhen.friends.home.GuestService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="app.shenzhen.friends.action.GUEST" />
+            </intent-filter>
+            <meta-data
+                android:name="szfriends.home"
+                android:value="home" />
+        </service>
+        <activity
+            android:name="app.shenzhen.friends.home.AccessActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="app.shenzhen.friends.action.ALLOW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- home-only:end -->
+    </application>
+</manifest>

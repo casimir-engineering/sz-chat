@@ -1,0 +1,404 @@
+package org.telegram.friends
+
+import android.app.Application
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import app.shenzhen.friends.notify.Notifications
+import kotlinx.coroutines.CompletableDeferred
+import android.os.Bundle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import android.widget.ImageButton
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import app.shenzhen.friends.home.FriendsHome
+import app.shenzhen.friends.plugin.*
+import org.telegram.ui.Components.CubicBezierInterpolator
+import org.telegram.ui.Components.ScaleStateListAnimator
+
+class Messenger : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Updates.start(this)
+        if (BuildConfig.UPDATE_TEST) return
+        check(FriendsHome.isolated(this)) { "A local Friends identity is required" }
+        FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", privateFormats,
+            qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        Notifications.answered(this, alone = true, noDialog = false)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) updateCallService()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Updates.foreground()
+        if (BuildConfig.UPDATE_TEST) return
+        BackgroundCalls.setForeground(this, true)
+        updateCallService()
+        if (Build.VERSION.SDK_INT >= 33 && backgroundCallsEnabled(this) && Notifications.wantedOnceAlone(this)) {
+            Notifications.markAsked(this)
+            notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    internal fun updateCallService() {
+        if (backgroundCallsEnabled(this) && IncomingNotifications.canNotify(this)) BackgroundCalls.start(this)
+        else BackgroundCalls.stop(this)
+    }
+
+    override fun onPause() {
+        if (!BuildConfig.UPDATE_TEST) BackgroundCalls.setForeground(this, false)
+        super.onPause()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        window.decorView.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            window.decorView.importantForContentCapture = android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
+        if (BuildConfig.UPDATE_TEST) {
+            setContent { TelegramTheme { Surface(Modifier.fillMaxSize()) { Box(Modifier.safeDrawingPadding()) { UpdateScreen() } } } }
+            return
+        }
+        BackgroundCalls.attach(this)
+        enableEdgeToEdge()
+        setContent {
+            TelegramTheme {
+                LaunchedEffect(Unit) { FriendsHost.start() }
+                MessengerScreens()
+            }
+        }
+    }
+}
+
+private sealed interface Page {
+    data object Chats : Page
+    data object Settings : Page
+    data object AddFriends : Page
+    data object Updates : Page
+    data object Appearance : Page
+    data object Cities : Page
+    data class NewGroup(val account: String) : Page
+    data class Group(val account: String, val id: String) : Page
+    data class Chat(val id: String, val highlight: String? = null) : Page
+    data class People(val open: FriendsOpen? = FriendsOpen.Conversation(null)) : Page
+}
+
+@Composable
+private fun MessengerScreens() {
+    var page by remember { mutableStateOf<Page>(Page.Chats) }
+    // A home can revoke access while this activity is in the foreground. Hide its last
+    // snapshot and hand back control to the plugin's own account notice immediately.
+    var notice by remember { mutableStateOf(FriendsHome.notice) }
+    DisposableEffect(Unit) {
+        val stop = FriendsHome.watchNotice { notice = it }
+        onDispose { stop() }
+    }
+    if (notice != null) {
+        Surface(Modifier.fillMaxSize()) { FriendsPanel(Modifier.safeDrawingPadding().fillMaxSize()) }
+        return
+    }
+    var preview by remember { mutableStateOf<String?>(null) }
+    preview?.let { path -> PrivatePreview(path) { preview = null } }
+    var scanning by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
+    val options = remember {
+        FriendsPanelOptions(
+            openFile = { path -> preview = path; true },
+            scanId = {
+                if (scanning != null || (page !is Page.People && page != Page.Settings)) null
+                else {
+                    val request = CompletableDeferred<String?>()
+                    scanning = request
+                    try { request.await() }
+                    finally { if (scanning === request) scanning = null }
+                }
+            },
+        )
+    }
+    val context = LocalContext.current.applicationContext
+    val list by FriendsHost.list.collectAsState()
+    val account = list?.optJSONObject("footer")?.string("friends_id").orEmpty()
+    DisposableEffect(page, account) {
+        onDispose { scanning?.complete(null) }
+    }
+    scanning?.let { request ->
+        key(request) {
+            FriendsScanner(onCancel = { request.complete(null) }, onText = { request.complete(it) })
+        }
+    }
+    val library = remember(account) { ChatLibrary(ChatVault(context, account)) }
+    val panelTheme = telegramPanelTheme()
+    val holder = rememberSaveableStateHolder()
+    LaunchedEffect(library, list != null) { if (list != null && !library.loaded) library.load() }
+    DisposableEffect(library) { onDispose { library.flush() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { library.flush() }
+    val activity = androidx.activity.compose.LocalActivity.current as? ComponentActivity
+    LaunchedEffect(activity) {
+        if (activity != null) {
+            withFrameNanos { }
+            withFrameNanos { }
+            warmFriendsPages(activity, panelTheme)
+        }
+    }
+    val pending by FriendsHost.pendingOpen.collectAsState()
+    val ready by FriendsHost.ready.collectAsState()
+    WarmConversations(ready)
+    val groupList = groups(ready, account)
+    LaunchedEffect(page, account) {
+        val current = page
+        if ((current is Page.Group && current.account != account) ||
+            (current is Page.NewGroup && current.account != account)) page = Page.Chats
+    }
+    CallOverlay(ready, account)
+    LaunchedEffect(page, library.loaded) {
+        val selected = (page as? Page.Chat)?.id ?: (page as? Page.Group)?.let { groupKey(it.id) }
+        if (selected != null && selected in library.state.reminders) library.update(library.state.remind(selected))
+    }
+    LaunchedEffect(pending) {
+        pending?.let {
+            page = when {
+                it.shared -> Page.People(FriendsOpen.SharedFiles)
+                it.conversationId != null -> Page.Chat(requireNotNull(it.conversationId))
+                else -> Page.Chats
+            }
+            FriendsHost.pendingOpen.compareAndSet(it, null)
+        }
+    }
+    // The animated outgoing page still owns its focused EditText during
+    // the slide. Dismiss it on navigation, never on a message submission.
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val home = {
+        focus.clearFocus(force = true)
+        activity?.window?.let { window ->
+            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        }
+        page = Page.Chats
+    }
+    val back = {
+        when (page) {
+            Page.Appearance, Page.Updates -> page = Page.Settings
+            Page.Cities -> page = Page.Appearance
+            else -> home()
+        }
+    }
+    BackHandler(page != Page.Chats) { back() }
+    Surface(Modifier.fillMaxSize()) {
+        Box(Modifier.safeDrawingPadding().imePadding()) {
+            AnimatedContent(page, transitionSpec = {
+                val back = targetState == Page.Chats || initialState == Page.Cities ||
+                    (initialState == Page.Appearance || initialState == Page.Updates) && targetState == Page.Settings
+                val direction = if (back) -1 else 1
+                val easing = androidx.compose.animation.core.Easing { CubicBezierInterpolator.EASE_OUT.getInterpolation(it) }
+                ((slideInHorizontally(tween(185, easing = easing)) { direction * it / 7 } + fadeIn(tween(125))) togetherWith
+                    (slideOutHorizontally(tween(170, easing = easing)) { -direction * it / 12 } +
+                        fadeOut(tween(115)))).using(null)
+            }, label = "Navigation") { current ->
+                when (current) {
+                    Page.Chats -> holder.SaveableStateProvider("inbox") {
+                        Inbox(ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.People() },
+                            groupList, { page = Page.NewGroup(account) }, { page = Page.Group(account, it) }) {
+                            id, highlight -> page = Page.Chat(id, highlight)
+                        }
+                    }
+                    Page.AddFriends -> key(account) { AddFriends(account, ready, home) }
+                    Page.Settings -> FriendsSettings(Modifier.fillMaxSize(), panelTheme, onClose = home,
+                        options = options, header = {
+                        Header("Settings", back = {
+                            activity?.onBackPressedDispatcher?.onBackPressed() ?: home()
+                        }) { ThemeToggle() }
+                        AppearanceLink { page = Page.Appearance }
+                        if (BuildConfig.UPDATE_ENABLED) UpdateLink { page = Page.Updates }
+                        BackgroundCallSettings()
+                    })
+                    Page.Updates -> UpdateScreen(back)
+                    Page.Appearance -> AppearanceScreen(back) { page = Page.Cities }
+                    Page.Cities -> CityScreen(back)
+                    is Page.People -> FriendsPanel(Modifier.fillMaxSize(), theme = panelTheme, options = options, open = current.open, onClose = home)
+                    is Page.NewGroup -> if (current.account == account) {
+                        NewGroup(groupList, home, { page = Page.AddFriends }) { page = Page.Group(account, it) }
+                    }
+                    is Page.Group -> if (current.account == account) {
+                        DraftScreen(groupKey(current.id), library) { draft ->
+                            GroupConversation(current.id, groupList, draft, library.loaded, home)
+                        }
+                    }
+                    is Page.Chat -> DraftScreen(current.id, library) { draft ->
+                        Conversation(current.id, current.highlight, draft, ready && library.loaded, { preview = it }, home) {
+                            page = Page.People(FriendsOpen.Conversation(current.id))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DraftScreen(id: String, library: ChatLibrary, display: @Composable (MutableState<Draft>) -> Unit) {
+    key(id, library, library.loaded) {
+        val draft = remember { mutableStateOf(library.state.drafts[id] ?: Draft()) }
+        if (library.loaded) {
+            fun persist() {
+                val next = library.state.edit(id, draft.value)
+                library.update(next, typing = !draft.value.empty)
+            }
+            LaunchedEffect(draft) { snapshotFlow { draft.value }.collect { persist() } }
+            LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { persist(); library.flush() }
+            DisposableEffect(draft) { onDispose { persist(); library.flush() } }
+        }
+        display(draft)
+    }
+}
+
+@Composable
+fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, route: Connection? = null,
+           actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (back != null) TelegramButton(R.drawable.msg_arrow_back, "Back", onClick = back)
+        Column(Modifier.weight(1f).padding(start = if (back == null) 12.dp else 4.dp)) {
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank() || route != null) Row(
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                val status = route?.label?.ifBlank { subtitle } ?: subtitle
+                val spokenByIndicator = route?.description?.contains(status) == true
+                Text(status, modifier = Modifier.weight(1f, fill = false).then(
+                    if (spokenByIndicator) Modifier.clearAndSetSemantics {} else Modifier),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (route != null) RouteIndicator(route)
+            }
+        }
+        actions()
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+fun TelegramButton(icon: Int, description: String, tint: Color = MaterialTheme.colorScheme.primary,
+                   enabled: Boolean = true, sendOnRelease: Boolean = false, onClick: () -> Unit) {
+    AndroidView(factory = { context ->
+        val button = if (sendOnRelease) ComposerSendButton(context) else ImageButton(context)
+        button.apply {
+            background = null
+            ScaleStateListAnimator.apply(this)
+        }
+    }, update = {
+        it.contentDescription = description
+        it.setImageResource(icon)
+        it.setColorFilter(tint.toArgb())
+        it.setOnClickListener { onClick() }
+        it.isEnabled = enabled
+        it.alpha = if (enabled) 1f else 0.35f
+    }, modifier = Modifier.size(48.dp))
+}
+
+@Composable
+internal fun TelegramTheme(content: @Composable () -> Unit) {
+    val appearance = rememberAppearance()
+    val dark = appearance.dark
+    val activity = androidx.activity.compose.LocalActivity.current
+    LaunchedEffect(dark, activity) {
+        activity?.window?.let { window ->
+            val insets = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            insets.isAppearanceLightStatusBars = !dark
+            insets.isAppearanceLightNavigationBars = !dark
+        }
+    }
+    val context = LocalContext.current
+    val palette = remember(dark) {
+        val asset = if (dark) "night.attheme" else "day.attheme"
+        val values = context.assets.open(asset).bufferedReader().useLines { lines ->
+            lines.mapNotNull { line -> line.substringAfter('=').toIntOrNull()?.let { line.substringBefore('=') to Color(it) } }.toMap()
+        }
+        val base = if (dark) darkColorScheme() else lightColorScheme()
+        val surface = values.getValue("actionBarDefault")
+        val inset = values["windowBackgroundGray"] ?: Color(0xFFF1F3F5)
+        val accent = values.getValue("chat_messagePanelSend")
+        base.copy(
+            surfaceContainer = surface,
+            surfaceContainerLow = surface,
+            surfaceContainerHigh = surface,
+            surfaceContainerHighest = inset,
+            surfaceTint = Color.Transparent,
+            secondary = accent,
+            secondaryContainer = accent.copy(alpha = 0.13f),
+            onSecondaryContainer = accent,
+            primary = values.getValue("chat_messagePanelSend"),
+            onPrimary = Color.White,
+            primaryContainer = values.getValue("chat_outBubble"),
+            onPrimaryContainer = values.getValue("chat_messageTextOut"),
+            surface = values.getValue("actionBarDefault"),
+            surfaceVariant = values.getValue("chat_inBubble"),
+            onSurface = values["chats_name"] ?: Color(0xFF18252F),
+            onSurfaceVariant = values["chats_message"] ?: Color(0xFF75808B),
+            background = values.getValue("chat_wallpaper"),
+            outlineVariant = if (dark) Color(0xFF34383E) else Color(0xFFE2E6EA),
+        )
+    }
+    CompositionLocalProvider(LocalAppearance provides appearance) {
+        MaterialTheme(colorScheme = animatedPalette(palette), content = content)
+    }
+}
+
+@Composable
+private fun telegramPanelTheme(): FriendsTheme {
+    // Keep the panel's CSS stable while Compose interpolates the active screen.
+    val dark = LocalAppearance.current.dark
+    val current = FriendsTheme.fromMaterial(dark = dark)
+    val base = remember(dark, current.type) { mutableStateOf(current) }
+    LaunchedEffect(current) {
+        kotlinx.coroutines.delay(32)
+        base.value = current
+    }
+    return styledPanel(base.value)
+}
+
+private fun styledPanel(base: FriendsTheme): FriendsTheme {
+    return base.copy(
+            colors = base.colors.copy(
+                search = base.colors.inset, tabSelected = base.colors.surface,
+                tabSelectedInk = base.colors.accent, tabLine = base.colors.line,
+                accentWash = base.colors.accent.copy(alpha = 0.10f),
+            ),
+            layout = base.layout.copy(tabs = FriendsTabs.Plain, headingHeight = 60.dp,
+                searchHeight = 44.dp, rowHeight = 64.dp, fieldHeight = 48.dp),
+            type = base.type.copy(headingSize = base.type.headingSize?.times(20f / 22f),
+                headingWeight = 600, rowTitleWeight = 600),
+            shapes = base.shapes.copy(bubble = 16.dp, dialog = 18.dp, menu = 14.dp, field = 12.dp),
+        )
+}

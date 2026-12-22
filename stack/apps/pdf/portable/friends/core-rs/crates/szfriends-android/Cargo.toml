@@ -1,0 +1,48 @@
+[package]
+name = "szfriends-android"
+description = "Shenzhen Friends in a plain Android app: the Tauri plugin's phone service, loaded as a JNI library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+build = "build.rs"
+
+# The one library an Android app loads (System.loadLibrary("szfriends_android")).
+[lib]
+name = "szfriends_android"
+crate-type = ["cdylib"]
+
+[features]
+# Friends over the Internet (the host connection and the data-channel stack), as the Tauri plugin's phones have it.
+default = ["online"]
+online = ["szfriends-helper/online"]
+# Test builds only: a test home from the app's config in a release build (debug builds honour one anyway).
+test-homes = []
+# Test builds only, never a release: the core's network-conditions tool (core-rs/README.md § Network conditions).
+netsim = ["szfriends-helper/netsim"]
+
+# Everything is Android's: on other hosts the workspace builds this crate as an empty library.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+# The JavaVM and app context that crates below read on Android (iroh's DNS resolver, netdev), which Tauri's runtime
+# sets in a Tauri app and this library sets in start.
+ndk-context = "0.1"
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+szfriends-contract.workspace = true
+szfriends-crypto.workspace = true
+szfriends-core.workspace = true
+szfriends-identity.workspace = true
+# QUIC on LAN and direct Wi-Fi (Friends protocol 3, ADR 0028), as the Tauri plugin's phone builds have it.
+szfriends-helper = { path = "../szfriends-helper", default-features = false, features = ["quic"] }
+
+# Not the workspace lints: JNI's exported functions need `#[no_mangle]`, which `forbid(unsafe_code)` cannot allow.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

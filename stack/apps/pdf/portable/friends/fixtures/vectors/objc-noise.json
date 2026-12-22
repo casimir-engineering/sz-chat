@@ -1,0 +1,228 @@
+{
+  "handshakes" : [
+    {
+      "handshake_hash" : "dbe66704894387d6f6daaffebb24278fdd6ee77d3fe56d77e65de80b8a9a3125ad728bdb478a7a5dd9b391e232845e6c5e0ff88f895339a246f1b2f4dd0b032d",
+      "initiator" : "alice",
+      "initiator_ephemeral" : "e80ede09aa52a615562a1073b9b47dc75ff0c1ee3e161778af92a6e0012752ea",
+      "initiator_static" : "609cd91db539f78916117fa187e88ff3330eb919c67bbb6f8743947168372349",
+      "messages" : [
+        {
+          "ciphertext" : "99021c230b8546a93e52dd67f7134af59899484ce28777eacc02acc921d57a00",
+          "payload" : ""
+        },
+        {
+          "ciphertext" : "34cad6c716babf71b8528da56462069435472d4d6e6a916d835c9012c431ab6c2c1862735f96a8eade2cab192271769bcd6c58e9df04b740237b4a7c6913cf66de57bb54caf72e84380575de95bd9b97c110702f3c1cdb4d6ec31c07a71416cd3be1afe4678ee91c1085d8842e642b5008b837e1019ab2b44c7c47f8048b3914ba2a40bcdcb53257e59e1b0759a4b4a1b3f1287471cb9d8b4b8e34800582de75a843b7efae8fc90c7b9797eebb318bc6bc01c8b51938bf3164dc863f9f85630b43c6f862101e0b8937a6fcc3fe8208bd8f2a656bd98f5f5c7e41b91cfaf8e645e4c7aa03",
+          "payload" : "040003426f620a000200010b00020002140060ef29fc979d65b4bbb8b19c18861fe2fa8e9993b42e3df16b6b460765248a986cb11ac56065eadbd996e36c89b6335f5366db8db2a19f4e9aad9be5012157e2a0430cedf205ed9a7f6e7dc6eb77c5ba8669b6880d145ed6a4c56b37028e42fc03180002000019000200041a000400000000"
+        },
+        {
+          "ciphertext" : "d466d98001143d90375bf90014b1f98b14eee73e6dce9dedaf3637d0343fa169dcfcfff447c39b7074b7133109fcfe5df0019643732091184ada4753112f5290a6ad12d71135e098b3249e3bb7c6af957d3e660207ac407ae76f62a3f85b3a61615dc5de1898d1136354be49cf0cd69c6130914a6e1ae35973ccb7a19926ce1162a395b6c6543e92ec9de494fb701db50b96c202a00dd64c393a1c9295f0f484c3e9eb969868ee79ae2d74a01bff7b534d30d7b97bef6590c2be7a840724e4f49b9907417b1473fbd35f374170ed16621b28c07d4dd8d1b9167c349bd40b241e0f7c702d8de17a59e3bf207b3c7e60dfe1c01b5a8117a59092633e",
+          "payload" : "14006032f0dbb03c6c49445dfdf764824a1a933e2732acd7f807d46d087aeba5856344a2f9bd78c11c80132120e74072800e239c2ad7ae6d6f4d2ea3f1252ee2f2e71fd720b95d7ea4a04bcb159b9b9327a02b794449fcdfcdfb9ad4a211cdf1c75d01180002000019000200041a0004000000001b0001011c00405e61e316f0b0ca1e2bf92dc8faf798a1ec906fc41daf1c7d7407b85cb87f442f04b9c25750f8f045a563a5aa1cf92d4d159ef042fed61b6df8e1d9de661883b1"
+        }
+      ],
+      "pattern" : "XX",
+      "pattern_byte" : 0,
+      "preamble" : "535a0100",
+      "prologue" : "535a467269656e64732073657373696f6e00535a0100",
+      "protocol_name" : "Noise_XX_25519_ChaChaPoly_BLAKE2b",
+      "responder" : "bob",
+      "responder_ephemeral" : "1609ae5d6b91e7d82a19f7c966d3639905488f5371de9d1839fd81f244700900",
+      "responder_static" : "a078352c7328ec13e12fc8c38b48b5d002a6d655271696cff0fe99c0a3db7348",
+      "responder_static_public" : "5a074393e1600c06bda45368bd1f739ecacc9fdfc5614a8f22076f955368b74f",
+      "stream_to_initiator" : "00e434cad6c716babf71b8528da56462069435472d4d6e6a916d835c9012c431ab6c2c1862735f96a8eade2cab192271769bcd6c58e9df04b740237b4a7c6913cf66de57bb54caf72e84380575de95bd9b97c110702f3c1cdb4d6ec31c07a71416cd3be1afe4678ee91c1085d8842e642b5008b837e1019ab2b44c7c47f8048b3914ba2a40bcdcb53257e59e1b0759a4b4a1b3f1287471cb9d8b4b8e34800582de75a843b7efae8fc90c7b9797eebb318bc6bc01c8b51938bf3164dc863f9f85630b43c6f862101e0b8937a6fcc3fe8208bd8f2a656bd98f5f5c7e41b91cfaf8e645e4c7aa030049d3c0077d53597fd9d251126e9335da93e51e8529be2182c696f38616509fe708016ec24db4c7be3d6c9c717090a3a88d9667248fa390d6562965d5d665cc612be469d6ac735d7042c30011675a54296d4c27e3b86563e4b5af96078e00156923fd1becdc4aa403416ce9a0ee800f4d5dba62e6",
+      "stream_to_responder" : "535a0100002099021c230b8546a93e52dd67f7134af59899484ce28777eacc02acc921d57a0000fbd466d98001143d90375bf90014b1f98b14eee73e6dce9dedaf3637d0343fa169dcfcfff447c39b7074b7133109fcfe5df0019643732091184ada4753112f5290a6ad12d71135e098b3249e3bb7c6af957d3e660207ac407ae76f62a3f85b3a61615dc5de1898d1136354be49cf0cd69c6130914a6e1ae35973ccb7a19926ce1162a395b6c6543e92ec9de494fb701db50b96c202a00dd64c393a1c9295f0f484c3e9eb969868ee79ae2d74a01bff7b534d30d7b97bef6590c2be7a840724e4f49b9907417b1473fbd35f374170ed16621b28c07d4dd8d1b9167c349bd40b241e0f7c702d8de17a59e3bf207b3c7e60dfe1c01b5a8117a59092633e0011c2ca9d27d7a66ac9cf465f4a6e939bdc8e0024f3506497583dd177a18b0a06df5e55c0572f86052c72d008c3a9ed6a55f1315f358e221f0011b721b7d06034d54c1de9aa0f35bf5736550011984097dc8e1466cccfdf434bbdbd59b92a",
+      "transport" : [
+        {
+          "ciphertext" : "c2ca9d27d7a66ac9cf465f4a6e939bdc8e",
+          "direction" : "i2r",
+          "nonce" : 0,
+          "plaintext" : "01"
+        },
+        {
+          "ciphertext" : "d3c0077d53597fd9d251126e9335da93e51e8529be2182c696f38616509fe708016ec24db4c7be3d6c9c717090a3a88d9667248fa390d6562965d5d665cc612be469d6ac735d7042c3",
+          "direction" : "r2i",
+          "nonce" : 0,
+          "plaintext" : "0c0100108ea5da9411dde5f7bd78dd0b37fd831702000800000199ebf00915030017476f74207468652067656172626f782c207468616e6b73"
+        },
+        {
+          "ciphertext" : "f3506497583dd177a18b0a06df5e55c0572f86052c72d008c3a9ed6a55f1315f358e221f",
+          "direction" : "i2r",
+          "nonce" : 1,
+          "plaintext" : "0d0100108ea5da9411dde5f7bd78dd0b37fd8317"
+        },
+        {
+          "ciphertext" : "b721b7d06034d54c1de9aa0f35bf573655",
+          "direction" : "i2r",
+          "nonce" : 2,
+          "plaintext" : "14"
+        },
+        {
+          "ciphertext" : "984097dc8e1466cccfdf434bbdbd59b92a",
+          "direction" : "i2r",
+          "nonce" : 3,
+          "plaintext" : "15"
+        },
+        {
+          "ciphertext" : "675a54296d4c27e3b86563e4b5af96078e",
+          "direction" : "r2i",
+          "nonce" : 1,
+          "plaintext" : "14"
+        },
+        {
+          "ciphertext" : "6923fd1becdc4aa403416ce9a0ee800f4d5dba62e6",
+          "direction" : "r2i",
+          "nonce" : 2,
+          "plaintext" : "1617000100"
+        }
+      ]
+    },
+    {
+      "handshake_hash" : "11dddb3e057a8b9986f16bc815c64d21d4651ad906819ed1098563ba708725c4809ba0ed0bf4b511384c301d17ef39890f7ce54b564da723f076e3a5c57b517d",
+      "initiator" : "alice",
+      "initiator_ephemeral" : "92601073bcf9ea47beff962f9684066aac60be2be82eeae5f9b17f88d8d3403d",
+      "initiator_static" : "609cd91db539f78916117fa187e88ff3330eb919c67bbb6f8743947168372349",
+      "messages" : [
+        {
+          "ciphertext" : "d2a095abdb3cd6a137b29246a4ce90a24d05110927a060b85b37d84b2897fa4345ec83ad61246fbbebecc2272f3f1bca83d0f8a531459177f88cabae7619c8dbd5698f807122237badaf992c3b8a371d9eb2525d779e3ce3a6a11f9f5cb817aa0f7adfbc2fc87666adb9091b45db4aaebf7cfbf7c2cf81a5f99c63c37f4ef78a233887f0194d944e972f887b3247e1dbd60fddf70bf39d6798a5945c397f0d80e480f0691c31e52d65a48cc6316262e7f4f604584bef21953e5acf1f205654a33cdd98596e2a6568711adff42c52bc0b8bf34d4e1d89ba0a9f2926d2b121458b4e03a7ebecbb3fa830ff1a",
+          "payload" : "1200102d27aff27f44dd21b0f03b5a4f7b208b14006032f0dbb03c6c49445dfdf764824a1a933e2732acd7f807d46d087aeba5856344a2f9bd78c11c80132120e74072800e239c2ad7ae6d6f4d2ea3f1252ee2f2e71fd720b95d7ea4a04bcb159b9b9327a02b794449fcdfcdfb9ad4a211cdf1c75d01180002000019000200041a0004000000001b000104"
+        },
+        {
+          "ciphertext" : "8dee5cf507dd1346ba6f98f0dd63d4fed0763beb7c69c63ceb5e2317a031ae01cb9b376a1fed3c7a1f7434b82d14a8da0e5fa00883e3cb8cabb08ef7011f65e71e1bfbab86299c65a98e93bbf8bc226d65c0191e09395152c3bfcd6d7376dabb757bab058ec47c9b6428f9b54cf9875e96f6439c27bc8480314e692d2bbbe9189cda1c2799dc73814c12cc14b50afec0128a6ad251c2d1102116b97dabeac673c56b8ffa",
+          "payload" : "140060ef29fc979d65b4bbb8b19c18861fe2fa8e9993b42e3df16b6b460765248a986cb11ac56065eadbd996e36c89b6335f5366db8db2a19f4e9aad9be5012157e2a0430cedf205ed9a7f6e7dc6eb77c5ba8669b6880d145ed6a4c56b37028e42fc03180002000019000200041a000400000000"
+        }
+      ],
+      "pattern" : "IK",
+      "pattern_byte" : 1,
+      "preamble" : "535a0101",
+      "prologue" : "535a467269656e64732073657373696f6e00535a0101",
+      "protocol_name" : "Noise_IK_25519_ChaChaPoly_BLAKE2b",
+      "responder" : "bob",
+      "responder_ephemeral" : "5a2dfa7a34d8899aef58c418809872588d551144a00244c97418cf6b9985d681",
+      "responder_static" : "a078352c7328ec13e12fc8c38b48b5d002a6d655271696cff0fe99c0a3db7348",
+      "responder_static_public" : "5a074393e1600c06bda45368bd1f739ecacc9fdfc5614a8f22076f955368b74f",
+      "stream_to_initiator" : "00a48dee5cf507dd1346ba6f98f0dd63d4fed0763beb7c69c63ceb5e2317a031ae01cb9b376a1fed3c7a1f7434b82d14a8da0e5fa00883e3cb8cabb08ef7011f65e71e1bfbab86299c65a98e93bbf8bc226d65c0191e09395152c3bfcd6d7376dabb757bab058ec47c9b6428f9b54cf9875e96f6439c27bc8480314e692d2bbbe9189cda1c2799dc73814c12cc14b50afec0128a6ad251c2d1102116b97dabeac673c56b8ffa00490c88259e3534f024208386fdc4167a7e6acf50836269363e44a018f02859c1c1530107bd42a6fbee2fbe90ed9c901d93e3d73a9049a40e6dd2619fe10e83e82e3f0592002a8bdaba49001101a62a173c1bd38c1b0d6899e35787d8bf0015c125a877c3fc15e6beb7c1c8401c6e481db4517e0f",
+      "stream_to_responder" : "535a010100ebd2a095abdb3cd6a137b29246a4ce90a24d05110927a060b85b37d84b2897fa4345ec83ad61246fbbebecc2272f3f1bca83d0f8a531459177f88cabae7619c8dbd5698f807122237badaf992c3b8a371d9eb2525d779e3ce3a6a11f9f5cb817aa0f7adfbc2fc87666adb9091b45db4aaebf7cfbf7c2cf81a5f99c63c37f4ef78a233887f0194d944e972f887b3247e1dbd60fddf70bf39d6798a5945c397f0d80e480f0691c31e52d65a48cc6316262e7f4f604584bef21953e5acf1f205654a33cdd98596e2a6568711adff42c52bc0b8bf34d4e1d89ba0a9f2926d2b121458b4e03a7ebecbb3fa830ff1a001116e81c65ed3dafcbbd97333dd895be6d3d0024c7efe7eda7411064509d2557816394d275170ac6abe0d4ffe515ec4c3a5a8a84a33c17dd0011a24a92939a4ad8b42df1142cd7bb8bf4a5001101f2e31f423c2cefec5ea5e613064ff56e",
+      "transport" : [
+        {
+          "ciphertext" : "16e81c65ed3dafcbbd97333dd895be6d3d",
+          "direction" : "i2r",
+          "nonce" : 0,
+          "plaintext" : "01"
+        },
+        {
+          "ciphertext" : "0c88259e3534f024208386fdc4167a7e6acf50836269363e44a018f02859c1c1530107bd42a6fbee2fbe90ed9c901d93e3d73a9049a40e6dd2619fe10e83e82e3f0592002a8bdaba49",
+          "direction" : "r2i",
+          "nonce" : 0,
+          "plaintext" : "0c0100108ea5da9411dde5f7bd78dd0b37fd831702000800000199ebf00915030017476f74207468652067656172626f782c207468616e6b73"
+        },
+        {
+          "ciphertext" : "c7efe7eda7411064509d2557816394d275170ac6abe0d4ffe515ec4c3a5a8a84a33c17dd",
+          "direction" : "i2r",
+          "nonce" : 1,
+          "plaintext" : "0d0100108ea5da9411dde5f7bd78dd0b37fd8317"
+        },
+        {
+          "ciphertext" : "a24a92939a4ad8b42df1142cd7bb8bf4a5",
+          "direction" : "i2r",
+          "nonce" : 2,
+          "plaintext" : "14"
+        },
+        {
+          "ciphertext" : "01f2e31f423c2cefec5ea5e613064ff56e",
+          "direction" : "i2r",
+          "nonce" : 3,
+          "plaintext" : "15"
+        },
+        {
+          "ciphertext" : "01a62a173c1bd38c1b0d6899e35787d8bf",
+          "direction" : "r2i",
+          "nonce" : 1,
+          "plaintext" : "14"
+        },
+        {
+          "ciphertext" : "c125a877c3fc15e6beb7c1c8401c6e481db4517e0f",
+          "direction" : "r2i",
+          "nonce" : 2,
+          "plaintext" : "1617000100"
+        }
+      ]
+    },
+    {
+      "handshake_hash" : "615552c29c7365efe302b8873abc167c6b4c8302aff4a9c9cfc776465b7813addabe7e4cd5d9cd6c8b12b0df287d43fd26b4b723331e90b169b1acfb9e97316f",
+      "initiator" : "alice",
+      "initiator_ephemeral" : "25bdff5afafe74988a8b672d0cf9caca214431fbb9c7dbfba611cb48fec067ab",
+      "initiator_static" : null,
+      "messages" : [
+        {
+          "ciphertext" : "7fe41b6f75746bb4f856d68c3424c37c2e14d4effa62110e53e9f7832a13eb0f180002000019000200041a000400000000",
+          "payload" : "180002000019000200041a000400000000"
+        },
+        {
+          "ciphertext" : "3ac5389c365d95153702981d9a08c9b9ed226ff2ebc9bf36ece48dd244ec762af2f361c2bd05b004128845d0f2b3920adaea2c684dcd7b91661016ca5df18ff04b",
+          "payload" : "180002000019000200041a000400000000"
+        }
+      ],
+      "pattern" : "NN",
+      "pattern_byte" : 2,
+      "preamble" : "535a0102",
+      "prologue" : "535a467269656e64732073657373696f6e00535a0102",
+      "protocol_name" : "Noise_NN_25519_ChaChaPoly_BLAKE2b",
+      "responder" : "bob",
+      "responder_ephemeral" : "fa8c4f53ec8d306b0af8af97ed8ed0713d06c34612dbfd0f2dd1facc28106942",
+      "responder_static" : null,
+      "responder_static_public" : "5a074393e1600c06bda45368bd1f739ecacc9fdfc5614a8f22076f955368b74f",
+      "stream_to_initiator" : "00413ac5389c365d95153702981d9a08c9b9ed226ff2ebc9bf36ece48dd244ec762af2f361c2bd05b004128845d0f2b3920adaea2c684dcd7b91661016ca5df18ff04b0049d0a4b25640e1be7abce7b56c59d8ea683444076e851bffb6987196232fa5b09c5f87cbf4d98c3baa3e5e127cadd9429414859e3380f9564c28cfe1ec3f8064a5bbb93d85475bd6e047001116aae73ac0ca82e20bc4423bc86cdaf3950015f3263f8688a9e11f4d77eee1cf34637b6162926679",
+      "stream_to_responder" : "535a010200317fe41b6f75746bb4f856d68c3424c37c2e14d4effa62110e53e9f7832a13eb0f180002000019000200041a00040000000000110c095c3cfcbeee121585080f43bc39ca980024a657a2eb356f7a09f0e7f976e3555b8022be509cdcf4cf3c1fea506a23389de1a156660100116670b8827f2122a4de39bf8b2036467061001193279c641dbd03ca35b695a2d5fb9016d7",
+      "transport" : [
+        {
+          "ciphertext" : "0c095c3cfcbeee121585080f43bc39ca98",
+          "direction" : "i2r",
+          "nonce" : 0,
+          "plaintext" : "01"
+        },
+        {
+          "ciphertext" : "d0a4b25640e1be7abce7b56c59d8ea683444076e851bffb6987196232fa5b09c5f87cbf4d98c3baa3e5e127cadd9429414859e3380f9564c28cfe1ec3f8064a5bbb93d85475bd6e047",
+          "direction" : "r2i",
+          "nonce" : 0,
+          "plaintext" : "0c0100108ea5da9411dde5f7bd78dd0b37fd831702000800000199ebf00915030017476f74207468652067656172626f782c207468616e6b73"
+        },
+        {
+          "ciphertext" : "a657a2eb356f7a09f0e7f976e3555b8022be509cdcf4cf3c1fea506a23389de1a1566601",
+          "direction" : "i2r",
+          "nonce" : 1,
+          "plaintext" : "0d0100108ea5da9411dde5f7bd78dd0b37fd8317"
+        },
+        {
+          "ciphertext" : "6670b8827f2122a4de39bf8b2036467061",
+          "direction" : "i2r",
+          "nonce" : 2,
+          "plaintext" : "14"
+        },
+        {
+          "ciphertext" : "93279c641dbd03ca35b695a2d5fb9016d7",
+          "direction" : "i2r",
+          "nonce" : 3,
+          "plaintext" : "15"
+        },
+        {
+          "ciphertext" : "16aae73ac0ca82e20bc4423bc86cdaf395",
+          "direction" : "r2i",
+          "nonce" : 1,
+          "plaintext" : "14"
+        },
+        {
+          "ciphertext" : "f3263f8688a9e11f4d77eee1cf34637b6162926679",
+          "direction" : "r2i",
+          "nonce" : 2,
+          "plaintext" : "1617000100"
+        }
+      ]
+    }
+  ],
+  "low_order" : {
+    "message" : "000000000000000000000000000000000000000000000000000000000000000045ec83ad61246fbbebecc2272f3f1bca83d0f8a531459177f88cabae7619c8dbd5698f807122237badaf992c3b8a371d9eb2525d779e3ce3a6a11f9f5cb817aa0f7adfbc2fc87666adb9091b45db4aaebf7cfbf7c2cf81a5f99c63c37f4ef78a233887f0194d944e972f887b3247e1dbd60fddf70bf39d6798a5945c397f0d80e480f0691c31e52d65a48cc6316262e7f4f604584bef21953e5acf1f205654a33cdd98596e2a6568711adff42c52bc0b8bf34d4e1d89ba0a9f2926d2b121458b4e03a7ebecbb3fa830ff1a",
+    "pattern" : "IK",
+    "read_status" : -5
+  },
+  "prologue_label" : "535a467269656e64732073657373696f6e00",
+  "source" : "Exported by portable/friends/core-rs/tools/objc-vectors from the Objective-C helper's own code. Regenerate with `make friends-vectors-export`; do not edit by hand."
+}

@@ -1,0 +1,76 @@
+{
+ "about": "ADR 0027 \u00a7 1 STATUS byte vectors. Both helpers check them (Rust: szfriends-core tests/planner_scenarios.rs; Objective-C: friends-transfer-check). hashes: HMAC-SHA-256 keyed by h (the 64-byte handshake hash), first 8 bytes, over label \u2016 value with no separators: wifi = SSID bytes; lan = IPv4 network address (4) \u2016 prefix length (u8) \u2016 gateway (4); lan6 = first 8 bytes of the first global IPv6 address. statuses: `fields` encoded must equal `hex` (inner tags ascending, u16be lengths, integers big-endian), and `hex` decoded must equal `fields`; `friend_hex` is the same STATUS as a friend gets it (no public4, battery, vpn_interfaces). decode: `ok` false must be refused whole; `ok` true decodes to `fields` (unknown inner tags skipped).",
+ "h": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+ "hashes": {
+  "ssid": "home-net",
+  "lan4": {
+   "network": "192.168.0.0",
+   "prefix": 23,
+   "gateway": "192.168.1.1"
+  },
+  "lan6": "2408:8000:1234:5678::1",
+  "wifi": "84564590ea6f2df5",
+  "lan": "088aa3c70d6c1e33",
+  "lan6_hash": "15370dacdef95744"
+ },
+ "statuses": [
+  {
+   "name": "an own device, every field",
+   "fields": {
+    "seq": 7,
+    "flags": 2093,
+    "wifi": "84564590ea6f2df5",
+    "lan": "088aa3c70d6c1e33",
+    "lan6": "15370dacdef95744",
+    "vpn": {
+     "kind": 1,
+     "flags": 5
+    },
+    "nat": {
+     "class": 2,
+     "step": -2
+    },
+    "public4": "203.0.113.9",
+    "measured": [
+     {
+      "route": 4,
+      "sent": 1500000,
+      "received": 200000,
+      "rtt_ms": 120
+     },
+     {
+      "route": 3,
+      "sent": 90000,
+      "received": 85000,
+      "rtt_ms": 40
+     }
+    ],
+    "battery": 80,
+    "vpn_interfaces": "utun5"
+   },
+   "hex": "010004000000070200040000082d03000884564590ea6f2df5040008088aa3c70d6c1e3305000815370dacdef95744060002010507000302fffe080004cb007109090016040016e36000030d4000780300015f9000014c0800280a0001500b00057574756e35",
+   "friend_hex": "010004000000070200040000082d03000884564590ea6f2df5040008088aa3c70d6c1e3305000815370dacdef95744060002010507000302fffe090016040016e36000030d4000780300015f9000014c080028"
+  }
+ ],
+ "decode": [
+  {
+   "name": "an unknown inner tag is skipped",
+   "hex": "01000400000003c8000666757475726502000400000001",
+   "ok": true,
+   "fields": {
+    "seq": 3,
+    "flags": 1
+   }
+  },
+  {
+   "name": "a duplicate inner tag refuses the STATUS",
+   "hex": "0100040000000301000400000004",
+   "ok": false
+  },
+  {
+   "name": "a known tag of the wrong size refuses the STATUS",
+   "hex": "0100040000000306000101",
+   "ok": false
+  }
+ ]
+}

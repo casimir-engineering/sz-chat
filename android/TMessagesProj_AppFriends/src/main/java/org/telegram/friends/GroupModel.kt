@@ -1,0 +1,159 @@
+package org.telegram.friends
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+
+internal const val GROUP_BYTES = 4096
+internal const val GROUP_DEVICE_LIMIT = "One original device per member."
+internal const val GROUP_DEVICE_NOTICE = "Each member must use their original device only."
+private val groupIdPattern = Regex("[0-9a-f]{32}")
+internal fun validGroupId(id: String) = groupIdPattern.matches(id)
+internal fun groupKey(id: String): String {
+    require(validGroupId(id))
+    return "group/$id"
+}
+
+internal fun validGroupTitle(input: String): Boolean {
+    val name = input.trim()
+    return name.codePointCount(0, name.length) in 1..80 && name.codePoints().noneMatch {
+        Character.getType(it) in setOf(Character.CONTROL.toInt(), Character.FORMAT.toInt(),
+            Character.LINE_SEPARATOR.toInt(), Character.PARAGRAPH_SEPARATOR.toInt(), Character.SURROGATE.toInt())
+    }
+}
+
+internal fun groupMembers(list: JSONObject?) = dialogs(list, null).filter {
+    callablePeer(it) && it.string("title").isNotBlank()
+}
+
+internal fun groupCreation(title: String, ids: List<String>, list: JSONObject?, token: String, direct: Boolean = false): JSONObject {
+    require(validGroupTitle(title) && ids.size >= 2 && (!direct || ids.size <= 7) && ids.toSet().size == ids.size)
+    val allowed = groupMembers(list).map { it.string("conversation_id") }.toSet()
+    require(ids.all { it in allowed } && token.length in 16..64)
+    return JSONObject().put("title", title.trim()).put("conversation_ids", JSONArray(ids)).put("client_token", token)
+        .apply { if (!direct) put("distribution", "owner") }
+}
+
+internal fun groupMessage(id: String, draft: Draft): JSONObject {
+    require(validGroupId(id) && !draft.empty && draft.files.isEmpty() && draft.token.length in 16..64)
+    require(draft.text.toByteArray().size <= GROUP_BYTES && '\u0000' !in draft.text)
+    return JSONObject().put("group_id", id).put("text", draft.text).put("client_token", draft.token)
+}
+
+internal fun groupUnavailable(data: JSONObject?) = data?.string("unavailable_reason") == "group_single_device"
+
+internal fun distributed(data: JSONObject?) = data?.string("distribution") == "owner"
+
+internal fun groupSummary(data: JSONObject): String {
+    val total = data.optInt("member_count")
+    if (!distributed(data)) return "$total members · ${groupState(data)}"
+    return if (data.optBoolean("is_creator") && !data.isNull("joined_count") && data.string("state") != "unavailable")
+        "${data.optInt("joined_count")} of $total joined"
+    else "$total people · ${groupState(data)}"
+}
+
+internal fun groupState(data: JSONObject) = when (data.string("state")) {
+    "invited" -> "Group invitation"
+    "waiting" -> when {
+        !distributed(data) -> "Waiting for everyone to join"
+        data.optBoolean("is_creator") -> "Waiting for the first friend to join"
+        else -> "Waiting for creator confirmation"
+    }
+    "declined" -> "Invitation declined"
+    "active" -> "Group chat"
+    else -> "Group unavailable"
+}
+
+internal fun canSendGroup(data: JSONObject?) =
+    data?.string("state") == "active" && !groupUnavailable(data) && data.optBoolean("can_send")
+
+private fun groupTime(seconds: Long): String {
+    if (seconds <= 0) return ""
+    return runCatching {
+        val moment = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
+        val format = if (moment.toLocalDate() == LocalDate.now())
+            DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) else DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
+        moment.format(format)
+    }.getOrDefault("")
+}
+
+// Namespaced IDs are local UI keys only. Native protocol operations always
+// use group_id, never one of these synthetic conversation identifiers.
+internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObject? {
+    if (groups == null || inbox == null) return inbox
+    val rows = JSONArray()
+    for (group in groups.entries("groups")) {
+        val id = group.string("group_id")
+        if (!validGroupId(id)) continue
+        val state = group.string("state")
+        val preview = if (state == "active") group.string("preview") else ""
+        rows.put(JSONObject().put("conversation_id", groupKey(id)).put("kind", "group")
+            .put("group_id", id).put("title", group.string("title"))
+            .put("subtitle", if (groupUnavailable(group)) GROUP_DEVICE_NOTICE else preview.ifBlank { groupState(group) })
+            .put("unread", state == "invited").put("time_label", groupTime(group.optLong("updated_at"))))
+    }
+    inbox.entries("rows").forEach { rows.put(it) }
+    return JSONObject().put("rows", rows)
+}
+
+internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
+    if (snapshot.string("state") !in setOf("active", "unavailable")) return emptyList()
+    return snapshot.entries("messages").mapNotNull { row ->
+        val outgoing = row.optBoolean("outgoing")
+        val id = row.string("message_id")
+        val sender = row.string("sender_conversation_id")
+        if (id.isBlank() || sender.isBlank()) return@mapNotNull null
+        val status = if (outgoing) when (row.string("state")) {
+            "accepted_by_owner" -> "Accepted by creator"
+            "delivered" -> "Delivered"
+            "failed" -> "Failed"
+            "queued" -> "Queued"
+            else -> ""
+        } else ""
+        JSONObject().put("kind", "message").put("item_id", "$sender/$id")
+            .put("direction", if (outgoing) "out" else "in").put("text", row.string("text"))
+            .put("sender", if (outgoing) "" else row.string("sender"))
+            .put("status", JSONObject().put("label", status))
+            .put("time_label", groupTime(row.optLong("sent_at")))
+    }.distinctBy { it.string("item_id") }.asReversed()
+}
+
+// A freshly invited member can arrive before their contact avatar. Avoid a
+// blank circle, including when a name starts with a supplementary character.
+internal fun initialsAvatar(name: String): JSONObject {
+    val words = name.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
+    val initials = when (words.size) {
+        0 -> "?"
+        1 -> words.first().substring(0, words.first().offsetByCodePoints(0, 1))
+        else -> listOf(words.first(), words.last()).joinToString("") { it.substring(0, it.offsetByCodePoints(0, 1)) }
+    }
+    val colors = listOf("#29689D", "#96613B", "#4F6097", "#1E786A", "#90477C", "#764F9D")
+    return JSONObject().put("initials", initials).put("color", colors[Math.floorMod(name.hashCode(), colors.size)])
+}
+
+
+internal fun groupExplanation(data: JSONObject): String {
+    if (!distributed(data)) return "Everyone must be friends and accept. Then the creator can go offline."
+    val creator = data.string("creator_name").ifBlank { "the creator" }
+    val who = if (data.optBoolean("is_creator")) "Your device forwards messages as friends join. Delivery pauses when you’re offline."
+        else "Only $creator must be your friend. Their device forwards messages as people join. Delivery pauses when they’re offline."
+    return "$who\nMembers see who wrote each message. No past messages are shared."
+}
+
+internal fun groupPageOffset(page: JSONObject, offset: Int): Int {
+    require(offset >= 0 && page.optInt("member_offset", -1) == offset)
+    val received = page.getJSONArray("members").length()
+    require(received <= 500 && (received > 0 || !page.optBoolean("has_more_members")))
+    return Math.addExact(offset, received)
+}
+
+internal fun firstGroupMembers(data: JSONObject): List<JSONObject> {
+    val rows = data.entries("members")
+    return if (distributed(data) && !data.optBoolean("is_creator"))
+        rows.filter { it.optBoolean("creator") || it.optBoolean("self") }
+    else rows
+}

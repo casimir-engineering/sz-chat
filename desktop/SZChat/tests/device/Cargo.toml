@@ -1,0 +1,31 @@
+[package]
+name = "szchat-device-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone QA utilities. Excluded from both app targets.
+[[bin]]
+name = "qa-pair"
+path = "../../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/examples/befriend.rs"
+[[bin]]
+name = "qa-peer"
+path = "../../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/examples/loopback-peer.rs"
+
+[[bin]]
+name = "szchat-helper"
+path = "../../helper/src/main.rs"
+
+[features]
+default = ["device-qa"]
+device-qa = []
+online = []
+
+[dependencies]
+szfriends-identity = { path = "../../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-identity" }
+szfriends-contract = { path = "../../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-contract" }
+szfriends-helper = { path = "../../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper", default-features = false, features = ["testing"] }
+serde_json = "1"
+
+[profile.dev]
+debug = 0

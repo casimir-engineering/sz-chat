@@ -1,0 +1,66 @@
+set(_td_root "${CMAKE_CURRENT_LIST_DIR}/../Telegram")
+set(_td_source "${_td_root}/SourceFiles")
+set(_td_resources "${_td_root}/Resources")
+find_package(Qt6 REQUIRED COMPONENTS Svg)
+
+add_library(SZChatTelegramUi STATIC
+    "${_td_source}/ui/unread_counter_format.cpp"
+    "${_td_source}/ui/color_contrast.cpp"
+    "${_td_source}/window/window_slide_animation.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/TelegramSlide.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Sunset.cpp"
+    "${_td_source}/ui/color_int_conversion.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/TelegramUi.cpp"
+)
+target_compile_features(SZChatTelegramUi PUBLIC cxx_std_20)
+target_include_directories(SZChatTelegramUi PRIVATE "${CMAKE_CURRENT_LIST_DIR}/Bindings" "${_td_source}")
+target_link_libraries(SZChatTelegramUi PUBLIC Qt6::Widgets Qt6::Svg)
+target_precompile_headers(SZChatTelegramUi PRIVATE "${CMAKE_CURRENT_LIST_DIR}/DesktopPch.h")
+
+set(_td_files "")
+function(szchat_resource file alias)
+    set_source_files_properties("${file}" PROPERTIES QT_RESOURCE_ALIAS "${alias}")
+    set(_td_files ${_td_files} "${file}" PARENT_SCOPE)
+endfunction()
+
+foreach(theme day-blue night)
+    set(archive "${_td_resources}/${theme}.tdesktop-theme")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}")
+    file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/${theme}"
+        PATTERNS colors.tdesktop-theme)
+    szchat_resource("${CMAKE_CURRENT_BINARY_DIR}/${theme}/colors.tdesktop-theme" "${theme}.palette")
+endforeach()
+
+szchat_resource("${CMAKE_CURRENT_LIST_DIR}/launcher.svg" launcher.svg)
+szchat_resource("${_td_resources}/art/background.tgv" wallpaper.svgz)
+foreach(pair
+    send:chat/input_send attach:chat/input_attach search:title_search back:title_back
+    menu:dialogs/dialogs_menu new:menu/edit group:menu/groups nearby:chat/filled_location
+    check:poll_select_check settings:menu/settings close:info/info_close user:menu/profile
+    sun:menu/header_mode_day moon:menu/header_mode_night
+    call:top_bar_call hangup:calls/call_discard microphone:calls/video_mini_mute
+    muted:calls/call_record_muted camera:calls/call_camera_active cameraOff:calls/call_camera_muted
+    screen:calls/calls_present viewer:media_fullscreen_to
+)
+    string(REPLACE ":" ";" item "${pair}")
+    list(GET item 0 name)
+    list(GET item 1 path)
+    szchat_resource("${_td_resources}/icons/${path}@3x.png" "${name}.png")
+endforeach()
+
+function(szchat_telegram target)
+    target_link_libraries(${target} PRIVATE SZChatTelegramUi)
+    qt_add_resources(${target} "${target}_ui" PREFIX "/szchat" FILES ${_td_files})
+    if(APPLE AND "${target}" STREQUAL "SZChat")
+        set_source_files_properties(Launcher.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+        target_sources(${target} PRIVATE Launcher.icns)
+        set_target_properties(${target} PROPERTIES MACOSX_BUNDLE_ICON_FILE Launcher.icns)
+    endif()
+endfunction()
+
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(SZChatTelegramUi PRIVATE MotionMac.mm)
+    set_source_files_properties(MotionMac.mm PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(SZChatTelegramUi PRIVATE "-framework AppKit")
+endif()

@@ -1,0 +1,66 @@
+/* The Friends header button and its badge, loaded with the button (the dropdown's styles are friends.css). */
+.friends-anchor {
+  position: relative;
+  display: inline-flex;
+}
+.friends-button {
+  position: relative;
+}
+.friends-button.drop-target {
+  background: var(--szf-accent-wash);
+  color: var(--szf-accent);
+  outline: 1px dashed var(--szf-accent);
+}
+.friends-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: var(--szf-radius-pill);
+  background: var(--szf-accent);
+  color: var(--szf-accent-ink);
+  font-size: calc(9.5px * var(--szf-font-scale));
+  font-weight: 650;
+  line-height: 15px;
+  text-align: center;
+  pointer-events: none;
+}
+/* Copy Download Link's expiry choice under its header button. */
+.friends-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  min-width: 170px;
+  padding: 4px;
+  border: 1px solid var(--szf-line-strong);
+  border-radius: var(--szf-radius-m);
+  background: var(--szf-surface);
+  box-shadow: var(--szf-shadow-menu);
+}
+.friends-menu-title {
+  padding: 6px 10px 4px;
+  color: var(--szf-muted);
+  font-size: calc(11.5px * var(--szf-font-scale));
+  font-weight: 600;
+}
+.friends-menu button {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: calc(var(--szf-radius-s) - 1px);
+  background: transparent;
+  color: var(--szf-ink);
+  font: inherit;
+  justify-content: flex-start;
+  text-align: left;
+  cursor: pointer;
+}
+.friends-menu button:hover,
+.friends-menu button:focus-visible {
+  background: var(--szf-accent-wash);
+  color: var(--szf-accent);
+}

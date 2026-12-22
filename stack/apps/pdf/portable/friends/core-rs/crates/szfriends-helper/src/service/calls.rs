@@ -1,0 +1,531 @@
+//! One foreground owner. Every peer has its own authenticated direct session.
+//! No outbox, notifications, persistence, shared views or retry on a different route.
+mod conference;
+mod connect;
+mod links;
+mod media;
+mod udp;
+mod video;
+use super::{hex, intents::Answer, State};
+use media::Media;
+use serde_json::{json, Value};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
+use szfriends_core::{
+    intents::IntentError,
+    store::Relation,
+    wire::{tag, Frame, FrameType, RouteMethod},
+};
+
+const INVITE: u8 = 1;
+const ACCEPT: u8 = 2;
+const END: u8 = 3;
+const AUDIO: u8 = 4;
+const PULSE: u8 = 5;
+const PATH: u8 = 6;
+
+#[derive(Default)]
+pub(super) struct Calls {
+    listener: Option<u64>,
+    current: Option<Call>,
+    room: Option<conference::Room>,
+    pipes: std::collections::BTreeMap<u64, conference::continuity::Pipe>,
+    dial: Option<connect::Dial>,
+}
+#[derive(PartialEq)]
+enum Phase {
+    Incoming,
+    Outgoing,
+    Active,
+}
+struct Call {
+    owner: u64,
+    link: u64,
+    id: [u8; 16],
+    peer: Option<SocketAddr>,
+    phase: Phase,
+    name: String,
+    conversation: String,
+    route: &'static str,
+    started: Instant,
+    polled: Instant,
+    heard: Instant,
+    pulse: Instant,
+    guest: Option<conference::Guest>,
+    permit: Option<conference::continuity::Permit>,
+    adaptive: bool,
+    group_media: bool,
+    conference: bool,
+    allow_udp: bool,
+    udp: Option<udp::Path>,
+    media: Option<Media>,
+    video: video::Video,
+}
+fn control(id: [u8; 16], kind: u8) -> Frame {
+    Frame::new(FrameType::Call).with(tag::ID, id).with(tag::STEP, [kind])
+}
+fn denied() -> IntentError {
+    IntentError::new("not_allowed")
+}
+fn idle() -> Answer {
+    Ok(json!({"state":"idle"}))
+}
+impl Calls {
+    pub(super) fn using_media(&self) -> bool {
+        self.current.is_some() || self.room.is_some() || self.dial.is_some()
+    }
+}
+impl Call {
+    fn missed_poll(&self) -> bool {
+        // An incoming call captures no media. Keep it until the ordinary
+        // ringing deadline even if the application is waking or waiting
+        // for a system permission sheet. Cancellation, owner disconnect,
+        // peer silence and route / trust checks still apply throughout.
+        self.phase != Phase::Incoming
+            && self.polled.elapsed() > Duration::from_secs(3)
+            && !self.media.as_ref().is_some_and(Media::starting)
+    }
+    fn local_id(&self) -> [u8; 16] {
+        self.guest.as_ref().map_or(self.id, |g| g.local)
+    }
+    fn activate(&mut self) -> Result<(), IntentError> {
+        let mut media = Media::new().map_err(|_| IntentError::new("unavailable"))?;
+        media.set_link(self.adaptive, self.route == "bluetooth");
+        self.media = Some(media);
+        if self.group_media && self.guest.is_some() {
+            self.video.begin_guest();
+        }
+        if self.allow_udp {
+            self.udp = self.peer.and_then(|peer| udp::Path::bind(peer, self.id));
+        }
+        self.phase = Phase::Active;
+        self.heard = Instant::now();
+        Ok(())
+    }
+    fn offer(&self) -> Option<Frame> {
+        Some(control(self.id, PATH).with(tag::DATA, self.udp.as_ref()?.offer()?))
+    }
+}
+impl State {
+    fn media_capable(&self, owner: u64, link: u64) -> bool {
+        self.clients.get(&owner).is_some_and(|c| c.audience.capabilities.contains("calls.group.media"))
+            && self.sessions.map.get(&link).is_some_and(|s| s.channel.group_media())
+    }
+    fn call_send(&mut self, link: u64, frame: &Frame) -> bool {
+        if let Some(pipe) = self.calls.pipes.get_mut(&link) {
+            return pipe.send(frame);
+        }
+        self.send_on(link, frame)
+    }
+    fn call_queued(&self, link: u64) -> usize {
+        if let Some(pipe) = self.calls.pipes.get(&link) {
+            return pipe.channel.queued_frames().0;
+        }
+        self.sessions.map.get(&link).map_or(usize::MAX, |s| s.channel.queued_frames().0)
+    }
+    fn trusted_leg(&self, c: &Call) -> bool {
+        if let Some(a) = &c.permit {
+            return a.valid(self) && (self.calls.pipes.contains_key(&c.link) || self.trusted_caller(c.link).is_some());
+        }
+        self.trusted_caller(c.link).is_some() && c.guest.as_ref().is_none_or(|g| self.room_peer(c, &g.group, false))
+    }
+    fn video_control(&mut self, c: &mut Call, step: u8, bytes: Vec<u8>) -> bool {
+        if matches!(step, video::FRAME | video::FRAME2 | video::TILE) && self.call_queued(c.link) != 0 {
+            return false;
+        }
+        self.call_send(c.link, &control(c.id, step).with(tag::DATA, bytes))
+    }
+    fn trusted_caller(&self, link: u64) -> Option<(String, String)> {
+        let conversation = self.carrier_conversation(link)?.to_owned();
+        let p = self.store.person_with_conversation(&conversation).ok()??;
+        let remote = self.sessions.map.get(&link)?.channel.remote_identity()?;
+        if p.relation != Relation::Friend
+            || p.key_change_pending
+            || p.left_list_at.is_some()
+            || p.identity_key.is_none()
+            || (p.identity_key.as_ref() != Some(remote)
+                && !self.friend_other_devices(&p).iter().any(|d| &d.device_key == remote))
+        {
+            return None;
+        }
+        Some((conversation, p.name.or(p.friends_id).unwrap_or_else(|| "Friend".into())))
+    }
+    fn new_call(&self, link: u64, id: [u8; 16], owner: u64, phase: Phase) -> Option<Call> {
+        let (conversation, name) = self.trusted_caller(link)?;
+        let (peer, route) = self.direct_peer(link)?;
+        let now = Instant::now();
+        Some(Call {
+            owner,
+            link,
+            id,
+            peer,
+            phase,
+            name,
+            conversation,
+            route,
+            started: now,
+            polled: now,
+            heard: now,
+            pulse: now,
+            guest: None,
+            permit: None,
+            conference: false,
+            group_media: false,
+            adaptive: self.sessions.map.get(&link)?.channel.adaptive_audio(),
+            allow_udp: !(self.notify.test_home && std::env::var_os("SZFRIENDS_TEST_BLOCK_AUDIO_UDP").is_some()),
+            udp: None,
+            media: None,
+            video: video::Video::default(),
+        })
+    }
+    fn end_call(&mut self) {
+        if let Some(c) = self.calls.current.take() {
+            if let Some(g) = &c.guest {
+                g.withdraw(self);
+            }
+            if self.direct_peer(c.link) == Some((c.peer, c.route)) {
+                self.call_send(c.link, &control(c.id, END));
+            }
+        }
+    }
+    pub(super) fn calls_disconnected(&mut self, client: u64) {
+        self.expire_dial(Some(client));
+        if self.calls.room.as_ref().is_some_and(|r| r.owner == client) {
+            self.close_room();
+        }
+        if self.calls.listener == Some(client) {
+            self.calls.listener = None;
+        }
+        if self.calls.current.as_ref().is_some_and(|c| c.owner == client) {
+            self.end_call();
+        }
+        self.trim_pipes();
+    }
+    pub(super) fn calls_tick(&mut self) {
+        self.pump_pipes();
+        self.trim_pipes();
+        self.dial_tick();
+        if self.calls.room.is_some() {
+            self.room_tick();
+            return;
+        }
+        if let Some(c) = self.calls.current.as_ref() {
+            if !c.missed_poll()
+                && !self.removed_computer()
+                && (self.is_reconnecting() || (self.old_leg_dead(c) && self.lose_mixer()))
+            {
+                return;
+            }
+        }
+        self.leg_tick();
+    }
+    fn leg_tick(&mut self) {
+        let Some(c) = self.calls.current.as_ref() else { return };
+        if self.removed_computer()
+            || !self.trusted_leg(c)
+            || c.missed_poll()
+            || (c.phase != Phase::Active && c.started.elapsed() > Duration::from_secs(30))
+            || c.heard.elapsed() > Duration::from_secs(7)
+            || self.direct_peer(c.link) != Some((c.peer, c.route))
+        {
+            self.end_call();
+            return;
+        }
+        if c.pulse.elapsed() >= Duration::from_millis(800) {
+            let c = self.calls.current.as_mut().unwrap();
+            c.pulse = Instant::now();
+            let mut packet = control(c.id, PULSE);
+            if let Some(loss) = c.media.as_mut().and_then(Media::report) {
+                packet = packet.with(tag::DATA, [loss]);
+            }
+            let link = c.link;
+            if !self.call_send(link, &packet) && !self.lose_mixer() {
+                self.calls.current = None;
+            }
+        }
+    }
+    pub(super) fn call_frame(&mut self, link: u64, f: &Frame) {
+        let Some(id) = f.get(tag::ID).and_then(|b| <[u8; 16]>::try_from(b).ok()) else { return };
+        let Some(&[step]) = f.get(tag::STEP) else { return };
+        let data = f.get(tag::DATA).unwrap_or_default();
+        if self.early_control(link, id, step, f) {
+            return;
+        }
+        if (20..=27).contains(&step) {
+            self.handoff_frame(link, id, step, data);
+            return;
+        }
+        if self.calls.room.is_some() {
+            self.room_frame(link, id, step, data);
+            return;
+        }
+        if (step == INVITE && data.is_empty()) || step == conference::INVITE_GROUP {
+            // A wake or permission sheet can delay the listener's first poll.
+            // A disconnected client is removed by calls_disconnected.
+            let Some(owner) = self.calls.listener.or_else(|| {
+                let mut clients = self.clients.iter()
+                    .filter(|(_, c)| c.audience.capabilities.contains("calls.direct"));
+                let first = *clients.next()?.0;
+                clients.next().is_none().then_some(first)
+            }) else { return };
+            if self.removed_computer() {
+                return;
+            }
+            let Some(mut c) = self.new_call(link, id, owner, Phase::Incoming) else { return };
+            if step == conference::INVITE_GROUP {
+                let Some(guest) = self.guest_invite(&c, data) else {
+                    self.call_send(link, &control(id, END));
+                    return;
+                };
+                c.conference = true;
+                c.group_media = self.media_capable(owner, link);
+                c.guest = Some(guest);
+            }
+            if self.calls.dial.is_some() {
+                self.call_send(link, &control(id, END));
+                return;
+            }
+            if let Some(active) = &self.calls.current {
+                if active.id != id || active.link != link {
+                    self.call_send(link, &control(id, END));
+                }
+            } else {
+                self.calls.current = Some(c);
+            }
+            return;
+        }
+        if self.calls.dial.is_some() {
+            self.dial_frame(link, id, step, data);
+            return;
+        }
+        if self.calls.current.as_ref().is_some_and(|c| c.link == link && c.id == id) {
+            if self.is_reconnecting() {
+                return;
+            }
+            if step == END && data.is_empty() && self.lose_mixer() {
+                return;
+            }
+        }
+        self.leg_frame(link, id, step, data);
+    }
+    fn leg_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8]) {
+        let Some(c) = self.calls.current.as_ref() else { return };
+        if c.link != link || c.id != id {
+            return;
+        }
+        if self.direct_peer(link) != Some((c.peer, c.route)) {
+            if !self.lose_mixer() {
+                self.calls.current = None;
+            }
+            return;
+        }
+        let c = self.calls.current.as_mut().unwrap();
+        match step {
+            conference::COUNT if data.len() == 4 && c.phase == Phase::Active => {
+                if let Some(guest) = c.guest.as_mut() {
+                    guest.count = u32::from_be_bytes(data.try_into().unwrap()).max(2);
+                }
+            }
+            END if data.is_empty() => self.calls.current = None,
+            ACCEPT if data.is_empty() && c.phase == Phase::Outgoing => {
+                if c.activate().is_err() {
+                    self.end_call();
+                    return;
+                }
+                if let Some(offer) = c.offer() {
+                    self.call_send(link, &offer);
+                }
+            }
+            PATH if c.phase == Phase::Active => {
+                if let (Some(p), Some(peer)) = (&mut c.udp, c.peer) {
+                    p.connect(peer, data);
+                }
+            }
+            PULSE if data.len() <= 1 => {
+                c.heard = Instant::now();
+                if let (Some(m), [loss]) = (&mut c.media, data) {
+                    m.feedback(*loss);
+                    if c.udp.as_mut().is_some_and(|path| path.degraded(*loss)) {
+                        c.video.switch_to_stream();
+                    } else {
+                        c.video.audio_pressure(*loss);
+                    }
+                }
+            }
+            video::HOLD if !c.conference && c.phase == Phase::Active => c.video.receive(step, data, false),
+            video::FRAME | video::REPORT | video::FRAME2 | video::REPORT2 | video::OFF if c.phase == Phase::Active => {
+                c.video.receive(step, data, false);
+                let loss = match (step, data) {
+                    (video::REPORT, [1, loss, 0..=1]) | (video::REPORT2, [2, loss, 0..=1, 0..=7, 0..=7]) => *loss,
+                    _ => 0,
+                };
+                if c.udp.as_mut().is_some_and(|path| path.degraded(loss)) {
+                    c.video.switch_to_stream();
+                }
+            }
+            video::TILE | 28 | 29 if c.group_media && c.phase == Phase::Active => c.video.receive(step, data, false),
+            14..=18 if c.group_media && c.phase == Phase::Active => c.video.stage_frame(step, data),
+            AUDIO if c.phase == Phase::Active => {
+                if let Some(m) = &mut c.media {
+                    m.receive(data);
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn call_command(&mut self, client: u64, kind: &str, v: &Value) -> Answer {
+        self.pump_pipes();
+        let result = self.do_call_command(client, kind, v);
+        self.trim_pipes();
+        result
+    }
+    fn reconnecting_response(&mut self) -> Answer {
+        let c = self.calls.current.as_mut().unwrap();
+        c.polled = Instant::now();
+        let g = c.guest.as_ref().unwrap();
+        Ok(json!({"state":"active","call_id":hex(&g.local),"name":g.title,"group_id":g.group,
+                    "conversation_id":g.group,"host":false,"host_name":c.name,"conference":true,"conference_media":true,
+                    "participants":g.count,"reconnecting":true,"continuing":true,"video_paused":true,
+                    "video_kind":"off","video_sources":[],"transport":"mixed","route":"mixed"}))
+    }
+    fn do_call_command(&mut self, client: u64, kind: &str, v: &Value) -> Answer {
+        if kind == "call_poll"
+            && self
+                .calls
+                .current
+                .as_ref()
+                .is_some_and(|c| c.owner == client && v["call_id"].as_str() == Some(hex(&c.local_id()).as_str()))
+        {
+            self.backup_poll();
+        }
+        if self.calls.room.is_some() || (kind == "call_start" && v.get("group_id").is_some()) {
+            return self.room_command(client, kind, v);
+        }
+        if let Some(answer) = self.dial_command(client, kind, v) {
+            return answer;
+        }
+        let supplied = v["call_id"].as_str();
+        if let Some(c) = self.calls.current.as_ref() {
+            if c.owner != client {
+                return if kind == "call_poll" { idle() } else { Err(denied()) };
+            }
+            if supplied.is_some_and(|id| id != hex(&c.local_id())) {
+                return idle();
+            }
+            if self.is_reconnecting() {
+                if kind == "call_end" && supplied.is_some() {
+                    self.end_call();
+                    return idle();
+                }
+                if kind != "call_poll" {
+                    return Err(denied());
+                }
+                return self.reconnecting_response();
+            }
+            if self.direct_peer(c.link) != Some((c.peer, c.route)) || !self.trusted_leg(c) {
+                self.end_call();
+                return idle();
+            }
+        }
+        match kind {
+            "call_poll" => {
+                self.calls.listener = Some(client);
+                if self.calls.current.is_none() {
+                    return idle();
+                }
+            }
+            "call_accept" if supplied.is_some() => {
+                let c = self.calls.current.as_mut().ok_or_else(denied)?;
+                if c.phase != Phase::Incoming {
+                    return Err(denied());
+                }
+                c.activate()?;
+                if let Some(guest) = &mut c.guest {
+                    guest.count = 2;
+                }
+                let (link, id, offer) = (c.link, c.id, c.offer());
+                if !self.call_send(link, &control(id, ACCEPT)) {
+                    self.calls.current = None;
+                    return Err(denied());
+                }
+                if let Some(f) = offer {
+                    self.call_send(link, &f);
+                }
+            }
+            "call_end" if supplied.is_some() => {
+                self.end_call();
+                return idle();
+            }
+            _ => return Err(denied()),
+        }
+        let current = self.calls.current.as_ref().ok_or_else(denied)?;
+        let route = self.call_display_route(current);
+        let backlog = self.audio_backlog(current.link);
+        let queued = self.call_queued(current.link);
+        let c = self.calls.current.as_mut().ok_or_else(denied)?;
+        c.polled = Instant::now();
+        let mut response = json!({"state":match c.phase{Phase::Incoming=>"incoming",Phase::Outgoing=>"outgoing",Phase::Active=>"active"},
+            "conversation_id":c.conversation,"name":c.name,"call_id":hex(&c.local_id()),"route":route});
+        if let Some(g) = &c.guest {
+            response["conference"] = json!(true);
+            response["conference_media"] = json!(c.group_media);
+            response["host"] = json!(false);
+            response["continuing"] = json!(c.permit.is_some());
+            response["participants"] = json!(g.count);
+            response["name"] = json!(g.title);
+            response["host_name"] = json!(c.name);
+            response["group_id"] = json!(g.group);
+            response["conversation_id"] = json!(g.group);
+        }
+        let link = c.link;
+        let mut stream = None;
+        if let Some(media) = &mut c.media {
+            if let Some(p) = &mut c.udp {
+                p.pump(media, &mut c.video);
+            }
+            media.link_feedback(backlog);
+            response["audio_frame_ms"] = json!(media.frame_ms());
+            response["transport"] = json!(if c.route == "bluetooth" {
+                "bluetooth"
+            } else if c.udp.as_ref().is_some_and(udp::Path::ready) {
+                "udp"
+            } else if self.calls.pipes.contains_key(&link)
+                || self.sessions.map[&link].meta.native_tcp
+                || self.sessions.map[&link].meta.transport == Some("TCP")
+            {
+                "tcp"
+            } else {
+                "ice"
+            });
+            response["bitrate"] = json!(media.bitrate());
+            if kind == "call_poll" && supplied.is_some() {
+                if let Some(packet) = v["audio"].as_str().and_then(|p| media.encode(p)) {
+                    if !c.udp.as_mut().is_some_and(|p| p.audio(&packet)) {
+                        if queued < 4 {
+                            stream = Some(control(c.id, AUDIO).with(tag::DATA, packet));
+                        } else {
+                            media.feedback(18);
+                            c.video.audio_pressure(18);
+                        }
+                    }
+                }
+                response["audio"] = json!(media.drain());
+            }
+        }
+        if let Some(f) = stream {
+            if !self.call_send(link, &f) {
+                if self.lose_mixer() {
+                    return self.reconnecting_response();
+                }
+                self.calls.current = None;
+                return idle();
+            }
+        }
+        if kind == "call_poll" && supplied.is_some() {
+            self.video_poll(v, &mut response);
+        }
+        Ok(response)
+    }
+}

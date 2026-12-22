@@ -1,0 +1,37 @@
+[package]
+name = "szfriends-iroh"
+description = "Friends sessions over iroh (ADR 0028 § 2, owner's decision 2026-12-05): one endpoint per helper, every IP path"
+version.workspace = true
+edition.workspace = true
+# iroh 1.6's own minimum.
+rust-version = "1.91"
+publish.workspace = true
+
+# Pinned. iroh with ring (no aws-lc), none of its default features: no n0 metrics, no UPnP/NAT-PMP port mapper, no
+# n0 DNS or pkarr address lookup (the builder starts empty; addresses come from our own lookups only).
+[features]
+# Test builds only (the helper's `netsim`, never a default nor a release): every datagram of iroh's IP sockets goes
+# through the network-conditions shaper the helper installs (`src/netsim.rs`), and n0's public relays may be switched
+# on with `SZFRIENDS_TEST_N0_RELAYS=1`.
+netsim = []
+
+[dependencies]
+# `unstable-custom-transports`: the path selector (`src/select.rs`). Built from `core-rs/vendor/iroh`, iroh 1.6.0 with
+# our marked changes (its `src/szf.rs`).
+iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring", "unstable-custom-transports"] }
+# iroh's tracing compiled out: nothing here installs a subscriber, and its call sites cost a phone's library room.
+tracing = { version = "0.1", default-features = false, features = ["max_level_off", "release_max_level_off"] }
+tokio = { version = "1", default-features = false, features = ["rt", "time", "net", "sync", "io-util"] }
+# The relay proxy's URL, as iroh's builder takes it (iroh's own dependency).
+url = "2"
+# BBR v3, which iroh does not re-export.
+noq-proto = { version = "=1.6.0", default-features = false }
+# The relay connection's socket bound to the physical interface around a VPN (`IP_BOUND_IF`).
+socket2 = { version = "0.6", features = ["all"] }
+
+# A Mac's other local networks, each with a socket of its own (`src/subnets.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+if-addrs = "0.15"
+
+[lints]
+workspace = true

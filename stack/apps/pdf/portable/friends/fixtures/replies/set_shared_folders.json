@@ -1,0 +1,11 @@
+{
+  "type": "reply",
+  "re": "82",
+  "ok": true,
+  "result": {
+    "folders": [
+      {"folder_id": "9a3d5e7f1b2c4d60", "name": "Site visit", "kind": "folder"},
+      {"folder_id": "e4b8c2d6a0f13579", "name": "Unified Download", "kind": "list"}
+    ]
+  }
+}

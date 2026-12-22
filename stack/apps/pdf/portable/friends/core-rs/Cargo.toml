@@ -1,0 +1,139 @@
+# Shenzhen Friends portable core: the Rust implementation of the wire protocols and the view contract that the
+# Objective-C helper (portable/friends/service) speaks, for Windows, Linux, Android and iOS hosts. ADR 0015
+# (docs/adr/0015-portable-core.md) is the decision; portable/docs/plans/friends-portable-core.md the plan.
+#
+# Golden vectors exported from the Objective-C helper live in portable/friends/fixtures/vectors/; every crate's
+# tests read them, so the two implementations cannot drift apart unnoticed (core-rs.mk: friends-vectors-check,
+# friends-core-rs-check).
+
+[workspace]
+resolver = "2"
+members = ["crates/*", "tools/embedded-size", "tools/nat-peer"]
+# iroh 1.6.0 and noq-proto 1.6.0 with our marked changes (`vendor/iroh/src/szf.rs` lists them), built through [patch]
+# below.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+szfriends-wire = { path = "crates/szfriends-wire" }
+szfriends-crypto = { path = "crates/szfriends-crypto" }
+szfriends-identity = { path = "crates/szfriends-identity" }
+szfriends-contract = { path = "crates/szfriends-contract" }
+szfriends-core = { path = "crates/szfriends-core" }
+szfriends-vectors = { path = "crates/szfriends-vectors" }
+
+# One curve25519-dalek for snow, CPace and the identity keys (snow 0.10 pins the 4.x line). Not snow's "std": in 0.10
+# it enables ring, a second crypto library with its own C and assembly build for every target.
+snow = { version = "0.10", default-features = false, features = [
+    "default-resolver", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom", "use-aes-gcm",
+    # The raw Split() keys: a session switches its transport to AES-256-GCM after its first message (ADR 0018
+    # § 9.2 (c)).
+    "risky-raw-split",
+] }
+curve25519-dalek = { version = "4.1.3", default-features = false, features = [
+    "alloc", "zeroize", "precomputed-tables",
+] }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["std", "zeroize"] }
+blake2 = "0.10"
+# ADR 0018 § 2: the fast-transfer tree. Pinned; the decision and its measurements are in the fast-transfers journal.
+blake3 = "=1.8.5"
+# ADR 0018 § 9.4: compressed parts on Bluetooth and relay lanes. The C library (zstd-sys), as the Objective-C helper
+# vendors it; no legacy formats, no dictionary builder, and its size-optimised build ("thin": -Oz, the small decoders),
+# which still runs far faster than the routes it is for (the fast-transfers journal, WP6).
+zstd = { version = "=0.13.3", default-features = false, features = ["thin"] }
+# The same parts in LZ4's block format, pure Rust and a few kilobytes: what Android builds compress with, having no
+# room for zstd under ADR 0015's 5 MB (the fast-transfers journal, WP6). Safe code only.
+lz4_flex = { version = "=0.11.6", default-features = false, features = ["safe-encode", "safe-decode"] }
+sha2 = "0.10"
+hmac = "0.12"
+subtle = "2.6"
+zeroize = "1.8"
+getrandom = "0.3"
+unicode-normalization = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+# ADR 0015 § 7: SQLite bundled on Windows, Linux and Android (FTS5 with trigram everywhere), the system library on iOS.
+rusqlite = { version = "0.40", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+# The ciphers' arm64 backends (.cargo/config.toml, phone.toml), which tests/build_flags.rs checks.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(chacha20_force_neon)", "cfg(aes_armv8)", "cfg(polyval_armv8)"] }
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Tests replay every byte of the helper's sessions through real cryptography: optimise the dependencies (curves,
+# ciphers, SQLite) even in debug builds, so the suites stay quick in the VMs and simulators.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The ciphers and hashes that carry every transferred byte (ADR 0018 § 9.2): full speed, 1.7 times a size-optimised
+# build's through a session's transport (examples/transport-speed in szfriends-crypto). snow, szfriends-crypto and the
+# generic crates are listed too, because a generic cipher's code is generated in the crate that instantiates it. The
+# phone profile inherits these. Their SIMD backends on arm64 are switched on in .cargo/config.toml and phone.toml.
+[profile.release.package.szfriends-crypto]
+opt-level = 3
+[profile.release.package.snow]
+opt-level = 3
+[profile.release.package.chacha20poly1305]
+opt-level = 3
+[profile.release.package.chacha20]
+opt-level = 3
+[profile.release.package.poly1305]
+opt-level = 3
+[profile.release.package.aead]
+opt-level = 3
+[profile.release.package.cipher]
+opt-level = 3
+[profile.release.package.universal-hash]
+opt-level = 3
+[profile.release.package.aes-gcm]
+opt-level = 3
+[profile.release.package.aes]
+opt-level = 3
+[profile.release.package.ctr]
+opt-level = 3
+[profile.release.package.ghash]
+opt-level = 3
+[profile.release.package.polyval]
+opt-level = 3
+[profile.release.package.blake2]
+opt-level = 3
+# BLAKE3, the tree hash over every block of a file (ADR 0018 § 2): its Rust and the C and NEON that its build compiles
+# at the package's opt-level.
+[profile.release.package.blake3]
+opt-level = 3
+
+# Phones (ADR 0015 § 12's 5 MB): the release profile made smaller, at the cost of speed a phone's radio never misses;
+# the ciphers above keep their opt-level 3.
+# An app embedding the core sets the same in its own release profile for its phone builds (tools/embedded-size.sh
+# measures with it); szfriends-datachannel-sys compiles its C and C++ at -Oz on phones by itself.
+[profile.phone]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+
+# iroh 1.6.0 and noq-proto 1.6.0 as published, with a few changes of ours, each marked `szf:` (`vendor/iroh/src/szf.rs`
+# lists them): every path of a connection carries data and a dead path's data is sent again at once (ADR 0028 § 2),
+# and test builds shape iroh's own IP sockets. Moving to a newer iroh means carrying them over.
+[patch.crates-io]
+iroh = { path = "vendor/iroh" }
+noq-proto = { path = "vendor/noq-proto" }

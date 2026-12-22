@@ -1,0 +1,228 @@
+//! Resume exactly the same encrypted bytes after a process restart. The only
+//! persistent extra copy at the sender is ciphertext, removed after upload.
+use super::*;
+use szfriends_core::store::OutboxState;
+use szfriends_identity::Identity;
+
+pub(super) struct Upload {
+    root: Key,
+    pub(super) entry: OutboxEntry,
+    pub(super) path: PathBuf,
+    pub(super) begin: Value,
+}
+
+impl Upload {
+    pub(super) fn save(&mut self, begin: &Value) -> Option<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent()?).ok()?;
+        serde_json::to_writer(&mut tmp, begin).ok()?;
+        tmp.as_file().sync_all().ok()?;
+        tmp.persist(self.path.with_extension("json")).ok()?;
+        self.begin = begin.clone();
+        Some(())
+    }
+
+    pub(super) fn active(&self, state: &State) -> Option<()> {
+        let current = state.store.outbox_entry(&self.entry.entry_id).ok()??;
+        if matches!(current.state, OutboxState::Delivered | OutboxState::Failed) {
+            return None;
+        }
+        let p = state.store.person_with_conversation(&current.conversation_id).ok()??;
+        if !trusted(&p) || p.identity_key != Some(self.root) {
+            return None;
+        }
+        // Re-check local revocations after background encryption and on resume.
+        if !self.begin.is_null() && self.path.exists() {
+            let expected = roster(&state.store, &self.root)?;
+            let targets: HashSet<Key> = self.begin["devices"].as_array()?.iter().map(key).collect::<Option<_>>()?;
+            if expected != targets {
+                return None;
+            }
+        }
+        if current.kind == OutboxKind::Group {
+            state.store.group_frame(&current).ok()?;
+        }
+        if current.kind == OutboxKind::Offer {
+            let record = state.store.transfer(current.item_id.as_deref()?).ok()??;
+            if !matches!(record.state, TransferState::Queued | TransferState::Offered) {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn clear(&self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(self.path.with_extension("json"));
+    }
+}
+
+impl Mailbox {
+    pub(super) fn start_upload(&mut self, state: &State, root: Key, entry: OutboxEntry) -> Option<Value> {
+        if state.sessions.live_for(&entry.conversation_id).is_some() {
+            return None;
+        }
+        let token = hex::encode(hex::decode(&entry.entry_id).ok()?);
+        let path = self.dir.join(format!("out-{token}.bin"));
+        let mut upload = Upload { root, entry, path, begin: Value::Null };
+        upload.active(state)?;
+        let req = if let Ok(bytes) = fs::read(upload.path.with_extension("json")) {
+            let begin: Value = serde_json::from_slice(&bytes).ok()?;
+            if key(&begin["recipient"])? != root || begin["type"] != "mailbox_begin" {
+                return None;
+            }
+            upload.begin = begin.clone();
+            if upload.active(state).is_none() {
+                upload.clear();
+                return Some(json!({"type":"mailbox_cancel","id":begin["id"],"recipient":begin["recipient"]}));
+            }
+            begin
+        } else {
+            json!({"type":"mailbox_keys","recipient":hex::encode(root)})
+        };
+        self.outgoing = Some(upload);
+        Some(req)
+    }
+
+    pub(super) fn prepare(&mut self, state: &mut State, reply: &Value) -> Option<()> {
+        let up = self.outgoing.as_ref()?;
+        up.active(state)?;
+        let root = up.root;
+        let mut expected = roster(&state.store, &root)?;
+        let mut keys = Vec::new();
+        for pair in reply["keys"].as_array()? {
+            let device = key(&pair["device"])?;
+            if !expected.remove(&device) {
+                return None;
+            }
+            let cert = STANDARD.decode(pair["key"].as_str()?).ok()?;
+            if !crypto::verify_certificate(&device, &cert) {
+                return None;
+            }
+            keys.push((device, cert));
+        }
+        if !expected.is_empty() || keys.is_empty() {
+            return None;
+        }
+        let entry = &up.entry;
+        let person = state.store.person_with_identity_key(&root).ok()??;
+        // Session zero is a real live session. The sealed route has no live handshake,
+        // so it builds its group frame without consulting an unrelated session's capabilities.
+        let frame = if entry.kind == OutboxKind::Group {
+            state.store.group_frame(entry).ok()?
+        } else {
+            state.frame_for_entry(0, entry, &person)?.1
+        };
+        let file = if entry.kind == OutboxKind::Offer {
+            let record = state.store.transfer(entry.item_id.as_deref()?).ok()??;
+            if record.size > MAX_ITEM || state.shares.sent_field(&record.transfer_id).is_some() {
+                return None;
+            }
+            let file = File::open(record.staged_path?).ok()?;
+            if file.metadata().ok()?.len() != record.size {
+                return None;
+            }
+            Some((file, record.size))
+        } else {
+            None
+        };
+        let sender = Identity::from_secret_item(&state.identity.secret_item()).ok()?;
+        // A previous connection's worker can outlive its mailbox generation. Isolate its output until
+        // the service thread receives that worker's result and rechecks the current outbox entry.
+        let temp = tempfile::tempdir_in(&self.dir).ok()?;
+        let path = temp.path().join("sealed");
+        let source = content::Source { frame, file };
+        let (done, sealed) = std::sync::mpsc::channel();
+        let input = state.input.clone();
+        std::thread::Builder::new()
+            .name("friends-seal".into())
+            .spawn(move || {
+                let result = source.seal(&sender, &root, keys, &path).map(|begin| (begin, temp));
+                if done.send(result).is_ok() {
+                    // One tick of latency per recipient would dominate large fan-outs.
+                    let _ = input.send(crate::service::Input::Deferred(Box::new(|s| s.mailbox_step(None))));
+                }
+            })
+            .ok()?;
+        self.preparing = Some(sealed);
+        Some(())
+    }
+
+    pub(super) fn failed_upload(&mut self, state: &mut State, error: &str) {
+        let Some(up) = self.outgoing.as_ref() else {
+            return;
+        };
+        if let Some(id) = &up.entry.item_id {
+            if matches!(error, "quota" | "capacity") && self.full.insert(id.clone()) {
+                state.changed();
+            }
+        }
+        match error {
+            "declined" => {
+                let _ = state.store.apply_outbox_event(&up.entry.entry_id, OutboxEvent::Refused);
+                up.clear();
+                state.changed();
+            }
+            "devices" | "revoked" | "not_found" => up.clear(),
+            _ => {} // No capacity or no grant: the direct outbox still retries.
+        }
+    }
+
+    pub(super) fn progress(&mut self, state: &mut State, reply: &Value) -> Option<()> {
+        let up = self.outgoing.as_ref()?;
+        let entry = &up.entry;
+        let begin = &up.begin;
+        let size = begin["size"].as_u64()?;
+        let offset = reply["offset"].as_u64()?;
+        if reply["complete"] == true {
+            if offset != size {
+                return None;
+            }
+            let _ = fs::remove_file(&up.path);
+            if let Some(id) = &entry.item_id {
+                self.full.remove(id);
+                if self.stored.insert(id.clone()) {
+                    state.changed();
+                }
+            }
+            if reply["delivered"] == true && reply["recipient"] == begin["recipient"] && reply["id"] == begin["id"] {
+                state
+                    .store
+                    .apply_outbox_event_from(&entry.entry_id, OutboxEvent::Acknowledged, &entry.conversation_id)
+                    .ok()?;
+                if entry.kind == OutboxKind::Offer {
+                    state.store.peer_verified_transfer(entry.item_id.as_deref()?, &entry.conversation_id).ok()?;
+                }
+                if let Some(id) = &entry.item_id {
+                    self.stored.remove(id);
+                }
+                up.clear();
+                state.changed();
+            }
+            return Some(());
+        }
+        if !self.window.pending.is_empty() {
+            return Some(());
+        }
+        if offset >= size || offset % CHUNK as u64 != 0 {
+            return None;
+        }
+        let Some(()) = up.active(state) else {
+            let cancel = json!({"type":"mailbox_cancel","recipient":begin["recipient"],"id":begin["id"]});
+            up.clear();
+            self.front(cancel);
+            return None;
+        };
+        let Ok(mut file) = File::open(&up.path) else {
+            // A pending receipt aged out. Release a new reservation before resealing.
+            let cancel = json!({"type":"mailbox_cancel","recipient":begin["recipient"],"id":begin["id"]});
+            up.clear();
+            self.front(cancel);
+            return None;
+        };
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut bytes = vec![0; (size - offset).min(CHUNK as u64) as usize];
+        file.read_exact(&mut bytes).ok()?;
+        self.front(json!({"type":"mailbox_put","recipient":begin["recipient"],"id":begin["id"],"offset":offset,"data":STANDARD.encode(bytes)}));
+        Some(())
+    }
+}

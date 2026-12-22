@@ -1,0 +1,30 @@
+SZ Chat's offline ID scanner
+
+The Apache License 2.0 is included at assets/tessdata/LICENSE.
+The following components are used under that license.
+
+ZXing core 3.5.4, Copyright ZXing authors
+https://github.com/zxing/zxing/tree/zxing-3.5.4
+Additional notices are in zxing.txt.
+
+Tesseract4Android 4.9.0, Copyright 2019 Adaptech s.r.o., Robert Pösel
+https://github.com/adaptech-cz/Tesseract4Android/tree/4.9.0
+Based on tess-two and Tesseract Tools for Android.
+
+Tesseract OCR 5.5.1, Copyright 2006–2024 Google Inc. and contributors
+https://github.com/tesseract-ocr/tesseract/tree/5.5.1
+Unmodified English LSTM model from tessdata_fast, Tesseract contributors
+https://github.com/tesseract-ocr/tessdata_fast/blob/main/eng.traineddata
+SHA-256 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
+
+The following Tesseract4Android dependencies have separate notices.
+
+Leptonica 1.85.0 — leptonica.txt
+https://github.com/DanBloomberg/leptonica/tree/1.85.0
+libpng 1.6.48 — libpng.txt
+https://github.com/pnggroup/libpng/tree/v1.6.48
+libjpeg 9f — libjpeg.txt
+https://www.ijg.org/
+This software is based in part on the work of the Independent JPEG Group.
+
+The Friends ID word list and attribution are bundled in friends-id-words-v1.txt.

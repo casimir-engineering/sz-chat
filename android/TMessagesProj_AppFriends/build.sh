@@ -1,0 +1,39 @@
+#!/bin/bash
+# Uses the Friends package's pinned Gradle wrapper and actual checkout.
+set -euo pipefail
+cd "$(dirname "$0")"
+friends=$(cd ../../stack/apps/pdf/portable/friends && pwd)
+export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
+export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+so=${FRIENDS_SO:-$friends/../build/friends/android/jniLibs/arm64-v8a/libszfriends_android.so}
+# Cargo tracks changed Rust sources and protocol dependencies. A cached .so
+# alone is insufficient when Android and desktop are released together.
+if [[ -z "${FRIENDS_SO:-}" ]]; then
+  (cd "$friends/core-rs" && tools/android-so.sh arm64-v8a)
+fi
+stage="$PWD/build/stage"
+mkdir -p "$stage"/{assets/friends-licenses,jniLibs/arm64-v8a}
+# No home services, account sharing or guest IPC. App manifest opts into ISOLATED.
+sed '/<!-- home-only:begin -->/,/<!-- home-only:end -->/d' "$friends/tauri/android/src/main/AndroidManifest.xml" > "$stage/AndroidManifest.xml"
+cp "$so" "$stage/jniLibs/arm64-v8a/"
+cp "$friends"/{LICENSE,NOTICE,ACKNOWLEDGEMENTS.txt} "$stage/assets/friends-licenses/"
+cp "$friends"/../../../3d/licenses/Tauri-plugins-LICENSE-* "$stage/assets/friends-licenses/"
+cp ../LICENSE "$stage/assets/Telegram-LICENSE.txt"
+licenses="$stage/assets/friends-licenses"
+CRATE_LICENCES_PACKAGE=szfriends-android PATH="$(rustup run stable rustc --print sysroot)/bin:$PATH" \
+  python3 "$friends/core-rs/tools/crate-licences.py" "$friends/core-rs/Cargo.toml" aarch64-linux-android "$licenses/CRATE-NOTICES.txt"
+modules=$friends/../../../3d/node_modules
+if [[ ! -d "$modules/react" ]]; then
+  modules=$(cd "$(git -C "$friends" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)/apps/3d/node_modules
+fi
+for js in react react-dom scheduler; do
+  cp "$modules/$js/LICENSE" "$licenses/$js-LICENSE.txt"
+done
+for dir in "$friends"/core-rs/vendor/*; do
+  for notice in "$dir"/LICENSE*; do
+    if [[ -f "$notice" ]]; then cp "$notice" "$licenses/$(basename "$dir")-$(basename "$notice")"; fi
+  done
+done
+"$friends/android/panel/build.sh" "$stage/assets/friends-panel"
+if [[ $# == 0 ]]; then set -- assembleDebug; fi
+exec "$friends/android/package/gradlew" -p "$PWD" -PfriendsStage="$stage" "$@"

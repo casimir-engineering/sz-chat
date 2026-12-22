@@ -1,0 +1,534 @@
+/* A Friends page header and a conversation: its history, messages, transfers, the composer and the # and @
+   pickers. Imported after friends.css. */
+.szf-page-header {
+  display: grid;
+  grid-template-columns: 44px 1fr 44px;
+  align-items: center;
+  min-height: var(--szf-header-height);
+  background: var(--szf-header-bg);
+  border-bottom: 1px solid var(--szf-header-line);
+  padding: 4px 6px;
+}
+.szf-back {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--szf-radius-s);
+  color: var(--szf-secondary);
+}
+.szf-badge.small {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--szf-radius-pill);
+  background: var(--szf-accent);
+  color: var(--szf-accent-ink);
+  font-size: calc(9px * var(--szf-font-scale));
+  font-weight: 650;
+  line-height: 14px;
+}
+.szf-page-title {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+  text-align: center;
+}
+.szf-header-button {
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 10px;
+  border-radius: var(--szf-radius-s);
+  max-width: 100%;
+  white-space: normal;
+}
+.szf-header-subtitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--szf-secondary);
+  font-size: calc(11px * var(--szf-font-scale));
+}
+.szf-conversation-search {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--szf-line);
+}
+.szf-search-button {
+  width: 100%;
+  justify-content: flex-start;
+  height: var(--szf-search-button-height, 26px);
+  padding: 0 var(--szf-search-padding, var(--szf-field-padding, 10px));
+  border-radius: var(--szf-search-radius, var(--szf-field-radius, var(--szf-radius-s)));
+  color: var(--szf-muted);
+  background: var(--szf-search-bg, var(--szf-field-bg, var(--szf-inset)));
+}
+.szf-search-results {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  max-height: 200px;
+  overflow: auto;
+}
+.szf-search-results button {
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--szf-radius-s);
+  white-space: normal;
+  text-align: left;
+}
+.szf-search-results small {
+  color: var(--szf-muted);
+}
+.szf-match {
+  background: color-mix(in srgb, var(--szf-accent), transparent 70%);
+  border-radius: calc(var(--szf-radius-xs) / 2);
+}
+.szf-emphasis {
+  font-weight: var(--szf-weight-strong, 650);
+}
+.szf-history {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* Over the bottom of a history scrolled up while the friend's messages arrived below (follow.ts): the history's last
+   child, stuck to the bottom of what shows. */
+.szf-new-messages {
+  position: sticky;
+  bottom: 4px;
+  align-self: center;
+  flex: none;
+  z-index: 2;
+  padding: 5px 14px;
+  border: none;
+  border-radius: var(--szf-radius-pill);
+  background: var(--szf-accent);
+  color: var(--szf-accent-ink);
+  font: inherit;
+  font-size: calc(12px * var(--szf-font-scale));
+  font-weight: 600;
+  box-shadow: var(--szf-shadow-float);
+  cursor: pointer;
+}
+.szf-history.drop-target {
+  outline: 2px dashed var(--szf-accent);
+  outline-offset: -6px;
+}
+.szf-earlier {
+  align-self: center;
+}
+.szf-day {
+  align-self: center;
+  color: var(--szf-muted);
+  font-size: calc(11px * var(--szf-font-scale));
+  padding: 6px 0 2px;
+}
+.szf-event {
+  align-self: center;
+  color: var(--szf-secondary);
+  font-size: calc(11.5px * var(--szf-font-scale));
+  display: flex;
+  gap: 6px;
+}
+.szf-event small,
+.szf-meta {
+  color: var(--szf-muted);
+  font-size: calc(10.5px * var(--szf-font-scale));
+}
+.szf-message,
+.szf-transfer {
+  display: flex;
+  flex-direction: column;
+  max-width: 82%;
+  gap: 3px;
+}
+.szf-message.out,
+.szf-transfer.out {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.szf-message.in,
+.szf-transfer.in {
+  align-self: flex-start;
+}
+.szf-bubble {
+  padding: 7px 11px;
+  border-radius: var(--szf-bubble-radius);
+  background: var(--szf-bubble-in);
+  border: 1px solid var(--szf-line);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.szf-message.out .szf-bubble {
+  background: var(--szf-bubble-out);
+  color: var(--szf-bubble-out-ink);
+  border-color: color-mix(in srgb, var(--szf-accent), transparent 70%);
+}
+.szf-message.highlighted .szf-bubble,
+.szf-transfer.highlighted .szf-transfer-body {
+  outline: 2px solid var(--szf-accent);
+}
+.szf-meta {
+  display: flex;
+  gap: 6px;
+}
+.szf-status.failed {
+  color: var(--szf-error);
+}
+.szf-link {
+  color: var(--szf-accent);
+}
+.szf-mention {
+  display: inline;
+  padding: 0 3px;
+  border-radius: var(--szf-radius-xs);
+  color: var(--szf-accent);
+  background: var(--szf-accent-wash);
+  font: inherit;
+  font-weight: 600;
+  white-space: normal;
+}
+.szf-mention.you {
+  color: var(--szf-ink);
+  background: color-mix(in srgb, var(--szf-accent), transparent 65%);
+}
+.szf-mention:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.szf-transfer-body {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: var(--szf-radius-l);
+  background: var(--szf-raised);
+  border: 1px solid var(--szf-line);
+}
+.szf-transfer-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.szf-transfer-text strong {
+  overflow-wrap: anywhere;
+}
+.szf-transfer-text small {
+  color: var(--szf-muted);
+}
+.szf-thumbnail {
+  border-radius: var(--szf-radius-xs);
+  border: 1px solid var(--szf-line);
+  flex-shrink: 0;
+}
+.szf-file-icon {
+  width: 40px;
+  height: 48px;
+  border-radius: var(--szf-radius-xs);
+  border: 1px solid var(--szf-line-strong);
+  background: var(--szf-inset);
+  color: var(--szf-secondary);
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 6px;
+  font: 600 calc(9px * var(--szf-font-scale)) var(--szf-font-mono);
+  flex-shrink: 0;
+}
+.szf-file-icon.small {
+  width: 26px;
+  height: 30px;
+  padding-bottom: 3px;
+  font-size: calc(7.5px * var(--szf-font-scale));
+}
+.szf-progress {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--szf-accent);
+}
+.szf-popover {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 120px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: var(--szf-radius-l);
+  background: var(--szf-raised);
+  border: 1px solid var(--szf-line-strong);
+  box-shadow: var(--szf-shadow-popover);
+}
+.szf-url {
+  font: calc(11px * var(--szf-font-scale)) var(--szf-font-mono);
+  color: var(--szf-secondary);
+  overflow-wrap: anywhere;
+}
+.szf-composer {
+  border-top: 1px solid var(--szf-line);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  position: relative;
+}
+.szf-composer.drop-target {
+  background: var(--szf-accent-wash);
+}
+.szf-composer-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+/* Attach files: the paperclip beside the field, as tall as its first line. */
+.szf-attach {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--szf-radius-s);
+  color: var(--szf-secondary);
+}
+.szf-attach:disabled {
+  opacity: 0.5;
+}
+.szf-editor {
+  flex: 1;
+  min-height: var(--szf-composer-height, 30px);
+  /* Never more than a third of what can be seen, so a long message leaves the history in sight above the keyboard. */
+  max-height: min(140px, 33dvh);
+  overflow-y: auto;
+  padding: 6px var(--szf-field-padding, 10px);
+  /* One line sits in the middle of a taller field (--szf-composer-height). */
+  padding-block: max(6px, calc((var(--szf-composer-height, 30px) - 1.4em - 2px) / 2));
+  border-radius: var(--szf-composer-radius, var(--szf-radius-m));
+  border: 1px solid var(--szf-field-line, var(--szf-line-strong));
+  background: var(--szf-field-bg, var(--szf-inset));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline: none;
+  line-height: 1.4;
+}
+.szf-editor:focus {
+  border-color: var(--szf-accent);
+}
+.szf-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--szf-muted);
+}
+.szf-editor.disabled {
+  opacity: 0.5;
+}
+.szf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: calc(var(--szf-radius-s) - 1px);
+  background: var(--szf-accent-wash);
+  color: var(--szf-accent);
+  font-weight: 600;
+}
+.szf-chip button {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: var(--szf-radius-pill);
+}
+.szf-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.szf-hint,
+.szf-composer-note {
+  color: var(--szf-muted);
+  font-size: calc(10.5px * var(--szf-font-scale));
+}
+/* The join page's route line, drawn as the conversation header's: the route icon, then its words. */
+.szf-join-route {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--szf-secondary);
+  font-size: calc(11px * var(--szf-font-scale));
+}
+
+.szf-refusal {
+  color: var(--szf-error);
+  font-size: calc(11.5px * var(--szf-font-scale));
+}
+.szf-picker {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% + 4px);
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-radius: var(--szf-radius-m);
+  background: var(--szf-raised);
+  border: 1px solid var(--szf-line-strong);
+  box-shadow: var(--szf-shadow-popover);
+}
+.szf-picker button {
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--szf-radius-s);
+  text-align: left;
+  white-space: normal;
+}
+.szf-picker button span {
+  display: flex;
+  flex-direction: column;
+}
+/* The kind label (STEP, SZ3D) stays a small file icon, not a column of text like the title beside it. */
+.szf-picker button span.szf-file-icon {
+  display: inline-flex;
+  flex-direction: row;
+  width: 30px;
+  overflow: hidden;
+}
+.szf-picker button small {
+  color: var(--szf-muted);
+}
+/* The title and, for what is open in front, its pill: the title gives up room first, never the pill. */
+.szf-picker button span.szf-picker-title {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.szf-picker button span.szf-picker-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.szf-picker button span.szf-badge-pill {
+  display: inline-block;
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--szf-radius-pill);
+  background: color-mix(in srgb, var(--szf-accent) 16%, transparent);
+  color: var(--szf-accent);
+  font-size: calc(10.5px * var(--szf-font-scale));
+  font-weight: 600;
+  line-height: 16px;
+}
+.szf-picker button.selected {
+  background: var(--szf-accent-wash);
+}
+/* The `#` picker's row when nothing matches: where a row's title would be. */
+.szf-picker-empty {
+  color: var(--szf-secondary);
+  padding: 8px 10px;
+  font-size: calc(12px * var(--szf-font-scale));
+}
+.szf-picker-note {
+  color: var(--szf-muted);
+  padding: 4px 8px 2px;
+  font-size: calc(10.5px * var(--szf-font-scale));
+}
+/* Progress by route (PROTOCOL.md § Fast transfers): the approved design's card, route icons, split bar and lines. */
+.szf-transfer-body.by-route {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  min-width: min(300px, 100%);
+}
+.szf-transfer-top {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+.szf-transfer-top .szf-transfer-text {
+  flex: 1;
+}
+.szf-routes {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.szf-route-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--szf-radius-s);
+  display: grid;
+  place-items: center;
+  color: var(--szf-on-color);
+}
+.szf-route-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.szf-route-icon.off {
+  background: transparent;
+  color: var(--szf-muted);
+  box-shadow: inset 0 0 0 1px var(--szf-line-strong);
+}
+.szf-split-bar {
+  height: 8px;
+  border-radius: var(--szf-radius-pill);
+  background: var(--szf-inset);
+  overflow: hidden;
+  display: flex;
+}
+.szf-split-bar span {
+  height: 100%;
+  transition: width 0.3s;
+}
+/* How a finished file went through: the same bar, a third of its height. */
+.szf-split-bar.thin {
+  height: 3px;
+  border-radius: var(--szf-radius-pill);
+}
+.szf-finishing {
+  background: linear-gradient(
+    90deg,
+    var(--szf-route-relay) 0%,
+    color-mix(in srgb, var(--szf-route-relay) 60%, var(--szf-on-color)) 50%,
+    var(--szf-route-relay) 100%
+  );
+  background-size: 200% 100%;
+  animation: szf-finishing 1.4s linear infinite;
+}
+@keyframes szf-finishing {
+  to {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .szf-finishing {
+    animation: none;
+  }
+  .szf-split-bar span {
+    transition: none;
+  }
+}
+.szf-transfer-lines {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--szf-secondary);
+  font-size: calc(12px * var(--szf-font-scale));
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}

@@ -1,0 +1,312 @@
+#include "ChatStyle.h"
+#include "TelegramUi.h"
+
+#include <QtCore/QDateTime>
+#include <QtCore/QJsonArray>
+#include <QtCore/QPropertyAnimation>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QUuid>
+#include <QtGui/QPainter>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QGraphicsOpacityEffect>
+#include <QtWidgets/QLayout>
+
+namespace ChatUi {
+
+QString str(const QJsonObject &data, const char *key) {
+	return data.value(QLatin1StringView(key)).toString();
+}
+
+QJsonObject obj(const QJsonObject &data, const char *key) {
+	return data.value(QLatin1StringView(key)).toObject();
+}
+
+bool flag(const QJsonObject &data, const char *key) {
+	return data.value(QLatin1StringView(key)).toBool();
+}
+
+QString token() {
+	return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+QString timeLabel(const QJsonObject &item) {
+	const auto seconds = qint64(item[u"sent_at"].toDouble());
+	if (!seconds) return str(item, "time_label");
+	const auto when = QDateTime::fromSecsSinceEpoch(seconds);
+	return when.toString(when.date() == QDate::currentDate()
+		? u"HH:mm"_q : u"MMM d · HH:mm"_q);
+}
+
+QString route(const QJsonObject &data) {
+	const auto route = obj(data, "route");
+	const auto moving = str(route, "moving_label");
+	const auto label = str(route, "label");
+	const auto found = str(obj(data, "found"), "label");
+	if (!moving.isEmpty()) return moving;
+	if (!label.isEmpty()) return label;
+	if (!found.isEmpty()) return found;
+	return str(data, "subtitle");
+}
+
+Colors colors(bool dark) {
+	const auto get = [=](const QString &key, QRgb day, QRgb night) {
+		return TelegramUi::color(dark, key, QColor::fromRgb(dark ? night : day));
+	};
+	auto c = Colors();
+	c.dark = dark;
+	c.surface = get(u"windowBg"_q, 0xFFFFFF, 0x17212B);
+	c.text = get(u"windowFg"_q, 0x17212B, 0xF5F5F5);
+	c.muted = get(u"windowSubTextFg"_q, 0x667887, 0x91A3B6);
+	c.accent = get(u"activeButtonBg"_q, 0x2481CC, 0x5288C1);
+	c.ink = get(u"windowActiveTextFg"_q, 0x168ACD, 0x6AB3F3);
+	c.wash = get(u"dialogsBgOver"_q, 0xF0F3F5, 0x202D3C);
+	c.edge = get(u"shadowFg"_q, 0xE2E9ED, 0x354353);
+	c.hover = get(u"windowBgOver"_q, 0xF1F5F8, 0x243443);
+	c.selected = get(u"dialogsBgActive"_q, 0x459BD4, 0x2B5278);
+	if (!dark) {
+		c.selected = QColor(0x226FA6);
+		c.accent = QColor(0x196EA7);
+		c.muted = QColor(0x65727F);
+		c.ink = QColor(0x156BA4);
+	} else {
+		c.muted = QColor(0x9AACC0);
+	}
+	c.incoming = get(u"msgInBg"_q, 0xFFFFFF, 0x182533);
+	c.outgoing = get(u"msgOutBg"_q, 0xEEFFDE, 0x2B5278);
+	c.incomingText = get(u"historyTextInFg"_q, 0x161A1E, 0xF5F5F5);
+	c.outgoingText = get(u"historyTextOutFg"_q, 0x161A1E, 0xF5F5F5);
+	c.overlay = QColor(37, 62, 73, 130);
+	return c;
+}
+
+QFont font(int pixels, bool bold) {
+	auto result = QApplication::font();
+	result.setPixelSize(pixels);
+	result.setWeight(bold ? QFont::DemiBold : QFont::Normal);
+	return result;
+}
+
+void applyTheme(QWidget *window, const Colors &c) {
+	const auto size = [](int value) { return QString::number(value) + u"px"_q; };
+	auto css = uR"(
+		QMainWindow, QDialog, QWidget[panel="true"], QMenu {
+			background: $surface; color: $text;
+		}
+		QLabel, QCheckBox, QPushButton, QLineEdit, QListWidget, QPlainTextEdit {
+			color: $text; font-size: $body; background: transparent; border: none;
+		}
+		QLabel[kind="title"] { font-size: $title; font-weight: 600; }
+		QLabel[kind="heading"] { font-size: $heading; font-weight: 650; }
+		QLabel[kind="name"] { font-weight: 600; }
+		QLabel[kind="meta"] { font-size: $small; color: $muted; }
+		QLabel[kind="section"] { font-size: $small; color: $ink; font-weight: 600; }
+		QPushButton { color: $ink; font-weight: 550; padding: $pad $gap;
+			font-size: $small; border-radius: $curve; min-height: $icon; }
+		QPushButton:hover { background: $hover; }
+		QPushButton[kind="primary"], QPushButton[kind="send"] {
+			color: $contrast; background: $accent;
+		}
+		QPushButton[kind="primary"] { padding: $pad $inset; }
+		QPushButton[kind="primary"]:hover, QPushButton[kind="send"]:hover { background: $pressed; }
+		QPushButton[kind="send"], QPushButton[kind="icon"] { padding: 0; border-radius: $round; }
+		QPushButton[kind="tab"] { font-size: $body; border-radius: 0; color: $muted; }
+		QPushButton[kind="tab"]:checked { color: $ink; }
+		QPushButton#profile { padding: 0; margin: 0; }
+		QPushButton:disabled { color: $muted; background: $wash; }
+		QPushButton[kind="send"]:disabled { background: $disabledSend; }
+		QPushButton:focus { border: $line solid $ink; }
+		QLineEdit { padding: $gap $curve; background: $wash; border-radius: $round; }
+		QLineEdit:focus { border: $line solid $ink; }
+		QPlainTextEdit { padding: $pad; selection-background-color: $accent; }
+		QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {
+			background: transparent; border: none;
+		}
+		QWidget#side, QWidget#chatHeader, QWidget#composerBar { background: $surface; }
+		QWidget#side { border-right: $line solid $edge; }
+		QWidget#profileBar, QWidget#composerBar { border-top: $line solid $edge; }
+		QWidget#chatHeader, QWidget#tabs { border-bottom: $line solid $edge; }
+		QWidget#selected { background: $selected; }
+		QWidget#selected QLabel { color: $selectedInk; }
+		QWidget#tile:hover { background: $hover; }
+		QWidget#incoming { background: $incoming; border-radius: $curve; border-bottom-left-radius: $pad; }
+		QWidget#outgoing { background: $outgoing; border-radius: $curve; border-bottom-right-radius: $pad; }
+		QWidget#incoming QLabel { color: $incomingText; }
+		QWidget#outgoing QLabel { color: $outgoingText; }
+		QWidget#incoming QLabel[kind="meta"] { color: $inMeta; font-size: $tiny; }
+		QWidget#outgoing QLabel[kind="meta"] { color: $outMeta; font-size: $tiny; }
+		QWidget#incoming QLabel[kind="section"] { color: $ink; }
+		QWidget#card { background: $surface; border-radius: $curve; }
+		QWidget#notice { background: $wash; border-radius: $curve; }
+		QLabel[kind="day"] { color: white; font-size: $small; font-weight: 600;
+			background: rgba(36, 62, 75, 174); border-radius: $tiny; padding: $pad $curve; }
+		QLabel[kind="warning"] { color: $danger; font-size: $small; }
+		QMenu { border: $line solid $edge; padding: $pad; }
+		QMenu::item { color: $text; padding: $gap $inset; }
+		QMenu::item:selected { background: $hover; }
+		QScrollBar:vertical { background: transparent; width: $gap; }
+		QScrollBar::handle:vertical { background: rgba(118,137,150,115); border-radius: $pad; min-height: $inset; }
+		QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+		QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+		QProgressBar { border: none; background: $wash; }
+		QProgressBar::chunk { background: $accent; }
+		QListWidget::indicator, QCheckBox::indicator {
+			width: $curve; height: $curve; background: $surface;
+			border: $line solid $muted; border-radius: $pad;
+		}
+		QListWidget::indicator:checked, QCheckBox::indicator:checked {
+			border-color: $accent; background: $accent;
+		}
+		QListWidget::item { padding: $gap; }
+		QListWidget::item:selected { background: $wash; color: $text; }
+		QSplitter::handle { background: $edge; }
+	)"_q;
+	const auto edge = c.dark ? QColor(0x2B3947) : QColor(0xE4E8EC);
+	css.replace(u"$surface"_q, c.surface.name())
+		.replace(u"$text"_q, c.text.name())
+		.replace(u"$muted"_q, c.muted.name())
+		.replace(u"$accent"_q, c.accent.name())
+		.replace(u"$disabledSend"_q, c.dark ? u"#38546c"_q : u"#7c9db5"_q)
+		.replace(u"$contrast"_q, TelegramUi::contrastText(c.accent).name())
+		.replace(u"$pressed"_q, c.accent.darker(107).name())
+		.replace(u"$ink"_q, c.ink.name())
+		.replace(u"$wash"_q, c.wash.name())
+		.replace(u"$hover"_q, c.hover.name())
+		.replace(u"$edge"_q, edge.name())
+		.replace(u"$selectedInk"_q, QColor(Qt::white).name())
+		.replace(u"$selected"_q, c.selected.name())
+		.replace(u"$incomingText"_q, c.incomingText.name())
+		.replace(u"$outgoingText"_q, c.outgoingText.name())
+		.replace(u"$incoming"_q, c.incoming.name())
+		.replace(u"$outgoing"_q, c.outgoing.name())
+		.replace(u"$inMeta"_q, c.dark ? u"#9bb1c4"_q : u"#647384"_q)
+		.replace(u"$outMeta"_q, c.dark ? u"#c1def5"_q : u"#477b47"_q)
+		.replace(u"$danger"_q, c.dark ? u"#ff9f9f"_q : u"#ba3d41"_q)
+		.replace(u"$body"_q, size(st::text))
+		.replace(u"$title"_q, size(st::title))
+		.replace(u"$heading"_q, size(st::heading))
+		.replace(u"$small"_q, size(st::small))
+		.replace(u"$tiny"_q, size(st::meta))
+		.replace(u"$gap"_q, size(st::gap))
+		.replace(u"$inset"_q, size(st::inset))
+		.replace(u"$curve"_q, size(st::radius))
+		.replace(u"$round"_q, size(st::button / 2))
+		.replace(u"$icon"_q, size(st::icon))
+		.replace(u"$pad"_q, size(st::unit))
+		.replace(u"$line"_q, size(st::line));
+	window->setStyleSheet(css);
+	refreshIcons(window, c);
+}
+
+QWidget *panel(QString name) {
+	const auto result = new QWidget();
+	result->setAttribute(Qt::WA_StyledBackground);
+	result->setProperty("panel", true);
+	result->setObjectName(name);
+	return result;
+}
+
+QLabel *label(QString value, QString kind, bool wrap) {
+	const auto result = new QLabel();
+	result->setTextFormat(Qt::PlainText);
+	result->setProperty("kind", kind);
+	result->setWordWrap(wrap);
+	result->setText(value);
+	if (wrap) result->setMinimumWidth(st::gap);
+	return result;
+}
+
+QPushButton *button(QString text, QString name, QString kind) {
+	const auto result = new QPushButton(text);
+	result->setAutoDefault(false);
+	result->setCursor(Qt::PointingHandCursor);
+	result->setAccessibleName(text);
+	result->setObjectName(name);
+	result->setProperty("kind", kind);
+	return result;
+}
+
+QPushButton *iconButton(QString name, QString text, QString icon) {
+	const auto result = button({}, name, name == u"send" ? u"send"_q : u"icon"_q);
+	result->setAccessibleName(text);
+	result->setToolTip(text.toHtmlEscaped());
+	result->setFixedSize(st::button, st::button);
+	result->setIconSize({ st::icon, st::icon });
+	result->setProperty("symbol", icon);
+	return result;
+}
+
+void setIcon(QPushButton *button, QString name, const Colors &c) {
+	button->setProperty("symbol", name);
+	const auto ink = button->objectName() == u"send"
+		? TelegramUi::contrastText(c.accent) : c.muted;
+	button->setIcon(TelegramUi::icon(name, ink));
+}
+
+void refreshIcons(QWidget *root, const Colors &c) {
+	for (const auto button : root->findChildren<QPushButton*>()) {
+		const auto icon = button->property("symbol").toString();
+		if (!icon.isEmpty()) setIcon(button, icon, c);
+	}
+}
+
+void clear(QLayout *layout) {
+	while (const auto item = layout->takeAt(0)) {
+		if (const auto widget = item->widget()) {
+			widget->hide();
+			widget->deleteLater();
+		}
+		delete item;
+	}
+}
+
+void reveal(QWidget *view) {
+	if (!TelegramUi::motionEnabled()) return;
+	const auto effect = new QGraphicsOpacityEffect(view);
+	view->setGraphicsEffect(effect);
+	const auto animation = new QPropertyAnimation(effect, "opacity", effect);
+	animation->setDuration(155);
+	animation->setStartValue(.55);
+	animation->setEndValue(1.);
+	animation->setEasingCurve(QEasingCurve::OutCubic);
+	QObject::connect(animation, &QPropertyAnimation::finished, view, [=] {
+		if (view->graphicsEffect() == effect) view->setGraphicsEffect(nullptr);
+	}, Qt::QueuedConnection);
+	animation->start();
+}
+
+Avatar::Avatar(const QJsonObject &data, const QString &name, int size) {
+	setFixedSize(size, size);
+	setPerson(data, name);
+}
+
+void Avatar::setPerson(const QJsonObject &data, const QString &name) {
+	static const auto palette = QList<QColor>{
+		QColor(0x488DCB), QColor(0x51A28B), QColor(0xBE7153),
+		QColor(0x8770C2), QColor(0xBA628E), QColor(0x508FA8),
+	};
+	_color = QColor(str(data, "color"));
+	if (!_color.isValid()) _color = palette.at(qHash(name) % palette.size());
+	_initials = str(data, "initials");
+	if (_initials.isEmpty()) {
+		const auto words = name.simplified().split(u' ', Qt::SkipEmptyParts);
+		if (!words.isEmpty()) {
+			_initials = words.first().left(1).toUpper();
+			if (words.size() > 1) _initials += words.last().left(1).toUpper();
+		}
+	}
+	setAccessibleName(name);
+	update();
+}
+
+void Avatar::paintEvent(QPaintEvent *) {
+	auto p = QPainter(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setBrush(_color);
+	p.setPen(Qt::NoPen);
+	p.drawEllipse(rect());
+	p.setPen(Qt::white);
+	p.setFont(ChatUi::font(width() * 2 / 5, true));
+	p.drawText(rect(), Qt::AlignCenter, _initials.left(4));
+}
+
+}

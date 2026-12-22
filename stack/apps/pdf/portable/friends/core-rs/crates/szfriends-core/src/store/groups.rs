@@ -1,0 +1,587 @@
+//! Fixed Friends rosters. Direct groups exchange decisions among mutual friends.
+//! In creator-distributed groups, the creator forwards signed posts to joined guests.
+//! Both modes use existing authenticated sessions and encrypted per-recipient mailboxes.
+mod owner;
+mod views;
+
+use super::{
+    devices, new_identifier, unix_now, OutboxEntry, OutboxKind, OutboxState, Relation, Result, Store, StoreError,
+};
+use crate::wire::{tag, Frame, FrameType};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+type Key = [u8; 32];
+const INVALID: StoreError = StoreError::Invalid("group event");
+pub const SINGLE_DEVICE: &str = "group_single_device";
+const LIMIT: i64 = 128;
+
+// An optional, local extension like the search index. Install lazily in the transaction creating the
+// first group. History, group membership and every fan-out job share the store's durability boundary.
+fn install(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "
+    CREATE TABLE IF NOT EXISTS group_threads(
+      gid TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, owner BLOB NOT NULL, updated REAL NOT NULL,
+      token TEXT UNIQUE, decision_id TEXT);
+    CREATE TABLE IF NOT EXISTS group_members(
+      gid TEXT REFERENCES group_threads(gid) ON DELETE CASCADE, root BLOB NOT NULL, conv TEXT,
+      answer INTEGER NOT NULL, PRIMARY KEY(gid,root), UNIQUE(gid,conv)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS group_history(
+      seq INTEGER PRIMARY KEY, gid TEXT REFERENCES group_threads(gid) ON DELETE CASCADE, sender BLOB NOT NULL,
+      mid TEXT NOT NULL, body TEXT NOT NULL, sent REAL NOT NULL, token TEXT UNIQUE, UNIQUE(gid,sender,mid));
+    CREATE INDEX IF NOT EXISTS group_order ON group_history(gid,seq);
+    CREATE INDEX IF NOT EXISTS group_receipts ON outbox(kind,item_id,state);
+    CREATE TABLE IF NOT EXISTS group_early(
+      gid TEXT NOT NULL, sender BLOB NOT NULL, answer INTEGER NOT NULL,
+      PRIMARY KEY(gid,sender)) WITHOUT ROWID;",
+    )?;
+    owner::install(c)
+}
+
+pub(super) fn installed(c: &Connection) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_threads')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn valid_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+pub fn valid_title(s: &str) -> bool {
+    s.trim() == s
+        && (1..=80).contains(&s.chars().count())
+        && !s
+            .chars()
+            .any(|ch| crate::presentation::text::is_control_or_format(ch) || matches!(ch, '\u{2028}' | '\u{2029}'))
+}
+pub fn valid_text(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0')
+}
+
+fn own(c: &Connection) -> Result<Key> {
+    let key = Store::read_identity(c)?.ok_or(StoreError::IdentityMismatch)?;
+    root(c, &key)
+}
+fn root(c: &Connection, key: &Key) -> Result<Key> {
+    if devices::is_revoked_device(c, key)? {
+        return Err(INVALID);
+    }
+    Ok(devices::root_for_device(c, key)?.unwrap_or(*key))
+}
+fn friend(c: &Connection, conv: &str) -> Result<Key> {
+    c.query_row("SELECT identity_pk FROM friends WHERE conversation_id=?1 AND relation=?2 AND key_change_pending=0 AND identity_pk IS NOT NULL AND static_pk IS NOT NULL",
+        params![conv, Relation::Friend as i64], |r|r.get(0)).optional()?.ok_or(INVALID)
+}
+
+// Membership binds a root, but decisions and history are local. Until both sync, only
+// the original device can participate. A revoked secondary no longer counts. A legacy
+// profile with no chain is its own root. Read the verified device index on each use so
+// a job queued before a link cannot leak to a newly added device.
+fn original_only(c: &Connection, key: &Key) -> Result<bool> {
+    Ok(c.prepare(
+        "SELECT NOT EXISTS(SELECT 1 FROM chain_devices WHERE root_pk=?1 AND device_pk<>?1 AND state=1)
+          AND NOT EXISTS(SELECT 1 FROM chain_devices WHERE device_pk=?1 AND (root_pk<>?1 OR state<>1))",
+    )?
+    .query_row([key.as_slice()], |r| r.get(0))?)
+}
+
+fn require_original(eligible: bool) -> Result<()> {
+    if eligible {
+        Ok(())
+    } else {
+        Err(StoreError::Invalid(SINGLE_DEVICE))
+    }
+}
+
+struct Member {
+    key: Key,
+    conv: Option<String>,
+    answer: i64,
+    name: String,
+    trusted: bool,
+}
+struct Group {
+    id: String,
+    title: String,
+    owner: Key,
+    updated: f64,
+    members: Vec<Member>,
+    announced: bool,
+    failed: bool,
+    single_device: bool,
+}
+impl Group {
+    fn load(c: &Connection, gid: &str) -> Result<Self> {
+        if owner::managed(c, gid)? {
+            return Err(INVALID);
+        }
+        let (title, owner, updated, decision): (String, Key, f64, Option<String>) = c
+            .query_row("SELECT title,owner,updated,decision_id FROM group_threads WHERE gid=?1", [gid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?
+            .ok_or(StoreError::NotFound)?;
+        let me = own(c)?;
+        let mut q = c.prepare(
+            "SELECT m.root,m.conv,m.answer,f.name,
+          COALESCE(f.relation=?2 AND f.key_change_pending=0 AND f.static_pk IS NOT NULL,0)
+          FROM group_members m LEFT JOIN friends f ON m.root=f.identity_pk AND m.conv=f.conversation_id
+          WHERE m.gid=?1 ORDER BY m.root=?3 DESC,m.root",
+        )?;
+        let members = q
+            .query_map(params![gid, Relation::Friend as i64, owner], |r| {
+                let key: Key = r.get(0)?;
+                let conv: Option<String> = r.get(1)?;
+                let (name, trusted) = if conv.is_some() {
+                    (r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "Friend".into()), r.get(4)?)
+                } else {
+                    ("You".into(), key == me)
+                };
+                Ok(Member { key, conv, name, trusted, answer: r.get(2)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !(3..=8).contains(&members.len()) || !members.iter().any(|m| m.key == me && m.conv.is_none()) {
+            return Err(INVALID);
+        }
+        // A join travels independently to each peer. Wait for all copies to be acknowledged before
+        // sending text. This prevents text overtaking our own join on a different route.
+        let (announced, failed) = match decision {
+            None => (true, false),
+            Some(id) => {
+                let (n,ok,failed):(i64,i64,i64)=c.query_row(
+                    "SELECT count(*),coalesce(sum(state=?3),0),coalesce(sum(state=?4),0) FROM outbox WHERE item_id=?1 AND kind=?2",
+                    params![id,OutboxKind::Group as i64,OutboxState::Delivered as i64,OutboxState::Failed as i64],
+                    |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+                (ok == n, n != members.len() as i64 - 1 || failed != 0)
+            }
+        };
+        let mut single_device = true;
+        for member in &members {
+            if !original_only(c, &member.key)? {
+                single_device = false;
+                break;
+            }
+        }
+        Ok(Self { id: gid.to_owned(), title, owner, updated, members, announced, failed, single_device })
+    }
+    fn me(&self) -> &Member {
+        self.members.iter().find(|m| m.conv.is_none()).expect("own row checked")
+    }
+    fn agreed(&self) -> bool {
+        self.members.iter().all(|m| m.answer == 1)
+    }
+    fn state(&self) -> &'static str {
+        if self.members.iter().any(|m| m.answer < 0) {
+            "declined"
+        } else if !self.single_device || self.failed || self.members.iter().any(|m| !m.trusted) {
+            "unavailable"
+        } else if self.me().answer == 0 {
+            "invited"
+        } else if self.agreed() && self.announced {
+            "active"
+        } else {
+            "waiting"
+        }
+    }
+
+    fn enqueue(&self, c: &Connection, id: &str, data: &Value, now: f64) -> Result<Vec<String>> {
+        let payload = serde_json::to_vec(data).map_err(|_| INVALID)?;
+        let mut targets = Vec::new();
+        for conv in self.members.iter().filter_map(|m| m.conv.as_ref()) {
+            c.execute("INSERT INTO outbox(entry_id,conversation_id,kind,state,created_at,queued_at,updated_at,item_id,payload)
+              VALUES(?1,?2,?3,0,?4,?4,?4,?5,?6)",params![new_identifier(),conv,OutboxKind::Group as i64,now,id,payload])?;
+            targets.push(conv.clone());
+        }
+        Ok(targets)
+    }
+}
+
+fn invitation_id(invite: &Value) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"SZFriends group invitation v1\0");
+    hash.update(invite.to_string().as_bytes());
+    hex::encode(&hash.finalize()[..16])
+}
+fn local_group(c: &Connection, gid: &str) -> Result<Group> {
+    if !installed(c)? {
+        return Err(StoreError::NotFound);
+    }
+    Group::load(c, gid)
+}
+
+// The first identity owns the invitation. Everyone else is sorted, so the exact title and roster
+// that each person saw and agreed to form part of the group id.
+fn install_invite(c: &Connection, sender: &Key, event: &Value, token: Option<&str>) -> Result<String> {
+    let me = own(c)?;
+    let title = event[3].as_str().filter(|s| valid_title(s)).ok_or(INVALID)?;
+    let list = event[4].as_array().filter(|v| (3..=8).contains(&v.len())).ok_or(INVALID)?;
+    let mut keys = Vec::new();
+    for key in list {
+        let text = key.as_str().filter(|s| s.len() == 64).ok_or(INVALID)?;
+        let mut key = [0u8; 32];
+        hex::decode_to_slice(text, &mut key).map_err(|_| INVALID)?;
+        if hex::encode(key) != text || keys.contains(&key) {
+            return Err(INVALID);
+        }
+        keys.push(key);
+    }
+    if &keys[0] != sender || !keys.contains(&me) || !keys[1..].windows(2).all(|p| p[0] < p[1]) {
+        return Err(INVALID);
+    }
+    for key in &keys {
+        require_original(original_only(c, key)?)?;
+    }
+    let gid = invitation_id(event);
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1)", [&gid], |r| r.get::<_, bool>(0))? {
+        return Ok(gid);
+    }
+    let total: i64 = c.query_row("SELECT count(*) FROM group_threads", [], |r| r.get(0))?;
+    if total >= LIMIT {
+        return Err(INVALID);
+    }
+    if sender != &me {
+        let pending: i64 = c.query_row(
+            "SELECT count(*) FROM group_threads t JOIN group_members m ON t.gid=m.gid
+            WHERE t.owner=?1 AND m.conv IS NULL AND m.answer=0",
+            [sender],
+            |r| r.get(0),
+        )?;
+        if pending >= 8 {
+            return Err(INVALID);
+        }
+    }
+    c.execute(
+        "INSERT INTO group_threads(gid,title,owner,token,updated) VALUES(?1,?2,?3,?4,?5)",
+        params![gid, title, sender, token, unix_now()],
+    )?;
+    for key in keys {
+        let conv: Option<String> = if key == me {
+            None
+        } else {
+            let conv: String = c
+                .query_row("SELECT conversation_id FROM friends WHERE identity_pk=?1", [key], |r| r.get(0))
+                .optional()?
+                .ok_or(INVALID)?;
+            if friend(c, &conv)? != key {
+                return Err(INVALID);
+            }
+            Some(conv)
+        };
+        let answer = if key == *sender {
+            1
+        } else if key == me {
+            0
+        } else {
+            c.query_row("SELECT answer FROM group_early WHERE gid=?1 AND sender=?2", params![gid, key], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .unwrap_or(0)
+        };
+        c.execute(
+            "INSERT INTO group_members(gid,root,conv,answer) VALUES(?1,?2,?3,?4)",
+            params![gid, key, conv, answer],
+        )?;
+    }
+    c.execute("DELETE FROM group_early WHERE gid=?1", [&gid])?;
+    Ok(gid)
+}
+
+fn decide(c: &Connection, g: &Group, sender: &Key, answer: i64) -> Result<()> {
+    let member = g.members.iter().find(|m| m.key == *sender).ok_or(INVALID)?;
+    if member.answer == answer {
+        return Ok(());
+    }
+    if member.answer != 0 || g.owner == *sender {
+        return Err(INVALID);
+    }
+    c.execute("UPDATE group_members SET answer=?1 WHERE gid=?2 AND root=?3", params![answer, g.id, sender])?;
+    c.execute("UPDATE group_threads SET updated=?1 WHERE gid=?2", params![unix_now(), g.id])?;
+    if answer < 0 {
+        // Discard any messages that raced the last membership decision and were never visible.
+        c.execute("DELETE FROM group_history WHERE gid=?1", [&g.id])?;
+    }
+    Ok(())
+}
+
+fn remember(
+    c: &Connection,
+    gid: &str,
+    sender: &Key,
+    mid: &str,
+    text: &str,
+    sent: f64,
+    token: Option<&str>,
+) -> Result<()> {
+    let old = c
+        .query_row(
+            "SELECT body FROM group_history WHERE gid=?1 AND sender=?2 AND mid=?3",
+            params![gid, sender, mid],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(old) = old {
+        return if old.is_empty() || old == text { Ok(()) } else { Err(INVALID) };
+    }
+    c.execute(
+        "INSERT INTO group_history(gid,sender,mid,body,sent,token) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![gid, sender, mid, text, sent, token],
+    )?;
+    c.execute("UPDATE group_threads SET updated=?1 WHERE gid=?2", params![unix_now(), gid])?;
+    Ok(())
+}
+
+/// Direct-chat deletion does not delete independent group traffic with that friend. A global
+/// history deletion erases group text and stops its outstanding jobs, retaining only replay ids.
+pub(super) fn clear_history(c: &Connection) -> Result<()> {
+    if installed(c)? {
+        c.execute(
+            "DELETE FROM outbox WHERE kind=?1 AND item_id IN (SELECT mid FROM group_history WHERE token IS NOT NULL)",
+            [OutboxKind::Group as i64],
+        )?;
+        owner::clear(c)?;
+        c.execute("UPDATE group_history SET body='' WHERE body!=''", [])?;
+    }
+    Ok(())
+}
+
+impl Store {
+    pub fn clear_group_history(&mut self) -> Result<()> {
+        self.write(clear_history)
+    }
+
+    pub fn create_group(
+        &mut self,
+        title: &str,
+        conversations: &[String],
+        token: &str,
+    ) -> Result<(String, Vec<String>)> {
+        if !valid_title(title) || !(2..=7).contains(&conversations.len()) {
+            return Err(INVALID);
+        }
+        self.write(|c| {
+            install(c)?;
+            if let Some(gid) = c
+                .query_row("SELECT gid FROM group_threads WHERE token=?1", [token], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                return Ok((gid, vec![]));
+            }
+            let me = own(c)?;
+            let mut peers = conversations.iter().map(|conv| friend(c, conv)).collect::<Result<Vec<_>>>()?;
+            peers.sort_unstable();
+            peers.insert(0, me);
+            let nonce = new_identifier();
+            let invite = json!([1, "invite", nonce, title, peers.iter().map(hex::encode).collect::<Vec<_>>()]);
+            let gid = install_invite(c, &me, &invite, Some(token))?;
+            let targets = Group::load(c, &gid)?.enqueue(c, &nonce, &invite, unix_now())?;
+            c.execute("UPDATE group_threads SET decision_id=?1 WHERE gid=?2", params![nonce, gid])?;
+            Ok((gid, targets))
+        })
+    }
+    pub fn answer_group(&mut self, gid: &str, accept: bool) -> Result<Vec<String>> {
+        self.write(|c| {
+            if owner::managed(c, gid)? {
+                return owner::answer(c, gid, accept);
+            }
+            let g = local_group(c, gid)?;
+            if g.owner == g.me().key {
+                return Err(StoreError::Stale);
+            }
+            let answer = if accept { 1 } else { -1 };
+            if g.me().answer == answer {
+                return Ok(vec![]);
+            }
+            require_original(g.single_device)?;
+            if g.state() != "invited" {
+                return Err(StoreError::Stale);
+            }
+            let id = new_identifier();
+            decide(c, &g, &g.me().key, answer)?;
+            c.execute("UPDATE group_threads SET decision_id=?1 WHERE gid=?2", params![id, gid])?;
+            g.enqueue(c, &id, &json!([1, if accept { "join" } else { "decline" }, gid]), unix_now())
+        })
+    }
+    pub fn send_group_message(&mut self, gid: &str, text: &str, token: &str) -> Result<(String, Vec<String>)> {
+        if !valid_text(text) {
+            return Err(INVALID);
+        }
+        self.write(|c| {
+            let g = local_group(c, gid)?;
+            if let Some(mid) = c
+                .query_row("SELECT mid FROM group_history WHERE gid=?1 AND token=?2", params![gid, token], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?
+            {
+                return Ok((mid, vec![]));
+            }
+            require_original(g.single_device)?;
+            if g.state() != "active" {
+                return Err(StoreError::Stale);
+            }
+            let (mid, now) = (new_identifier(), unix_now());
+            remember(c, gid, &g.me().key, &mid, text, now, Some(token))?;
+            let targets = g.enqueue(c, &mid, &json!([1, "text", gid, text]), now)?;
+            Ok((mid, targets))
+        })
+    }
+
+    pub fn group_frame(&self, entry: &OutboxEntry) -> Result<Frame> {
+        authorize(&self.conn, entry)?;
+        let wire = hex::decode(entry.item_id.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+        Ok(Frame::new(FrameType::Message)
+            .with(tag::ID, wire)
+            .with(tag::SENT_AT, ((entry.created_at * 1000.0) as u64).to_be_bytes())
+            .with(tag::GROUP, owner::payload(&self.conn, entry)?))
+    }
+
+    /// Only the session's authenticated device (or the verified sealed-envelope device) identifies
+    /// the sender. JSON cannot nominate a sender or change another member's answer.
+    pub fn receive_group(&mut self, conv: &str, device: &Key, frame: &Frame) -> Result<()> {
+        self.receive_group_with_targets(conv, device, frame).map(|_| ())
+    }
+
+    pub fn receive_group_with_targets(&mut self, conv: &str, device: &Key, frame: &Frame) -> Result<Vec<String>> {
+        if frame.frame_type != FrameType::Message || frame.fields.len() != 3 {
+            return Err(INVALID);
+        }
+        let data = frame.get(tag::GROUP).ok_or(INVALID)?;
+        let mid = hex::encode(frame.get(tag::ID).ok_or(INVALID)?);
+        let sent = frame.integer(tag::SENT_AT).ok_or(INVALID)? as f64 / 1000.0;
+        let event: Value = serde_json::from_slice(data).map_err(|_| INVALID)?;
+        let len = event.as_array().ok_or(INVALID)?.len();
+        let id = event[2].as_str().filter(|s| valid_id(s)).ok_or(INVALID)?;
+        if !valid_id(&mid) {
+            return Err(INVALID);
+        }
+        if event[0] == 2 {
+            return self.write(|c| {
+                let me = own(c)?;
+                if *device == me || friend(c, conv)? != *device {
+                    return Err(INVALID);
+                }
+                require_original(original_only(c, device)? && original_only(c, &me)?)?;
+                // An upgraded store can already contain the direct-group tables.
+                if !owner::available(c)? {
+                    install(c)?;
+                }
+                owner::receive(c, conv, device, &me, &mid, sent, &event)
+            });
+        }
+        if event[0] != 1 {
+            return Err(INVALID);
+        }
+        self.write(|c| {
+            let sender = root(c, device)?;
+            let me = own(c)?;
+            if sender == me || friend(c, conv)? != sender {
+                return Err(INVALID);
+            }
+            // This also covers decisions racing the invitation, before a group exists.
+            require_original(sender == *device && original_only(c, &sender)? && original_only(c, &me)?)?;
+            if !installed(c)? {
+                install(c)?;
+            }
+            let op = event[1].as_str().ok_or(INVALID)?;
+            if op == "invite" && len == 5 && mid == id {
+                install_invite(c, &sender, &event, None)?;
+                return Ok(());
+            }
+            let decision = match (op, len) {
+                ("join", 3) => Some(1),
+                ("decline", 3) => Some(-1),
+                ("text", 4) => None,
+                _ => return Err(INVALID),
+            };
+            let g = match Group::load(c, id) {
+                Ok(g) => g,
+                Err(StoreError::NotFound) => {
+                    // Different peer links reorder. A decision can precede the creator's invitation.
+                    // Keep only a bounded (id,authenticated sender,decision), never a body or a thread.
+                    let answer = decision.ok_or(INVALID)?;
+                    let old = c
+                        .query_row(
+                            "SELECT answer FROM group_early WHERE gid=?1 AND sender=?2",
+                            params![id, sender],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()?;
+                    if let Some(old) = old {
+                        return if old == answer { Ok(()) } else { Err(INVALID) };
+                    }
+                    let count: i64 = c.query_row("SELECT count(*) FROM group_early", [], |r| r.get(0))?;
+                    let peer_count: i64 =
+                        c.query_row("SELECT count(*) FROM group_early WHERE sender=?1", [sender], |r| r.get(0))?;
+                    if count >= LIMIT || peer_count >= 16 {
+                        return Err(INVALID);
+                    }
+                    c.execute(
+                        "INSERT INTO group_early(gid,sender,answer) VALUES(?1,?2,?3)",
+                        params![id, sender, answer],
+                    )?;
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            require_original(g.single_device)?;
+            if g.members.iter().any(|m| !m.trusted) {
+                return Err(INVALID);
+            }
+            if let Some(answer) = decision {
+                return decide(c, &g, &sender, answer);
+            }
+            let text = event[3].as_str().filter(|s| valid_text(s)).ok_or(INVALID)?;
+            if g.me().answer != 1
+                || !g.members.iter().any(|m| m.key == sender && m.answer == 1)
+                || g.state() == "declined"
+            {
+                return Err(INVALID);
+            }
+            // The creator may have seen everyone's consent while another member's join is in flight.
+            // Keep a bounded number out of view until the missing independent decisions arrive.
+            if !g.agreed() && c.query_row(
+                "SELECT count(*) >= 32 AND NOT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND sender=?2 AND mid=?3)
+                 FROM group_history WHERE gid=?1",params![id,sender,mid],|r|r.get::<_,bool>(0))? {
+                return Err(INVALID);
+            }
+            remember(c, id, &sender, &mid, text, sent.min(unix_now() + 300.0), None)
+        })
+        .map(|()| vec![])
+    }
+}
+
+pub(super) fn authorize(c: &Connection, entry: &OutboxEntry) -> Result<()> {
+    let still_live:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM outbox WHERE entry_id=?1 AND conversation_id=?2 AND kind=?3 AND item_id=?4 AND state IN (0,1,2))",
+        params![entry.entry_id,entry.conversation_id,OutboxKind::Group as i64,entry.item_id],|r|r.get(0))?;
+    if !still_live {
+        return Err(StoreError::Stale);
+    }
+    if entry.kind != OutboxKind::Group || matches!(entry.state, OutboxState::Delivered | OutboxState::Failed) {
+        return Err(INVALID);
+    }
+    let event: Value = serde_json::from_slice(entry.payload.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+    if event[0] == 2 {
+        return owner::authorize(c, entry, &event);
+    }
+    let op = event[1].as_str().ok_or(INVALID)?;
+    let gid = if op == "invite" { invitation_id(&event) } else { event[2].as_str().ok_or(INVALID)?.to_owned() };
+    let g = local_group(c, &gid)?;
+    require_original(g.single_device)?;
+    if g.members.iter().any(|m| !m.trusted)
+        || !g.members.iter().any(|m| m.conv.as_ref() == Some(&entry.conversation_id))
+    {
+        return Err(INVALID);
+    }
+    match op {
+        "invite" if g.owner == g.me().key => Ok(()),
+        "join" if g.me().answer == 1 => Ok(()),
+        "decline" if g.me().answer < 0 => Ok(()),
+        "text" if g.state() == "active" => Ok(()),
+        _ => Err(INVALID),
+    }
+}

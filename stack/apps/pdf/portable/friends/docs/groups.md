@@ -1,0 +1,88 @@
+# Friends groups
+
+Groups support text, explicit invitations, local history and storage receipts. The creator chooses a fixed roster. Changing it requires a new group.
+
+| Mode | Required helper capability | Who needs to be friends | When messaging starts |
+| --- | --- | --- | --- |
+| Creator distributes messages | `groups.owner` | Each guest and the creator | The creator can send once the first guest joins. Each guest can send once the creator acknowledges their join. |
+| Mutual friends | `groups` | Every pair | Everyone must join and each sender must receive all its announcement receipts. |
+
+In a creator-distributed group, the creator is a participant who can read messages. Each guest sends only to the creator. The creator checks membership and the author's signature before forwarding to guests who have already joined, excluding the author. Guests need no direct relationship with each other. A late joiner receives no earlier posts. One guest declining has no effect on anyone else's membership. In a mutual group one decline closes the group for everyone.
+
+The creator's device must run to distribute posts, including ones that arrived by offline mailbox. Other members trust the creator to choose the audience and distribute messages. The creator can omit, delay or reorder posts and attest to membership of an unfamiliar author. The creator cannot forge that author's signature. Authors expose their public identity and signed profile alias to recipients. Members can copy the contents. Neither mode includes mutable membership, attachments, cross-device membership sync or a shared group key.
+
+## Client contract
+
+Use the existing IPC framing and subscription revisions. Check for `groups.owner` before sending `distribution` to avoid accidental creation of a mutual group on older helpers. Omit the field for mutual groups. The helper still advertises `groups` for existing groups.
+
+| Intent | Fields | Result |
+| --- | --- | --- |
+| `create_group` | `title`, `conversation_ids`, `client_token`, optional `distribution` set to `"owner"` | `group_id` |
+| `subscribe` | `view` = `groups` | `subscription` |
+| `subscribe` | `view` = `group_conversation`, `params.group_id` | `subscription` |
+| `group_members` | `group_id`, optional nonnegative `offset`, default 0 | `members`, `member_offset`, `has_more_members` |
+| `accept_group` or `decline_group` | `group_id` | Empty object |
+| `send_group_message` | `group_id`, `text`, `client_token` | `message_id` |
+| `load_earlier` or `unsubscribe` | `subscription` | Empty object |
+
+Select at least two distinct friend conversation IDs, excluding the creator. Mutual groups accept at most seven guests. Creator-distributed groups accept as many IDs as fit in one 8 MiB IPC frame. The helper rejects duplicate IDs. Large groups still require one encrypted copy per recipient and remain subject to local processing, storage, connection and relay limits. Each profile can store up to 128 groups, with at most eight unanswered invitations from one creator.
+
+The trimmed title needs 1–80 Unicode scalar values. Control and formatting characters are refused. Text must contain a non-whitespace character and fit in 4,096 UTF-8 bytes. Use a fresh random `client_token` of 16–64 UTF-16 code units for each creation or send. Keep the same token across retries of that action. Group IDs and local message IDs are 32 lowercase hex digits. Times are Unix seconds.
+
+### Snapshots
+
+The `groups` array is sorted by latest local activity. Each row contains `group_id`, `title`, `state`, `member_count`, `can_send`, `preview` and `updated_at`. Creator-distributed rows add `distribution` set to `"owner"`, `is_creator` and `creator_name`. The creator also sees `joined_count`. Both counts include the creator. The member count includes all invitees, even those who declined.
+
+A conversation includes those fields at its root and the following additional data.
+
+* `members` entries have `name`, `conversation_id`, `self`, `creator`, `joined` and `declined`. The local conversation ID is `you`. The creator gets the first 500 members. While `has_more_members` is true, request `group_members` with the previous `member_offset` plus the length of that page. Guests only see themselves and the creator. Mutual groups show the entire roster.
+* `messages` entries have `message_id`, `text`, `sender`, `sender_conversation_id`, `outgoing`, `sent_at` and `state`. Messages follow local arrival order. For forwarded messages the local ID may differ across recipients. A guest sees another guest's signed alias plus an eight-digit hexadecimal label derived from their public key and group. The corresponding `member-` identifier is for display only. It cannot route a direct message. Never use an alias or short label for authentication.
+* `has_earlier` enables an older page of 50 messages. Snapshots contain at most 300 messages. Older pages slide the window back. When `has_later` is true, a new subscription returns to the newest page.
+
+Offer the two decision buttons only for `invited`. Show `waiting` while the required decisions or receipts are pending. Enable the composer only for `active` with `can_send` true. A guest who declines sees `declined`. Losing the required friendship, a key under review or a failed join can make a group `unavailable`.
+
+Incoming messages are `received`. Outgoing messages remain `queued` during distribution and pending receipts. A guest's `accepted_by_owner` confirms that the creator has stored the post and accepted responsibility for forwarding it. Other guests may still be offline or unreachable. The creator's own posts and mutual posts become `delivered` once all targeted recipients acknowledge storage. A failed copy marks that outgoing message `failed`. Receipts make no claim that anyone read the text.
+
+## Device eligibility
+
+Each participating profile needs its original device as its sole authorized device. A profile without a device chain counts as its own original device. Helpers check locally verified device records on each hop. A mutual group requires all members to qualify. In creator-distributed groups the creator checks individual guest links independently. Linking a second device can suspend that guest's delivery without disabling the rest of the group. Revoking the secondary device restores eligibility when the original again stands alone. A replacement device cannot inherit membership. One-to-one messaging and files still use the full authorized device roster.
+
+Ineligible actions can return `group_single_device`. Affected group snapshots show `state` set to `unavailable`, `can_send` false and `unavailable_reason` set to `group_single_device` unless already declined. Previous history remains readable. The helper rechecks each queued copy before live transmission and mailbox upload. A peer may learn of a new link later than its owner. Recipients also verify the arriving device independently. Previously transmitted copies cannot be recalled. A refusal from any registered mailbox recipient device prevents a successful receipt.
+
+## Distribution and recovery
+
+The helper commits each local event, its first 128 per-friend jobs and any remaining distribution cursor together in SQLite. Invitations target the fixed guest list. Each post pins the end of the joined audience at commit. The creator stores signed text once and expands a compact database reference into the full signed message before live transmission or sealing a mailbox copy.
+
+The service checks for unfinished work on startup and after actions that enqueue recipients. It advances one page of at most 128 recipients per 10 ms deadline, yielding between pages. Each page and cursor update commit together. Store failures trigger exponential retry delays from half a second to 32 seconds. Active links get coalesced wakeups. A callback services at most four links and checks a 3 ms time budget between links. During a long distribution the helper coalesces view, discovery and mailbox refreshes at two-second intervals and on completion. Scheduling limits are independent of the time required to validate and save the original roster.
+
+Deleting a direct chat leaves group messages alone. Deleting all history erases group text and retires outstanding text jobs while retaining membership and replay identifiers. Replays deduplicate on group, authenticated author and original message ID, including after restart.
+
+## Wire format
+
+Live group frames require authenticated IK links with bit 14 negotiated by both sides. Creator-distributed events additionally require bit 16. A `MESSAGE` carries the normal 16-byte transport ID, millisecond timestamp and tag 60 holding a bounded UTF-8 JSON array. The mailbox seals the same frame independently for each recipient. A relay sees ordinary per-recipient addressing and traffic metadata. Group title, roster, group ID, event kind, signature and text stay inside the encrypted frame.
+
+| Event | Array fields in order |
+| --- | --- |
+| Creator invitation | 2, `invite`, random nonce matching frame ID, title, count including creator |
+| Creator decision | 2, `join` or `decline`, group ID |
+| Creator-distributed post | 2, `text`, group ID, original message ID, hex author identity, profile alias, text, hex signature |
+| Mutual invitation | 1, `invite`, random nonce matching frame ID, title, array of hex root identities with creator first and the rest sorted |
+| Mutual decision | 1, `join` or `decline`, group ID |
+| Mutual message | 1, `text`, group ID, text |
+
+For version 2 the group ID is the first 16 bytes of SHA-256 over the ASCII domain `SZFriends creator group v2`, a zero byte, the creator's raw public identity and the compact UTF-8 invitation array encoded by serde_json. Only the creator stores the full roster. A post uses the existing Friends identity signature over the compact array of the first seven fields with domain `SZFriends group post v2` followed by a zero byte. Each recipient verifies the signature. The creator uses a fresh transport ID when forwarding, preserving the signed body. A successful live receipt requires tag 60 containing byte 1. A generic ACK cannot settle a version 2 job.
+
+For version 1 the ID uses the ASCII domain `SZFriends group invitation v1`, a zero byte and the compact invitation array, which includes the creator and roster. Decisions can arrive ahead of an invitation on another link. The store bounds early decisions at 16 per friend and 128 total and checks them against the eventual invitation. They never create visible groups. Up to 32 early messages from joined participants can stay hidden until unanimous consent. Declining removes them.
+
+In both versions only a creator can invite and a participant decides only for itself. Authentication uses the verified mailbox device or live session and the sender's authenticated device chain. A live ACK with tag 60 containing byte 0 refuses the matching group job on that session. Temporary storage errors leave jobs retryable.
+
+## Local verification
+
+Run from `apps/pdf/portable/friends/core-rs` with the local Node relay dependencies installed.
+
+```sh
+cargo test --locked -p szfriends-core --test store_flows --test intents --test session_fast_transfers
+SZFRIENDS_HOST_SERVER_DIR="$(cd ../../server/friends && pwd)" cargo test --locked -p szfriends-helper --test groups -- --test-threads=1 --include-ignored
+```
+
+The helper tests use isolated test homes, private loopback links and a local relay. Offline tests start one participant at a time. The distribution test uses 521 synthetic contacts to exercise pagination, restart, transaction failure and recovery.

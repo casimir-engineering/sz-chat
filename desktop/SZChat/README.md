@@ -1,0 +1,112 @@
+# SZ Chat Desktop
+
+This target uses Qt 6 Widgets and the Shenzhen Friends protocol. It lives beside the upstream Telegram Desktop target in this checkout. `Telegram.cmake` builds selected upstream UI utilities, slide animation code and visual resources. The SZ Chat target excludes Telegram account, MTProto and data-center code. It needs no Telegram credentials. The original target remains available with its own prerequisites.
+
+## Build
+
+Keep `desktop`, `ios` and `stack` beside one another in the SZ Messenger directory. The helper links the Rust workspace under `../stack/apps/pdf/portable/friends/core-rs`, including its patched iroh and noq-proto crates. The normal build can fetch missing Cargo dependencies. For a fully cached build set `CARGO_NET_OFFLINE=true`.
+
+Install a C++20 compiler, CMake 3.25 or later, Ninja, Python 3.9 or later, a current stable Rust toolchain with Cargo and Qt 6.5 or later. Qt needs Widgets, Network, SVG and its platform plugin. Put `qmake6` or Qt 6 `qmake` on PATH. On macOS install the Swift and C++ toolchains with the macOS 14 or newer SDK, Qt's `macdeployqt` and the SVG module. On Linux use Qt development packages, a C toolchain and the desktop’s Qt platform plugins. The IPC tests on both macOS and Linux also need pkg-config and Qt’s moc tool. On Homebrew, pkgconf supplies the pkg-config command. The supported desktop code paths are macOS and Linux.
+
+From the root of this desktop checkout run
+
+```sh
+./SZChat/build.sh
+```
+
+- On macOS the resulting `out/szchat/SZ Chat.app` includes the helper, Qt frameworks, plugins and dependent libraries. The current Apple Silicon package requires macOS 26 because of its Qt SVG framework. It uses Developer ID Application signing without notarization or a secure timestamp.
+- The normal Mac build requires a valid Developer ID Application identity in the keychain. With multiple identities, run `security find-identity -v -p codesigning` and set `SZCHAT_SIGN_IDENTITY` to the desired certificate’s SHA-1 fingerprint. The app and helper must retain their respective signing requirements across builds. Packaging compares both with the last output and the copy in Applications. Only the isolated test build uses ad hoc signing.
+- On Linux keep `out/szchat/szchat` and `out/szchat/szchat-helper` together. The executable uses installed Qt libraries and plugins.
+- For IDE builds configure the checkout with `-DSZCHAT_DESKTOP=ON`. The `SZChat` target compiles the app, and the default build places the helper beside it. The macOS native development bundle lives under `native/`. The build script deploys its dependencies into the final bundle.
+
+## Mac updates
+
+Open My profile and choose Check for updates. New build hints from Friends trigger a signed release check on GitHub. The Mac app follows the release tag and downloads the ZIP from that release. On launch and every minute it checks whether 24 hours have elapsed since the last successful check. Missed checks run when the Mac wakes. Downloads continue in the background while the app is open. A failed download can reuse complete 4 MiB ranges.
+
+Choose Restart to update to install. An active call or pending draft blocks the restart. The updater checks the P-256 signature on the release metadata, package size, SHA-256, increasing build number and macOS compatibility. It verifies the candidate app and helper against their respective installed signing requirements. The app needs a writable installation directory for the atomic swap. If the new executable fails to start or exits within three seconds, SZ Chat attempts to restore the previous app. The isolated test client and Linux builds omit this updater.
+
+Run `python3 -B SZChat/tests/update.py` from the desktop checkout with the adjacent `updates/` release tools and a Developer ID Application identity. The GitHub loopback emulator test uses a temporary release key and disposable signed executables. It exercises a push ahead of the daily deadline, an interrupted transfer, resumption, tamper rejection, failed launch rollback and installation. The test never launches the installed app.
+
+## Connection indicators
+
+Chat rows and the open chat show each live path reported by Friends. Icons are grey while idle. File traffic lights up the corresponding icon in green for LAN, teal for peer-to-peer Wi-Fi, purple for direct internet, amber for Bluetooth and blue for relay. A shield marks a VPN. Nearby sightings can add grey icons before a session starts. Hover for details. A connection from the Mac to a relay alone says nothing about a particular contact’s route.
+
+After moving from an ad hoc build, macOS can ask for Bluetooth access once more. If access is denied, open Nearby and use its System Settings button. Discovery retries when you return. Granting access leaves the five-minute public profile visibility control unchanged.
+
+## Profiles and privacy
+
+The app starts its own helper on demand. The helper checks the connecting process against its parent PID and user. The client checks the helper executable and socket and verifies the helper PID and user. The app uses its own identity, separate from other desktop Friends clients. Only one running copy can use that profile.
+
+Profiles are kept under `~/Library/Application Support/SZChat/Friends` on macOS and `$XDG_DATA_HOME/SZChat/Friends` on Linux, normally `~/.local/share/SZChat/Friends`. The development helper uses private directories and mode 0600 files for identity keys. They have no additional Keychain or Secret Service wrapping. Local history and downloaded files rely on filesystem protection. Use encrypted storage. The helper keeps message notifications off. The macOS application handles incoming call alerts separately. The normal build can contact Friends infrastructure and discover devices. Quitting ends the dedicated service after the last connection leaves.
+
+SZ Chat previews received JPEG and PNG images up to 12 MiB and 16 megapixels, with each edge at most 8,192 pixels. UTF-8 TXT previews allow up to 512 KiB. Previews stay inside the app and only open files in the profile’s private Downloads or received directory. Other formats have no desktop preview.
+
+## Direct calls on macOS
+
+Open a private chat and select the phone. Both people need a direct connection and a running client. The microphone starts after acceptance. The call uses Opus and tries encrypted UDP, with direct TCP or ICE fallback. A direct Bluetooth LE L2CAP session can also carry calls. If a direct path is unavailable, the call fails. Linux calls are disabled.
+
+- Allow notifications when macOS asks. The app sends one system alert per incoming invitation. It contains no caller or group name. macOS controls the sound, visual alerts and Focus restrictions. Check **System Settings → Notifications → SZ Chat** if you miss alerts.
+- Clicking the red close button ends the current call. SZ Chat stays running for the next call. Click the Dock icon or an incoming call notification to reopen it. Choose **Answer** or **Decline** in the app. Use **Quit SZ Chat** to stop receiving calls.
+- Start video asks for camera access. Incoming cameras require View. A shared screen opens automatically in the visible call window, even when another app has keyboard focus. Hide keeps it closed for the rest of that call unless you select View again.
+- Share screen opens the system picker after confirmation. Choose a window to limit exposure. A full display can include private chats and notifications. System audio stays off.
+- **Text priority** defaults to on and can be changed before or during sharing. SZ Chat remembers it on this Mac. With limited bandwidth, a local Core Image mask keeps detail around text-like strokes and reduces background texture. There is no sharpening, OCR or explicit per-region encoder budget. At high rates the mask is bypassed.
+- **Hide controls** expands incoming video or a presentation within the call window. Click the video or press Escape to restore the controls. In a grid, clicking a tile still pins it. Hiding the controls keeps your microphone and camera in their current state.
+- Minimizing preserves audio, mute state and confirmed sharing. It stops the camera and remote viewing.
+- The Mac and iOS targets share their VideoToolbox code. The Mac checks HEVC and H.264 encoding and decoding. It also offers AV1 decoding on supported hardware.
+
+The creator opens an active group and selects the phone button to invite joined members. Guests see the group and creator before answering. In an updated call, everyone can use Camera or Share Screen. Several people can present at once. Select **View group video** to watch up to four remote feeds, including new cameras and shared screens in this call. Click a tile to focus on that person at higher quality when bandwidth permits. The menu lists everyone presenting. A single shared screen opens automatically. If you selected View group video, Automatic returns to the grid when the presentation ends or a second screen appears. Otherwise cameras stay closed. Choose Grid to keep seeing everyone, then Automatic to follow presentations again. Hide, minimize or reconnect to end viewing. On calls without gallery support each new camera needs a separate View action.
+
+Choose Leave to exit. A remaining participant can take over audio mixing automatically when the current mixer leaves or disconnects. Mixed transport means this Mac has a separate direct connection to each participant and can access their media. A warning appears if some connections are unprepared. Continuation needs at least two compatible people with a working direct path. Older calls allow only the creator to present and end when the creator leaves.
+
+Run `./SZChat/tests/detail.sh` for the synthetic Apple codec detail check. It uses generated textures and screen strokes, without starting a camera or microphone.
+
+## Offline checks
+
+Use an isolated build for testing. It has a different application ID on macOS, a separate `SZChat-Local/Friends` profile under Qt's test root and a helper built without Internet transport and running with test-only discovery adapters. The helper refuses the other build's profile. Only the local build includes the separate synthetic UI probe.
+
+```sh
+SZCHAT_LOCAL_ONLY=1 ./SZChat/build.sh
+python3 SZChat/tests/local-helper.py out/szchat-local/szchat-helper
+./SZChat/tests/run-ipc.sh
+./SZChat/tests/run-ipc.sh --local
+./out/szchat-local/SZChatUiProbe
+cmake --build out/szchat-local --target SZChatRouteIndicators
+./out/szchat-local/SZChatRouteIndicators
+QT_SCALE_FACTOR=2 ./out/szchat-local/SZChatRouteIndicators
+python3 SZChat/tests/signing.py
+```
+
+The helper test uses a temporary profile and Unix socket. It checks permission modes, connection rejection for a separate process, account isolation, subscriptions and shutdown. The Qt tests exercise malformed input, peer checks and restarting a real local helper. The offscreen UI probe uses synthetic contacts and a separate test client. Neither mode installs or launches the normal app while building. The offscreen SZChatWindowCalls fixture verifies that invitations survive polling with the window closed or minimized, reopen correctly and clear on acceptance, decline, remote cancellation or disconnect. It leaves macOS notification permission and audio untouched.
+
+### Silent phone regression
+
+Run `./SZChat/tests/media.sh` on macOS for generated images, codec fallback, consent, mute and teardown. With the full workspace, the device suite also needs the Android 0.5 preview APK installed, matching compiled Kotlin preview classes, Android SDK 36, NDK, a JDK, cargo-ndk, the aarch64-linux-android Rust target and a physical ARM64 Android test phone on the same private Wi-Fi. Select one phone with `ANDROID_SERIAL`, then run `./SZChat/tests/device/run.sh`.
+
+The suite runs the Qt chat window offscreen and the call engine with generated inputs. It loads the installed APK’s draft, group, call and codec classes in a separate Android process. Both use test builds of the Friends service without Internet transport. ADB stages temporary accounts, transfers a private discovery record and controls the test. Friends data travels over the LAN. The scripts remove the temporary phone directory after the check. They do not launch the phone activity, use the existing account, record the desktop, play audio or access the microphone or camera.
+
+The suite bypasses initial pairing, system discovery and permission prompts. It does not measure acoustic quality or full glass-to-glass latency. The native macOS discovery callbacks have separate Rust regression tests.
+
+### Answered calls on physical devices
+
+With permission to use both microphones, set ANDROID_SERIAL to the phone and run
+`python3 SZChat/tests/device/check-answered.py` from the desktop repository.
+Use the installed apps with an existing friendship on both devices. Call from
+the Mac, answer on Android and check the active controls on both devices.
+Stay connected for at least six seconds, end the call and verify both clients
+return to idle. Run the script again and reverse the direction. The script
+reads audio counters and, in video mode, display counters. A ring, cancelled call, short connection,
+voice processor fallback or missing playback writes fail this check.
+Use separate listening and video checks before making claims about those.
+
+For low-volume checks the Mac launch argument `--quiet-mic` divides outgoing
+PCM samples by 256 after microphone processing. It only affects that launch.
+Quit and reopen normally to restore full microphone level.
+
+For camera checks, run the same script with `--video cameras`. Start both
+cameras and select **View incoming video** on both receivers. Keep the two
+feeds active together for at least ten seconds and end while both are live.
+For sharing, run separate calls with `--video mac-screen` and
+`--video phone-screen`. Share a moving test window. Keep the receiving Mac call window visible and
+verify that the presentation opens without a click. The check requires multiple remote paint or
+texture updates over time. It rejects a single image followed by a stall.
+Keep each run under 90 seconds. Use separate checks for group layout.

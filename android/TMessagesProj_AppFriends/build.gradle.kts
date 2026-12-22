@@ -1,0 +1,103 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id("com.android.application") version "8.13.0"
+    id("com.android.library") version "8.13.0" apply false
+    id("org.jetbrains.kotlin.android") version "2.2.20"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.20"
+}
+
+project(":friends").layout.buildDirectory.set(layout.buildDirectory.dir("plugin"))
+
+// Only compile the client UI classes we use. No Telegram account, services or native engine.
+val telegram = file("../TMessagesProj/src/main")
+val uiSources by tasks.registering(Sync::class) {
+    from(telegram) {
+        include("java/org/telegram/ui/Components/ScaleStateListAnimator.java")
+        include("java/org/telegram/ui/Components/EditTextSuggestionsFix.java")
+        include("java/org/telegram/ui/Components/CubicBezierInterpolator.java")
+        include("assets/day.attheme", "assets/night.attheme", "res/raw/default_pattern.svg")
+        for (icon in listOf("msg_arrow_back", "msg_contacts", "msg_settings", "msg_edit", "msg_search",
+                "input_attach", "msg_send", "msg_addcontact", "ic_ab_other", "msg_reply_small", "input_reply", "msg_forward",
+                "msg_cancel", "msg_delete", "msg_retry", "msg_download", "input_mic", "input_done",
+                "ic_play", "ic_pause", "msg_pin", "msg_unpin", "msg_markread", "msg_markunread",
+                "msg_archive", "msg_unarchive", "list_pin", "chats_archive", "msg_palette", "msg_brightness_high", "msg_brightness_low",
+                "msg_videocall", "msg_screencast", "msg_screencast_off", "msg_photo_switch2",
+                "msg_calls", "msg_endcall", "msg_voice_muted", "msg_voice_unmuted",
+                "msg_call_speaker", "msg_call_earpiece", "msg_gallery", "msg_location", "msg_groups", "msg_groups_create")) {
+            include("res/drawable-*/$icon.webp")
+        }
+    }
+    into(layout.buildDirectory.dir("telegram"))
+}
+tasks.named("preBuild") { dependsOn(uiSources) }
+
+android {
+    namespace = "org.telegram.friends"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "app.shenzhen.messenger"
+        minSdk = 29
+        targetSdk = 36
+        testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
+        versionCode = 29
+        buildConfigField("boolean", "UPDATE_TEST", "false")
+        buildConfigField("boolean", "UPDATE_ENABLED", "false")
+        buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")
+        buildConfigField("String", "UPDATE_KEY", "\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw6/tX30nugT2QETh/Yifwnl21pIq8ots/CIJ135mHIR0J9jir6B1Ud4p3UdeNk9yKJKCLh2iLnAvJ7aVxa6sSw==\"")
+        versionName = "0.5-dev"
+        ndk { abiFilters += "arm64-v8a" }
+    }
+    buildTypes.create("preview") {
+        initWith(buildTypes.getByName("release"))
+        buildConfigField("boolean", "UPDATE_ENABLED", "true")
+        signingConfig = signingConfigs.getByName("debug")
+        matchingFallbacks += "release"
+        isDebuggable = false
+    }
+    // Test inputs are never consulted by the installed preview variant.
+    buildTypes.create("updaterTest") {
+        initWith(buildTypes.getByName("debug"))
+        applicationIdSuffix = ".updatertest"
+        matchingFallbacks += "debug"
+        val base = providers.gradleProperty("szUpdateTestBase").orElse("http://127.0.0.1:8086/casimir-engineering/sz-chat/releases/latest/download/").get()
+        val key = providers.gradleProperty("szUpdateTestKey").orElse("").get()
+        require(base.matches(Regex("""http://(127[.]0[.]0[.]1|10[.]0[.]2[.]2):[0-9]{1,5}/casimir-engineering/sz-chat/releases/latest/download/""")))
+        require(key.matches(Regex("[a-zA-Z0-9+/=]{0,256}")))
+        buildConfigField("boolean", "UPDATE_ENABLED", "true")
+        buildConfigField("boolean", "UPDATE_TEST", "true")
+        buildConfigField("String", "UPDATE_BASE", "\"$base\"")
+        buildConfigField("String", "UPDATE_KEY", "\"$key\"")
+    }
+    sourceSets["main"].apply {
+        java.srcDir("build/telegram/java")
+        resources.srcDir("../../stack/apps/pdf/portable/friends/service/identity/wordlist")
+        resources.include("friends-id-words-v1.txt")
+        assets.srcDir("build/telegram/assets")
+        res.srcDir("build/telegram/res")
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true; buildConfig = true }
+}
+kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
+
+dependencies {
+    implementation(project(":friends"))
+    implementation("com.google.zxing:core:3.5.4")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+    implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("io.coil-kt.coil3:coil-svg:3.3.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20180813")
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("updaterTest")) { variant ->
+    val build = providers.gradleProperty("szUpdateTestBuild").orElse("1000").map { it.toInt() }
+    variant.outputs.forEach { it.versionCode.set(build) }
+}

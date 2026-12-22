@@ -1,0 +1,11 @@
+{
+  "type": "reply",
+  "re": "84",
+  "ok": true,
+  "result": {
+    "entries": [
+      {"name": "Bracket.pdf", "path": "Drawings/Bracket.pdf", "kind": "file", "size": 482113, "modified": 1791787200},
+      {"name": "Old revisions", "path": "Drawings/Old revisions", "kind": "folder", "modified": 1791700800}
+    ]
+  }
+}

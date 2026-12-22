@@ -1,0 +1,262 @@
+//! Group actions are explicit local intents. Live and mailbox delivery share the durable
+//! per-friend outbox. Large distributions materialize that outbox a page at a time.
+use super::{intents::Answer, Input, State};
+use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+use szfriends_core::{
+    intents::IntentError,
+    store::{OutboxEvent, OutboxKind, StoreError},
+    wire::{tag, Frame, FrameType, Pattern},
+};
+
+fn error(e: StoreError) -> IntentError {
+    IntentError::new(match e {
+        StoreError::NotFound => "not_found",
+        StoreError::Stale => "stale",
+        StoreError::Invalid(szfriends_core::store::groups::SINGLE_DEVICE) => {
+            szfriends_core::store::groups::SINGLE_DEVICE
+        }
+        StoreError::Invalid(_) | StoreError::Constraint | StoreError::IdentityMismatch => "not_allowed",
+        _ => "internal",
+    })
+}
+
+/// Durable work lives in the outbox. Coalesce only the wakeups of already active
+/// sessions, with one deferred callback outstanding regardless of fan-out size.
+#[derive(Default)]
+pub(super) struct Delivery {
+    order: VecDeque<u64>,
+    queued: HashSet<u64>,
+    distribution_due: Option<Instant>,
+    retries: u8,
+    needs_refresh: bool,
+    needs_discovery: bool,
+    refreshed: Option<Instant>,
+}
+
+pub(super) fn owner_frame(frame: &Frame) -> bool {
+    frame
+        .get(tag::GROUP)
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .is_some_and(|event| event[0] == 2)
+}
+
+impl State {
+    pub(super) fn queue_group_link(&mut self, link: u64) {
+        if self.group_delivery.queued.insert(link) {
+            if self.group_delivery.order.is_empty() {
+                let _ = self.input.send(Input::Deferred(Box::new(Self::deliver_group_batch)));
+            }
+            self.group_delivery.order.push_back(link);
+        }
+    }
+
+    fn deliver_group_batch(&mut self) {
+        let start = Instant::now();
+        for _ in 0..4 {
+            let Some(link) = self.group_delivery.order.front().copied() else { return };
+            // Keep the head in the queue while delivering. Another turn requested by
+            // this link (a backlog) shares the same single continuation.
+            self.group_delivery.queued.remove(&link);
+            if self.sessions.map.contains_key(&link) {
+                self.deliver_pending(link);
+            }
+            self.group_delivery.order.pop_front();
+            if start.elapsed() >= Duration::from_millis(3) {
+                break;
+            }
+        }
+        if !self.group_delivery.order.is_empty() {
+            let _ = self.input.send(Input::Deferred(Box::new(Self::deliver_group_batch)));
+        }
+    }
+
+    pub(super) fn group_changed(&mut self, targets: Vec<String>) {
+        self.changed();
+        if targets.is_empty() {
+            return;
+        }
+        self.resume_group_distribution();
+        self.wake_group_targets(targets);
+        self.refresh_group_delivery();
+    }
+
+    pub(super) fn resume_group_distribution(&mut self) {
+        self.group_delivery.distribution_due.get_or_insert_with(|| Instant::now() + Duration::from_millis(10));
+    }
+
+    pub(super) fn group_wakeup(&self) -> Option<Duration> {
+        self.group_delivery.distribution_due.map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// One SQLite page per deadline, even under continuous IPC or link traffic.
+    /// A restart only needs to re-arm this timer. The checkpoint itself is durable.
+    pub(super) fn pump_groups_if_due(&mut self) {
+        if self.group_wakeup() != Some(Duration::ZERO) {
+            return;
+        }
+        self.group_delivery.distribution_due = None;
+        if self.store.in_batch() {
+            self.resume_group_distribution();
+            return;
+        }
+        match self.store.pump_group_distribution() {
+            Ok(targets) => {
+                self.group_delivery.retries = 0;
+                if !targets.is_empty() {
+                    self.wake_group_targets(targets);
+                    self.resume_group_distribution();
+                    // Coalesce expensive discovery, view rebuilds and mailbox work.
+                    if self.group_delivery.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                        return;
+                    }
+                }
+            }
+            Err(_) => {
+                let delivery = &mut self.group_delivery;
+                if delivery.retries == 0 {
+                    crate::log!("group distribution paused after a local store error; will retry");
+                }
+                let delay = Duration::from_millis(500 << delivery.retries.min(6));
+                delivery.retries = delivery.retries.saturating_add(1);
+                delivery.distribution_due = Some(Instant::now() + delay);
+            }
+        }
+        if self.group_delivery.needs_refresh {
+            self.changed();
+            self.refresh_group_delivery();
+        }
+    }
+
+    fn refresh_group_delivery(&mut self) {
+        self.group_delivery.needs_refresh = false;
+        self.group_delivery.refreshed = Some(Instant::now());
+        #[cfg(feature = "online")]
+        self.mailbox.prompt(2.1);
+        if std::mem::take(&mut self.group_delivery.needs_discovery) {
+            self.schedule_reconsider();
+        }
+    }
+
+    fn wake_group_targets(&mut self, targets: Vec<String>) {
+        self.group_delivery.needs_refresh = true;
+        // Index just the live set. Never scan every link for every invitee.
+        let mut live: std::collections::HashMap<_, _> = self
+            .sessions
+            .map
+            .iter()
+            .filter(|(_, s)| {
+                s.meta.adopted && !s.meta.superseded && (s.channel.groups() || s.channel.pattern() == Pattern::XX)
+            })
+            .filter_map(|(id, s)| Some((s.conversation.clone()?, *id)))
+            .collect();
+        for conv in targets {
+            if let Some(id) = live.remove(&conv) {
+                self.queue_group_link(id);
+            } else {
+                self.group_delivery.needs_discovery = true;
+                if live.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    /// No IK member is available. Keep chat up on the XX introduction
+    /// until a friend dial wins the race or a verified IK lane opens.
+    pub(super) fn prepare_group_link(&mut self, head: u64) {
+        let Some(session) = self.sessions.map.get(&head) else { return };
+        if session.channel.pattern() != Pattern::XX
+            || session.channel.is_closed()
+            || session.channel.remote_capabilities() & szfriends_core::wire::consts::CAPABILITY_GROUPS == 0
+        {
+            return;
+        }
+        if !session.meta.group_upgrade {
+            let radio = session.channel.initiator_route() == szfriends_core::wire::RouteMethod::Bluetooth;
+            self.sessions.map.get_mut(&head).unwrap().meta.group_upgrade = true;
+            if radio {
+                for adapter in &mut self.nearby.adapters {
+                    if adapter.method() == szfriends_core::nearby::Method::Bluetooth {
+                        adapter.reread();
+                    }
+                }
+            }
+            self.schedule_reconsider_after(0.0);
+        }
+    }
+
+    pub(super) fn create_group(
+        &mut self,
+        title: String,
+        conversations: Vec<String>,
+        token: String,
+        owner: bool,
+    ) -> Answer {
+        let (gid, targets) = if owner {
+            self.store.create_owner_group(&title, &conversations, &token)
+        } else {
+            self.store.create_group(&title, &conversations, &token)
+        }
+        .map_err(error)?;
+        self.group_changed(targets);
+        Ok(json!({"group_id":gid}))
+    }
+    pub(super) fn group_members(&self, gid: String, offset: usize) -> Answer {
+        self.store.group_member_page(&gid, offset).map_err(error)
+    }
+    pub(super) fn answer_group(&mut self, gid: String, accept: bool) -> Answer {
+        let targets = self.store.answer_group(&gid, accept).map_err(error)?;
+        self.group_changed(targets);
+        Ok(json!({}))
+    }
+    pub(super) fn send_group_message(&mut self, gid: String, text: String, token: String) -> Answer {
+        let (mid, targets) =
+            self.store.send_signed_group_message(&self.identity, &gid, &text, &token).map_err(error)?;
+        self.group_changed(targets);
+        Ok(json!({"message_id":mid}))
+    }
+    pub(super) fn receive_group(&mut self, id: u64, conversation: &str, frame: &Frame) {
+        let Some(session) = self.sessions.map.get(&id) else { return };
+        let owner = owner_frame(frame);
+        if !session.channel.groups() || owner && !session.channel.owner_groups() {
+            return;
+        }
+        let Some(device) = session.channel.remote_identity().copied() else { return };
+        let Some(wire) = frame.get(tag::ID) else { return };
+        match self.store.receive_group_with_targets(conversation, &device, frame) {
+            Ok(targets) => {
+                if owner {
+                    self.send_on(id, &Frame::new(FrameType::Ack).with(tag::ID, wire).with(tag::GROUP, [1]));
+                } else {
+                    self.send_ack(id, wire);
+                }
+                self.group_changed(targets);
+            }
+            Err(StoreError::Invalid(_)) => {
+                // Generic refusal without disclosing which identity failed a membership check.
+                self.send_on(id, &Frame::new(FrameType::Ack).with(tag::ID, wire).with(tag::GROUP, [0]));
+            }
+            Err(_) => {} // A local storage failure is retryable, never a receipt.
+        }
+    }
+
+    pub(super) fn group_rejected(&mut self, id: u64, conversation: &str, wire: &str, owner_capable: bool) {
+        let Some(s) = self.sessions.map.get_mut(&id) else { return };
+        let Some(token) = s.expecting.get(wire).cloned() else { return };
+        if token.starts_with("owner:") && !owner_capable {
+            return;
+        }
+        let token = token.strip_prefix("owner:").unwrap_or(&token).to_owned();
+        let Some(entry) = self.store.outbox_entry(&token).ok().flatten() else { return };
+        if entry.kind != OutboxKind::Group || entry.conversation_id != conversation {
+            return;
+        }
+        if self.store.apply_outbox_event_from(&token, OutboxEvent::Refused, conversation).is_ok() {
+            s.expecting.remove(wire);
+            s.receipts.remove(wire);
+            s.in_flight.remove(&token);
+            self.changed();
+        }
+    }
+}

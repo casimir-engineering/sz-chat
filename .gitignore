@@ -1,0 +1,13 @@
+.DS_Store
+__pycache__/
+.gradle/
+node_modules/
+local.properties
+*.jks
+*.keystore
+*.p12
+/android/TMessagesProj_AppFriends/build/
+/desktop/out/
+/stack/apps/pdf/portable/build/
+/stack/apps/pdf/portable/friends/core-rs/target/
+/dist/

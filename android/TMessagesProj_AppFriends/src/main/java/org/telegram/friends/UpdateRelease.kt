@@ -1,0 +1,211 @@
+package org.telegram.friends
+
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import kotlin.coroutines.cancellation.CancellationException
+
+internal const val MAX_FEED = 16384
+private const val MAX_APK = 256L * 1024 * 1024
+internal class UntrustedUpdate : Exception()
+internal data class Release(val build: Int, val version: String, val size: Long, val sha256: String, val notes: String) {
+    companion object {
+        fun parse(envelope: String, key: String): Release {
+            try {
+                require(envelope.toByteArray().size <= MAX_FEED)
+                val json = JSONObject(envelope)
+                val b64 = Base64.getDecoder()
+                val payload = b64.decode(json.getString("payload"))
+                val verifier = Signature.getInstance("SHA256withECDSA")
+                verifier.initVerify(KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(b64.decode(key))))
+                verifier.update(payload)
+                require(verifier.verify(b64.decode(json.getString("signature"))))
+                val data = JSONObject(payload.decodeToString(throwOnInvalidSequence = true))
+                require(data.get("schema") == 1 && data.get("platform") == "android-arm64")
+                val build = data.get("build") as Int
+                val size = when (val size = data.get("size")) {
+                    is Long -> size
+                    is Int -> size.toLong()
+                    else -> error("size")
+                }
+                val version = data.get("version") as String
+                val notes = data.get("notes") as String
+                val hash = data.get("sha256") as String
+                require(build > 0 && size in 1..MAX_APK && data.get("file") == "$build.apk")
+                require(hash.matches(Regex("[0-9a-f]{64}")))
+                require(version.isNotBlank() && version.codePointCount(0, version.length) <= 64 &&
+                    version.none(Char::isISOControl) && notes.codePointCount(0, notes.length) <= 1000)
+                return Release(build, version, size, hash, notes)
+            } catch (_: Exception) {
+                throw UntrustedUpdate()
+            }
+        }
+    }
+
+    // The publisher key authenticates metadata. The local Android package signer
+    // independently restricts replacements to this app's existing identity.
+    fun verify(context: Context, file: File) {
+        if (file.length() != size) throw UntrustedUpdate()
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        if (digest.digest().joinToString("") { "%02x".format(it) } != sha256) throw UntrustedUpdate()
+        val pm = context.packageManager
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        fun signers(info: PackageInfo) = info.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+        val current = pm.getPackageInfo(context.packageName, flags)
+        val candidate = pm.getPackageArchiveInfo(file.absolutePath, flags) ?: throw UntrustedUpdate()
+        val ours = signers(current)
+        if (candidate.packageName != context.packageName || candidate.longVersionCode != build.toLong() ||
+            candidate.longVersionCode <= current.longVersionCode || ours.isEmpty() || signers(candidate) != ours ||
+            (candidate.applicationInfo?.minSdkVersion ?: Int.MAX_VALUE) > android.os.Build.VERSION.SDK_INT
+        ) throw UntrustedUpdate()
+    }
+}
+
+private const val ASSET = "SZChat-android-arm64"
+private const val TAGGED = "/casimir-engineering/sz-chat/releases/download/"
+
+internal fun releaseRedirect(url: URL, origin: URL, name: String, fixture: Boolean): Boolean {
+    if (url.userInfo != null || url.ref != null || url.protocol != origin.protocol) return false
+    if (url.authority != url.host && url.authority != "${url.host}:${url.port}") return false
+    if (fixture) {
+        if (url.host != origin.host || url.port != origin.port || url.host !in listOf("127.0.0.1", "10.0.2.2")) return false
+    } else {
+        if (url.protocol != "https" || url.port !in listOf(-1, 443)) return false
+        if (url.host in listOf("release-assets.githubusercontent.com", "objects.githubusercontent.com")) return true
+        if (url.host != "github.com") return false
+    }
+    val path = url.path
+    val prefix = if (fixture && path.startsWith("/_github_asset/")) "/_github_asset/" else TAGGED
+    if (!path.startsWith(prefix)) return false
+    val parts = path.removePrefix(prefix).split('/')
+    return parts.size == 2 && parts[1] == name && parts[0].matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,95}"))
+}
+
+// Never persist GitHub's expiring CDN links. Resolve the release tag again
+// on every check, retaining it for that check's payload and ranged requests.
+internal class GitHubRelease(private val connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }) {
+    private val origin = URL(BuildConfig.UPDATE_BASE)
+    private var pinned: URL? = null
+    fun open(name: String, offset: Long = 0): HttpURLConnection {
+        var url = URL(pinned ?: origin, name)
+        repeat(5) {
+            val http = connect(url)
+            try {
+                http.connectTimeout = 12_000
+                http.readTimeout = 30_000
+                http.instanceFollowRedirects = false
+                http.useCaches = false
+                http.setRequestProperty("Accept-Encoding", "identity")
+                http.setRequestProperty("Cache-Control", "no-cache")
+                if (offset > 0) http.setRequestProperty("Range", "bytes=$offset-")
+                if (http.responseCode !in listOf(301, 302, 303, 307, 308)) return http
+                url = URL(url, http.getHeaderField("Location") ?: throw UntrustedUpdate())
+                if (!releaseRedirect(url, origin, name, BuildConfig.UPDATE_TEST)) throw UntrustedUpdate()
+                if (url.host == origin.host && url.path.startsWith(TAGGED)) {
+                    val tag = URL(url, ".")
+                    if (pinned != null && tag.path != pinned?.path) throw UntrustedUpdate()
+                    pinned = tag
+                }
+            } catch (e: Exception) {
+                http.disconnect()
+                throw e
+            }
+            http.disconnect()
+        }
+        throw UntrustedUpdate()
+    }
+}
+
+internal fun GitHubRelease.fetchRelease(): String {
+    val connection = open("$ASSET.json")
+    try {
+        if (connection.responseCode != 200) throw IOException("Feed unavailable")
+        if (connection.contentLengthLong > MAX_FEED) throw UntrustedUpdate()
+        return connection.inputStream.use { input ->
+            val bytes = ByteArray(MAX_FEED + 1)
+            var used = 0
+            while (used <= MAX_FEED) {
+                val n = input.read(bytes, used, bytes.size - used)
+                if (n < 0) break
+                used += n
+            }
+            if (used > MAX_FEED) throw UntrustedUpdate()
+            String(bytes, 0, used, Charsets.UTF_8)
+        }
+    } finally {
+        connection.disconnect()
+    }
+}
+
+internal fun Release.download(github: GitHubRelease, part: File, active: () -> Boolean, progress: (Long) -> Unit) {
+    var offset = part.length()
+    if (offset == size) return
+    if (offset > size) {
+        if (!part.delete()) throw IOException()
+        offset = 0
+    }
+    while (true) {
+        if (!active()) throw CancellationException()
+        val connection = github.open("$ASSET.apk", offset)
+        try {
+            val status = connection.responseCode
+            val invalidRange = status == 206 && (
+                connection.getHeaderField("Content-Range") != "bytes $offset-${size - 1}/$size" ||
+                (connection.contentLengthLong >= 0 && connection.contentLengthLong != size - offset))
+            if (status == 416 || invalidRange) {
+                // A rejected resume gets one fresh request. Never append the
+                // wrong bytes or let a persisted offset cause an endless retry.
+                if (offset == 0L) throw UntrustedUpdate()
+                if (!part.delete()) throw IOException("Cannot reset partial download")
+                offset = 0
+                continue
+            }
+            if (status == 200) offset = 0
+            else if (status != 206) throw IOException("Download unavailable")
+            receive(connection, part, offset, active, progress)
+            return
+        } finally {
+            connection.disconnect()
+        }
+    }
+}
+
+private fun Release.receive(connection: HttpURLConnection, part: File, offset: Long, active: () -> Boolean, progress: (Long) -> Unit) {
+    if (connection.contentLengthLong > size - offset) throw UntrustedUpdate()
+    if (part.parentFile!!.usableSpace < size - offset + 8L * 1024 * 1024) throw IOException("Storage")
+    connection.inputStream.use { input ->
+        java.io.FileOutputStream(part, offset > 0).use { out ->
+            val buf = ByteArray(64 * 1024)
+            var total = offset
+            while (true) {
+                if (!active()) throw CancellationException()
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > size) throw UntrustedUpdate()
+                out.write(buf, 0, n)
+                progress(total)
+            }
+            out.fd.sync()
+            if (total != size) throw IOException("Interrupted")
+        }
+    }
+}

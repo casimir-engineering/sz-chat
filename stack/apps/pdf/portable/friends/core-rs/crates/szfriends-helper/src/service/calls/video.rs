@@ -1,0 +1,540 @@
+//! Optional camera or screen video for a single already accepted direct call.
+//! Platform code owns permission, capture, hardware encoding and decoding. This layer
+//! has no capture API. It paces authenticated fragments and keeps no history.
+mod codec;
+mod gallery;
+pub(super) use gallery::TILE;
+pub(super) mod focus;
+mod rate;
+mod tx;
+use super::{udp, Call, Phase, State};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use codec::{Caps, Codec, Format};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+use tx::Tx;
+
+pub(super) const HOLD: u8 = 30;
+pub(super) const FRAME: u8 = 7;
+pub(super) const REPORT: u8 = 8;
+pub(super) const OFF: u8 = 9;
+pub(super) const REPORT2: u8 = 10;
+pub(super) const FRAME2: u8 = 11;
+const MAX: usize = 128 * 1024;
+const HEADER: usize = 16;
+const DATAGRAM: usize = 1100; // 1100 + 16 header + 25 authenticated path overhead < 1200
+const STREAM: usize = 560; // also fits the original 600-byte CALL field
+const DEADLINE: Duration = Duration::from_millis(300);
+const IDLE: Duration = Duration::from_millis(4200);
+const MAX_STREAM: usize = 8 * STREAM * 10;
+
+fn kind(type_id: u8) -> &'static str {
+    match type_id {
+        1 => "camera",
+        2 => "screen",
+        _ => "off",
+    }
+}
+fn size(udp: bool) -> usize {
+    if udp {
+        DATAGRAM
+    } else {
+        STREAM
+    }
+}
+
+struct Picture {
+    meta: Option<Format>,
+    seq: u64,
+    kind: u8,
+    rotation: u8,
+    at: Instant,
+    bytes: Vec<u8>,
+}
+impl Picture {
+    fn fragment(&self, index: usize, udp: bool) -> Vec<u8> {
+        let stride = size(udp);
+        let start = index * stride;
+        let end = (start + stride).min(self.bytes.len());
+        let mut data = Vec::with_capacity(HEADER + end - start);
+        data.extend_from_slice(&self.seq.to_be_bytes());
+        data.extend_from_slice(&(self.bytes.len() as u32).to_be_bytes());
+        data.extend_from_slice(&(index as u16).to_be_bytes());
+        data.push(self.kind);
+        data.push(self.rotation);
+        if let Some(meta) = self.meta {
+            meta.write(&mut data);
+        }
+        data.extend_from_slice(&self.bytes[start..end]);
+        data
+    }
+}
+struct Batch {
+    image: Picture,
+    udp: bool,
+    have: Vec<bool>,
+    left: usize,
+}
+#[derive(Default)]
+struct Rx {
+    expected: Option<Codec>,
+    format: Option<Format>,
+    floor: u64,
+    batch: Option<Batch>,
+    // A render poll consumes one frame. Preserve the next two references
+    // across coalesced reads without accumulating an unbounded playout delay.
+    ready: VecDeque<(Picture, Format)>,
+    last: Option<Instant>,
+    source: u8,
+    rotation: u8,
+    need: bool,
+    good: u32,
+    lost: u32,
+    reported: Option<Instant>,
+}
+impl Rx {
+    fn loss(&mut self, n: u32) {
+        self.lost = self.lost.saturating_add(n).min(10000);
+        self.need = true;
+    }
+    fn discard(&mut self) {
+        if let Some(b) = self.batch.take() {
+            self.floor = b.image.seq;
+            self.loss(1);
+        }
+    }
+    fn off(&mut self, through: u64) {
+        // A delayed UDP packet must not restore a stopped camera. A late barrier for an old
+        // camera must not clear a newer screen share which arrived faster over UDP.
+        if through < self.floor {
+            return;
+        }
+        if self.batch.as_ref().is_some_and(|b| b.image.seq <= through) {
+            self.batch = None;
+        }
+        self.floor = through;
+        self.ready.clear();
+        self.source = 0;
+        self.format = None;
+        self.last = None;
+        self.need = false;
+    }
+    fn hold(&mut self, data: &[u8]) {
+        // Only the currently offered source can be kept alive. Never
+        // reopen a closed viewer or accept a delayed hold after OFF.
+        if data.len() != 9 || self.source == 0 || data[0] != self.source {
+            return;
+        }
+        let through = u64::from_be_bytes(data[1..].try_into().unwrap());
+        if through < self.floor || self.batch.as_ref().is_some_and(|b| b.image.seq > through) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        self.need = true;
+        self.ready.clear();
+    }
+    fn expire(&mut self) {
+        if self.batch.as_ref().is_some_and(|b| b.image.at.elapsed() >= DEADLINE) {
+            self.discard();
+        }
+        if self.ready.front().is_some_and(|(image, _)| image.at.elapsed() >= DEADLINE) {
+            self.ready.clear();
+            self.need = true;
+        }
+        if self.last.is_some_and(|t| t.elapsed() > IDLE) {
+            self.source = 0;
+            self.last = None;
+            self.loss(1);
+        }
+    }
+    fn receive(&mut self, data: &[u8], udp: bool) {
+        let stride = size(udp);
+        let header = HEADER + if self.expected.is_some() { 5 } else { 0 };
+        if !(header + 1..=header + stride).contains(&data.len()) {
+            return;
+        }
+        let meta = match self.expected {
+            None => None,
+            Some(codec) => {
+                let Some(m) = Format::read(&data[HEADER..header], codec) else { return };
+                Some(m)
+            }
+        };
+        let seq = u64::from_be_bytes(data[..8].try_into().unwrap());
+        let total = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
+        let index = u16::from_be_bytes(data[12..14].try_into().unwrap()) as usize;
+        let (kind, rotation) = (data[14], data[15]);
+        let start = index * stride;
+        if !(1..=MAX).contains(&total)
+            || (!udp && total > MAX_STREAM)
+            || !(1..=2).contains(&kind)
+            || rotation > 3
+            || start >= total
+            || data.len() - header != (total - start).min(stride)
+            || seq == u64::MAX
+        {
+            return;
+        }
+        self.expire();
+        if seq <= self.floor || self.batch.as_ref().is_some_and(|b| b.image.seq > seq) {
+            return;
+        }
+        if self.batch.as_ref().is_some_and(|b| b.image.seq < seq) {
+            self.discard();
+        }
+        if self.batch.is_none() {
+            if seq > self.floor + 1 {
+                self.loss((seq - self.floor - 1).min(64) as u32);
+            }
+            let n = total.div_ceil(stride);
+            let image = Picture { meta, seq, kind, rotation, at: Instant::now(), bytes: vec![0; total] };
+            self.batch = Some(Batch { image, udp, have: vec![false; n], left: n });
+        }
+        let b = self.batch.as_mut().unwrap();
+        if b.udp != udp
+            || b.image.meta != meta
+            || b.image.kind != kind
+            || b.image.rotation != rotation
+            || total != b.image.bytes.len()
+        {
+            self.discard();
+            return;
+        }
+        let target = &mut b.image.bytes[start..start + data.len() - header];
+        if b.have[index] {
+            if target != &data[header..] {
+                self.discard();
+            }
+            return;
+        }
+        target.copy_from_slice(&data[header..]);
+        b.have[index] = true;
+        b.left -= 1;
+        if b.left != 0 {
+            return;
+        }
+        let image = self.batch.take().unwrap().image;
+        self.floor = seq;
+        let Some(format) = Format::validate(self.expected.unwrap_or(Codec::Avc), &image.bytes, self.format)
+            .filter(|f| image.meta.is_none_or(|m| m == *f))
+        else {
+            self.loss(1);
+            return;
+        };
+        // A complete, validated picture crossed the link. Decoder dependency
+        // repair is separate from packet loss: one missing frame must not
+        // turn every subsequent delta into another congestion signal.
+        self.good = self.good.saturating_add(1).min(10000);
+        if format.key {
+            // A new random-access frame supersedes the whole pending chain.
+            self.ready.clear();
+        } else if self.need || kind != self.source || self.ready.len() >= 3 {
+            self.need = true;
+            return;
+        }
+        self.need = false;
+        self.format = Some(format);
+        self.source = kind;
+        self.rotation = rotation;
+        self.last = Some(Instant::now());
+        self.ready.push_back((image, format));
+    }
+    fn drain(&mut self, v: &Value, out: &mut Value) {
+        self.expire();
+        if v["video_request_idr"] == true && !self.ready.front().is_some_and(|(_, f)| f.key) {
+            self.need = true;
+            self.ready.clear();
+        }
+        out["video_kind"] = json!(kind(self.source));
+        out["video_rotation"] = json!(u16::from(self.rotation) * 90);
+        if let Some((image, format)) = self.ready.pop_front() {
+            out["video_rotation"] = json!(u16::from(image.rotation) * 90);
+            out["video_codec"] = json!(format.codec.name());
+            out["video_key"] = json!(format.key);
+            out["video_width"] = json!(format.width);
+            out["video_height"] = json!(format.height);
+            out["video"] = json!(STANDARD.encode(image.bytes));
+        }
+    }
+    fn report(&mut self) -> Option<[u8; 3]> {
+        let delay = Duration::from_millis(if self.need { 250 } else { 800 });
+        if self.reported.is_some_and(|t| t.elapsed() < delay) {
+            return None;
+        }
+        self.reported = Some(Instant::now());
+        let total = self.good + self.lost;
+        let loss = (100 * self.lost).checked_div(total).unwrap_or(255) as u8;
+        self.good = 0;
+        self.lost = 0;
+        // A local backlog or an explicit refresh request must neither reduce
+        // bandwidth nor count towards a rate increase before recovery.
+        Some([1, if self.need && loss == 0 { 255 } else { loss }, u8::from(self.need)])
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Video {
+    local: Option<Caps>,
+    remote: Option<Caps>,
+    tx: Tx,
+    rx: Rx,
+    receive_codec: Option<Codec>,
+    barrier: Option<u64>,
+    radio: bool,
+    constrained: bool,
+    held: Option<Instant>,
+    endpoint: focus::Endpoint,
+    gallery: gallery::Gallery,
+}
+impl Video {
+    // Selection and label frames can arrive before the first video poll.
+    pub(super) fn begin_guest(&mut self) {
+        self.endpoint.guest = true;
+    }
+
+    pub(super) fn hold_notice(&mut self) -> Option<Vec<u8>> {
+        if self.tx.source == 0 || !self.tx.rate.paused() {
+            self.held = None;
+            return None;
+        }
+        if self.held.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return None;
+        }
+        self.held = Some(Instant::now());
+        let mut data = vec![self.tx.source];
+        data.extend_from_slice(&self.tx.seq.to_be_bytes());
+        Some(data)
+    }
+
+    pub(super) fn switch_to_stream(&mut self) {
+        // Keep the call, publisher and monotonic sequence. Drop incomplete
+        // UDP fragments and request a new key at a conservative stream rate.
+        self.tx.reset();
+        self.tx.rate.tile_budget(256);
+        self.tx.need = self.tx.source != 0;
+    }
+
+    pub(super) fn audio_pressure(&mut self, loss: u8) {
+        if self.tx.source != 0 {
+            self.tx.rate.voice(Instant::now(), loss);
+        }
+    }
+    fn select(&mut self) {
+        let pair = self.local.zip(self.remote).filter(|_| self.tx.ready());
+        let send = pair.and_then(|(me, them)| me.select(them));
+        let recv = pair.and_then(|(me, them)| them.select(me));
+        let v2 = pair.is_some_and(|(me, them)| me.v2 && them.v2);
+        if self.tx.selected != send || self.tx.wire_v2 != v2 {
+            if self.tx.source != 0 {
+                self.barrier = Some(self.tx.seq);
+            }
+            self.tx.source = 0;
+            self.tx.reset();
+            self.tx.format = None;
+            self.tx.need = send.is_some();
+            self.tx.selected = send;
+        }
+        if self.receive_codec != recv || self.tx.wire_v2 != v2 {
+            self.rx.discard();
+            self.rx.off(self.rx.floor);
+            self.rx.expected = recv.filter(|_| v2);
+            self.rx.reported = None;
+            self.receive_codec = recv;
+        }
+        self.tx.wire_v2 = v2;
+        self.tx.local_v2 = self.local.is_some_and(|c| c.v2);
+    }
+    pub fn receive(&mut self, step: u8, data: &[u8], udp: bool) {
+        match step {
+            TILE | 28 | 29 => self.gallery_receive(step, data, udp),
+            FRAME | FRAME2
+                if self.receive_codec.is_some() && self.tx.ready() && (step == FRAME2) == self.tx.wire_v2 =>
+            {
+                if self.endpoint.allow(data) {
+                    self.rx.receive(data, udp)
+                }
+            }
+            REPORT | REPORT2 if !udp => {
+                let (caps, feedback) = match (step, data) {
+                    (REPORT, [0]) => (None, [0, 0, 0]),
+                    (REPORT, [1, loss, need]) => (Some(Caps::LEGACY), [1, *loss, *need]),
+                    (REPORT2, [2, loss, need, enc, dec]) if *enc <= 7 && *dec <= 7 => {
+                        (Some(Caps { enc: *enc, dec: *dec, v2: true }), [1, *loss, *need])
+                    }
+                    _ => return,
+                };
+                if (feedback[1] > 100 && feedback[1] != 255) || feedback[2] > 1 {
+                    return;
+                }
+                if self.remote != caps {
+                    self.tx.peer = None;
+                    self.rx.reported = None;
+                }
+                self.remote = caps;
+                if caps.is_some() {
+                    self.tx.feedback(&feedback);
+                } else {
+                    self.tx.feedback(&[0]);
+                }
+                self.select();
+            }
+            HOLD if !udp => self.rx.hold(data),
+            OFF if !udp && data.len() == 8 => self.rx.off(u64::from_be_bytes(data.try_into().unwrap())),
+            _ => {}
+        }
+    }
+    fn poll(&mut self, v: &Value, out: &mut Value, udp: bool, mut send: impl FnMut(bool, u8, Vec<u8>) -> bool) {
+        if let Some(enabled) = v["video_ready"].as_bool() {
+            // A covered client may keep polling while a permission dialog is visible.
+            // Sparse polls never downgrade an already advertised capability set.
+            let local = enabled.then(|| {
+                let caps = Caps::local(v);
+                if caps.v2 {
+                    caps
+                } else {
+                    self.local.unwrap_or(caps)
+                }
+            });
+            if self.local != local {
+                self.rx.reported = None;
+                if local.is_none() {
+                    send(false, REPORT, vec![0]);
+                }
+                self.local = local;
+            }
+        }
+        self.select();
+        let Self { rx, tx, .. } = self;
+        if let Some(seq) = self.barrier.take() {
+            send(false, OFF, seq.to_be_bytes().to_vec());
+        }
+        out["video_ready"] = json!(tx.selected.is_some() || self.receive_codec.is_some());
+        out["video_send_codec"] = json!(tx.selected.map_or("", Codec::name));
+        out["video_receive_codec"] = json!(self.receive_codec.map_or("", Codec::name));
+        out["video_kbps"] = json!(if self.radio { tx.kbps(false).min(256) } else { tx.kbps(udp) });
+        let Some(local) = self.local else {
+            out["video_paused"] = json!(false);
+            out["video_probing"] = json!(false);
+            out["video_kind"] = json!("off");
+            return;
+        };
+        if !self.endpoint.host {
+            rx.drain(v, out);
+        }
+        if !udp {
+            let active = tx.source != 0 || matches!(v["video_kind"].as_str(), Some("camera" | "screen"));
+            tx.rate.stream(self.radio, self.constrained, active);
+        }
+        if let Some(through) = tx.input(v, udp) {
+            send(false, OFF, through.to_be_bytes().to_vec());
+        }
+        if let Some([_, loss, key]) = rx.report() {
+            // A v2 endpoint sends only v2 until an actual v1 report arrives.
+            if local.v2 && self.remote != Some(Caps::LEGACY) {
+                send(false, REPORT2, vec![2, loss, key, local.enc, local.dec]);
+            } else if local.dec & 1 != 0 {
+                send(false, REPORT, vec![1, loss, key]);
+            } else {
+                send(false, REPORT, vec![0]);
+            }
+        }
+        let step = if tx.wire_v2 { FRAME2 } else { FRAME };
+        tx.pump(|direct, bytes| send(direct, step, bytes));
+        out["video_paused"] = json!(tx.rate.paused());
+        out["video_probing"] = json!(tx.rate.probing());
+        out["video_request_idr"] = json!(tx.need && tx.selected.is_some() && !tx.rate.paused());
+        out["video_kbps"] = json!(if self.radio { tx.kbps(false).min(256) } else { tx.kbps(udp) });
+    }
+}
+impl State {
+    // Called after the audio packet, only for the active owner's poll with the matching call id.
+    pub(super) fn video_poll(&mut self, v: &Value, out: &mut Value) {
+        let Some(mut call) = self.calls.current.take() else { return };
+        if call.phase == Phase::Active {
+            if call.guest.is_some() && !call.group_media {
+                let mut legacy = v.clone();
+                legacy["video_encoders"] = json!([]);
+                legacy["video_kind"] = json!("off");
+                self.leg_video(&mut call, &legacy, out);
+            } else {
+                if call.guest.is_some() {
+                    let ep = &mut call.video.endpoint;
+                    if !ep.guest {
+                        *ep = focus::Endpoint::default();
+                        ep.guest = true;
+                    }
+                    if !ep.sent_alias && call.video.tx.ready() {
+                        ep.sent_alias = true;
+                        let name = focus::clean(&self.profile_facts().name.unwrap_or_default());
+                        if !name.is_empty() {
+                            self.video_control(&mut call, focus::ALIAS, name.into_bytes());
+                        }
+                    }
+                    if let Some(request) = call.video.endpoint.request(v) {
+                        self.video_control(&mut call, focus::focus_step(), request);
+                    }
+                }
+                self.leg_video(&mut call, v, out);
+                if call.guest.is_some() {
+                    call.video.endpoint.display(out);
+                    if let Some(data) = call.video.gallery_poll(v, out) {
+                        self.video_control(&mut call, gallery::SUBSCRIBE, data);
+                    }
+                }
+            }
+        }
+        self.calls.current = Some(call);
+    }
+
+    pub(super) fn leg_video(&mut self, call: &mut Call, v: &Value, out: &mut Value) {
+        let udp = call.udp.as_ref().is_some_and(udp::Path::ready);
+        let mut video = std::mem::take(&mut call.video);
+        video.radio = call.route == "bluetooth";
+        video.constrained = call.media.as_ref().is_some_and(|m| m.constrained());
+        video.poll(v, out, udp, |direct, step, bytes| {
+            if direct {
+                call.udp.as_mut().is_some_and(|path| path.video(&bytes, step == FRAME2))
+            } else {
+                self.video_control(call, step, bytes)
+            }
+        });
+        if !call.conference {
+            if let Some(data) = video.hold_notice() {
+                self.video_control(call, HOLD, data);
+            }
+        }
+        call.video = video;
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod negotiation;
+
+impl Video {
+    pub(super) fn local_masks(v: &Value) -> (u8, u8) {
+        let caps = Caps::local(v);
+        (caps.enc, caps.dec)
+    }
+
+    pub(super) fn conference_input(&mut self) -> Option<(u8, u8, Value)> {
+        self.rx.expire();
+        let codec = self.receive_codec.filter(|_| self.tx.ready() && self.rx.source != 0)?;
+        let mut frame = json!({});
+        self.rx.drain(&Value::Null, &mut frame);
+        Some((self.rx.source, codec as u8, frame))
+    }
+    pub(super) fn key_for_viewer(&mut self) {
+        self.rx.need = true;
+    }
+
+    pub(super) fn conference_encoders(&self) -> u8 {
+        self.remote.filter(|_| self.tx.ready()).map_or(0, |c| c.enc)
+    }
+    pub(super) fn conference_decoders(&self) -> Option<u8> {
+        self.remote.filter(|c| self.tx.ready() && c.dec != 0).map(|c| c.dec)
+    }
+}

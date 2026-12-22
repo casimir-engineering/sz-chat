@@ -1,0 +1,131 @@
+package org.telegram.friends
+
+import app.shenzhen.friends.embed.SZFriends
+import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+fun JSONObject.string(key: String) = opt(key) as? String ?: ""
+
+fun JSONObject.entries(key: String): List<JSONObject> {
+    val rows = optJSONArray(key) ?: return emptyList()
+    return (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+}
+
+fun dialogs(snapshot: JSONObject?, search: String?): List<JSONObject> =
+    snapshot?.entries("rows").orEmpty().filter {
+        it.string("conversation_id").isNotEmpty() && (search.isNullOrBlank() ||
+            it.string("title").contains(search, true) || it.string("subtitle").contains(search, true))
+    }.distinctBy { it.string("conversation_id") }
+
+// Retry the same send with the original idempotency token, including after losing its reply.
+class Draft(
+    val text: String = "",
+    val files: List<File> = emptyList(),
+    val token: String = UUID.randomUUID().toString(),
+    // Immutable local submissions, oldest first. Never sent as part of
+    // another message. They survive navigation until the helper confirms.
+    internal val pending: List<Draft> = emptyList(),
+) {
+    // Persist the exact wire text including the quote, so a restored retry never
+    // changes either its payload or its idempotency token.
+    internal val reply = splitReply(text)
+    val body get() = reply?.body ?: text
+    val empty get() = body.isBlank() && files.isEmpty()
+
+    internal val blank get() = text.isEmpty() && files.isEmpty()
+    fun withBody(value: String) = if (value == body) this else Draft(replyText(reply?.quote, value), files, pending = pending)
+    fun replyingTo(value: String?) = Draft(replyText(value, body), files, pending = pending)
+    internal fun withFiles(next: List<File>) = Draft(text, next, pending = pending)
+
+    internal fun submit(): Draft {
+        if (empty) return this
+        val message = if (pending.isEmpty()) this else Draft(text, files, token)
+        return Draft(pending = pending + message)
+    }
+
+    internal fun accepted(message: Draft): Draft =
+        if (pending.firstOrNull() !== message) this else Draft(text, files, token, pending.drop(1))
+
+    internal fun recover(): Draft = if (blank && pending.size == 1) pending.single() else this
+
+    fun fields(id: String): JSONObject {
+        require(id.isNotBlank() && !empty)
+        return JSONObject().put("conversation_id", id).put("client_token", token).apply {
+            if (text.isNotBlank()) put("text", text)
+            if (files.isNotEmpty()) put(if (text.isBlank()) "files" else "attachments", JSONArray().apply {
+                files.forEach { put(JSONObject().put("path", it.absolutePath).put("display_name", it.name)) }
+            })
+        }
+    }
+
+    suspend fun send(id: String) {
+        check(SZFriends.role() == "standalone") { "Sending requires the local Friends account." }
+        val fields = fields(id)
+        FriendsHost.call(if (text.isBlank()) "send_files" else "send_message", fields)
+    }
+}
+
+suspend fun watchChat(id: String, highlight: String?, update: (String, JSONObject) -> Unit) {
+    val fields = JSONObject().put("conversation_id", id)
+    // Acquisition and release must both finish even if Back races the open reply.
+    val sub = withContext(NonCancellable) {
+        val open = JSONObject(fields.toString())
+        if (!highlight.isNullOrBlank()) open.put("message_id", highlight)
+        val result = FriendsHost.request(FriendsHost.HOST, "open_conversation", open)
+        val subscription = result.reply.optJSONObject("result")?.string("subscription")
+        check(!subscription.isNullOrBlank()) { "This conversation isn’t available." }
+        fun snapshot(frame: JSONObject) {
+            frame.optJSONObject("data")?.takeIf { it.string("conversation_id") == id }?.let { update(subscription, it) }
+        }
+        result.snapshot?.let(::snapshot)
+        FriendsHost.watch(subscription, ::snapshot)
+        subscription
+    }
+    try {
+        if ("notifications" in FriendsHost.helperCapabilities()) FriendsHost.call("set_focus", fields)
+        awaitCancellation()
+    } finally {
+        withContext(NonCancellable) {
+            FriendsHost.unwatch(sub)
+            runCatching { FriendsHost.call("unsubscribe", JSONObject().put("subscription", sub)) }
+            if ("notifications" in FriendsHost.helperCapabilities()) {
+                runCatching { FriendsHost.call("set_focus", JSONObject().put("conversation_id", JSONObject.NULL)) }
+            }
+        }
+    }
+}
+
+suspend fun attachments(): List<File> {
+    val folder = FriendsHost.newOutgoingFolder()
+    val response = suspendCancellableCoroutine<String?> { continuation ->
+        SZFriends.command("pickFiles", JSONObject().put("folder", folder.absolutePath)) { answer, error ->
+            if (error != null) continuation.resumeWithException(IllegalStateException(error))
+            else continuation.resume(answer)
+        }
+    }
+    return withContext(Dispatchers.IO) {
+        val files = stagedFiles(folder, response)
+        if (files.isEmpty()) folder.deleteRecursively()
+        files
+    }
+}
+
+fun stagedFiles(folder: File, response: String?): List<File> {
+    if (response.isNullOrBlank()) return emptyList()
+    val array = runCatching { JSONArray(response) }.getOrNull() ?: JSONObject(response).optJSONArray("files")
+        ?: return emptyList()
+    return (0 until array.length()).mapNotNull { index ->
+        val file = File(array.optJSONObject(index)?.string("path") ?: return@mapNotNull null).canonicalFile
+        file.takeIf { it.parentFile?.parentFile == folder.canonicalFile && it.isFile }
+    }.distinct()
+}

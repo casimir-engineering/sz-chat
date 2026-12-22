@@ -1,0 +1,19 @@
+[package]
+name = "szfriends-mailbox-crypto"
+description = "Versioned multi-device encryption for Shenzhen Friends offline delivery"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.87"
+publish.workspace = true
+
+[dependencies]
+szfriends-identity.workspace = true
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "getrandom", "mlkem", "x25519", "chacha"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+hkdf = "0.12"
+sha2.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

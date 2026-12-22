@@ -1,0 +1,29 @@
+[package]
+name = "szchat-helper"
+version = "0.5.0"
+edition = "2021"
+publish = false
+
+[features]
+device-qa = ["szfriends-helper/testing"]
+default = ["online"]
+online = [
+    "szfriends-helper/online",
+    "szfriends-helper/quic",
+    "szfriends-helper/bluetooth",
+    "szfriends-helper/resume-macos-bluetooth",
+]
+
+[dependencies]
+szfriends-contract = { path = "../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-contract" }
+szfriends-identity = { path = "../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-identity" }
+szfriends-helper = { path = "../../../stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper", default-features = false }
+
+[patch.crates-io]
+iroh = { path = "../../../stack/apps/pdf/portable/friends/core-rs/vendor/iroh" }
+noq-proto = { path = "../../../stack/apps/pdf/portable/friends/core-rs/vendor/noq-proto" }
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+strip = "symbols"
