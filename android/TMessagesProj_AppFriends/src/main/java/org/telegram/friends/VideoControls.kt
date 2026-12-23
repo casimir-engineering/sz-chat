@@ -148,7 +148,7 @@ internal fun VideoTexture(
                 override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean { attach(null); return true }
                 override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
                     // Only remote textures. Ignore redraws of the same buffer.
-                    if (remote == Source.Off || texture.isReleased) return
+                    if (!BuildConfig.DEBUG || remote == Source.Off || texture.isReleased) return
                     val next = texture.timestamp
                     if (next <= 0 || next == timestamp) return
                     timestamp = next

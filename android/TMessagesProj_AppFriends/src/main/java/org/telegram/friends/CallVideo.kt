@@ -421,8 +421,10 @@ internal class CallVideo(
                     it.byteCount <= plan.pictureLimit
             }?.let {
                 it.put(fields)
-                txBytes += it.byteCount
-                txSize = "${it.width}x${it.height}"
+                if (BuildConfig.DEBUG) {
+                    txBytes += it.byteCount
+                    txSize = "${it.width}x${it.height}"
+                }
                 if (source == Source.Camera) {
                     lastCameraFrame = now
                     cameraSending = true
@@ -431,7 +433,7 @@ internal class CallVideo(
             }
         }
         if (cameraSending && now - lastCameraFrame >= STALE_VIDEO_MS) cameraSending = false
-        if (source != Source.Off) {
+        if (BuildConfig.DEBUG && source != Source.Off) {
             // Frames submitted for transport, before network adaptation.
             if (txStart == 0L) txStart = now
             if (fields.has("video")) txFrames++
@@ -544,21 +546,23 @@ internal class CallVideo(
 
     private fun receivePicture(fields: JSONObject, receiving: Coding) {
         if (fields.string("video").isEmpty()) return
-        rxPackets++
         val player = decoder
         // Count admission separately from codec progress without storing or decoding hidden video.
         val packet = if (player != null) ReceivedFrame.from(fields, receiving) else null
-        if (player != null && packet == null) rxMetadataRejected++
         val startDecode = packet != null && decoding.compareAndSet(false, true)
-        if (startDecode) rxHandedToDecoder++
-        val now = SystemClock.elapsedRealtime()
-        if (rxLogAt == 0L || now - rxLogAt >= 2000) {
-            Log.i("SZChat.Calls", "video rx packets=$rxPackets metadataRejected=$rxMetadataRejected " +
-                "toDecoder=$rxHandedToDecoder codec=${receiving.tag} viewer=${player != null}")
-            rxLogAt = now
-            rxPackets = 0
-            rxMetadataRejected = 0
-            rxHandedToDecoder = 0
+        if (BuildConfig.DEBUG) {
+            rxPackets++
+            if (player != null && packet == null) rxMetadataRejected++
+            if (startDecode) rxHandedToDecoder++
+            val now = SystemClock.elapsedRealtime()
+            if (rxLogAt == 0L || now - rxLogAt >= 2000) {
+                Log.i("SZChat.Calls", "video rx packets=$rxPackets metadataRejected=$rxMetadataRejected " +
+                    "toDecoder=$rxHandedToDecoder codec=${receiving.tag} viewer=${player != null}")
+                rxLogAt = now
+                rxPackets = 0
+                rxMetadataRejected = 0
+                rxHandedToDecoder = 0
+            }
         }
         if (player == null || packet == null) return
         if (!startDecode) { skipped.set(true); requestKey.set(true); return }

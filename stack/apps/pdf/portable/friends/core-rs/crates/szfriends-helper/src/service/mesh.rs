@@ -67,7 +67,6 @@ pub(super) struct Relay {
 }
 impl Relay {
     pub fn load(store: &Store) -> Self {
-        super::message_info::install(store);
         let settings = match store
             .connection()
             .query_row("SELECT value FROM meta WHERE key=?1", [CONFIG], |r| r.get::<_, String>(0))
@@ -231,11 +230,6 @@ impl State {
         let next = self.mesh.settings.update(request).ok_or_else(|| IntentError::new("invalid_field"))?;
         let data = next.json();
         let tx = self.store.connection().unchecked_transaction().map_err(|_| IntentError::new("internal"))?;
-        if self.mesh.settings.debug && !next.debug {
-            tx.execute("DELETE FROM message_nodes", []).map_err(|_| IntentError::new("internal"))?;
-            tx.execute("UPDATE message_routes SET nodes=NULL WHERE nodes IS NOT NULL", [])
-                .map_err(|_| IntentError::new("internal"))?;
-        }
         tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES (?1,?2)", [CONFIG, &data.to_string()])
             .map_err(|_| IntentError::new("internal"))?;
         tx.commit().map_err(|_| IntentError::new("internal"))?;

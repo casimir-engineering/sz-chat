@@ -57,6 +57,11 @@ static EMBEDDED: OnceLock<Arc<Embedded>> = OnceLock::new();
 /// which the locating's Kotlin calls need); then `then` runs on that thread.
 fn ensure(config: &str, half: Arc<JniHalf>, then: impl FnOnce(&Arc<Embedded>) + Send + 'static) -> bool {
     let Ok(config) = serde_json::from_str::<Config>(config) else { return false };
+    // Both normal launches and background restores go through this point.
+    // Disable output before starting any worker or locating the profile.
+    if config.link_scheme == "szmessenger" || config.app_name == "SZ Chat" {
+        szfriends_helper::log::disable_diagnostics();
+    }
     let mut first = false;
     let embedded = EMBEDDED.get_or_init(|| {
         first = true;

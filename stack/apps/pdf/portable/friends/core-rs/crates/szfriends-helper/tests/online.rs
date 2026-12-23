@@ -55,8 +55,8 @@ fn pair(label: &str, relayed: bool) {
             let facts=client.send("message_info",json!({"conversation_id":conversation,"message_id":message["item_id"]}));
             assert_eq!(facts["route"],expected,"{facts}");
             let hops=facts["hops"].as_u64().unwrap();
-            assert_eq!(facts["nodes"].as_array().unwrap().len(),hops as usize+1);
-            if relayed {assert!(hops>=2);assert_eq!(facts["nodes"][1]["info"],"TURN");}
+            assert_eq!(facts,json!({"route":expected,"hops":hops}));
+            if relayed {assert!(hops>=2);}
             else {assert_eq!(hops,1);}
         }
         assert_eq!(route["carried"], json!([expected]));

@@ -40,6 +40,8 @@ fn main() -> ExitCode {
         eprintln!("SZ Chat requires a private profile directory.");
         return ExitCode::from(64);
     };
+    #[cfg(not(feature = "device-qa"))]
+    szfriends_helper::log::disable_diagnostics();
     // The shared service treats SZFRIENDS_STATE_DIR as a switch for test adapters.
     for (key, _) in env::vars_os() {
         if key.to_string_lossy().starts_with("SZFRIENDS_") {

@@ -188,7 +188,7 @@ int checkHistory(const QString &phone, const QString &group) {
 	auto edit = window.findChild<QPlainTextEdit*>("composer");
 	const auto results = window.findChild<QScrollArea*>("matches");
 	if (!field || !edit || !results) qFatal("Chat search controls missing");
-	const auto checkInfo = [&](QString body, bool debug) {
+	const auto checkInfo = [&](QString body, bool forwarded, bool debug) {
 		await([&] { return rendered(window, "incoming", body); }, "incoming routed message");
 		const auto history = window.findChild<QScrollArea*>("history");
 		auto card = static_cast<QWidget*>(nullptr);
@@ -208,13 +208,19 @@ int checkHistory(const QString &phone, const QString &group) {
 		menu->close();
 		await([&] { return visible("closeInfo"); }, "visible route dialog");
 		const auto route = window.findChild<QLabel*>("messageRoute");
+		const auto title = window.findChild<QLabel*>("messageRouteTitle");
 		const auto hops = window.findChild<QLabel*>("messageHops");
+		const auto privacy = window.findChild<QLabel*>("messageInfoPrivacy");
 		const auto nodes = window.findChild<QPlainTextEdit*>("messageNodes");
-		if (!route || route->text() != "Local network" || !hops || hops->text() != "1") {
+		const auto more = window.findChild<QAbstractButton*>("moreNodes");
+		const auto previous = window.findChild<QAbstractButton*>("previousNodes");
+		const auto routeLabel = forwarded ? QString("Final link") : QString("Route");
+		if (!route || route->text() != "Local network" || !hops || hops->text() != "1"
+				|| !title || title->text() != routeLabel || nodes || more || previous) {
 			qFatal("Incorrect route or hops");
 		}
-		if (debug ? (!nodes || nodes->toPlainText().isEmpty()) : nodes != nullptr) {
-			qFatal("Debug mode did not control node details");
+		if (debug ? (!privacy || privacy->text() != "Node identities and addresses aren’t saved or shared by diagnostics.") : privacy != nullptr) {
+			qFatal("Debug privacy note is incorrect");
 		}
 		press("closeInfo");
 		await([&] { return !window.findChild<QDialog*>("messageInfo"); }, "closed message info");
@@ -229,7 +235,7 @@ int checkHistory(const QString &phone, const QString &group) {
 			await([&] { return window.isActiveWindow(); }, "group window active");
 			await([&] { return unread == 0; }, "focused group marks visible history read");
 		}
-		checkInfo(prefix + "path", true);
+		checkInfo(prefix + "path", false, true);
 		window.reopen();
 		edit->setPlainText(prefix + "draft");
 		press("findMessages");
@@ -391,9 +397,9 @@ int checkHistory(const QString &phone, const QString &group) {
 	await([&] { return !popup(); }, "close settings");
 	chats->clear();
 	press("chat-" + phone);
-	checkInfo("Direct path", false);
+	checkInfo("Direct path", false, false);
 	press("group-" + group);
-	checkInfo("Group path", false);
+	checkInfo("Group path", false, false);
 	report({ { "stage", "message_info_and_group_read" }, { "success", true } });
 	const auto stale = receive;
 	auto cancelled = 0;

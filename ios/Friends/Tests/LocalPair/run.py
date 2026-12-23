@@ -26,7 +26,8 @@ def build(out):
     for folder in ["Generated", "Sources", "UITests"]:
         shutil.copytree(ROOT / folder, out / folder)
     (out / "Bridge").symlink_to(ROOT / "Bridge")
-    shutil.copy(HERE / "Pair.swift", out / "Sources")
+    for source in ["Pair.swift", "Delivery.swift"]:
+        shutil.copy(HERE / source, out / "Sources")
     service = "_sz" + secrets.token_hex(5) + "._tcp"
     for name in ["project.yml", "Simulator.entitlements"]:
         text = (ROOT / name).read_text().replace("app.shenzhen.messenger", APP)
@@ -118,6 +119,7 @@ def pair(a, b):
 
 def check(a, b):
     pair(a, b)
+    expected = {"route": "Local network", "hops": 1, "forwarded": False}
     b.send("quiet")
     for source, destination in [(a, b), (b, a)]:
         text = "PairTest-" + secrets.token_hex(8)
@@ -125,13 +127,13 @@ def check(a, b):
         destination.wait(lambda s: text in s["messages"])
         for peer in [source, destination]:
             path = peer.send("info", text)
-            if path != {"route": "lan", "hops": 1, "nodes": 2, "addresses": 2}:
+            if path != expected:
                 raise RuntimeError(f"Unexpected LAN delivery facts {path}")
     for peer in [a, b]:
         peer.send("debug", "no")
         path = peer.send("info", text)
-        if path != {"route": "lan", "hops": 1, "nodes": 0, "addresses": 0}:
-            raise RuntimeError("Debug details were retained or delivery facts were lost")
+        if path != expected:
+            raise RuntimeError("Changing Debug mode altered the private route facts")
     if b.send("alerts")["alerts"] != 0:
         raise RuntimeError("A focused conversation produced an alert")
     b.send("close")
@@ -178,16 +180,13 @@ def group_check(owner, author, reader):
     reader.send("room")
     reader.wait(lambda s: text in s["messages"])
     received = reader.send("info", text)
-    expected = {"route": "lan", "prior": "lan", "hops": 2, "addresses": 3, "nodes": 3,
-                "nodesInOrder": [author.name, owner.name, "You"], "author": True,
-                "display": "Local network → Local network"}
+    expected = {"route": "Local network", "hops": -1, "forwarded": True}
     if received != expected:
-        raise RuntimeError(f"Wrong forwarded path {received}")
+        raise RuntimeError(f"Unexpected forwarded delivery facts {received}")
     reader.send("debug", "no")
-    private = reader.send("info", text)
-    if private["nodes"] or private["hops"] != 2 or private["display"] != expected["display"]:
-        raise RuntimeError(f"Unexpected group debug disclosure or route loss {private}")
-    print("Creator-forwarded signed post verified, 2 hops, 3 ordered nodes, encrypted alert cursor, debug erasure")
+    if reader.send("info", text) != expected:
+        raise RuntimeError("Changing Debug mode altered forwarded delivery facts")
+    print("Creator-forwarded signed post verified, final link only, encrypted alert cursor, debug privacy")
 
 
 def main():

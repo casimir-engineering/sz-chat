@@ -94,7 +94,7 @@ impl Mailbox {
                                 if !targets.is_empty() {
                                     self.prompt(2.1);
                                 }
-                                state.record_group_path(before, Some(self.route(state, delivery.device, true)), &delivery.device, &content.frame);
+                                state.record_group_path(before, Some(self.route()), &delivery.device);
                                 state.group_changed(targets);
                                 state.notify_new_group_post(before);
                                 true
@@ -108,14 +108,14 @@ impl Mailbox {
                             return None;
                         }
                         if message(&mut state.store, &person, &content.frame, wire.clone())? {
-                            state.record_path(&person.conversation_id,&wire,self.route(state,delivery.device,true));
+                            state.record_path(&person.conversation_id,&wire,self.route());
                             state.changed();
                         }
                         true
                     }
                     FrameType::Offer => {
                         let transfer = offer(state, &person, &content.frame, &wire, &delivery.device)?;
-                        state.record_path(&person.conversation_id,&wire,self.route(state,delivery.device,true));
+                        state.record_path(&person.conversation_id,&wire,self.route());
                         if transfer.state == TransferState::WaitingForYou {
                             self.waiting.insert(id, wire);
                             return None;

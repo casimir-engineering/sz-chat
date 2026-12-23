@@ -105,7 +105,7 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             val debug = settings?.optJSONObject("mesh")?.opt("debug") as? Boolean
             if (debug != null && "mesh.relay" in FriendsHost.helperCapabilities()) {
                 val run = settingsAction()
-                Preference("Debug mode", debug, "Save node names and addresses on this device for Message info. Turning this off deletes saved node details.") {
+                Preference("Debug mode", debug, "Show a privacy note in Message info.") {
                     run("set_mesh", JSONObject().put("debug", it))
                 }
             }

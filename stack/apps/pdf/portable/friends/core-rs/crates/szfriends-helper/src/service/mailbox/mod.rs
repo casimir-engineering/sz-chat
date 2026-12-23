@@ -49,7 +49,6 @@ fn roster(store: &Store, root: &Key) -> Option<HashSet<Key>> {
 #[derive(Default)]
 pub(super) struct Mailbox {
     generation: Option<u64>,
-    host:String,
     registered: bool,
     wake: bool,
     wake_pending: bool,
@@ -86,18 +85,8 @@ impl State {
 }
 
 impl Mailbox {
-    fn route(&self,state:&State,device:Key,incoming:bool)->crate::service::message_info::Path {
-        let mut nodes=vec![];
-        if state.mesh.settings.debug {
-            let mut relay=json!({"name":self.host,"info":"Mailbox"});
-            if let Some(host)=state.online.as_ref().and_then(|o|o.list.entries.iter().find(|e|e.id==self.host)){
-                relay["address"]=json!(hex::encode(host.public_key));
-                relay["info"]=json!(format!("Mailbox · {}",host.region));
-            }
-            nodes=vec![state.path_node(&device),relay,state.path_node(&state.identity.public_key())];
-            if !incoming {nodes.reverse()}
-        }
-        crate::service::message_info::Path{route:"mailbox",hops:Some(2),nodes}
+    fn route(&self) -> crate::service::message_info::Path {
+        crate::service::message_info::Path { route: "mailbox", hops: Some(2) }
     }
     fn step(&mut self, state: &mut State, reply: Option<Value>) {
         let now = unix_now();
@@ -111,7 +100,7 @@ impl Mailbox {
                 if fs::create_dir_all(&dir).is_err() {
                     return;
                 }
-                *self = Self { host:host.to_string(),generation: r["generation"].as_u64(), wake: r["wake"] == true, dir, ..Self::default() };
+                *self = Self { generation: r["generation"].as_u64(), wake: r["wake"] == true, dir, ..Self::default() };
             } else {
                 let Some(req) = self.window.pending.front() else {
                     return;

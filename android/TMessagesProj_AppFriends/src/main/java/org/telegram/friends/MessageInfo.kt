@@ -10,16 +10,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
-private const val NODE_PAGE = 32
+internal const val DEBUG_PRIVACY_NOTE = "No identifying diagnostics are recorded or shared."
 
 internal data class MessageKey(val scope: HistoryScope, val id: String) {
-    fun request(offset: Int = 0) = JSONObject().put("message_id", id).apply {
-        require(offset >= 0 && offset % NODE_PAGE == 0)
-        put("offset", offset)
+    // These identifiers select a row in the embedded helper only. Debug mode
+    // never changes this lookup or causes any extra message query.
+    fun request() = JSONObject().put("message_id", id).apply {
         if (scope.group != null) put("group_id", scope.group)
         else put("conversation_id", requireNotNull(scope.direct))
     }
@@ -32,37 +33,46 @@ internal fun messageKey(scope: HistoryScope, item: JSONObject): MessageKey? {
     return if (id.isBlank()) null else MessageKey(scope, id)
 }
 
-internal data class RouteDetails(val route: String, val hops: Int?, val nodes: List<List<String>>,
-                                 val nextOffset: Int? = null) {
+/** Discard the helper response immediately. Only local labels and bounded
+ * integers can enter Compose state, regardless of the debug preference. */
+internal class RouteDetails private constructor(val title: String, val route: String, val hops: Int?) {
     companion object {
-        private fun label(route: String) = when (route) {
-            "bluetooth" -> "Bluetooth"
-            "lan" -> "Local network"
-            "p2p_wifi" -> "Wi-Fi Direct"
-            "internet" -> "Internet"
-            "relay" -> "Relay"
-            "mailbox" -> "Offline relay"
-            "mixed" -> "Multiple routes"
-            else -> "Unknown"
-        }
-
-        fun read(result: JSONObject, debug: Boolean, offset: Int = 0): RouteDetails {
-            val last = label(result.string("route"))
-            val prior = result.string("prior_route")
-            // The creator may use the same transport on both legs. Preserve
-            // both observations even when the two labels match.
-            val route = if (prior.isBlank()) last else "${label(prior)} → $last"
-            val hops = (result.opt("hops") as? Int)?.takeIf { it >= 0 }
-            val nodes = if (!debug) emptyList() else result.entries("nodes").mapNotNull { node ->
-                listOf("name", "address", "info").map { node.string(it) }.filter(String::isNotBlank)
-                    .takeIf { it.isNotEmpty() }
+        fun read(response: JSONObject): RouteDetails {
+            val (route, valid) = when (response.opt("route") as? String) {
+                "bluetooth" -> "Bluetooth" to 1..7
+                "lan" -> "Local network" to 1..1
+                "p2p_wifi" -> "Wi-Fi Direct" to 1..1
+                "internet" -> "Internet" to 1..1
+                "relay" -> "Relay" to 2..3
+                "mailbox" -> "Offline relay" to 2..2
+                "mixed" -> "Multiple routes" to 1..7
+                else -> "Unknown" to IntRange.EMPTY
             }
-            val next = (result.opt("next_offset") as? Int)?.takeIf {
-                debug && it > offset && it - offset == NODE_PAGE
+            // The presence of this legacy field means the count includes an
+            // earlier link. Never access the field's contents or that count.
+            if (response.has("prior_route") || response.opt("forwarded") == true)
+                return RouteDetails("Final link", route, null)
+            val hops = when (val value = response.opt("hops")) {
+                is Int -> value.takeIf { it in 1..7 }
+                is Long -> value.takeIf { it in 1L..7L }?.toInt()
+                else -> null
             }
-            return RouteDetails(route, hops, nodes, next)
+            return RouteDetails("Route", route, hops?.takeIf { it in valid })
         }
     }
+}
+
+@Composable
+private fun showPrivacyNote(): Boolean {
+    val ready by FriendsHost.ready.collectAsState()
+    val inbox by FriendsHost.list.collectAsState()
+    val owner = inbox?.optJSONObject("footer")?.string("friends_id").orEmpty()
+    var show by remember(owner, ready) { mutableStateOf(false) }
+    LaunchedEffect(owner, ready) {
+        if (ready && owner.isNotBlank() && SZFriends.role() == "standalone")
+            watchNativeView("settings", owner) { show = it.optJSONObject("mesh")?.opt("debug") == true }
+    }
+    return show
 }
 
 @Composable
@@ -72,50 +82,36 @@ internal fun messageInfoAction(scope: HistoryScope, item: JSONObject,
     val key = messageKey(scope, item) ?: return null
     var open by remember(key) { mutableStateOf(false) }
     if (open) {
-        val settings = nativeView("settings")
-        val debug = settings?.optJSONObject("mesh")?.opt("debug") == true
-        var offset by remember(key) { mutableIntStateOf(0) }
-        var result by remember(key) { mutableStateOf<JSONObject?>(null) }
-        var loaded by remember(key) { mutableIntStateOf(-1) }
+        val showNote = showPrivacyNote()
+        var details by remember(key) { mutableStateOf<RouteDetails?>(null) }
         var failed by remember(key) { mutableStateOf(false) }
         var retry by remember(key) { mutableIntStateOf(0) }
-        LaunchedEffect(key, offset, retry) {
+        LaunchedEffect(key, retry) {
             failed = false
-            val requested = offset
             try {
-                result = lookup(key.request(requested))
-                loaded = requested
+                check(SZFriends.role() == "standalone")
+                details = RouteDetails.read(lookup(key.request()))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                failed = true
             }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { failed = true }
         }
         AlertDialog(
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { open = false },
             title = { Text("Message info") },
             text = {
-                val details = result?.let { RouteDetails.read(it, debug, loaded) }
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (failed) {
                         Text("Message details unavailable.")
                         TextButton(onClick = { retry++ }) { Text("Retry") }
                     }
-                    if (details != null) {
-                        InfoRow("Route", details.route)
-                        InfoRow("Hops", details.hops?.toString() ?: "Unknown")
-                        if (debug && (loaded > 0 || details.nextOffset != null)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                val padding = PaddingValues(horizontal = 2.dp)
-                                if (loaded > 0) TextButton(contentPadding = padding, enabled = offset == loaded || failed,
-                                    onClick = { offset = loaded - NODE_PAGE }) { Text("Previous page") }
-                                details.nextOffset?.let { next ->
-                                    TextButton(contentPadding = padding, enabled = offset == loaded,
-                                        onClick = { offset = next }) { Text("More nodes") }
-                                }
-                            }
-                        }
-                        NodeList(loaded, details.nodes)
+                    details?.let { safe ->
+                        InfoRow(safe.title, safe.route)
+                        safe.hops?.let { InfoRow("Hops", it.toString()) }
                     }
+                    if (showNote) Text(DEBUG_PRIVACY_NOTE, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } }
@@ -129,21 +125,5 @@ private fun InfoRow(title: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(title, Modifier.padding(end = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Medium)
-    }
-}
-
-@Composable
-private fun NodeList(offset: Int, nodes: List<List<String>>) {
-    key(offset) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (node in nodes) {
-                HorizontalDivider(thickness = 0.5.dp)
-                Column {
-                    node.forEachIndexed { position, field ->
-                        Text(field, fontWeight = if (position == 0) FontWeight.Medium else FontWeight.Normal)
-                    }
-                }
-            }
-        }
     }
 }

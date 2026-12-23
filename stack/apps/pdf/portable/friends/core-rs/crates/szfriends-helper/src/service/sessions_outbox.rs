@@ -117,7 +117,7 @@ impl State {
                 if !self.sessions.map.get(&id)?.channel.groups() {
                     return None;
                 }
-                let frame = self.group_delivery_frame(entry)?;
+                let frame = self.store.group_frame(entry).ok()?;
                 if crate::service::groups::owner_frame(&frame) && !self.sessions.map.get(&id)?.channel.owner_groups() {
                     return None;
                 }
@@ -163,7 +163,7 @@ impl State {
             via_assistant: frame.integer(tag::VIA_ASSISTANT) == Some(1),
         };
         if let Ok(fresh)=self.store.insert_item(&item) {
-            if fresh {self.live_path(id,conversation,&wire,false);}
+            if fresh {self.live_path(id,conversation,&wire);}
             self.send_ack(id, &unhex(&wire).unwrap_or_default());
             self.changed();
         }
@@ -215,7 +215,7 @@ impl State {
         session.receipts.remove(&wire);
         let Some(entry) = entry else { return };
         if matches!(entry.kind, OutboxKind::Message | OutboxKind::Offer | OutboxKind::Group) {
-            if let Some(path) = self.session_path(carrier, true) {
+            if let Some(path) = self.session_path(carrier) {
                 self.record_sent_path(&entry, path);
             }
         }

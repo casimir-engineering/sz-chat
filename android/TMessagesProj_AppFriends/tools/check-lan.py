@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Run the signed Android preview on two or three new, silent API 35 szlan* emulators.
-No fixtures, mock calls, forwarded ports, test-only app code or private data.
+"""Run SZ Chat on two or three new, silent API 35 szlan* emulators.
+Media counters require a debug build. Other checks use the signed preview.
 Use English, 720x1600 at 300 dpi, virtual Wi-Fi and emulator -no-audio. Never clears an app."""
 import concurrent.futures
 import hashlib
@@ -13,7 +13,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 APP = "app.shenzhen.messenger"
-APK = Path(__file__).resolve().parents[1] / "build/outputs/apk/preview/SZMessenger-preview.apk"
+APKS = Path(__file__).resolve().parents[1] / "build/outputs/apk"
+APK = APKS / "preview/SZMessenger-preview.apk"
+DEBUG_APK = APKS / "debug/SZMessenger-debug.apk"
 ACTIVITY = APP + "/org.telegram.friends.MainActivity"
 
 
@@ -533,19 +535,21 @@ def handoff(a, b, c):
 
 if __name__ == "__main__":
     video_test = {"--gallery": gallery, "--auto-screen": automatic_screen}.get(sys.argv[1] if len(sys.argv) > 1 else "")
-    if video_test:
+    media_counters = bool(video_test) or sys.argv[1:2] == ["--video-metrics"]
+    apk = DEBUG_APK if media_counters else APK
+    if media_counters:
         del sys.argv[1]
     if len(sys.argv) not in ((4,) if video_test else (3, 4)) or len(set(sys.argv)) != len(sys.argv) or not __debug__:
         sys.exit("Use python3 tools/check-lan.py with two or three distinct disposable emulator serials")
-    print("APK", hashlib.sha256(APK.read_bytes()).hexdigest(), flush=True)
+    print(apk.name, hashlib.sha256(apk.read_bytes()).hexdigest(), flush=True)
     suffix = uuid.uuid4().hex[:4]
     left, right = Phone(sys.argv[1], "Alpha" + suffix), Phone(sys.argv[2], "Bravo" + suffix)
     third = Phone(sys.argv[3], "Cedar" + suffix) if len(sys.argv) == 4 else None
-    pair(left, right, third)
+    pair(left, right, third, apk)
     contact_details(left, right)
     # Advertise the third account only after the other two have left Nearby.
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        setup = pool.submit(third.setup) if third else None
+        setup = pool.submit(third.setup, apk) if third else None
         call(left, right)
         chat(left, right)
         call(right, left, first=False)

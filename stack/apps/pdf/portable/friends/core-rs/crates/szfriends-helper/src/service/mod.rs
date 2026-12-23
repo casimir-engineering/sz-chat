@@ -253,6 +253,7 @@ impl Service {
             }
             store.record_identity(&identity.public_key()).map_err(|e| StartError::Store(e.to_string()))?;
         }
+        message_info::install(&store).map_err(|e| StartError::Store(e.to_string()))?;
         let service = Self::run(identity, store);
         // A test build's network conditions (`crate::netsim`): its control, and the network change it announces.
         #[cfg(feature = "netsim")]

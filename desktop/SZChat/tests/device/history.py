@@ -37,6 +37,7 @@ def seed(test):
     assert sender.ask("set_mesh", debug=True)["debug"] is True
     direct = sender.ask("open_conversation", conversation_id=test.ab)["subscription"]
     group = sender.sub("group_conversation", group_id=gid)
+    downstream_group = peers[1].sub("group_conversation", group_id=gid)
     peers[0].ask("send_message", conversation_id=test.ba, text="Direct path", client_token=check.uid())
     peers[0].ask("send_group_message", group_id=gid, text="Group path", client_token=check.uid())
     for view, rows, scope, body, handle in [
@@ -46,10 +47,15 @@ def seed(test):
         data = sender.wait(view, lambda d: any(m.get("text")==body for m in d[rows]))
         item = next(m for m in data[rows] if m.get("text")==body)
         result = sender.ask("message_info", message_id=item[handle], **scope)
-        print(body, result.get("route"), result.get("hops"), len(result.get("nodes", [])))
-        assert result.get("route") == "lan" and result.get("hops") == 1 and result.get("nodes")
+        print(body, result.get("route"), result.get("hops"), result.get("forwarded", False))
+        assert result == {"route": "lan", "hops": 1}
         if view == group:
             assert data["unread_count"] == 1
+    downstream = peers[1].wait(downstream_group, lambda d: any(m.get("text") == "Group path" for m in d["messages"]))
+    forwarded_item = next(m for m in downstream["messages"] if m.get("text") == "Group path")
+    forwarded = peers[1].ask("message_info", group_id=gid, message_id=forwarded_item["history_id"])
+    print("Forwarded group path", forwarded.get("route"), forwarded.get("hops"), forwarded.get("forwarded"))
+    assert forwarded == {"route": "lan", "forwarded": True}
     return gid
 
 

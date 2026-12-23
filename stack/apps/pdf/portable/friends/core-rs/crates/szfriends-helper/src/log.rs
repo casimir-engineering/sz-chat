@@ -9,10 +9,35 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOG: Mutex<Option<Sink>> = Mutex::new(None);
+static DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// One-way opt-out for private hosts. Call before starting the service or
+/// any worker. The user's in-app debug preference cannot re-enable logging.
+pub fn disable_diagnostics() {
+    DISABLED.store(true, Ordering::Release);
+    *LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn disabled() -> bool {
+    DISABLED.load(Ordering::Acquire)
+}
+
+fn discard_old_logs(dir: &Path, names: &[&str]) {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    for name in names {
+        let path = dir.join(name);
+        if path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 const ROTATE_AT: u64 = 1024 * 1024;
 const PHONE_ROTATE_AT: u64 = 2 * 1024 * 1024;
@@ -45,6 +70,10 @@ fn shift_phone_logs(path: &Path) {
 
 /// On a phone: lines keep going to stderr (the system log) and also to `<dir>/friends.log`, rotated.
 pub fn keep_on_phone(dir: &Path) {
+    if disabled() {
+        discard_old_logs(dir, &["friends.log", "friends.log.1", "friends.log.2"]);
+        return;
+    }
     let path = dir.join("friends.log");
     let written = std::fs::metadata(&path).map_or(0, |m| m.len());
     if let Some(file) = open_append(&path) {
@@ -54,6 +83,10 @@ pub fn keep_on_phone(dir: &Path) {
 
 /// Starts writing to `<state dir>/helper.log`. Until then, and if it cannot be opened, lines go to stderr.
 pub fn open(state_dir: &Path) {
+    if disabled() {
+        discard_old_logs(state_dir, &["helper.log", "helper.log.1"]);
+        return;
+    }
     let path = state_dir.join("helper.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > ROTATE_AT) {
         let _ = std::fs::rename(&path, state_dir.join("helper.log.1"));
@@ -69,6 +102,9 @@ pub fn open(state_dir: &Path) {
 
 /// One line: seconds since 1970, the process id, the text.
 pub fn write(args: std::fmt::Arguments<'_>) {
+    if disabled() {
+        return;
+    }
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let line = format!("{seconds} [{}] {args}\n", std::process::id());
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());

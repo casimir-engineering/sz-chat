@@ -228,7 +228,7 @@ impl State {
         let before=self.history_cursor();
         match self.store.receive_group_with_targets(conversation, &device, frame) {
             Ok(targets) => {
-                self.record_group_path(before, self.session_path(id, false), &device, frame);
+                self.record_group_path(before, self.session_path(id), &device);
                 if owner {
                     self.send_on(id, &Frame::new(FrameType::Ack).with(tag::ID, wire).with(tag::GROUP, [1]));
                 } else {

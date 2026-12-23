@@ -142,7 +142,7 @@ internal object MessageNotifications : NotificationPresenter {
             pending.remove(tag)
             if (account != account() || focus.thread == request.thread || !Notifications.allowed(context)) return@launch
             runCatching { display(context, tag, batch) }.onFailure {
-                android.util.Log.w("SZChat.Notices", "Unable to show notification", it)
+                if (BuildConfig.DEBUG) android.util.Log.w("SZChat.Notices", "Unable to show notification")
             }
         }
         return true

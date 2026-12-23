@@ -21,9 +21,18 @@ for source in sorted(plugin.glob("*.swift")):
         end = code.index("    completionHandler()", start) + len("    completionHandler()")
         code = code[:start] + """    DispatchQueue.main.async { PrivateNotifications.shared.respond(response, completion: completionHandler) }
 """ + code[end:]
-        start = code.index("  @objc public func notifyPost")
+        # Keep notification authorization private. The upstream simulator
+        # harness logs both the prompt and the user's decision to the console.
+        start = code.index("  @objc public func notifyAsk")
         end = code.index("  @objc public func notifyBackground", start)
-        code = code[:start] + code[end:]
+        code = code[:start] + """  @objc public func notifyAsk(_ invoke: Invoke) throws {
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
+      FriendsNotifications.shared.report()
+    }
+    invoke.resolve(["done": true])
+  }
+
+""" + code[end:]
         cases.extend(['case "notifyPost": try PrivateNotifications.shared.post(invoke)',
                       'case "notifyWithdraw": try PrivateNotifications.shared.withdraw(invoke)'])
     for name, throws in re.findall(r'@objc public func (\w+)\(_ invoke: Invoke\)( throws)?', code):

@@ -481,7 +481,7 @@ impl Route {
             active(s, entry, *root, device)?;
             let person = s.store.person_with_identity_key(root).ok()??;
             let frame = if entry.kind == OutboxKind::Group {
-                s.group_delivery_frame(entry)?
+                s.store.group_frame(entry).ok()?
             } else {
                 s.frame_for_entry(0, entry, &person)?.1
             };
@@ -592,26 +592,12 @@ impl Route {
         self.body.as_mut()?.offset = next;
         Some(())
     }
-    fn trace(&self, s: &State, device: Key) -> Trace {
-        let nodes = if s.mesh.settings.debug {
-            self.path
-                .iter()
-                .chain([&device])
-                .map(|k| {
-                    let mut node = s.path_node(k);
-                    node["info"] = json!("Bluetooth · L2CAP");
-                    node
-                })
-                .collect()
-        } else {
-            vec![]
-        };
-        Trace { route: "bluetooth", nodes, hops: Some(self.path.len() as i64) }
+    fn trace(&self) -> Trace {
+        Trace { route: "bluetooth", hops: Some(self.path.len() as i64) }
     }
     fn commit(&mut self, s: &mut State, id: Id) -> Option<bool> {
-        let me = s.identity.public_key();
         let source = self.path[0];
-        let trace = self.trace(s, me);
+        let trace = self.trace();
         let Role::Destination { root, waiting } = &mut self.kind else { return None };
         if let Some(item) = waiting {
             if s.store.transfer(item).ok()??.state == TransferState::WaitingForYou {
@@ -636,7 +622,7 @@ impl Route {
                     let before = s.history_cursor();
                     let targets =
                         s.store.receive_group_with_targets(&person.conversation_id, &source, &item.frame).ok()?;
-                    s.record_group_path(before, Some(trace), &source, &item.frame);
+                    s.record_group_path(before, Some(trace), &source);
                     s.group_changed(targets);
                     s.notify_new_group_post(before);
                 } else if receive::message(&mut s.store, &person, &item.frame, wire.clone())? {
@@ -696,7 +682,7 @@ impl Route {
                 if entry.kind == OutboxKind::Offer {
                     s.store.peer_verified_transfer(entry.item_id.as_deref()?, &entry.conversation_id).ok()?;
                 }
-                s.record_sent_path(entry, self.trace(s, *device));
+                s.record_sent_path(entry, self.trace());
             }
             seen.remove(&entry.entry_id);
             s.changed()

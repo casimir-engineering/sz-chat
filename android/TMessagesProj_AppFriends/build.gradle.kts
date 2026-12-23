@@ -9,6 +9,31 @@ plugins {
 
 project(":friends").layout.buildDirectory.set(layout.buildDirectory.dir("plugin"))
 
+// The shared Friends bridge logs link, package and account details in other clients.
+// Compile a private copy here so Kotlin removes both the calls and their arguments
+// from every SZ Chat variant, including debug. Never modify the shared checkout.
+val privateBridge = layout.buildDirectory.dir("privateBridge")
+project(":friends") {
+    pluginManager.withPlugin("com.android.library") {
+        extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>().finalizeDsl { library ->
+            val sources = library.sourceSets.getByName("main").java
+            val original = sources.directories.toList()
+            val prepare = tasks.register<Sync>("preparePrivateBridge") {
+                from(original)
+                into(privateBridge)
+                filteringCharset = "UTF-8"
+                filesMatching("**/*.kt") {
+                    val log = Regex("""\b(?:android\.util\.)?Log\.(?:v|d|i|w|e|wtf|println)\s*\(""")
+                    filter { line: String -> log.replace(line) { "if (false) " + it.value } }
+                }
+            }
+            sources.setSrcDirs(listOf(privateBridge))
+            tasks.named("preBuild").configure { dependsOn(prepare) }
+        }
+    }
+}
+
+
 // Only compile the client UI classes we use. No Telegram account, services or native engine.
 val telegram = file("../TMessagesProj/src/main")
 val uiSources by tasks.registering(Sync::class) {

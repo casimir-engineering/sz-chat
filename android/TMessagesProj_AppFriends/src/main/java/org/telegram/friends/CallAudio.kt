@@ -66,11 +66,11 @@ internal class CallAudio(private val context: Context) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE).build()
     private val stopped = AtomicBoolean(false)
-    private val counts = CallAudioCounts()
+    private val counts = if (BuildConfig.DEBUG) CallAudioCounts() else null
     // Limit delay while retaining recent speech during a slow helper poll or
     // while consecutive 60 ms transport packets arrive in a burst.
-    private val captured = Channel<Capture>(CAPTURE_FRAMES, BufferOverflow.DROP_OLDEST) { counts.captureDiscarded() }
-    private val incoming = Channel<Playback>(PLAYBACK_FRAMES, BufferOverflow.DROP_OLDEST) { counts.playbackDiscarded() }
+    private val captured = Channel<Capture>(CAPTURE_FRAMES, BufferOverflow.DROP_OLDEST) { counts?.captureDiscarded() }
+    private val incoming = Channel<Playback>(PLAYBACK_FRAMES, BufferOverflow.DROP_OLDEST) { counts?.playbackDiscarded() }
     private val resetPlayback = Channel<Unit>(Channel.CONFLATED)
     @Volatile var muted = false
         private set
@@ -80,7 +80,7 @@ internal class CallAudio(private val context: Context) {
     fun mute(value: Boolean) {
         muted = value
         muteVersion++
-        while (captured.tryReceive().isSuccess) counts.captureDiscarded()
+        while (captured.tryReceive().isSuccess) counts?.captureDiscarded()
     }
 
     fun stop() {
@@ -95,22 +95,22 @@ internal class CallAudio(private val context: Context) {
     fun microphoneBytes(frame: Capture?): ByteArray? {
         if (frame == null) return null
         if (muted || frame.version != muteVersion || SystemClock.elapsedRealtime() - frame.at > CAPTURE_FRAMES * FRAME_MS) {
-            counts.captureDiscarded()
+            counts?.captureDiscarded()
             return null
         }
         return frame.bytes
     }
     @OptIn(ExperimentalCoroutinesApi::class)
     fun microphoneQueued() = !muted && !captured.isEmpty
-    fun submittedFrame() = counts.submittedFrame()
+    fun submittedFrame() { counts?.submittedFrame() }
     fun dropPending() {
-        while (incoming.tryReceive().isSuccess) counts.playbackDiscarded()
+        while (incoming.tryReceive().isSuccess) counts?.playbackDiscarded()
         resetPlayback.trySend(Unit)
     }
 
     fun enqueue(bytes: ByteArray) {
         if (!stopped.get() && bytes.size == FRAME_BYTES &&
-            incoming.trySend(Playback(bytes, SystemClock.elapsedRealtime())).isSuccess) counts.receivedFrame()
+            incoming.trySend(Playback(bytes, SystemClock.elapsedRealtime())).isSuccess) counts?.receivedFrame()
     }
 
     @Suppress("DEPRECATION")
@@ -142,7 +142,7 @@ internal class CallAudio(private val context: Context) {
                 }
             }
         } finally {
-            Log.i("SZChat.Calls", counts.summary())
+            if (BuildConfig.DEBUG) counts?.let { Log.i("SZChat.Calls", it.summary()) }
         }
     }
 
@@ -243,7 +243,7 @@ internal class CallAudio(private val context: Context) {
                 if (offset == FRAME_BYTES) {
                     if (!muted && version == muteVersion) {
                         val frame = Capture(bytes, version, SystemClock.elapsedRealtime())
-                        if (captured.trySend(frame).isSuccess) counts.capturedFrame()
+                        if (captured.trySend(frame).isSuccess) counts?.capturedFrame()
                     }
                     bytes = ByteArray(FRAME_BYTES)
                     offset = 0
@@ -310,14 +310,14 @@ internal class CallAudio(private val context: Context) {
                 while (offset < bytes.size && !stopped.get() && currentCoroutineContext().isActive) {
                     if (resetPlayback.tryReceive().isSuccess) {
                         flush()
-                        counts.playbackDiscarded()
+                        counts?.playbackDiscarded()
                         break
                     }
                     if (offset == 0) {
                         val head = track.playbackHeadPosition.toLong() and 0xffff_ffffL
                         val queued = ((writtenSamples - head).toInt()).coerceIn(0, track.bufferSizeInFrames)
                         if (timing.tooLate(SystemClock.elapsedRealtime() - frame.at, queued.toLong())) {
-                            counts.playbackDiscarded()
+                            counts?.playbackDiscarded()
                             break
                         }
                     }
@@ -328,10 +328,10 @@ internal class CallAudio(private val context: Context) {
                         writtenSamples += n / 2
                     }
                 }
-                counts.playbackFrame(bytes, offset)
+                counts?.playbackFrame(bytes, offset)
             }
         } finally {
-            counts.trackUnderruns(track.underrunCount)
+            counts?.trackUnderruns(track.underrunCount)
             runCatching { track.pause(); track.flush() }
             track.release()
         }

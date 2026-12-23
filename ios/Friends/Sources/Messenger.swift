@@ -256,7 +256,7 @@ struct Profile: View {
                         Label("Debug mode", systemImage: "ladybug")
                     }.disabled(core.savingRelay)
                 } footer: {
-                    Text("Save node details for message info. Turning this off clears saved details.")
+                    Text("Show a privacy note in message info.")
                 }
             }
             ProfileLinks()

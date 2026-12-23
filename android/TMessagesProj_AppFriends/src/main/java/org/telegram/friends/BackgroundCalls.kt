@@ -63,10 +63,10 @@ class CallListenerReceiver : BroadcastReceiver() {
             context.startForegroundService(Intent(context, CallService::class.java).setAction(RESTORE_LISTENER))
         } catch (e: IllegalStateException) {
             if (messages) Notifications.postRestarted(context)
-            Log.w("SZChat.Calls", "Android deferred the listener until the next launch", e)
+            if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Android deferred the listener until the next launch")
         } catch (e: SecurityException) {
             if (messages) Notifications.postRestarted(context)
-            Log.w("SZChat.Calls", "Android blocked the listener", e)
+            if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Android blocked the listener")
         }
     }
 }
@@ -235,7 +235,7 @@ internal object BackgroundCalls {
             } catch (e: Exception) {
                 starting = false
                 microphone = false
-                Log.w("SZChat.Calls", "Call service unavailable", e)
+                if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Call service unavailable")
             }
         }
     }
@@ -330,7 +330,7 @@ class CallService : Service() {
             status = next
             true
         } catch (e: Exception) {
-            Log.w("SZChat.Calls", "Cannot promote call service", e)
+            if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Cannot promote call service")
             false
         }
     }

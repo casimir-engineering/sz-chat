@@ -479,9 +479,7 @@ impl Store {
     }
 
     pub fn receive_group_with_targets(&mut self, conv: &str, device: &Key, frame: &Frame) -> Result<Vec<String>> {
-        if frame.frame_type != FrameType::Message
-            || frame.fields.len() != 3 + usize::from(frame.get(tag::GROUP_INGRESS).is_some())
-        {
+        if frame.frame_type != FrameType::Message || frame.fields.len() != 3 {
             return Err(INVALID);
         }
         let data = frame.get(tag::GROUP).ok_or(INVALID)?;

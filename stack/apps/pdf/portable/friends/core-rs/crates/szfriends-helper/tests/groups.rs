@@ -323,7 +323,7 @@ fn offline_group(owner: bool) {
             });
             let trace = cheng.send("message_info",json!({"group_id":gid,
                 "message_id":received["data"]["messages"][0]["history_id"]}));
-            assert_eq!(trace, json!({"prior_route":"mailbox","route":"mailbox","hops":4}));
+            assert_eq!(trace, json!({"route":"mailbox","forwarded":true}));
             wait("items WHERE state='delivered'", 6);
             assert_eq!(std::fs::read_dir(home.join("spool")).unwrap().count(), 0);
         }
@@ -484,18 +484,11 @@ fn creator_distributes_signed_posts_without_guest_friendships_or_backfill() {
     assert_eq!(last["data"]["members"].as_array().unwrap().len(), 2);
     let query = json!({"group_id":gid, "message_id":last["data"]["messages"][0]["history_id"]});
     let route = cheng.send("message_info", query.clone());
-    assert_eq!(route["prior_route"], "lan", "{route}");
-    assert_eq!(route["route"], "lan");
-    assert_eq!(route["hops"], 2);
-    let nodes = route["nodes"].as_array().unwrap();
-    assert_eq!(nodes.len(), 3);
-    assert_eq!(nodes[0]["info"], "Author");
-    assert_eq!(nodes[0]["address"].as_str().unwrap().len(), 64);
-    assert_eq!(nodes[1]["name"], "Ada");
-    assert_eq!(nodes[2]["name"], "You");
+    assert_eq!(route, json!({"route":"lan","forwarded":true}));
     cheng.send("set_mesh", json!({"debug":false}));
+    assert_eq!(cheng.send("message_info", query.clone()), route);
     cheng.send("set_mesh", json!({"debug":true}));
-    assert_eq!(cheng.send("message_info",query),json!({"prior_route":"lan","route":"lan","hops":2}));
+    assert_eq!(cheng.send("message_info",query),route);
     let alerts: Vec<_> = notices(&c).into_iter().filter(|n| n["kind"] == "group").collect();
     assert_eq!(alerts.len(), 1, "No duplicate or earlier posts");
     assert_eq!(alerts[0]["title"], "Walking group");
@@ -548,9 +541,7 @@ fn recorded_routes_are_local_to_history_and_group_read_stops_at_visible_post() {
     ada.snapshot(direct.as_str().unwrap(), "direct delivery", |d| clients::texts(d).contains("\"delivered\""));
     let query = json!({"conversation_id":ab,"message_id":id});
     let outbound = ada.send("message_info", query.clone());
-    assert_eq!(outbound["route"], "lan");
-    assert_eq!(outbound["hops"], 1);
-    assert_eq!(outbound["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(outbound, json!({"route":"lan","hops":1}));
     assert_eq!(ada.send("message_info", json!({"conversation_id":ac,"message_id":id})), json!({"route":"unknown"}));
     assert_eq!(bo.send("message_info", json!({"conversation_id":ba,"message_id":id})), json!({"route":"lan","hops":1}));
 
@@ -579,9 +570,7 @@ fn recorded_routes_are_local_to_history_and_group_read_stops_at_visible_post() {
     });
     let sent = json!({"group_id":gid,"message_id":delivered["data"]["messages"][0]["history_id"]});
     let path = ada.send("message_info", sent.clone());
-    assert_eq!(path["route"], "lan");
-    assert_eq!(path["hops"], 1);
-    assert_eq!(path["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(path, json!({"route":"lan","hops":1}));
     let received = bo.snapshot(&tb, "two unread messages", |d| d["unread_count"] == 2);
     let first = &received["data"]["messages"][0]["history_id"];
     let second = &received["data"]["messages"][1]["history_id"];

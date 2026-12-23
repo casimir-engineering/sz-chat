@@ -45,7 +45,7 @@ SZ Chat previews received JPEG and PNG images up to 12 MiB and 16 megapixels, wi
 
 Open **My profile → Settings → Mesh relay** to choose whether to forward SZ Friends or BitChat traffic and set the hop count, photo size and hourly data limits. Set photo size to **Off** to skip SZ Friends pictures. BitChat uses Bluetooth only after macOS permission has been granted. It forwards eligible encrypted packet types through the shared relay policy. Public messages are excluded.
 
-Right-click a direct or group message and choose **Info** to see its recorded route and hop count. Missing details appear as **Unknown**. Under **My profile → Settings**, turn on **Debug mode** to record node names, addresses and link details for subsequent messages when available. Debug mode starts off. Switching it off clears recorded node details.
+Right-click a direct or group message and choose **Info** to see its recorded route and hop count. A forwarded group post shows the final link used by this device. Missing or invalid hop counts appear as **Unknown**. Debug mode starts off; node identities and addresses are not saved or shared by diagnostics.
 
 ## Search
 

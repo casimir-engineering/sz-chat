@@ -84,15 +84,16 @@ fn three_radios() {
     let route = recipient.send("message_info", query.clone());
     assert_eq!(route["route"], "bluetooth", "{route}");
     assert_eq!(route["hops"], 2);
-    assert_eq!(route["nodes"][1]["name"], "Bo");
+    assert_eq!(route, json!({"route":"bluetooth","hops":2}));
     sender.snapshot(&out, "destination receipt", |d| d.to_string().contains("\"delivered\""));
     assert_eq!(
         sender.send("message_info", json!({"conversation_id":ac,"message_id":mid})),
         json!({"route":"bluetooth","hops":2})
     );
     recipient.send("set_mesh", json!({"debug":false}));
+    assert_eq!(recipient.send("message_info", query.clone()), route);
     recipient.send("set_mesh", json!({"debug":true}));
-    assert!(recipient.send("message_info", query)["nodes"].is_null());
+    assert_eq!(recipient.send("message_info", query), route);
     let png = include_bytes!("../resources/notify-icon.png").to_vec();
     let source = a.0.join("image.png");
     std::fs::write(&source, &png).unwrap();
@@ -120,7 +121,7 @@ fn three_radios() {
     }
 
     // Bo authors a post, Ada distributes it, then Bo carries the sealed
-    // forwarded copy to Cheng. Neither role should obscure the other.
+    // forwarded copy to Cheng. The recipient learns no earlier route.
     let gid = sender.send(
         "create_group",
         json!({"title":"Radio","distribution":"owner",
@@ -146,14 +147,5 @@ fn three_radios() {
         recipient.snapshot(&room, "signed post carried over mesh", |v| v["messages"][0]["text"] == "Meeting place");
     let info =
         recipient.send("message_info", json!({"group_id":gid,"message_id":got["data"]["messages"][0]["history_id"]}));
-    assert_eq!(info["prior_route"], "bluetooth", "{info}");
-    assert_eq!(info["route"], "bluetooth");
-    assert_eq!(info["hops"], 3);
-    let nodes = info["nodes"].as_array().unwrap();
-    assert_eq!(nodes.len(), 4, "{info}");
-    assert_eq!(nodes[0]["info"], "Author");
-    assert_eq!(nodes[1]["name"], "Ada");
-    assert_eq!(nodes[2]["name"], "Bo");
-    assert_eq!(nodes[0]["address"], nodes[2]["address"]);
-    assert_eq!(nodes[3]["name"], "You");
+    assert_eq!(info, json!({"route":"bluetooth","forwarded":true}));
 }

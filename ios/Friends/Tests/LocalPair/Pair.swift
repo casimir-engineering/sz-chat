@@ -55,18 +55,12 @@ import UserNotifications
       core.call(kind, fields, failure: { e in done(["error": e.text("code")]) }) { r in
         var facts: JSON = [:]
         if kind == "message_info" {
-          facts = [
-            "route": r.text("route"), "hops": r["hops"] as? Int ?? -1,
-            "nodes": r.rows("nodes").count,
-            "addresses": r.rows("nodes").filter { !$0.text("address").isEmpty }.count,
-          ]
-          if fields["group_id"] != nil {
-            facts["prior"] = r.text("prior_route")
-            facts["nodesInOrder"] = r.rows("nodes").map { $0.text("name") }
-            facts["author"] = r.rows("nodes").first?.text("info") == "Author"
-            facts["display"] =
-              MessageInfo(r, debug: core.settings.object("mesh").flag("debug")).route
+          guard matchesLocalDelivery(r, forwarded: fields["group_id"] != nil) else {
+            done(["error": "unexpected delivery summary"])
+            return
           }
+          let details = MessageInfo(r)
+          facts = ["route": details.route, "hops": details.hops ?? -1, "forwarded": details.forwarded]
         }
         done(facts)
       }

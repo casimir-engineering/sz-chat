@@ -46,18 +46,18 @@ enum ChatKeyboardFixture {
             reply(id, result:["subscription":subscription], to: core)
         case "message_info" where request.text("group_id") == rawGroup:
             let message = request.text("message_id")
-            if message == "history-557" || message == "history-559" {
-                let nodes: [JSON] = [
-                    ["name":"Ada", "info":"Author", "address":String(repeating:"01ab", count:16)],
-                    ["name":"Bo", "info":"TCP · 127.0.0.1:4444", "address":String(repeating:"9f6d",count:16)],
-                    ["name":"You", "address":String(repeating:"cc10",count:16)]
+            guard request["offset"] == nil else { return }
+            if message == "history-559" {
+                reply(id, result:["route":"lan", "forwarded":true], to:core)
+                return
+            }
+            if message == "history-557" {
+                let legacy: JSON = [
+                    "route":"lan", "prior_route":"bluetooth", "hops":2, "next_offset":32,
+                    "message":"PrivateSender", "nodes":[["name":"PrivateSender",
+                    "info":"TCP · 192.0.2.5:4444", "address":String(repeating:"cc10",count:16)]]
                 ]
-                var facts: JSON = ["route":"lan", "prior_route":"unknown", "nodes":nodes]
-                if message == "history-559" {
-                    facts["prior_route"] = "bluetooth"
-                    facts["hops"] = 2
-                }
-                reply(id, result:facts, to:core)
+                reply(id, result:legacy, to:core)
                 return
             }
             guard message == "history-23" else { return }

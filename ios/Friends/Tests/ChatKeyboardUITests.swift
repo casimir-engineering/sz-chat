@@ -75,6 +75,7 @@ final class ChatKeyboardUITests: XCTestCase {
         XCTAssertTrue(route.waitForExistence(timeout: 4))
         XCTAssertTrue(hops.exists || app.staticTexts["3"].exists)
         XCTAssertFalse(app.staticTexts["Hidden node"].exists)
+        XCTAssertFalse(app.staticTexts["Message info excludes names and addresses."].exists)
         app.buttons["Done"].firstMatch.tap()
         backToLatest.tap()
         XCTAssertTrue(latest.waitForExistence(timeout: 6))
@@ -90,7 +91,7 @@ final class ChatKeyboardUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "app.shenzhen.messenger.keyboard-fixture")
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-group-history", "-group-routes"]
         app.launch()
-        for (label, route, hops) in [(559, "Bluetooth → Local network", "2"), (557, "Unknown → Local network", "Unknown")] {
+        for label in [559, 557] {
             let bubble = app.staticTexts["Group message \(label)"].firstMatch
             XCTAssertTrue(bubble.waitForExistence(timeout: 8))
             bubble.press(forDuration: 0.8)
@@ -98,18 +99,16 @@ final class ChatKeyboardUITests: XCTestCase {
             XCTAssertTrue(info.waitForExistence(timeout: 4))
             info.tap()
             XCTAssertTrue(app.navigationBars["Message info"].waitForExistence(timeout: 4))
-            let path = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", route)).firstMatch
-            XCTAssertTrue(path.waitForExistence(timeout: 4))
-            let count = app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'Hops' AND label CONTAINS %@",hops)).firstMatch
-            XCTAssertTrue(count.exists || app.staticTexts[hops].exists)
-            var bottom = path.frame.maxY
-            for name in ["Ada", "Author", "Bo", "TCP · 127.0.0.1:4444", "You", String(repeating:"cc10",count:16)] {
-                let value = app.staticTexts[name].firstMatch
-                XCTAssertTrue(value.exists && value.isHittable, name)
-                XCTAssertGreaterThan(value.frame.minY, bottom)
-                XCTAssertLessThan(value.frame.maxY, app.frame.maxY)
-                bottom = value.frame.maxY
+            let labels = app.staticTexts
+            for text in ["Final link", "Local network", "Hops", "Unknown", "Message info excludes names and addresses."] {
+                let value = labels.matching(NSPredicate(format:"label CONTAINS %@", text)).firstMatch
+                XCTAssertTrue(value.waitForExistence(timeout: 4), text)
             }
+            for text in ["PrivateSender", "192.0.2.5", "cc10", "Bluetooth", "Nodes", "→"] {
+                XCTAssertFalse(labels.matching(NSPredicate(format:"label CONTAINS %@", text)).firstMatch.exists, text)
+            }
+            XCTAssertFalse(app.buttons["More nodes"].exists)
+            XCTAssertFalse(app.buttons["Previous page"].exists)
             app.buttons["Done"].firstMatch.tap()
         }
     }

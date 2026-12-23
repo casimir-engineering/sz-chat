@@ -113,6 +113,9 @@ pub extern "C" fn friends_foreground(active: bool) {
 pub extern "C" fn friends_start() {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
+        // The embedded service and phone link share this sink. Disable it
+        // before any worker can start, independently of the UI debug toggle.
+        szfriends_helper::log::disable_diagnostics();
         std::thread::spawn(|| {
             let swift = Arc::new(Swift);
             nearby::install(swift.clone());

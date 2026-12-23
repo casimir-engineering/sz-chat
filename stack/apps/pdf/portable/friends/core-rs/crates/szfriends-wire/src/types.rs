@@ -242,9 +242,8 @@ pub mod tag {
     pub const SHARE: u8 = 58;
     /// MESSAGE for a small, fixed Friends group. Never interpreted as ordinary text.
     pub const GROUP: u8 = 60;
-    /// Optional creator-reported ingress transport and link count on a forwarded signed post.
-    /// Older decoders skip this field. No endpoint addresses or labels cross into another chat.
-    pub const GROUP_INGRESS: u8 = 61;
+    // Tag 61 retired. Unknown fields are skipped on decode, including
+    // previously emitted group ingress data. Never reuse it.
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {

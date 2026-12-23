@@ -746,12 +746,28 @@ precondition(MessageInfo.Request(conversation:localID, item:directInfoItem) == n
 let groupInfo = MessageInfo.Request(conversation:localID, item:anchoredPage.rows("items")[0])!
 precondition(groupInfo.fields.text("message_id") == "local-1" && groupInfo.fields.text("group_id") == groupID)
 precondition(groupInfo.fields["conversation_id"] == nil)
-let sampleInfo: JSON = ["route":"bluetooth", "hops":2, "nodes":[["address":"192.0.2.5"], [:]]]
-let hiddenInfo = MessageInfo(sampleInfo,debug:false)
-precondition(hiddenInfo.nodes.isEmpty && hiddenInfo.route == "Bluetooth" && hiddenInfo.hops == 2)
-precondition(MessageInfo(sampleInfo,debug:true).nodes == [.init(name:"",address:"192.0.2.5",info:"")])
-precondition(MessageInfo(["route":"unexpected","hops":-1],debug:true).hops == nil)
-precondition(MessageInfo([:],debug:false).route == "Unknown")
+let sampleInfo = MessageInfo(["route":"bluetooth", "hops":2])
+precondition(!sampleInfo.forwarded && sampleInfo.route == "Bluetooth" && sampleInfo.hops == 2)
+precondition(MessageInfo([:]).route == "Unknown")
+for value: Any in [0, -1, 8, 255, "1", NSNumber(value:true), 1.25, 2.0, NSNull()] {
+    precondition(MessageInfo(["route":"bluetooth","hops":value]).hops == nil)
+}
+let validCounts: [String: Set<Int>] = [
+    "lan":[1], "internet":[1], "p2p_wifi":[1], "mailbox":[2], "relay":[2,3],
+    "bluetooth":Set(1...7), "mixed":Set(1...7), "unknown":[], "unrecognized":[], "":[]
+]
+for (key, valid) in validCounts {
+    for count in 0...8 {
+        let encoded = try! JSONSerialization.data(withJSONObject:["route":key,"hops":count])
+        let decoded = try! JSONSerialization.jsonObject(with:encoded) as! JSON
+        precondition(MessageInfo(decoded).hops == (valid.contains(count) ? count : nil))
+        precondition(MessageInfo(["route":key, "hops":count, "forwarded":true]).hops == nil)
+        precondition(MessageInfo(["route":key, "hops":count, "prior_route":"lan"]).hops == nil)
+    }
+}
+precondition(MessageInfo(["route":"unrecognized","hops":3]) == MessageInfo([:]))
+precondition(MessageInfo(["hops":3]) == MessageInfo([:]))
+print("Transport-specific hop counts and unknown route suppression passed")
 var unseenPage = anchoredPage
 unseenPage["unread_count"] = 2
 precondition(GroupChat.readThrough(unseenPage,id:localID) == nil)
@@ -760,7 +776,7 @@ precondition(GroupChat.readThrough(unseenPage,id:"direct") == nil)
 precondition(GroupChat.readThrough(unseenPage,id:localID) == "local-2")
 unseenPage["unread_count"] = 0
 precondition(GroupChat.readThrough(unseenPage,id:localID) == nil)
-print("Message route, optional node disclosure and bounded read-through tests passed")
+print("Validated local route and bounded read-through tests passed")
 
 let sealedCursor = vault.groupAlertCursor(thread: localID, history: "h123456")!
 precondition(vault.groupHistoryID(thread: localID, cursor: sealedCursor) == "h123456")
@@ -774,32 +790,36 @@ print("Group notification sealed cursors are scoped to the device and thread")
 let fileDetails = MessageInfo.Request(conversation:"friend", item:["kind":"transfer", "item_id":"file-ref"])
 precondition(fileDetails?.fields.text("message_id") == "file-ref")
 precondition(MessageInfo.Request(conversation:"friend", item:["kind":"transfer", "transfer_id":"opaque"]) == nil)
-let page2 = MessageInfo(["next_offset":64],debug:true,offset:32)
-precondition(page2.previousOffset == 0 && page2.nextOffset == 64)
-precondition(MessageInfo(["next_offset":64],debug:false,offset:32).nextOffset == nil)
-precondition(MessageInfo(["next_offset":32],debug:true,offset:32).nextOffset == nil)
-print("File Info and debug-only node paging passed")
+precondition(fileDetails?.fields["offset"] == nil)
+let forwardedInfo = MessageInfo(["route":"lan","forwarded":true])
+precondition(forwardedInfo.forwarded && forwardedInfo.route == "Local network" && forwardedInfo.hops == nil)
+precondition(MessageInfo(["route":"lan", "forwarded":true, "hops":2]) == forwardedInfo)
+precondition(MessageInfo(["route":"p2p_wifi", "hops":1]).route == "Peer-to-peer Wi-Fi")
+precondition(MessageInfo(["route":"mixed"]).route == "Multiple routes")
 
-let authorRoute: JSON = ["route":"lan", "prior_route":"bluetooth", "hops":2,
-                         "nodes":[["name":"Ada", "info":"Author"], ["name":"Bo", "info":"TCP"], ["name":"You"]]]
-let authorInfo = MessageInfo(authorRoute, debug:true)
-precondition(authorInfo.route == "Bluetooth → Local network" && authorInfo.hops == 2)
-precondition(authorInfo.nodes.map(\.name) == ["Ada", "Bo", "You"])
-precondition(MessageInfo(authorRoute,debug:false).route == authorInfo.route)
-precondition(MessageInfo(authorRoute,debug:false).nodes.isEmpty)
-let sameRoute = MessageInfo(["route":"lan","prior_route":"lan","hops":3], debug:true)
-precondition(sameRoute.route == "Local network → Local network" && sameRoute.hops == 3)
-let peerRoute = MessageInfo(["route":"p2p_wifi", "prior_route":"internet", "hops":2], debug:false)
-precondition(peerRoute.route == "Internet → Peer-to-peer Wi-Fi" && peerRoute.hops == 2)
-let mixedRoute = MessageInfo(["route":"mixed", "prior_route":"p2p_wifi"], debug:true)
-precondition(mixedRoute.route == "Peer-to-peer Wi-Fi → Multiple routes" && mixedRoute.hops == nil)
-let missingRoute = MessageInfo(["route":"lan","prior_route":"unknown"], debug:true)
-precondition(missingRoute.route == "Unknown → Local network" && missingRoute.hops == nil)
-precondition(MessageInfo(["route":"lan","prior_route":NSNull()], debug:false).route == "Local network")
-print("Creator-forwarded route order, repeated segments and missing hop metadata passed")
+// A reply from an older helper may contain arbitrary metadata, including a
+// previous link, a combined count and pagination. None can enter UI state.
+let legacyInfo: JSON = ["route":"lan","prior_route":"bluetooth","hops":2,
+                        "nodes":[["name":"PrivateSender", "info":"TCP", "address":"192.0.2.5"]],
+                        "next_offset":32, "message":"PrivateSender", "debug":true]
+precondition(MessageInfo(legacyInfo) == forwardedInfo)
+precondition(MessageInfo(["route":"lan","prior_route":NSNull(),"hops":1]) == forwardedInfo)
+precondition(MessageInfo(["route":"bluetooth","hops":2,"nodes":[["name":"PrivateSender"]]]) == sampleInfo)
+precondition(MessageInfo(["route":"PrivateSender 192.0.2.5"]) == MessageInfo([:]))
+precondition(Set(Mirror(reflecting: MessageInfo(legacyInfo)).children.compactMap(\.label))
+             == ["route", "forwarded", "hops"])
+print("File Info, final-link privacy and legacy metadata rejection passed")
 
-let routeAddress = String(repeating: "cc10", count: 16)
-let splitAddress = MessageInfo.Node(name: "", address: routeAddress, info: "").displayAddress
-    .replacingOccurrences(of:"\u{200B}", with:"").split(separator:"\n")
-precondition(splitAddress.map(\.count) == [32, 32] && splitAddress.joined() == routeAddress)
-precondition(MessageInfo.Node(name:"",address:"127.0.0.1",info:"").displayAddress == "127.0.0.1")
+for forwarded in [true, false] {
+    let reply: JSON = forwarded ? ["route":"lan","forwarded":true] : ["route":"lan","hops":1]
+    precondition(matchesLocalDelivery(reply, forwarded:forwarded))
+    precondition(!matchesLocalDelivery(reply, forwarded:!forwarded))
+    for key in ["nodes", "address", "name", "prior_route", "next_offset", "message_id", "debug"] {
+        var legacy = reply
+        legacy[key] = NSNull()
+        precondition(!matchesLocalDelivery(legacy, forwarded:forwarded))
+    }
+}
+precondition(!matchesLocalDelivery(["route":"lan","forwarded":1], forwarded:true))
+precondition(!matchesLocalDelivery(["route":"lan","forwarded":true,"hops":1], forwarded:true))
+print("Exact local helper response schemas reject legacy fields in both delivery modes")

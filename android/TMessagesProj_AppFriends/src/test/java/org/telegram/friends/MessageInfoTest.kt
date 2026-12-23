@@ -36,76 +36,104 @@ class MessageInfoTest {
         assertNull(messageKey(scope, item.put("kind", "separator").put("item_id", "d1")))
     }
 
-    @Test fun routePaginationIsScopedAndOnlyOfferedForKnownDebugPages() {
-        val key = messageKey(HistoryScope(group = group), groupBubbles(data).single())!!
-        for (offset in listOf(0, 32, 64, 32, 0)) {
-            val req = key.request(offset)
-            assertEquals("h12", req.getString("message_id"))
-            assertEquals(group, req.getString("group_id"))
-            assertEquals(offset, req.getInt("offset"))
-            val result = JSONObject().put("next_offset", offset + 32)
-            assertEquals(offset + 32, RouteDetails.read(result, true, offset).nextOffset)
-            assertNull(RouteDetails.read(result, false, offset).nextOffset)
-            assertNull(RouteDetails.read(result.put("next_offset", offset), true, offset).nextOffset)
-            assertNull(RouteDetails.read(result.put("next_offset", offset + 1), true, offset).nextOffset)
+    @Test fun localLookupHasNoDiagnosticOrPaginationFields() {
+        val groupKey = messageKey(HistoryScope(group = group), groupBubbles(data).single())!!
+        val req = groupKey.request()
+        assertEquals(setOf("group_id", "message_id"), req.keys().asSequence().toSet())
+        val direct = MessageKey(HistoryScope(direct = "peer"), "m4")
+        assertEquals(setOf("conversation_id", "message_id"), direct.request().keys().asSequence().toSet())
+    }
+
+    @Test fun routeLabelsComeFromTheLocalAllowlistOnly() {
+        for ((wire, label) in mapOf("lan" to "Local network", "bluetooth" to "Bluetooth",
+            "p2p_wifi" to "Wi-Fi Direct", "internet" to "Internet", "relay" to "Relay",
+            "mailbox" to "Offline relay", "mixed" to "Multiple routes")) {
+            val safe = RouteDetails.read(JSONObject().put("route", wire))
+            assertEquals(label, safe.route)
+            assertEquals("Route", safe.title)
+            assertNull(safe.hops)
         }
-        assertTrue(runCatching { key.request(-32) }.isFailure)
+        for (input in listOf("lan / 198.51.100.7", "creator-secret", "bluetooth/lan", "LAN",
+                JSONObject().put("name", "private-name"), JSONArray().put("lan"), 1, JSONObject.NULL)) {
+            assertEquals("Unknown", RouteDetails.read(JSONObject().put("route", input)).route)
+        }
     }
 
-    @Test fun wifiDirectIsDistinctFromLanOnEitherGroupLegAndInDirectChats() {
-        val route = JSONObject().put("route", "p2p_wifi").put("hops", 1)
-        assertEquals(RouteDetails("Wi-Fi Direct", 1, emptyList()), RouteDetails.read(route, false))
-        route.put("prior_route", "lan").put("hops", 2)
-        assertEquals("Local network → Wi-Fi Direct", RouteDetails.read(route, true).route)
-        route.put("prior_route", "p2p_wifi").put("route", "lan")
-        assertEquals("Wi-Fi Direct → Local network", RouteDetails.read(route, false).route)
+    @Test fun hopsRequireIntegerInProtocolRangeWithoutCoercion() {
+        val source = JSONObject().put("route", "bluetooth")
+        for (count in 1..7) {
+            assertEquals(count, RouteDetails.read(source.put("hops", count)).hops)
+            assertEquals(count, RouteDetails.read(source.put("hops", count.toLong())).hops)
+        }
+        for (bad in listOf("4", "1.0", 2.0, 7.5, true, -1, 0, 8, Long.MAX_VALUE,
+                4294967297L, JSONObject.NULL, JSONObject().put("value", 3))) {
+            assertNull(RouteDetails.read(source.put("hops", bad)).hops)
+        }
     }
 
-    @Test fun groupRoutePreservesAuthorCreatorAndReaderInDeliveryOrder() {
-        val source = JSONObject("""{
-            "route":"lan","prior_route":"lan","hops":2,"nodes":[
-                {"name":"Zoe","info":"Author"},
-                {"name":"Alex","address":"creator-address","info":"Creator"},
-                {"name":"You"}
-            ]
-        }""")
-        val view = RouteDetails.read(source, true)
-        assertEquals("Local network → Local network", view.route)
-        assertEquals(2, view.hops)
-        assertEquals(listOf(listOf("Zoe", "Author"), listOf("Alex", "creator-address", "Creator"),
-            listOf("You")), view.nodes)
-        assertEquals(RouteDetails("Local network → Local network", 2, emptyList()), RouteDetails.read(source, false))
-        source.put("prior_route", "bluetooth").put("hops", 3)
-        assertEquals(RouteDetails("Bluetooth → Local network", 3, emptyList()), RouteDetails.read(source, false))
+    @Test fun hostileLegacyFieldsAreNeverReadOrRetained() {
+        val accessed = mutableSetOf<String>()
+        val response = object : JSONObject() {
+            override fun opt(key: String?): Any? {
+                accessed += requireNotNull(key)
+                check(key in setOf("route", "hops", "forwarded"))
+                return super.opt(key)
+            }
+        }
+        response.put("route", "lan").put("hops", 1)
+            .put("next_offset", 32)
+            .put("nodes", JSONArray().put(JSONObject().put("address", "198.51.100.7")
+                .put("name", "private-name").put("info", "private-details").put("id", "private-id")))
+            .put("debug", "private-marker")
+        val safe = RouteDetails.read(response)
+        assertEquals(setOf("route", "hops", "forwarded"), accessed)
+        assertEquals("Route", safe.title)
+        assertEquals("Local network", safe.route)
+        assertEquals(1, safe.hops)
+        val fields = RouteDetails::class.java.declaredFields.filterNot {
+            java.lang.reflect.Modifier.isStatic(it.modifiers)
+        }
+        assertEquals(setOf("title", "route", "hops"), fields.map { it.name }.toSet())
     }
 
-    @Test fun groupRouteWithAnUnrecordedLegDoesNotInferHopsFromVisibleNodes() {
-        val source = JSONObject("""{
-            "route":"lan","prior_route":"unknown","nodes":[{"name":"Creator"},{"name":"You"}]
-        }""")
-        val view = RouteDetails.read(source, true)
-        assertEquals("Unknown → Local network", view.route)
-        assertNull(view.hops)
-        assertEquals(listOf(listOf("Creator"), listOf("You")), view.nodes)
-        assertEquals(RouteDetails("Unknown → Local network", null, emptyList()), RouteDetails.read(source, false))
-        source.remove("prior_route")
-        assertEquals("Local network", RouteDetails.read(source, true).route)
+    @Test fun forwardedPostsShowOnlyTheFinalLink() {
+        val result = JSONObject().put("route", "p2p_wifi").put("forwarded", true)
+            .put("prior_route", "internet").put("hops", 2)
+        val final = RouteDetails.read(result)
+        assertEquals("Final link", final.title)
+        assertEquals("Wi-Fi Direct", final.route)
+        assertNull(final.hops)
+        result.remove("prior_route")
+        assertNull(RouteDetails.read(result).hops)
+        assertEquals("Route", RouteDetails.read(result.put("forwarded", "true")).title)
     }
 
-    @Test fun noNodeDataWithoutExplicitDebugMode() {
-        val result = JSONObject().put("route", "bluetooth").put("hops", 2)
-            .put("nodes", JSONArray().put(JSONObject().put("name", "Node A").put("address", "a1"))
-                .put(JSONObject()).put(JSONObject().put("info", "Local device")))
-        assertEquals(RouteDetails("Bluetooth", 2, emptyList()), RouteDetails.read(result, false))
-        assertEquals(listOf(listOf("Node A", "a1"), listOf("Local device")), RouteDetails.read(result, true).nodes)
+    @Test fun legacyForwardingIsPresenceOnlyAndNeverReadsACombinedHopCount() {
+        val response = object : JSONObject() {
+            override fun opt(key: String?): Any? {
+                check(key == "route") { "Unexpected field read" }
+                return super.opt(key)
+            }
+        }
+        response.put("route", "bluetooth").put("hops", 3)
+        for (legacy in listOf("internet", "sensitive-name", JSONObject.NULL, JSONObject().put("bad", "value"))) {
+            response.put("prior_route", legacy)
+            val safe = RouteDetails.read(response)
+            assertEquals("Final link", safe.title)
+            assertEquals("Bluetooth", safe.route)
+            assertNull(safe.hops)
+        }
     }
 
-    @Test fun unknownRoutesAndMissingHopCountsStayUnknown() {
-        val result = JSONObject().put("route", "unrecognized")
-        assertEquals(RouteDetails("Unknown", null, emptyList()), RouteDetails.read(result, false))
-        assertNull(RouteDetails.read(result.put("hops", -2), false).hops)
-        assertEquals(0, RouteDetails.read(result.put("hops", 0), false).hops)
-        assertEquals("Multiple routes", RouteDetails.read(result.put("route", "mixed"), false).route)
+    @Test fun countsMustAgreeWithTheReportedTransport() {
+        val response = JSONObject().put("hops", 2)
+        for (wire in listOf("lan", "internet", "p2p_wifi", "unknown", "malformed"))
+            assertNull(RouteDetails.read(response.put("route", wire)).hops)
+        for (wire in listOf("relay", "mailbox"))
+            assertEquals(2, RouteDetails.read(response.put("route", wire)).hops)
+        response.put("hops", 4)
+        for (wire in listOf("relay", "mailbox"))
+            assertNull(RouteDetails.read(response.put("route", wire)).hops)
     }
 
     @Test fun groupBadgeReflectsUnreadCountIndependentlyOfInvites() {

@@ -45,54 +45,36 @@ struct Route: Equatable {
 }
 
 /// A message can arrive by a different link than the chat's current route.
-struct MessageInfo {
-    struct Node: Equatable {
-        let name: String
-        let address: String
-        let info: String
-
-        /// A system-inserted hyphen can be mistaken for part of the address.
-        var displayAddress: String {
-            guard address.utf8.count == 64, address.allSatisfy(\.isHexDigit) else { return address }
-            let bytes = Array(address.utf8)
-            return stride(from: 0, to: 64, by: 8).map { index in
-                let separator = index == 0 ? "" : (index == 32 ? "\n" : "\u{200B}")
-                return separator + String(decoding: bytes[index..<(index + 8)], as: UTF8.self)
-            }.joined()
-        }
-    }
-
+struct MessageInfo: Equatable {
     let route: String
+    let forwarded: Bool
     let hops: Int?
-    let nodes: [Node]
-    let offset: Int
-    let nextOffset: Int?
-    var previousOffset: Int? { offset > 0 ? max(0, offset - 32) : nil }
 
-    init(_ result: JSON, debug: Bool, offset: Int = 0) {
-        self.offset = debug ? offset : 0
-        nextOffset = (result["next_offset"] as? Int).flatMap { debug && $0 > offset ? $0 : nil }
-        let last = Self.label(result.text("route"))
-        if let prior = result["prior_route"] as? String, !prior.isEmpty {
-            route = Self.label(prior) + " → " + last
-        } else { route = last }
-        hops = (result["hops"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
-        nodes = debug ? result.rows("nodes").compactMap { row in
-            let node = Node(name: row.text("name"), address: row.text("address"), info: row.text("info"))
-            return node.name.isEmpty && node.address.isEmpty && node.info.isEmpty ? nil : node
-        } : []
+    init(_ result: JSON) {
+        let transport = Self.transport(result.text("route"))
+        route = transport.label
+        // Older helpers included a combined count. Detect the marker without
+        // reading the previous transport or retaining the reply.
+        forwarded = result.flag("forwarded") || result.keys.contains("prior_route")
+        guard !forwarded, let valid = transport.validHops, let number = result["hops"] as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(), !CFNumberIsFloatType(number),
+              let count = number as? Int, valid.contains(count) else {
+            hops = nil
+            return
+        }
+        hops = count
     }
 
-    private static func label(_ key: String) -> String {
+    private static func transport(_ key: String) -> (label: String, validHops: ClosedRange<Int>?) {
         switch key {
-        case "bluetooth": return "Bluetooth"
-        case "lan": return "Local network"
-        case "p2p_wifi": return "Peer-to-peer Wi-Fi"
-        case "internet": return "Internet"
-        case "relay": return "Relay"
-        case "mailbox": return "Mailbox"
-        case "mixed": return "Multiple routes"
-        default: return "Unknown"
+        case "bluetooth": return ("Bluetooth", 1...7)
+        case "lan": return ("Local network", 1...1)
+        case "p2p_wifi": return ("Peer-to-peer Wi-Fi", 1...1)
+        case "internet": return ("Internet", 1...1)
+        case "relay": return ("Relay", 2...3)
+        case "mailbox": return ("Mailbox", 2...2)
+        case "mixed": return ("Multiple routes", 1...7)
+        default: return ("Unknown", nil)
         }
     }
 

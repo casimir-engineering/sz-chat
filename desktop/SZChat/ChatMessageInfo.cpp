@@ -6,17 +6,11 @@ using namespace ChatUi;
 
 namespace {
 
-QString nodeText(const QJsonArray &nodes) {
-	auto lines = QStringList();
-	for (const auto node : nodes) {
-		auto fields = QStringList();
-		for (const auto key : { "name", "address", "info" }) {
-			const auto text = str(node.toObject(), key).simplified();
-			if (!text.isEmpty()) fields.append(text);
-		}
-		if (!fields.isEmpty()) lines.append(fields.join(u'\n'));
-	}
-	return lines.join(u"\n\n"_q);
+bool validHops(const QString &route, int count) {
+	if (route == u"lan" || route == u"p2p_wifi" || route == u"internet") return count == 1;
+	if (route == u"mailbox") return count == 2;
+	if (route == u"relay") return count == 2 || count == 3;
+	return (route == u"bluetooth" || route == u"mixed") && count >= 1 && count <= 7;
 }
 
 QString routeLabel(const QString &route) {
@@ -56,66 +50,24 @@ void ChatWindow::State::messageInfo(const QJsonObject &item) {
 		box->setSpacing(st::inset);
 		const auto fields = new QFormLayout();
 		fields->setSpacing(st::inset);
-		const auto prior = str(data, "prior_route");
-		const auto text = (prior.isEmpty() ? QString() : routeLabel(prior) + u" → "_q)
-		    + routeLabel(str(data, "route"));
-		const auto route = label(text, u"name"_q);
+		const auto transport = str(data, "route");
+		const auto route = label(routeLabel(transport), u"name"_q);
 		route->setWordWrap(true);
 		route->setObjectName(u"messageRoute"_q);
-		fields->addRow(label(tr("Route")), route);
-		const auto hops = data[u"hops"].toInt(-1);
+		const auto forwarded = data.contains(u"prior_route"_q) || data[u"forwarded"].toBool();
+		const auto title = label(forwarded ? tr("Final link") : tr("Route"));
+		title->setObjectName(u"messageRouteTitle"_q);
+		fields->addRow(title, route);
+		const auto rawHops = data[u"hops"].toInt(-1);
+		const auto hops = !forwarded && validHops(transport, rawHops) ? rawHops : -1;
 		const auto count = label(hops < 0 ? tr("Unknown") : QString::number(hops), u"name"_q);
 		count->setObjectName(u"messageHops"_q);
 		fields->addRow(label(tr("Hops")), count);
 		box->addLayout(fields);
 		if (debug && flag(meshOptions, "debug")) {
-			const auto text = nodeText(data[u"nodes"].toArray());
-			if (!text.isEmpty()) {
-				box->addWidget(label(tr("Nodes"), u"section"_q));
-				const auto nodes = new QPlainTextEdit();
-				nodes->setObjectName(u"messageNodes"_q);
-				nodes->setReadOnly(true);
-				nodes->setPlainText(text);
-				nodes->setMinimumHeight(st::composerHeight);
-				box->addWidget(nodes);
-				if (data.contains(u"next_offset"_q)) {
-					const auto row = new QHBoxLayout();
-					const auto prev = button(tr("Previous"), u"previousNodes"_q);
-					const auto next = button(tr("More nodes"), u"moreNodes"_q);
-					prev->setEnabled(false);
-					next->setProperty("offset", data[u"next_offset"].toInt());
-					row->addWidget(prev);
-					row->addStretch();
-					row->addWidget(next);
-					box->addLayout(row);
-					const auto guard = QPointer<QDialog>(popup);
-					const auto load = [=, this](int offset) {
-						if (!guard || !flag(meshOptions, "debug") || chatToken != active) return;
-						auto request = query;
-						request.insert(u"offset"_q, offset);
-						const auto back = prev->isEnabled();
-						const auto more = next->isEnabled();
-						prev->setEnabled(false);
-						next->setEnabled(false);
-						send(u"message_info"_q, request, [=, this](bool ok, QJsonObject page) {
-							if (!guard || chatToken != active || !flag(meshOptions, "debug")) return;
-							if (!ok) {
-								prev->setEnabled(back);
-								next->setEnabled(more);
-								return;
-							}
-							nodes->setPlainText(nodeText(page[u"nodes"].toArray()));
-							prev->setEnabled(offset > 0);
-							prev->setProperty("offset", std::max(0, offset - 32));
-							next->setEnabled(page.contains(u"next_offset"_q));
-							next->setProperty("offset", page[u"next_offset"].toInt());
-						});
-					};
-					for (const auto control : {prev, next}) {
-						connect(control, &QPushButton::clicked, popup, [=] { load(control->property("offset").toInt()); });
-					}
-				}
-			}
+			const auto note = label(tr("Node identities and addresses aren’t saved or shared by diagnostics."), u"meta"_q, true);
+			note->setObjectName(u"messageInfoPrivacy"_q);
+			box->addWidget(note);
 		}
 		const auto done = button(tr("Done"), u"closeInfo"_q);
 		connect(done, &QPushButton::clicked, popup, &QDialog::accept);

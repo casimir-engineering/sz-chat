@@ -324,7 +324,7 @@ internal class CallDecoder(
         if (rendered) startupProgress = DecoderStartup()
         releaseCodec()
         val (width, height) = requireNotNull(unit.size)
-        lastSize = width to height
+        if (BuildConfig.DEBUG) lastSize = width to height
         val primary = requireNotNull(devices[type])
         val preferSoftware = preferSmallDecoder(primary.name, width, height)
         val device = selectVideoDecoder(width, height, primary, primary.smallSoftware, preferSoftware) {
@@ -362,12 +362,12 @@ internal class CallDecoder(
         val output = surface?.takeIf { it.isValid } ?: return
         if (!authorized(frame.coding) || failedType == frame.coding) return
         watchStartup(frame.coding)
-        observed++
+        if (BuildConfig.DEBUG) observed++
         startupProgress.received(SystemClock.elapsedRealtime())
-        frame.size?.let { lastSize = it }
+        if (BuildConfig.DEBUG) frame.size?.let { lastSize = it }
         val unit = runCatching { frame.checked() }.getOrNull()
         if (unit == null) {
-            rejected++
+            if (BuildConfig.DEBUG) rejected++
             if (++invalid >= 5) fallback(frame.coding, "invalid_access_units") else lost()
             return
         }
@@ -403,7 +403,7 @@ internal class CallDecoder(
         buffer.clear()
         buffer.put(bytes)
         instance.queueInputBuffer(index, 0, bytes.size, System.nanoTime() / 1000, 0)
-        queued++
+        if (BuildConfig.DEBUG) queued++
         startupProgress.queued(SystemClock.elapsedRealtime())
     }
 
@@ -438,6 +438,7 @@ internal class CallDecoder(
     }
 
     private fun progress(type: Coding, event: String) {
+        if (!BuildConfig.DEBUG) return
         val dimensions = lastSize?.let { "${it.first}x${it.second}" } ?: "-"
         Log.i("SZChat.Calls", "video rx event=$event codec=${type.tag} size=$dimensions " +
             "software=$software received=$observed rejected=$rejected queued=$queued")

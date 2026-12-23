@@ -1,6 +1,7 @@
 """Regression guard for the generated native dispatch table and outgoing notification boundary."""
 from pathlib import Path
 import plistlib
+import re
 
 source = Path("Sources/Privacy.swift").read_text()
 commands = Path("Generated/Commands.swift").read_text()
@@ -122,4 +123,21 @@ assert "transportProtocol is NWProtocolTCP.Options" in network
 for plugin in Path("Generated").glob("*.swift"):
     if plugin.name != "NetworkDiscovery.swift":
         assert "directTcp" not in plugin.read_text(), plugin
+details = Path("Sources/Route.swift").read_text().split("struct MessageInfo:", 1)[1]
+sheet = Path("Sources/ConversationSheets.swift").read_text().split("struct MessageInfoSheet:", 1)[1]
+for token in ('"nodes"', 'next_offset', 'node.address', 'node.name', 'More nodes', 'Previous page',
+              'text("prior_route")', '["prior_route"]', '["offset"]'):
+    assert token not in details and token not in sheet, token
+assert 'call("message_info", request.fields, showResultMessage: false' in sheet
+assert 'details = MessageInfo($0)' in sheet
+bridge = Path("Bridge/src/lib.rs").read_text()
+start = bridge.split('pub extern "C" fn friends_start() {', 1)[1]
+assert start.index("szfriends_helper::log::disable_diagnostics();") < start.index("std::thread::spawn")
+assert not re.search(r"\b(?:e?print(?:ln)?!|dbg!|stderr\(|stdout\(|log::(?:open|keep_on_phone))", bridge)
+for directory in ("Sources", "Generated", "Broadcast"):
+    for swift in Path(directory).rglob("*.swift"):
+        assert not re.search(r"\b(?:NSLog|os_log|os_signpost|Logger|print|debugPrint|dump|fprintf)\s*\(",
+                             swift.read_text()), swift
+assert "requestAuthorization(options: [.alert, .sound, .badge])" in notifier
+assert "FriendsNotifications.shared.report()" in notifier
 print("Privacy regression checks passed")

@@ -99,16 +99,18 @@ and QR samples. It uses temporary files and leaves the camera closed.
   and nearby snapshots in both the list and chat. Active transfers use
   route colors. Idle routes use the secondary text color. A VPN adds a
   shield. The accessible description includes the helper's route words.
-- The app opts into the stack's isolated mode. It avoids guest IPC, keeps
-  received files and logs in private storage, blocks public Downloads,
-  disables automatic backups, screen capture, WebView metrics and generated
-  notification replies. User-written inline replies are available. System
+- The app runs Friends in isolated mode and keeps received files in private
+  storage. It disables guest IPC, public Downloads, automatic backups,
+  screen capture, WebView metrics and generated notification replies. User-written inline replies are available. System
   notifications can contain sender names and message previews.
   The isolated plugin rejects external file opening, sharing, locating and
   URL handoffs. The native viewer previews common images and text in process.
   Android, user clipboard actions,
   enabled accessibility services and keyboards remain trusted. Private storage is
   not a claim of separate database encryption.
+- SZ Chat disables native Friends diagnostics at startup. The app build
+  removes Android bridge logs. Media counters are available only in debug
+  builds for emulator testing. The Debug mode setting cannot enable logging.
 - Offline mailbox delivery depends on a compatible host, published device
   keys and authorized peers. A locally queued item is not proof of relay
   acceptance or of delivery to another device.
@@ -125,7 +127,7 @@ and QR samples. It uses temporary files and leaves the camera closed.
 
 Use **Search chats** in the inbox or **Search messages** inside a conversation. Direct and group results can jump to an older page. Use the arrows to move between matches and **Newest messages** to return to the latest page.
 
-Hold a message and select **Info** to see the recorded route and hop count. **Unknown** means those details were unavailable. **Settings → Debug mode** enables collection and display of available node details, including addresses. It starts off. Turning it off clears stored node details.
+Hold a message and select **Info** to see the route and a known hop count. A forwarded post shows only its **Final link**. **Settings → Debug mode** adds a local privacy note. It does not collect or share identifying diagnostics.
 
 ## Mesh relay
 
@@ -327,9 +329,12 @@ For two-way rate adaptation, boot both disposable AVDs with
 `-no-audio -camera-front emulated -camera-back emulated -gpu host` and
 a userdebug image with `tc`, `netem` and `u32`. Software rendering on both
 AVDs can starve the audio and video threads even on an idle network.
-Run the two-device check above, leave the two peer chats open, then run
+Frame diagnostics are compiled out of the signed preview. Use the debug
+build for video checks. Leave the two peer chats open after pairing.
 
 ```sh
+./build.sh :assembleDebug
+python3 tools/check-lan.py --video-metrics emulator-5622 emulator-5624
 adb -s emulator-5622 root
 adb -s emulator-5624 root
 python3 tools/check-adaptation.py emulator-5622 emulator-5624
@@ -350,7 +355,7 @@ still drop packets if the sender overshoots the cap.
 The counters measure delivery. Sound quality, hardware codecs and actual
 Bluetooth performance require separate checks.
 
-For group video tests use three fresh AVDs with emulated cameras
+For group video tests, use the same debug build on three fresh AVDs with emulated cameras
 (`-camera-front emulated -camera-back emulated`) and a unique Wi-Fi
 address on each. The test shares a disposable AVD’s entire display, switches
 to the launcher and checks that the viewer renders the remote screen.
@@ -429,7 +434,7 @@ Wait for the launcher to finish starting before running instrumentation. If the 
 For focused tests, add one of the following flags after `-w` on the disposable emulator.
 
 - `-e search true` checks the embedded search API and pagination with fixture history.
-- `-e info true` checks the long-press menu, segment order, signed author display, missing route data, debug visibility, pagination and group read position.
+- `-e info true` checks message and file Info, final-link labels, the local Debug mode note, filtering of hostile legacy data and marking a group read only at its newest message.
 - `-e mesh true` uses fake links and the real helper. Leave Nearby devices permission ungranted for this test. For the GATT path, use the separate [three-emulator relay check](tools/ble-relay/README.md). Neither check measures physical radio performance.
 - `-e wake true` checks listener settings and Android notification history through the plugin. Use `tools/check-ringing.py` separately on the paired test emulators for the upgrade broadcast and incoming calls.
 

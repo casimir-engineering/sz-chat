@@ -108,7 +108,7 @@ impl Mailbox {
         // Session zero is a real live session. The sealed route has no live handshake,
         // so it builds its group frame without consulting an unrelated session's capabilities.
         let frame = if entry.kind == OutboxKind::Group {
-            state.group_delivery_frame(entry)?
+            state.store.group_frame(entry).ok()?
         } else {
             state.frame_for_entry(0, entry, &person)?.1
         };
@@ -194,7 +194,7 @@ impl Mailbox {
                 }
                 if let Some(id) = &entry.item_id {
                     self.stored.remove(id);
-                    state.record_sent_path(entry, self.route(state, up.root, false));
+                    state.record_sent_path(entry, self.route());
                 }
                 up.clear();
                 state.changed();

@@ -743,15 +743,28 @@ class RoutePreviewTest : Instrumentation() {
             val groupScope = HistoryScope(group = "ad".repeat(16))
             val delivery = JSONObject().put("kind", "message").put("text", "Relayed group message")
                 .put("history_id", "h913").put("item_id", "h913")
-            val path = JSONObject().put("route", "lan").put("prior_route", "bluetooth").put("hops", 3)
-                .put("nodes", org.json.JSONArray().put(JSONObject().put("name", "Author"))
-                    .put(JSONObject().put("name", "Creator")).put(JSONObject().put("name", "You")))
-            val route = JSONObject().put("route", "bluetooth").put("hops", 2).put("next_offset", 32)
-                .put("nodes", org.json.JSONArray().put(JSONObject().put("name", "Test relay").put("address", "node42")).apply {
-                    for (n in 2..32) put(JSONObject().put("name", "Relay $n"))
-                })
-            val last = JSONObject().put("route", "bluetooth").put("hops", 2)
-                .put("nodes", org.json.JSONArray().put(JSONObject().put("name", "Relay 33")))
+            // Untrusted historic helper payloads must never reach visible text,
+            // accessibility, paging actions or a subsequent helper request.
+            fun hostile(route: String) = JSONObject().put("route", route)
+                .put("next_offset", 32).put("id", "sensitive-id")
+                .put("nodes", org.json.JSONArray().put(JSONObject().put("name", "sensitive-label")
+                    .put("address", "198.51.100.7").put("id", "sensitive-peer")
+                    .put("info", "sensitive-connection")))
+            fun verifyPrivate(showNote: Boolean) {
+                if (showNote) awaitLabel(DEBUG_PRIVACY_NOTE)
+                if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+                val forbidden = listOf("sensitive-", "198.51.100.7", "Wi-Fi Direct", "p2p_wifi",
+                    "More nodes", "Previous page", "→")
+                fun visit(node: AccessibilityNodeInfo?) {
+                    node ?: return
+                    for (field in listOf(node.text, node.contentDescription, if (android.os.Build.VERSION.SDK_INT >= 30) node.stateDescription else null)) {
+                        check(forbidden.none { field?.contains(it) == true }) { "Unsafe diagnostic in Message info" }
+                    }
+                    for (i in 0 until node.childCount) visit(node.getChild(i))
+                }
+                visit(requireNotNull(uiAutomation.rootInActiveWindow))
+                check((find(DEBUG_PRIVACY_NOTE) != null) == showNote)
+            }
             runOnMainSync {
                 screen.setContent {
                     TelegramTheme {
@@ -760,21 +773,19 @@ class RoutePreviewTest : Instrumentation() {
                                 MessageBubble(item, {}, true, false, {}, {}, {},
                                     onInfo = messageInfoAction(HistoryScope(direct = "peer"), item) {
                                         check(it.string("message_id") == "m1" && it.string("conversation_id") == "peer")
-                                        when (it.getInt("offset")) {
-                                            0 -> route
-                                            32 -> last
-                                            else -> error("Unexpected node offset")
-                                        }
+                                        check(it.length() == 2)
+                                        hostile("bluetooth").put("hops", 2)
                                     })
                                 MessageBubble(file, {}, true, false, {}, {}, {},
                                     onInfo = messageInfoAction(HistoryScope(direct = "peer"), file) {
-                                        check(it.string("message_id") == "f1")
-                                        JSONObject().put("route", "lan").put("hops", 1)
+                                        check(it.string("message_id") == "f1" && it.length() == 2)
+                                        hostile("sensitive-label").put("hops", "sensitive-count")
                                     })
                                 MessageBubble(delivery, {}, true, false, {}, {}, {},
                                     onInfo = messageInfoAction(groupScope, delivery) {
                                         check(it.string("message_id") == "h913" && it.string("group_id") == groupScope.group)
-                                        path
+                                        check(it.length() == 2)
+                                        hostile("lan").put("prior_route", "p2p_wifi").put("hops", 3)
                                     })
                             }
                         }
@@ -785,28 +796,24 @@ class RoutePreviewTest : Instrumentation() {
             longPress("Route sample")
             navigate("Info", "Bluetooth")
             awaitLabel("Hops")
-            awaitLabel("node42")
-            navigate("More nodes", "Relay 33")
-            check(find("More nodes") == null)
-            navigate("Previous page", "node42")
+            awaitLabel("2")
+            verifyPrivate(true)
             navigate("Close", "Route sample")
             longPress("route.pdf")
-            navigate("Info", "Local network")
+            navigate("Info", "Unknown")
+            check(find("Hops") == null)
+            verifyPrivate(true)
             navigate("Close", "Route sample")
             longPress("Relayed group message")
-            navigate("Info", "Bluetooth → Local network")
-            awaitLabel("3")
-            val order = listOf("Author", "Creator", "You").map { label ->
-                val bounds = android.graphics.Rect()
-                awaitLabel(label).getBoundsInScreen(bounds)
-                bounds.centerY()
-            }
-            check(order.zipWithNext().all { (first, second) -> first < second })
+            navigate("Info", "Final link")
+            awaitLabel("Local network")
+            check(find("Hops") == null)
+            verifyPrivate(true)
             navigate("Close", "Route sample")
             FriendsHost.call("set_mesh", JSONObject().put("debug", false))
             longPress("Route sample")
             navigate("Info", "Bluetooth")
-            check(find("node42") == null && find("Test relay") == null && find("More nodes") == null)
+            verifyPrivate(false)
             navigate("Close", "Route sample")
             val base = GroupFixture()
             val marks = java.util.concurrent.LinkedBlockingQueue<String>()
@@ -836,7 +843,8 @@ class RoutePreviewTest : Instrumentation() {
             longPress("Group sample")
             // The real helper has no route record for this synthetic group.
             navigate("Info", "Unknown")
-            awaitLabel("Hops")
+            check(find("Hops") == null)
+            verifyPrivate(false)
             navigate("Close", "Group sample")
         } finally {
             FriendsHost.call("set_mesh", saved)
@@ -1208,7 +1216,7 @@ class RoutePreviewTest : Instrumentation() {
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: when {
                 wakeOnly -> "Message-only and shared listener transitions, group bridge and private notification bounds verified"
-                infoOnly -> "File and message Info, group route order, node pages, real unknown route, debug and newest-only group read verified"
+                infoOnly -> "Private message Info, final link, hostile legacy data filtering and newest-only group read verified"
                 meshOnly -> "Mesh settings, helper routing to fake links, replay and public filtering verified without Bluetooth grants"
                 searchOnly -> "Group search, older and newer jumps, list selection, draft and return to latest verified"
                 settingsOnly -> "Native account screens, nested device navigation and Back verified"

@@ -483,82 +483,54 @@ struct MessageInfoSheet: View {
     @Environment(\.scenePhase) private var phase
     @State private var details: MessageInfo?
     @State private var pending = false
-    @State private var failedOffset: Int?
-    private var debug: Bool { core.settings.object("mesh").flag("debug") }
+    @State private var failed = false
 
     var body: some View {
         NavigationStack {
             Form {
                 if let details {
                     Section {
-                        LabeledContent("Route") {
-                            Text(verbatim: details.route)
-                                .multilineTextAlignment(.trailing)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        LabeledContent(details.forwarded ? "Final link" : "Route", value: details.route)
                         LabeledContent("Hops", value: details.hops.map(String.init) ?? "Unknown")
-                    }
-                    if debug, let previous = details.previousOffset {
-                        Button("Previous page") { fetch(previous) }.disabled(pending)
-                    }
-                    if debug && !details.nodes.isEmpty {
-                        Section("Nodes") {
-                            ForEach(details.nodes.indices, id: \.self) { index in
-                                let node = details.nodes[index]
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if !node.name.isEmpty { Text(verbatim: node.name).font(.headline) }
-                                    if !node.address.isEmpty {
-                                        Text(verbatim: node.displayAddress)
-                                            .font(.footnote.monospaced()).fixedSize(horizontal: false, vertical: true)
-                                            .accessibilityLabel(Text(verbatim: node.address))
-                                    }
-                                    if !node.info.isEmpty { Text(verbatim: node.info).foregroundStyle(.secondary) }
-                                }
-                            }
+                    } footer: {
+                        if core.settings.object("mesh").flag("debug") {
+                            Text("Message info excludes names and addresses.")
                         }
                     }
-                    if debug, let next = details.nextOffset {
-                        Button("More nodes") { fetch(next) }.disabled(pending)
-                    }
-                }
-                if let failedOffset {
+                } else if failed {
                     Text("Message info unavailable")
-                    Button("Try again") { fetch(failedOffset) }
+                    Button("Try again") { fetch() }
                 } else if pending {
                     ProgressView().accessibilityLabel("Loading message info")
                 }
             }
-            .id(details?.offset ?? 0)
             .navigationTitle("Message info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }
         .privacySensitive()
         .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
-        .presentationDetents(debug ? [.large] : [.medium, .large])
+        .presentationDetents([.medium, .large])
         .onAppear { fetch() }
         .onChange(of: core.chat.text("conversation_id")) { _, next in
             if next != request.conversation { dismiss() }
         }
-        .onChange(of: debug) { _, _ in dismiss() }
     }
 
-    private func fetch(_ offset: Int = 0) {
+    private func fetch() {
         guard !pending else { return }
-        guard (offset == 0 || debug), core.supportsMesh, core.chat.text("conversation_id") == request.conversation else {
+        guard core.supportsMesh, core.chat.text("conversation_id") == request.conversation else {
             dismiss()
             return
         }
         pending = true
-        failedOffset = nil
-        var fields = request.fields
-        fields["offset"] = offset
-        core.call("message_info", fields, showResultMessage: false, failure: { _ in
+        failed = false
+        core.call("message_info", request.fields, showResultMessage: false, failure: { _ in
             pending = false
-            failedOffset = offset
+            failed = true
         }) {
             pending = false
-            details = MessageInfo($0, debug: debug, offset: offset)
+            details = MessageInfo($0)
         }
     }
 }

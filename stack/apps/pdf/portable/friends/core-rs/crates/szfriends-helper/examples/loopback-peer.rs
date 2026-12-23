@@ -34,8 +34,14 @@ fn main() -> std::process::ExitCode {
     let (ours, theirs) = memory_pair();
     server.add(theirs, PeerInfo::default());
     let mut connection = ClientConnection::new(ours);
+    // The isolated SZ Chat UI fixture also exercises chat-only message info.
+    // Generic loopback peers keep their existing audience.
+    let app_id = match env!("CARGO_PKG_NAME") {
+        "szchat-device-check" => "app.shenzhen.szchat.local",
+        _ => "com.example.loopback-peer",
+    };
     let app = AppInfo {
-        app_id: "com.example.loopback-peer".into(),
+        app_id: app_id.into(),
         app_name: "Loopback Peer".into(),
         app_version: "1.0".into(),
         toolkit: "cli".into(),

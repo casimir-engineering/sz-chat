@@ -5,84 +5,110 @@ use serde_json::{json, Value};
 use szfriends_core::{
     intents::IntentError,
     store::{OutboxEntry, OutboxKind},
-    wire::{tag, Frame, RouteMethod},
+    wire::RouteMethod,
 };
 
-pub(super) fn install(store: &Store) {
-    let _=store.connection().execute_batch("
-    CREATE TABLE IF NOT EXISTS message_routes(
-      thread TEXT NOT NULL, item TEXT NOT NULL, route TEXT NOT NULL, hops INTEGER, nodes TEXT,
-      PRIMARY KEY(thread,item)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS message_nodes(
-      seq INTEGER PRIMARY KEY, thread TEXT NOT NULL, item TEXT NOT NULL, node TEXT NOT NULL,
-      UNIQUE(thread,item,node));
-    CREATE INDEX IF NOT EXISTS route_node_page ON message_nodes(thread,item,seq);
-    CREATE TRIGGER IF NOT EXISTS route_nodes_clear AFTER DELETE ON message_routes BEGIN
-      DELETE FROM message_nodes WHERE thread=old.thread AND item=old.item;
-    END;
-    CREATE TRIGGER IF NOT EXISTS route_remove AFTER DELETE ON messages BEGIN
-      DELETE FROM message_routes WHERE thread=old.conversation_id AND item=old.item_id;
-    END;
-    CREATE TRIGGER IF NOT EXISTS route_clear AFTER UPDATE OF body ON messages WHEN new.body IS NULL AND old.body IS NOT NULL BEGIN
-      DELETE FROM message_routes WHERE thread=old.conversation_id AND item=old.item_id;
-    END;
-    CREATE INDEX IF NOT EXISTS radio_pending ON outbox(queued_at,entry_id) WHERE state IN (0,1,2) AND kind IN (1,2,5);");
+// The only stored observations are a closed transport class, a local hop
+// count and whether the sender was forwarding a signed group post. No
+// diagnostic data, opaque node JSON or peer-derived labels belong here.
+pub(super) fn install(store: &Store) -> rusqlite::Result<()> {
+    let db = store.connection();
+    let legacy: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_routes')",
+        [],
+        |r| r.get(0),
+    )?;
+    let old_delete: i64 = db.query_row("PRAGMA secure_delete", [], |r| r.get(0))?;
+    if legacy {
+        db.execute_batch("PRAGMA secure_delete=ON")?;
+    }
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch("
+        CREATE TABLE IF NOT EXISTS delivery_summary(
+          thread TEXT NOT NULL, item TEXT NOT NULL,
+          route TEXT NOT NULL CHECK(route IN ('lan','p2p_wifi','internet','bluetooth','relay','mailbox','mixed')),
+          hops INTEGER CHECK(hops BETWEEN 1 AND 7), forwarded INTEGER NOT NULL DEFAULT 0 CHECK(forwarded IN (0,1)),
+          PRIMARY KEY(thread,item)) WITHOUT ROWID;
+        DROP TRIGGER IF EXISTS route_nodes_clear;
+        DROP TABLE IF EXISTS message_nodes;
+        CREATE TRIGGER IF NOT EXISTS delivery_remove AFTER DELETE ON messages BEGIN
+          DELETE FROM delivery_summary WHERE thread=old.conversation_id AND item=old.item_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS delivery_clear AFTER UPDATE OF body ON messages WHEN new.body IS NULL AND old.body IS NOT NULL BEGIN
+          DELETE FROM delivery_summary WHERE thread=old.conversation_id AND item=old.item_id;
+        END;
+        CREATE INDEX IF NOT EXISTS radio_pending ON outbox(queued_at,entry_id) WHERE state IN (0,1,2) AND kind IN (1,2,5);")?;
+    if legacy {
+        // Migrate only known classes. Discard the previous sender's transport
+        // and combined count even if debug mode was enabled before upgrading.
+        tx.execute_batch(
+            "
+            DROP TRIGGER IF EXISTS route_remove;
+            DROP TRIGGER IF EXISTS route_clear;
+            DROP TRIGGER IF EXISTS group_route_clear;
+            DROP TRIGGER IF EXISTS group_route_remove;
+            INSERT OR IGNORE INTO delivery_summary(thread,item,route,hops,forwarded)
+            SELECT thread,item,substr(route,instr(route,'/')+1),
+                   CASE WHEN instr(route,'/')=0 AND typeof(hops)='integer' AND hops BETWEEN 1 AND 7 THEN hops END,
+                   instr(route,'/')>0 FROM message_routes;
+            DROP TABLE message_routes;",
+        )?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_history')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(GROUP_CLEANUP)?;
+        }
+    }
+    tx.commit()?;
+    if legacy {
+        db.pragma_update(None, "secure_delete", old_delete)?;
+        // An existing reader may temporarily pin the old log. SQLite keeps
+        // the deletion committed in that case and checkpoints again on close.
+        let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+    Ok(())
 }
 
-// A group may have thousands of recipients. Append only the new observations
-// and read one screen at a time. Existing direct paths fit in the original row.
-fn node_page(c: &rusqlite::Connection, thread: &str, item: &str, offset: u32) -> rusqlite::Result<Vec<Value>> {
-    let mut q =
-        c.prepare("SELECT node FROM message_nodes WHERE thread=?1 AND item=?2 ORDER BY seq LIMIT 33 OFFSET ?3")?;
-    let rows = q.query_map(params![thread, item, offset], |r| r.get::<_, String>(0))?;
-    Ok(rows.filter_map(|r| serde_json::from_str(&r.ok()?).ok()).collect())
-}
+const GROUP_CLEANUP: &str = "
+    CREATE TRIGGER IF NOT EXISTS group_delivery_clear AFTER UPDATE OF body ON group_history WHEN new.body='' BEGIN
+       DELETE FROM delivery_summary WHERE thread='g:'||old.gid AND item='h'||old.seq; END;
+    CREATE TRIGGER IF NOT EXISTS group_delivery_remove AFTER DELETE ON group_history BEGIN
+       DELETE FROM delivery_summary WHERE thread='g:'||old.gid AND item='h'||old.seq; END;";
 
 pub(super) struct Path {
     pub route: &'static str,
     pub hops: Option<i64>,
-    pub nodes: Vec<Value>,
 }
-// Separate from the author signature. Only the authenticated creator can
-// report the incoming leg of a forwarded post. Never relay socket addresses,
-// device lists, debug state, or an arbitrary label supplied by another peer.
-const TRANSPORTS: [&str; 8] = ["unknown", "lan", "internet", "bluetooth", "relay", "mailbox", "mixed", "p2p_wifi"];
-fn ingress(bytes: Option<&[u8]>) -> (&'static str, Option<i64>) {
-    match bytes {
-        Some([kind, count]) => {
-            let name = TRANSPORTS.get(*kind as usize).copied().unwrap_or("unknown");
-            let hops = match (name, *count) {
-                ("lan" | "internet" | "p2p_wifi", 1) | ("bluetooth", 1..=7) | ("relay", 2..=3) | ("mailbox", 2) => {
-                    Some(i64::from(*count))
-                }
-                _ => None,
-            };
-            (name, hops)
-        }
-        _ => ("unknown", None),
-    }
-}
-impl State {
-    pub(super) fn group_delivery_frame(&self, entry: &OutboxEntry) -> Option<Frame> {
-        let frame = self.store.group_frame(entry).ok()?;
-        if !entry.payload.as_deref()?.starts_with(b"[2,\"post\",") {
-            return Some(frame);
-        }
-        let row = self.store.connection().query_row(
-            "SELECT r.route,r.hops FROM group_posts p JOIN group_history h USING(gid,sender,mid)
-             JOIN message_routes r ON r.thread='g:'||h.gid AND r.item='h'||h.seq
-             WHERE p.wire=?1 AND h.token IS NULL AND h.body!=''",
-            [&entry.item_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<u8>>(1)?)),
-        );
-        if let Ok((name, count)) = row {
-            if let Some(index) = TRANSPORTS.iter().position(|t| *t == name) {
-                return Some(frame.with(tag::GROUP_INGRESS, [index as u8, count.unwrap_or_default()]));
-            }
-        }
-        Some(frame)
-    }
 
+// Allowlist again at the IPC boundary, even for corrupted/older databases.
+// Debug mode never changes the shape or content of the answer.
+fn summary(c: &rusqlite::Connection, thread: &str, id: &str) -> Value {
+    let row = c.query_row(
+        "SELECT route,hops,forwarded FROM delivery_summary WHERE thread=?1 AND item=?2",
+        params![thread, id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, bool>(2)?)),
+    );
+    let Ok((route, hops, forwarded)) = row else { return json!({"route":"unknown"}) };
+    let valid = match route.as_str() {
+        "lan" | "p2p_wifi" | "internet" => 1..=1,
+        "bluetooth" => 1..=7,
+        "mailbox" => 2..=2,
+        "relay" => 2..=3,
+        "mixed" => 1..=7,
+        _ => return json!({"route":"unknown"}),
+    };
+    let mut result = json!({"route":route});
+    if forwarded {
+        result["forwarded"] = json!(true);
+    } else if let Some(n) = hops.filter(|n| valid.contains(n)) {
+        result["hops"] = json!(n);
+    }
+    result
+}
+
+impl State {
     pub(super) fn history_cursor(&self) -> i64 {
         self.store
             .connection()
@@ -139,60 +165,9 @@ impl State {
             (None, Some(g)) if id.starts_with('h') => format!("g:{g}"),
             _ => return Err(bad()),
         };
-        let row = self.store.connection().query_row(
-            "SELECT route,hops,nodes FROM message_routes WHERE thread=?1 AND item=?2",
-            params![key, id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?)),
-        );
-        let Ok((route, hops, nodes)) = row else { return Ok(json!({"route":"unknown"})) };
-        let mut result = match route.split_once('/') {
-            Some((first, last)) => json!({"prior_route":first,"route":last}),
-            None => json!({"route":route}),
-        };
-        if let Some(h) = hops {
-            result["hops"] = json!(h);
-        }
-        if self.mesh.settings.debug {
-            let offset = match req.get("offset") {
-                None => 0u32,
-                Some(v) => u32::try_from(v.as_u64().ok_or_else(bad)?).map_err(|_| bad())?,
-            };
-            let mut page = if let Some(nodes) = nodes {
-                serde_json::from_str::<Vec<Value>>(&nodes)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .skip(offset as usize)
-                    .take(33)
-                    .collect()
-            } else {
-                node_page(self.store.connection(), &key, id, offset).map_err(|_| IntentError::new("internal"))?
-            };
-            if page.len() > 32 {
-                page.truncate(32);
-                result["next_offset"] = json!(u64::from(offset) + 32);
-            }
-            if !page.is_empty() {
-                result["nodes"] = Value::Array(page);
-            }
-        }
-        Ok(result)
+        Ok(summary(self.store.connection(), &key, id))
     }
-    pub(super) fn path_node(&self, device: &[u8; 32]) -> Value {
-        let mut node = json!({"address":hex::encode(device)});
-        if *device == self.identity.public_key() {
-            node["name"] = json!("You");
-        } else {
-            let root = szfriends_core::store::devices::root_for_device(self.store.connection(), device)
-                .ok()
-                .flatten()
-                .unwrap_or(*device);
-            if let Ok(Some(p)) = self.store.person_with_identity_key(&root) {
-                node["name"] = json!(p.name.or(p.friends_id));
-            }
-        }
-        node
-    }
-    pub(super) fn session_path(&self, link: u64, outgoing: bool) -> Option<Path> {
+    pub(super) fn session_path(&self, link: u64) -> Option<Path> {
         let s = self.sessions.map.get(&link)?;
         let (mut route, mut hops) = match s.channel.initiator_route() {
             RouteMethod::None => return None,
@@ -202,7 +177,7 @@ impl State {
             RouteMethod::Relay => ("relay", None),
             RouteMethod::Bluetooth => ("bluetooth", Some(1)),
         };
-        let mut selected = s.meta.destinations.as_ref().map(|watch| (watch.0)()).unwrap_or_default();
+        let selected = s.meta.destinations.as_ref().map(|watch| (watch.0)()).unwrap_or_default();
         let quic = s.meta.iroh_peer.is_some();
         let via = selected.iter().filter(|(relay, _)| *relay).count();
         if via > 0 {
@@ -229,67 +204,18 @@ impl State {
         } else if !selected.is_empty() && route == "relay" {
             (route, hops) = ("internet", Some(1));
         }
-        let mut nodes = Vec::new();
-        if self.mesh.settings.debug {
-            let mut peer = self.path_node(s.channel.remote_identity()?);
-            let mut info = s.meta.transport.unwrap_or(if quic { "QUIC" } else { "ICE" }).to_string();
-            if s.meta.destinations.is_none() {
-                // Only TCP watchers are observational here. Calling the voice
-                // watcher on ICE would pin a call and disable TURN fallback.
-                let addr = s
-                    .meta
-                    .voice_path
-                    .as_ref()
-                    .and_then(|watch| (watch.0)())
-                    .map(|a| a.to_string())
-                    .or_else(|| s.meta.endpoint.as_ref().map(|(_, a)| a.clone()));
-                if let Some(addr) = addr {
-                    selected.push((false, addr));
-                }
-            }
-            nodes.push(self.path_node(&self.identity.public_key()));
-            for (relay, addr) in selected {
-                if !relay {
-                    info.push_str(&format!(" · {addr}"));
-                    continue;
-                }
-                let mut node = json!({"address":addr,"info":if quic {"QUIC relay"} else {"TURN"}});
-                #[cfg(feature = "online")]
-                if let Some(host) = self.online.as_ref().and_then(|o| {
-                    o.list.entries.iter().find(|e| {
-                        e.iroh_relays
-                            .iter()
-                            .chain(e.iroh_relay.iter())
-                            .any(|url| url.trim_end_matches('/') == addr.trim_end_matches('/'))
-                    })
-                }) {
-                    node["name"] = json!(host.id);
-                }
-                nodes.push(node);
-            }
-            peer["info"] = json!(info);
-            nodes.push(peer);
-            if !outgoing {
-                nodes.reverse();
-            }
-        }
-        Some(Path { route, hops, nodes })
+        Some(Path { route, hops })
     }
-    pub(super) fn live_path(&self, id: u64, conv: &str, item: &str, outgoing: bool) {
-        if let Some(p) = self.session_path(id, outgoing) {
+    pub(super) fn live_path(&self, id: u64, conv: &str, item: &str) {
+        if let Some(p) = self.session_path(id) {
             self.record_path(conv, item, p)
         }
     }
     pub(super) fn record_path(&self, conv: &str, item: &str, path: Path) {
-        let nodes = if self.mesh.settings.debug && !path.nodes.is_empty() {
-            serde_json::to_string(&path.nodes).ok()
-        } else {
-            None
-        };
         let _ = self.store.connection().execute(
-            "INSERT OR IGNORE INTO message_routes(thread,item,route,hops,nodes)
-             SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM messages WHERE conversation_id=?1 AND item_id=?2)",
-            params![conv, item, path.route, path.hops, nodes],
+            "INSERT OR IGNORE INTO delivery_summary(thread,item,route,hops)
+             SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM messages WHERE conversation_id=?1 AND item_id=?2)",
+            params![conv, item, path.route, path.hops],
         );
     }
 
@@ -315,105 +241,92 @@ impl State {
         ) else {
             return;
         };
-        self.save_group_path(gid, seq, path, None);
+        self.save_group_path(gid, seq, path, false);
     }
 
-    pub(super) fn record_group_path(&self, before: i64, path: Option<Path>, device: &[u8; 32], frame: &Frame) {
-        let Some(mut path) = path else { return };
-        let Ok((seq, gid)) = self.store.connection().query_row(
-            "SELECT seq,gid FROM group_history WHERE seq>?1 AND token IS NULL AND body!='' ORDER BY seq LIMIT 1",
-            [before],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-        ) else {
-            return;
-        };
-        let mut prior = None;
-        if let Some(event) = frame.get(tag::GROUP).and_then(|b| serde_json::from_slice::<Value>(b).ok()) {
-            // The store has already checked group membership, authenticated the
-            // creator and verified both author identity and alias against the post.
-            if event[0] == 2 && event[1] == "text" && event[4] != hex::encode(device) {
-                let (method, count) = ingress(frame.get(tag::GROUP_INGRESS));
-                prior = Some(method);
-                path.hops = count.zip(path.hops).map(|(a, b)| a + b);
-                if self.mesh.settings.debug {
-                    path.nodes.insert(0, json!({"name":event[5],"address":event[4],"info":"Author"}));
-                    if let Some(n) = count {
-                        for i in 1..n {
-                            path.nodes.insert(i as usize, json!({"info":format!("Relay {i} · details unavailable")}));
-                        }
-                    }
-                }
-            }
-        }
-        self.save_group_path(&gid, seq, path, prior);
+    pub(super) fn record_group_path(&self, before: i64, path: Option<Path>, device: &[u8; 32]) {
+        let Some(path) = path else { return };
+        // Compare locally against the authenticated peer only after the store
+        // verified the author. Never ask the creator for the original route.
+        let Ok((seq, gid, forwarded)) = self.store.connection().query_row(
+            "SELECT seq,gid,sender!=?2 FROM group_history WHERE seq>?1 AND token IS NULL AND body!='' ORDER BY seq LIMIT 1",
+            params![before,device],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?,row.get::<_,bool>(2)?)),
+        ) else { return };
+        self.save_group_path(&gid, seq, path, forwarded);
     }
 
-    fn save_group_path(&self, gid: &str, seq: i64, path: Path, prior: Option<&str>) {
+    fn save_group_path(&self, gid: &str, seq: i64, path: Path, forwarded: bool) {
         let c = self.store.connection();
-        // Group tables are created lazily, after the helper starts on a fresh profile.
-        if c.execute_batch(
-            "CREATE TRIGGER IF NOT EXISTS group_route_clear AFTER UPDATE OF body ON group_history WHEN new.body='' BEGIN
-               DELETE FROM message_routes WHERE thread='g:'||old.gid AND item='h'||old.seq; END;
-             CREATE TRIGGER IF NOT EXISTS group_route_remove AFTER DELETE ON group_history BEGIN
-               DELETE FROM message_routes WHERE thread='g:'||old.gid AND item='h'||old.seq; END;"
-        ).is_err() { return; }
-        let thread = format!("g:{gid}");
-        let item = format!("h{seq}");
-        let route = prior.map(|p| format!("{p}/{}", path.route));
-        let changed = c.execute(
-            "INSERT INTO message_routes(thread,item,route,hops) VALUES(?1,?2,?3,?4)
+        if c.execute_batch(GROUP_CLEANUP).is_err() {
+            return;
+        }
+        let hops = if forwarded { None } else { path.hops };
+        let _ = c.execute(
+            "INSERT INTO delivery_summary(thread,item,route,hops,forwarded) VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(thread,item) DO UPDATE SET
                route=CASE WHEN route=excluded.route THEN route ELSE 'mixed' END,
                hops=CASE WHEN hops=excluded.hops THEN hops END
              WHERE route!=excluded.route OR hops IS NOT excluded.hops",
-            params![thread, item, route.as_deref().unwrap_or(path.route), path.hops],
+            params![format!("g:{gid}"), format!("h{seq}"), path.route, hops, forwarded],
         );
-        if changed.is_err() || !self.mesh.settings.debug || path.nodes.is_empty() {
-            return;
-        }
-        if let Ok(mut insert) = c.prepare("INSERT OR IGNORE INTO message_nodes(thread,item,node) VALUES(?1,?2,?3)") {
-            for node in path.nodes {
-                let _ = insert.execute(params![thread, item, node.to_string()]);
-            }
-        }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "online"))]
 mod tests {
     use super::*;
+
     #[test]
-    fn ingress_never_guesses_or_trusts_an_unbounded_count() {
-        assert_eq!(ingress(None), ("unknown", None));
-        assert_eq!(ingress(Some(&[7, 1])), ("p2p_wifi", Some(1)));
-        assert_eq!(ingress(Some(&[255, 1])), ("unknown", None));
-        assert_eq!(ingress(Some(&[3, 255])), ("bluetooth", None));
-        assert_eq!(ingress(Some(&[3, 7])), ("bluetooth", Some(7)));
-        assert_eq!(ingress(Some(&[5, 1])), ("mailbox", None));
-        assert_eq!(ingress(Some(&[5, 2])), ("mailbox", Some(2)));
-    }
-    #[test]
-    fn all_debug_nodes_in_delivery_order_and_cascade_cleanup() {
+    fn upgrade_erases_legacy_nodes_and_limits_local_summary() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        install(&store);
         let c = store.connection();
-        c.execute("INSERT INTO message_routes VALUES('g:abc','h5','lan',1,NULL)", []).unwrap();
-        for n in 0..113 {
-            let row = json!({"name":n.to_string()}).to_string();
-            for _ in 0..2 {
-                c.execute("INSERT OR IGNORE INTO message_nodes(thread,item,node) VALUES('g:abc','h5',?1)", [&row])
-                    .unwrap();
-            }
-        }
-        let mut all = vec![];
-        for offset in [0, 32, 64, 96] {
-            let page = node_page(c, "g:abc", "h5", offset).unwrap();
-            assert_eq!(page.len(), if offset < 96 { 33 } else { 17 });
-            all.extend(page.into_iter().take(32));
-        }
-        assert_eq!(all, (0..113).map(|n| json!({"name":n.to_string()})).collect::<Vec<_>>());
-        c.execute("DELETE FROM message_routes", []).unwrap();
-        assert!(node_page(c, "g:abc", "h5", 0).unwrap().is_empty());
+        c.execute_batch(
+            "CREATE TABLE message_routes(thread TEXT,item TEXT,route TEXT,hops INTEGER,nodes TEXT);
+             CREATE TABLE message_nodes(node TEXT);
+             INSERT INTO message_nodes VALUES('synthetic-private-node');
+             INSERT INTO message_routes VALUES
+               ('a','1','lan',1,'synthetic-private-node'),
+               ('a','2','bluetooth/lan',4,'synthetic-private-node'),
+               ('a','3','synthetic-private-node',1,NULL);",
+        )
+        .unwrap();
+        install(&store).unwrap();
+        install(&store).unwrap();
+        assert_eq!(summary(c, "a", "1"), json!({"route":"lan","hops":1}));
+        assert_eq!(summary(c, "a", "2"), json!({"route":"lan","forwarded":true}));
+        assert_eq!(summary(c, "a", "3"), json!({"route":"unknown"}));
+        let count: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('message_nodes','message_routes')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        c.execute_batch(
+            "PRAGMA ignore_check_constraints=ON;
+             INSERT INTO delivery_summary VALUES ('a','4','synthetic-private-node',1,0),
+               ('a','5','lan',999,0), ('a','6','bluetooth',3,1);",
+        )
+        .unwrap();
+        assert_eq!(summary(c, "a", "4"), json!({"route":"unknown"}));
+        assert_eq!(summary(c, "a", "5"), json!({"route":"lan"}));
+        assert_eq!(summary(c, "a", "6"), json!({"route":"bluetooth","forwarded":true}));
+    }
+
+    #[test]
+    fn discard_legacy_group_transport_on_decode_and_refuse_to_send_it() {
+        use szfriends_core::wire::{tag, Frame, FrameType};
+        let frame = Frame::new(FrameType::Message)
+            .with(tag::ID, [42u8; 16])
+            .with(tag::SENT_AT, [0u8; 8])
+            .with(tag::GROUP, b"[]".to_vec());
+        let good = frame.encode().unwrap();
+        let mut old = good.clone();
+        old.extend_from_slice(&[61, 0, 2, 3, 1]);
+        assert_eq!(Frame::decode(&old).unwrap().encode().unwrap(), good);
+        assert!(frame.with(61, [3u8, 1]).encode().is_err());
     }
 }

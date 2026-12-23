@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive both cameras across changing links on two paired, disposable szlan AVDs.
 
-Start with check-lan.py and leave the two peer chats open. Boot each AVD
+Start with check-lan.py --video-metrics and leave the two peer chats open. Boot each AVD
 with -no-audio -camera-front emulated -camera-back emulated and use adb root
 on each emulator. Only runs on disposable, locally verified emulator processes.
 Use --asymmetric for unequal uplinks, or --steady for rate caps alone.
@@ -100,7 +100,9 @@ def main(serials):
     for d in peers:
         remote = d.shell("pm path " + app).splitlines()[0].removeprefix("package:")
         digest = d.shell("sha256sum " + remote).split()[0]
-        assert digest == hashlib.sha256(lan["APK"].read_bytes()).hexdigest()
+        assert digest == hashlib.sha256(lan["DEBUG_APK"].read_bytes()).hexdigest(), (
+            "Video counters require the debug APK. Start with check-lan.py --video-metrics."
+        )
         print(d.name, "APK", digest, flush=True)
         d.begin = float(d.shell("date +%s.%N"))
     views = both(lambda d:d.wait("Direct voice call"),*peers)

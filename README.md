@@ -25,9 +25,9 @@ Available from Android build 32, Mac build 34 and iOS development build 20.
 
 Long-press a message on Android or iOS, or right-click it on Mac, then choose **Info**. The route and hop count describe Friends delivery. One direct link counts as one hop. A message through one intermediary takes two. These counts exclude Internet routers. Older messages may show **Unknown**.
 
-**Settings → Debug mode** starts off. Turn it on to save the available node names, Friends device addresses and transport details locally for new deliveries. Turn it off to remove those details from the local database. Debug mode does not change what the transport sends. You can page through nodes in large groups.
+**Settings → Debug mode** is off by default. It adds a local privacy note. It collects and sends no extra information. Message Info never shows names, addresses, keys, stable aliases or node lists. Upgrading removes old diagnostic records from the active database. SZ Chat disables the Friends helper’s diagnostic files and console output. Normal encrypted delivery still needs routing metadata, and traffic timing and size can be observable.
 
-When the group creator forwards a post, the route shows both legs in order. For example, **Bluetooth → Local network** means the creator received the post over Bluetooth and forwarded it over the local network. The creator reports the first transport and count. Private socket addresses and relay identities from that leg stay on the creator’s device. If the creator uses an older version, the first leg and total hop count can be unknown. Sent group posts summarize acknowledged recipients. Multiple transports are labeled **Multiple routes**. The client leaves an ambiguous hop count unknown. For a changing connection, the record describes the selected transport at receipt or acknowledgment. A file’s record describes its offer.
+A forwarded group post shows only the **Final link** observed here. The total hop count is unknown. The creator sends no information about how the original post arrived. Sent group posts summarize acknowledged routes. If routes or counts vary, the client shows **Multiple routes** or **Unknown** as appropriate. A file’s route describes its offer.
 
 ## Bluetooth relays
 
