@@ -248,6 +248,18 @@ impl State {
         adapter.start();
     }
 
+    /// A call looks on this network too, also for someone who never opened Nearby: the host can be slow or out of reach
+    /// while both phones share a Wi-Fi. Only on Android, where this asks for nothing.
+    pub(crate) fn find_caller_on_network(&mut self) {
+        if !cfg!(target_os = "android") || self.nearby.shut_down || self.nearby.started.contains(&Method::Network) {
+            return;
+        }
+        if let Some(index) = self.nearby.adapters.iter().position(|a| a.method() == Method::Network) {
+            self.start_adapter(index);
+            self.schedule_reconsider();
+        }
+    }
+
     /// The person opened Friends, or tapped Allow or Try Again: recorded, so the next launch starts Nearby without
     /// waiting; every adapter starts, and one already started that is not asked yet, refused or unavailable starts
     /// again, which is when the system may ask again (Android, until the person refuses for good).

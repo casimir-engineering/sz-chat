@@ -217,6 +217,7 @@ impl State {
                 wake_sent: BTreeMap::new(),
                 ringing: BTreeMap::new(),
             });
+            self.find_caller_on_network();
         } else {
             return None;
         }

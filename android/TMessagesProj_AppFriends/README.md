@@ -217,6 +217,10 @@ delivery does not control the call listener.
   background** is on. The app includes no Google or Firebase library. Its
   registration follows the approach of the UnifiedPush project's embedded FCM
   distributor.
+- From build 37, a call also looks for the other phone on the local network, on
+  both sides, without opening Nearby. A woken phone can then ring when both share
+  a network but the Friends host is slow or out of its reach. Only friends can
+  recognise the phone; it does not become visible to other people.
 - Without Google Play services, calling needs the live connection, which Android can suspend during
   [Doze](https://developer.android.com/training/monitoring-device-state/doze-standby).
 - After a phone restart or update, SZ Chat tries to restore previously enabled listeners once the phone is unlocked. Reopen the app after **Force stop** in Android settings, which also blocks pushes, or if Android prevents automatic startup. Network

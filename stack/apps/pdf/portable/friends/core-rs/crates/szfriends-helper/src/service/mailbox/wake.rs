@@ -126,6 +126,7 @@ impl State {
             return;
         }
         self.wakes.caller = Some((root, Instant::now()));
+        self.find_caller_on_network();
         if self.sessions.live_for(&person.conversation_id).is_none() {
             if let Some(online) = &self.online {
                 online.network_changed();
