@@ -13,6 +13,8 @@ local.properties
 /ios/Friends/DerivedData/
 /ios/Friends/Generated/
 /ios/Friends/*.xcodeproj/
+/ios/Friends/Tests/AdHocUI/*.xcodeproj/
+/.sz-chat-adhoc/
 /ios/Friends/Bridge/target/
 /android/TMessagesProj_AppFriends/build/
 /desktop/out/

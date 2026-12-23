@@ -7,7 +7,7 @@
 - Android 10 or newer on ARM64 needs `SZChat-android-arm64.apk`. Open it and confirm Android’s installation prompt. This preview retains its local preview signing identity.
 - Apple Silicon with macOS 26 or newer needs `SZChat-macos-arm64.zip`. Extract the archive and move SZ Chat to Applications. This Developer ID build is unnotarized. macOS may block first launch.
 
-## iOS development builds
+## iPhone builds
 
 The [iOS client](ios/Friends/README.md) targets iOS 17 and later. It uses the same in-process Friends helper. Build it in Xcode with your own development identity. The repository contains no provisioning profiles or signed iPhone packages. iOS uses the system’s app distribution and signing model.
 
@@ -69,7 +69,7 @@ See the [radio integration notes](stack/apps/pdf/portable/friends/docs/sealed-ra
 
 ## Updates
 
-On iPhone, **Settings → App updates** shows the installation channel. Automatic installs are managed by [TestFlight](https://testflight.apple.com/) or the [App Store](https://support.apple.com/en-us/102629). The current private development build needs its paired Mac. See [iPhone updates](ios/Friends/README.md#iphone-updates).
+On iPhone, **Settings → App updates** shows your installation channel. Registered testers using an ad hoc build can check GitHub and the Friends mirrors, then tap **Update now** and confirm installation in iOS. A development build still requires a paired Mac. [TestFlight](https://testflight.apple.com/) and the [App Store](https://support.apple.com/en-us/102629) manage automatic installs for their respective builds. See [iPhone updates](ios/Friends/README.md#iphone-updates).
 
 Android 30 and Mac 32 support two configured HTTPS mirrors for signed updates. SZ Chat checks GitHub first. If the check or download fails, it can try the Friends mirrors at `friends.meerkat.orgabots.com` and `friends-iroh.numberslabs.com`. The same release signature, build, file integrity and app signing checks apply everywhere.
 

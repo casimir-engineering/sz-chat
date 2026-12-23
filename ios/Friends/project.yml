@@ -2,7 +2,7 @@ name: SZMessenger
 settings:
   base:
     MARKETING_VERSION: "0.5.0"
-    CURRENT_PROJECT_VERSION: "22"
+    CURRENT_PROJECT_VERSION: "23"
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -28,7 +28,8 @@ targets:
         CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]: NO
         SIM_ENTITLEMENTS[sdk=iphonesimulator*]: -Wl,-sectcreate,__TEXT,__entitlements,$(SRCROOT)/Simulator.entitlements
         RUST_TRIPLE[sdk=iphoneos*]: aarch64-apple-ios
-        OTHER_LDFLAGS: $(inherited) $(SIM_ENTITLEMENTS) "$(SRCROOT)/Bridge/target/$(RUST_TRIPLE)/debug/libszfriends_ios.a" -lc++ -lresolv -lsqlite3 -lz -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -framework NetworkExtension
+        RUST_PROFILE: debug
+        OTHER_LDFLAGS: $(inherited) $(SIM_ENTITLEMENTS) "$(SRCROOT)/Bridge/target/$(RUST_TRIPLE)/$(RUST_PROFILE)/libszfriends_ios.a" -lc++ -lresolv -lsqlite3 -lz -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -framework NetworkExtension
     info:
       path: Generated/Info.plist
       properties:

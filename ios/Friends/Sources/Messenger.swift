@@ -44,6 +44,11 @@ struct Messenger: App {
                 }
             }
         }
+        #if SZ_ADHOC
+        .backgroundTask(.appRefresh(AppUpdates.refreshID)) {
+            await AppUpdates.shared.refresh()
+        }
+        #endif
     }
 }
 

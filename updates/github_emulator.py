@@ -7,7 +7,10 @@ import os
 from pathlib import Path
 import re
 
-from protocol import ASSETS, CHUNK
+from protocol import ASSETS as PUBLIC_INSTALLERS, CHUNK
+
+# Plain IPAs, profiles and private invitation links never belong in a GitHub release.
+ASSETS = {**PUBLIC_INSTALLERS, "SZChat-ios-adhoc.json": "ios-adhoc", "SZChat-ios-adhoc.enc": "ios-adhoc"}
 
 DEFAULT_REPOSITORY = "casimir-engineering/sz-chat"
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
@@ -105,7 +108,8 @@ class GitHubHandler(BaseHTTPRequestHandler):
     def send_artifact(self, stream, size, platform, filename, head_only):
         etag = f'"{Path(stream.name).parent.name}/{filename}"'
         headers = {
-            "Content-Type": "application/vnd.android.package-archive" if platform == "android-arm64" else "application/zip",
+            "Content-Type": {"android-arm64": "application/vnd.android.package-archive", "macos-arm64": "application/zip",
+                             "ios-adhoc": "application/octet-stream"}[platform],
             "Cache-Control": "public, max-age=31536000, immutable, no-transform",
             "Accept-Ranges": "bytes",
             "ETag": etag,

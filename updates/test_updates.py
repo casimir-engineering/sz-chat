@@ -180,6 +180,19 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(unpack(manifest, "android-arm64")[0]["build"], 30)
         self.assertEqual(self.follow(old_tagged.replace(".json", ".apk"))[2], self.payload)
 
+    def test_ios_assets_exclude_provisioning_data(self):
+        self.stage.mkdir()
+        base = f"{self.release_path}/latest/download/"
+        for suffix, mime in (("json", "application/json"), ("enc", "application/octet-stream")):
+            name = "SZChat-ios-adhoc." + suffix
+            (self.stage / name).write_bytes(self.payload)
+            status, headers, data = self.follow(base + name)
+            self.assertEqual((status, headers["Content-Type"], data), (200, mime, self.payload))
+        for private in ("SZChat-ios-adhoc.ipa", "SZChat.ipa", "embedded.mobileprovision",
+                        "SZChat-development.ipa", "manifest.plist", "invite.txt"):
+            (self.stage / private).write_bytes(b"private")
+            self.assertEqual(self.request(base + private)[0], 404)
+
     def test_ranges_at_tagged_asset(self):
         self.sign(31, "macos-arm64")
         path = f"{self.release_path}/download/preview-1/SZChat-macos-arm64.zip"
