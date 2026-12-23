@@ -254,17 +254,17 @@ internal fun PrivateImageViewer(file: File, close: () -> Unit) {
                     }
                     Text(file.name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White,
                         maxLines = 1, fontWeight = FontWeight.Medium)
-                    TextButton(onClick = {
+                    if (image != null) TextButton(onClick = {
                         rotation = (rotation + 90) % 360
                         scale = 1f; panX = 0f; panY = 0f
-                    }, enabled = image != null, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .semantics { contentDescription = "Rotate image" }) { Text("Rotate", color = Color.White) }
                 }
-                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
+                if (image != null) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
                     horizontalArrangement = Arrangement.Center) {
                     Button(onClick = {
                         result = null; scanError = false; scanning = true; showingResults = true; scanGeneration++
-                    }, enabled = image != null && !scanning,
+                    }, enabled = !scanning,
                         modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(24.dp),
                         contentPadding = PaddingValues(horizontal = 22.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC152431), contentColor = Color.White)) {
