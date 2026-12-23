@@ -139,9 +139,18 @@ void ChatWindow::State::refreshList() {
 	folderButton->setVisible(supportsFolders && tab == 0);
 	assistantButton->setVisible(supportsFolders && tab == 0);
 	if (!online) {
-		rows->addWidget(heading(tr("Friends is offline")));
-		rows->addWidget(control(u"reconnect"_q, tr("Reconnect"),
-			[this] { host->start(); }));
+		rows->addWidget(heading(retries ? tr("Offline. Reconnecting…") : tr("Connecting…")));
+		if (retries > 1) {
+			const auto help = label(tr("If this doesn’t go away, quit SZ Chat, close any other copy of it and open it again."),
+				u"meta"_q, true);
+			help->setContentsMargins(st::inset, 0, st::inset, st::gap);
+			help->setToolTip(offlineReason);
+			rows->addWidget(help);
+		}
+		if (retries) {
+			rows->addWidget(control(u"reconnect"_q, tr("Reconnect now"),
+				[this] { host->start(); }));
+		}
 	} else if (tab == 1) {
 		renderNearby();
 	} else {

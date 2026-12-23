@@ -21,6 +21,7 @@ internal object IncomingNotifications {
     const val SERVICE_ID = 5378
     private const val RING_ID = 5379
     const val MISSED_ID = 5380
+    private const val STOPPED_ID = 5381
     private const val MISSED_CHANNEL = "missed-calls"
     const val INCOMING_CHANNEL = "incoming-calls"
     const val LISTENER_CHANNEL = "direct-listener"
@@ -192,6 +193,24 @@ internal object IncomingNotifications {
     }
 
     fun cancel(context: Context) = manager(context).cancel(RING_ID)
+
+    /** Android ended the app in the background, or would not let it start: nothing arrives until it is opened. */
+    @SuppressLint("MissingPermission")
+    fun stopped(context: Context, calls: Boolean) {
+        ensureChannels(context)
+        if (!canNotify(context)) return
+        manager(context).notify(STOPPED_ID, NotificationCompat.Builder(context, MISSED_CHANNEL)
+            .setSmallIcon(R.drawable.msg_calls)
+            .setContentTitle(if (calls) "You may miss calls" else "You may miss messages")
+            .setContentText("SZ Chat stopped. Open it to receive ${if (calls) "calls" else "messages"} again.")
+            .setContentIntent(openInbox(context))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setLocalOnly(true)
+            .build())
+    }
+
+    fun cancelStopped(context: Context) = manager(context).cancel(STOPPED_ID)
 
     @SuppressLint("MissingPermission")
     fun updateStatus(context: Context, notification: Notification) {

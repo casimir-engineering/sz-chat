@@ -37,6 +37,10 @@ internal class NoticeRevisions(private val capacity: Int = 512) {
     // system's active card before delivering any notification action.
     fun accepts(tag: String, revision: String): Boolean = latest[tag]?.let { it == revision } ?: true
 
+    // A typed reply belongs to the chat, not to one version of its card. Only
+    // an answered, read or dismissed card refuses it.
+    fun acceptsReply(tag: String): Boolean = latest[tag] != ""
+
     fun posted(tag: String, revision: String) {
         latest.remove(tag)
         latest[tag] = revision

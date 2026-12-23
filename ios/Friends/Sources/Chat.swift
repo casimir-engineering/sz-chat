@@ -155,7 +155,7 @@ struct Chat: View {
                       showResultMessage: false, failure: { _ in }, done: nil)
         }
         .onAppear { core.open(id, at: initialMessage) }
-        .onDisappear { core.close() }
+        .onDisappear { core.close(id) }
     }
 
     private func visibleUnread(_ data: JSON) -> String? {
@@ -353,7 +353,7 @@ struct Chat: View {
                 core.notice = GroupChat.reason(reply.text("code"))
                     ?? (message.isEmpty ? "Couldn’t send the message. Try again." : message)
             }) { _ in
-                core.edit { $0.acknowledge(value.token, in: id) }
+                core.edit { $0.acknowledge(value, in: id) }
                 sending = false
                 if followingLatest { latestRequest += 1 }
             }

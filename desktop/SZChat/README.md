@@ -43,7 +43,7 @@ After moving from an ad hoc build, macOS can ask for Bluetooth access once more.
 
 ## Profiles and privacy
 
-The app starts its own helper on demand. The helper checks the connecting process against its parent PID and user. The client checks the helper executable and socket and verifies the helper PID and user. The app uses its own identity, separate from other desktop Friends clients. Only one running copy can use that profile.
+The app starts its own helper on demand. The helper checks the connecting process against its parent PID and user. The client checks the helper executable and socket and verifies the helper PID and user. The app uses its own identity, separate from other desktop Friends clients. Only one running copy can use that profile. If the helper stops, the app starts it again after 1, 2, 5, 15 and then every 30 seconds. Unsent drafts stay in memory and return when the same profile is back.
 
 Profiles are kept under `~/Library/Application Support/SZChat/Friends` on macOS and `$XDG_DATA_HOME/SZChat/Friends` on Linux, normally `~/.local/share/SZChat/Friends`. The development helper uses private directories and mode 0600 files for identity keys. They have no additional Keychain or Secret Service wrapping. Local history and downloaded files rely on filesystem protection. Use encrypted storage. The macOS app receives message notifications from its own private helper and handles calls in the same notification center. By default, native alerts contain names, message previews and chat avatars. Use the macOS Show Previews setting to hide details while locked. The normal build can contact Friends infrastructure and discover devices. Quitting ends the dedicated service after the last connection leaves.
 
@@ -72,7 +72,7 @@ python3 -B SZChat/tests/device/history.py
 
 Open **My profile** and select the bell to change message notifications, names and photos, text previews, message and call sounds, and the Dock badge. The badge counts unread chats. Hiding names also hides message content and disables inline replies. Answer and Decline remain available on private call alerts.
 
-While SZ Chat is running, direct messages and group posts arrive in Notification Center. Select a banner to open the chat, reply inline, or choose **Mark as Read**. Messages in the chat you are reading stay quiet. Closing the window or minimizing it allows notifications again. The system controls permissions, previews, Focus and sound. Dismissing a call alert leaves the invitation available in the app.
+While SZ Chat is running, direct messages and group posts arrive in Notification Center. Select a banner to open the chat, reply inline, or choose **Mark as Read**. Messages in the chat you are reading stay quiet. Closing the window or minimizing it allows notifications again. A reply that can’t be sent moves to that chat’s draft. The system controls permissions, previews, Focus and sound. Dismissing a call alert leaves the invitation available in the app.
 
 ## Direct calls on macOS
 

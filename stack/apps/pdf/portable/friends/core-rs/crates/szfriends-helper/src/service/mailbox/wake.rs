@@ -1,6 +1,7 @@
 //! Wake hints share the authenticated mailbox connection. They cannot create a
 //! conversation, accept a call, acknowledge an item or carry media.
 use super::*;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::server::{Connection, Reply};
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,11 @@ use std::time::{Duration, Instant};
 pub(in crate::service) struct Wakes {
     pub(super) registration: Option<(u64, Instant, Value, Reply)>,
     refresh: Option<(u64, Instant, (i64, i64), Reply)>,
+    /// Who a call wake named: reached at once, so their call finds a route however long they had given up on us.
+    caller: Option<(Key, Instant)>,
 }
+
+const CALLER_WAIT: Duration = Duration::from_secs(30);
 
 fn uuid(s: &Value) -> bool {
     s.as_str().is_some_and(|s| {
@@ -34,20 +39,35 @@ fn registration(frame: &Value) -> Option<Value> {
     if frame["type"] != "push_register"
         || key.len() != 44
         || STANDARD.decode(key).ok()?.len() != 32
-        || !matches!(frame["environment"].as_str(), Some("development" | "production"))
+        || !matches!(frame["environment"].as_str(), Some("development" | "production" | "webpush"))
     {
         return None;
     }
+    let web = frame["environment"] == "webpush";
     let mut request = json!({"type":"mailbox_wake_register","target":frame["target"],
         "wake_key":key,"environment":frame["environment"]});
+    if web {
+        for (field, size) in [("p256dh", 65), ("auth", 16)] {
+            let value = frame[field].as_str()?;
+            if URL_SAFE_NO_PAD.decode(value).ok()?.len() != size {
+                return None;
+            }
+            request[field] = value.into();
+        }
+    }
     let mut any = false;
     for kind in ["message_token", "voip_token"] {
         if let Some(value) = frame.get(kind) {
             let t = value.as_str()?;
-            if !(32..=512).contains(&t.len())
-                || t.len() % 2 != 0
-                || !t.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            {
+            let complete = if web {
+                (32..=1024).contains(&t.len())
+                    && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+            } else {
+                (32..=512).contains(&t.len())
+                    && t.len() % 2 == 0
+                    && t.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            };
+            if !complete {
                 return None;
             }
             request[kind] = value.clone();
@@ -60,17 +80,21 @@ fn registration(frame: &Value) -> Option<Value> {
 impl State {
     pub(in crate::service) fn push_intent(&mut self, connection: &Connection, frame: &Value, reply: Reply) {
         let client = connection.id();
-        // This is not a general IPC token registration API. Only the in-process iOS build accepts it.
-        if !cfg!(target_os = "ios")
+        // This is not a general IPC token registration API. Only the in-process mobile builds accept it.
+        if !cfg!(any(target_os = "ios", target_os = "android"))
             || self.removed_computer()
             || self.online.is_none()
             || !connection.client().is_some_and(|c| {
-                c.toolkit == "ios" && c.app_id == "app.shenzhen.messenger" && c.capabilities.contains("push.wake.v1")
+                matches!(c.toolkit.as_str(), "ios" | "android") && c.app_id == "app.shenzhen.messenger" && c.capabilities.contains("push.wake.v1")
             })
         {
             return reply.error("not_allowed", None, json!({}));
         }
+        if frame["type"] == "push_key" {
+            return reply.ok(json!({"key":self.mailbox.wake_key}));
+        }
         if frame["type"] == "push_refresh" && uuid(&frame["event"]) {
+            self.expect_call(key(&frame["from"]));
             if self.wakes.refresh.is_some() {
                 return reply.error("busy", None, json!({}));
             }
@@ -86,6 +110,35 @@ impl State {
             self.wake_tick();
         } else {
             reply.error("invalid_field", None, json!({}))
+        }
+    }
+
+    pub(in crate::service) fn expects_caller(&self, person: &Person) -> bool {
+        self.wakes.caller.is_some_and(|(k, at)| Some(k) == person.identity_key && at.elapsed() < CALLER_WAIT)
+    }
+
+    // The phone may have slept through its host connection dying and every wait counted since. Check that connection,
+    // and connect to the caller from here: they may have stopped trying to reach us long ago.
+    fn expect_call(&mut self, from: Option<Key>) {
+        let Some(root) = from else { return };
+        let Ok(Some(person)) = self.store.person_with_identity_key(&root) else { return };
+        if !trusted(&person) || self.mobile_data_off() {
+            return;
+        }
+        self.wakes.caller = Some((root, Instant::now()));
+        if self.sessions.live_for(&person.conversation_id).is_none() {
+            if let Some(online) = &self.online {
+                online.network_changed();
+            }
+            self.reach_caller(&person);
+        }
+    }
+
+    /// Every device of theirs, now: a call on either side must not wait out what earlier tries left.
+    pub(in crate::service) fn reach_caller(&self, person: &Person) {
+        let Some(online) = self.online.as_ref().filter(|o| o.is_available()) else { return };
+        for device in person.identity_key.into_iter().chain(self.friend_other_devices(person).iter().map(|d| d.device_key)) {
+            online.online.reach_now(device);
         }
     }
 

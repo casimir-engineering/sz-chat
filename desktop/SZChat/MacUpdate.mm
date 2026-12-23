@@ -51,7 +51,8 @@ void StartMacUpdates(
 			message = (state == u"invalid") ? QObject::tr("Update verification failed.")
 				: (state == u"incompatible") ? QObject::tr("This update requires a newer macOS.")
 				: (state == u"rollback") ? QObject::tr("Update failed. Your installed version was restored.")
-				: QObject::tr("Couldn’t check or download the update.");
+				: (state == u"unprepared") ? QObject::tr("Couldn’t get the update ready to install. Check that your Mac has free space, then try again.")
+				: QObject::tr("Couldn’t check for or download an update. Check your internet connection, then try again.");
 		}
 		weak->setProperty("updateBuild", ready ? int(value) : 0);
 		weak->setProperty("updateNotes", QString::fromNSString(notes));

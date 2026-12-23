@@ -14,6 +14,7 @@ struct Messenger: App {
                 ChatList { path.append(ChatDestination(conversation: $0)) }
                     .navigationDestination(for: ChatDestination.self) {
                         Chat(id: $0.conversation, initialMessage: $0.message)
+                            .id($0.conversation)
                     }
             }
             .environmentObject(core)

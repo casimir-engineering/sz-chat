@@ -39,9 +39,11 @@ struct ChatCallEngine::Session final : QObject {
 		watchdog.setSingleShot(true);
 		connect(&next, &QTimer::timeout, this, &Session::poll);
 		connect(&watchdog, &QTimer::timeout, this, [this] {
+			const auto notify = request != Request::Poll || !id().isEmpty();
 			pending.clear();
 			end();
-			Q_EMIT this->owner->error(tr("The call connection timed out."));
+			if (enabled) next.start(800);
+			if (notify) Q_EMIT this->owner->error(tr("The call connection timed out."));
 		});
 		connect(client, &FriendsClient::ready, this, [this](QJsonObject welcome) {
 			multi = welcome["capabilities"].toArray().contains("calls.group.media");

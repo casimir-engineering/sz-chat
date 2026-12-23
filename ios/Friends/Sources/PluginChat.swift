@@ -289,7 +289,7 @@ private struct AppChat: View {
             guard account == core.folderAccount else { return }
             sending = false
             if result.text("status") == "queued" {
-                core.edit { $0.acknowledge(value.token,in:room.draftKey) }
+                core.edit { $0.acknowledge(value,in:room.draftKey) }
                 latest += 1
             } else { problem = "Check the latest message before trying again." }
             load(refresh:true)

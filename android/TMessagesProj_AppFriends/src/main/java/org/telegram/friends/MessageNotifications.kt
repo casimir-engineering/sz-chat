@@ -171,10 +171,14 @@ internal object MessageNotifications : NotificationPresenter {
     }
 
     private fun action(context: Context, name: String, tag: String, revision: String): PendingIntent {
+        // Android keeps an open reply field, and the text in it, only while the
+        // reply intent stays the same. Its revision is an extra for that reason.
+        val reply = name == REPLY
         val intent = Intent(context, MessageActionReceiver::class.java).setAction(name)
-            .setData(Uri.parse("szchat-notice://respond/$tag/$revision"))
-        val flags = if (name != REPLY) PendingIntent.FLAG_IMMUTABLE
-            else if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+            .setData(Uri.parse("szchat-notice://respond/$tag/${if (reply) "reply" else revision}"))
+        if (reply) intent.putExtra(REVISION, revision)
+        val flags = if (!reply) PendingIntent.FLAG_IMMUTABLE
+            else PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
         return PendingIntent.getBroadcast(context, 0, intent, flags)
     }
 
@@ -323,8 +327,10 @@ internal object MessageNotifications : NotificationPresenter {
     suspend fun handle(context: Context, intent: Intent) {
         val parts = intent.data?.pathSegments ?: return
         if (parts.size != 2) return
-        val (tag, revision) = parts
-        if (revision.isEmpty() || !revisions.accepts(tag, revision)) return
+        val tag = parts[0]
+        val reply = intent.action == REPLY
+        val revision = if (reply) intent.getStringExtra(REVISION) ?: parts[1] else parts[1]
+        if (revision.isEmpty() || !(if (reply) revisions.acceptsReply(tag) else revisions.accepts(tag, revision))) return
         if (intent.action == DISMISS) {
             revisions.retired(tag)
             updateGroup(context)
@@ -332,23 +338,24 @@ internal object MessageNotifications : NotificationPresenter {
         }
         if (intent.action !in setOf(REPLY, READ) || !processing.add(revision)) return
         val manager = context.notifier()
+        fun card() = manager.activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag }?.notification
         fun current() = if (revisions.accepts(tag, revision)) {
-            manager.activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag &&
-                it.notification.extras.getString(REVISION) == revision }?.notification
+            card()?.takeIf { it.extras.getString(REVISION) == revision }
         } else null
+        // A newer message may replace the card while the reply is typed or on its way.
+        fun valid() = if (reply) revisions.acceptsReply(tag) && card() != null else current() != null
         try {
-            if (current() == null) return
+            if (!valid()) return
             FriendsHost.startForCallService()
             FriendsHost.ready.first { it }
             FriendsHost.list.first { !it?.optJSONObject("footer")?.string("friends_id").isNullOrBlank() }
             val owner = account()
             val id = conversation(tag, owner) ?: error("Chat unavailable")
-            if (owner != account() || current() == null) return
+            if (owner != account() || !valid()) return
             val group = id.startsWith("group:")
             // Read the immutable displayed revision, never a newer group-list
             // snapshot or user-supplied extras from a mutable reply intent.
             val through = current()?.extras?.getString(NOTICE_HISTORY)?.let { groupNoticeHistory(id, "", it) }
-            val reply = intent.action == REPLY
             if (reply) {
                 val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT)?.toString()
                 require(!text.isNullOrBlank())
@@ -384,10 +391,13 @@ internal object MessageNotifications : NotificationPresenter {
                 }
             }
         } catch (_: Exception) {
-            current()?.let {
+            val shown = if (!reply) current() else card()?.takeIf {
+                revisions.accepts(tag, it.extras.getString(REVISION).orEmpty())
+            }
+            shown?.let {
                 if (Notifications.allowed(context)) manager.notify(tag, CHILD,
                     Notification.Builder.recoverBuilder(context, it).setOnlyAlertOnce(true)
-                        .setSubText(if (intent.action == REPLY) "Couldn’t send. Open chat." else "Open chat").build())
+                        .setSubText(if (reply) "Couldn’t send. Open chat." else "Couldn’t mark as read. Try again.").build())
             }
         } finally { processing.remove(revision) }
     }

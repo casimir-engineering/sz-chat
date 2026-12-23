@@ -32,6 +32,7 @@ internal fun PluginFolderScreen(app: PluginApp, store: PluginStore, back: () -> 
     var loading by remember(app.id) { mutableStateOf(false) }
     var error by remember(app.id) { mutableStateOf<String?>(null) }
     var generation by remember(app.id) { mutableIntStateOf(0) }
+    var shown by remember(app.id) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     fun load(reset: Boolean) {
         val request = ++generation
@@ -39,14 +40,24 @@ internal fun PluginFolderScreen(app: PluginApp, store: PluginStore, back: () -> 
             loading = true
             error = null
             try {
-                val offset = if (reset) 0 else rows.size
-                val result = store.threads(app.id, query.trim(), offset)
-                if (request != generation) return@launch
-                val next = (result.optJSONArray("threads") ?: org.json.JSONArray()).let { array ->
-                    List(array.length()) { PluginThread.decode(array.getJSONObject(it)) }
-                }
-                rows = if (reset) next else rows + next
-                more = result.optBoolean("more")
+                val search = query.trim()
+                // A refresh reloads as many conversations as "Show more" had opened.
+                val wanted = if (reset && search == shown) rows.size else 0
+                var next = if (reset) emptyList() else rows
+                var remaining: Boolean
+                do {
+                    val result = store.threads(app.id, search, next.size)
+                    if (request != generation) return@launch
+                    val page = (result.optJSONArray("threads") ?: org.json.JSONArray()).let { array ->
+                        List(array.length()) { PluginThread.decode(array.getJSONObject(it)) }
+                    }
+                    val before = next.size
+                    next = (next + page).distinctBy { it.id }
+                    remaining = result.optBoolean("more")
+                } while (remaining && next.size > before && next.size < wanted)
+                rows = next
+                more = remaining
+                shown = search
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) { if (request == generation) error = e.message ?: "Couldn’t load app conversations." }
             finally { if (request == generation) loading = false }
@@ -111,23 +122,28 @@ internal fun PluginConversationScreen(app: PluginApp, threadId: String, store: P
     var history by remember(app.id, threadId) { mutableStateOf<PluginHistory?>(null) }
     var loading by remember(app.id, threadId) { mutableStateOf(true) }
     var error by remember(app.id, threadId) { mutableStateOf<String?>(null) }
+    // About the reply being written. A refresh must not clear it.
+    var notice by remember(app.id, threadId) { mutableStateOf<String?>(null) }
     var search by remember(app.id, threadId) { mutableStateOf(false) }
     var query by remember(app.id, threadId) { mutableStateOf("") }
+    var shown by remember(app.id, threadId) { mutableStateOf("") }
     var draft by remember(app.id, threadId, store) { mutableStateOf(store.draft(app.id, threadId)) }
     var sending by remember(app.id, threadId) { mutableStateOf(false) }
     var generation by remember(app.id, threadId) { mutableIntStateOf(0) }
     var readThrough by remember(app.id, threadId) { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(app.id, threadId, draft) { store.saveDraft(app.id, threadId, draft) }
-    fun reload(markRead: Boolean = false, notice: String? = null) {
+    fun reload(markRead: Boolean = false) {
         val request = ++generation
         scope.launch {
             loading = true
-            error = notice
+            error = null
             try {
-                val current = store.history(app.id, threadId, query = query.trim())
+                val search = query.trim()
+                val current = store.history(app.id, threadId, query = search)
                 if (request != generation) return@launch
-                history = current
+                history = history?.takeIf { search == shown }?.refreshed(current) ?: current
+                shown = search
                 if (markRead && query.isBlank()) current.messages.lastOrNull()?.seq?.let { seq ->
                     if (seq > readThrough) {
                         readThrough = seq
@@ -163,27 +179,28 @@ internal fun PluginConversationScreen(app: PluginApp, threadId: String, store: P
                 if (history?.more == true) item {
                     TextButton(enabled = !loading, onClick = {
                         val before = messages.firstOrNull()?.seq ?: 0L
-                        val request = generation
-                        val queryAtRequest = query.trim()
+                        val queryAtRequest = shown
                         scope.launch {
                             try {
                                 val previous = store.history(app.id, threadId, before, queryAtRequest)
-                                if (request == generation && queryAtRequest == query.trim()) {
-                                    history = previous.copy(messages = previous.messages + messages)
+                                // A refresh may have added newer messages meanwhile. Extend what is shown now.
+                                val now = history
+                                if (now != null && queryAtRequest == shown && now.messages.firstOrNull()?.seq == before) {
+                                    history = now.copy(messages = previous.messages + now.messages, more = previous.more)
                                 }
                             } catch (cancel: CancellationException) { throw cancel }
                             catch (e: Exception) {
-                                if (request == generation) error = e.message ?: "Couldn’t load earlier messages."
+                                if (queryAtRequest == shown) error = e.message ?: "Couldn’t load earlier messages."
                             }
                         }
                     }) { Text("Show earlier messages") }
                 }
             }
-            error?.let { Text(it, Modifier.align(Alignment.BottomCenter).padding(12.dp), color = MaterialTheme.colorScheme.error) }
+            (notice ?: error)?.let { Text(it, Modifier.align(Alignment.BottomCenter).padding(12.dp), color = MaterialTheme.colorScheme.error) }
         }
         val canReply = !search && query.isBlank() && history?.canReply == true && history?.eventId?.isNotBlank() == true
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
-            OutlinedTextField(draft, { draft = it.takeCodePoints(3000) }, Modifier.weight(1f), enabled = canReply,
+            OutlinedTextField(draft, { draft = it.takeCodePoints(3000); notice = null }, Modifier.weight(1f), enabled = canReply,
                 placeholder = { Text(if (canReply) "Message" else "Replies aren’t available") }, maxLines = 5,
                 shape = RoundedCornerShape(24.dp))
             Spacer(Modifier.width(6.dp))
@@ -193,11 +210,11 @@ internal fun PluginConversationScreen(app: PluginApp, threadId: String, store: P
                 val target = history?.eventId.orEmpty()
                 if (body.isNotEmpty() && target.isNotEmpty() && !sending) {
                     sending = true
-                    error = null
+                    notice = null
                     scope.launch {
                         try {
                             val status = store.reply(app.id, threadId, target, body)
-                            if (status != "queued") throw IllegalStateException("Reply was not queued.")
+                            if (status != "queued") throw IllegalStateException()
                             if (draft.trim() == body) draft = ""
                             reload(markRead = false)
                         } catch (cancel: CancellationException) { throw cancel }
@@ -205,8 +222,9 @@ internal fun PluginConversationScreen(app: PluginApp, threadId: String, store: P
                             val stale = (e as? FriendsException)?.code == "conflict" ||
                                 e.message.orEmpty().contains("conflict", true) || e.message.orEmpty().contains("stale", true)
                             if (stale) {
-                                reload(notice = "The latest message changed. Review it before sending again.")
-                            } else error = e.message ?: "Couldn’t send the reply."
+                                notice = "The latest message changed. Review it before sending again."
+                                reload()
+                            } else notice = e.message ?: "Couldn’t send the reply. Please try again."
                         } finally { sending = false }
                     }
                 }

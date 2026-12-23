@@ -288,7 +288,7 @@ struct AppUpdateSettings: View {
                     if updates.unavailable {
                         Text("Couldn’t open the installer. Try again later.").foregroundStyle(.secondary)
                     } else if updates.failed {
-                        Text("Couldn’t verify the latest update.").foregroundStyle(.secondary)
+                        Text("Couldn’t check for updates. Check your internet connection and try again.").foregroundStyle(.secondary)
                     }
                     Button { updates.check(manual: true) } label: {
                         HStack {

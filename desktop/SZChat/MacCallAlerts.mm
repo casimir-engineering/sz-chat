@@ -149,8 +149,9 @@ NSSet<UNNotificationCategory *> *categories() {
 		withCompletionHandler:(void (^)(void))complete {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		const auto token = response.notification.request.identifier;
-		if (self->_window && [self->_active containsObject:token]) {
-			const auto identifier = response.actionIdentifier;
+		const auto identifier = response.actionIdentifier;
+		// A typed reply is handled even if its alert was withdrawn meanwhile, so the text is never lost.
+		if (self->_window && ([self->_active containsObject:token] || [identifier isEqual:@"reply"])) {
 			const auto action = [identifier isEqual:UNNotificationDefaultActionIdentifier] ? @"open"
 				: [identifier isEqual:UNNotificationDismissActionIdentifier] ? @"dismiss" : identifier;
 			const auto text = [response isKindOfClass:UNTextInputNotificationResponse.class]
@@ -167,6 +168,12 @@ NSSet<UNNotificationCategory *> *categories() {
 
 void InstallMacCallAlerts(ChatWindow *window) {
 	qApp->setQuitOnLastWindowClosed(false);
+	// Calls can come in at any time, also with the window closed. This keeps App Nap from
+	// delaying the ring until SZ Chat quits and still lets the Mac sleep.
+	static const auto awake = [NSProcessInfo.processInfo
+		beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+		reason:@"Ring for incoming calls"];
+	(void)awake;
 	const auto alerts = [[SZChatAlerts alloc] initWithWindow:window];
 	QObject::connect(window, &ChatWindow::unreadBadge, window, [](int count) {
 		NSApp.dockTile.badgeLabel = count > 0 ? QString::number(count).toNSString() : nil;

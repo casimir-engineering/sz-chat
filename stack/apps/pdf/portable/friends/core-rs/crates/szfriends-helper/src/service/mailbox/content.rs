@@ -113,6 +113,12 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Unopened {
+    Storage,
+    Invalid,
+}
+
 pub(super) struct Content {
     pub frame: Frame,
     packed: File,
@@ -120,9 +126,28 @@ pub(super) struct Content {
 
 impl Content {
     pub fn open(identity: &Identity, me: &Key, device: &Key, id: &Key, input: File, dir: &Path) -> Option<Self> {
-        let mut packed = tempfile::tempfile_in(dir).ok()?;
-        crypto::open_reader(identity, device, me, id, input, &mut packed).ok()?;
-        packed.rewind().ok()?;
+        Self::open_checked(identity, me, device, id, input, dir).ok()
+    }
+
+    /// The bytes may be fine and this device out of room: that says nothing about the item.
+    pub fn open_checked(
+        identity: &Identity,
+        me: &Key,
+        device: &Key,
+        id: &Key,
+        input: File,
+        dir: &Path,
+    ) -> Result<Self, Unopened> {
+        let mut packed = tempfile::tempfile_in(dir).map_err(|_| Unopened::Storage)?;
+        crypto::open_reader(identity, device, me, id, input, &mut packed).map_err(|error| match error {
+            crypto::Error::Io(e) if e.kind() != io::ErrorKind::UnexpectedEof => Unopened::Storage,
+            _ => Unopened::Invalid,
+        })?;
+        packed.rewind().map_err(|_| Unopened::Storage)?;
+        Self::unpack(packed).ok_or(Unopened::Invalid)
+    }
+
+    fn unpack(mut packed: File) -> Option<Self> {
         let mut version = [0; 5];
         packed.read_exact(&mut version).ok()?;
         if &version != VERSION {

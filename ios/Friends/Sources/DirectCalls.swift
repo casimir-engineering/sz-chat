@@ -120,7 +120,8 @@ final class DirectCalls: ObservableObject {
         pushInvite = (id, account)
         updateReachability()
         pushBindingChanged()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.finishPushCall(id) }
+        // The caller keeps trying for 30 seconds.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.finishPushCall(id) }
     }
 
     func pushBindingChanged() {
@@ -303,7 +304,9 @@ final class DirectCalls: ObservableObject {
         core.call(intent, fields, failure:{ [weak self] _ in
             guard let self, self.token == generation else { return }
             self.end()
-            if intent != "call_poll" { self.core.notice = "Couldn’t start a direct call. Both devices need a direct Friends connection." }
+            if intent == "call_accept" { self.core.notice = "Couldn’t answer the call. Try calling back." }
+            else if fields["group_id"] != nil { self.core.notice = "Couldn’t start the group call. Try again." }
+            else if intent == "call_start" { self.core.notice = "Couldn’t start the call. Ask your friend to open SZ Chat, then try again." }
         }, done:{ [weak self] result in
             guard let self else { return }
             let next = CallState(result)
@@ -342,14 +345,16 @@ final class DirectCalls: ObservableObject {
             if unreachable { core.notice = "Couldn’t establish a direct connection. Ask your friend to open SZ Chat and try again." }
             return
         }
+        if next.state == .incoming && system.wasDeclined(next.id) {
+            finishPushCall(next.id)
+            release(next.id)
+            clear()
+            return
+        }
         if let wake = pushInvite, next.state == .incoming {
             guard let account = core.pushAccount else { return }
             if next.id != wake.id || account != wake.account || next.conference || !next.allowed {
                 finishPushCall(wake.id)
-            } else if system.consumeDecline(wake.id) {
-                finishPushCall(wake.id)
-                release(next.id)
-                return
             }
         }
         guard next.canFollow(current), (!next.conference || core.supportsGroupCalls),
@@ -447,7 +452,9 @@ final class DirectCalls: ObservableObject {
         if status == .granted { action(); return }
         if background {
             end()
-            core.notice = "Allow microphone access in SZ Chat before answering while locked."
+            core.notice = status == .undetermined
+                ? "The call wasn’t answered because SZ Chat isn’t allowed to use the microphone yet. Answer your next call with SZ Chat open, then tap Allow."
+                : "The call wasn’t answered because the microphone is off for SZ Chat. Turn it on in iPhone Settings → Privacy & Security → Microphone."
             return
         }
         permissionPrompt = status == .undetermined
@@ -457,7 +464,7 @@ final class DirectCalls: ObservableObject {
                 guard let self, self.enabled && self.token == generation else { return }
                 guard granted else {
                     self.permissionPrompt = false
-                    let message = "Allow microphone access for SZ Chat in Settings to make or answer calls."
+                    let message = "To make or answer calls, turn on SZ Chat in iPhone Settings → Privacy & Security → Microphone."
                     self.end()
                     self.core.notice = message
                     return

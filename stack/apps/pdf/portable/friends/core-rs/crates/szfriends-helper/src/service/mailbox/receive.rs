@@ -46,9 +46,24 @@ impl Delivery {
 impl Mailbox {
     pub(super) fn download(&mut self, state: &mut State, item: Value) -> Option<Value> {
         let delivery = Delivery::parse(&item)?;
-        let person = delivery.allowed(&state.store)?;
         let id = hex::encode(delivery.id);
         let path = delivery.path(&self.dir);
+        let Some(person) = delivery.allowed(&state.store) else {
+            // Someone this person removed or blocked: their item would hold this mailbox's space forever.
+            let sender = state.store.person_with_identity_key(&delivery.sender).ok()??;
+            if !matches!(sender.relation, Relation::Removed | Relation::Blocked) {
+                return None;
+            }
+            let _ = fs::remove_file(&path);
+            return Some(delivery.receipt(false));
+        };
+        if self.paused.get(&id).is_some_and(|(until, _)| *until > unix_now()) {
+            return None;
+        }
+        // Opening and saving a big file takes this thread for seconds. A call in progress would not survive that.
+        if delivery.size > LARGE && state.calls.using_media() {
+            return None;
+        }
         let offset = match fs::symlink_metadata(&path) {
             Ok(m) if !m.is_file() => return None,
             Ok(m) if m.len() == delivery.size => {
@@ -70,12 +85,30 @@ impl Mailbox {
                 }
                 let root = devices::root_for_device(state.store.connection(), &me).ok()?.unwrap_or(me);
                 let file = File::open(&path).ok()?;
-                let Some(mut content) =
-                    content::Content::open(&state.identity, &root, &delivery.device, &delivery.id, file, &self.dir)
-                else {
-                    // A torn download, failed signature or unsupported suite is never acknowledged.
-                    let _ = fs::remove_file(path);
-                    return None;
+                let opened = content::Content::open_checked(
+                    &state.identity,
+                    &root,
+                    &delivery.device,
+                    &delivery.id,
+                    file,
+                    &self.dir,
+                );
+                let mut content = match opened {
+                    Ok(content) => content,
+                    Err(why) => {
+                        // Never acknowledged. Out of room keeps the download for later. A torn one is fetched again
+                        // once; what still fails (a signature, a newer suite) waits longer each time.
+                        let failures = self.paused.get(&id).map_or(0, |(_, n)| *n);
+                        let wait = if why == content::Unopened::Storage {
+                            300.0
+                        } else {
+                            let _ = fs::remove_file(path);
+                            [0.0, 3600.0, 21600.0, 86400.0][failures.min(3)]
+                        };
+                        let failures = failures + usize::from(why == content::Unopened::Invalid);
+                        self.paused.insert(id, (unix_now() + wait, failures));
+                        return None;
+                    }
                 };
                 let wire = hex::encode(content.frame.get(tag::ID)?);
                 let saved = match content.frame.frame_type {
@@ -125,6 +158,7 @@ impl Mailbox {
                     _ => return None,
                 };
                 self.waiting.remove(&id);
+                self.paused.remove(&id);
                 let _ = fs::remove_file(path);
                 return Some(delivery.receipt(saved));
             }

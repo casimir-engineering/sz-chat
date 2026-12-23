@@ -144,7 +144,7 @@ import UserNotifications
         let valid = notes.allSatisfy {
           let content = $0.request.content
           return content.categoryIdentifier == "chat" && content.title == "SZ Chat"
-            && content.body == "Open the app to see your updates." && content.sound == nil
+            && content.body == "New message" && content.sound == nil
             && content.userInfo.isEmpty && content.attachments.isEmpty
         }
         DispatchQueue.main.async { done(["alerts": notes.count, "private": valid]) }
@@ -181,14 +181,14 @@ import UserNotifications
           }
           let privateAlert =
             request.content.title == "SZ Chat" && request.content.userInfo.isEmpty
-            && request.content.body == "Open the app to see your updates."
+            && request.content.body == "New group message"
             && request.content.sound == nil && request.identifier == vault.alertID(thread: group)
             && cursor == groups[0].text("latest_history_id")
           done(["alerts": match.count, "private": privateAlert])
         }
       }
     case "close":
-      core.close()
+      core.close(id)
       done()
     case "near":
       core.watchNearby(true)

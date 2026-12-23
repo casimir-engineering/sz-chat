@@ -247,7 +247,8 @@ void ChatWindow::State::selectAssistantAgent(const QString &id) {
 		assistantApplyPending = false;
 		pendingAssistantActions = {};
 		pendingAssistantControls = {};
-		assistantComposer->clear();
+		// With no agent selected, the text was kept from before a reconnect.
+		if (!assistantAgentId.isEmpty()) assistantComposer->clear();
 		assistantContextSummary->setText(tr("No one-prompt chat access selected"));
 		assistantContextSummary->hide();
 		assistantCancel->hide();
@@ -258,7 +259,6 @@ void ChatWindow::State::selectAssistantAgent(const QString &id) {
 			assistantReviewCard.clear();
 		}
 		clear(assistantMessages);
-		assistantComposer->clear();
 		appendAssistantTurn(u"assistant"_q, tr("%1 is ready. Choose what to share.").arg(str(next, "name")));
 	}
 	assistantAgentData = next;

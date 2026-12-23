@@ -76,6 +76,7 @@ public final class MacUpdate: NSObject {
         active = true
         changed?("checking", current, "")
         Task {
+            var downloaded = false
             defer {
                 active = false
                 if pendingPush > highest { tick() }
@@ -93,6 +94,7 @@ public final class MacUpdate: NSObject {
                     let archive = try await feed.download(update, from: source, to: cache) { [weak self] percent in
                         await self?.progress(percent)
                     }
+                    downloaded = true
                     changed?("verifying", update.build, "")
                     stage = try await Task.detached(priority: .utility) {
                         try MacUpdateStage(app: app, current: build, release: update, archive: archive)
@@ -118,7 +120,7 @@ public final class MacUpdate: NSObject {
                 } else if case UpdateFailure.incompatible = error {
                     changed?("incompatible", current, "")
                 } else {
-                    changed?("failed", current, "")
+                    changed?(downloaded ? "unprepared" : "failed", current, "")
                 }
             }
         }

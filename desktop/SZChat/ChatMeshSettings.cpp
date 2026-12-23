@@ -81,7 +81,7 @@ void ChatWindow::State::meshSettings() {
 	const auto debug = settingCheck(box, u"debug"_q, tr("Debug mode"), flag(initial, "debug"));
 	debug->setVisible(initial.contains(u"debug"_q));
 	if (initial.contains(u"debug"_q)) box->addWidget(label(
-		tr("Node identities and addresses aren’t saved or shared by diagnostics."), u"meta"_q, true));
+		tr("Shows a privacy note in Message info."), u"meta"_q, true));
 	const auto actions = new QHBoxLayout();
 	actions->addStretch();
 	const auto cancel = button(tr("Cancel"), u"cancelMesh"_q);

@@ -16,6 +16,7 @@ const fn switch(key: &'static str, label: &'static str) -> Spec {
 const SPECS: &[Spec] = &[
     switch("friends", "Forward SZ Friends traffic over Bluetooth"),
     switch("bitchat", "Forward encrypted BitChat traffic over Bluetooth"),
+    #[cfg(not(target_os = "android"))]
     switch("debug", "Show the Message Info privacy note"),
     Spec { key: "hops", label: "Maximum relay hops", unit: "", limits: Some((1, 7)) },
     Spec { key: "picture_kib", label: "Relay picture limit", unit: " KiB", limits: Some((0, 256)) },

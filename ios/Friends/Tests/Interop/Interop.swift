@@ -69,7 +69,7 @@ enum Interop {
     case "add": send("add_by_id", ["friends_id": value])
     case "accept": send("accept_request", ["conversation_id": id])
     case "open": core.open(id)
-    case "close": core.close()
+    case "close": core.close(core.chat.text("conversation_id"))
     case "chat" where value.hasPrefix("interop"):
       send(
         "send_message", ["conversation_id": id, "text": value, "client_token": UUID().uuidString])
@@ -96,7 +96,7 @@ enum Interop {
       UNUserNotificationCenter.current().getDeliveredNotifications { notes in
         let privateAlerts = notes.allSatisfy {
           let content = $0.request.content
-          return content.title == "SZ Chat" && content.body == "Open the app to see your updates."
+          return content.title == "SZ Chat" && content.body == "New message"
             && content.userInfo.isEmpty && content.sound == nil
             && content.categoryIdentifier == "chat"
         }

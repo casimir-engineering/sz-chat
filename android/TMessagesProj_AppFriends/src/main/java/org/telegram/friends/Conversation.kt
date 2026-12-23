@@ -224,7 +224,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         }
     }
     fun failure(e: Exception) {
-        report(if (group != null) groupFailure(e, !distributed(group.data)) else e.message ?: "Couldn’t send. Please try again.")
+        report(if (group != null) groupFailure(e, !distributed(group.data), sending = true) else e.message ?: "Couldn’t send. Please try again.")
     }
 
     // Only the first tap starts a drain. Keep the editor and input connection

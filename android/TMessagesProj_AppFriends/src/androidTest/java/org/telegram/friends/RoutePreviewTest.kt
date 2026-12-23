@@ -980,21 +980,7 @@ class RoutePreviewTest : Instrumentation() {
             check(node?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true)
             awaitLabel("Info")
         }
-        val saved = FriendsHost.call("set_mesh")
-        check(!saved.getBoolean("debug"))
-        try {
-            navigate("Settings", "My QR code")
-            if (find("Debug mode") == null) {
-                fun scroll(node: AccessibilityNodeInfo?): Boolean {
-                    node ?: return false
-                    if (node.isScrollable && node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true
-                    return (0 until node.childCount).any { scroll(node.getChild(it)) }
-                }
-                scroll(uiAutomation.rootInActiveWindow)
-                SystemClock.sleep(350)
-            }
-            navigate("Debug mode", "Mesh relay")
-            check(FriendsHost.call("set_mesh").getBoolean("debug"))
+        run {
             val item = JSONObject().put("item_id", "m1").put("kind", "message").put("text", "Route sample")
             val file = JSONObject().put("item_id", "f1").put("kind", "transfer")
                 .put("file", JSONObject().put("name", "route.pdf"))
@@ -1008,8 +994,7 @@ class RoutePreviewTest : Instrumentation() {
                 .put("nodes", org.json.JSONArray().put(JSONObject().put("name", "sensitive-label")
                     .put("address", "198.51.100.7").put("id", "sensitive-peer")
                     .put("info", "sensitive-connection")))
-            fun verifyPrivate(showNote: Boolean) {
-                if (showNote) awaitLabel(DEBUG_PRIVACY_NOTE)
+            fun verifyPrivate() {
                 if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
                 val forbidden = listOf("sensitive-", "198.51.100.7", "Wi-Fi Direct", "p2p_wifi",
                     "More nodes", "Previous page", "→")
@@ -1021,7 +1006,6 @@ class RoutePreviewTest : Instrumentation() {
                     for (i in 0 until node.childCount) visit(node.getChild(i))
                 }
                 visit(requireNotNull(uiAutomation.rootInActiveWindow))
-                check((find(DEBUG_PRIVACY_NOTE) != null) == showNote)
             }
             runOnMainSync {
                 screen.setContent {
@@ -1055,23 +1039,18 @@ class RoutePreviewTest : Instrumentation() {
             navigate("Info", "Bluetooth")
             awaitLabel("Hops")
             awaitLabel("2")
-            verifyPrivate(true)
+            verifyPrivate()
             navigate("Close", "Route sample")
             longPress("route.pdf")
             navigate("Info", "Unknown")
             check(find("Hops") == null)
-            verifyPrivate(true)
+            verifyPrivate()
             navigate("Close", "Route sample")
             longPress("Relayed group message")
             navigate("Info", "Final link")
             awaitLabel("Local network")
             check(find("Hops") == null)
-            verifyPrivate(true)
-            navigate("Close", "Route sample")
-            FriendsHost.call("set_mesh", JSONObject().put("debug", false))
-            longPress("Route sample")
-            navigate("Info", "Bluetooth")
-            verifyPrivate(false)
+            verifyPrivate()
             navigate("Close", "Route sample")
             val base = GroupFixture()
             val marks = java.util.concurrent.LinkedBlockingQueue<String>()
@@ -1102,10 +1081,8 @@ class RoutePreviewTest : Instrumentation() {
             // The real helper has no route record for this synthetic group.
             navigate("Info", "Unknown")
             check(find("Hops") == null)
-            verifyPrivate(false)
+            verifyPrivate()
             navigate("Close", "Group sample")
-        } finally {
-            FriendsHost.call("set_mesh", saved)
         }
     }
 

@@ -42,7 +42,7 @@ internal interface CallControls {
 // to this microphone. One poll at a time, including while changing state.
 internal class DirectCalls(
     private val context: Context,
-    private val account: String,
+    val account: String,
     private val scope: CoroutineScope,
 ) : CallControls {
     override var call by mutableStateOf<DirectCall?>(null)
@@ -73,6 +73,7 @@ internal class DirectCalls(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var revision = 0
     private var closed = false
+    private var ringingSince = 0L
     private var listening = false
     private var microphoneService = false
     private var resumed = false
@@ -214,6 +215,7 @@ internal class DirectCalls(
             return
         }
         if (call == null) { confirm = null; permission = null; error = null }
+        if (call?.key != next.key) ringingSince = SystemClock.elapsedRealtime()
         call = next
         if (next.phase != Phase.Active) return
         if (startedAt == null) startedAt = SystemClock.elapsedRealtime()
@@ -228,17 +230,15 @@ internal class DirectCalls(
             audio?.mute(captureMuted)
         }
         if (audio == null) {
-            val stream = CallAudio(context)
+            val stream = CallAudio(context) { video?.let { it.viewing || it.source != Source.Off } == true }
             if (captureMuted) stream.mute(true)
             audio = stream
-            fun unavailable() {
-                scope.launch {
-                    if (audio === stream) end("The microphone or audio output is unavailable.")
-                }
+            fun fail(reason: String) {
+                scope.launch { if (audio === stream) end(reason) }
             }
             audioJob = scope.launch {
                 try {
-                    stream.run(::unavailable) {
+                    stream.run({ fail("Another app took over the sound. Call ended.") }) {
                         withContext(Dispatchers.Main.immediate) {
                             if (audio === stream) {
                                 stream.mute(true)
@@ -249,7 +249,7 @@ internal class DirectCalls(
                     }
                 }
                 catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { unavailable() }
+                catch (_: Exception) { fail("The microphone or audio output is unavailable.") }
             }
         }
     }
@@ -363,7 +363,16 @@ internal class DirectCalls(
                     }
                 } catch (_: Exception) {
                     currentCoroutineContext().ensureActive()
-                    if (ticket == revision && call != null) end("Direct connection lost. Call ended.")
+                    // The helper keeps an invitation through a slow answer, so a busy or waking phone goes on ringing.
+                    val ringing = call?.phase == Phase.Incoming && SystemClock.elapsedRealtime() - ringingSince < 30_000
+                    if (ticket == revision && call != null && !ringing) {
+                        val missed = missedInvitation(call, null, answering = busy || permission != null)
+                        if (missed == null) end("Direct connection lost. Call ended.") else {
+                            reset()
+                            BackgroundCalls.missed(missed)
+                            hangUp(missed.key)
+                        }
+                    }
                 }
             }
             if (previous != call) BackgroundCalls.refresh()

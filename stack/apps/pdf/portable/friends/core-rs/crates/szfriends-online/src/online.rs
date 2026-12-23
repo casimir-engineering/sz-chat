@@ -120,6 +120,7 @@ enum Input {
     Driver(driver::Input),
     Host(HostInput),
     Reach([u8; 32]),
+    ReachNow([u8; 32]),
     TryDirect([u8; 32]),
     OpenRelay([u8; 32]),
     NearbyRoutesChanged,
@@ -180,6 +181,11 @@ impl Online {
     /// The helper wants a session with this friend and no route ranking before Internet carries one.
     pub fn reach(&self, friend: [u8; 32]) {
         self.send(Input::Reach(friend));
+    }
+
+    /// A call to or from this friend is waiting for a route: reach them now, whatever wait earlier tries left.
+    pub fn reach_now(&self, friend: [u8; 32]) {
+        self.send(Input::ReachNow(friend));
     }
 
     /// The route planner wants a direct try toward this friend now (ADR 0027 rule 3).
@@ -406,6 +412,10 @@ impl World {
             Input::Driver(input) => self.driver.input(input, &mut Host { client: &mut self.host }),
             Input::Host(input) => self.host.input(input),
             Input::Reach(friend) => self.reach(friend),
+            Input::ReachNow(friend) => {
+                self.driver.end_backoff(&friend);
+                self.reach(friend);
+            }
             Input::TryDirect(friend) => self.try_direct(friend),
             Input::OpenRelay(friend) => self.open_relay(friend),
             Input::NearbyRoutesChanged => self.driver.nearby_routes_changed(&mut Host { client: &mut self.host }),

@@ -39,6 +39,9 @@ final class PrivateNotifications {
         let cursor: String?
         let text: String
         let completion: Completion
+        // Known only for an alert shown before the saved state could be opened.
+        let thread: String?
+        let token = UUID().uuidString
     }
 
     /// A cold notification action gets one completion, after the helper replies
@@ -55,6 +58,8 @@ final class PrivateNotifications {
     }
 
     private var pending = [Response]()
+    // Replies handed to Friends, by token, until it confirms or refuses them.
+    private var sending = [String: (reply: Response, chat: String)]()
     private var transient = [String:String]()
     private struct Post: Decodable {
         let thread: String
@@ -89,7 +94,7 @@ final class PrivateNotifications {
         if Friends.shared.vault == nil { transient[thread] = id }
         let content = UNMutableNotificationContent()
         content.title = "SZ Chat"
-        content.body = "Open the app to see your updates."
+        content.body = Self.summary(post)
         let defaults = UserDefaults.standard
         let sounds = defaults.object(forKey: "messageSounds") == nil || defaults.bool(forKey: "messageSounds")
         if post.silent != true && sounds {
@@ -108,6 +113,17 @@ final class PrivateNotifications {
         }
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) {
             invoke.resolve(["done": $0 == nil])
+        }
+    }
+
+    private static func summary(_ post: Post) -> String {
+        switch post.kind {
+        case "message": return "New message"
+        case "group": return "New group message"
+        case "file": return "New file"
+        case "request": return "Friend request update"
+        case "join": return "A device is asking to use your profile"
+        default: return "Open SZ Chat to see what’s new"
         }
     }
 
@@ -135,19 +151,50 @@ final class PrivateNotifications {
         }
         let handler = Completion(completion)
         pending.append(Response(id: request.identifier, action: action,
-                                cursor: request.content.targetContentIdentifier, text: text, completion: handler))
+                                cursor: request.content.targetContentIdentifier, text: text, completion: handler,
+                                thread: transient.first { $0.value == request.identifier }?.key))
         DispatchQueue.main.asyncAfter(deadline: .now()+15) { [weak self] in
             handler.finish()
-            self?.pending.removeAll { $0.completion.finished }
+            guard let self else { return }
+            // A reply stays until its chat is known, then moves to that chat's draft.
+            self.pending.removeAll { $0.completion.finished && $0.action != "reply" }
+            if let reply = self.pending.first(where: { $0.completion === handler }) {
+                Friends.shared.notice = "Your reply hasn’t been sent. You wrote: “\(reply.text)”"
+            }
         }
         deliver()
     }
 
     func reset() {
         transient.removeAll()
-        let unresolved = pending
-        pending.removeAll()
-        for response in unresolved { response.completion.finish() }
+        for response in pending { response.completion.finish() }
+        pending.removeAll { $0.action != "reply" }
+        let interrupted = sending.values
+        sending.removeAll()
+        for item in interrupted {
+            keep(item.reply, in: item.chat)
+            item.reply.completion.finish()
+        }
+    }
+
+    private func settle(_ item: Response, sent: Bool) {
+        guard let chat = sending.removeValue(forKey: item.token)?.chat else { return }
+        if !sent { keep(item, in: chat) }
+        item.completion.finish()
+    }
+
+    /// An unsent reply goes to the chat's draft, after anything already written there.
+    private func keep(_ item: Response, in id: String) {
+        let core = Friends.shared
+        let row = (core.groupRows + core.list.rows("rows")).first { $0.text("conversation_id") == id }
+        // The same token prevents a second copy if the reply did go out after all.
+        var draft = Draft(body: item.text, token: item.token)
+        if let old = core.local.drafts[id] {
+            draft = Draft(body: old.body.isEmpty ? item.text : old.body + "\n" + item.text, quote: old.quote)
+        }
+        core.edit { $0.update(draft, in: id) }
+        let name = row?.text("title").nonempty.map { " to \($0)" } ?? ""
+        core.notice = "Your reply\(name) wasn’t sent. It’s in that chat’s message box."
     }
 
     func deliver() {
@@ -157,10 +204,10 @@ final class PrivateNotifications {
         let rows = core.list.rows("rows") + core.groupRows
         let batch = pending
         pending.removeAll()
-        for item in batch where !item.completion.finished {
+        for item in batch where !item.completion.finished || item.action == "reply" {
             guard let row = rows.first(where: {
                 let id = $0.text("conversation_id")
-                return !id.isEmpty && (storage.alertID(thread: id) == item.id || self.transient[id] == item.id)
+                return !id.isEmpty && (storage.alertID(thread: id) == item.id || item.thread == id)
             }) else { pending.append(item); continue }
             let id = row.text("conversation_id")
             let group = GroupChat.rawID(id)
@@ -170,15 +217,21 @@ final class PrivateNotifications {
                 let apps = core.linkedApps.filter { $0.peer == id }
                 if !apps.isEmpty {
                     // Raw notification IDs identify only the sending peer, never a reply target.
-                    core.alertDestination.send("")
-                    core.appLaunch = apps.count == 1 ? apps[0].id : ""
-                    if item.action == "reply" { core.notice = "Choose an app conversation to reply. Nothing was sent." }
+                    if !item.completion.finished {
+                        core.alertDestination.send("")
+                        core.appLaunch = apps.count == 1 ? apps[0].id : ""
+                    }
+                    if item.action == "reply" {
+                        core.notice = "Your reply wasn’t sent. Open the conversation you want to answer and send it there. You wrote: “\(item.text)”"
+                    }
                     finish()
                     clear(id)
                     continue
                 }
             }
-            if item.action == "read" {
+            if item.completion.finished {
+                keep(item, in: id)
+            } else if item.action == "read" {
                 if let group {
                     let cursor: String
                     if let token = item.cursor {
@@ -201,11 +254,12 @@ final class PrivateNotifications {
                 core.alertDestination.send(id)
                 if item.action == "reply" {
                     let fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
-                                        "text":item.text, "client_token":UUID().uuidString]
-                    core.call(group == nil ? "send_message" : "send_group_message", fields, failure: { _ in
-                        core.notice = "Couldn’t send your reply."
-                        finish()
-                    }) { _ in finish() }
+                                        "text":item.text, "client_token":item.token]
+                    sending[item.token] = (item, id)
+                    core.call(group == nil ? "send_message" : "send_group_message", fields,
+                              failure: { [weak self] _ in self?.settle(item, sent: false) }) { [weak self] _ in
+                        self?.settle(item, sent: true)
+                    }
                 } else { finish() }
             }
             clear(id)
@@ -237,9 +291,10 @@ struct NotificationsSettings: View {
             Section {
                 Toggle("Ring while locked", isOn: $ringing)
             } footer: {
-                Text(ringing && wake.callsRegistered && core.supportsPushWake
-                     ? "Direct calls can wake SZ Chat while locked."
-                     : "Calls need a live connection. iOS may pause it in the background.")
+                Text(!ringing ? "Calls ring only while SZ Chat is open."
+                     : wake.callsRegistered && core.supportsPushWake
+                     ? "Calls from friends ring even when this device is locked. Group calls may not."
+                     : "Calls may not ring when SZ Chat isn’t open. Open it when you expect a call.")
             }
         }
         .navigationTitle("Notifications and sounds")

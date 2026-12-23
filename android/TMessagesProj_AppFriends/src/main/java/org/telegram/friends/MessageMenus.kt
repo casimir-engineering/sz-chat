@@ -44,8 +44,7 @@ internal fun ActionMenu(
         if (reply != null) MenuEntry("Reply", R.drawable.msg_reply_small) { close(); reply() }
         if (forward != null) MenuEntry("Forward", R.drawable.msg_forward) { close(); forward() }
         if (info != null) MenuEntry("Info", R.drawable.msg_info) { close(); info() }
-        val available = supportedActions(item)
-        for (entry in available) {
+        for (entry in supportedActions(item)) {
             val method = entry.string("action")
             val icon = when (method) {
                 "retry_item" -> R.drawable.msg_retry
@@ -57,7 +56,7 @@ internal fun ActionMenu(
                 action(entry)
             }
         }
-        if (item.entries("actions").size > available.size) {
+        if (transferOptions(item).isNotEmpty()) {
             MenuEntry("More options", R.drawable.ic_ab_other) { close(); more() }
         }
     }

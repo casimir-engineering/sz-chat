@@ -218,7 +218,7 @@ impl Driver {
     }
 
     /// The friend showed signs of life, or a session formed: the next attempt goes at once, and waits start over.
-    fn end_backoff(&mut self, key: &[u8; 32]) {
+    pub fn end_backoff(&mut self, key: &[u8; 32]) {
         self.backoff_until.remove(key);
         self.backoff_step.remove(key);
         self.backoff_nearby.remove(key);

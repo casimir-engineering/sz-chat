@@ -97,6 +97,8 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	connect(&sunset, &QTimer::timeout, this, [this] {
 		if (TelegramUi::sunsetDark() != palette.dark) theme();
 	});
+	reconnect.setSingleShot(true);
+	connect(&reconnect, &QTimer::timeout, host, &FriendsClient::start);
 	theme();
 	connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
 		[this] { theme(); });
@@ -408,7 +410,15 @@ void ChatWindow::State::stop(QString &subscription) {
 	if (online) host->unsubscribe(old);
 }
 
-void ChatWindow::State::clearAccount() {
+void ChatWindow::State::dropDrafts() {
+	drafts.clear();
+	plugin.drafts.clear();
+	replyThreads.clear();
+	sendingReplies.clear();
+	if (assistantComposer) assistantComposer->clear();
+}
+
+void ChatWindow::State::clearAccount(bool keepDrafts) {
 	clearAlerts({}, true);
 	seenAlerts.clear();
 	deferredAlertThread.clear();
@@ -423,7 +433,6 @@ void ChatWindow::State::clearAccount() {
 	assistantReply.clear();
 	assistantKey.clear();
 	assistantReviewCard.clear();
-	if (assistantComposer) assistantComposer->clear();
 	if (assistantAgentChooser) {
 		const QSignalBlocker block(assistantAgentChooser);
 		assistantAgentChooser->clear();
@@ -460,7 +469,6 @@ void ChatWindow::State::clearAccount() {
 	plugin.apps = {};
 	plugin.threads = {};
 	resetPluginThread();
-	plugin.drafts.clear();
 	folderState = {};
 	folderRevision = 0;
 	currentFolder.clear();
@@ -471,7 +479,13 @@ void ChatWindow::State::clearAccount() {
 		folderFilter->blockSignals(false);
 		folderFilter->hide();
 	}
-	drafts.clear();
+	if (keepDrafts) {
+		// No answer will come for these. Their tokens stay, so sending again cannot post twice.
+		for (auto &draft : drafts) draft.sending = false;
+		for (auto &draft : plugin.drafts) draft.sending = false;
+	} else {
+		dropDrafts();
+	}
 	nearby = inbox = profileData = groupList = {};
 	applyNotifications({});
 	updateBadge();
@@ -494,7 +508,10 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	groupSearch = capabilities.contains(u"groups.search"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
 	online = true;
-	notice->hide();
+	reconnect.stop();
+	connectedFor.start();
+	// Go back to the chat that was open, unless the user has moved on.
+	if (pages->currentWidget() != welcomePage) deferredAlertThread.clear();
 	intro->setText(tr("Select a chat to start messaging"));
 	listToken = host->subscribe(u"list"_q);
 	if (groups) groupToken = host->subscribe(u"groups"_q);
@@ -513,6 +530,19 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 }
 
 void ChatWindow::State::onDisconnect(const QString &reason) {
+	// A service that keeps stopping right after it starts must not be restarted in a tight loop.
+	if (online && connectedFor.elapsed() >= 60000) retries = 0;
+	constexpr int waits[] = { 1, 2, 5, 15, 30 };
+	reconnect.start(waits[std::min(retries, 4)] * 1000);
+	++retries;
+	offlineReason = reason;
+	if (!online) {
+		// Another failed attempt. Leave whatever the user is doing alone.
+		refreshList();
+		return;
+	}
+	const auto opened = id.isEmpty() ? deferredAlertThread : (grouped ? u"group:"_q : QString()) + id;
+	const auto unsent = std::exchange(sendingReplies, {});
 	online = false;
 	focusThread.clear();
 	readThrough.clear();
@@ -522,9 +552,10 @@ void ChatWindow::State::onDisconnect(const QString &reason) {
 	profileToken.clear();
 	settingsToken.clear();
 	chatToken.clear();
-	clearAccount();
-	intro->setText(tr("Friends disconnected"));
-	notify(reason);
+	clearAccount(true);
+	deferredAlertThread = opened;
+	intro->setText(tr("Reconnecting…"));
+	for (const auto &reply : unsent) keepReply(reply);
 }
 
 void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) {
@@ -545,6 +576,11 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 			stop(nearbyToken);
 			if (groups) groupToken = host->subscribe(u"groups"_q);
 			if (tab == 1) nearbyToken = host->subscribe(u"nearby"_q);
+		}
+		if (draftAccount != next) {
+			// A different profile came back. These drafts belong to the previous one.
+			if (!draftAccount.isEmpty()) dropDrafts();
+			draftAccount = next;
 		}
 		account = next;
 		inbox = data;

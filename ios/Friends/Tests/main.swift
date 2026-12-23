@@ -121,7 +121,7 @@ for key in ["drop_label","blocked","conversation_id"] {
     precondition(!ChatState.canForward(row, from:"a"))
 }
 state.update(draft, in:"a")
-state.acknowledge("old", in:"a")
+state.acknowledge(Draft(body:"Older"), in:"a")
 precondition(state.drafts["a"] == draft)
 let vaultRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try FileManager.default.createDirectory(at: vaultRoot, withIntermediateDirectories: false)
@@ -139,7 +139,7 @@ precondition((try? other.read()) == nil)
 bytes[bytes.count-1] ^= 1
 try bytes.write(to: vault.url)
 precondition((try? vault.read()) == nil)
-state.acknowledge(draft.token, in:"a")
+state.acknowledge(draft, in:"a")
 precondition(state.drafts.isEmpty)
 print("Draft, quote, forwarding, pin, archive and private state checks passed")
 

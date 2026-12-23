@@ -63,10 +63,10 @@ class CallListenerReceiver : BroadcastReceiver() {
         try {
             context.startForegroundService(Intent(context, CallService::class.java).setAction(RESTORE_LISTENER))
         } catch (e: IllegalStateException) {
-            if (messages) Notifications.postRestarted(context)
+            IncomingNotifications.stopped(context, backgroundCallsEnabled(context))
             if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Android deferred the listener until the next launch")
         } catch (e: SecurityException) {
-            if (messages) Notifications.postRestarted(context)
+            IncomingNotifications.stopped(context, backgroundCallsEnabled(context))
             if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Android blocked the listener")
         }
     }
@@ -96,6 +96,7 @@ internal object BackgroundCalls {
     private var key: CallKey? = null
     private var token by mutableStateOf<String?>(null)
     private var ringingToken: String? = null
+    private var awake: android.os.PowerManager.WakeLock? = null
     var client by mutableStateOf<DirectCalls?>(null)
         private set
 
@@ -136,7 +137,10 @@ internal object BackgroundCalls {
 
     fun setForeground(owner: Activity, value: Boolean) {
         val leaving = !value && resumed.remove(owner) && resumed.isEmpty()
-        if (value) resumed.add(owner)
+        if (value) {
+            resumed.add(owner)
+            IncomingNotifications.cancelStopped(owner)
+        }
         // onPause is the last visible handoff. Keep a pending incoming
         // invitation alive until the service accepts responsibility.
         if (leaving) refresh(leaving = true)
@@ -152,6 +156,7 @@ internal object BackgroundCalls {
             reconnect?.cancel()
             reconnect = null
         }
+        PushWake.retry(app)
         // The user may press Home before the first account snapshot arrives.
         // Keep the handoff possible until the reconnect timer expires.
         if (monitor && client == null && reconnect == null && !FriendsHost.ready.value) awaitAccount()
@@ -182,9 +187,10 @@ internal object BackgroundCalls {
     private fun awaitAccount() {
         reconnect?.cancel()
         reconnect = scope.launch {
-            delay(20_000)
+            // A phone that has just started can take a minute to open the account.
+            delay(90_000)
             reconnect = null
-            if (client == null && receiveMessages && resumed.isEmpty()) Notifications.postRestarted(app)
+            if (client == null && resumed.isEmpty()) IncomingNotifications.stopped(app, receiveCalls)
             refresh()
         }
     }
@@ -202,6 +208,14 @@ internal object BackgroundCalls {
         val calls = client
         val call = calls?.call
         if ((call == null || call.phase == Phase.Incoming) && calls?.busy != true) microphone = false
+        // The phone may ring or carry a call with its screen off. Only its sound would otherwise keep it running.
+        if (call != null || calls?.busy == true) {
+            if (awake == null) awake = PushWake.awake(app)
+        } else {
+            awake?.release()
+            awake = null
+        }
+        PushWake.update(app, calls?.account)
         if (key != call?.key) {
             key = call?.key
             token = key?.let { UUID.randomUUID().toString() }
@@ -248,6 +262,24 @@ internal object BackgroundCalls {
         }
     }
 
+    /** A push arrived. Android lets the app start this service for a moment after it. */
+    fun wake(context: Context) {
+        if (visible || service != null || starting) return
+        starting = true
+        try {
+            context.startForegroundService(Intent(context, CallService::class.java).setAction(RESTORE_LISTENER))
+        } catch (e: Exception) {
+            starting = false
+            if (BuildConfig.DEBUG) Log.w("SZChat.Calls", "Android refused the listener after a push", e)
+        }
+    }
+
+    /** A service that could not come to the foreground is gone. The next start must not wait for it. */
+    fun refused(context: Context) {
+        starting = false
+        if (resumed.isEmpty()) IncomingNotifications.stopped(context, backgroundCallsEnabled(context))
+    }
+
     private val needsService get() = microphone ||
         (listening && (resumed.isEmpty() || client?.call != null || client?.busy == true))
 
@@ -283,6 +315,7 @@ internal object BackgroundCalls {
         refresh()
         if (service !== sender) return false
         Notifications.cancelRestarted(sender)
+        IncomingNotifications.cancelStopped(sender)
         Notifications.hostService(sender, true)
         HomeService.Presence.callService(true)
         if (restore && reconnect != null) FriendsHost.startForCallService()
@@ -322,6 +355,7 @@ class CallService : Service() {
         if (status == null && (intent?.action == null || intent.action == RESTORE_LISTENER)) {
             if (!promote(true, false, null, null, null,
                     backgroundCallsEnabled(this), backgroundMessagesEnabled(this))) {
+                BackgroundCalls.refused(this)
                 stopSelf(startId)
                 return START_NOT_STICKY
             }

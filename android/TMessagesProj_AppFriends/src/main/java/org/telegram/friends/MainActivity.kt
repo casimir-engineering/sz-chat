@@ -168,8 +168,8 @@ private fun MessengerScreens() {
     val supportsPlugins = ready && account.isNotBlank() && "chat.plugins" in FriendsHost.helperCapabilities()
     LaunchedEffect(plugins, supportsPlugins, list) {
         if (supportsPlugins) {
-            kotlinx.coroutines.delay(250)
-            plugins.load()
+            if (plugins.loaded) kotlinx.coroutines.delay(250)
+            plugins.load(list?.entries("rows").orEmpty())
         }
     }
     val linkedPluginPeers = remember(plugins.apps) { plugins.apps.filter { it.linked }.mapTo(hashSetOf()) { it.peerId } }
@@ -227,13 +227,13 @@ private fun MessengerScreens() {
             (current is Page.Details && current.account != account)) page = Page.Chats
     }
     val target by MessageNotifications.target.collectAsState()
-    LaunchedEffect(target, ready, list, groupList?.data) {
+    LaunchedEffect(target, ready, list, groupList?.data, plugins.loaded) {
         val route = target ?: return@LaunchedEffect
-        if (!ready || account.isBlank()) return@LaunchedEffect
+        if (!ready || account.isBlank() || (supportsPlugins && !plugins.loaded)) return@LaunchedEffect
         val direct = visibleList?.entries("rows")?.firstOrNull {
             route == noticeTag(account, it.string("conversation_id"))
         }
-        val plugin = plugins.apps.firstOrNull { it.linked && it.peerId == route }
+        val plugin = plugins.apps.firstOrNull { it.linked && noticeTag(account, it.peerId) == route }
         val group = groupList?.data?.entries("groups")?.firstOrNull {
             route == noticeTag(account, "group:" + it.string("group_id"))
         }
@@ -351,7 +351,7 @@ private fun MessengerScreens() {
                     Page.Settings -> holder.SaveableStateProvider("settings") {
                         ChatSettings(home, { page = Page.Profile }, { page = Page.Appearance },
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
-                            { page = Page.Storage }, { page = Page.Mesh }, settingsData,
+                            { page = Page.Storage }, { page = Page.Mesh },
                             { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) })
                     }
                     Page.Profile -> key(account) { NativeProfile(profileData, back) { page = Page.Devices(current) } }

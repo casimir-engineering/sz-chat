@@ -87,7 +87,8 @@ internal fun MessageBubble(
     val replyAction: (() -> Unit)? = if (canReply && excerpt.isNotBlank()) ({ onReply(excerpt) }) else null
     val forwardAction: (() -> Unit)? = forward?.let { { onForward(it) } }
     val actions = item.entries("actions")
-    val hasMenu = onInfo != null || replyAction != null || forwardAction != null || actions.isNotEmpty()
+    val choices = supportedActions(item).size + transferOptions(item).size
+    val hasMenu = onInfo != null || replyAction != null || forwardAction != null || choices > 0
     var menu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val currentReply by rememberUpdatedState(replyAction)
@@ -167,7 +168,7 @@ internal fun MessageBubble(
                     Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                         if (detail.isNotBlank()) Text(detail, Modifier.weight(1f, fill = false), fontSize = 12.sp,
                             color = LocalContentColor.current.copy(alpha = .82f))
-                        if (actions.size > primary.size) {
+                        if (choices > primary.size) {
                             Icon(painterResource(R.drawable.ic_ab_other), if (file) "File options" else "Message options",
                                 Modifier.padding(start = 4.dp).size(22.dp))
                         }

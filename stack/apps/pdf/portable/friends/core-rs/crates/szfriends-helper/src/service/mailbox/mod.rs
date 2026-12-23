@@ -24,6 +24,13 @@ type Key = [u8; 32];
 const CHUNK: usize = 32768;
 const MAX_ITEM: u64 = 2_147_483_648;
 const POLL: f64 = 8.0;
+/// Anything larger waits behind messages and small files.
+const LARGE: u64 = 1 << 20;
+/// How long a stored item that nobody fetched yet can wait before the host is asked about it again.
+const RECHECK_MAX: f64 = 120.0;
+/// How long an answer to a small request may take before a fresh connection is tried, and again after that. On a
+/// lossy route one lost answer can hold a connection up for half a minute, longer than a woken phone stays awake.
+const PATIENCE: [f64; 3] = [8.0, 16.0, 45.0];
 
 fn key(value: &Value) -> Option<Key> {
     hex::decode(value.as_str()?).ok()?.try_into().ok()
@@ -51,6 +58,7 @@ pub(super) struct Mailbox {
     generation: Option<u64>,
     registered: bool,
     wake: bool,
+    wake_key: Option<String>,
     wake_pending: bool,
     dir: PathBuf,
     next: f64,
@@ -64,6 +72,12 @@ pub(super) struct Mailbox {
     outgoing: Option<send::Upload>,
     preparing: Option<std::sync::mpsc::Receiver<Option<(Value, tempfile::TempDir)>>>,
     waiting: HashMap<String, String>,
+    /// Items this device could not open: when to try again, and how often that failed.
+    paused: HashMap<String, (f64, usize)>,
+    /// Entries the host already holds: when to ask about each again, and the wait after that.
+    rechecks: HashMap<String, (f64, f64)>,
+    /// How many connections in a row stopped answering.
+    stalled: usize,
 }
 
 enum Job {
@@ -100,7 +114,10 @@ impl Mailbox {
                 if fs::create_dir_all(&dir).is_err() {
                     return;
                 }
-                *self = Self { generation: r["generation"].as_u64(), wake: r["wake"] == true, dir, ..Self::default() };
+                *self = Self { generation: r["generation"].as_u64(), wake: r["wake"] == true,
+                    wake_key: r["wake_key"].as_str().map(str::to_owned), dir,
+                    waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused),
+                    stalled: self.stalled, ..Self::default() };
             } else {
                 let Some(req) = self.window.pending.front() else {
                     return;
@@ -109,6 +126,7 @@ impl Mailbox {
                     return;
                 }
                 let req = self.window.pending.pop_front().expect("checked");
+                self.stalled = 0;
                 if r["ok"] != true {
                     self.window.pending.clear();
                 }
@@ -119,11 +137,22 @@ impl Mailbox {
             return;
         };
         if !self.window.pending.is_empty() {
-            if now - self.since > 45.0 {
+            let bulk = |r: &Value| matches!(r["type"].as_str(), Some("mailbox_get" | "mailbox_put"));
+            let patience = if self.window.pending.iter().any(bulk) {
+                PATIENCE[2]
+            } else {
+                PATIENCE[self.stalled.min(2)]
+            };
+            if now - self.since > patience {
                 if let Some(o) = &state.online {
                     o.online.links(move |_, h| h.retry_mailbox(generation));
                 }
-                *self = Self::default();
+                *self = Self {
+                    waiting: std::mem::take(&mut self.waiting),
+                    paused: std::mem::take(&mut self.paused),
+                    stalled: self.stalled + 1,
+                    ..Self::default()
+                };
             }
             return;
         }
@@ -135,7 +164,7 @@ impl Mailbox {
                 Ok(done) => done,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     self.preparing = Some(task);
-                    return;
+                    None
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
             };
@@ -163,6 +192,13 @@ impl Mailbox {
             } else {
                 self.refresh(state, now);
             }
+        } else if self.registered && self.next <= now {
+            // Uploads, permissions and a large download can take minutes. New mail does not wait for them: a download
+            // keeps what it has on disk and comes back with the list.
+            self.next = now + POLL;
+            self.incoming = None;
+            self.queue.retain(|job| !matches!(job, Job::Request(r) if r["type"] == "mailbox_get" || r["type"] == "mailbox_list"));
+            self.queue.push_front(Job::Request(json!({"type":"mailbox_list"})));
         }
         // A group can reach many friends. Page through offline work without
         // collecting everyone's pending payloads, yielding to calls and UI intents.
@@ -170,6 +206,19 @@ impl Mailbox {
         for _ in 0..32 {
             if started.elapsed() >= std::time::Duration::from_millis(3) {
                 break;
+            }
+            // One upload is being encrypted. Only the mail coming in goes on meanwhile.
+            if self.preparing.is_some()
+                && !self.queue.front().is_some_and(|job| match job {
+                    Job::Receive(_) => true,
+                    Job::Request(r) => matches!(
+                        r["type"].as_str(),
+                        Some("mailbox_list" | "mailbox_get" | "mailbox_ack" | "mailbox_decline" | "mailbox_grant")
+                    ),
+                    _ => false,
+                })
+            {
+                return;
             }
             let Some(job) = self.queue.pop_front() else { return };
             let req = match job {
@@ -180,6 +229,7 @@ impl Mailbox {
                         for entry in state.store.pending_outbox(&conv).unwrap_or_default().into_iter().rev() {
                             if matches!(entry.kind, OutboxKind::Message | OutboxKind::Offer | OutboxKind::Group)
                                 && entry.queued_at <= through
+                                && self.rechecks.get(&entry.entry_id).is_none_or(|(at, _)| *at <= now)
                             {
                                 self.queue.push_front(Job::Send(root, entry));
                             }
@@ -218,6 +268,8 @@ impl Mailbox {
             return;
         };
         let wanted: HashSet<_> = people.iter().filter(|p| trusted(p)).filter_map(|p| p.identity_key).collect();
+        // What waits for this person first: a woken phone has seconds, and one permission per friend can take them all.
+        self.queue.push_back(Job::Request(json!({"type":"mailbox_list"})));
         let path = self.dir.join("grants.json");
         if let Ok(bytes) = fs::read(&path) {
             if let Ok(old) = serde_json::from_slice::<HashSet<Key>>(&bytes) {
@@ -229,7 +281,6 @@ impl Mailbox {
                 json!({"type":"mailbox_grant","sender":hex::encode(root),"allow":wanted.contains(root)}),
             ));
         }
-        self.queue.push_back(Job::Request(json!({"type":"mailbox_list"})));
         for p in people.into_iter().filter(trusted) {
             let Some(root) = p.identity_key else {
                 continue;
@@ -276,7 +327,15 @@ impl Mailbox {
                     self.front(json!({"type":"mailbox_list","after":next}));
                 }
                 if let Some(items) = r["items"].as_array() {
-                    for item in items.iter().take(32).rev() {
+                    let large = |item: &Value| item["size"].as_u64().is_none_or(|size| size > LARGE);
+                    for item in items.iter().take(32) {
+                        // Listed again while it waited its turn.
+                        self.queue.retain(|job| !matches!(job, Job::Receive(old) if old["id"] == item["id"] && old["sender"] == item["sender"]));
+                        if large(item) {
+                            self.queue.push_back(Job::Receive(item.clone()));
+                        }
+                    }
+                    for item in items.iter().take(32).filter(|item| !large(item)).rev() {
                         self.queue.push_front(Job::Receive(item.clone()));
                     }
                 }

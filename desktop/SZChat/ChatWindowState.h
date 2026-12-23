@@ -6,6 +6,7 @@
 #include "FriendsClient.h"
 #include "TelegramUi.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QJsonArray>
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
@@ -43,6 +44,21 @@ private:
 	QHash<QString, Alert> alerts;
 	QHash<QString, QStringList> pendingPreviews;
 	QStringList seenAlerts;
+	struct Reply {
+		QString thread;
+		QString text;
+		QString nonce;
+	};
+	struct ReplyThread {
+		QString alert;
+		QString thread;
+		bool answered = false;
+	};
+	// Outlives the alerts themselves: a reply can still arrive after its alert was withdrawn.
+	QList<ReplyThread> replyThreads;
+	QHash<QString, Reply> sendingReplies;
+	void replyFromAlert(const QString &handle, const QString &text);
+	void keepReply(const Reply &reply);
 	QString deferredAlertThread;
 	QString focusThread;
 	bool supportsFocus = false;
@@ -158,6 +174,7 @@ private:
 	void closeConversation();
 	void refreshThread(bool jumping = false);
 	void refreshHeaderRoutes();
+	void showDraft(const QString &key);
 	void refreshComposer();
 	void attachFiles();
 	void sendDraft();
@@ -171,7 +188,8 @@ private:
 	void onReply(QString key, bool ok, QJsonObject result, QJsonObject error);
 	void send(QString command, QJsonObject fields, Handler done = {});
 	void notify(QString message);
-	void clearAccount();
+	void clearAccount(bool keepDrafts = false);
+	void dropDrafts();
 	void stop(QString &subscription);
 	QJsonObject contact(QString id) const;
 	QJsonObject group(QString id) const;
@@ -265,7 +283,10 @@ private:
 	QLabel *identity = nullptr;
 	QLabel *idNote = nullptr;
 	QLabel *notice = nullptr;
-	QTimer dismiss, sunset;
+	QTimer dismiss, sunset, reconnect;
+	QElapsedTimer connectedFor;
+	QString offlineReason;
+	int retries = 0;
 	QPointer<QDialog> dialog;
 	QHash<QString, Handler> callbacks;
 	QHash<QString, Draft> drafts;
@@ -273,6 +294,7 @@ private:
 	QSet<QString> busy;
 	QString listToken, nearbyToken, groupToken, profileToken, chatToken;
 	QString id, account, draftKey;
+	QString draftAccount;
 	QJsonObject inbox, nearby, groupList, profileData, conversation;
 	QJsonObject folderState;
 	QJsonArray assistantHistory;

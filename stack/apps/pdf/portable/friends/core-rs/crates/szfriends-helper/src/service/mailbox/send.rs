@@ -184,6 +184,8 @@ impl Mailbox {
                     state.changed();
                 }
             }
+            let wait = self.rechecks.get(&entry.entry_id).map_or(POLL, |(_, wait)| (wait * 2.0).min(RECHECK_MAX));
+            self.rechecks.insert(entry.entry_id.clone(), (unix_now() + wait - 1.0, wait));
             if reply["delivered"] == true && reply["recipient"] == begin["recipient"] && reply["id"] == begin["id"] {
                 state
                     .store
@@ -192,6 +194,7 @@ impl Mailbox {
                 if entry.kind == OutboxKind::Offer {
                     state.store.peer_verified_transfer(entry.item_id.as_deref()?, &entry.conversation_id).ok()?;
                 }
+                self.rechecks.remove(&entry.entry_id);
                 if let Some(id) = &entry.item_id {
                     self.stored.remove(id);
                     state.record_sent_path(entry, self.route());

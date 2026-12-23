@@ -9,8 +9,9 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 internal const val GROUP_BYTES = 4096
-internal const val GROUP_DEVICE_LIMIT = "One original device per member."
-internal const val GROUP_DEVICE_NOTICE = "Each member must use their original device only."
+internal const val GROUP_DEVICE_LIMIT = "People who use their account on more than one device can’t join."
+internal const val GROUP_DEVICE_NOTICE = "This group works only if everyone uses one device. " +
+    "If you linked another device, remove it in Settings > Devices. Otherwise, ask the other members to."
 private val groupIdPattern = Regex("[0-9a-f]{32}")
 internal fun validGroupId(id: String) = groupIdPattern.matches(id)
 internal fun groupKey(id: String): String {

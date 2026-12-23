@@ -284,16 +284,35 @@ impl State {
                 c.guest = Some(guest);
             }
             if self.calls.dial.is_some() {
-                self.call_send(link, &control(id, END));
-                return;
+                // Both called each other. The same rule on both sides keeps one of the two calls: the lower device's.
+                let crossed = step == INVITE && self.calls.dialing_person(&c.conversation);
+                let remote = self.sessions.map.get(&link).and_then(|s| s.channel.remote_identity().copied());
+                if !crossed {
+                    self.call_send(link, &control(id, END));
+                    return;
+                }
+                if remote.is_none_or(|remote| self.identity.public_key() < remote) {
+                    return;
+                }
+                self.cancel_dial();
             }
             if let Some(active) = &self.calls.current {
-                if active.id != id || active.link != link {
-                    self.call_send(link, &control(id, END));
+                if active.id == id && active.link == link {
+                    return;
                 }
-            } else {
-                self.calls.current = Some(c);
+                // The caller heard nothing on the first link (this phone slept) and rings again on a live one.
+                let moved = step == INVITE
+                    && active.id == id
+                    && active.phase == Phase::Incoming
+                    && active.guest.is_none()
+                    && active.conversation == c.conversation;
+                if !moved {
+                    self.call_send(link, &control(id, END));
+                    return;
+                }
+                c.owner = active.owner;
             }
+            self.calls.current = Some(c);
             return;
         }
         if self.calls.dial.is_some() {

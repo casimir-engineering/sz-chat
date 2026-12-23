@@ -110,7 +110,7 @@ and QR samples. It uses temporary files and leaves the camera closed.
   not a claim of separate database encryption.
 - SZ Chat disables native Friends diagnostics at startup. The app build
   removes Android bridge logs. Media counters are available only in debug
-  builds for emulator testing. The Debug mode setting cannot enable logging.
+  builds for emulator testing.
 - Offline mailbox delivery depends on a compatible host, published device
   keys and authorized peers. A locally queued item is not proof of relay
   acceptance or of delivery to another device.
@@ -166,7 +166,7 @@ Undo cannot recall requests or reverse actions you performed yourself.
 
 Use **Search chats** in the inbox or **Search messages** inside a conversation. Direct and group results can jump to an older page. Use the arrows to move between matches and **Newest messages** to return to the latest page.
 
-Hold a message and select **Info** to see the route and a known hop count. A forwarded post shows only its **Final link**. **Settings → Debug mode** adds a local privacy note. It does not collect or share identifying diagnostics.
+Hold a message and select **Info** to see the route and a known hop count. A forwarded post shows only its **Final link**.
 
 ## Mesh relay
 
@@ -208,10 +208,18 @@ delivery does not control the call listener.
 - Under **Settings → Notifications and sounds → Background calls**, follow any prompt to enable
   notifications or full-screen calls. **Allow calls in deep sleep** is
   optional and opens Android’s battery permission dialog. It can increase
-  battery use. Direct Friends calling relies on a live connection without
-  a central push server. Android can suspend network access during
+  battery use, and is offered only on phones without Google Play services.
+- From build 36, a call reaches a phone with Google Play services even while it
+  sleeps or after Android has stopped the app. The Friends host sends an encrypted
+  hint through Google's push service. The hint carries no name, message or audio.
+  Google can see that a push was sent and when. The app then connects directly to
+  the caller, as before. Messages use the same path once **Stay reachable in the
+  background** is on. The app includes no Google or Firebase library. Its
+  registration follows the approach of the UnifiedPush project's embedded FCM
+  distributor.
+- Without Google Play services, calling needs the live connection, which Android can suspend during
   [Doze](https://developer.android.com/training/monitoring-device-state/doze-standby).
-- After a phone restart or update, SZ Chat tries to restore previously enabled listeners once the phone is unlocked. Reopen the app after a force-stop or if Android prevents automatic startup. Network
+- After a phone restart or update, SZ Chat tries to restore previously enabled listeners once the phone is unlocked. Reopen the app after **Force stop** in Android settings, which also blocks pushes, or if Android prevents automatic startup. Network
   loss, manufacturer power restrictions or a stopped listener can prevent
   ringing. The listener never restores microphone consent after process death.
 
@@ -478,7 +486,7 @@ For focused tests, add one of the following flags after `-w` on the disposable e
 
 - `-e folders true` requires a fresh profile on a disposable emulator. It tests the native folder and settings APIs with a simulated model reply, single-use approval, Undo, agent switching, access grants and revocation, mixed direct/group selection and the long-press inbox toolbar. It makes no OpenRouter request.
 - `-e search true` checks the embedded search API and pagination with fixture history.
-- `-e info true` checks message and file Info, final-link labels, the local Debug mode note, filtering of hostile legacy data and marking a group read only at its newest message.
+- `-e info true` checks message and file Info, final-link labels, filtering of hostile legacy data and marking a group read only at its newest message.
 - `-e mesh true` uses fake links and the real helper. Leave Nearby devices permission ungranted for this test. For the GATT path, use the separate [three-emulator relay check](tools/ble-relay/README.md). Neither check measures physical radio performance.
 - `-e wake true` checks listener settings and Android notification history through the plugin. Use `tools/check-ringing.py` separately on the paired test emulators for the upgrade broadcast and incoming calls.
 

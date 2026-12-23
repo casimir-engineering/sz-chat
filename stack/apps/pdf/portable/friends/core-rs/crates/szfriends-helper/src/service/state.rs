@@ -33,7 +33,7 @@ impl State {
             capabilities.push("links".to_owned());
             // It reaches friends over the Internet: its words say "online" where they would say only "nearby".
             capabilities.push("online".to_owned());
-            #[cfg(all(feature="online", target_os="ios"))]
+            #[cfg(all(feature = "online", any(target_os = "ios", target_os = "android")))]
             capabilities.push("push.wake.v1".to_owned());
         }
         let fast_transfers =

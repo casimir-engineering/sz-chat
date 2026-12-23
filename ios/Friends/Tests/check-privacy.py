@@ -16,7 +16,7 @@ assert 'case "notifyWithdraw": try PrivateNotifications.shared.withdraw(invoke)'
 assert "UNNotificationRequest(" not in notifier
 assert "UIApplication.shared.open(" not in notifier
 assert 'content.title = "SZ Chat"' in source
-assert 'content.body = "Open the app to see your updates."' in source
+assert 'content.body = Self.summary(post)' in source
 for token in ("content.userInfo", "content.attachments", "content.threadIdentifier", "args.title", "args.body"):
     assert token not in source, token
 assert 'state.join("received")' in Path("Bridge/src/lib.rs").read_text()

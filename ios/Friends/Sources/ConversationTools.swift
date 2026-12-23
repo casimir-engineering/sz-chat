@@ -40,8 +40,21 @@ struct ChatState: Codable, Equatable {
         else { drafts[id] = draft }
     }
 
-    mutating func acknowledge(_ token: String, in id: String) {
-        if drafts[id]?.token == token { drafts.removeValue(forKey: id) }
+    mutating func acknowledge(_ sent: Draft, in id: String) {
+        guard let now = drafts[id] else { return }
+        if now.token == sent.token { drafts.removeValue(forKey: id); return }
+        // Typing went on while the message was being sent. Keep only what came after it.
+        guard !sent.body.isEmpty, now.body.hasPrefix(sent.body) else { return }
+        let rest = now.body.dropFirst(sent.body.count).drop(while: \.isWhitespace)
+        update(Draft(body: String(rest), quote: now.quote == sent.quote ? "" : now.quote), in: id)
+    }
+
+    /// Adds changes made before this saved state could be opened.
+    mutating func merge(_ fresh: ChatState) {
+        drafts.merge(fresh.drafts) { _, new in new }
+        pinned = pinned.subtracting(fresh.archived).union(fresh.pinned)
+        archived = archived.subtracting(fresh.pinned).union(fresh.archived)
+        assistantUndo = fresh.assistantUndo ?? assistantUndo
     }
 
     mutating func togglePin(_ id: String) {

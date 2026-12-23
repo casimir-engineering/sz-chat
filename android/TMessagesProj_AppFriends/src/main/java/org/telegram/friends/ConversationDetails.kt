@@ -435,10 +435,9 @@ internal fun SharedFilesScreen(
     }
 }
 
-@Composable
-internal fun TransferOptions(item: JSONObject, close: () -> Unit, run: (String, JSONObject) -> Unit) {
+internal fun transferOptions(item: JSONObject): List<Triple<String, String, JSONObject>> {
     val transfer = item.string("transfer_id")
-    val actions = item.entries("actions").mapNotNull { action ->
+    return item.entries("actions").mapNotNull { action ->
         val name = action.string("action")
         val fields = when (name) {
             "boost_transfer", "skip_boost" -> transfer.takeIf { it.isNotBlank() }
@@ -453,11 +452,20 @@ internal fun TransferOptions(item: JSONObject, close: () -> Unit, run: (String, 
         }
         fields?.let { Triple(name, action.string("label"), it) }
     }
+}
+
+@Composable
+internal fun TransferOptions(item: JSONObject, close: () -> Unit, run: (String, JSONObject) -> Unit) {
+    val actions = transferOptions(item)
+    if (actions.isEmpty()) {
+        // The last option can go away while the dialog is open.
+        LaunchedEffect(Unit) { close() }
+        return
+    }
     AlertDialog(properties = contactDialog, onDismissRequest = close,
         title = { Text("File options") },
         text = {
             Column {
-                if (actions.isEmpty()) Text("No additional actions are available for this file.")
                 actions.forEach { (name, label, fields) ->
                     TextButton(onClick = { run(name, fields) }) { Text(label) }
                 }

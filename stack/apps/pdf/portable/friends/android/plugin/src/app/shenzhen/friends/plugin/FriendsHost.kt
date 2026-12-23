@@ -88,7 +88,7 @@ object FriendsHost : SZFriends.Listener {
      */
     private fun capabilities(): List<String> {
         val guest = runCatching { SZFriends.role() == "guest" }.getOrDefault(false)
-        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups")
+        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "push.wake.v1")
         val locate = runCatching { com.shenzhen.friends.FriendsPlugin.showsFiles(app) }.getOrDefault(false)
         return CAPABILITIES.filter { !(guest && it == "background.reachable") } +
             listOfNotNull("files.locate".takeIf { locate }, "friends.guest".takeIf { guest })
@@ -325,18 +325,16 @@ object FriendsHost : SZFriends.Listener {
         scope.launch(Dispatchers.IO) {
             runCatching { request(HOST, "subscribe", JSONObject().put("view", "badge")) }
             runCatching {
-                val routed = request(HOST, "subscribe", JSONObject().put("view", "list"))
-                val sub = routed.reply.optJSONObject("result")?.optString("subscription")
-                synchronized(lock) { listSubscription = sub }
-                routed.snapshot?.let { _list.value = it.optJSONObject("data") }
+                // reply() records the subscription and delivers its first snapshot.
+                request(HOST, "subscribe", JSONObject().put("view", "list"))
             }
             for (k in synchronized(lock) { kept.toList() }) {
                 if (k.requires != null && k.requires !in helperCapabilities()) continue
                 runCatching {
                     val routed = request(HOST, "subscribe", JSONObject().put("view", k.view))
                     val sub = routed.reply.optJSONObject("result")?.optString("subscription")?.ifEmpty { null }
-                    sub?.let { watch(it) { frame -> k.onData(frame.optJSONObject("data")) } }
                     routed.snapshot?.let { k.onData(it.optJSONObject("data")) }
+                    sub?.let { watch(it) { frame -> k.onData(frame.optJSONObject("data")) } }
                 }
             }
         }
@@ -428,11 +426,17 @@ object FriendsHost : SZFriends.Listener {
                     val s = snapshot!!
                     deliveries += { badgeSnapshot(s) }
                     snapshot = null
+                } else if (entry.owner == HOST && listSubscription == null && entry.fields.optString("view") == "list") {
+                    // Known before the next frame arrives, so an update is neither missed nor overwritten by this one.
+                    listSubscription = subscription
+                    snapshot?.let { s -> deliveries += { _list.value = s.optJSONObject("data") } }
+                    snapshot = null
                 }
             }
             if (entry.kind == "unsubscribe") {
                 val sub = entry.fields.optString("subscription")
                 if (owners[sub] == entry.owner) owners.remove(sub)
+                takeHeld(sub)
             }
         }
         deliveries.forEach { it() }
@@ -443,26 +447,44 @@ object FriendsHost : SZFriends.Listener {
         offer(frame)
         val subscription = frame.optString("subscription").ifEmpty { return }
         val owner: String?
+        var isList = false
+        var watcher: ((JSONObject) -> Unit)? = null
         synchronized(lock) {
             owner = owners[subscription]
-            if (owner == null) {
-                held.removeAll { it.first == subscription }
-                if (held.size >= 64) held.removeFirst()
-                held.addLast(subscription to frame)
+            if (owner == HOST) {
+                isList = subscription == listSubscription
+                watcher = watchers[subscription]
+            }
+            // No owner yet, or the app has not called watch() yet: keep the latest.
+            if (owner == null || (owner == HOST && !isList && watcher == null && frame.optString("view") != "badge")) {
+                hold(subscription, frame)
                 return
             }
         }
         when {
             owner == HOST && frame.optString("view") == "badge" -> badgeSnapshot(frame)
-            owner == HOST -> if (subscription == listSubscription) _list.value = frame.optJSONObject("data")
-                else synchronized(lock) { watchers[subscription] }?.invoke(frame)
+            owner == HOST -> if (isList) _list.value = frame.optJSONObject("data") else watcher?.invoke(frame)
             else -> deliverTo(owner!!, JSONObject().put("kind", "snapshot").put("frame", frame))
         }
     }
 
-    /** The snapshots of a subscription the app made itself ([request] with [HOST]) go to [onSnapshot]. */
-    fun watch(subscription: String, onSnapshot: (JSONObject) -> Unit) = synchronized(lock) { watchers[subscription] = onSnapshot }
+    /**
+     * The snapshots of a subscription the app made itself ([request] with [HOST]) go to [onSnapshot]. An update that
+     * came since the reply is delivered first, under the lock so that a later one cannot overtake it: handle the
+     * reply's own snapshot before calling this.
+     */
+    fun watch(subscription: String, onSnapshot: (JSONObject) -> Unit) = synchronized(lock) {
+        watchers[subscription] = onSnapshot
+        takeHeld(subscription)?.let(onSnapshot)
+        Unit
+    }
     fun unwatch(subscription: String) = synchronized(lock) { watchers.remove(subscription) }
+
+    private fun hold(subscription: String, frame: JSONObject) {
+        held.removeAll { it.first == subscription }
+        if (held.size >= 64) held.removeFirst()
+        held.addLast(subscription to frame)
+    }
 
     private fun takeHeld(subscription: String): JSONObject? {
         val i = held.indexOfFirst { it.first == subscription }

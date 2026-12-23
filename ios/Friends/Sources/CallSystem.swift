@@ -15,9 +15,10 @@ final class CallSystem: NSObject, CXProviderDelegate {
         let callID: String
         let uuid: UUID
         var answer: CXAnswerCallAction?
-        var declined = false
     }
     private var provisional: Provisional?
+    // Declined on the ringing screen before the caller's invite arrived.
+    private var declined = Set<String>()
     private var reported: [String: (uuid: UUID, until: Date)] = [:]
     private var started = false
     private var connected = false
@@ -59,7 +60,7 @@ final class CallSystem: NSObject, CXProviderDelegate {
                 else { completion() }
                 return false
             }
-            if fresh, reported[callID] == nil, binding.uuid == nil, provisional == nil {
+            if fresh, reported[callID] == nil, !declined.contains(callID), binding.uuid == nil, provisional == nil {
                 let uuid = UUID()
                 provisional = Provisional(callID: callID, uuid: uuid)
                 if reported.count < 128 { reported[callID] = (uuid, Date().addingTimeInterval(30)) }
@@ -95,17 +96,13 @@ final class CallSystem: NSObject, CXProviderDelegate {
         guard let wake = provisional, wake.callID == callID else { return }
         provisional = nil
         wake.answer?.fail()
-        if !wake.declined { provider.reportCall(with: wake.uuid, endedAt: nil, reason: .failed) }
+        provider.reportCall(with: wake.uuid, endedAt: nil, reason: .failed)
     }
 
-    func consumeDecline(_ callID: String) -> Bool {
-        guard let wake = provisional, wake.callID == callID, wake.declined else { return false }
-        provisional = nil
-        return true
-    }
+    func wasDeclined(_ callID: String) -> Bool { declined.contains(callID) }
 
     func register(_ call: CallState) {
-        if let wake = provisional, wake.callID == call.id, call.state == .incoming, call.allowed, !wake.declined {
+        if let wake = provisional, wake.callID == call.id, call.state == .incoming, call.allowed {
             guard let id = binding.register(call, as: wake.uuid) else { return }
             provisional = nil
             provider.reportCall(with: id, updated: update())
@@ -220,7 +217,7 @@ final class CallSystem: NSObject, CXProviderDelegate {
     }
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-        if let wake = provisional, wake.uuid == action.callUUID, !wake.declined {
+        if let wake = provisional, wake.uuid == action.callUUID {
             guard wake.answer == nil else { action.fail(); return }
             provisional?.answer = action
             return
@@ -241,9 +238,10 @@ final class CallSystem: NSObject, CXProviderDelegate {
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         if ending.remove(action.callUUID) != nil { action.fulfill(); return }
         if let wake = provisional, wake.uuid == action.callUUID {
+            provisional = nil
             wake.answer?.fail()
-            provisional?.answer = nil
-            provisional?.declined = true
+            if declined.count >= 128 { declined.removeAll() }
+            declined.insert(wake.callID)
             action.fulfill()
             return
         }

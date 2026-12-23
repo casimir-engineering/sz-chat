@@ -65,7 +65,7 @@ void ChatWindow::State::messageInfo(const QJsonObject &item) {
 		fields->addRow(label(tr("Hops")), count);
 		box->addLayout(fields);
 		if (debug && flag(meshOptions, "debug")) {
-			const auto note = label(tr("Node identities and addresses aren’t saved or shared by diagnostics."), u"meta"_q, true);
+			const auto note = label(tr("Message info never includes names or addresses."), u"meta"_q, true);
 			note->setObjectName(u"messageInfoPrivacy"_q);
 			box->addWidget(note);
 		}

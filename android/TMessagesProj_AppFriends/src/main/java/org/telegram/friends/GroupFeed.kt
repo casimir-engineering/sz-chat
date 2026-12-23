@@ -159,12 +159,13 @@ internal fun groups(ready: Boolean, account: String, id: String? = null, highlig
     return feed
 }
 
-internal fun groupFailure(error: Exception, direct: Boolean = false) = when ((error as? FriendsException)?.code) {
+internal fun groupFailure(error: Exception, direct: Boolean = false, sending: Boolean = false) = when ((error as? FriendsException)?.code) {
     "group_single_device" -> GROUP_DEVICE_NOTICE
     "not_allowed" -> if (direct) "Everyone in a direct group must be friends with each other."
+        else if (sending) "Couldn’t send. Check that you’re still friends with the group’s creator."
         else "The group can’t be updated. Check your friendship with the creator and try again."
     "stale", "not_found" -> "This group changed. Reopen the chat and try again."
-    else -> "Couldn’t update the group. Please try again."
+    else -> if (sending) "Couldn’t send. Please try again." else "Couldn’t update the group. Please try again."
 }
 
 internal suspend fun markGroupRead(group: String, through: String) {

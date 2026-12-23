@@ -88,7 +88,7 @@ impl State {
         };
         let kind = frame["type"].as_str().unwrap_or_default().to_owned();
         #[cfg(feature="online")]
-        if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister") {
+        if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister" | "push_key") {
             return self.push_intent(connection, frame, reply);
         }
         if kind.starts_with("plugin_") {

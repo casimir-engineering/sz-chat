@@ -36,6 +36,20 @@ void ChatWindow::State::showProfile() {
 				return false;
 			}
 		}
+		for (auto i = plugin.drafts.cbegin(); i != plugin.drafts.cend(); ++i) {
+			if (!i->sending && i->text.isEmpty()) continue;
+			auto source = tr("a linked app");
+			for (const auto value : std::as_const(plugin.apps)) {
+				const auto app = value.toObject();
+				if (i.key().startsWith(str(app, "app_id") + u"/"_q)) source = str(app, "name");
+			}
+			notify(tr("Send or clear your unsent reply in %1 before restarting.").arg(source));
+			return false;
+		}
+		if (assistantComposer && !assistantComposer->toPlainText().isEmpty()) {
+			notify(tr("Send or clear your message to the assistant before restarting."));
+			return false;
+		}
 		return confirm(tr("Update SZ Chat"), prompt, tr("Restart")) && !busy();
 	}, [this](const QString &message) { notify(message); });
 #endif

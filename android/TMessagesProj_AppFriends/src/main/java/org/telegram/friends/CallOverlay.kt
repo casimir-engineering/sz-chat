@@ -206,7 +206,9 @@ private fun CallScreen(client: DirectCalls, accept: (DialRequest) -> Unit) {
 @Composable
 private fun CallSurface(client: DirectCalls, accept: (DialRequest) -> Unit, locked: Boolean) {
     val view = LocalView.current
-    val keepAwake = !locked && client.call?.phase == Phase.Active
+    // At the ear CallAudio turns the screen off. Stay on only when it is used.
+    val keepAwake = !locked && client.call?.phase == Phase.Active &&
+        (client.speaker || client.video?.let { it.viewing || it.source != Source.Off } == true)
     DisposableEffect(view, keepAwake) {
         view.keepScreenOn = keepAwake
         onDispose { view.keepScreenOn = false }

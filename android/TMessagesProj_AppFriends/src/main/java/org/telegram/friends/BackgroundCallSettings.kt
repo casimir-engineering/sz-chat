@@ -67,9 +67,9 @@ internal fun BackgroundCallSettings() {
                     .putExtra(Settings.EXTRA_CHANNEL_ID, IncomingNotifications.INCOMING_CHANNEL)
             Build.VERSION.SDK_INT >= 34 && !fullScreen -> "Show calls on lock screen" to
                 Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, uri)
-            // Direct calls have no push server. Android can suspend their network
-            // in Doze. Only ask for an exception on a deliberate tap here.
-            restricted -> "Allow calls in deep sleep" to
+            // Google Play services wakes a sleeping phone for a call. Without it Android can suspend the
+            // connection in Doze. Only ask for an exception on a deliberate tap here.
+            restricted && !PushWake.active(activity) -> "Allow calls in deep sleep" to
                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, uri)
             else -> "" to null
         }

@@ -278,7 +278,7 @@ int checkHistory(const QString &phone, const QString &group) {
 				|| !title || title->text() != routeLabel || nodes || more || previous) {
 			qFatal("Incorrect route or hops");
 		}
-		if (debug ? (!privacy || privacy->text() != "Node identities and addresses aren’t saved or shared by diagnostics.") : privacy != nullptr) {
+		if (debug ? (!privacy || privacy->text() != "Message info never includes names or addresses.") : privacy != nullptr) {
 			qFatal("Debug privacy note is incorrect");
 		}
 		press("closeInfo");

@@ -6,6 +6,7 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -61,9 +62,16 @@ impl Endpoint {
 /// How long a TLS reader holds the connection before letting a writer in.
 const TLS_SLICE: Duration = Duration::from_millis(20);
 
+/// One TLS connection for both threads. The reader takes the lock again microseconds after each slice, and a mutex
+/// is not fair: a writer waiting for it could go unserved for many seconds. So a writer says that it waits.
+struct Shared {
+    tls: Mutex<TlsStream>,
+    writing: AtomicBool,
+}
+
 /// The reading half of a TLS connection, shared with the writer behind a lock.
 struct TlsReader {
-    tls: Arc<Mutex<TlsStream>>,
+    shared: Arc<Shared>,
     /// While set (the upgrade), reading gives up at this instant; afterwards it waits as long as it takes.
     deadline: Arc<Mutex<Option<Instant>>>,
 }
@@ -71,7 +79,10 @@ struct TlsReader {
 impl Read for TlsReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
-            match self.tls.lock().unwrap_or_else(|e| e.into_inner()).read(buf) {
+            while self.shared.writing.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            match self.shared.tls.lock().unwrap_or_else(|e| e.into_inner()).read(buf) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 other => return other,
             }
@@ -84,11 +95,14 @@ impl Read for TlsReader {
     }
 }
 
-struct TlsWriter(Arc<Mutex<TlsStream>>);
+struct TlsWriter(Arc<Shared>);
 
 impl Write for TlsWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).write(buf)
+        self.0.writing.store(true, Ordering::Release);
+        let written = self.0.tls.lock().unwrap_or_else(|e| e.into_inner()).write(buf);
+        self.0.writing.store(false, Ordering::Release);
+        written
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -121,10 +135,10 @@ fn open(endpoint: &Endpoint, roots: &Roots, timeout: Duration) -> std::io::Resul
     }
     let tls = TlsStream::connect(stream, &endpoint.host, roots, timeout)?;
     tls.tcp().set_read_timeout(Some(TLS_SLICE))?;
-    let tls = Arc::new(Mutex::new(tls));
+    let shared = Arc::new(Shared { tls: Mutex::new(tls), writing: AtomicBool::new(false) });
     let deadline = Arc::new(Mutex::new(Some(Instant::now() + timeout)));
-    let reader = TlsReader { tls: tls.clone(), deadline: deadline.clone() };
-    Ok((Box::new(reader), Box::new(TlsWriter(tls)), shutdown, Some(deadline)))
+    let reader = TlsReader { shared: shared.clone(), deadline: deadline.clone() };
+    Ok((Box::new(reader), Box::new(TlsWriter(shared)), shutdown, Some(deadline)))
 }
 
 #[derive(Debug)]

@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import SwiftUI
+import UIKit
 
 final class Friends: ObservableObject {
     static let shared = Friends()
@@ -87,6 +88,10 @@ final class Friends: ObservableObject {
     let alertDestination = PassthroughSubject<String, Never>()
     private(set) var vault: LocalVault?
     private var device = ""
+    private var openingVault: String?
+    private var vaultProblem = ""
+    // Changes made before the saved state of that device could be opened.
+    private var unsaved: [String: ChatState] = [:]
     var pushAccount: PushAccount? {
         let id = profile.object("id").text("friends_id")
         // Only the native profile's own-device row defines the local scope.
@@ -102,7 +107,7 @@ final class Friends: ObservableObject {
 
     func sceneChanged(active: Bool) {
         sceneActive = active
-        if active { refreshApps() }
+        if active { refreshApps(); openVault() }
         reconcileRelay()
         publishFocus()
     }
@@ -179,6 +184,8 @@ final class Friends: ObservableObject {
     private init() {
         FriendsNotifications.shared.install()
         try? FileManager.default.removeItem(at:PendingMedia.staging)
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+                                               object: nil, queue: .main) { [weak self] _ in self?.openVault() }
         friends_start()
     }
 
@@ -186,6 +193,7 @@ final class Friends: ObservableObject {
         let next = data.object("devices").rows("rows").first { $0.flag("this_computer") }?.text("device_id") ?? ""
         guard device != next else { return }
         flush()
+        if vault == nil && !device.isEmpty && local != ChatState() { unsaved[device] = local }
         device = next
         resetApps()
         if !next.isEmpty { refreshApps(now:true) }
@@ -194,25 +202,37 @@ final class Friends: ObservableObject {
         editingFolders = false
         if !next.isEmpty && supportsFolders { refreshFolders(); assistant.refresh(core:self) }
         vault = nil
-        local = ChatState()
-        guard !next.isEmpty else { return }
+        local = unsaved.removeValue(forKey: next) ?? ChatState()
+        openVault()
+    }
+
+    /// A push can start the app while the phone is locked, when neither the key nor the file is readable.
+    /// Unlocking or returning to the app tries again.
+    private func openVault() {
+        let next = device
+        guard vault == nil, !next.isEmpty, openingVault != next,
+              UIApplication.shared.isProtectedDataAvailable else { return }
+        openingVault = next
         saves.async {
-            do {
+            let opened = Result { () throws -> (LocalVault, ChatState) in
                 let storage = try LocalVault(device: next)
-                var state = try storage.read()
-                DispatchQueue.main.async {
-                    guard self.device == next else { return }
-                    state.drafts.merge(self.local.drafts) { _, fresh in fresh }
-                    state.pinned.formUnion(self.local.pinned)
-                    state.archived.formUnion(self.local.archived)
+                return (storage, try storage.read())
+            }
+            DispatchQueue.main.async {
+                if self.openingVault == next { self.openingVault = nil }
+                guard self.device == next, self.vault == nil else { return }
+                switch opened {
+                case .success((let storage, var state)):
+                    let fresh = self.local
+                    state.merge(fresh)
                     self.local = state
                     self.vault = storage
+                    if fresh != ChatState() { self.edit { _ in } }
                     PrivateNotifications.shared.deliver()
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    guard self.device == next else { return }
-                    self.notice = "Local drafts and pinned chats are unavailable. Changes will stay in memory."
+                case .failure:
+                    guard self.vaultProblem != next else { return }
+                    self.vaultProblem = next
+                    self.notice = "Couldn’t open your drafts and pinned chats. Close SZ Chat and open it again. Until then, new drafts and pins may be lost."
                 }
             }
         }
@@ -445,8 +465,8 @@ final class Friends: ObservableObject {
             selection = UUID()
             conversation = nil
             chat.removeValue(forKey: "highlight_item_id")
-        } else {
-            close()
+        } else if let selected {
+            close(selected)
         }
         selected = id
         publishFocus()
@@ -476,7 +496,9 @@ final class Friends: ObservableObject {
         }
     }
 
-    func close() {
+    /// A chat that leaves the screen late must not close the one opened after it.
+    func close(_ id: String) {
+        guard selected == id else { return }
         if ready, let conversation { call("unsubscribe", ["subscription": conversation]) }
         selection = UUID()
         selected = nil

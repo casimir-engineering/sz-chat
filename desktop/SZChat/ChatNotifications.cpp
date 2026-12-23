@@ -3,6 +3,7 @@
 #include "ChatCallPanel.h"
 
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QScrollBar>
 #include <QtCore/QSettings>
 #include <algorithm>
@@ -154,6 +155,10 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		}
 	}
 	alerts.insert(handle, Alert{ ++nextAlert, target, group, kind, callId, reply, through });
+	if (reply) {
+		replyThreads.append({ handle, target });
+		if (replyThreads.size() > 128) replyThreads.removeFirst();
+	}
 	auto content = QJsonObject{
 		{ "title", showName ? str(request, "title").simplified().left(160) : tr("SZ Chat") },
 		{ "sound", kind == u"call" ? notifications.calls : kind != u"missed" && notifications.sound },
@@ -244,7 +249,70 @@ void ChatWindow::State::openDeferredAlert() {
 	if (!openAlertThread(target)) deferredAlertThread = target;
 }
 
+void ChatWindow::State::replyFromAlert(const QString &handle, const QString &text) {
+	if (text.trimmed().isEmpty()) return;
+	auto reply = Reply{ {}, text, token() };
+	for (auto &known : replyThreads) {
+		if (known.alert != handle) continue;
+		if (std::exchange(known.answered, true)) return;
+		reply.thread = known.thread;
+	}
+	// Consume only this notification. The helper's read operation covers
+	// the whole chat, including messages the banner never showed.
+	if (alerts.remove(handle)) Q_EMIT w->removeAlert(handle);
+	const auto room = reply.thread.startsWith(u"group:");
+	const auto key = room ? reply.thread.mid(6) : reply.thread;
+	const auto row = room ? group(key) : contact(key);
+	if (!online || row.isEmpty() || flag(row, "blocked") || text.toUtf8().size() > (room ? 4096 : 32768)) {
+		keepReply(reply);
+		return;
+	}
+	sendingReplies.insert(reply.nonce, reply);
+	send(room ? "send_group_message" : "send_message", {
+		{ room ? "group_id" : "conversation_id", key },
+		{ "client_token", reply.nonce }, { "text", text },
+	}, [=, this](bool ok, QJsonObject) {
+		if (sendingReplies.remove(reply.nonce) && !ok) keepReply(reply);
+	});
+}
+
+// An unsent reply goes to its chat's draft, after anything already written there.
+void ChatWindow::State::keepReply(const Reply &reply) {
+	const auto room = reply.thread.startsWith(u"group:");
+	const auto key = room ? reply.thread.mid(6) : reply.thread;
+	const auto row = room ? group(key) : contact(key);
+	w->reopen();
+	if (key.isEmpty() || flag(row, "blocked") || (online && row.isEmpty())) {
+		const auto box = new QMessageBox(w);
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->setTextFormat(Qt::PlainText);
+		box->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		box->setText(tr("Your reply wasn’t sent"));
+		box->setInformativeText(tr("You can’t send messages to this chat right now. Copy your reply if you still need it:")
+			+ u"\n\n"_q + reply.text);
+		box->open();
+		return;
+	}
+	const auto place = (room ? u"g/"_q : u"p/"_q) + key;
+	auto &draft = drafts[place];
+	// The same token prevents a second copy if the reply did go out after all.
+	draft.nonce = draft.text.isEmpty() && draft.paths.isEmpty() ? reply.nonce : QString();
+	draft.text += (draft.text.isEmpty() ? QString() : u"\n"_q) + reply.text;
+	showDraft(place);
+	refreshList();
+	if (!online || !openAlertThread(reply.thread)) deferredAlertThread = reply.thread;
+	const auto name = str(row, "title");
+	const auto tooLong = reply.text.toUtf8().size() > (room ? 4096 : 32768);
+	notify(name.isEmpty() ? tr("Your reply wasn’t sent. It’s in the message box of the chat you were answering.")
+		: tooLong ? tr("Your reply to %1 is too long. It’s in the message box so you can shorten it.").arg(name)
+		: tr("Your reply to %1 wasn’t sent. It’s in the message box so you can try again.").arg(name));
+}
+
 void ChatWindow::State::handleAlert(QString handle, QString action, QString text) {
+	if (action == "reply") {
+		replyFromAlert(handle, text);
+		return;
+	}
 	if (!online || !alerts.contains(handle)) return;
 	const auto alert = alerts.value(handle);
 	if (action == "dismiss") {
@@ -265,9 +333,6 @@ void ChatWindow::State::handleAlert(QString handle, QString action, QString text
 		return;
 	}
 	const auto target = alert.thread;
-	const auto room = target.startsWith("group:");
-	const auto key = room ? target.mid(6) : target;
-	const auto row = room ? group(key) : contact(key);
 	if (action == "open") {
 		alerts.remove(handle);
 		Q_EMIT w->removeAlert(handle);
@@ -276,20 +341,5 @@ void ChatWindow::State::handleAlert(QString handle, QString action, QString text
 		if (!openAlertThread(target)) deferredAlertThread = target;
 	} else if (action == "markAsRead") {
 		readAlert(alert);
-	} else if (action == "reply" && alert.reply && !row.isEmpty() && !flag(row, "blocked")
-		&& !text.trimmed().isEmpty() && text.toUtf8().size() <= (room ? 4096 : 32768)) {
-		// Consume only this notification. The helper's read operation covers
-		// the whole chat, including messages the banner never showed.
-		alerts.remove(handle);
-		Q_EMIT w->removeAlert(handle);
-		send(room ? "send_group_message" : "send_message", {
-			{ room ? "group_id" : "conversation_id", key },
-			{ "client_token", token() }, { "text", text },
-		}, [=, this](bool ok, QJsonObject) {
-			if (!ok) {
-				w->reopen();
-				notify(tr("Reply wasn’t sent."));
-			}
-		});
 	}
 }

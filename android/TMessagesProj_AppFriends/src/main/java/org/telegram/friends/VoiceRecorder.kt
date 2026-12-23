@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -94,13 +95,25 @@ fun VoiceRecorder(enabled: Boolean, attach: (File) -> Unit, report: (String?) ->
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) start() else report("Microphone permission is needed for voice messages.")
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stop(false) }
-    DisposableEffect(Unit) { onDispose { discard() } }
+    // Leaving the app, a call or a closed chat ends the recording but never loses it.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stop(true) }
+    val keep by rememberUpdatedState(attach)
+    DisposableEffect(Unit) {
+        onDispose {
+            stop(true)
+            clip?.let { clip = null; keep(it) }
+        }
+    }
+    val view = LocalView.current
+    DisposableEffect(view, recording != null) {
+        view.keepScreenOn = recording != null
+        onDispose { view.keepScreenOn = false }
+    }
     TelegramButton(R.drawable.input_mic, "Record voice message", enabled = enabled) {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start()
         else request.launch(Manifest.permission.RECORD_AUDIO)
     }
-    LaunchedEffect(inCall) { if (inCall) discard() }
+    LaunchedEffect(inCall) { if (inCall) stop(true) }
     val current = recording
     LaunchedEffect(current) {
         if (current != null) while (recording === current) {

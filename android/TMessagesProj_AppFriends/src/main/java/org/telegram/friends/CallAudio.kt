@@ -7,6 +7,7 @@ import android.media.*
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.*
@@ -50,7 +51,7 @@ internal class CallAudioCounts {
 
 // One short-lived audio session per accepted call. Nothing is written to disk,
 // shared with another app or passed through Android's telephony stack.
-internal class CallAudio(private val context: Context) {
+internal class CallAudio(private val context: Context, private val videoShown: () -> Boolean = { false }) {
     // Calls may be redialled before the previous IO job has restored its
     // route. A late clearCommunicationDevice() must not reset the next call.
     private companion object {
@@ -74,6 +75,9 @@ internal class CallAudio(private val context: Context) {
     private val resetPlayback = Channel<Unit>(Channel.CONFLATED)
     @Volatile var muted = false
         private set
+    // Another app needs the sound for a moment, such as a phone call.
+    @Volatile private var held = false
+    private val silent get() = muted || held
     @Volatile private var muteVersion = 0
     @Volatile private var opened = false
 
@@ -81,6 +85,14 @@ internal class CallAudio(private val context: Context) {
         muted = value
         muteVersion++
         while (captured.tryReceive().isSuccess) counts?.captureDiscarded()
+    }
+
+    private fun hold(value: Boolean) {
+        if (held == value || stopped.get()) return
+        held = value
+        muteVersion++
+        while (captured.tryReceive().isSuccess) counts?.captureDiscarded()
+        if (value) dropPending()
     }
 
     fun stop() {
@@ -94,14 +106,14 @@ internal class CallAudio(private val context: Context) {
     suspend fun microphone(): Capture? = withTimeoutOrNull(FRAME_MS) { captured.receiveCatching().getOrNull() }
     fun microphoneBytes(frame: Capture?): ByteArray? {
         if (frame == null) return null
-        if (muted || frame.version != muteVersion || SystemClock.elapsedRealtime() - frame.at > CAPTURE_FRAMES * FRAME_MS) {
+        if (silent || frame.version != muteVersion || SystemClock.elapsedRealtime() - frame.at > CAPTURE_FRAMES * FRAME_MS) {
             counts?.captureDiscarded()
             return null
         }
         return frame.bytes
     }
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun microphoneQueued() = !muted && !captured.isEmpty
+    fun microphoneQueued() = !silent && !captured.isEmpty
     fun submittedFrame() { counts?.submittedFrame() }
     fun dropPending() {
         while (incoming.tryReceive().isSuccess) counts?.playbackDiscarded()
@@ -109,7 +121,7 @@ internal class CallAudio(private val context: Context) {
     }
 
     fun enqueue(bytes: ByteArray) {
-        if (!stopped.get() && bytes.size == FRAME_BYTES &&
+        if (!stopped.get() && !held && bytes.size == FRAME_BYTES &&
             incoming.trySend(Playback(bytes, SystemClock.elapsedRealtime())).isSuccess) counts?.receivedFrame()
     }
 
@@ -151,7 +163,11 @@ internal class CallAudio(private val context: Context) {
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(attrs)
             .setOnAudioFocusChangeListener { state ->
-                if (state < 0 && !stopped.get()) { stop(); onInterrupted() }
+                when (state) {
+                    AudioManager.AUDIOFOCUS_GAIN -> hold(false)
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> hold(true)
+                    AudioManager.AUDIOFOCUS_LOSS -> if (!stopped.get()) { stop(); onInterrupted() }
+                }
             }.build()
         val previous = manager.mode
         val speaker = Build.VERSION.SDK_INT < 31 && manager.isSpeakerphoneOn
@@ -161,8 +177,10 @@ internal class CallAudio(private val context: Context) {
             opened = true
             if (Build.VERSION.SDK_INT < 31) manager.isSpeakerphoneOn = false
             coroutineScope {
+                val power = launch { managePower() }
                 launch { play() }
                 capture(micLost)
+                power.cancel()
             }
         } finally {
             opened = false
@@ -176,12 +194,47 @@ internal class CallAudio(private val context: Context) {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun onEarpiece(): Boolean {
+        if (Build.VERSION.SDK_INT >= 31) return manager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        return !manager.isSpeakerphoneOn && !manager.isBluetoothScoOn && AudioDeviceInfo.TYPE_BUILTIN_EARPIECE in outputs &&
+            outputs.none { it in setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_USB_HEADSET) }
+    }
+
+    // Keep the call running with the screen off, and turn the screen off at the
+    // ear so a cheek cannot press buttons. Both locks end with the session.
+    @Suppress("DEPRECATION")
+    private suspend fun managePower() {
+        val power = context.getSystemService(PowerManager::class.java) ?: return
+        val running = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SZChat:call")
+        val near = if (power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+            power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "SZChat:earpiece") else null
+        running.setReferenceCounted(false)
+        near?.setReferenceCounted(false)
+        try {
+            runCatching { running.acquire() }
+            while (near != null && !stopped.get()) {
+                val wanted = !held && !videoShown() && runCatching { onEarpiece() }.getOrDefault(false)
+                if (wanted != near.isHeld) runCatching {
+                    if (wanted) near.acquire() else near.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+                }
+                delay(250)
+            }
+            awaitCancellation()
+        } finally {
+            if (near?.isHeld == true) runCatching { near.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY) }
+            if (running.isHeld) runCatching { running.release() }
+        }
+    }
+
     private fun format(mask: Int) = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
         .setChannelMask(mask).setSampleRate(SAMPLE_HZ).build()
 
     private suspend fun capture(micLost: suspend () -> Unit) {
         while (currentCoroutineContext().isActive && !stopped.get()) {
-            if (muted) {
+            if (silent) {
                 delay(20)
                 continue
             }
@@ -189,7 +242,7 @@ internal class CallAudio(private val context: Context) {
             // that source at open/start. Fall back to the standard input,
             // retaining the same PCM format and privacy restrictions.
             for (source in listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)) {
-                if (stopped.get() || muted) break
+                if (stopped.get() || silent) break
                 try {
                     record(source)
                     return
@@ -203,7 +256,7 @@ internal class CallAudio(private val context: Context) {
             }
             // Keep the receive path available. Unmute is an explicit retry,
             // so an unavailable device cannot trigger an endless open loop.
-            if (!stopped.get() && !muted) micLost()
+            if (!stopped.get() && !silent) micLost()
         }
     }
 
@@ -231,7 +284,7 @@ internal class CallAudio(private val context: Context) {
                     version = muteVersion
                     offset = 0
                 }
-                if (muted) { delay(10); continue }
+                if (silent) { delay(10); continue }
                 if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     recorder.startRecording()
                     check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
@@ -241,7 +294,7 @@ internal class CallAudio(private val context: Context) {
                 if (count == 0) { delay(3); continue }
                 offset += count
                 if (offset == FRAME_BYTES) {
-                    if (!muted && version == muteVersion) {
+                    if (!silent && version == muteVersion) {
                         val frame = Capture(bytes, version, SystemClock.elapsedRealtime())
                         if (captured.trySend(frame).isSuccess) counts?.capturedFrame()
                     }

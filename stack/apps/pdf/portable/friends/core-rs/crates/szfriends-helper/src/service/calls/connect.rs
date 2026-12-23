@@ -5,6 +5,15 @@ use super::*;
 use std::collections::{BTreeMap, HashSet};
 
 const DISCOVERY: Duration = Duration::from_secs(12);
+/// A phone woken for this call starts its app, connects to the host and then to us. Twelve seconds is too short for that.
+const WOKEN: Duration = Duration::from_secs(30);
+/// The host connection may itself be coming back when the call starts, so the wake can go out a little later.
+const WAKE_WINDOW: Duration = Duration::from_secs(15);
+/// The host ignores a repeat for the same call, so asking again only matters when the first never got there.
+#[cfg(feature = "online")]
+const WAKE_AGAIN: Duration = Duration::from_secs(5);
+/// A device that is awake answers an invitation within a second.
+const SILENT: Duration = Duration::from_millis(1800);
 
 pub(super) struct Dial {
     owner: u64,
@@ -17,16 +26,25 @@ pub(super) struct Dial {
     waiting: HashSet<[u8; 32]>,
     attempted: HashSet<u64>,
     #[cfg(feature = "online")]
-    wake_sent: HashSet<[u8; 32]>,
+    wake_sent: BTreeMap<[u8; 32], Instant>,
     ringing: BTreeMap<u64, ([u8; 32], Call)>,
 }
 impl Dial {
+    fn searching(&self) -> bool {
+        #[cfg(feature = "online")]
+        if !self.wake_sent.is_empty() {
+            return self.started.elapsed() <= WOKEN;
+        }
+        self.started.elapsed() <= DISCOVERY
+    }
     fn expired(&self) -> bool {
         self.seen.elapsed() > Duration::from_secs(3)
-            || (self.ringing.is_empty() && (self.waiting.is_empty() || self.started.elapsed() > DISCOVERY))
+            || (self.ringing.is_empty() && (self.waiting.is_empty() || !self.searching()))
     }
     fn response(&self, state: &State) -> Value {
-        if let Some((_, call)) = self.ringing.values().min_by_key(|(_, call)| {
+        // A leg nobody answers is a phone that sleeps behind an old connection: it is not ringing yet.
+        let rings = |(_, call): &&([u8; 32], Call)| call.heard != call.started || call.started.elapsed() < SILENT;
+        if let Some((_, call)) = self.ringing.values().filter(rings).min_by_key(|(_, call)| {
             state.sessions.map.get(&call.link).map_or(u8::MAX, |s| super::conference::rank(s.channel.initiator_route()))
         }) {
             return json!({"state":"outgoing","connecting":false,"call_id":hex(&self.id),
@@ -42,9 +60,13 @@ impl Calls {
             || self.dial.as_ref().is_some_and(|d| {
                 d.conversation == conversation
                     && !d.waiting.is_empty()
-                    && d.started.elapsed() <= DISCOVERY
+                    && d.searching()
                     && !d.expired()
             })
+    }
+    /// Any call of ours toward this person that nobody has answered.
+    pub(super) fn dialing_person(&self, conversation: &str) -> bool {
+        self.dial.as_ref().is_some_and(|d| d.conversation == conversation)
     }
     pub(crate) fn dialing_device(&self, conversation: &str, device: &[u8; 32]) -> bool {
         self.dialing(conversation) && self.dial.as_ref().is_some_and(|d| d.waiting.contains(device))
@@ -52,7 +74,7 @@ impl Calls {
 }
 
 impl State {
-    fn cancel_dial(&mut self) {
+    pub(super) fn cancel_dial(&mut self) {
         let Some(d) = self.calls.dial.take() else { return };
         for (_, call) in d.ringing.into_values() {
             if self.direct_peer(call.link) == Some((call.peer, call.route)) {
@@ -77,7 +99,7 @@ impl State {
             // after INVITE. Only retry a vanished, unanswered carrier before
             // we hear a pulse. An explicit END removes the leg in dial_frame.
             let raced = leg.heard == leg.started
-                && d.started.elapsed() <= DISCOVERY
+                && d.searching()
                 && self.direct_peer(link) != Some((leg.peer, leg.route));
             self.calls.current = Some(leg);
             self.leg_tick();
@@ -87,6 +109,17 @@ impl State {
                 d.waiting.insert(peer);
                 self.schedule_reconsider_after(0.0);
             }
+        }
+        // Its old connection may never come back: look for a new one beside it, and ring there too.
+        let silent: Vec<_> = (d.ringing.values())
+            .filter(|(peer, leg)| {
+                leg.heard == leg.started && leg.started.elapsed() > SILENT && !d.waiting.contains(peer)
+            })
+            .map(|(peer, _)| *peer)
+            .collect();
+        if !silent.is_empty() && d.searching() {
+            d.waiting.extend(silent);
+            self.schedule_reconsider_after(0.0);
         }
         self.calls.dial = Some(d);
     }
@@ -102,6 +135,15 @@ impl State {
         let Some(&(peer, ref leg)) = d.ringing.get(&link) else { return };
         if !self.trusted_leg(leg) || self.removed_computer() {
             return;
+        }
+        let answers = leg.heard != leg.started;
+        if step == PULSE || (step == END && answers) {
+            // It rings, or was declined: no other connection to this device needs an invitation.
+            let d = self.calls.dial.as_mut().unwrap();
+            d.waiting.remove(&peer);
+            if step == END {
+                d.ringing.retain(|other, (device, _)| *other == link || *device != peer);
+            }
         }
         self.calls.current = self.calls.dial.as_mut().unwrap().ringing.remove(&link).map(|(_, call)| call);
         self.leg_frame(link, id, step, data);
@@ -172,7 +214,7 @@ impl State {
                 waiting,
                 attempted: HashSet::new(),
                 #[cfg(feature = "online")]
-                wake_sent: HashSet::new(),
+                wake_sent: BTreeMap::new(),
                 ringing: BTreeMap::new(),
             });
         } else {
@@ -181,7 +223,7 @@ impl State {
         let mut d = self.calls.dial.take().unwrap();
         // Stable ordering keeps crossed dials deterministic. Several links
         // can reach the same device, but only its best direct link rings.
-        if !d.waiting.is_empty() && d.started.elapsed() <= DISCOVERY {
+        if !d.waiting.is_empty() && d.searching() {
             let mut links: Vec<_> = self
                 .sessions
                 .map
@@ -208,10 +250,11 @@ impl State {
             }
         }
         #[cfg(feature = "online")]
-        if d.started.elapsed() < Duration::from_secs(6) {
+        if d.started.elapsed() < WAKE_WINDOW {
+            let sent = d.wake_sent.iter().filter(|(_, at)| at.elapsed() < WAKE_AGAIN).map(|(key, _)| *key).collect();
             let targets = wake_targets(
                 d.started.elapsed(),
-                &d.wake_sent,
+                &sent,
                 &d.waiting,
                 d.ringing.values().map(|(device, leg)| (*device, leg.heard != leg.started)),
             );
@@ -220,7 +263,7 @@ impl State {
                     let trusted = person.relation == Relation::Friend && !person.key_change_pending;
                     if let Some(root) = person.identity_key.filter(|_| trusted) {
                         if self.wake_call(root, d.id, &targets) {
-                            d.wake_sent.extend(targets);
+                            d.wake_sent.extend(targets.into_iter().map(|key| (key, Instant::now())));
                         }
                     }
                 }
@@ -231,6 +274,12 @@ impl State {
         self.calls.dial = Some(d);
         if discover {
             self.refresh_call_routes();
+            #[cfg(feature = "online")]
+            if let Some(person) =
+                v["conversation_id"].as_str().and_then(|c| self.store.person_with_conversation(c).ok().flatten())
+            {
+                self.reach_caller(&person);
+            }
             self.reach_online();
         }
         Some(Ok(response))

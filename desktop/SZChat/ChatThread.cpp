@@ -207,7 +207,7 @@ void ChatWindow::State::onMessageAction(
 		return;
 	}
 	if (command == u"reply") {
-		if (!composerBar->isVisible()) return;
+		if (!composerBar->isVisible() || drafts.value(draftKey).sending) return;
 		const auto excerpt = str(item, "text").toStdU32String();
 		auto quote = QString::fromUcs4(excerpt.data(), std::min(size_t(240), excerpt.size()));
 		quote.replace(u"\n"_q, u"\n> "_q);
@@ -248,6 +248,15 @@ void ChatWindow::State::onMessageAction(
 		: command == u"cancel_message" ? u"message_id"_q : u"transfer_id"_q;
 	const auto target = str(item, field == u"transfer_id" ? "transfer_id" : "item_id");
 	if (!target.isEmpty()) send(command, {{ field, target }});
+}
+
+void ChatWindow::State::showDraft(const QString &key) {
+	if (draftKey != key) return;
+	filling = true;
+	composer->setPlainText(drafts.value(key).text);
+	composer->moveCursor(QTextCursor::End);
+	filling = false;
+	refreshComposer();
 }
 
 void ChatWindow::State::refreshComposer() {
@@ -331,10 +340,22 @@ void ChatWindow::State::sendDraft() {
 	const auto command = grouped ? u"send_group_message"_q
 		: text ? u"send_message"_q : u"send_files"_q;
 	draft.sending = true;
+	const auto sent = draft.text;
 	refreshComposer();
 	send(command, args, [=, this](bool ok, QJsonObject) {
-		if (!drafts.contains(key) || drafts[key].nonce != nonce) return;
-		drafts[key].sending = false;
+		if (!drafts.contains(key)) return;
+		auto &current = drafts[key];
+		current.sending = false;
+		if (current.nonce != nonce) {
+			// Something was added meanwhile. Keep only what was not sent.
+			if (ok) {
+				if (!sent.isEmpty() && current.text.startsWith(sent)) current.text = current.text.mid(sent.size()).trimmed();
+				current.paths.clear();
+			}
+			showDraft(key);
+			refreshList();
+			return;
+		}
 		if (ok) drafts.remove(key);
 		if (draftKey == key) {
 			if (ok) {

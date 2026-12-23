@@ -504,9 +504,14 @@ impl HostClient {
             && self.verifies(&json!({"host_sig":message.get("mailbox_sig")}), &["mailbox".into(), "1".into()])
         {
             self.mailbox = true;
+            // The key an Android app registers with Google for, signed so nobody else can receive its registration.
+            let wake_key = message["wake_key"].as_str().filter(|k| {
+                self.verifies(&json!({"host_sig":message.get("wake_key_sig")}), &["wake_key".into(), (*k).into()])
+            });
             self.outcomes.push(HostOutcome::Mailbox(Some(
                 json!({"op":"ready","wake": message["wake"] == 1 &&
                     self.verifies(&json!({"host_sig":message.get("wake_sig")}), &["wake".into(),"1".into()]),
+                    "wake_key":wake_key,
                     "host":self.connected_entry().map(|e| &e.id), "generation":self.generation}),
             )));
         }

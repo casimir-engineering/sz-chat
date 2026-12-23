@@ -78,6 +78,7 @@ impl State {
             && !person.key_change_pending
             && (self.calls.dialing(&person.conversation_id)
                 || person.identity_key.as_ref().is_some_and(|k| self.calls.preparing_conference(k))
+                || self.expects_caller(person)
                 || self.clients.values().any(|c| {
                     c.audience.capabilities.contains("calls.direct")
                         && c.subscriptions.values().any(|s| {

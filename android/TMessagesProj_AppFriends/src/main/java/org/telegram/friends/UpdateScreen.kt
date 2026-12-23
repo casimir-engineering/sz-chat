@@ -92,7 +92,7 @@ internal fun UpdateScreen(back: (() -> Unit)? = null) {
                 Text("Auto-download", Modifier.weight(1f), fontSize = 17.sp)
                 Switch(checked = automatic, onCheckedChange = null)
             }
-            Text("Checks daily and when a friend has a newer release. If GitHub is unavailable, SZ Chat tries verified mirrors.",
+            Text("Checks for updates once a day.",
                 color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp)
         }
     }

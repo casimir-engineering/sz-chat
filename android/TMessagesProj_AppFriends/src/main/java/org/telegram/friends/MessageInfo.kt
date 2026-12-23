@@ -15,11 +15,8 @@ import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
-internal const val DEBUG_PRIVACY_NOTE = "No identifying diagnostics are recorded or shared."
-
 internal data class MessageKey(val scope: HistoryScope, val id: String) {
-    // These identifiers select a row in the embedded helper only. Debug mode
-    // never changes this lookup or causes any extra message query.
+    // These identifiers select a row in the embedded helper only.
     fun request() = JSONObject().put("message_id", id).apply {
         if (scope.group != null) put("group_id", scope.group)
         else put("conversation_id", requireNotNull(scope.direct))
@@ -34,7 +31,7 @@ internal fun messageKey(scope: HistoryScope, item: JSONObject): MessageKey? {
 }
 
 /** Discard the helper response immediately. Only local labels and bounded
- * integers can enter Compose state, regardless of the debug preference. */
+ * integers can enter Compose state. */
 internal class RouteDetails private constructor(val title: String, val route: String, val hops: Int?) {
     companion object {
         fun read(response: JSONObject): RouteDetails {
@@ -63,26 +60,12 @@ internal class RouteDetails private constructor(val title: String, val route: St
 }
 
 @Composable
-private fun showPrivacyNote(): Boolean {
-    val ready by FriendsHost.ready.collectAsState()
-    val inbox by FriendsHost.list.collectAsState()
-    val owner = inbox?.optJSONObject("footer")?.string("friends_id").orEmpty()
-    var show by remember(owner, ready) { mutableStateOf(false) }
-    LaunchedEffect(owner, ready) {
-        if (ready && owner.isNotBlank() && SZFriends.role() == "standalone")
-            watchNativeView("settings", owner) { show = it.optJSONObject("mesh")?.opt("debug") == true }
-    }
-    return show
-}
-
-@Composable
 internal fun messageInfoAction(scope: HistoryScope, item: JSONObject,
     lookup: suspend (JSONObject) -> JSONObject = { FriendsHost.call("message_info", it) }): (() -> Unit)? {
     if ("mesh.relay" !in FriendsHost.helperCapabilities()) return null
     val key = messageKey(scope, item) ?: return null
     var open by remember(key) { mutableStateOf(false) }
     if (open) {
-        val showNote = showPrivacyNote()
         var details by remember(key) { mutableStateOf<RouteDetails?>(null) }
         var failed by remember(key) { mutableStateOf(false) }
         var retry by remember(key) { mutableIntStateOf(0) }
@@ -111,7 +94,6 @@ internal fun messageInfoAction(scope: HistoryScope, item: JSONObject,
                         InfoRow(safe.title, safe.route)
                         safe.hops?.let { InfoRow("Hops", it.toString()) }
                     }
-                    if (showNote) Text(DEBUG_PRIVACY_NOTE, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } }

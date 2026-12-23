@@ -59,7 +59,7 @@ struct LinkedDevices: View {
                     NavigationLink { MyFriendsQR() } label: { Label("My QR code", systemImage: "qrcode") }
                 }
             } footer: {
-                Text("On your other device, open SZ Chat, choose Link a device, and enter this profile’s Friends ID.")
+                Text("On your other device, open SZ Chat and go to Settings → Devices. Choose Link a device on iPhone or iPad, or Use my existing profile on Android. Then enter this profile’s Friends ID.")
             }
         }
         .disabled(busy)
