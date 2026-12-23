@@ -4,6 +4,8 @@
 #include <QtGui/QDesktopServices>
 #include <QtWidgets/QScrollBar>
 
+#include <algorithm>
+
 using namespace ChatUi;
 
 namespace {
@@ -100,6 +102,9 @@ void ChatWindow::State::changeTab(int index) {
 	stop(nearbyToken);
 	nearby = {};
 	requested.clear();
+	folderFilter->setVisible(supportsFolders && index == 0);
+	folderButton->setVisible(supportsFolders && index == 0);
+	assistantButton->setVisible(supportsFolders && index == 0);
 	if (index == 1 && online) {
 		send(u"activate"_q, {});
 		nearbyToken = host->subscribe(u"nearby"_q);
@@ -130,6 +135,9 @@ void ChatWindow::State::refreshList() {
 	}
 	tabs->updateCounts(requests, invitations);
 	createButton->setEnabled(online && groups);
+	folderFilter->setVisible(supportsFolders && tab == 0);
+	folderButton->setVisible(supportsFolders && tab == 0);
+	assistantButton->setVisible(supportsFolders && tab == 0);
 	if (!online) {
 		rows->addWidget(heading(tr("Friends is offline")));
 		rows->addWidget(control(u"reconnect"_q, tr("Reconnect"),
@@ -146,6 +154,15 @@ void ChatWindow::State::refreshList() {
 
 void ChatWindow::State::renderChats() {
 	const auto query = search->text().trimmed();
+	QSet<QString> folderMembers;
+	if (tab == 0 && !currentFolder.isEmpty()) {
+		for (const auto &value : folderState[u"folders"_q].toArray()) {
+			const auto folder = value.toObject();
+			if (str(folder, "id") != currentFolder) continue;
+			for (const auto &member : folder[u"chat_ids"_q].toArray()) folderMembers.insert(member.toString());
+			break;
+		}
+	}
 	auto count = 0;
 	if (tab == 0 && !query.isEmpty()) {
 		const auto find = control(u"allMessages"_q, tr("Search all messages"),
@@ -157,6 +174,10 @@ void ChatWindow::State::renderChats() {
 		if (!matches(summary, query)) return;
 		const auto key = str(summary, isGroup ? "group_id" : "conversation_id");
 		if (key.isEmpty()) return;
+		if (tab == 0 && !currentFolder.isEmpty()) {
+			const auto member = isGroup ? u"group:"_q + key : key;
+			if (!folderMembers.contains(member)) return;
+		}
 		const auto invited = isGroup && str(summary, "state") == u"invited";
 		auto detail = str(summary, isGroup ? "preview" : "subtitle");
 		if (invited) detail = tr("Group invitation");

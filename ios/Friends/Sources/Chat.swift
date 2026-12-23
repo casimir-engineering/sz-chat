@@ -324,10 +324,7 @@ struct Chat: View {
                     .accessibilityLabel("Attach media or files")
                 }
             }
-            TextField("Message", text: Binding(get: { draft.body }, set: { revise(body: $0) }), axis: .vertical)
-                .focused($focused)
-                .autocorrectionDisabled().lineLimit(1...5).padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.background, in: RoundedRectangle(cornerRadius: 20))
+            ChatMessageField(text: Binding(get: { draft.body }, set: { revise(body: $0) }), focused: $focused)
             if group == nil && draft.body.isEmpty && draft.quote.isEmpty {
                 Button { focused = false; voice = true } label: { Image(systemName:"mic.fill").font(.title2).padding(6) }
                     .accessibilityLabel("Record voice message")
@@ -363,6 +360,18 @@ struct Chat: View {
         } label: { Image(systemName: "arrow.up.circle.fill").font(.largeTitle) }
         .disabled(sending || draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .accessibilityLabel("Send")
+    }
+}
+
+struct ChatMessageField: View {
+    @Binding var text: String
+    let focused: FocusState<Bool>.Binding
+
+    var body: some View {
+        TextField("Message", text:$text, axis:.vertical)
+            .focused(focused)
+            .autocorrectionDisabled().lineLimit(1...5).padding(.horizontal,14).padding(.vertical,9)
+            .background(.background, in:RoundedRectangle(cornerRadius:20))
     }
 }
 

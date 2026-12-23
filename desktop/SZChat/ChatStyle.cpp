@@ -114,6 +114,9 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QPushButton[kind="send"], QPushButton[kind="icon"] { padding: 0; border-radius: $round; }
 		QPushButton[kind="tab"] { font-size: $body; border-radius: 0; color: $muted; }
 		QPushButton[kind="tab"]:checked { color: $ink; }
+		QPushButton#assistant:checked { color: $contrast; background: $accent; }
+		QComboBox#assistantAgentChooser { color: $text; font-weight: 600; border: none; background: $surface; padding: $gap; }
+		QComboBox#folderFilter { color: $ink; border: none; background: $wash; border-radius: $curve; padding: $pad; }
 		QPushButton#profile { padding: 0; margin: 0; }
 		QPushButton:disabled { color: $muted; background: $wash; }
 		QPushButton[kind="send"]:disabled { background: $disabledSend; }

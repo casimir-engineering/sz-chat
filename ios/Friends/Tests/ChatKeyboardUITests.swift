@@ -113,6 +113,154 @@ final class ChatKeyboardUITests: XCTestCase {
         }
     }
 
+    func testAssistantReviewAndUndo() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Disposable simulator fixture only")
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "app.shenzhen.messenger.keyboard-fixture")
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-organizer"]
+        app.launch()
+        func tap(_ title: String) {
+            let button = app.buttons[title].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout:6),title)
+            button.tap()
+        }
+        tap("Edit")
+        tap("Select chats")
+        for name in ["Ari","Night sky"] {
+            let chat = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
+            XCTAssertTrue(chat.waitForExistence(timeout:5))
+            chat.tap()
+        }
+        tap("Assistant")
+        let text = app.textViews.firstMatch
+        let field = text.exists ? text : app.textFields["Message"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout:5))
+        field.tap()
+        field.typeText("Organize these")
+        tap("Review message")
+        XCTAssertTrue(app.staticTexts["Chat 1"].waitForExistence(timeout:4))
+        XCTAssertFalse(app.staticTexts["Private note"].exists)
+        XCTAssertFalse(app.staticTexts["Ari"].exists)
+        tap("Show names on this device")
+        for name in ["Ari","Night sky"] {
+            XCTAssertTrue(app.staticTexts[name + " · Name not sent"].waitForExistence(timeout:4))
+        }
+        XCTAssertFalse(app.staticTexts["Private note"].exists)
+        XCTAssertFalse(app.staticTexts["Private group excerpt"].exists)
+        tap("Send")
+        XCTAssertTrue(app.staticTexts["Needs your input"].waitForExistence(timeout:8))
+        let proposal = app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'Research' AND label CONTAINS 'Ari'")).firstMatch
+        XCTAssertTrue(proposal.exists)
+        tap("Apply")
+        XCTAssertTrue(app.staticTexts["Changes applied"].waitForExistence(timeout:4))
+        tap("Undo all assistant changes")
+        tap("Undo all changes")
+        XCTAssertTrue(app.staticTexts["Changes undone"].waitForExistence(timeout:4))
+    }
+
+    func testUpdateSettings() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Disposable simulator fixture only")
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"app.shenzhen.messenger.keyboard-fixture")
+        app.launchArguments = ["-AppleLanguages","(en)","-AppleLocale","en_US","-organizer"]
+        app.launch()
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout:6))
+        settings.tap()
+        let update = app.buttons["App updates"].firstMatch
+        XCTAssertTrue(update.waitForExistence(timeout:6))
+        if !update.isHittable { app.swipeUp() }
+        let alerts = app.buttons["Notifications and sounds"].firstMatch
+        XCTAssertTrue(alerts.exists)
+        XCTAssertLessThan(update.frame.midY, alerts.frame.midY)
+        update.tap()
+        XCTAssertTrue(app.navigationBars["App updates"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'Development'")).firstMatch.waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons["Check for updates"].exists)
+    }
+
+    func testManualChatFolder() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Disposable simulator fixture only")
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"app.shenzhen.messenger.keyboard-fixture")
+        app.launchArguments = ["-AppleLanguages","(en)","-AppleLocale","en_US","-organizer"]
+        app.launch()
+        for title in ["Edit","Select chats","Ari","Night sky","Add to folder","New folder"] {
+            let button = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout:6),title)
+            button.tap()
+        }
+        let field = app.textFields["Folder name"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout:6))
+        field.tap()
+        field.typeText("Field notes")
+        app.buttons["Save"].firstMatch.tap()
+        let tab = app.buttons["Field notes"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout:6))
+        tab.tap()
+        let chats = app.buttons
+        for name in ["Ari","Night sky"] {
+            XCTAssertTrue(chats.matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch.waitForExistence(timeout:3))
+        }
+        let other = chats.matching(NSPredicate(format:"label CONTAINS 'Sam'")).firstMatch
+        XCTAssertFalse(other.exists)
+        app.buttons["All chats"].firstMatch.tap()
+        XCTAssertTrue(other.waitForExistence(timeout:4))
+    }
+
+    func testAgentAccessAndDeletion() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Disposable simulator fixture only")
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"app.shenzhen.messenger.keyboard-fixture")
+        app.launchArguments = ["-AppleLanguages","(en)","-AppleLocale","en_US","-organizer"]
+        app.launch()
+        func tap(_ name: String) {
+            let item = app.buttons[name].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:5),name)
+            item.tap()
+        }
+        tap("Assistant")
+        tap("Switch agent")
+        tap("New agent")
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout:4))
+        field.tap()
+        field.typeText("Scout")
+        tap("Create")
+        XCTAssertTrue(app.buttons["Set up OpenRouter"].waitForExistence(timeout:5))
+        tap("Choose chats")
+        tap("Until revoked")
+        let toggle = app.switches["All chats"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout:4))
+        toggle.coordinate(withNormalizedOffset:CGVector(dx:0.90,dy:0.50)).tap()
+        XCTAssertEqual(toggle.value as? String,"1")
+        tap("Save")
+        XCTAssertTrue(app.alerts["Allow Scout until revoked?"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.alerts.staticTexts.matching(NSPredicate(format:"label CONTAINS 'future chats' AND label CONTAINS 'Anonymous labels'")).firstMatch.exists)
+        tap("Save access")
+        let grant = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Until revoked' AND label CONTAINS 'All chats'")).firstMatch
+        XCTAssertTrue(grant.waitForExistence(timeout:5))
+        grant.tap()
+        tap("Revoke ongoing access")
+        XCTAssertTrue(app.buttons["Choose chats"].waitForExistence(timeout:5))
+        XCTAssertFalse(grant.exists)
+        tap("Switch agent")
+        tap("Delete this agent")
+        tap("Delete agent")
+        XCTAssertTrue(app.buttons["Set up OpenRouter"].waitForExistence(timeout:5))
+        tap("Switch agent")
+        XCTAssertTrue(app.buttons["New agent"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"label CONTAINS 'Scout'")).firstMatch.exists)
+    }
+
     private func saveScreenshot(_ name: String, _ app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

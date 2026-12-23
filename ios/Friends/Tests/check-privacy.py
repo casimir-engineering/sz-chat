@@ -140,4 +140,15 @@ for directory in ("Sources", "Generated", "Broadcast"):
                              swift.read_text()), swift
 assert "requestAuthorization(options: [.alert, .sound, .badge])" in notifier
 assert "FriendsNotifications.shared.report()" in notifier
+network = Path("Sources/AssistantNetwork.swift").read_text()
+for token in ("URLSessionConfiguration.ephemeral", "config.urlCache = nil", "config.urlCredentialStorage = nil",
+              "config.httpCookieStorage = nil", "completionHandler(nil)", "http.url == request.url",
+              '"https://openrouter.ai/api/v1/chat/completions"', 'first.text("finish_reason") == "stop"'):
+    assert token in network, token
+session = Path("Sources/AssistantSession.swift").read_text()
+assert "assistant_prepare" in session and "assistant_plan" in session
+assert "send_message" not in session and "send_group_message" not in session
+assert 'call("assistant_prepare", request.fields, showResultMessage:false' in session
+assert "UserDefaults" not in session and "AppStorage" not in session
+assert "SecureField(" in Path("Sources/AssistantChat.swift").read_text()
 print("Privacy regression checks passed")

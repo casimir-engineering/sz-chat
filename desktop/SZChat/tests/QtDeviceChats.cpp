@@ -9,6 +9,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QDeadlineTimer>
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMessageBox>
 #include <QContextMenuEvent>
 #include <QDir>
 #include <QLabel>
@@ -415,6 +417,151 @@ int checkHistory(const QString &phone, const QString &group) {
 	if (cancelled != 2) qFatal("Outstanding mesh decisions survived a restart");
 	bridge.setEnabled(false);
 	report({ { "stage", "mesh_settings_and_admission" }, { "success", true } });
+	// Use the real modal editor and the inbox filter against this isolated
+	// account. No key, real message or external network request is required.
+	press("manageFolders");
+	const auto list = window.findChild<QListWidget*>("folderChats");
+	const auto name = window.findChild<QLineEdit*>("folderName");
+	const auto folders = window.findChild<QComboBox*>("folderFilter");
+	if (!list || !name || !folders || folders->count() != 1) qFatal("Missing folder editor");
+	auto checked = 0;
+	auto other = QString();
+	for (auto i = 0; i < list->count(); ++i) {
+		const auto item = list->item(i);
+		const auto id = item->data(Qt::UserRole).toString();
+		if (id == phone || id == "group:" + group) {
+			item->setCheckState(Qt::Checked);
+			++checked;
+		} else if (!id.startsWith("group:")) {
+			other = "chat-" + id;
+		}
+	}
+	if (checked != 2 || other.isEmpty()) qFatal("Folder missing direct or group chats");
+	name->setText("Team");
+	press("saveFolder");
+	await([&] { return folders->findText("Team") > 0; }, "new folder");
+	folders->setCurrentIndex(folders->findText("Team"));
+	await([&] {
+		return visible("group-" + group) && visible("chat-" + phone) && !visible(other);
+	}, "mixed membership");
+	folders->setCurrentIndex(0);
+	await([&] { return visible(other); }, "all chats after filtering");
+	press("assistant");
+	const auto prompt = window.findChild<QPlainTextEdit*>("assistantComposer");
+	if (!prompt || !prompt->isVisible()) qFatal("Missing assistant chat composer");
+	const auto agents = window.findChild<QComboBox*>("assistantAgentChooser");
+	await([&] { return agents && agents->count() == 2 && !agents->currentData().toString().isEmpty(); }, "default agent");
+	const auto check = [&](QString id) {
+		const auto field = window.findChild<QCheckBox*>(id);
+		if (!field || field->isChecked()) qFatal("Consent missing or already checked: %s", qPrintable(id));
+		return field;
+	};
+	press("assistantSettings");
+	const auto credential = window.findChild<QLineEdit*>("assistantKey");
+	if (!credential || credential->echoMode() != QLineEdit::Password || !credential->text().isEmpty()) {
+		qFatal("Key must be private");
+	}
+	for (const auto id : {"assistantGrantTitles", "assistantGrantExcerpts", "assistantGrantAll", "assistantGrantFolders"}) check(id);
+	credential->setText("test-only-no-network");
+	press("assistantSettingsSave");
+	await([&] { return !window.findChild<QLineEdit*>("assistantKey"); }, "close assistant settings");
+	prompt->setPlainText("Organize work chats");
+	press("assistantContext");
+	for (const auto id : {"assistantOnceTitles", "assistantOnceExcerpts", "assistantOnceAll", "assistantOnceFolders", "assistantOnceHistory"}) check(id);
+	const auto scopes = window.findChild<QListWidget*>("assistantOnceScopes");
+	if (!scopes) qFatal("Missing one-prompt scope list");
+	auto folderFound = false;
+	for (auto i = 0; i < scopes->count(); ++i) {
+		auto item = scopes->item(i);
+		if (item->checkState() != Qt::Unchecked) qFatal("Preselected context");
+		if (item->data(Qt::UserRole).toString().startsWith("folder:") && item->text().contains("Team")) {
+			item->setCheckState(Qt::Checked);
+			folderFound = true;
+		}
+	}
+	if (!folderFound) qFatal("Saved folder missing from temporary scopes");
+	check("assistantOnceTitles")->setChecked(true);
+	press("assistantContextSave");
+	await([&] { return !window.findChild<QDialog*>(); }, "select context");
+	if (prompt->toPlainText() != "Organize work chats") qFatal("Lost assistant draft");
+	const auto reply = [&](QJsonArray actions, QJsonArray controls = {}) {
+		const auto content = QJsonDocument(QJsonObject{{"reply", "Ready for review."}, {"actions", actions},
+			{"controls", controls}}).toJson(QJsonDocument::Compact);
+		const auto choice = QJsonObject{{"finish_reason","stop"}, {"message", QJsonObject{{"content", QString::fromUtf8(content)}}}};
+		window.setProperty("assistantTestResponse", QJsonDocument(QJsonObject{{"choices", QJsonArray{choice}}}).toJson(QJsonDocument::Compact));
+		window.setProperty("assistantTestBody", QByteArray());
+		press("assistantSend");
+		await([&] { return !window.property("assistantTestBody").toByteArray().isEmpty(); }, "assistant local response");
+		const auto bytes = window.property("assistantTestBody").toByteArray();
+		if (bytes.contains(phone.toUtf8()) || bytes.contains(group.toUtf8()) || bytes.contains("test-only-no-network")) qFatal("Private identifiers in body");
+		const auto turns = QJsonDocument::fromJson(bytes).object()["messages"].toArray();
+		if (turns.size() != 2) qFatal("Unexpected assistant history");
+		return QJsonDocument::fromJson(turns.last().toObject()["content"].toString().toUtf8()).object();
+	};
+	const auto body = reply({QJsonObject{{"op","create"}, {"name","Reviewed"}, {"folder",""}, {"chats", QJsonArray{"c1"}}}});
+	const auto sharedChats = body["chats"].toArray();
+	if (sharedChats.size() != 2 || !body["folders"].toArray().isEmpty()) qFatal("Incorrect one-prompt scope");
+	for (const auto &v : sharedChats) {
+		if (v.toObject().contains("excerpt") || v.toObject()["title"].toString().isEmpty()) qFatal("Wrong context fields");
+	}
+	await([&] { return visible("assistantPlanApply"); }, "assistant preview");
+	if (folders->findText("Reviewed") >= 0) qFatal("Applied before approval");
+	auto settled = QDeadlineTimer(450);
+	await([&] { return settled.hasExpired(); }, "assistant animation");
+	if (!output.isEmpty() && !window.grab().save(QDir(output).filePath("assistant.png"))) qFatal("Assistant output");
+	press("assistantPlanApply");
+	await([&] { return folders->findText("Reviewed") > 0 && visible("assistantSend"); }, "approved assistant change");
+	prompt->setPlainText("Hello");
+	const auto navigation = reply({}, {QJsonObject{{"id","search"}, {"value","local navigation"}, {"chats", QJsonArray()}}});
+	if (!navigation["chats"].toArray().isEmpty()) qFatal("One-prompt grant persisted");
+	await([&] { return visible("assistantSend"); }, "assistant followup");
+	press("assistantPlanApply");
+	await([&] { return chats->text() == "local navigation"; }, "controls-only approval");
+	chats->clear();
+	press("manageFolders");
+	await([&] { return visible("undoAssistantFolders"); }, "undo available");
+	QTimer::singleShot(50, &window, [&] {
+		auto confirm = window.findChild<QMessageBox*>();
+		if (!confirm) qFatal("Missing Undo confirmation");
+		for (const auto button : confirm->buttons()) {
+			if (confirm->buttonRole(button) == QMessageBox::AcceptRole) {
+				button->click();
+				return;
+			}
+		}
+		qFatal("Missing Undo action");
+	});
+	press("undoAssistantFolders");
+	await([&] { return folders->findText("Reviewed") < 0 && folders->findText("Team") > 0
+			&& !window.findChild<QDialog*>(); }, "undo leaves manual folder");
+	press("assistant");
+	prompt->setPlainText("Keep this draft private");
+	agents->setCurrentIndex(agents->findData("__new__"));
+	const auto newAgentName = window.findChild<QLineEdit*>("assistantAgentName");
+	if (!newAgentName || !prompt->toPlainText().isEmpty()) qFatal("Draft leaked to new agent");
+	newAgentName->setText("Private");
+	check("assistantGrantAll")->setChecked(true);
+	check("assistantGrantTitles")->setChecked(true);
+	press("assistantSettingsSave");
+	await([&] { return agents->count() == 3 && agents->currentText() == "Private"; }, "new agent selected");
+	prompt->setPlainText("New account test");
+	window.setProperty("assistantTestBody", QByteArray());
+	press("assistantSend");
+	await([&] { return window.findChild<QLineEdit*>("assistantKey") != nullptr; }, "agent requires its own key");
+	if (!window.property("assistantTestBody").toByteArray().isEmpty()) qFatal("Credential leak");
+	press("assistantSettingsCancel");
+	await([&] { return !window.findChild<QDialog*>(); }, "close agent");
+	agents->setCurrentIndex(0);
+	if (!prompt->toPlainText().isEmpty()) qFatal("Draft leaked on switch");
+	press("assistantSettings");
+	check("assistantGrantAll");
+	check("assistantGrantTitles");
+	press("assistantSettingsCancel");
+	await([&] { return !window.findChild<QDialog*>(); }, "close default agent");
+	press("chat-" + phone);
+	await([&] { return edit->isVisible(); }, "return from assistant");
+	if (edit->toPlainText() == prompt->toPlainText() && !edit->toPlainText().isEmpty()) qFatal("Assistant draft leaked");
+	report({ { "stage", "folders_and_assistant_context" }, { "success", true } });
 	client.stop();
 	return 0;
 }

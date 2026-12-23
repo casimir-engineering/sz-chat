@@ -421,6 +421,7 @@ struct HistoryResults: View {
     @ObservedObject var model: HistorySearchModel
     var conversation: String? = nil
     var archivedOnly = false
+    var folderIDs: Set<String>? = nil
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
 
@@ -450,7 +451,9 @@ struct HistoryResults: View {
 
     var body: some View {
         let search = model.page
-        let hits = search.results.filter { !archivedOnly || core.local.archived.contains($0.id.conversation) }
+        let hits = search.results.filter {
+            (!archivedOnly || core.local.archived.contains($0.id.conversation)) && (folderIDs?.contains($0.id.conversation) ?? true)
+        }
         Group {
             ForEach(hits) { hit in
                 if let conversation {

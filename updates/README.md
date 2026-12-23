@@ -1,6 +1,6 @@
 # SZ Chat releases
 
-SZ Chat checks the latest public [GitHub release](https://github.com/casimir-engineering/sz-chat/releases/latest) for signed update manifests. The release includes the Android ARM64 APK and Apple Silicon macOS ZIP. Android build 30 and Mac build 32 add HTTPS fallback for update checks and downloads. The iOS development target has no release channel.
+SZ Chat checks the latest public [GitHub release](https://github.com/casimir-engineering/sz-chat/releases/latest) for signed update manifests. The release includes the Android ARM64 APK and Apple Silicon macOS ZIP. Android build 30 and Mac build 32 add HTTPS fallback for update checks and downloads. iOS uses [Apple distribution or a paired development Mac](../ios/Friends/README.md#iphone-updates). Keep development IPAs private and off the public mirrors.
 
 ## Upgrade path
 

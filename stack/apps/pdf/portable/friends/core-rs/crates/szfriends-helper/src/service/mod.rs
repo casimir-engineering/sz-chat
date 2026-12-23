@@ -47,6 +47,7 @@ mod link_receive;
 mod links;
 #[cfg(feature = "online")]
 mod mailbox;
+mod folders;
 mod mesh;
 mod message_info;
 mod meter;
@@ -126,6 +127,7 @@ const CAPABILITIES: &[&str] = &[
     "groups.owner",
     "groups.search",
     "mesh.relay",
+    "chat.folders",
     "messages.cancel",
     "mentions",
     "devices",
@@ -423,6 +425,7 @@ pub(crate) use test_routes::{route_name, route_rates};
 pub use test_routes::{ENV_TEST_ROUTE_BUFFERS, ENV_TEST_ROUTE_DELAYS, ENV_TEST_ROUTE_RATES, ENV_TEST_ROUTE_SILENCE};
 
 pub(crate) struct State {
+    assistant_tickets: folders::agents::Tickets,
     mesh: mesh::Relay,
     pub identity: Identity,
     pub store: Store,

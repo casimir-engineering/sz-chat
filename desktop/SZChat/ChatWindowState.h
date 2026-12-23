@@ -11,12 +11,15 @@
 #include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtWidgets/QDialog>
+#include <QtWidgets/QComboBox>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QStackedWidget>
+#include <QtNetwork/QNetworkAccessManager>
 
 class ChatCallEngine;
 class ChatCallPanel;
+class QCheckBox;
 
 class ChatWindow::State final : public QObject {
 public:
@@ -107,6 +110,19 @@ private:
 	void profile(bool adding = false);
 	void showProfile();
 	void meshSettings();
+	void loadFolders();
+	void manageFolders();
+	void assistant();
+	void buildAssistantPage();
+	void assistantSettings();
+	void assistantContext();
+	void loadAssistantAgents(QString select = {});
+	void selectAssistantAgent(const QString &id);
+	void submitAssistantPrompt();
+	void cancelAssistantGeneration();
+	void appendAssistantTurn(const QString &role, const QString &content);
+	void applyAssistantPlan(const QJsonObject &plan);
+	void runAssistantControl(const QJsonObject &control);
 	void applyMesh(const QJsonObject &settings);
 	void open(const QString &id, bool group, const QJsonObject &summary);
 	void closeConversation();
@@ -150,6 +166,7 @@ private:
 	QPushButton *stripMute = nullptr;
 	QPushButton *dial = nullptr;
 	QPointer<QDialog> heldDialog;
+	QPointer<QNetworkReply> assistantReply;
 	QTimer stripTimer;
 	QString currentCall;
 	bool ringing = false;
@@ -162,6 +179,10 @@ private:
 	ChatUi::Elided *selfId = nullptr;
 	QPushButton *themeButton = nullptr;
 	QPushButton *createButton = nullptr;
+	QPushButton *folderButton = nullptr;
+	QPushButton *assistantButton = nullptr;
+	QComboBox *assistantAgentChooser = nullptr;
+	QComboBox *folderFilter = nullptr;
 	QLineEdit *search = nullptr;
 	QStackedWidget *sidebar = nullptr;
 	QPushButton *findButton = nullptr;
@@ -223,10 +244,39 @@ private:
 	QString listToken, nearbyToken, groupToken, profileToken, chatToken;
 	QString id, account, draftKey;
 	QJsonObject inbox, nearby, groupList, profileData, conversation;
+	QJsonObject folderState;
+	QJsonArray assistantHistory;
+	QJsonArray assistantAgents;
+	QJsonObject assistantAgentData;
+	QJsonObject assistantOnce;
+	QNetworkAccessManager *assistantNetwork = nullptr;
+	QWidget *assistantPage = nullptr;
+	QVBoxLayout *assistantMessages = nullptr;
+	QScrollArea *assistantHistoryView = nullptr;
+	ChatUi::Composer *assistantComposer = nullptr;
+	QPushButton *assistantSend = nullptr;
+	QLabel *assistantStatus = nullptr;
+	QPushButton *assistantCancel = nullptr;
+	QLabel *assistantContextSummary = nullptr;
+	QPointer<QWidget> assistantReviewCard;
+	QJsonArray pendingAssistantActions;
+	QJsonArray pendingAssistantControls;
+	QString assistantKey;
+	QString assistantModel = u"openai/gpt-4.1-mini"_q;
+	QString assistantTicket;
+	QString assistantAgentId;
+	int assistantAgentVersion = 0;
+	bool assistantHistoryOptIn = false;
+	quint64 assistantEpoch = 0;
+	bool assistantWaitingReview = false;
+	bool assistantApplyPending = false;
+	int folderRevision = 0;
+	QString currentFolder;
 	bool online = false;
 	bool grouped = false;
 	bool groups = false;
 	bool ownerGroups = false;
+	bool supportsFolders = false;
 	bool filling = false;
 	int tab = 0;
 

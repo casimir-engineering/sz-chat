@@ -78,6 +78,7 @@ impl State {
             session_capabilities &= !(CAPABILITY_COMPRESSED_PARTS | CAPABILITY_LZ4_PARTS);
         }
         Self {
+            assistant_tickets: Default::default(),
             mesh: mesh::Relay::load(&store),
             identity,
             store,

@@ -3,6 +3,8 @@
 #include "MacUpdate.h"
 
 #include <QtCore/QSettings>
+#include <QtCore/QSignalBlocker>
+#include <QtNetwork/QNetworkReply>
 #include <QtGui/QHideEvent>
 #include <QtGui/QShortcut>
 #include <QtGui/QStyleHints>
@@ -87,6 +89,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	split->setSizes({ st::sideWidth, st::windowWidth - st::sideWidth });
 	buildSidebar(side);
 	buildBody(body);
+	buildAssistantPage();
 	buildMessageSearch();
 	installAlerts();
 	sunset.setInterval(60000);
@@ -192,6 +195,27 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	tabs = new TabStrip();
 	tabs->changed = [this](int index) { changeTab(index); };
 	left->addWidget(tabs);
+	const auto folderRow = new QHBoxLayout();
+	folderRow->setContentsMargins(st::gap, st::gap, st::gap, st::gap);
+	folderFilter = new QComboBox();
+	folderFilter->setObjectName(u"folderFilter"_q);
+	folderFilter->setAccessibleName(tr("Chat folder"));
+	folderFilter->addItem(tr("All chats"), QString());
+	folderFilter->hide();
+	connect(folderFilter, &QComboBox::currentIndexChanged, this, [this](int) {
+		currentFolder = folderFilter->currentData().toString();
+		refreshList();
+	});
+	folderRow->addWidget(folderFilter, 1);
+	folderButton = button(tr("Folders"), u"manageFolders"_q);
+	folderButton->hide();
+	connect(folderButton, &QPushButton::clicked, this, &State::manageFolders);
+	folderRow->addWidget(folderButton);
+	assistantButton = button(tr("Assistant"), u"assistant"_q);
+	assistantButton->hide();
+	connect(assistantButton, &QPushButton::clicked, this, &State::assistant);
+	folderRow->addWidget(assistantButton);
+	left->addLayout(folderRow);
 	list = scroll(u"list"_q, &rows);
 	left->addWidget(list, 1);
 	const auto bar = panel(u"profileBar"_q);
@@ -394,6 +418,51 @@ void ChatWindow::State::clearAccount() {
 	requested.clear();
 	busy.clear();
 	applyMesh({});
+	++assistantEpoch;
+	if (assistantReply) assistantReply->abort();
+	assistantReply.clear();
+	assistantKey.clear();
+	assistantReviewCard.clear();
+	if (assistantComposer) assistantComposer->clear();
+	if (assistantAgentChooser) {
+		const QSignalBlocker block(assistantAgentChooser);
+		assistantAgentChooser->clear();
+		assistantAgentChooser->setEnabled(true);
+	}
+	if (assistantSend) assistantSend->setEnabled(true);
+	if (assistantCancel) assistantCancel->hide();
+	if (assistantContextSummary) {
+		assistantContextSummary->clear();
+		assistantContextSummary->hide();
+	}
+	if (assistantStatus) {
+		assistantStatus->clear();
+		assistantStatus->hide();
+	}
+	assistantModel = u"openai/gpt-4.1-mini"_q;
+	assistantHistory = {};
+	assistantOnce = {};
+	assistantAgents = {};
+	assistantAgentData = {};
+	assistantAgentId.clear();
+	assistantAgentVersion = 0;
+	assistantTicket.clear();
+	assistantHistoryOptIn = false;
+	assistantWaitingReview = false;
+	assistantApplyPending = false;
+	pendingAssistantActions = {};
+	pendingAssistantControls = {};
+	if (assistantMessages) clear(assistantMessages);
+	folderState = {};
+	folderRevision = 0;
+	currentFolder.clear();
+	if (folderFilter) {
+		folderFilter->blockSignals(true);
+		folderFilter->clear();
+		folderFilter->addItem(tr("All chats"), QString());
+		folderFilter->blockSignals(false);
+		folderFilter->hide();
+	}
 	drafts.clear();
 	nearby = inbox = profileData = groupList = {};
 	applyNotifications({});
@@ -412,6 +481,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	supportsFocus = capabilities.contains(u"notifications"_q);
 	supportsMesh = capabilities.contains(u"mesh.relay"_q);
 	groups = capabilities.contains(u"groups"_q);
+	supportsFolders = capabilities.contains(u"chat.folders"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
 	online = true;
@@ -421,6 +491,10 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	if (groups) groupToken = host->subscribe(u"groups"_q);
 	if (supportsFocus || supportsMesh) {
 		settingsToken = host->subscribe(u"settings"_q);
+	}
+	if (supportsFolders) {
+		loadFolders();
+		loadAssistantAgents();
 	}
 	if (tab == 1) {
 		host->send(u"activate"_q);

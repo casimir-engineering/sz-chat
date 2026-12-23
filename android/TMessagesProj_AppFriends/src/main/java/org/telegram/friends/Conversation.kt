@@ -211,7 +211,6 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     val paused = !sending && draft.pending.isNotEmpty()
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
-    val messageSize = LocalAppearance.current.textSize.sp
     val bytes = remember(draft.text) { draft.text.toByteArray().size }
     val overLimit = bytes > state.optInt("max_text_bytes", 32768)
     var editor by remember { mutableStateOf<EditText?>(null) }
@@ -308,35 +307,49 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
                 }
             }
         }
-        AndroidView(factory = { context ->
-            EditText(context).apply {
-                background = null
-                gravity = Gravity.CENTER_VERTICAL
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
-                    android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
-                setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
-                maxLines = 6
-                addTextChangedListener(EditTextSuggestionsFix())
-                doAfterTextChanged {
-                    val text = it.toString()
-                    if (text != draft.body) draft = draft.withBody(text)
-                }
-            }
-        }, update = {
-            it.textSize = messageSize.value
-            if (it.hint != state.string("placeholder")) it.hint = state.string("placeholder")
-            if (it.isEnabled != enabled) it.isEnabled = enabled
-            it.setTextColor(colors.onSurface.toArgb())
-            it.setHintTextColor(colors.onSurfaceVariant.toArgb())
-            editor = it
-            if (it.text.toString() != draft.body) it.replaceBody(draft.body)
-        }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+        MessageEditor(draftState, state.string("placeholder"), enabled) { editor = it }
         if (draft.empty && group == null) VoiceRecorder(enabled && !picking && !sending && !paused,
             { file -> draft = draft.withFiles(listOf(file)) }, report)
         else TelegramButton(R.drawable.msg_send, state.string("send_label").ifBlank { "Send" },
             enabled = enabled && !picking && !paused && !overLimit && !draft.empty, sendOnRelease = true, onClick = ::submit)
     }
+}
+
+@Composable
+internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder: String, enabled: Boolean,
+                                    memoryOnly: Boolean = false, editor: (EditText) -> Unit = {}) {
+    var draft by draftState
+    val colors = MaterialTheme.colorScheme
+    val messageSize = LocalAppearance.current.textSize.sp
+    AndroidView(factory = { context ->
+        EditText(context).apply {
+            background = null
+            if (memoryOnly) {
+                isSaveEnabled = false
+                importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                if (android.os.Build.VERSION.SDK_INT >= 30) importantForContentCapture = android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+            }
+            gravity = Gravity.CENTER_VERTICAL
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+            setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
+            maxLines = 6
+            addTextChangedListener(EditTextSuggestionsFix())
+            doAfterTextChanged {
+                val text = it.toString()
+                if (text != draft.body) draft = draft.withBody(text)
+            }
+        }
+    }, update = {
+        it.textSize = messageSize.value
+        if (it.hint != placeholder) it.hint = placeholder
+        if (it.isEnabled != enabled) it.isEnabled = enabled
+        it.setTextColor(colors.onSurface.toArgb())
+        it.setHintTextColor(colors.onSurfaceVariant.toArgb())
+        editor(it)
+        if (it.text.toString() != draft.body) it.replaceBody(draft.body)
+    }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
 }
 
 private fun EditText.replaceBody(value: String) {

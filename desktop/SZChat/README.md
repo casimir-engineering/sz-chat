@@ -19,6 +19,14 @@ From the root of this desktop checkout run
 - On Linux keep `out/szchat/szchat` and `out/szchat/szchat-helper` together. The executable uses installed Qt libraries and plugins.
 - For IDE builds configure the checkout with `-DSZCHAT_DESKTOP=ON`. The `SZChat` target compiles the app, and the default build places the helper beside it. The macOS native development bundle lives under `native/`. The build script deploys its dependencies into the final bundle.
 
+## Folders and assistants
+
+Choose **Folders** to name a folder, tick direct chats or groups and save. Use the list above Chats to switch folders. A chat can appear in more than one folder. Deleting a folder preserves the conversations.
+
+**Assistant** opens a local conversation. Choose an agent or create one. Enter an OpenRouter key for the current session and choose the model. Saved access starts empty. Grant individual chats, folders or all eligible chats until revoked, or select context for a single prompt. Titles, excerpts, folder names and previous turns can reveal private information. Check the selection before sending. The service and model provider receive what you share. Requests may incur charges.
+
+Review changes before applying. **Folders → Undo assistant changes** restores reversible folder and relay edits across agents while preserving later manual edits. Undo cannot retract provider requests or calls. The isolated Qt history test uses an offline model reply and a disposable Friends profile.
+
 ## Mac updates
 
 Open My profile and choose Check for updates. New build hints from Friends trigger a signed release check on GitHub. The Mac app follows the release tag and downloads the ZIP from that release. If GitHub is blocked or unavailable, the app can check the two built-in Friends mirrors and resume the same signed build there. It refuses redirects from mirrors. On launch and every minute it checks whether 24 hours have elapsed since the last successful check. Missed checks run when the Mac wakes. Downloads continue in the background while the app is open. A failed download can reuse complete 4 MiB ranges.

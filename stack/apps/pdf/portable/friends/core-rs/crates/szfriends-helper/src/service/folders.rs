@@ -1,0 +1,358 @@
+//! Per-profile conversation folders. No network or history subscription is
+//! involved, including when constructing an OpenRouter request.
+pub(super) mod agents;
+mod assistant;
+mod settings;
+
+use super::intents::Answer;
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashSet};
+use szfriends_core::{intents::IntentError, store::new_identifier};
+
+const KEY: &str = "szchat.folders.v1";
+type Result<T> = std::result::Result<T, IntentError>;
+
+fn invalid() -> IntentError {
+    IntentError::new("invalid_field")
+}
+fn internal<T>(_: T) -> IntentError {
+    IntentError::new("internal")
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct Folder {
+    id: String,
+    name: String,
+    chat_ids: BTreeSet<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Book {
+    revision: u64,
+    folders: Vec<Folder>,
+    // The state we'd have had without the assistant. Mirroring only manual
+    // changes here bounds undo space to one extra copy regardless of run count.
+    manual: Option<Vec<Folder>>,
+    undo_count: u64,
+    #[serde(default)]
+    originals: std::collections::BTreeMap<String, (Value, Value)>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Setting {
+        key: String,
+        value: String,
+        before: Value,
+        label: String,
+    },
+    Create {
+        name: String,
+        #[serde(default)]
+        chat_ids: Vec<String>,
+    },
+    Rename {
+        folder_id: String,
+        name: String,
+    },
+    Delete {
+        folder_id: String,
+    },
+    Add {
+        folder_id: String,
+        chat_ids: Vec<String>,
+    },
+    Remove {
+        folder_id: String,
+        chat_ids: Vec<String>,
+    },
+    Set {
+        folder_id: String,
+        chat_ids: Vec<String>,
+    },
+    Move {
+        folder_id: String,
+        index: usize,
+    },
+}
+
+fn name(text: &str) -> Result<String> {
+    let clean = text.trim();
+    if clean.is_empty() || clean.chars().count() > 80 || unsafe_text(text, false) {
+        return Err(invalid());
+    }
+    Ok(clean.to_owned())
+}
+
+fn unsafe_text(s: &str, multiline: bool) -> bool {
+    s.chars().any(|c| {
+        (c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t')))
+            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200b}'|'\u{feff}')
+    })
+}
+
+fn check_chats(conn: &Connection, ids: &[String], joined: bool) -> Result<()> {
+    let mut direct = conn
+        .prepare(if joined {
+            "SELECT 1 FROM friends WHERE conversation_id=?1 AND relation=2 AND key_change_pending=0"
+        } else {
+            "SELECT 1 FROM friends WHERE conversation_id=?1"
+        })
+        .map_err(internal)?;
+    let mut groups = if ids.iter().any(|id| id.starts_with("group:")) {
+        Some(
+            conn.prepare(if joined {
+                "SELECT 1 FROM group_members WHERE gid=?1 AND answer=1 AND conv IS NULL"
+            } else {
+                "SELECT 1 FROM group_threads WHERE gid=?1"
+            })
+            .map_err(|_| invalid())?,
+        )
+    } else {
+        None
+    };
+    let mut seen = HashSet::new();
+    for id in ids {
+        if id.is_empty() || id.len() > 256 || !seen.insert(id) {
+            return Err(invalid());
+        }
+        let exists = match id.strip_prefix("group:") {
+            Some(gid) => groups.as_mut().ok_or_else(invalid)?.exists([gid]),
+            None => direct.exists([id]),
+        };
+        if !exists.map_err(internal)? {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn position(items: &[Folder], id: &str) -> Result<usize> {
+    items.iter().position(|f| f.id == id).ok_or_else(invalid)
+}
+
+fn move_to(items: &mut Vec<Folder>, from: usize, to: usize) {
+    let folder = items.remove(from);
+    items.insert(to.min(items.len()), folder);
+}
+
+fn validate(items: &[Folder]) -> Result<()> {
+    let mut names = HashSet::new();
+    if items.len() > 1024 || items.iter().any(|f| !names.insert(f.name.to_lowercase())) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+// The user may reuse a name the agent freed. Keep the user-chosen name,
+// and restore any displaced original under an unambiguous alternate name.
+fn reserve(items: &mut [Folder], keep: &str, desired: &str) {
+    let Some(i) = items.iter().position(|f| f.id != keep && f.name.to_lowercase() == desired.to_lowercase()) else {
+        return;
+    };
+    let prefix: String = desired.chars().take(68).collect();
+    for n in 2.. {
+        let candidate = format!("{prefix} ({n})");
+        if !items.iter().any(|f| f.name.to_lowercase() == candidate.to_lowercase()) {
+            items[i].name = candidate;
+            break;
+        }
+    }
+}
+
+fn edit(
+    conn: &Connection,
+    folders: &mut Vec<Folder>,
+    mut manual: Option<&mut Vec<Folder>>,
+    action: &Action,
+) -> Result<()> {
+    use Action::*;
+    let id = match action {
+        Setting { .. } => return Ok(()),
+        Create { name: raw, chat_ids } => {
+            check_chats(conn, chat_ids, false)?;
+            let folder =
+                Folder { id: new_identifier(), name: name(raw)?, chat_ids: chat_ids.iter().cloned().collect() };
+            if let Some(base) = manual {
+                reserve(base, &folder.id, &folder.name);
+                base.push(folder.clone());
+            }
+            folders.push(folder);
+            return Ok(());
+        }
+        Rename { folder_id, .. }
+        | Delete { folder_id }
+        | Add { folder_id, .. }
+        | Remove { folder_id, .. }
+        | Set { folder_id, .. }
+        | Move { folder_id, .. } => folder_id,
+    };
+    let i = position(folders, id)?;
+    if matches!(action, Delete { .. }) {
+        folders.remove(i);
+        if let Some(base) = manual {
+            base.retain(|f| f.id != *id)
+        }
+        return Ok(());
+    }
+    if let Move { index, .. } = action {
+        if *index >= folders.len() {
+            return Err(invalid());
+        }
+        move_to(folders, i, *index);
+        if let Some(base) = manual {
+            if let Ok(from) = position(base, id) {
+                move_to(base, from, *index)
+            }
+        }
+        return Ok(());
+    }
+    let current = &mut folders[i];
+    let mut prior = None;
+    if let Some(base) = manual.as_mut() {
+        let j = match position(base, id) {
+            Ok(j) => j,
+            Err(_) => {
+                // A user has adopted a newly created folder. Preserve manual
+                // additions or renames, not the model's original memberships.
+                if matches!(action, Remove { .. }) {
+                    usize::MAX
+                } else {
+                    reserve(base, id, &current.name);
+                    base.push(Folder { id: id.clone(), name: current.name.clone(), chat_ids: BTreeSet::new() });
+                    base.len() - 1
+                }
+            }
+        };
+        if let Rename { name: raw, .. } = action {
+            reserve(base, id, &name(raw)?)
+        }
+        prior = base.get_mut(j);
+    }
+    match action {
+        Rename { name: raw, .. } => {
+            current.name = name(raw)?;
+            if let Some(f) = prior {
+                f.name = current.name.clone()
+            }
+        }
+        Add { chat_ids, .. } | Remove { chat_ids, .. } | Set { chat_ids, .. } => {
+            if !matches!(action, Remove { .. }) {
+                check_chats(conn, chat_ids, false)?
+            }
+            if chat_ids.is_empty() && !matches!(action, Set { .. }) {
+                return Err(invalid());
+            }
+            let replacement: BTreeSet<_> = chat_ids.iter().cloned().collect();
+            if let Some(f) = prior {
+                match action {
+                    Add { .. } => f.chat_ids.extend(replacement.iter().cloned()),
+                    Remove { .. } => f.chat_ids.retain(|id| !replacement.contains(id)),
+                    // An editor submits the entire selection. Only the changes
+                    // made by hand should survive an Undo All.
+                    _ => {
+                        f.chat_ids.extend(replacement.difference(&current.chat_ids).cloned());
+                        for id in current.chat_ids.difference(&replacement) {
+                            f.chat_ids.remove(id);
+                        }
+                    }
+                }
+            }
+            match action {
+                Add { .. } => current.chat_ids.extend(replacement),
+                Remove { .. } => current.chat_ids.retain(|id| !replacement.contains(id)),
+                _ => current.chat_ids = replacement,
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(())
+}
+
+impl Book {
+    fn snapshot(&self) -> Value {
+        json!({"revision":self.revision,"folders":self.folders,"can_undo":self.manual.is_some(),"undo_count":self.undo_count})
+    }
+    fn apply(&mut self, conn: &Connection, actions: &[Action], agent: bool, current: &Value) -> Result<Value> {
+        if actions.is_empty() || actions.len() > 512 {
+            return Err(invalid());
+        }
+        let before = self.folders.clone();
+        let prior = self.originals.clone();
+        let patch = settings::apply(self, current, actions, agent)?;
+        for action in actions {
+            if agent && matches!(action, Action::Move { .. } | Action::Set { .. }) {
+                return Err(invalid());
+            }
+            let manual = if agent { None } else { self.manual.as_mut() };
+            edit(conn, &mut self.folders, manual, action)?;
+        }
+        validate(&self.folders)?;
+        if agent && (before != self.folders || prior != self.originals) {
+            self.manual.get_or_insert(before);
+            self.undo_count += 1;
+        }
+        if self.manual.as_ref() == Some(&self.folders) && self.originals.is_empty() {
+            self.manual = None;
+            self.undo_count = 0
+        }
+        Ok(patch)
+    }
+}
+
+pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> Answer {
+    let conn = state.store.connection();
+    let tx = conn.unchecked_transaction().map_err(internal)?;
+    if matches!(kind, "assistant_agents" | "assistant_agent_save" | "assistant_agent_delete") {
+        return agents::manage(tx, &mut state.assistant_tickets, kind, request);
+    }
+    let raw: Option<String> =
+        tx.query_row("SELECT value FROM meta WHERE key=?1", [KEY], |row| row.get(0)).optional().map_err(internal)?;
+    let mut book: Book = match raw {
+        Some(data) => serde_json::from_str(&data).map_err(internal)?,
+        None => Book::default(),
+    };
+    if kind == "chat_folders" {
+        return Ok(book.snapshot());
+    }
+    if request["revision"].as_u64() != Some(book.revision) {
+        return Err(IntentError::new("conflict"));
+    }
+    let current = settings::current(state);
+    let patch = match kind {
+        "assistant_prepare" | "assistant_plan" => {
+            return state.assistant_tickets.prompt(&tx, book, kind, request, &current)
+        }
+        "chat_folders_apply" => {
+            let actions: Vec<Action> = serde_json::from_value(request["actions"].clone()).map_err(|_| invalid())?;
+            let agent = request["agent"].as_bool().ok_or_else(invalid)?;
+            if agent {
+                state.assistant_tickets.approve(&tx, request, book.revision)?;
+                if actions.is_empty() {
+                    return Ok(book.snapshot());
+                }
+            }
+            book.apply(&tx, &actions, agent, &current)?
+        }
+        "chat_folders_undo" => {
+            book.folders = book.manual.take().ok_or_else(|| IntentError::new("conflict"))?;
+            book.undo_count = 0;
+            settings::restore(&mut book, &current)
+        }
+        _ => return Err(invalid()),
+    };
+    let next = settings::save(&tx, state.mesh.settings, &patch)?;
+    book.revision += 1;
+    let data = serde_json::to_string(&book).map_err(internal)?;
+    if data.len() > 6 * 1024 * 1024 {
+        return Err(invalid());
+    }
+    tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", [KEY, &data]).map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    state.assistant_tickets = Default::default();
+    settings::refresh(state, next, &patch);
+    Ok(book.snapshot())
+}

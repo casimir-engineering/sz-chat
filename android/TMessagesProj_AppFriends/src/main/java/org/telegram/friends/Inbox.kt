@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -36,26 +35,44 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
+internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, settings: () -> Unit,
     addFriends: () -> Unit, accountRequests: () -> Unit,
+    store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
     groups: GroupFeed?, newGroup: () -> Unit, openGroup: (String, String?) -> Unit, open: (String, String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snapshot by FriendsHost.list.collectAsState()
     val data = snapshot.takeIf { ready }
-    var nearby by rememberSaveable { mutableStateOf(false) }
+    var nearby by store::nearby
     BackHandler(nearby) { nearby = false }
     val inbound = remember(data) { data?.entries("rows")?.count(::incomingRequest) ?: 0 }
     val history = rememberHistorySearch(data?.optJSONObject("footer")?.string("friends_id").orEmpty(),
         HistoryScope(), ready)
+    LaunchedEffect(store.search) {
+        store.search?.let { history.edit(it); store.search = null }
+    }
     val search = history.input
     val index = library.state
-    var archive by rememberSaveable { mutableStateOf(false) }
+    var archive by store::archive
     BackHandler(archive && search == null) { archive = false }
     var selected by remember { mutableStateOf<String?>(null) }
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
-    val rows = remember(combined, search, index, archive) { index.rows(combined, search, archive) }
+    val base = store.state
+    val folder = base?.named(store.tab).takeUnless { search != null || archive }
+    val rows = remember(combined, search, index, archive, folder) {
+        index.rows(combined, search, archive).filter { folder == null || chatRef(it) in folder.chats }
+    }
+    var picked by remember(store) { mutableStateOf(emptySet<String>()) }
+    val selectedRows = remember(picked, rows) { rows.filter { it.string("conversation_id") in picked } }
+    val localIds = selectedRows.mapTo(linkedSetOf()) { it.string("conversation_id") }
+    val refs = selectedRows.mapTo(linkedSetOf(), ::chatRef)
+    var showFolders by remember { mutableStateOf(false) }
+    BackHandler(localIds.isNotEmpty()) { picked = emptySet() }
+    if (showFolders && refs.isNotEmpty()) FolderSheet(store, refs,
+        { showFolders = false }, { showFolders = false; picked = emptySet() }) {
+        showFolders = false
+        folders(refs)
+    }
     val hidden = remember(combined, index) { index.rows(combined, null, true) }
     val selectedRow = rows.firstOrNull { it.string("conversation_id") == selected }
     if (selectedRow != null) {
@@ -63,7 +80,7 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
         val pinned = id in index.pins
         val archived = id in index.archived
         val marked = id in index.reminders
-        fun apply(next: ChatIndex) { library.update(next); selected = null }
+        fun apply(next: ChatIndex) { library.update(next); selected = null; picked = emptySet() }
         AlertDialog(onDismissRequest = { selected = null },
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text(selectedRow.string("title"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -81,6 +98,7 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                         ChatOption(R.drawable.msg_markread, "Mark as read") {
                             val group = selectedRow.string("group_id")
                             selected = null
+                            picked = emptySet()
                             scope.launch {
                                 try {
                                     if (!groups.markFromInbox(group, selectedRow.string("latest_history_id"))) return@launch
@@ -104,15 +122,52 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
     val count = data?.optJSONArray("join_requests")?.length() ?: 0
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            SearchHeader(history) {
+            if (localIds.isNotEmpty()) {
+                val allPinned = localIds.all { it in index.pins }
+                val allArchived = localIds.all { it in index.archived }
+                fun batch(next: ChatIndex) { library.update(next); picked = emptySet() }
+                Header(localIds.size.toString(), back = { picked = emptySet() }) {
+                    if (base != null) {
+                        TelegramButton(R.drawable.msg_addfolder, "Add to folder") { showFolders = true }
+                        TelegramButton(R.drawable.msg_bot, "Ask Assistant") { assistant(refs) }
+                    }
+                    if (localIds.size == 1) {
+                        TelegramButton(R.drawable.msg_settings, "Chat options") { selected = localIds.first() }
+                    } else {
+                        TelegramButton(if (allPinned) R.drawable.msg_unpin else R.drawable.msg_pin,
+                            if (allPinned) "Unpin" else "Pin to top", enabled = library.loaded) {
+                            batch(index.batch(localIds, pin = !allPinned))
+                        }
+                    }
+                    TelegramButton(if (allArchived) R.drawable.msg_unarchive else R.drawable.msg_archive,
+                        if (allArchived) "Unarchive" else "Archive", enabled = library.loaded) {
+                        batch(index.batch(localIds, archive = !allArchived))
+                    }
+                }
+            } else SearchHeader(history) {
                 Header(if (archive) "Archived Chats" else "SZ Chat", back = if (archive) ({ archive = false }) else null) {
                     if (!nearby) TelegramButton(R.drawable.msg_search, "Search chats") { history.edit("") }
                     TelegramButton(R.drawable.msg_addcontact, "Add friends", onClick = addFriends)
                     TelegramButton(R.drawable.msg_settings, "Settings", onClick = settings)
                 }
             }
-            if (search == null && !archive) {
-                InboxTabs(nearby, inbound) { nearby = it }
+            if (search == null && !archive && localIds.isEmpty()) {
+                val items = base?.items.orEmpty()
+                if (items.isEmpty()) InboxTabs(nearby, inbound) { nearby = it }
+                else {
+                    val tab = if (nearby) 1 else items.indexOfFirst { it.id == folder?.id }.let { if (it < 0) 0 else it + 2 }
+                    PrimaryScrollableTabRow(tab, edgePadding = 4.dp, containerColor = MaterialTheme.colorScheme.surface) {
+                        Tab(tab == 0, { nearby = false; store.tab = null }, text = { Text("Chats") }, selectedContentColor = nearbyInk())
+                        Tab(nearby, { nearby = true }, text = { Text(if (inbound > 0) "Nearby · $inbound" else "Nearby") },
+                            selectedContentColor = nearbyInk())
+                        items.forEach { item ->
+                            Tab(!nearby && folder?.id == item.id, { nearby = false; store.tab = item.id },
+                                selectedContentColor = nearbyInk(), text = {
+                                Text(item.name, Modifier.widthIn(max = 180.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            })
+                        }
+                    }
+                }
             }
             AnimatedContent(nearby, modifier = Modifier.weight(1f), transitionSpec = {
                 val direction = if (targetState) 1 else -1
@@ -127,7 +182,7 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                     }
                     if (groups?.failure == true) TextButton(onClick = { groups.revision++ }) { Text("Retry loading groups") }
                     library.warning?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-                    if (search == null && !archive && hidden.isNotEmpty()) {
+                    if (search == null && !archive && hidden.isNotEmpty() && folder == null && localIds.isEmpty()) {
                         Row(Modifier.fillMaxWidth().clickable { archive = true }.padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(46.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
@@ -152,9 +207,12 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                             Text(when {
                                 search != null -> "No matching chats"
                                 archive -> "No archived chats"
+                                folder != null -> "No chats in this folder"
                                 else -> empty?.string("title")?.takeIf { it.isNotBlank() } ?: "Start a conversation"
                             }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                            if (!archive && search == null) {
+                            if (folder != null) {
+                                TextButton({ folders(null) }) { Text("Edit folders") }
+                            } else if (!archive && search == null) {
                                 Text(empty?.string("body").orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 12.dp))
                                 Button(onClick = { nearby = true }) { Text("Find people nearby") }
@@ -165,8 +223,10 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                             val id = row.string("conversation_id")
                             DialogRow(row, pinned = id in index.pins, marked = id in index.reminders,
                                 draft = index.drafts[id], modifier = Modifier.animateItem(),
-                                options = { selected = id }) {
+                                checked = id in localIds,
+                                options = if (incomingRequest(row)) null else ({ picked = localIds.toggleChat(id) })) {
                                     when {
+                                        localIds.isNotEmpty() -> if (!incomingRequest(row)) picked = localIds.toggleChat(id)
                                         incomingRequest(row) -> {
                                             archive = false
                                             history.edit(null)
@@ -199,7 +259,7 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                 }
             }
         }
-        if (!archive && !nearby && search == null) Box(Modifier.align(Alignment.BottomEnd).padding(18.dp)) {
+        if (!archive && !nearby && search == null && localIds.isEmpty()) Box(Modifier.align(Alignment.BottomEnd).padding(18.dp)) {
             FloatingActionButton({ newChat = true }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary) {
                 Icon(painterResource(R.drawable.msg_edit), "New message")
             }
@@ -207,6 +267,10 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                 properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn),
                 modifier = Modifier.widthIn(min = 205.dp), shape = MaterialTheme.shapes.large,
                 containerColor = MaterialTheme.colorScheme.surface) {
+                if (base != null) {
+                    MenuAction(R.drawable.msg_bot, "Assistant") { newChat = false; assistant(emptySet()) }
+                    MenuAction(R.drawable.msg_addfolder, "New folder") { newChat = false; folders(emptySet()) }
+                }
                 if (groups != null) MenuAction(R.drawable.msg_groups_create, "New group") { newChat = false; newGroup() }
                 MenuAction(R.drawable.msg_location, "Nearby") { newChat = false; nearby = true }
                 MenuAction(R.drawable.msg_addcontact, "Add friends") { newChat = false; addFriends() }
@@ -232,14 +296,17 @@ private fun ChatOption(icon: Int, label: String, action: () -> Unit) {
 
 @Composable
 internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: Boolean = false, marked: Boolean = false,
-    draft: Draft? = null, options: (() -> Unit)? = null, open: () -> Unit) {
+    draft: Draft? = null, checked: Boolean = false, options: (() -> Unit)? = null, open: () -> Unit) {
     val tint = MaterialTheme.colorScheme.primary
     val interaction = if (options == null) Modifier.clickable(onClick = open) else
-        Modifier.combinedClickable(onClick = open, onLongClick = options, onLongClickLabel = "Chat options")
-    Row(modifier.fillMaxWidth().then(if (pinned) Modifier.background(tint.copy(alpha = 0.045f)) else Modifier)
+        Modifier.combinedClickable(onClick = open, onLongClick = options, onLongClickLabel = "Select chat")
+    Row(modifier.fillMaxWidth().then(if (checked) Modifier.background(tint.copy(alpha = .12f))
+        else if (pinned) Modifier.background(tint.copy(alpha = 0.045f)) else Modifier)
         .then(interaction).padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        if (row.string("kind") == "group") {
+        if (checked) Box(Modifier.size(54.dp).background(tint, CircleShape), Alignment.Center) {
+            Icon(painterResource(R.drawable.msg_check_s), "Selected", Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onPrimary)
+        } else if (row.string("kind") == "group") {
             Box(Modifier.size(54.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), Alignment.Center) {
                 Icon(painterResource(R.drawable.msg_groups), "Group", Modifier.size(29.dp),
                     tint = MaterialTheme.colorScheme.onPrimaryContainer)

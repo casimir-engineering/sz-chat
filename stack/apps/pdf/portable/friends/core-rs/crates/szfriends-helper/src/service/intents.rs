@@ -91,6 +91,15 @@ impl State {
         if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister") {
             return self.push_intent(connection, frame, reply);
         }
+        if matches!(kind.as_str(), "chat_folders" | "chat_folders_apply" | "chat_folders_undo" | "assistant_prepare" | "assistant_plan" | "assistant_agents" | "assistant_agent_save" | "assistant_agent_delete") {
+            if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
+                return reply.error("not_allowed", None, json!({}));
+            }
+            return match super::folders::handle(self, &kind, frame) {
+                Ok(snapshot) => reply.ok(snapshot),
+                Err(e) => reply.error(e.code, None, json!({})),
+            };
+        }
         if matches!(kind.as_str(), "set_mesh" | "relay_bitchat" | "message_info" | "mark_group_read") {
             let allowed = connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id));
             if !allowed { return reply.error("not_allowed", None, json!({})); }

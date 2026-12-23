@@ -1,0 +1,125 @@
+package org.telegram.friends
+
+import androidx.compose.runtime.*
+import app.shenzhen.friends.plugin.FriendsException
+import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Group drafts have a different namespace on Android. Never infer a group from its display name.
+internal fun chatRef(row: JSONObject): String {
+    val key = row.string("conversation_id")
+    return if (row.string("kind") == "group") {
+        val id = row.string("group_id")
+        require(validGroupId(id) && key == groupKey(id))
+        "group:$id"
+    } else key.also { require(it.isNotBlank() && !it.startsWith("group:") && !it.startsWith("group/")) }
+}
+
+internal fun localChatId(ref: String): String =
+    if (ref.startsWith("group:")) groupKey(ref.removePrefix("group:")) else ref
+
+internal fun chatDirectory(inbox: JSONObject?, groups: JSONObject?): Map<String, JSONObject> =
+    dialogs(inboxWithGroups(inbox, groups), null).filterNot(::incomingRequest)
+        .mapNotNull { row -> runCatching { chatRef(row) to row }.getOrNull() }.toMap()
+
+internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>)
+internal data class Folders(val revision: Long, val items: List<ChatFolder>, val canUndo: Boolean) {
+    fun named(id: String?) = items.find { it.id == id }
+    fun request(actions: List<JSONObject>, agent: Boolean) = JSONObject()
+        .put("revision", revision).put("actions", JSONArray(actions)).put("agent", agent)
+
+    companion object {
+        fun read(data: JSONObject): Folders {
+            val items = data.entries("folders").map {
+                ChatFolder(it.getString("id"), it.getString("name"), it.strings("chat_ids").toSet())
+            }
+            return Folders(data.getLong("revision"), items, data.getBoolean("can_undo"))
+        }
+    }
+}
+
+internal fun JSONObject.strings(field: String): List<String> {
+    val array = getJSONArray(field)
+    return List(array.length()) { array.getString(it) }
+}
+
+internal fun folderAction(op: String, id: String? = null, chats: Collection<String>? = null,
+                          name: String? = null, index: Int? = null) = JSONObject().put("op", op).apply {
+    id?.let { put("folder_id", it) }
+    chats?.let { put("chat_ids", JSONArray(it)) }
+    name?.let { put("name", it.trim()) }
+    index?.let { put("index", it) }
+}
+
+internal fun editFolder(folder: ChatFolder?, name: String, chats: Set<String>): List<JSONObject> = buildList {
+    require(validGroupTitle(name))
+    if (folder == null) add(folderAction("create", name = name, chats = chats))
+    else {
+        if (folder.name != name.trim()) add(folderAction("rename", folder.id, name = name))
+        if (folder.chats != chats) add(folderAction("set", folder.id, chats))
+    }
+}
+
+internal fun Set<String>.toggleChat(key: String) = if (key in this) this - key else this + key
+
+internal fun ChatIndex.batch(ids: Set<String>, pin: Boolean? = null, archive: Boolean? = null): ChatIndex = copy(
+    pins = when (pin) {
+        true -> (ids - pins.toSet()).toList() + pins
+        false -> pins.filterNot { it in ids }
+        null -> pins
+    },
+    archived = when (archive) {
+        true -> archived + ids
+        false -> archived - ids
+        null -> archived
+    },
+)
+
+// The owner is the activity, not a screen. Finish approved operations through transitions
+// and refresh before retrying an out-of-date edit.
+internal class FolderStore(val account: String, private val dispatch: suspend (String, JSONObject) -> JSONObject = { op, request ->
+    require(account.isNotBlank() && FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") == account)
+    FriendsHost.call(op, request)
+}) {
+    var state by mutableStateOf<Folders?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var failure by mutableStateOf<String?>(null)
+        private set
+    var tab by mutableStateOf<String?>(null)
+    var search by mutableStateOf<String?>(null)
+    var nearby by mutableStateOf(false)
+    var archive by mutableStateOf(false)
+
+    private suspend fun request(kind: String, fields: JSONObject): Boolean {
+        if (busy) return false
+        busy = true
+        failure = null
+        try {
+            state = Folders.read(dispatch(kind, fields))
+            if (state?.named(tab) == null) tab = null
+            return true
+        } catch (_: TimeoutCancellationException) {
+            failure = "Check your folders before trying again."
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            val stale = (e as? FriendsException)?.code == "conflict"
+            failure = if (stale) "Folders changed. Review your selection again." else "Couldn’t update folders. Try again."
+            if (stale) try { state = Folders.read(dispatch("chat_folders", JSONObject())) }
+            catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { }
+        } finally { busy = false }
+        return false
+    }
+
+    suspend fun load() = request("chat_folders", JSONObject())
+    suspend fun apply(base: Folders, actions: List<JSONObject>): Boolean =
+        request("chat_folders_apply", base.request(actions, agent = false))
+    suspend fun approve(plan: Proposal) = request("chat_folders_apply", plan.approval())
+    suspend fun undo(base: Folders) =
+        request("chat_folders_undo", JSONObject().put("revision", base.revision))
+}

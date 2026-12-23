@@ -22,6 +22,7 @@ internal data class ChatIndex(
     val archived: Set<String> = emptySet(),
     val reminders: Set<String> = emptySet(),
     val drafts: Map<String, Draft> = emptyMap(),
+    val assistantEdits: List<AssistantEdit> = emptyList(),
 ) {
     fun pin(id: String) = copy(pins = if (id in pins) pins - id else listOf(id) + pins)
     fun archive(id: String) = copy(archived = if (id in archived) archived - id else archived + id)
@@ -51,6 +52,7 @@ internal data class ChatIndex(
         }
         return JSONObject().put("version", 1).put("pins", JSONArray(pins))
             .put("archive", JSONArray(archived)).put("unread", JSONArray(reminders))
+            .put("assistant_undo", JSONArray(assistantEdits.map { it.encode() }))
             .put("drafts", draftRows).toString().toByteArray()
     }
 
@@ -75,7 +77,8 @@ internal data class ChatIndex(
                 val draft = read(row, pending).recover()
                 if (!draft.blank || draft.pending.isNotEmpty()) drafts[row.getString("id")] = draft
             }
-            return ChatIndex(strings(json,"pins"), strings(json,"archive").toSet(), strings(json,"unread").toSet(), drafts)
+            return ChatIndex(strings(json,"pins"), strings(json,"archive").toSet(), strings(json,"unread").toSet(), drafts,
+                json.entries("assistant_undo").map(AssistantEdit::decode))
         }
     }
 }
@@ -136,6 +139,7 @@ internal class ChatLibrary(val vault: ChatVault) {
         private set
     var warning by mutableStateOf<String?>(null)
         private set
+    val allowsAssistantEdits get() = loaded && writable && warning == null
     private var writable = true
     private var save: Job? = null
     private var dirty = false

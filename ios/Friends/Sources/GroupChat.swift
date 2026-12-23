@@ -101,7 +101,7 @@ enum GroupChat {
         let active = data.text("state") == "active"
         let subtitle = reason(data.text("unavailable_reason"))
             ?? (active && !data.text("preview").isEmpty ? data.text("preview") : status(data))
-        return ["conversation_id":id, "title":data.text("title"), "subtitle":subtitle, "group_summary":status(data),
+        return ["conversation_id":id, "title":data.text("title"), "group_state":data.text("state"), "subtitle":subtitle, "group_summary":status(data),
                 "unread":data.text("state") == "invited" || data.flag("unread"),
                 "unread_count":max(0, data["unread_count"] as? Int ?? 0),
                 "latest_history_id":data.text("latest_history_id"), "time_label":time(data["updated_at"], includeDate:true)]

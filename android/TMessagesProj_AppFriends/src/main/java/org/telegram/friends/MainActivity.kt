@@ -113,6 +113,8 @@ class MainActivity : ComponentActivity() {
 private sealed interface Page {
     data object Chats : Page
     data object Settings : Page
+    data class Folders(val account: String, val from: Page, val initial: Set<String>? = null) : Page
+    data class Assistant(val from: Page) : Page
     data object Profile : Page
     data class Devices(val from: Page) : Page
     data object Notifications : Page
@@ -157,10 +159,53 @@ private fun MessengerScreens() {
     val ready by FriendsHost.ready.collectAsState()
     WarmConversations(ready)
     val groupList = groups(ready, account)
+    val folders = remember(account) { FolderStore(account) }
+    val assistant = remember(account) { AssistantSession(account) }
+    DisposableEffect(assistant) { onDispose { assistant.reset() } }
+    val directory = remember(list, groupList?.data) { chatDirectory(list, groupList?.data) }
+    val supportsFolders = ready && account.isNotBlank() && "chat.folders" in FriendsHost.helperCapabilities()
+    LaunchedEffect(folders, supportsFolders) { if (supportsFolders) folders.load() }
+    LaunchedEffect(assistant, supportsFolders) { if (supportsFolders) assistant.load() }
+    fun launchAssistant(from: Page, selection: Set<String>) {
+        assistant.clearContext()
+        assistant.initial = selection
+        page = Page.Assistant(from)
+    }
+    fun navigate(control: Control) {
+        val destination = when (control.tool) {
+            Tool.SETTINGS -> Page.Settings
+            Tool.PROFILE -> Page.Profile
+            Tool.NOTIFICATIONS, Tool.CALLS -> Page.Notifications
+            Tool.STORAGE -> Page.Storage
+            Tool.DEVICES -> Page.Devices(Page.Settings)
+            Tool.UPDATES -> Page.Updates
+            Tool.APPEARANCE -> Page.Appearance
+            Tool.CITIES -> Page.Cities
+            Tool.RELAY -> Page.Mesh
+            Tool.ADD_FRIENDS -> Page.AddFriends
+            Tool.NEW_GROUP -> Page.NewGroup(account)
+            Tool.FOLDERS -> Page.Folders(account, Page.Chats)
+            Tool.CHAT, Tool.CALL -> {
+                val ref = control.chats.single()
+                if (ref !in directory) return
+                if (ref.startsWith("group:")) Page.Group(account, ref.removePrefix("group:")) else Page.Chat(ref)
+            }
+            Tool.CHATS, Tool.ARCHIVED, Tool.SEARCH, Tool.NEARBY -> {
+                folders.archive = control.tool == Tool.ARCHIVED
+                folders.tab = null
+                folders.nearby = control.tool == Tool.NEARBY
+                folders.search = control.value.takeIf { control.tool == Tool.SEARCH }
+                Page.Chats
+            }
+            else -> return
+        }
+        page = destination
+    }
     LaunchedEffect(page, account) {
         val current = page
         if ((current is Page.Group && current.account != account) ||
             (current is Page.NewGroup && current.account != account) ||
+            (current is Page.Folders && current.account != account) ||
             (current is Page.Details && current.account != account)) page = Page.Chats
     }
     val target by MessageNotifications.target.collectAsState()
@@ -231,6 +276,8 @@ private fun MessengerScreens() {
         when (val current = page) {
             is Page.Details -> page = current.chat
             is Page.Devices -> page = current.from
+            is Page.Assistant -> { dismissInput(); page = current.from }
+            is Page.Folders -> { dismissInput(); page = current.from }
             Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Mesh -> page = Page.Settings
             Page.Cities -> page = Page.Appearance
             else -> home()
@@ -249,6 +296,8 @@ private fun MessengerScreens() {
                 val back = targetState == Page.Chats || initialState == Page.Cities ||
                     (initialState is Page.Details && targetState is Page.Chat) ||
                     (targetState == (initialState as? Page.Devices)?.from) ||
+                    (targetState == (initialState as? Page.Folders)?.from) ||
+                    (targetState == (initialState as? Page.Assistant)?.from) ||
                     (initialState != Page.Chats && targetState == Page.Settings)
                 val direction = if (back) -1 else 1
                 val easing = androidx.compose.animation.core.Easing { CubicBezierInterpolator.EASE_OUT.getInterpolation(it) }
@@ -258,16 +307,25 @@ private fun MessengerScreens() {
             }, label = "Navigation") { current ->
                 when (current) {
                     Page.Chats -> holder.SaveableStateProvider("inbox") {
-                        Inbox(ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
+                        Inbox(list, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
+                            folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, { page = Page.NewGroup(account) }, { id, target -> page = Page.Group(account, id, target) }) {
                             id, highlight -> page = Page.Chat(id, highlight)
+                        }
+                    }
+                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back) }
+                    is Page.Assistant -> key(account) {
+                        AssistantChat(assistant, folders, library, remember(directory) { accessibleChats(directory) }, groupList != null, back) {
+                            dismissInput()
+                            navigate(it)
                         }
                     }
                     Page.AddFriends -> key(account) { AddFriends(account, ready, home) }
                     Page.Settings -> holder.SaveableStateProvider("settings") {
                         ChatSettings(home, { page = Page.Profile }, { page = Page.Appearance },
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
-                            { page = Page.Storage }, { page = Page.Mesh }, settingsData)
+                            { page = Page.Storage }, { page = Page.Mesh }, settingsData,
+                            { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) })
                     }
                     Page.Profile -> key(account) { NativeProfile(profileData, back) { page = Page.Devices(current) } }
                     is Page.Devices -> NativeDevices(profileData, settingsData, back)

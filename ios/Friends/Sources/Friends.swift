@@ -13,6 +13,14 @@ final class Friends: ObservableObject {
     @Published var supportsGroupCalls = false
     @Published var supportsGroupMedia = false
     @Published var supportsGroups = false
+    @Published var supportsFolders = false
+    @Published var folderBook: FolderBook?
+    @Published var editingFolders = false
+    let assistant = AssistantSession()
+    var folderAccount: String { device }
+    var choices: [ChatChoice] { ChatChoice.available(groupRows + list.rows("rows")) }
+    var canUndoAssistant: Bool { folderBook?.canUndo == true || local.assistantUndo != nil }
+
     @Published var supportsMesh = false
     @Published var supportsGroupSearch = false
     @Published var supportsOwnerGroups = false
@@ -156,6 +164,10 @@ final class Friends: ObservableObject {
         guard device != next else { return }
         flush()
         device = next
+        assistant.disconnect()
+        folderBook = nil
+        editingFolders = false
+        if !next.isEmpty && supportsFolders { refreshFolders(); assistant.refresh(core:self) }
         vault = nil
         local = ChatState()
         guard !next.isEmpty else { return }
@@ -254,10 +266,11 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
+            supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
             canSetFocus = (frame["capabilities"] as? [String] ?? []).contains("notifications")
@@ -283,6 +296,7 @@ final class Friends: ObservableObject {
             ready = false
             savingRelay = false
             supportsMesh = false
+            supportsFolders = false
             reconcileRelay()
             supportsPushWake = false
             conversation = nil

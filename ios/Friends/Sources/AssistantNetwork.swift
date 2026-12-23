@@ -1,0 +1,75 @@
+import Foundation
+
+/// No redirects, persistent caches, cookies or shared URL credentials.
+private final class RouterDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+enum AssistantNetwork {
+    enum Failure: Error {
+        case invalidKey, refused, invalidReply, offline
+
+        var text: String {
+            switch self {
+            case .invalidKey: return "Check your OpenRouter key."
+            case .refused: return "OpenRouter couldn’t run this model with the required privacy settings. Check your model and credits."
+            case .invalidReply: return "The reply was incomplete or invalid. Nothing changed."
+            case .offline: return "Couldn’t reach OpenRouter. Check your connection."
+            }
+        }
+    }
+
+    static func request(body: JSON, key: String) throws -> URLRequest {
+        guard (1...512).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw Failure.invalidKey
+        }
+        let provider = body.object("provider")
+        guard provider.text("data_collection") == "deny", provider.flag("zdr"), provider.flag("require_parameters"),
+              body.object("response_format").text("type") == "json_schema", body["stream"] as? Bool == false,
+              !body.rows("messages").isEmpty, !body.text("model").isEmpty,
+              let encoded = try? JSONSerialization.data(withJSONObject:body,options:.withoutEscapingSlashes),
+              encoded.count <= 262144 else { throw Failure.refused }
+        var request = URLRequest(url:URL(string:"https://openrouter.ai/api/v1/chat/completions")!,
+                                 cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:60)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField:"Content-Type")
+        request.setValue("Bearer " + key, forHTTPHeaderField:"Authorization")
+        request.httpShouldHandleCookies = false
+        request.httpBody = encoded
+        return request
+    }
+
+    static func parse(_ data: Data) throws -> String {
+        guard let envelope = try? JSONSerialization.jsonObject(with:data) as? JSON,
+              let first = envelope.rows("choices").first, first.text("finish_reason") == "stop",
+              let content = first.object("message")["content"] as? String, !content.isEmpty,
+              content.unicodeScalars.count <= 131072 else { throw Failure.invalidReply }
+        return content
+    }
+
+    static func send(body: JSON, key: String) async throws -> String {
+        let request = try request(body:body,key:key)
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 90
+        let session = URLSession(configuration:config,delegate:RouterDelegate(),delegateQueue:nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes,response) = try await session.bytes(for:request)
+        guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.refused }
+        if http.statusCode == 401 { throw Failure.invalidKey }
+        guard http.statusCode == 200, http.expectedContentLength <= 1048576 else { throw Failure.refused }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 1048576 else { throw Failure.invalidReply }
+            data.append(byte)
+        }
+        return try parse(data)
+    }
+}

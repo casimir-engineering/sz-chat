@@ -93,7 +93,7 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
         val unread = if (state == "active") group.optInt("unread_count").coerceAtLeast(0) else 0
         val preview = if (state == "active") group.string("preview") else ""
         rows.put(JSONObject().put("conversation_id", groupKey(id)).put("kind", "group")
-            .put("group_id", id).put("title", group.string("title"))
+            .put("group_id", id).put("group_state", state).put("title", group.string("title"))
             .put("subtitle", if (groupUnavailable(group)) GROUP_DEVICE_NOTICE else preview.ifBlank { groupState(group) })
             .put("latest_history_id", group.string("latest_history_id"))
             .put("unread_count", unread).put("unread", state == "invited" || unread > 0).put("time_label", groupTime(group.optLong("updated_at"))))

@@ -38,6 +38,7 @@ struct Messenger: App {
                 PushWake.shared.focus(phase == .active)
                 if phase == .inactive { core.flush() }
                 if phase == .active {
+                    AppUpdates.shared.check()
                     FriendsNotifications.shared.report()
                     PrivateNotifications.shared.deliver()
                 }
@@ -77,6 +78,13 @@ struct ChatList: View {
     @EnvironmentObject var core: Friends
     @State private var query = ""
     @State private var showArchive = false
+    @State private var currentFolder: String?
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
+    @State private var editor: FolderEdit?
+    @State private var assistantChats: [String]?
+    @State private var manage = false
+    private var chosen: ChatFolder? { core.folderBook?.folder(currentFolder) }
     @StateObject private var history = HistorySearchModel()
 
     private var archivedCount: Int {
@@ -84,8 +92,10 @@ struct ChatList: View {
     }
 
     private var rows: [ChatRow] {
+        let ids = chosen?.ids
         let visible = allRows.filter {
-            query.isEmpty || $0.text("title").localizedCaseInsensitiveContains(query) ||
+            guard ids?.contains($0.text("conversation_id")) ?? true else { return false }
+            return query.isEmpty || $0.text("title").localizedCaseInsensitiveContains(query) ||
                 $0.text("subtitle").localizedCaseInsensitiveContains(query)
         }
         let byID = Dictionary(visible.map { ($0.text("conversation_id"), $0) }, uniquingKeysWith: { first, _ in first })
@@ -95,7 +105,7 @@ struct ChatList: View {
 
     var body: some View {
         List {
-            ForEach(core.list.rows("join_requests").indices, id: \.self) { i in
+            ForEach((selecting || chosen != nil ? [] : core.list.rows("join_requests")).indices, id: \.self) { i in
                 let item = core.list.rows("join_requests")[i]
                 VStack(alignment: .leading, spacing: 8) {
                     Text(item.text("title")).bold()
@@ -107,81 +117,65 @@ struct ChatList: View {
                     Actions(item: item, key: "join_id")
                 }
             }
-            if showArchive || archivedCount > 0 {
+            if !selecting && (showArchive || archivedCount > 0) {
                 Button { showArchive.toggle() } label: {
                     Label(showArchive ? "All chats" : "Archived (\(archivedCount))",
                           systemImage: showArchive ? "bubble.left.and.bubble.right" : "archivebox")
                 }
             }
             ForEach(rows) { entry in
-                let row = entry.data
-                let pinned = core.local.pinned.contains(entry.id)
-                let draft = core.local.drafts[entry.id]
-                NavigationLink(value: ChatDestination(conversation: entry.id)) {
-                    HStack(spacing: 12) {
-                        Avatar(row: row)
-                        VStack(alignment: .leading, spacing: 4) {
+                if selecting {
+                    if entry.id != "you", !entry.data.flag("blocked") {
+                        Button {
+                            if !selected.insert(entry.id).inserted { selected.remove(entry.id) }
+                        } label: {
                             HStack {
-                                Text(row.text("title")).font(.headline).lineLimit(1)
-                                Spacer()
-                                if pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
-                                Text(row.text("time_label")).font(.caption).foregroundStyle(.secondary)
-                            }
-                            HStack {
-                                if let draft {
-                                    Text(verbatim: "Draft · " + (draft.body.isEmpty ? draft.quote : draft.body))
-                                        .foregroundStyle(.orange).lineLimit(2).font(.subheadline)
-                                } else {
-                                    Text(row.text("subtitle")).foregroundStyle(.secondary).lineLimit(2).font(.subheadline)
-                                }
-                                Spacer()
-                                RouteBadge(row.object("route"))
-                                if let unread = row["unread_count"] as? Int, unread > 0 {
-                                    Text(unread > 999 ? "999+" : String(unread))
-                                        .font(.caption.bold().monospacedDigit()).fixedSize()
-                                        .foregroundStyle(.white).padding(.horizontal, 6)
-                                        .frame(minWidth: 21, minHeight: 21)
-                                        .background(.tint, in: Capsule())
-                                        .accessibilityLabel("\(unread) unread")
-                                } else if row.flag("unread") {
-                                    Circle().fill(.tint).frame(width: 10, height: 10).accessibilityLabel("Unread")
-                                }
-                            }
-                        }
+                                Image(systemName:selected.contains(entry.id) ? "checkmark.circle.fill" : "circle")
+                                    .font(.title2).foregroundStyle(selected.contains(entry.id) ? Color.accentColor : .secondary)
+                                chatRow(entry).foregroundStyle(.primary)
+                            }.contentShape(Rectangle())
+                        }.accessibilityAddTraits(selected.contains(entry.id) ? .isSelected : [])
                     }
-                }
-                .listRowBackground(Color.clear)
-                .swipeActions(edge: .leading) {
-                    Button {
-                        if showArchive && archivedCount == 1 { showArchive = false }
-                        core.edit { $0.togglePin(entry.id) }
-                    } label: {
-                        Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-                    }.tint(.orange)
-                }
-                .swipeActions(edge: .trailing) {
-                    Button {
-                        if showArchive && archivedCount == 1 { showArchive = false }
-                        core.edit { $0.toggleArchive(entry.id) }
-                    } label: {
-                        Label(showArchive ? "Unarchive" : "Archive", systemImage: "archivebox")
-                    }.tint(.blue)
-                }
+                } else { link(entry) }
             }
-            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, core.ready {
+            if !selecting, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, core.ready {
                 Section("Messages") {
-                    HistoryResults(model: history, archivedOnly: showArchive)
+                    HistoryResults(model: history, archivedOnly: showArchive, folderIDs: chosen?.ids)
                 }
             }
         }
-        .task(id: query) { await history.update(query, in: nil, core: core) }
+        .task(id: query) { if !selecting { await history.update(query, in: nil, core: core) } }
+        .safeAreaInset(edge:.top, spacing:0) {
+            if !showArchive, !selecting, let book = core.folderBook, !book.folders.isEmpty {
+                FolderTabs(folders:book.folders,selected:$currentFolder)
+            }
+        }
+        .safeAreaInset(edge:.bottom) {
+            if selecting { selectionBar }
+        }
+        .onChange(of:core.folderBook) { _,next in
+            if next?.folder(currentFolder) == nil { currentFolder = nil }
+        }
+        .onChange(of:core.folderAccount) { _,_ in
+            finishSelection()
+            currentFolder = nil
+            assistantChats = nil
+        }
         .onChange(of: core.ready) { _, ready in if !ready { query = "" } }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Wallpaper(chat: false).ignoresSafeArea())
         .overlay {
             if !core.ready { ProgressView().accessibilityLabel("Starting SZ Chat") }
-            else if rows.isEmpty && archivedCount == 0 && !showArchive && core.list.rows("join_requests").isEmpty {
+            else if let folder = chosen, rows.isEmpty && query.isEmpty && !showArchive && !selecting {
+                ContentUnavailableView {
+                    Label("No chats here",systemImage:"folder")
+                } actions: {
+                    Button("Edit folder") {
+                        if let book = core.folderBook { editor = FolderEdit(book:book,folder:folder,selected:folder.ids) }
+                    }
+                }
+            } else if !selecting && rows.isEmpty && archivedCount == 0 && !showArchive && core.list.rows("join_requests").isEmpty {
                 if query.isEmpty {
                     ContentUnavailableView {
                         Label("Start a conversation", systemImage: "bubble.left.and.bubble.right")
@@ -196,19 +190,142 @@ struct ChatList: View {
         }
         .sheet(isPresented:$creating) { NewGroup(open:open) }
         .searchable(text: $query)
-        .navigationTitle(showArchive ? "Archived" : "Chats")
+        .sheet(item:$editor) { FolderEditor(edit:$0) }
+        .navigationDestination(isPresented:$manage) { FolderManager() }
+        .navigationDestination(item:$assistantChats) { AssistantChat(session:core.assistant,selected:Set($0)) }
+        .navigationBarTitleDisplayMode((core.folderBook?.folders.isEmpty == false && !showArchive) ? .inline : .large)
+        .navigationTitle(selecting ? "\(selected.count) selected" : showArchive ? "Archived" : "Chats")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                NavigationLink { Profile() } label: { Label("Settings", systemImage: "gearshape") }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if core.supportsGroups {
-                    Button { creating = true } label: { Label("New group", systemImage:"person.3") }
+            ToolbarItemGroup(placement:.topBarLeading) {
+                if selecting { Button("Cancel") { finishSelection() } }
+                else {
+                    NavigationLink { Profile() } label: { Label("Settings",systemImage:"gearshape") }
+                    if core.supportsFolders {
+                        Menu {
+                            Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle") }
+                            Button { manage = true } label: { Label("Chat folders",systemImage:"folder") }
+                        } label: { Text("Edit") }
+                    }
                 }
-                NavigationLink { AddFriend() } label: { Label("Add friends", systemImage: "person.badge.plus") }
+            }
+            ToolbarItemGroup(placement:.topBarTrailing) {
+                if selecting {
+                    Button("Select shown") {
+                        selected.formUnion(rows.filter { $0.id != "you" && !$0.data.flag("blocked") }.map(\.id))
+                    }
+                } else {
+                    if core.supportsFolders {
+                        Button { assistantChats = [] } label: { Label("Assistant",systemImage:"sparkles") }
+                    }
+                    if core.supportsGroups {
+                        Button { creating = true } label: { Label("New group",systemImage:"person.3") }
+                    }
+                    NavigationLink { AddFriend() } label: { Label("Add friends",systemImage:"person.badge.plus") }
+                }
             }
         }
     }
+
+    private func finishSelection() {
+        selecting = false
+        selected.removeAll()
+        query = ""
+    }
+
+    private var selectionBar: some View {
+        HStack {
+            if let book = core.folderBook {
+                Menu {
+                    Button("New folder") { editor = FolderEdit(book:book, selected:selected); finishSelection() }
+                    ForEach(book.folders) { folder in
+                        Button(folder.name) {
+                            core.updateFolders(book, actions:[["op":"add","folder_id":folder.id,"chat_ids":selected.sorted()]]) { error in
+                                if let error { core.notice = error }
+                                else { currentFolder = folder.id; showArchive = false; finishSelection() }
+                            }
+                        }
+                    }
+                } label: { Label("Add to folder",systemImage:"folder.badge.plus") }
+            }
+            Spacer()
+            Button {
+                assistantChats = selected.sorted()
+                finishSelection()
+            } label: { Label("Assistant",systemImage:"sparkles") }
+        }.disabled(selected.isEmpty || core.editingFolders).padding().background(.bar)
+    }
+
+    private func chatRow(_ entry: ChatRow) -> some View {
+        let row = entry.data
+        let pinned = core.local.pinned.contains(entry.id)
+        let draft = core.local.drafts[entry.id]
+        return HStack(spacing: 12) {
+            Avatar(row: row)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(row.text("title")).font(.headline).lineLimit(1)
+                    Spacer()
+                    if pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
+                    Text(row.text("time_label")).font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    if let draft {
+                        Text(verbatim: "Draft · " + (draft.body.isEmpty ? draft.quote : draft.body))
+                            .foregroundStyle(.orange).lineLimit(2).font(.subheadline)
+                    } else {
+                        Text(row.text("subtitle")).foregroundStyle(.secondary).lineLimit(2).font(.subheadline)
+                    }
+                    Spacer()
+                    RouteBadge(row.object("route"))
+                    if let unread = row["unread_count"] as? Int, unread > 0 {
+                        Text(unread > 999 ? "999+" : String(unread))
+                            .font(.caption.bold().monospacedDigit()).fixedSize()
+                            .foregroundStyle(.white).padding(.horizontal, 6)
+                            .frame(minWidth: 21, minHeight: 21)
+                            .background(.tint, in: Capsule())
+                            .accessibilityLabel("\(unread) unread")
+                    } else if row.flag("unread") {
+                        Circle().fill(.tint).frame(width: 10, height: 10).accessibilityLabel("Unread")
+                    }
+                }
+            }
+        }
+    }
+
+    private func link(_ entry: ChatRow) -> some View {
+        let pinned = core.local.pinned.contains(entry.id)
+        return NavigationLink(value: ChatDestination(conversation:entry.id)) { chatRow(entry) }
+            .contextMenu {
+                if core.supportsFolders, entry.id != "you", !entry.data.flag("blocked") {
+                    Button { selected = [entry.id]; selecting = true } label: {
+                        Label("Select chats",systemImage:"checkmark.circle")
+                    }
+                    if let book = core.folderBook {
+                        Button { editor = FolderEdit(book:book,selected:[entry.id]) } label: {
+                            Label("New folder",systemImage:"folder.badge.plus")
+                        }
+                    }
+                }
+            }
+            .listRowBackground(Color.clear)
+            .swipeActions(edge: .leading) {
+                Button {
+                    if showArchive && archivedCount == 1 { showArchive = false }
+                    core.edit { $0.togglePin(entry.id) }
+                } label: {
+                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                }.tint(.orange)
+            }
+            .swipeActions(edge: .trailing) {
+                Button {
+                    if showArchive && archivedCount == 1 { showArchive = false }
+                    core.edit { $0.toggleArchive(entry.id) }
+                } label: {
+                    Label(showArchive ? "Unarchive" : "Archive", systemImage: "archivebox")
+                }.tint(.blue)
+            }
+    }
+
 }
 
 struct Profile: View {
@@ -241,7 +358,12 @@ struct Profile: View {
             }
             Section {
                 NavigationLink { LinkedDevices() } label: { Label("Devices", systemImage: "iphone.and.arrow.forward") }
+                if core.supportsFolders {
+                    NavigationLink { FolderManager() } label: { Label("Chat folders",systemImage:"folder") }
+                    NavigationLink { AssistantChat(session:core.assistant) } label: { Label("Assistant",systemImage:"sparkles") }
+                }
                 NavigationLink { AppearancePane() } label: { Label("Appearance", systemImage: "paintpalette.fill") }
+                AppUpdateRow()
                 NavigationLink { NotificationsSettings() } label: { Label("Notifications and sounds", systemImage: "bell.badge") }
                 if core.supportsMesh, !core.settings.object("mesh").isEmpty {
                     NavigationLink { RelaySettings() } label: {

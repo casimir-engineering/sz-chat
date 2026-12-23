@@ -33,6 +33,7 @@ struct ChatState: Codable, Equatable {
     var drafts: [String: Draft] = [:]
     var pinned: Set<String> = []
     var archived: Set<String> = []
+    var assistantUndo: AssistantUndo?
 
     mutating func update(_ draft: Draft, in id: String) {
         if draft.body.isEmpty && draft.quote.isEmpty { drafts.removeValue(forKey: id) }

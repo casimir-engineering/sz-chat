@@ -123,6 +123,45 @@ and QR samples. It uses temporary files and leaves the camera closed.
 - The microphone records an AAC voice attachment after a permission prompt. Stop, preview, attach and send separately. A recording stops if the app loses focus. Attachments stay in app-private storage. Physical microphone capture has not been tested.
 - The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. Opening Nearby can prompt for discovery access.
 
+## Chat folders and Assistant
+
+Hold a conversation, tap more friends or groups, then choose **Add to folder**.
+**Settings → Chat folders** lets you rename, reorder and delete folders on this
+device. Deleting a folder keeps its chats. Use the tabs above the inbox to switch
+folders. A chat can appear in more than one.
+
+Open **New message → Assistant** or select chats and tap **Ask Assistant**.
+Tap **Choose agent** to create, rename, switch or delete an agent. Each agent has
+a model and separate access on this device. The initial model is
+`openai/gpt-4.1-mini`. Open **Assistant settings** to enter your OpenRouter key.
+The app keeps the key and transcript in memory. Switching, editing or deleting
+the active agent, changing saved access or leaving the account clears both.
+Entering a key does not send anything.
+
+Agents start with no access. Use the attachment button to choose individual chats,
+folders or **All chats**. Folder access follows membership. All chats includes
+archived and future chats. Requests, invitations and blocked contacts are excluded.
+Choose **Next prompt only** or **Until revoked**. Use **Access → Revoke** to
+clear saved access. Tap **Remove shared context** to clear a temporary selection.
+
+The app uses temporary references unless you allow titles or previews. These
+permissions apply independently to each selection. Folder names and selected
+memberships have their own switch. The last 12 visible Assistant messages can be
+included for a single prompt. Review each request before sending. The request can
+include up to 2,000 chats, subject to a 256 KiB size limit.
+
+The app sends approved content and supported controls to OpenRouter over HTTPS.
+OpenRouter and the model provider can read that content. Requests can cost
+credits. The app requests private routing and structured replies, and disables
+redirects and caching.
+
+Assistant shows proposed changes before **Apply**. It can organize folders,
+pin or archive conversations, save unsent drafts and change supported appearance,
+call, notification and relay preferences. To send a message or place a call,
+use the regular chat controls yourself. **Undo all assistant changes** restores
+saved changes, preserving later manual edits. Opening a chat can mark it read.
+Undo cannot recall requests or reverse actions you performed yourself.
+
 ## Search and message details
 
 Use **Search chats** in the inbox or **Search messages** inside a conversation. Direct and group results can jump to an older page. Use the arrows to move between matches and **Newest messages** to return to the latest page.
@@ -433,6 +472,7 @@ Wait for the launcher to finish starting before running instrumentation. If the 
 
 For focused tests, add one of the following flags after `-w` on the disposable emulator.
 
+- `-e folders true` requires a fresh profile on a disposable emulator. It tests the native folder and settings APIs with a simulated model reply, single-use approval, Undo, agent switching, access grants and revocation, mixed direct/group selection and the long-press inbox toolbar. It makes no OpenRouter request.
 - `-e search true` checks the embedded search API and pagination with fixture history.
 - `-e info true` checks message and file Info, final-link labels, the local Debug mode note, filtering of hostile legacy data and marking a group read only at its newest message.
 - `-e mesh true` uses fake links and the real helper. Leave Nearby devices permission ungranted for this test. For the GATT path, use the separate [three-emulator relay check](tools/ble-relay/README.md). Neither check measures physical radio performance.

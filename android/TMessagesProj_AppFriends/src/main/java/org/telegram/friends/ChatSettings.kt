@@ -76,7 +76,7 @@ internal suspend fun watchNativeView(view: String, account: String, accept: (JSO
 
 @Composable
 internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
-                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, settings: JSONObject?) {
+                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, settings: JSONObject?, folders: () -> Unit, assistant: () -> Unit) {
     val list by FriendsHost.list.collectAsState()
     val footer = list?.optJSONObject("footer")
     val id = footer?.string("friends_id").orEmpty()
@@ -101,6 +101,10 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             SettingsLink(R.drawable.msg_filled_storageusage, "Data and storage", storage)
             if ("mesh.relay" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_link, "Mesh relay", mesh)
             AppearanceLink(appearance)
+            if ("chat.folders" in FriendsHost.helperCapabilities()) {
+                SettingsLink(R.drawable.msg_folders, "Chat folders", folders)
+                SettingsLink(R.drawable.msg_bot, "Assistant", assistant)
+            }
             if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
             val debug = settings?.optJSONObject("mesh")?.opt("debug") as? Boolean
             if (debug != null && "mesh.relay" in FriendsHost.helperCapabilities()) {

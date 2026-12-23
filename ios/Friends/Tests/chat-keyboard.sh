@@ -29,7 +29,7 @@ bridge = Path('Sources/Friends.swift')
 source = bridge.read_text()
 start = source.index('    private init() {')
 end = source.index('\n    private func loadLocal(', start)
-source = source[:start] + '    private init() { ready = true; supportsGroups = true; supportsGroupSearch = true; supportsMesh = true }\n' + source[end:]
+source = source[:start] + '    private init() { ready = true; supportsGroups = true; supportsGroupSearch = true; supportsMesh = true; device = "fixture"; vault = try? LocalVault(device: device); ChatKeyboardFixture.configure(self) }\n' + source[end:]
 start = source.index('    private func write(_ frame: JSON) {')
 end = source.index('\n    func call(', start)
 source = source[:start] + '''    private func write(_ frame: JSON) {
@@ -37,6 +37,21 @@ source = source[:start] + '''    private func write(_ frame: JSON) {
     }
 ''' + source[end:]
 bridge.write_text(source)
+# The disposable UI harness never contacts OpenRouter, even if it accidentally gets a real key.
+network = Path("Sources/AssistantNetwork.swift")
+network.write_text('''import Foundation
+enum AssistantNetwork {
+    enum Failure: Error {
+        case offline
+        var text: String { "Fixture unavailable" }
+    }
+    static func send(body: JSON, key: String) async throws -> String {
+        guard key == "local-test-only", body.text("transport") == "fixture" else { throw Failure.offline }
+        try await Task.sleep(for:.seconds(1))
+        return "fixture-plan"
+    }
+}
+''')
 
 project = Path('project.yml')
 source = project.read_text()
@@ -57,9 +72,13 @@ PY
             -derivedDataPath "$work/DerivedData" -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build-for-testing >> "$work/build.log" 2>&1
         ;;
-    run|run-group|run-routes)
+    run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater)
         check=testKeyboardRemainsVisibleAfterSending
         if [[ "$1" == run-group ]]; then check=testGroupSearchAcrossPages; fi
+        if [[ "$1" == run-folders ]]; then check=testManualChatFolder; fi
+        if [[ "$1" == run-updater ]]; then check=testUpdateSettings; fi
+        if [[ "$1" == run-access ]]; then check=testAgentAccessAndDeletion; fi
+        if [[ "$1" == run-assistant ]]; then check=testAssistantReviewAndUndo; fi
         if [[ "$1" == run-routes ]]; then check=testForwardedGroupRoutes; fi
         work=${2:?Pass the fixture directory printed by prepare}
         simulator=${3:?Pass the UUID of a booted disposable iOS simulator}
@@ -103,5 +122,5 @@ raise SystemExit(0 if len(matches) == 1 else "The supplied disposable iOS simula
             -only-testing:SZChatKeyboardUITests/ChatKeyboardUITests/"$check" \
             > "$evidence/test.log" 2>&1
         ;;
-    *) echo "Usage: $0 prepare | run|run-group|run-routes FIXTURE_DIRECTORY BOOTED_SIM_UUID" >&2; exit 2 ;;
+    *) echo "Usage: $0 prepare | run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater FIXTURE_DIRECTORY BOOTED_SIM_UUID" >&2; exit 2 ;;
 esac

@@ -12,7 +12,7 @@ pub(super) fn chat_app(app: &str) -> bool {
     matches!(app, "app.shenzhen.messenger" | "app.shenzhen.szchat" | "app.shenzhen.szchat.local")
 }
 
-const CONFIG: &str = "szchat.relay.v1";
+pub(super) const CONFIG: &str = "szchat.relay.v1";
 const SEEN: usize = 2048;
 
 #[derive(Clone, Copy)]
@@ -34,7 +34,7 @@ impl Settings {
         json!({"debug":self.debug,"friends":self.friends,"bitchat":self.bitchat,"hops":self.hops,
            "picture_kib":self.picture_kib,"budget_kib_hour":self.budget_kib_hour})
     }
-    fn update(mut self, fields: &Value) -> Option<Self> {
+    pub(super) fn update(mut self, fields: &Value) -> Option<Self> {
         if let Some(v) = fields.get("debug") {
             self.debug = v.as_bool()?;
         }
@@ -233,13 +233,17 @@ impl State {
         tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES (?1,?2)", [CONFIG, &data.to_string()])
             .map_err(|_| IntentError::new("internal"))?;
         tx.commit().map_err(|_| IntentError::new("internal"))?;
+        self.install_mesh_settings(next);
+        Ok(data)
+    }
+
+    pub(super) fn install_mesh_settings(&mut self, next: Settings) {
         #[cfg(feature = "online")]
         if !next.friends || next.hops < self.mesh.settings.hops || next.picture_kib < self.mesh.settings.picture_kib {
             self.radio_mesh = Default::default();
         }
         self.mesh.settings = next;
         self.changed();
-        Ok(data)
     }
 }
 

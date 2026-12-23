@@ -50,6 +50,7 @@ szfriends-core.workspace = true
 szfriends-contract.workspace = true
 szfriends-identity.workspace = true
 szfriends-crypto.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true

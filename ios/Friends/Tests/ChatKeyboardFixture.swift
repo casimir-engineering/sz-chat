@@ -3,10 +3,14 @@ import SwiftUI
 @main
 struct ChatKeyboardFixtureApp: App {
     @StateObject private var core = Friends.shared
+    @State private var path: [ChatDestination] = []
 
     var body: some Scene {
         WindowGroup {
-            NavigationStack { Chat(id: ChatKeyboardFixture.conversation) }
+            NavigationStack(path:$path) {
+                if ProcessInfo.processInfo.arguments.contains("-organizer") { ChatList { _ in } }
+                else { Chat(id: ChatKeyboardFixture.conversation) }
+            }
                 .environmentObject(core)
                 .modifier(AppearanceModifier())
         }
@@ -22,9 +26,50 @@ enum ChatKeyboardFixture {
         message(id: "fixture-\(index)", text: "Earlier message \(index)", outgoing: index.isMultiple(of: 2))
     }
 
+    static func configure(_ core: Friends) {
+        guard ProcessInfo.processInfo.arguments.contains("-organizer") else { return }
+        core.supportsFolders = true
+        core.assistant.refresh(core:core)
+        core.folderBook = FolderBook(["revision":0, "folders":[JSON](), "can_undo":false])
+        core.groupRows = [["conversation_id":group, "title":"Night sky", "subtitle":"Private group excerpt","group_state":"active"]]
+        core.list = ["rows":[["conversation_id":"direct-fixture","title":"Ari","subtitle":"Private note","blocked":false,"drop_label":"Send"],
+                             ["conversation_id":"other-fixture","title":"Sam","subtitle":"Hidden","blocked":false,"drop_label":"Send"]]]
+    }
+
     static func submit(_ request: JSON, to core: Friends) {
         let id = request.text("id")
         switch request.text("type") {
+        case "assistant_agents":
+            let agent: JSON = ["id":"a","version":1,"name":"Assistant","model":"openai/gpt-4.1-mini","grant":AssistantContext().grant]
+            reply(id,result:["agents":[agent]],to:core)
+            core.assistant.key = "local-test-only"
+        case "assistant_agent_save":
+            let agent: JSON = ["id":"b","version":2,"name":request.text("name"),"model":request.text("model"),
+                               "grant":request.object("grant")]
+            reply(id,result:["agent":agent],to:core)
+        case "assistant_agent_delete":
+            let agent: JSON = ["id":"a","version":1,"name":"Assistant","model":"openai/gpt-4.1-mini","grant":AssistantContext().grant]
+            reply(id,result:["agents":[agent]],to:core)
+        case "assistant_prepare":
+            let chats = request.rows("chats")
+            guard chats.count == 2, chats.allSatisfy({ $0.text("title").isEmpty && $0["excerpt"] == nil }),
+                  !request.object("once").flag("titles"), !request.object("once").flag("excerpts"),
+                  let bytes = try? JSONSerialization.data(withJSONObject:request),
+                  let text = String(data:bytes,encoding:.utf8),
+                  !["Ari","Night sky","Private note","Private group excerpt"].contains(where:text.contains) else { return }
+            reply(id,result:["body":["transport":"fixture"], "ticket":"qa"],to:core)
+        case "assistant_plan" where request.text("content") == "fixture-plan" && request.text("ticket") == "qa":
+            let ids = request.rows("chats").map { $0.text("id") }
+            let action: JSON = ["op":"create", "name":"Research", "chat_ids":ids]
+            let control: JSON = ["id":"pin","chat_ids":["direct-fixture"],"value":""]
+            reply(id,result:["ticket":"qa","reply":"I can organize those chats.","actions":[action],"controls":[control]],to:core)
+        case "chat_folders_apply":
+            if request.flag("agent") && (request.text("ticket") != "qa" || request.text("agent_id") != "a") { return }
+            guard let action = request.rows("actions").first, action.text("op") == "create" else { return }
+            let folder: JSON = ["id":"f1","name":action.text("name"),"chat_ids":action["chat_ids"] ?? []]
+            reply(id,result:["revision":1,"folders":[folder],"can_undo":request.flag("agent")],to:core)
+        case "chat_folders_undo":
+            reply(id,result:["revision":2,"folders":[JSON](),"can_undo":false],to:core)
         case "subscribe" where request.text("view") == "group_conversation":
             if ProcessInfo.processInfo.arguments.contains("-group-routes") {
                 core.settings = ["mesh":["debug":true]]

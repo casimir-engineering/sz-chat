@@ -19,6 +19,28 @@ Android 31 and Mac 33 can send adaptive camera video on a direct Bluetooth conne
 
 On IP links, video can fall to 32 or 48 kbps, pause for speech and return to higher quality without another call. Each direction adapts separately. On Android, software AVC can reach 720p at 24 fps on capable devices. The [two-emulator check](android/TMessagesProj_AppFriends/tools/check-adaptation.py) exercises congestion and recovery with generated camera input. Physical Bluetooth results depend on the devices and radio conditions.
 
+## Chat folders
+
+Available from Android build 33, Mac build 35 and iOS development build 21. Open **Folders** in Chats and select multiple conversations. A folder can contain direct chats and groups. The same conversation can appear in several folders. Select **All chats** to clear the filter. Deleting a folder keeps its chats. Folders and the assistant’s undo history belong to the current profile on this device.
+
+## Assistant
+
+Open **Assistant** from Chats, then enter your OpenRouter API key in the assistant’s settings. The key stays in memory for the session. The default model is `openai/gpt-4.1-mini`. A different model must support [structured responses](https://openrouter.ai/docs/guides/features/structured-outputs) and the requested [provider routing options](https://openrouter.ai/docs/guides/routing/provider-selection).
+
+New agents have no chat access. Give each agent access to selected chats, folders or all eligible conversations for one prompt or until revoked. A saved folder grant follows its current membership. All chats includes newly added friends and joined groups. Blocked chats and pending invitations are excluded. Titles, latest-message previews and folder names are separate choices. Sharing folder names includes the names of all folders and shows which of the selected chats belong to them. The agent sees anonymous references when titles and previews are off.
+
+A one-prompt selection is consumed on submission. Earlier turns are excluded unless you explicitly include them again. Including earlier turns can share information from an earlier grant. Switching agents, revoking access or deleting an agent invalidates its active session. Saved agents and permissions stay on this device. Select a narrower scope if a request exceeds 2,000 chats or 256 KiB.
+
+Choose the chats and context to share before asking the assistant to organize them. For example, select work and personal conversations and ask “Put my work chats in a Projects folder. Leave the rest alone.” The assistant can also propose app controls, such as changing relay limits or opening a settings screen. The controls depend on the client. Review the affected chats and values before applying. Discarding a proposal leaves the app unchanged.
+
+**Undo all assistant changes** restores reversible changes made on this device. Later manual edits take precedence. Undo cannot recall an OpenRouter request, refund credits, reverse a read receipt, or recall a message or call that you separately confirmed.
+
+OpenRouter and the chosen provider receive the prompt and any conversation history, titles, previews or folder details included in the request. These can contain private information. The app replaces internal chat and folder IDs with temporary references and requests restricted data collection and zero data retention. Account settings can affect which endpoints qualify. API usage can cost money.
+
+## Plugin feeds
+
+A [local plugin bridge](plugins/README.md) can turn push events into searchable messages from a dedicated SZ Friends contact. Create a folder for the source and select that contact. Open its conversation to search the feed by sender, thread title or message text. The bridge is one-way. Replies in SZ Chat do not reach the original app. The optional notification listener belongs on the source emulator. It is separate from the chat client.
+
 ## Message info
 
 Available from Android build 32, Mac build 34 and iOS development build 20.
@@ -40,6 +62,8 @@ BitChat forwarding is separate. It accepts supported encrypted packet types, the
 See the [radio integration notes](stack/apps/pdf/portable/friends/docs/sealed-radio.md) for protocol details, metadata and the future LoRa and Reticulum adapter boundary.
 
 ## Updates
+
+On iPhone, **Settings → App updates** shows the installation channel. Automatic installs are managed by [TestFlight](https://testflight.apple.com/) or the [App Store](https://support.apple.com/en-us/102629). The current private development build needs its paired Mac. See [iPhone updates](ios/Friends/README.md#iphone-updates).
 
 Android 30 and Mac 32 support two configured HTTPS mirrors for signed updates. SZ Chat checks GitHub first. If the check or download fails, it can try the Friends mirrors at `friends.meerkat.orgabots.com` and `friends-iroh.numberslabs.com`. The same release signature, build, file integrity and app signing checks apply everywhere.
 
