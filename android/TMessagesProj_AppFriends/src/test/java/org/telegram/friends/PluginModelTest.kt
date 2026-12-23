@@ -50,6 +50,7 @@ class PluginModelTest {
         }
         val history = store.history("app", "thread")
         assertEquals(7L, history.messages.single().seq)
+        assertFalse(calls.first().second.has("query"))
         store.read("app", "thread", 7)
         assertEquals("queued", store.reply("app", "thread", history.eventId, "Thanks"))
         val read = calls.single { it.first == "plugin_read" }.second
@@ -60,5 +61,29 @@ class PluginModelTest {
         assertEquals("event-7", reply.getString("event_id"))
         assertEquals(32, reply.getString("client_token").length)
         assertTrue("a\uD83D\uDE00b".takeCodePoints(2) == "a\uD83D\uDE00")
+    }
+
+    @Test fun draftsAreScopedToLinkedAppThreadsAndClearedOnUnlink() = runBlocking {
+        var linked = true
+        val store = PluginStore { kind, _ ->
+            when (kind) {
+                "plugin_apps", "plugin_link" -> JSONObject().put("apps", JSONArray().put(JSONObject()
+                    .put("app_id", "app").put("peer_id", "peer").put("source", "example.chat")
+                    .put("name", "Example").put("linked", linked).put("unread", 0).put("thread_count", 1)))
+                else -> JSONObject()
+            }
+        }
+        store.load()
+        store.saveDraft("app", "one", "private thread draft")
+        store.saveDraft("app", "two", "separate draft")
+        store.saveDraft("other", "one", "other app draft")
+        assertEquals("private thread draft", store.draft("app", "one"))
+        assertEquals("separate draft", store.draft("app", "two"))
+        assertEquals("other app draft", store.draft("other", "one"))
+        linked = false
+        store.link(store.apps.single(), false)
+        assertEquals("", store.draft("app", "one"))
+        assertEquals("", store.draft("app", "two"))
+        assertEquals("other app draft", store.draft("other", "one"))
     }
 }

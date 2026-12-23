@@ -130,9 +130,11 @@ internal class PluginStore(private val dispatch: suspend (String, JSONObject) ->
         dispatch("plugin_threads", JSONObject().put("app_id", appId).put("query", query)
             .put("offset", offset.coerceAtLeast(0)))
 
-    suspend fun history(appId: String, threadId: String, before: Long = 0, query: String = ""): PluginHistory =
-        PluginHistory.decode(dispatch("plugin_history", JSONObject().put("app_id", appId)
-            .put("thread_id", threadId).put("before", before.coerceAtLeast(0)).put("query", query)))
+    suspend fun history(appId: String, threadId: String, before: Long = 0, query: String = ""): PluginHistory = run {
+        val args = JSONObject().put("app_id", appId).put("thread_id", threadId).put("before", before.coerceAtLeast(0))
+        if (query.isNotBlank()) args.put("query", query)
+        PluginHistory.decode(dispatch("plugin_history", args))
+    }
 
     suspend fun read(appId: String, threadId: String, seq: Long) {
         if (seq > 0) dispatch("plugin_read", JSONObject().put("app_id", appId)

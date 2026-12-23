@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.shenzhen.friends.plugin.FriendsException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -118,11 +119,11 @@ internal fun PluginConversationScreen(app: PluginApp, threadId: String, store: P
     var readThrough by remember(app.id, threadId) { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(app.id, threadId, draft) { store.saveDraft(app.id, threadId, draft) }
-    fun reload(markRead: Boolean = false) {
+    fun reload(markRead: Boolean = false, notice: String? = null) {
         val request = ++generation
         scope.launch {
             loading = true
-            error = null
+            error = notice
             try {
                 val current = store.history(app.id, threadId, query = query.trim())
                 if (request != generation) return@launch
@@ -201,9 +202,11 @@ internal fun PluginConversationScreen(app: PluginApp, threadId: String, store: P
                             reload(markRead = false)
                         } catch (cancel: CancellationException) { throw cancel }
                         catch (e: Exception) {
-                            error = if (e.message.orEmpty().contains("conflict", true) || e.message.orEmpty().contains("stale", true))
-                                "This reply target changed. Review the latest message and send again."
-                            else e.message ?: "Couldn’t send the reply."
+                            val stale = (e as? FriendsException)?.code == "conflict" ||
+                                e.message.orEmpty().contains("conflict", true) || e.message.orEmpty().contains("stale", true)
+                            if (stale) {
+                                reload(notice = "The latest message changed. Review it before sending again.")
+                            } else error = e.message ?: "Couldn’t send the reply."
                         } finally { sending = false }
                     }
                 }
