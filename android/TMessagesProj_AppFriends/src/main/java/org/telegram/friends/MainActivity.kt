@@ -127,6 +127,8 @@ private sealed interface Page {
     data class NewGroup(val account: String) : Page
     data class Group(val account: String, val id: String, val highlight: String? = null) : Page
     data class Chat(val id: String, val highlight: String? = null) : Page
+    data class PluginFolder(val appId: String) : Page
+    data class PluginThread(val appId: String, val threadId: String) : Page
     data class Details(val chat: Chat, val account: String, val request: JSONObject?) : Page
     data class SharedFiles(val arrival: FriendsHost.OpenRequest) : Page
 }
@@ -160,9 +162,25 @@ private fun MessengerScreens() {
     WarmConversations(ready)
     val groupList = groups(ready, account)
     val folders = remember(account) { FolderStore(account) }
+    val plugins = remember(account) { PluginStore() }
     val assistant = remember(account) { AssistantSession(account) }
     DisposableEffect(assistant) { onDispose { assistant.reset() } }
-    val directory = remember(list, groupList?.data) { chatDirectory(list, groupList?.data) }
+    val supportsPlugins = ready && account.isNotBlank() && "chat.plugins" in FriendsHost.helperCapabilities()
+    LaunchedEffect(plugins, supportsPlugins, list) {
+        if (supportsPlugins) {
+            kotlinx.coroutines.delay(250)
+            plugins.load()
+        }
+    }
+    val linkedPluginPeers = remember(plugins.apps) { plugins.apps.filter { it.linked }.mapTo(hashSetOf()) { it.peerId } }
+    val visibleList = remember(list, linkedPluginPeers) {
+        if (list == null || linkedPluginPeers.isEmpty()) list else JSONObject(list.toString()).apply {
+            put("rows", org.json.JSONArray(list?.entries("rows").orEmpty().filterNot {
+                it.string("conversation_id") in linkedPluginPeers
+            }))
+        }
+    }
+    val directory = remember(visibleList, groupList?.data) { chatDirectory(visibleList, groupList?.data) }
     val supportsFolders = ready && account.isNotBlank() && "chat.folders" in FriendsHost.helperCapabilities()
     LaunchedEffect(folders, supportsFolders) { if (supportsFolders) folders.load() }
     LaunchedEffect(assistant, supportsFolders) { if (supportsFolders) assistant.load() }
@@ -212,15 +230,17 @@ private fun MessengerScreens() {
     LaunchedEffect(target, ready, list, groupList?.data) {
         val route = target ?: return@LaunchedEffect
         if (!ready || account.isBlank()) return@LaunchedEffect
-        val direct = list?.entries("rows")?.firstOrNull {
+        val direct = visibleList?.entries("rows")?.firstOrNull {
             route == noticeTag(account, it.string("conversation_id"))
         }
+        val plugin = plugins.apps.firstOrNull { it.linked && it.peerId == route }
         val group = groupList?.data?.entries("groups")?.firstOrNull {
             route == noticeTag(account, "group:" + it.string("group_id"))
         }
         page = when {
             route == "inbox" -> Page.Chats
             route == noticeTag(account, "join") -> Page.Devices(Page.Chats)
+            plugin != null -> Page.PluginFolder(plugin.id)
             direct != null -> Page.Chat(direct.string("conversation_id"))
             group != null -> Page.Group(account, group.string("group_id"))
             groupList != null && groupList.data == null && !groupList.failure -> return@LaunchedEffect
@@ -307,13 +327,20 @@ private fun MessengerScreens() {
             }, label = "Navigation") { current ->
                 when (current) {
                     Page.Chats -> holder.SaveableStateProvider("inbox") {
-                        Inbox(list, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
+                        Inbox(visibleList, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
-                            groupList, { page = Page.NewGroup(account) }, { id, target -> page = Page.Group(account, id, target) }) {
+                            groupList, plugins, { page = Page.PluginFolder(it) }, { page = Page.NewGroup(account) },
+                            { id, target -> page = Page.Group(account, id, target) }) {
                             id, highlight -> page = Page.Chat(id, highlight)
                         }
                     }
-                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back) }
+                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins) }
+                    is Page.PluginFolder -> plugins.apps.firstOrNull { it.id == current.appId && it.linked }?.let { app ->
+                        key(account, app.id) { PluginFolderScreen(app, plugins, back) { id -> page = Page.PluginThread(app.id, id) } }
+                    } ?: run { page = Page.Chats }
+                    is Page.PluginThread -> plugins.apps.firstOrNull { it.id == current.appId && it.linked }?.let { app ->
+                        key(account, app.id, current.threadId) { PluginConversationScreen(app, current.threadId, plugins, back) }
+                    } ?: run { page = Page.Chats }
                     is Page.Assistant -> key(account) {
                         AssistantChat(assistant, folders, library, remember(directory) { accessibleChats(directory) }, groupList != null, back) {
                             dismissInput()

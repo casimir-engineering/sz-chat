@@ -18,6 +18,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
@@ -45,6 +46,7 @@ class RoutePreviewTest : Instrumentation() {
     private var foldersOnly = false
     private var infoOnly = false
     private var wakeOnly = false
+    private var pluginsOnly = false
     private lateinit var screen: MainActivity
     private fun saveAppearance(name: String) {
         check(find("Color theme") != null)
@@ -76,6 +78,7 @@ class RoutePreviewTest : Instrumentation() {
         foldersOnly = arguments?.getString("folders") == "true"
         infoOnly = arguments?.getString("info") == "true"
         wakeOnly = arguments?.getString("wake") == "true"
+        pluginsOnly = arguments?.getString("plugins") == "true"
         callGalleryOnly = arguments?.getString("callGallery") == "true"
         start()
     }
@@ -827,7 +830,8 @@ class RoutePreviewTest : Instrumentation() {
             screen.setContent {
                 TelegramTheme { Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Inbox(snapshot, true, library, {}, {}, {}, reopened, { selection.set(it) },
-                        { error("Unexpected assistant") }, null, {}, { _, _ -> error("Opened group") }) { _, _ -> error("Opened chat") }
+                        { error("Unexpected assistant") }, null, PluginStore(), {}, {},
+                        { _, _ -> error("Opened group") }) { _, _ -> error("Opened chat") }
                 } }
             }
         }
@@ -842,6 +846,104 @@ class RoutePreviewTest : Instrumentation() {
         navigate("Add to folder", "New folder")
         navigate("New folder", "Ask Assistant")
         check(selection.get() == setOf("a", "group:$gid"))
+    }
+
+    private fun checkPlugins() = kotlinx.coroutines.runBlocking {
+        check("chat.plugins" in FriendsHost.helperCapabilities()) { "Missing app folder IPC capability" }
+        val real = FriendsHost.call("plugin_apps", JSONObject(), timeoutMs = 5000)
+        check(real.optJSONArray("apps") != null) { "Helper did not return app folders" }
+
+        val observed = java.util.concurrent.CopyOnWriteArrayList<Pair<String, JSONObject>>()
+        val store = PluginStore { kind, args ->
+            observed += kind to JSONObject(args.toString())
+            when (kind) {
+                "plugin_apps" -> JSONObject().put("apps", org.json.JSONArray().put(JSONObject()
+                    .put("app_id", "app-demo").put("peer_id", "peer-demo").put("source", "demo.chat")
+                    .put("name", "Demo").put("linked", true).put("unread", 2).put("thread_count", 1)))
+                "plugin_threads" -> JSONObject().put("threads", org.json.JSONArray().put(JSONObject()
+                    .put("thread_id", "thread-ui").put("title", "Android UI").put("sender", "Ada")
+                    .put("text", "Exact reply target fixture").put("timestamp_ms", 1798015000000L)
+                    .put("unread", 2).put("can_reply", true).put("event_id", "event-target")
+                    .put("match_id", if (args.optString("query").isBlank()) "" else "event-target"))).put("more", false)
+                "plugin_history" -> {
+                    val filtered = args.optString("query").isNotBlank()
+                    val messages = org.json.JSONArray()
+                    if (!filtered) messages.put(JSONObject().put("seq", 1).put("event_id", "event-old")
+                        .put("sender", "Ada").put("text", "Hello from app").put("timestamp_ms", 1798014990000L)
+                        .put("outgoing", false).put("status", "received"))
+                    messages.put(JSONObject().put("seq", 2).put("event_id", "event-target")
+                        .put("sender", "Ada").put("text", "Exact reply target fixture").put("timestamp_ms", 1798015000000L)
+                        .put("outgoing", false).put("status", "received"))
+                    JSONObject().put("messages", messages).put("more", false).put("can_reply", true)
+                        .put("event_id", "event-target").put("title", "Android UI")
+                }
+                "plugin_reply" -> JSONObject().put("status", "queued")
+                else -> JSONObject()
+            }
+        }
+        store.load()
+        val app = store.apps.single()
+        check(app.linked && app.source == "demo.chat")
+        val selected = androidx.compose.runtime.mutableStateOf<String?>(null)
+        runOnMainSync {
+            screen.setContent {
+                TelegramTheme {
+                    Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                        if (selected.value == null) {
+                            PluginFolderScreen(app, store, {}) { selected.value = it }
+                        } else {
+                            PluginConversationScreen(app, selected.value.orEmpty(), store) { selected.value = null }
+                        }
+                    }
+                }
+            }
+        }
+        waitForIdleSync()
+        navigate("Android UI", "Search messages")
+        navigate("Search messages", "Search in this conversation")
+        setPluginField("Search in this conversation", "target")
+        val searchUntil = SystemClock.elapsedRealtime() + 5000
+        var searchLoaded = false
+        while (!searchLoaded && SystemClock.elapsedRealtime() < searchUntil) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+            val requested = observed.any { it.first == "plugin_history" && it.second.optString("query") == "target" }
+            searchLoaded = requested && find("Exact reply target fixture") != null && find("Hello from app") == null
+            SystemClock.sleep(30)
+        }
+        check(searchLoaded) { "In-thread search did not filter messages" }
+        navigate("Close search", "Hello from app")
+        setPluginField("Message", "Thanks from Android")
+        navigate("Send", "Message")
+        val until = SystemClock.elapsedRealtime() + 5000
+        while (observed.none { it.first == "plugin_reply" } && SystemClock.elapsedRealtime() < until) SystemClock.sleep(20)
+        val reply = observed.single { it.first == "plugin_reply" }.second
+        check(reply.getString("app_id") == "app-demo")
+        check(reply.getString("thread_id") == "thread-ui")
+        check(reply.getString("event_id") == "event-target")
+        check(reply.getString("text") == "Thanks from Android")
+        saveScreen("app-plugin-thread")
+    }
+
+    private fun setPluginField(hint: String, text: String) {
+        val deadline = SystemClock.elapsedRealtime() + 4000
+        var field: AccessibilityNodeInfo? = null
+        while (field == null && SystemClock.elapsedRealtime() < deadline) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+            var marker = find(hint)
+            repeat(8) {
+                val node = marker
+                if (node != null && node.isEnabled && node.isVisibleToUser &&
+                    node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }) {
+                    field = node
+                    return@repeat
+                }
+                marker = node?.parent
+            }
+            if (field == null) SystemClock.sleep(25)
+        }
+        check(field != null) { "Missing plugin field $hint" }
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        check(field!!.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { "Could not enter plugin text" }
     }
 
     private fun checkMessageInfo() = kotlinx.coroutines.runBlocking {
@@ -1193,6 +1295,10 @@ class RoutePreviewTest : Instrumentation() {
                 checkAssistantFolders()
                 return@runCatching
             }
+            if (pluginsOnly) {
+                checkPlugins()
+                return@runCatching
+            }
             if (infoOnly) {
                 checkMessageInfo()
                 return@runCatching
@@ -1359,6 +1465,7 @@ class RoutePreviewTest : Instrumentation() {
             putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: when {
                 wakeOnly -> "Message-only and shared listener transitions, group bridge and private notification bounds verified"
                 foldersOnly -> "Local Assistant review, private context, folder and settings changes, persistent Undo and mixed selection verified"
+                pluginsOnly -> "Plugin IPC listing, isolated app thread search and event-bound native reply UI verified"
                 infoOnly -> "Private message Info, final link, hostile legacy data filtering and newest-only group read verified"
                 meshOnly -> "Mesh settings, helper routing to fake links, replay and public filtering verified without Bluetooth grants"
                 searchOnly -> "Group search, older and newer jumps, list selection, draft and return to latest verified"

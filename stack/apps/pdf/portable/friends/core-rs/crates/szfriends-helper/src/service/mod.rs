@@ -48,6 +48,7 @@ mod links;
 #[cfg(feature = "online")]
 mod mailbox;
 mod folders;
+mod plugins;
 mod mesh;
 mod message_info;
 mod meter;
@@ -128,6 +129,7 @@ const CAPABILITIES: &[&str] = &[
     "groups.search",
     "mesh.relay",
     "chat.folders",
+    "chat.plugins",
     "messages.cancel",
     "mentions",
     "devices",

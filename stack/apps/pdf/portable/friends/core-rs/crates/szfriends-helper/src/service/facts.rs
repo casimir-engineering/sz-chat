@@ -156,7 +156,7 @@ impl State {
             kind,
             outgoing: row.direction == 1,
             sent_at: row.sent_at,
-            text: row.body.clone(),
+            text: row.body.as_deref().map(|body| super::plugins::display_text(body).to_owned()),
             via_assistant: row.via_assistant,
             cancelled: row.cancelled,
             transfer_id: row.transfer_id.clone(),

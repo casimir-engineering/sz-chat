@@ -91,6 +91,15 @@ impl State {
         if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister") {
             return self.push_intent(connection, frame, reply);
         }
+        if kind.starts_with("plugin_") {
+            if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
+                return reply.error("not_allowed", None, json!({}));
+            }
+            return match super::plugins::handle(self, &kind, frame) {
+                Ok(data) => reply.ok(data),
+                Err(e) => reply.error(e.code, None, json!({})),
+            };
+        }
         if matches!(kind.as_str(), "chat_folders" | "chat_folders_apply" | "chat_folders_undo" | "assistant_prepare" | "assistant_plan" | "assistant_agents" | "assistant_agent_save" | "assistant_agent_delete") {
             if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
                 return reply.error("not_allowed", None, json!({}));

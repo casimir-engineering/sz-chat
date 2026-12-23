@@ -13,6 +13,8 @@ if [[ -z "${FRIENDS_SO:-}" ]]; then
 fi
 stage="$PWD/build/stage"
 mkdir -p "$stage"/{assets/friends-licenses,jniLibs/arm64-v8a}
+# Never package stale helper libraries left by an earlier build in the staging directory.
+rm -f "$stage/jniLibs/arm64-v8a/"*.so
 # Remove assets left by earlier builds of the embedded Friends pages.
 python3 - "$stage/assets" <<'PY'
 from pathlib import Path

@@ -375,9 +375,9 @@ struct ChatMessageField: View {
     }
 }
 
-private enum ConversationAnchor: Hashable { case viewport, latest }
+enum ConversationAnchor: Hashable { case viewport, latest }
 
-private struct ConversationBottom: PreferenceKey {
+struct ConversationBottom: PreferenceKey {
     static let defaultValue: CGFloat? = nil
     static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
 }

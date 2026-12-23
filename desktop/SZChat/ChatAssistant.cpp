@@ -341,7 +341,7 @@ void ChatWindow::State::assistantSettings() {
 	for (const auto &value : inbox[u"rows"_q].toArray()) {
 		const auto row = value.toObject();
 		const auto id = str(row, "conversation_id");
-		if (!id.isEmpty() && id != u"you" && !flag(row, "blocked") && str(row, "request_direction").isEmpty()
+		if (!id.isEmpty() && id != u"you" && !carrier(id,false) && !flag(row, "blocked") && str(row, "request_direction").isEmpty()
 			&& obj(row, "waiting").isEmpty()) addChat(id, str(row, "title"));
 	}
 	for (const auto &value : groupList[u"groups"_q].toArray()) {
@@ -536,7 +536,7 @@ void ChatWindow::State::assistantContext() {
 	for (const auto &value : inbox[u"rows"_q].toArray()) {
 		const auto row = value.toObject();
 		const auto id = str(row, "conversation_id");
-		if (!id.isEmpty() && id != u"you" && !flag(row, "blocked") && str(row, "request_direction").isEmpty()
+		if (!id.isEmpty() && id != u"you" && !carrier(id,false) && !flag(row, "blocked") && str(row, "request_direction").isEmpty()
 			&& obj(row, "waiting").isEmpty()) addChat(id, str(row, "title"));
 	}
 	for (const auto &value : groupList[u"groups"_q].toArray()) {
@@ -638,7 +638,7 @@ void ChatWindow::State::submitAssistantPrompt() {
 	QHash<QString, QPair<QString, QString>> chatInfo;
 	QStringList eligible;
 	const auto addEligible = [&](QString id, QString title, QString excerpt) {
-		if (id.isEmpty() || id == u"you" || chatInfo.contains(id)) return;
+		if (id.isEmpty() || id == u"you" || carrier(id,false) || chatInfo.contains(id)) return;
 		chatInfo.insert(id, {title.left(256), excerpt.left(2000)});
 		eligible.push_back(id);
 	};

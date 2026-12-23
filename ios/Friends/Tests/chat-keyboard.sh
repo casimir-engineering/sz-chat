@@ -72,10 +72,11 @@ PY
             -derivedDataPath "$work/DerivedData" -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build-for-testing >> "$work/build.log" 2>&1
         ;;
-    run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater)
+    run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater|run-plugins)
         check=testKeyboardRemainsVisibleAfterSending
         if [[ "$1" == run-group ]]; then check=testGroupSearchAcrossPages; fi
         if [[ "$1" == run-folders ]]; then check=testManualChatFolder; fi
+        if [[ "$1" == run-plugins ]]; then check=testLinkedAppRooms; fi
         if [[ "$1" == run-updater ]]; then check=testUpdateSettings; fi
         if [[ "$1" == run-access ]]; then check=testAgentAccessAndDeletion; fi
         if [[ "$1" == run-assistant ]]; then check=testAssistantReviewAndUndo; fi
@@ -122,5 +123,5 @@ raise SystemExit(0 if len(matches) == 1 else "The supplied disposable iOS simula
             -only-testing:SZChatKeyboardUITests/ChatKeyboardUITests/"$check" \
             > "$evidence/test.log" 2>&1
         ;;
-    *) echo "Usage: $0 prepare | run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater FIXTURE_DIRECTORY BOOTED_SIM_UUID" >&2; exit 2 ;;
+    *) echo "Usage: $0 prepare | run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater|run-plugins FIXTURE_DIRECTORY BOOTED_SIM_UUID" >&2; exit 2 ;;
 esac

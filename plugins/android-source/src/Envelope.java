@@ -1,6 +1,9 @@
 package app.shenzhen.source;
 
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.util.zip.GZIPInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
@@ -59,6 +62,28 @@ final class Envelope {
         body.write(nonce);
         body.write(encrypted);
         return body.toByteArray();
+    }
+
+    static byte[] bounded(InputStream in) throws IOException {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        byte[] block = new byte[2048];
+        for (int size; (size = in.read(block)) != -1;) {
+            if (sink.size() + size > 32768) throw new IOException();
+            sink.write(block, 0, size);
+        }
+        return sink.toByteArray();
+    }
+
+    byte[] open(byte[] frame) throws GeneralSecurityException, IOException {
+        if (frame.length <= 32 || frame.length > 32768 || !Arrays.equals(MARK, Arrays.copyOf(frame, 4)))
+            throw new GeneralSecurityException();
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, frame, 4, 12));
+        cipher.updateAAD(MARK);
+        byte[] compressed = cipher.doFinal(frame, 16, frame.length - 16);
+        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
+            return bounded(gzip);
+        }
     }
 
     void erase() { Arrays.fill(key, (byte)0); Arrays.fill(ids, (byte)0); }

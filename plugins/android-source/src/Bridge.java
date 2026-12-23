@@ -19,6 +19,7 @@ import android.os.UserManager;
 import android.service.notification.NotificationListenerService;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.URL;
@@ -36,24 +37,30 @@ final class Bridge {
     static String status = "Off";
     private static final Handler main = new Handler(Looper.getMainLooper());
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
-        new ArrayBlockingQueue<>(16));
+        new ArrayBlockingQueue<>(128));
     private volatile HttpURLConnection connection;
-    private final Context app;
+    final Context app;
+    final boolean includeRecent;
+    final Replies replies;
     final Envelope crypto;
     final Policy.Recent recent = new Policy.Recent();
     final long since = System.currentTimeMillis();
-    final String source;
+    final String source, appName;
     final int uid;
     final Signature[] signer;
 
     static Bridge current() { return active; }
 
-    private Bridge(Context app, PackageInfo selected, Envelope crypto) {
+    private Bridge(Context app, PackageInfo selected, Envelope crypto, boolean recent, boolean allowReplies) {
         this.app = app;
         source = selected.packageName;
+        String label = selected.applicationInfo.loadLabel(app.getPackageManager()).toString();
+        appName = Policy.text(label, 80) && !label.contains("\n") && !label.contains("\t") ? label : null;
         uid = selected.applicationInfo.uid;
         signer = selected.signingInfo.getApkContentsSigners();
         this.crypto = crypto;
+        includeRecent = recent;
+        replies = allowReplies ? new Replies(this) : null;
     }
 
     static boolean eligible(Context context, ApplicationInfo app) {
@@ -93,11 +100,11 @@ final class Bridge {
         return nm.areNotificationsEnabled() && (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE);
     }
 
-    static void start(Context context, String source, String key) throws Exception {
+    static void start(Context context, String source, String key, boolean recent, boolean replies) throws Exception {
         if (active != null || !access(context) || !visible(context)) throw new SecurityException();
         Context app = context.getApplicationContext();
         PackageInfo selected = info(app, source);
-        Bridge next = new Bridge(app, selected, new Envelope(key));
+        Bridge next = new Bridge(app, selected, new Envelope(key), recent, replies);
         NotificationManager nm = app.getSystemService(NotificationManager.class);
         NotificationChannel channel = new NotificationChannel(CHANNEL, "Forwarding status", NotificationManager.IMPORTANCE_LOW);
         channel.setSound(null, null);
@@ -106,15 +113,17 @@ final class Bridge {
         PendingIntent stop = PendingIntent.getBroadcast(app, 0, new Intent(app, Stop.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent open = PendingIntent.getActivity(app, 0, new Intent(app, SourceActivity.class), PendingIntent.FLAG_IMMUTABLE);
         Notification indicator = new Notification.Builder(app, CHANNEL)
-            .setContentTitle("SZ Chat source is on").setContentText("Forwarding selected message previews")
+            .setContentTitle("SZ Chat source is on").setContentText(replies ? "Forwarding previews · Replies allowed" : "Forwarding selected message previews")
             .setSmallIcon(android.R.drawable.stat_notify_chat).setContentIntent(open).setDeleteIntent(stop)
             .setLocalOnly(true).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
         active = next;
         try {
             nm.notify(STATUS, indicator);
-            if (!Messages.connected) NotificationListenerService.requestRebind(listener(app));
-            report(Messages.connected ? "On" : "Connecting…");
+            if (Messages.instance == null) {
+                NotificationListenerService.requestRebind(listener(app));
+                report("Connecting…");
+            } else Messages.instance.begin(next);
         } catch (RuntimeException error) {
             stop(app, "Couldn’t start. Check permissions.");
             throw error;
@@ -131,6 +140,7 @@ final class Bridge {
         active = null;
         if (previous != null) {
             previous.worker.shutdownNow();
+            if (previous.replies != null) previous.replies.stop();
             previous.crypto.erase();
             HttpURLConnection pending = previous.connection;
             if (pending != null) pending.disconnect();
@@ -139,32 +149,34 @@ final class Bridge {
         report(label);
     }
 
-    private boolean allowed() {
-        if (active != this || !access(app) || !visible(app) || !unlocked(app)) return false;
+    boolean allowed() {
+        if (active != this || Messages.instance == null || !access(app) || !visible(app) || !unlocked(app)) return false;
         try { return sameApp(app); }
         catch (PackageManager.NameNotFoundException removed) { return false; }
     }
 
-    // Only ciphertext enters the bounded worker queue. Do not queue a catch-up history.
+    // Only ciphertext enters the bounded worker queue.
     void offer(byte[] frame) {
         worker.execute(() -> {
             boolean accepted;
-            try { accepted = Delivery.send(frame, this::allowed, this::post); }
+            try { accepted = Delivery.send(frame, this::allowed, bytes -> post("events", bytes, null)); }
             catch (RuntimeException failure) { accepted = false; }
             reportResult(accepted ? "On · Last preview accepted" : "On · Preview not delivered. Check the bridge.");
         });
     }
 
-    private int post(byte[] frame) throws IOException {
-        HttpURLConnection http = (HttpURLConnection)new URL("http://127.0.0.1:38473/v1/events")
+    int post(String path, byte[] frame, byte[][] response) throws IOException {
+        HttpURLConnection http = (HttpURLConnection)new URL("http://127.0.0.1:38473/v1/" + path)
             .openConnection(Proxy.NO_PROXY);
-        connection = http;
+        boolean event = path.equals("events");
+        if (event) connection = http;
+        else replies.connection = http;
         try {
             if (active != this) return -1;
             http.setInstanceFollowRedirects(false);
             http.setUseCaches(false);
             http.setConnectTimeout(900);
-            http.setReadTimeout(1800);
+            http.setReadTimeout(response == null ? 1800 : 18000);
             http.setRequestMethod("POST");
             http.setRequestProperty("Content-Type", "application/octet-stream");
             http.setFixedLengthStreamingMode(frame.length);
@@ -173,8 +185,16 @@ final class Bridge {
                 if (!allowed()) return -1;
                 out.write(frame);
             }
-            return http.getResponseCode();
-        } finally { connection = null; http.disconnect(); }
+            int status = http.getResponseCode();
+            if (response != null && status == 200) {
+                try (InputStream in = http.getInputStream()) { response[0] = Envelope.bounded(in); }
+            }
+            return status;
+        } finally {
+            if (event) connection = null;
+            else replies.connection = null;
+            http.disconnect();
+        }
     }
 
     private void reportResult(String message) {

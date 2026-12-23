@@ -52,8 +52,9 @@ bool click(QWidget &parent, const QString &name) {
 	return false;
 }
 
-bool rendered(ChatWindow &window, const QString &direction, const QString &body) {
-	const auto history = window.findChild<QScrollArea*>("history");
+bool rendered(ChatWindow &window, const QString &direction, const QString &body,
+		const QString &area = "history") {
+	const auto history = window.findChild<QScrollArea*>(area);
 	if (!history || !history->isVisible()) return false;
 	for (auto bubble : history->findChildren<QWidget*>(direction)) {
 		for (auto label : bubble->findChildren<QLabel*>()) {
@@ -186,6 +187,56 @@ int checkHistory(const QString &phone, const QString &group) {
 		if (!click(window, name)) qFatal("Missing button: %s", qPrintable(name));
 		QApplication::processEvents();
 	};
+	if (group == "plugins") {
+		QString link;
+		await([&] {
+			for (auto b : window.findChildren<QAbstractButton*>()) {
+				if (b->isVisible() && b->objectName().startsWith("app-")) {
+					link = b->objectName();
+					return true;
+				}
+			}
+			return false;
+		}, "Link app");
+		QTimer::singleShot(60, &window, [&] {
+			auto confirm = window.findChild<QMessageBox*>();
+			if (!confirm) qFatal("Missing Link app confirmation");
+			for (auto b : confirm->buttons()) {
+				if (confirm->buttonRole(b) == QMessageBox::AcceptRole) {
+					b->click();
+					return;
+				}
+			}
+			qFatal("Missing Link app action");
+		});
+		press(link);
+		auto both = [&] { return visible("pluginThread-A") && visible("pluginThread-B"); };
+		await(both, "two rooms with the same name");
+		auto search = window.findChild<QLineEdit*>("search");
+		auto input = window.findChild<QPlainTextEdit*>("pluginComposer");
+		search->setText("Violet");
+		await([&] { return !visible("pluginThread-A") && visible("pluginThread-B"); }, "folder search");
+		press("pluginThread-B");
+		await([&] { return rendered(window,"incoming","Violet navigation","pluginHistory"); }, "matched room");
+		search->clear();
+		await(both, "clear search");
+		input->setPlainText("Private draft");
+		press("pluginThread-A");
+		await([&] { return rendered(window,"incoming","Cobalt mockup","pluginHistory"); }, "first room");
+		if (!input->toPlainText().isEmpty()) qFatal("Draft leaked");
+		input->setPlainText("Looks good");
+		press("pluginSend");
+		await([&] { return rendered(window,"outgoing","Looks good","pluginHistory"); }, "queued reply");
+		const auto output = qEnvironmentVariable("SZCHAT_HISTORY_SCREENS");
+		if (!output.isEmpty()) window.grab().save(output + "/plugins.png");
+		press("pluginThread-B");
+		await([&] { return rendered(window,"incoming","Violet navigation","pluginHistory"); }, "return to room");
+		if (input->toPlainText() != "Private draft" || rendered(window,"outgoing","Looks good","pluginHistory"))
+			qFatal("Wrong room after sending");
+		report({ { "stage", "plugin_folders" }, { "success", true } });
+		client.stop();
+		return 0;
+	}
 	auto field = window.findChild<QLineEdit*>("messageQuery");
 	auto edit = window.findChild<QPlainTextEdit*>("composer");
 	const auto results = window.findChild<QScrollArea*>("matches");

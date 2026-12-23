@@ -248,7 +248,7 @@ struct AssistantChat: View {
             }
         }
         guard let profile = session.active, let book = core.folderBook else { core.refreshFolders(); session.refresh(core:core); return }
-        let choices = core.choices.filter(\.canShare)
+        let choices = core.agentChoices
         let ids = profile.scope.resolved(in:book,choices:choices).union(context.resolved(in:book,choices:choices))
         guard ids.count <= 2000 else {
             session.problem = "Over 2,000 chats. Choose fewer chats or folders."

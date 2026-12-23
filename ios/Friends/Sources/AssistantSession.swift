@@ -35,7 +35,7 @@ final class AssistantSession: ObservableObject {
 
     func send(_ request: AssistantRequest, core: Friends) {
         guard !busy, !saving, active == request.agent, !key.isEmpty, !request.prompt.contains(key), !request.model.contains(key),
-              request.current(account:core.folderAccount, book:core.folderBook, choices:core.choices) else {
+              request.current(account:core.folderAccount, book:core.folderBook, choices:core.agentChoices) else {
             problem = "Check your key and chat selection."
             return
         }
@@ -83,7 +83,7 @@ final class AssistantSession: ObservableObject {
 
     func apply(_ proposal: AssistantPlan, core: Friends, open: @escaping ([AssistantInstruction]) -> Void) {
         guard !busy, !saving, active == proposal.request.agent, proposal.id == plan?.id, core.ready, core.vault != nil,
-              proposal.request.current(account:core.folderAccount,book:core.folderBook,choices:core.choices) else {
+              proposal.request.current(account:core.folderAccount,book:core.folderBook,choices:core.agentChoices) else {
             problem = "Your chats changed. Ask again to review a fresh suggestion."
             plan = nil
             return

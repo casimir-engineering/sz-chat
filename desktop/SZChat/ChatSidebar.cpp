@@ -153,6 +153,10 @@ void ChatWindow::State::refreshList() {
 }
 
 void ChatWindow::State::renderChats() {
+	if (tab == 0 && !sourceApp().isEmpty()) {
+		renderPluginThreads();
+		return;
+	}
 	const auto query = search->text().trimmed();
 	QSet<QString> folderMembers;
 	if (tab == 0 && !currentFolder.isEmpty()) {
@@ -164,6 +168,22 @@ void ChatWindow::State::renderChats() {
 		}
 	}
 	auto count = 0;
+	if (tab == 0 && currentFolder.isEmpty()) {
+		for (const auto value : plugin.apps) {
+			const auto app = value.toObject();
+			if (!str(app,"name").contains(query, Qt::CaseInsensitive)) continue;
+			const auto linked = flag(app,"linked");
+			const auto key = str(app,"app_id");
+			const auto text = linked ? tr("%1 · %2 chats").arg(str(app,"name")).arg(app["thread_count"].toInt())
+				: tr("Link %1…").arg(str(app,"name"));
+			const auto source = control(u"app-"_q + key, text, [=,this] {
+				if (!linked) linkApp(app);
+				else folderFilter->setCurrentIndex(folderFilter->findData(u"app:"_q + key));
+			});
+			rows->addWidget(source);
+			++count;
+		}
+	}
 	if (tab == 0 && !query.isEmpty()) {
 		const auto find = control(u"allMessages"_q, tr("Search all messages"),
 			[this] { findMessages(true); });
@@ -173,7 +193,7 @@ void ChatWindow::State::renderChats() {
 	const auto add = [&](QJsonObject summary, bool isGroup) {
 		if (!matches(summary, query)) return;
 		const auto key = str(summary, isGroup ? "group_id" : "conversation_id");
-		if (key.isEmpty()) return;
+		if (key.isEmpty() || (!isGroup && carrier(key))) return;
 		if (tab == 0 && !currentFolder.isEmpty()) {
 			const auto member = isGroup ? u"group:"_q + key : key;
 			if (!folderMembers.contains(member)) return;

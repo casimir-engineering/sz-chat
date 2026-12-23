@@ -66,7 +66,7 @@ private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val se
 
 @Composable
 internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>, initial: Set<String>?,
-                         open: () -> Unit, back: () -> Unit) {
+                         open: () -> Unit, back: () -> Unit, plugins: PluginStore) {
     val scope = rememberCoroutineScope()
     val base = store.state
     if (base == null) {
@@ -87,6 +87,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
         } else Column {
             Header("Chat folders", back = back)
             LazyColumn(Modifier.padding(horizontal = 12.dp)) {
+                item { PluginAppsPanel(plugins, directory) }
                 item {
                     FolderRow(R.drawable.msg_addfolder, "New folder") { edit = FolderEdit(base, null, emptySet()) }
                     Text("Folders organize chats on this device. A chat can be in several folders.",
@@ -111,6 +112,60 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
                     HorizontalDivider(Modifier.padding(start = 42.dp), thickness = 0.5.dp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PluginAppsPanel(store: PluginStore, directory: Map<String, JSONObject>) {
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<Pair<PluginApp, Boolean>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val action = pending
+    if (action != null) {
+        val (app, linked) = action
+        val peer = directory[app.peerId]?.string("title")?.ifBlank { null } ?: app.peerId
+        AlertDialog(onDismissRequest = { if (!busy) pending = null },
+            title = { Text(if (linked) "Link ${app.name}?" else "Unlink ${app.name}?") },
+            text = { Text(if (linked)
+                "Messages from ${app.source} sent by $peer will appear in this app folder. They will not be available to Assistant."
+            else "This app folder will close. Its messages remain in Friends and the sending conversation becomes visible in Chats again.") },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try { store.link(app, linked); pending = null }
+                    catch (_: Exception) { }
+                    finally { busy = false }
+                }
+            }) { Text(if (linked) "Link app" else "Unlink") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { pending = null }) { Text("Cancel") } })
+    }
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Text("App folders", Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp),
+            fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Review each app and sending friend before linking. App conversations stay outside Assistant.",
+            Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp), fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        store.failure?.let { Text(it, Modifier.padding(6.dp), color = MaterialTheme.colorScheme.error) }
+        if (store.apps.isEmpty() && !store.loading) {
+            Text("No apps have sent messages yet.", Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        store.apps.forEach { app ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(app.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text("${app.source} · From ${directory[app.peerId]?.string("title")?.ifBlank { null } ?: app.peerId}",
+                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${app.threadCount} conversations${if (app.unread > 0) " · ${app.unread} unread" else ""}",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(enabled = !busy, onClick = { pending = app to !app.linked }) {
+                    Text(if (app.linked) "Unlink" else "Review and link")
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp)
         }
     }
 }

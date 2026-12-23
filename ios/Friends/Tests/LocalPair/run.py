@@ -152,6 +152,31 @@ def check(a, b):
     print("Nearby pairing, two-way messaging, route facts, debug privacy and local alerts passed")
 
 
+def plugin_check(source, client):
+    client.send("close")
+    for name in ["desk", "notes"]:
+        source.send("appEvent", name)
+    client.wait(lambda s: s["apps"] == 2)
+    for n, name in enumerate(["desk", "notes"], 1):
+        client.send("appLink", name)
+        client.wait(lambda s: s["linked"] == n and s["appUnread"] == n)
+    for n, name in enumerate(["desk", "notes"], 1):
+        client.send("appRead", name)
+        client.wait(lambda s: s["appUnread"] == 2 - n)
+    client.send("appReply", "desk")
+    deadline = time.monotonic() + 15
+    while not source.send("appInbox", "desk")["exact"]:
+        if time.monotonic() > deadline:
+            raise TimeoutError("No exact plugin reply received")
+    if source.send("appInbox", "notes")["count"]:
+        raise RuntimeError("Wrong app received the reply")
+    client.send("appUnlink", "desk")
+    client.wait(lambda s: s["linked"] == 1)
+    client.send("appUnlink", "notes")
+    client.wait(lambda s: s["linked"] == 0 and s["apps"] == 2)
+    print("Two apps with identical title and thread ID, scoped search, agent exclusion, unread, reply and unlink passed")
+
+
 def group_check(owner, author, reader):
     owner.send("close")
     owner.send("near")
@@ -191,6 +216,7 @@ def group_check(owner, author, reader):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plugins", action="store_true", help="Test two isolated app sources over LAN")
     parser.add_argument("--group", action="store_true", help="Test creator-forwarded messages on three simulators")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="sz-pair-") as workspace:
@@ -219,6 +245,8 @@ def main():
 
             a, b = start(0), start(1)
             check(a, b)
+            if args.plugins:
+                plugin_check(a, b)
             if args.group:
                 group_check(a, b, start(2))
         finally:

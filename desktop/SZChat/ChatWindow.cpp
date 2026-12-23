@@ -90,6 +90,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	buildSidebar(side);
 	buildBody(body);
 	buildAssistantPage();
+	setupPlugins();
 	buildMessageSearch();
 	installAlerts();
 	sunset.setInterval(60000);
@@ -185,7 +186,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	search->setMaxLength(200);
 	connect(search, &QLineEdit::textChanged, this, &State::refreshList);
 	connect(search, &QLineEdit::returnPressed, this, [this] {
-		if (tab == 0 && !search->text().trimmed().isEmpty()) findMessages(true);
+		if (tab == 0 && sourceApp().isEmpty() && !search->text().trimmed().isEmpty()) findMessages(true);
 	});
 	top->addWidget(search, 1);
 	createButton = iconButton(u"newGroup"_q, tr("New group"), u"new"_q);
@@ -203,8 +204,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	folderFilter->addItem(tr("All chats"), QString());
 	folderFilter->hide();
 	connect(folderFilter, &QComboBox::currentIndexChanged, this, [this](int) {
-		currentFolder = folderFilter->currentData().toString();
-		refreshList();
+		chooseFolder();
 	});
 	folderRow->addWidget(folderFilter, 1);
 	folderButton = button(tr("Folders"), u"manageFolders"_q);
@@ -453,6 +453,14 @@ void ChatWindow::State::clearAccount() {
 	pendingAssistantActions = {};
 	pendingAssistantControls = {};
 	if (assistantMessages) clear(assistantMessages);
+	plugin.refresh.stop();
+	plugin.find.stop();
+	plugin.appsRequest.clear();
+	plugin.listRequest.clear();
+	plugin.apps = {};
+	plugin.threads = {};
+	resetPluginThread();
+	plugin.drafts.clear();
 	folderState = {};
 	folderRevision = 0;
 	currentFolder.clear();
@@ -481,6 +489,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	supportsFocus = capabilities.contains(u"notifications"_q);
 	supportsMesh = capabilities.contains(u"mesh.relay"_q);
 	groups = capabilities.contains(u"groups"_q);
+	plugin.enabled = capabilities.contains(u"chat.plugins"_q);
 	supportsFolders = capabilities.contains(u"chat.folders"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
@@ -539,6 +548,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		}
 		account = next;
 		inbox = data;
+		if (plugin.enabled && !plugin.refresh.isActive()) plugin.refresh.start(100);
 		updateBadge();
 		openDeferredAlert();
 		refreshHeaderRoutes();

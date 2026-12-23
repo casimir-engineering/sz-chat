@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -260,7 +259,7 @@ def validate_event(event: Any) -> dict[str, Any]:
     if not isinstance(event, dict):
         raise SinkError("event must be a JSON object")
     required = {"source", "event_id", "thread_id", "thread", "sender", "text", "timestamp_ms"}
-    if set(event) != required:
+    if not required <= set(event) <= required | {"app_name", "can_reply", "message_timestamp_ms"}:
         raise SinkError("event must contain exactly the documented fields")
     for key in ("source", "event_id", "thread_id"):
         value = event[key]
@@ -269,17 +268,41 @@ def validate_event(event: Any) -> dict[str, Any]:
     thread = safe_text(event["thread"], "thread", 120)
     sender = safe_text(event["sender"], "sender", 120)
     text = safe_text(event["text"], "text", 3000, allow_newlines=True)
-    timestamp = event["timestamp_ms"]
+    timestamp = event.get("message_timestamp_ms", event["timestamp_ms"])
     if isinstance(timestamp, bool) or not isinstance(timestamp, int) or not (0 <= timestamp <= 253402300799999):
         raise SinkError("invalid timestamp_ms")
+    if type(event.get("can_reply", False)) is not bool:
+        raise SinkError("invalid reply capability")
+    name = safe_text(event.get("app_name", event["source"][:80]), "app_name", 80)
     return {"source": event["source"], "event_id": event["event_id"], "thread_id": event["thread_id"],
+            "app_name": name, "can_reply": event.get("can_reply",False),
             "thread": thread, "sender": sender, "text": text, "timestamp_ms": timestamp}
 
 
 def readable_message(event: dict[str, Any]) -> str:
-    instant = datetime.fromtimestamp(event["timestamp_ms"] / 1000, timezone.utc)
-    when = instant.strftime("%Y-%m-%d %H:%M:%S UTC")
-    return f"[{when}] {event['source']} · {event['thread']} · {event['sender']}\n{event['text']}"
+    meta = dict(event,kind="event")
+    text = meta.pop("text")
+    return f"{meta['thread']} · {meta['sender']}\n{text}\nSZP2 " + json.dumps(meta,ensure_ascii=False,separators=(",",":"))
+
+
+def dispatch(ipc, recipient, raw, replies):
+    command = json.loads(raw)
+    if not replies or type(command) is not dict or "op" not in command:
+        return do_once(ipc, recipient, raw, replies)
+    if command["op"] == "requests":
+        return ipc.call("plugin_requests",peer_id=recipient,source=command["source"])
+    if command["op"] != "result":
+        raise SinkError("Unexpected bridge action")
+    item = command["item"]
+    status = item["status"]
+    if status not in ("failed","expired","submitted","sent"):
+        raise SinkError("Unsupported result")
+    meta = {key:item[key] for key in ("source","thread_id","event_id","reply_id")}
+    meta.update(kind="result",status=status,timestamp_ms=int(time.time()*1000))
+    message = f"Reply · {status}\n\nSZP2 " + json.dumps(meta,separators=(",",":"))
+    ipc.call("send_message",conversation_id=recipient,text=message,
+             client_token=idempotency_token(meta["source"], "result/"+meta["reply_id"]))
+    return {"accepted":True, "reply_id":meta["reply_id"]}
 
 
 def idempotency_token(source: str, event_id: str) -> str:
@@ -287,7 +310,7 @@ def idempotency_token(source: str, event_id: str) -> str:
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
-def do_once(ipc: FriendsIpc, recipient: str, line: bytes) -> dict[str, Any]:
+def do_once(ipc: FriendsIpc, recipient: str, line: bytes, replies: bool=False) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", recipient):
         raise SinkError("recipient must be an explicit direct conversation ID")
     try:
@@ -295,11 +318,12 @@ def do_once(ipc: FriendsIpc, recipient: str, line: bytes) -> dict[str, Any]:
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SinkError("stdin must contain one UTF-8 JSON event line") from exc
     active_contact(contacts(ipc), recipient)
+    event["can_reply"] = event["can_reply"] and replies
     text = readable_message(event)
-    if len(text) > 3600:
+    if len(text.encode()) > 32768:
         raise SinkError("formatted event exceeds the supported message length")
     ipc.call("send_message", timeout=20, conversation_id=recipient, text=text,
-             client_token=idempotency_token(event["source"], event["event_id"]))
+             client_token=idempotency_token(event["source"], "event/" + event["thread_id"] + "/" + event["event_id"]))
     return {"accepted": True, "event_id": event["event_id"]}
 
 
@@ -328,6 +352,7 @@ def cli() -> int:
     parser.add_argument("--requests", action="store_true", help="list incoming friend requests in this profile")
     parser.add_argument("--accept-request", metavar="CONVERSATION_ID", help="accept this exact incoming request")
     parser.add_argument("--contacts", action="store_true", help="list contacts and IDs in this profile")
+    parser.add_argument("--replies", action="store_true", help="enable reply exchange with the configured source")
     parser.add_argument("--pipe", action="store_true", help="send newline JSON events until stdin closes")
     parser.add_argument("--settle-seconds", type=float, default=3.0,
                         help="keep the private helper alive this long after the last accepted event (default: 3)")
@@ -357,7 +382,7 @@ def cli() -> int:
                 line = sys.stdin.buffer.readline(MAX_LINE + 1)
                 if not line or len(line) > MAX_LINE or not line.endswith(b"\n"):
                     raise SinkError("stdin must provide one JSON line no larger than 64 KiB")
-                result = do_once(ipc, args.recipient, line[:-1])
+                result = dispatch(ipc, args.recipient, line[:-1], args.replies and args.pipe)
                 print(json.dumps(result, separators=(",", ":")), flush=True)
                 time.sleep(args.settle_seconds)
             elif args.pipe:
@@ -370,7 +395,7 @@ def cli() -> int:
                         break
                     if len(line) > MAX_LINE or not line.endswith(b"\n"):
                         raise SinkError("each event must be one JSON line no larger than 64 KiB")
-                    result = do_once(ipc, args.recipient, line[:-1])
+                    result = dispatch(ipc, args.recipient, line[:-1], args.replies and args.pipe)
                     print(json.dumps(result, separators=(",", ":")), flush=True)
                     accepted += 1
                 if accepted:

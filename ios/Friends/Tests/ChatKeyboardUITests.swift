@@ -160,6 +160,67 @@ final class ChatKeyboardUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Changes undone"].waitForExistence(timeout:4))
     }
 
+    func testLinkedAppRooms() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Disposable simulator fixture only")
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"app.shenzhen.messenger.keyboard-fixture")
+        app.launchArguments = ["-AppleLanguages","(en)","-AppleLocale","en_US","-organizer","-plugins"]
+        app.launch()
+        func contains(_ label: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format:"label CONTAINS %@",label)).firstMatch
+        }
+        func tap(_ label: String) {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout:6),label)
+            button.tap()
+        }
+        tap("Apps available to link")
+        let desk = contains("example.desk")
+        XCTAssertTrue(desk.waitForExistence(timeout:5))
+        XCTAssertTrue(desk.label.contains("Ari"))
+        desk.tap()
+        tap("Link")
+        let linked = app.buttons.matching(NSPredicate(format:"label CONTAINS 'example.desk' AND label CONTAINS 'Unlink'")).firstMatch
+        XCTAssertTrue(linked.waitForExistence(timeout:5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Desk"].waitForExistence(timeout:5))
+        XCTAssertFalse(contains("Private note").exists)
+        tap("Notes")
+        XCTAssertTrue(contains("Other app only").waitForExistence(timeout:5))
+        tap("Desk")
+        XCTAssertTrue(contains("Ready tomorrow").waitForExistence(timeout:5))
+        XCTAssertFalse(contains("Other app only").exists)
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout:5))
+        search.tap()
+        search.typeText("Orchids")
+        let result = contains("Orchids in bloom")
+        XCTAssertTrue(result.waitForExistence(timeout:5))
+        result.tap()
+        XCTAssertTrue(app.staticTexts["Orchids in bloom"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.staticTexts["Ready tomorrow"].exists)
+        tap("Show conversation")
+        XCTAssertTrue(app.staticTexts["Ready tomorrow"].waitForExistence(timeout:5))
+        let field = app.textFields["Message"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout:6))
+        field.tap()
+        field.typeText("See you there")
+        tap("Send")
+        let warning = app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'Reply target changed'")).firstMatch
+        XCTAssertTrue(warning.waitForExistence(timeout:5))
+        let edited = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        XCTAssertEqual(edited.value as? String,"See you there")
+        tap("Send")
+        XCTAssertTrue(app.staticTexts["See you there"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'Submitted to app'")).firstMatch.exists)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(contains("Garden").waitForExistence(timeout:5))
+        XCTAssertFalse(contains("2 unread").exists)
+    }
+
     func testUpdateSettings() throws {
         #if !targetEnvironment(simulator)
         throw XCTSkip("Disposable simulator fixture only")
@@ -171,6 +232,7 @@ final class ChatKeyboardUITests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout:6))
         settings.tap()
+        XCTAssertTrue(app.buttons["Assistant chat"].waitForExistence(timeout:5))
         let update = app.buttons["App updates"].firstMatch
         XCTAssertTrue(update.waitForExistence(timeout:6))
         if !update.isHittable { app.swipeUp() }

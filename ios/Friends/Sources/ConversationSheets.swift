@@ -310,7 +310,7 @@ struct ForwardSheet: View {
     @State private var query = ""
 
     private var people: [JSON] {
-        core.list.rows("rows").filter {
+        core.personRows.filter {
             ChatState.canForward($0, from: source)
                 && (query.isEmpty || $0.text("title").localizedCaseInsensitiveContains(query))
         }
@@ -319,7 +319,7 @@ struct ForwardSheet: View {
     private func confirm(_ recipient: JSON) {
         let id = recipient.text("conversation_id")
         guard core.chat.text("conversation_id") == source,
-              let row = core.list.rows("rows").first(where: { $0.text("conversation_id") == id }),
+              let row = core.personRows.first(where: { $0.text("conversation_id") == id }),
               row.text("title") == recipient.text("title"), ChatState.canForward(row, from: source) else {
             dismiss()
             core.notice = "This friend is no longer available."
@@ -451,7 +451,9 @@ struct HistoryResults: View {
 
     var body: some View {
         let search = model.page
+        let hidden = core.carrierIDs
         let hits = search.results.filter {
+            (!core.supportsPlugins || core.appsLoaded) && !hidden.contains($0.id.conversation) &&
             (!archivedOnly || core.local.archived.contains($0.id.conversation)) && (folderIDs?.contains($0.id.conversation) ?? true)
         }
         Group {

@@ -103,7 +103,9 @@ final class PrivateNotifications {
                 content.targetContentIdentifier = Friends.shared.vault?.groupAlertCursor(thread: thread, history: history)
             }
         }
-        else { content.categoryIdentifier = post.reply != nil ? "chat" : "file" }
+        else if !Friends.shared.carrierIDs.contains(thread) {
+            content.categoryIdentifier = post.reply != nil ? "chat" : "file"
+        }
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) {
             invoke.resolve(["done": $0 == nil])
         }
@@ -163,6 +165,19 @@ final class PrivateNotifications {
             let id = row.text("conversation_id")
             let group = GroupChat.rawID(id)
             let finish = item.completion.finish
+            if group == nil, core.supportsPlugins {
+                guard core.appsLoaded else { pending.append(item); continue }
+                let apps = core.linkedApps.filter { $0.peer == id }
+                if !apps.isEmpty {
+                    // Raw notification IDs identify only the sending peer, never a reply target.
+                    core.alertDestination.send("")
+                    core.appLaunch = apps.count == 1 ? apps[0].id : ""
+                    if item.action == "reply" { core.notice = "Choose an app conversation to reply. Nothing was sent." }
+                    finish()
+                    clear(id)
+                    continue
+                }
+            }
             if item.action == "read" {
                 if let group {
                     let cursor: String

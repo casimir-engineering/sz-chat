@@ -136,7 +136,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 			return;
 		}
 	}
-	const auto reply = showName && ((kind == "message" && request["reply"].isObject()) || kind == "group");
+	const auto reply = showName && !carrier(target) && ((kind == "message" && request["reply"].isObject()) || kind == "group");
 	const auto handle = token();
 	// Notification Center can silently age items out without a dismissal.
 	// Bound the in-memory routing table while preserving a ringing call.
@@ -222,6 +222,15 @@ bool ChatWindow::State::openAlertThread(const QString &target) {
 	if (!currentCall.isEmpty()) showCall(false);
 	changeTab(room ? 2 : 0);
 	search->clear();
+	if (!room && carrier(key)) {
+		for (const auto value : plugin.apps) {
+			const auto a = value.toObject();
+			if (!flag(a,"linked") || str(a,"peer_id") != key) continue;
+			folderFilter->setCurrentIndex(folderFilter->findData(u"app:"_q + str(a,"app_id")));
+			clearAlerts(target);
+			return true;
+		}
+	}
 	open(key, room, row);
 	if (flag(conversation, "has_later")) jumpToMessage();
 	clearAlerts(target);

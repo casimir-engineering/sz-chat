@@ -26,9 +26,9 @@ struct AgentChooser: View {
                                         .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                                 }
                                 Spacer()
-                                if agent == session.active { Image(systemName:"checkmark") }
-                            }
-                        }.swipeActions {
+                                if agent == session.active { Image(systemName:"checkmark").foregroundStyle(.tint) }
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).swipeActions {
                             Button(role:.destructive) { deleting = agent } label: { Label("Delete",systemImage:"trash") }
                         }
                     }
@@ -84,7 +84,7 @@ struct ContextPicker: View {
         _draft = State(initialValue:durable ? profile.scope : context.wrappedValue)
     }
 
-    private var choices: [ChatChoice] { core.choices.filter(\.canShare) }
+    private var choices: [ChatChoice] { core.agentChoices }
 
     private func save(_ scope: AssistantContext) {
         session.save(profile,name:profile.name,model:profile.model,grant:scope,core:core) { error in

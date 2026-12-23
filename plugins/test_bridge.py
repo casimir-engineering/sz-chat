@@ -91,6 +91,40 @@ for line in sys.stdin:
                 worker.join(3)
                 self.assertFalse(worker.is_alive())
 
+    def test_room_local_ids_and_batched_import(self):
+        events = [dict(self.item, thread_id=f"room{i}") for i in range(65)]
+        for event in events:
+            self.assertTrue(self.queue.push(b.seal(self.key, event)))
+            self.assertFalse(self.queue.push(b.seal(self.key, event)))
+        sent = []
+        self.assertEqual(self.queue.drain(sent.append, limit=32), 32)
+        self.assertEqual(self.queue.drain(sent.append, limit=32), 32)
+        self.assertEqual(self.queue.drain(sent.append, limit=32), 1)
+        self.assertEqual(sent, events)
+
+    def test_return_queue_expiry_and_reopen(self):
+        item = dict(source="ux-review", thread_id="desktop", event_id="issue-1",
+                    reply_id="a"*32, timestamp_ms=b.now()-301000, text="Private reply")
+        self.assertTrue(self.queue.enqueue_reply(item))
+        self.assertFalse(self.queue.enqueue_reply(item))
+        self.assertIsNone(self.queue.poll("a"*32, seconds=0))
+        self.assertEqual(self.queue.results(), [dict(item, status="expired")])
+        self.queue.finish(item["reply_id"])
+        item.update(reply_id="b"*32, timestamp_ms=b.now())
+        self.assertTrue(self.queue.enqueue_reply(item))
+        with self.assertRaises(ValueError):
+            self.queue.complete(item["reply_id"], "submitted")
+        self.assertNotIn(b'Private reply', (self.path/'queue.sqlite').read_bytes())
+        reopened = b.Queue(self.path,self.key,"ux-review")
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.poll("b"*32, seconds=0), dict(item, poll_id="b"*32))
+        self.assertIsNone(self.queue.poll("c"*32, seconds=0))
+        reopened.complete(item["reply_id"], "sent")
+        self.assertEqual(self.queue.results(), [dict(item, status="sent")])
+        self.queue.finish(item["reply_id"])
+        self.assertFalse(reopened.enqueue_reply(item))
+        self.assertEqual(reopened.results(), [])
+
     def test_integrity_and_compression(self):
         event = dict(self.item, text='A'*3000)
         frame = b.seal(self.key,event)

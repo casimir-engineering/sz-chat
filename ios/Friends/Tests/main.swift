@@ -945,3 +945,37 @@ do {
     precondition((try? AssistantNetwork.parse(response)) == "test")
     print("OpenRouter request privacy and truncated-response rejection passed without sending any requests")
 }
+
+do {
+    let left = AppRoom(app:"a:b",thread:"c")
+    let right = AppRoom(app:"a",thread:"b:c")
+    precondition(left.draftKey != right.draftKey)
+    let app: JSON = ["app_id":"id","name":"Example","source":"example.demo","peer_id":"peer","linked":true,"unread":3]
+    precondition(LinkedApp.directory(["apps":[app,app]]) == nil)
+    precondition(LinkedApp.directory(["apps":[app]])?.first?.unread == 3)
+    let draft = Draft(body:"A reply")
+    let fields = left.reply(to:"current",draft:draft)!
+    precondition(fields.text("app_id") == left.app && fields.text("thread_id") == left.thread)
+    precondition(fields.text("event_id") == "current" && fields.text("text") == "A reply")
+    precondition(fields.text("client_token").count == 32 && fields.text("client_token").allSatisfy(\.isHexDigit))
+    precondition(left.reply(to:"current", draft:draft)?.text("client_token") == fields.text("client_token"))
+    precondition(left.reply(to:"",draft:draft) == nil)
+    func page(_ ids: [Int], more: Bool = false, target: String = "latest") -> JSON {
+        let rows: [JSON] = ids.map { ["seq":$0,"text":"Reply","outgoing":true,"status":"submitted"] }
+        return ["messages":rows,"more":more,"event_id":target,"can_reply":true]
+    }
+    var history = AppHistory()
+    precondition(history.include(page([9]),before:0,searching:true))
+    precondition(history.readThrough == nil && history.target.isEmpty)
+    precondition(history.include(page([8,9],more:true),before:0,searching:false))
+    precondition(!history.include(page([7,10]),before:8,searching:false))
+    precondition(history.include(page([4,6],target:"stale"),before:8,searching:false))
+    precondition(history.messages.map(\.id) == [4,6,8,9] && history.readThrough == 9 && history.target == "latest")
+    precondition(history.include(page([9,11],more:true,target:"newest"),before:0,searching:false,refresh:true))
+    precondition(history.messages.map(\.id) == [4,6,8,9,11] && !history.more && history.target == "newest")
+    precondition(history.messages.last?.bubble.object("status").text("label") == "Submitted to app")
+    for (state,label) in ["expired":"Reply expired","queued":"Queued","failed":"Failed","sent":"Sent","bogus":""] {
+        precondition(AppEvent(["seq":1,"outgoing":true,"status":state])?.bubble.object("status").text("label") == label)
+    }
+    print("App directory, isolated drafts, exact reply target, pagination, filtered read safety and status checks passed")
+}

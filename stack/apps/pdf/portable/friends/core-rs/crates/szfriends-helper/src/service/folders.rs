@@ -97,7 +97,7 @@ fn unsafe_text(s: &str, multiline: bool) -> bool {
 fn check_chats(conn: &Connection, ids: &[String], joined: bool) -> Result<()> {
     let mut direct = conn
         .prepare(if joined {
-            "SELECT 1 FROM friends WHERE conversation_id=?1 AND relation=2 AND key_change_pending=0"
+            "SELECT 1 FROM friends WHERE conversation_id=?1 AND relation=2 AND key_change_pending=0 AND NOT EXISTS(SELECT 1 FROM szp_apps a WHERE a.peer=?1 AND EXISTS(SELECT 1 FROM szp_items i WHERE i.app=a.app AND i.kind=0 AND i.outgoing=0))"
         } else {
             "SELECT 1 FROM friends WHERE conversation_id=?1"
         })
@@ -305,6 +305,9 @@ impl Book {
 
 pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> Answer {
     let conn = state.store.connection();
+    if matches!(kind, "assistant_prepare" | "assistant_plan") || request["agent"] == true {
+        super::plugins::sync(conn)?;
+    }
     let tx = conn.unchecked_transaction().map_err(internal)?;
     if matches!(kind, "assistant_agents" | "assistant_agent_save" | "assistant_agent_delete") {
         return agents::manage(tx, &mut state.assistant_tickets, kind, request);

@@ -38,7 +38,8 @@ import org.json.JSONObject
 internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, settings: () -> Unit,
     addFriends: () -> Unit, accountRequests: () -> Unit,
     store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
-    groups: GroupFeed?, newGroup: () -> Unit, openGroup: (String, String?) -> Unit, open: (String, String?) -> Unit) {
+    groups: GroupFeed?, plugins: PluginStore, openPlugin: (String) -> Unit,
+    newGroup: () -> Unit, openGroup: (String, String?) -> Unit, open: (String, String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val data = snapshot.takeIf { ready }
@@ -46,7 +47,18 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     BackHandler(nearby) { nearby = false }
     val inbound = remember(data) { data?.entries("rows")?.count(::incomingRequest) ?: 0 }
     val history = rememberHistorySearch(data?.optJSONObject("footer")?.string("friends_id").orEmpty(),
-        HistoryScope(), ready)
+        HistoryScope(), ready, query = { request ->
+            FriendsHost.call("search_messages", request).apply {
+                val results = optJSONArray("results") ?: org.json.JSONArray()
+                val carriers = plugins.apps.filter { it.linked }.mapTo(hashSetOf()) { it.peerId }
+                val visible = org.json.JSONArray()
+                for (i in 0 until results.length()) {
+                    val hit = results.optJSONObject(i) ?: continue
+                    if (hit.string("conversation_id") !in carriers) visible.put(hit)
+                }
+                put("results", visible)
+            }
+        })
     LaunchedEffect(store.search) {
         store.search?.let { history.edit(it); store.search = null }
     }
@@ -164,6 +176,20 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                             Tab(!nearby && folder?.id == item.id, { nearby = false; store.tab = item.id },
                                 selectedContentColor = nearbyInk(), text = {
                                 Text(item.name, Modifier.widthIn(max = 180.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            })
+                        }
+                    }
+                }
+                val linkedApps = plugins.apps.filter { it.linked }
+                if (!nearby && linkedApps.isNotEmpty()) {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(linkedApps, key = { "app:${it.id}" }) { app ->
+                            SuggestionChip(onClick = { openPlugin(app.id) }, label = {
+                                Text(if (app.unread > 0) "${app.name} · ${app.unread}" else app.name,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                             })
                         }
                     }

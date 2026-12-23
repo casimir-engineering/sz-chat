@@ -21,6 +21,7 @@ public final class SourceActivity extends Activity {
     private TextView state, details;
     private Button select, start, access, alerts;
     private EditText key;
+    private CheckBox replies, recent;
     private String selected;
     private static final int BLUE = 0xff136da7;
 
@@ -67,9 +68,13 @@ public final class SourceActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
             }
         });
+        recent = option(body, "Include recent messages in active notifications");
+        replies = option(body, "Allow the bridge to send replies");
+        label(body, "Recent messages cover up to 24 hours. Replies use the app’s Reply button on active notifications only.", 14, false);
         start = button(body, "Start forwarding", this::toggle);
+        start.setFilterTouchesWhenObscured(true);
         start.setTextColor(Color.WHITE);
-        label(body, "No replies or history. Stop clears the key. Restarting the app process turns forwarding off.", 14, false);
+        label(body, "Stop clears the key. Forwarding ends when the process stops.", 14, false);
         setContentView(scroll);
     }
 
@@ -82,6 +87,15 @@ public final class SourceActivity extends Activity {
         if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
         body.addView(v);
         return v;
+    }
+
+    private CheckBox option(LinearLayout body, String title) {
+        CheckBox box = new CheckBox(this);
+        box.setText(title);
+        box.setSaveEnabled(false);
+        box.setFilterTouchesWhenObscured(true);
+        body.addView(box);
+        return box;
     }
 
     private Button button(LinearLayout body, String title, Runnable action) {
@@ -105,6 +119,8 @@ public final class SourceActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Choose one package")
             .setItems(ids, (dialog, index) -> {
                 selected = ids[index];
+                recent.setChecked(false);
+                replies.setChecked(false);
                 key.setText("");
                 refresh();
             }).setNegativeButton("Cancel", null).show();
@@ -118,7 +134,7 @@ public final class SourceActivity extends Activity {
         } else if (!Bridge.access(this) || !Bridge.visible(this)) {
             state.setText("Allow notification access and status first");
         } else {
-            try { Bridge.start(this, selected, key.getText().toString().trim()); }
+            try { Bridge.start(this, selected, key.getText().toString().trim(), recent.isChecked(), replies.isChecked()); }
             catch (IllegalArgumentException e) { state.setText("Check the 43-character bridge key"); }
             catch (Exception e) { state.setText("Check app and permissions"); }
             finally { key.setText(""); }
@@ -133,6 +149,12 @@ public final class SourceActivity extends Activity {
         }
         boolean on = bridge != null;
         if (on) selected = bridge.source;
+        if (on || !replies.isEnabled()) {
+            replies.setChecked(on && bridge.replies != null);
+            recent.setChecked(on && bridge.includeRecent);
+        }
+        replies.setEnabled(!on);
+        recent.setEnabled(!on);
         state.setText(Bridge.status);
         details.setText(selected == null ? "No app selected" : selected);
         select.setEnabled(!on);

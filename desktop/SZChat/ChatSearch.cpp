@@ -147,7 +147,7 @@ void ChatWindow::State::loadMatches(int offset) {
 				const auto hit = result.toObject();
 				const auto room = str(hit, "group_id");
 				const auto chat = str(hit, "conversation_id");
-				if (chat.isEmpty() || str(hit, "message_id").isEmpty()) continue;
+				if (chat.isEmpty() || carrier(chat) || str(hit, "message_id").isEmpty()) continue;
 				if (!room.isEmpty() && (!groupSearch || chat != u"group:"_q + room)) continue;
 				if (!finder.global && chat != (grouped ? u"group:"_q + id : id)) continue;
 				finder.results.push_back(hit);

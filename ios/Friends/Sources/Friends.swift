@@ -18,7 +18,29 @@ final class Friends: ObservableObject {
     @Published var editingFolders = false
     let assistant = AssistantSession()
     var folderAccount: String { device }
-    var choices: [ChatChoice] { ChatChoice.available(groupRows + list.rows("rows")) }
+    var choices: [ChatChoice] { ChatChoice.available(groupRows + personRows) }
+    var agentChoices: [ChatChoice] {
+        let excluded = Set(apps.map(\.peer))
+        return choices.filter { $0.canShare && !excluded.contains($0.id) }
+    }
+    @Published var supportsPlugins = false
+    @Published var apps = [LinkedApp]()
+    @Published var appsLoaded = false
+    @Published var appsFailed = false
+    @Published var appRevision = 0
+    @Published var appLaunch: String?
+    @Published var linking = false
+    var appsRefresh: DispatchWorkItem?
+    var appsRequest = UUID()
+    var linkedApps: [LinkedApp] { apps.filter(\.linked) }
+    var carrierIDs: Set<String> { Set(linkedApps.map(\.peer)) }
+    var personRows: [JSON] {
+        let raw = list.rows("rows")
+        guard supportsPlugins else { return raw }
+        guard appsLoaded else { return [] }
+        let hidden = carrierIDs
+        return hidden.isEmpty ? raw : raw.filter { !hidden.contains($0.text("conversation_id")) }
+    }
     var canUndoAssistant: Bool { folderBook?.canUndo == true || local.assistantUndo != nil }
 
     @Published var supportsMesh = false
@@ -80,6 +102,7 @@ final class Friends: ObservableObject {
 
     func sceneChanged(active: Bool) {
         sceneActive = active
+        if active { refreshApps() }
         reconcileRelay()
         publishFocus()
     }
@@ -164,6 +187,8 @@ final class Friends: ObservableObject {
         guard device != next else { return }
         flush()
         device = next
+        resetApps()
+        if !next.isEmpty { refreshApps(now:true) }
         assistant.disconnect()
         folderBook = nil
         editingFolders = false
@@ -266,10 +291,11 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "chat.plugins", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
+            supportsPlugins = (frame["capabilities"] as? [String] ?? []).contains("chat.plugins")
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
@@ -296,6 +322,8 @@ final class Friends: ObservableObject {
             ready = false
             savingRelay = false
             supportsMesh = false
+            supportsPlugins = false
+            resetApps()
             supportsFolders = false
             reconcileRelay()
             supportsPushWake = false
@@ -332,6 +360,7 @@ final class Friends: ObservableObject {
             case "details": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
             case "list":
                 list = data
+                refreshApps()
                 warmRows(data.rows("rows"))
                 PrivateNotifications.shared.deliver()
                 PushWake.shared.sync()

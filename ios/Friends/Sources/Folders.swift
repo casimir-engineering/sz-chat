@@ -71,6 +71,8 @@ extension Friends {
 struct FolderTabs: View {
     let folders: [ChatFolder]
     @Binding var selected: String?
+    let apps: [LinkedApp]
+    @Binding var appID: String?
     @Namespace private var underline
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
@@ -78,22 +80,30 @@ struct FolderTabs: View {
             HStack(spacing:21) {
                 tab("All chats", id:nil)
                 ForEach(folders) { tab($0.name, id:$0.id) }
+                ForEach(apps) { app in
+                    tab(app.name,id:nil,app:app)
+                }
             }.padding(.horizontal)
         }.scrollIndicators(.hidden).background(.bar)
     }
-    private func tab(_ title: String, id: String?) -> some View {
-        Button {
-            withAnimation(reduced ? nil : .snappy(duration:0.22)) { selected = id }
+    private func tab(_ title: String, id: String?, app: LinkedApp? = nil) -> some View {
+        let active = selected == id && appID == app?.id
+        return Button {
+            withAnimation(reduced ? nil : .snappy(duration:0.22)) { selected = id; appID = app?.id }
         } label: {
-            Text(verbatim:title).font(.subheadline.weight(.semibold))
-                .foregroundStyle(selected == id ? Color.accentColor : .secondary)
+            HStack(spacing:5) {
+                if app != nil { Image(systemName:"square.stack.fill").font(.caption) }
+                Text(verbatim:title).font(.subheadline.weight(.semibold))
+                if let app { UnreadBadge(count:app.unread) }
+            }
+                .foregroundStyle(active ? Color.accentColor : .secondary)
                 .frame(minHeight:44)
                 .overlay(alignment:.bottom) {
-                    if selected == id {
+                    if active {
                         Capsule().fill(.tint).frame(height:3).matchedGeometryEffect(id:"active", in:underline)
                     }
                 }
-        }.accessibilityAddTraits(selected == id ? .isSelected : [])
+        }.accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -141,6 +151,7 @@ struct FolderManager: View {
             } else {
                 Button("Reload folders") { core.refreshFolders() }
             }
+            if core.supportsPlugins { PluginSettings() }
         }
         .disabled(core.editingFolders)
         .navigationTitle("Chat folders").navigationBarTitleDisplayMode(.inline)

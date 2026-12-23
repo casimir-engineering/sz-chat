@@ -45,6 +45,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["Allow notifications"].exists)
         back()
         back()
+        tap("New chat")
         tap("Add friends")
         XCTAssertTrue(app.textFields["Friends ID"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Scan Friends ID"].exists)

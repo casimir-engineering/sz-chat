@@ -462,14 +462,15 @@ impl State {
         let conversation = burst.conversation.clone();
         let (key, kind, channel, words, reply) = match burst.kind {
             BurstKind::Messages => {
-                let texts: Vec<&str> = burst.entries.iter().map(|e| e.text.as_str()).collect();
+                let texts: Vec<&str> = burst.entries.iter().map(|e| super::plugins::display_text(&e.text)).collect();
+                let direct = burst.entries.iter().zip(&texts).all(|(e, text)| e.text.len() == text.len());
                 let reply = builder.notify_reply(person);
                 (
                     format!("message:{}", newest.id),
                     "message",
                     "messages",
                     builder.notify_messages(person, &texts, preview),
-                    Some(Reply { label: reply.label, placeholder: reply.placeholder, send: reply.send }),
+                    direct.then_some(Reply { label: reply.label, placeholder: reply.placeholder, send: reply.send }),
                 )
             }
             BurstKind::Offers | BurstKind::Received => {

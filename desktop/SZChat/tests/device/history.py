@@ -1,5 +1,7 @@
 """Exercise the real Qt search panel and local Rust helper with disposable profiles."""
 import argparse
+import json
+import time
 import os
 from pathlib import Path
 import subprocess
@@ -9,13 +11,23 @@ os.environ.setdefault("ANDROID_SERIAL", "unused")
 import check
 
 
-def seed(test):
+def seed(test, plugins):
     sender = check.Peer(test, "desktop", [check.BIN / "szchat-helper"],
                         dict(test.env, SZFRIENDS_STATE_DIR=str(test.a)), test.a)
     peers = [check.Peer(test, name, [check.BIN / "qa-peer", path],
                         dict(test.env, SZFRIENDS_STATE_DIR=str(path),
                              SZFRIENDS_TEST_LOOPBACK=str(test.net)))
              for name, path in (("second", test.b), ("third", test.c))]
+    if plugins:
+        sub = sender.ask("open_conversation", conversation_id=test.ab)["subscription"]
+        for room, text in (("A","Cobalt mockup"),("B","Violet navigation")):
+            event = dict(kind="event", source="test.chat", app_name="Team", sender="Casey",
+                         thread="Design", thread_id=room, event_id="1", can_reply=True,
+                         timestamp_ms=int(time.time()*1000))
+            wire = f"Design · Casey\n{text}\nSZP2 " + json.dumps(event)
+            peers[0].ask("send_message", conversation_id=test.ba, text=wire, client_token=check.uid())
+            sender.wait(sub, lambda d: any(m.get("text")==f"Design · Casey\n{text}" for m in d["items"]))
+        return "plugins"
     lists = [p.sub("groups") for p in peers]
     gid = sender.ask("create_group", distribution="owner", title="History",
                      conversation_ids=[test.ab, test.ac], client_token=check.uid())["group_id"]
@@ -62,13 +74,15 @@ def seed(test):
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, default=check.BIN)
-    check.BIN = parser.parse_args().bin.resolve()
+    parser.add_argument("--plugins", action="store_true")
+    args = parser.parse_args()
+    check.BIN = args.bin.resolve()
     assert subprocess.check_output([check.BIN / "szchat-helper", "--version"],
                                    text=True).endswith("local-only\n")
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="szh.") as folder:
         test = check.Test(Path(folder).resolve(), qt=True, qt_binary="QtDeviceChats")
         try:
-            gid = seed(test)
+            gid = seed(test, args.plugins)
         finally:
             test.cleanup()
         subprocess.run([check.BIN / "QtDeviceChats", test.ab, "--history", gid],

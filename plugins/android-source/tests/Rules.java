@@ -26,6 +26,9 @@ public final class Rules {
         require(!Policy.accepts(now, now, now, now, "Room", "Alice", "Hello", "New message"));
         require(!Policy.accepts(now, now, now, now - 1, "Room", "Alice", "Hello", "Hello"));
         require(!Policy.accepts(now, now, now, now, "Room", "Code", "Hello", "Hello"));
+        require(Policy.accepts(now, now, now - 600000, now - 600000, "Room", "Alice", "Hello", "Hello", true));
+        require(!Policy.accepts(now, now, now - 600000, now - 600000, "Room", "Alice", "Hello", "Hello", false));
+        require(!Policy.accepts(now, now, now, now - Policy.DAY - 1, "Room", "Alice", "Hello", "Hello", true));
         Policy.Recent seen = new Policy.Recent();
         require(seen.first("example") && !seen.first("example"));
         byte[] key = new byte[32];
@@ -35,6 +38,15 @@ public final class Rules {
         byte[] text = "Synthetic room".getBytes(StandardCharsets.UTF_8);
         byte[] frame = e.seal(text);
         require(!Arrays.equals(frame, e.seal(text)));
+        require(Arrays.equals(e.open(frame), text));
+        for (int i : new int[]{0, 5, frame.length - 1}) {
+            byte[] bad = frame.clone();
+            bad[i] ^= 1;
+            try { e.open(bad); throw new AssertionError(); }
+            catch (java.security.GeneralSecurityException expected) {}
+        }
+        try { e.open(e.seal(new byte[32769])); throw new AssertionError(); }
+        catch (IOException expected) {}
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, frame, 4, 12));
         cipher.updateAAD("SZP1".getBytes(StandardCharsets.US_ASCII));

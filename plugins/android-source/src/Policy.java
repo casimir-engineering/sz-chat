@@ -36,10 +36,21 @@ final class Policy {
             && !HIDDEN.matcher(normalized).matches();
     }
 
+    static final long DAY = 86_400_000L;
+
     static boolean accepts(long since, long now, long posted, long sent, String title,
                            String sender, String message, String visible) {
-        return posted >= since && sent >= since && sent <= now + 30_000 &&
-            now - sent <= 300_000 && text(title, 120) && text(sender, 120) &&
+        return accepts(since, now, posted, sent, title, sender, message, visible, false);
+    }
+
+    static boolean accepts(long since, long now, long posted, long sent, String title,
+                           String sender, String message, String visible, boolean importing) {
+        long earliest = importing ? now - DAY : Math.max(since, now - 300_000);
+        return posted >= earliest && sent >= earliest && sent <= now + 30_000 && visible(title, sender, message, visible);
+    }
+
+    static boolean visible(String title, String sender, String message, String visible) {
+        return text(title, 120) && text(sender, 120) &&
             text(message, 3000) && text(visible, 3200) &&
             (visible.equals(message) || visible.endsWith(": " + message));
     }

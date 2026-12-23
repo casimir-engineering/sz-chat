@@ -28,6 +28,10 @@ enum ChatKeyboardFixture {
 
     static func configure(_ core: Friends) {
         guard ProcessInfo.processInfo.arguments.contains("-organizer") else { return }
+        if ProcessInfo.processInfo.arguments.contains("-plugins") {
+            core.supportsPlugins = true
+            core.refreshApps(now:true)
+        }
         core.supportsFolders = true
         core.assistant.refresh(core:core)
         core.folderBook = FolderBook(["revision":0, "folders":[JSON](), "can_undo":false])
@@ -36,7 +40,78 @@ enum ChatKeyboardFixture {
                              ["conversation_id":"other-fixture","title":"Sam","subtitle":"Hidden","blocked":false,"drop_label":"Send"]]]
     }
 
+    private static var linked = false
+    private static var seen = false
+    private static var sent = ""
+    private static var target = "active"
+    private static var filtered = false
+    private static var isFull = false
+    private static var replyToken = ""
+
+    private static func plugin(_ request: JSON, core: Friends) {
+        let id = request.text("id")
+        let app = request.text("app_id")
+        let thread = request.text("thread_id")
+        let query = request.text("query")
+        let room = "shared-id"
+        let read = seen ? 0 : 2
+        func respond(_ data: JSON) { reply(id,result:data,to:core) }
+        let instant = 1_798_015_000_000
+        switch request.text("type") {
+        case "plugin_link", "plugin_apps":
+            if request.text("type") == "plugin_link" {
+                precondition(app == "desk")
+                linked = request.flag("linked")
+            }
+            let a: JSON = ["app_id":"desk","peer_id":"direct-fixture","name":"Desk","source":"example.desk",
+                           "unread":read,"thread_count":2,"linked":linked]
+            let b: JSON = ["app_id":"notes","peer_id":"other-fixture","name":"Notes","source":"example.notes",
+                           "unread":1,"thread_count":1,"linked":true]
+            respond(["apps":[a,b]])
+            precondition(core.agentChoices.allSatisfy { $0.id != "direct-fixture" && $0.id != "other-fixture" })
+        case "plugin_threads":
+            if app == "desk" {
+                let thread: JSON = ["thread_id":room,"title":"Garden","sender":"Ada","unread":read,"can_reply":true,
+                                    "text":query.isEmpty ? "Ready tomorrow" : "Orchids in bloom",
+                                    "timestamp_ms":instant,"match_id":query.isEmpty ? "" : "old"]
+                let other: JSON = ["thread_id":"announcements","title":"Updates","text":"Weekly summary","can_reply":false]
+                respond(["threads":query.isEmpty ? [thread,other] : [thread],"more":false])
+            } else {
+                respond(["threads":[["thread_id":room,"title":"Garden","text":"Other app only","unread":1]],"more":false])
+            }
+        case "plugin_history":
+            precondition(thread == room && app == "desk")
+            var events: [JSON] = [["seq":1,"text":"Orchids in bloom","timestamp_ms":instant,"outgoing":false,"sender":"Ada"]]
+            filtered = !query.isEmpty
+            if !filtered {
+                isFull = true
+                events.append(["seq":2,"text":"Ready tomorrow","timestamp_ms":instant,"outgoing":false,"sender":"Ada"])
+                if !sent.isEmpty {
+                    events.append(["seq":3,"text":sent,"timestamp_ms":instant,"outgoing":true,"status":"submitted","event_id":replyToken])
+                }
+            }
+            respond(["title":"Garden","event_id":target,"messages":events,"more":false,"can_reply":true])
+        case "plugin_read":
+            precondition(isFull && !filtered && app == "desk" && thread == room && (request["seq"] as? Int ?? 0) >= 2)
+            seen = true
+            respond([:])
+        case "plugin_reply":
+            precondition(app == "desk" && thread == room && !filtered && sent.isEmpty && request.text("event_id") == target)
+            if target == "active" {
+                target = "changed"
+                core.receive(["type":"reply","re":id,"ok":false,"error":["code":"conflict"]])
+                return
+            }
+            replyToken = request.text("client_token")
+            precondition(replyToken.count == 32 && replyToken.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+            sent = request.text("text")
+            respond(["status":"queued"])
+        default: preconditionFailure("Unexpected plugin operation")
+        }
+    }
+
     static func submit(_ request: JSON, to core: Friends) {
+        if request.text("type").hasPrefix("plugin_") { plugin(request,core:core); return }
         let id = request.text("id")
         switch request.text("type") {
         case "assistant_agents":

@@ -162,6 +162,17 @@ fn three_apps_on_one_helper_post_once_and_follow_focus_previews_reading_and_clic
     let withdrawn = line(&b.0, before, "the withdrawal after the reply", |l| l["withdraw"].is_object());
     assert_eq!(withdrawn["withdraw"]["thread"], ada_in_b.as_str());
 
+    // A bridged event has a separate reply target. A direct action on the
+    // contact would route it to the bridge account instead of the room.
+    let before = sink(&b.0).len();
+    let meta = json!({"source":"test.chat", "thread_id":"private-room", "thread":"Design",
+        "event_id":"event-1", "kind":"event", "timestamp_ms":1, "sender":"Casey", "can_reply":true});
+    send_text(&mut ada, &bo_in_a, &format!("Design · Casey\nUpdated accent\nSZP2 {meta}"));
+    let linked = line(&b.0, before, "bridged event", |l| l["kind"] == "message");
+    assert!(linked["body"].as_str().unwrap().contains("Updated accent"));
+    assert!(!linked.to_string().contains("SZP2") && !linked.to_string().contains("private-room"));
+    assert!(linked["reply"].is_null());
+
     // Opened in an app: read, withdrawn.
     let before = sink(&b.0).len();
     send_text(&mut ada, &bo_in_a, "One more thing");

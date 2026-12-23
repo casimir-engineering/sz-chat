@@ -74,7 +74,18 @@ private struct ChatRow: Identifiable {
 struct ChatList: View {
     let open: (String) -> Void
     @State private var creating = false
-    private var allRows: [JSON] { core.groupRows + core.list.rows("rows") }
+    @State private var adding = false
+    private var allRows: [JSON] { core.groupRows + core.personRows }
+    @State private var appID: String?
+    private var activeApp: LinkedApp? { core.linkedApps.first(where: { $0.id == appID }) }
+    private var showTabs: Bool { !showArchive && (!core.linkedApps.isEmpty || core.folderBook?.folders.isEmpty == false) }
+
+    private func openApp(_ id: String) {
+        finishSelection()
+        currentFolder = nil
+        showArchive = false
+        appID = id
+    }
     @EnvironmentObject var core: Friends
     @State private var query = ""
     @State private var showArchive = false
@@ -103,8 +114,7 @@ struct ChatList: View {
             .compactMap { id in byID[id].map { ChatRow(id: id, data: $0) } }
     }
 
-    var body: some View {
-        List {
+    @ViewBuilder private var friendRows: some View {
             ForEach((selecting || chosen != nil ? [] : core.list.rows("join_requests")).indices, id: \.self) { i in
                 let item = core.list.rows("join_requests")[i]
                 VStack(alignment: .leading, spacing: 8) {
@@ -122,6 +132,9 @@ struct ChatList: View {
                     Label(showArchive ? "All chats" : "Archived (\(archivedCount))",
                           systemImage: showArchive ? "bubble.left.and.bubble.right" : "archivebox")
                 }
+            }
+            if core.supportsPlugins && !selecting && !showArchive && chosen == nil {
+                AppDirectoryRows(query:query,choose:openApp,manage:$manage)
             }
             ForEach(rows) { entry in
                 if selecting {
@@ -143,12 +156,30 @@ struct ChatList: View {
                     HistoryResults(model: history, archivedOnly: showArchive, folderIDs: chosen?.ids)
                 }
             }
+    }
+
+    var body: some View {
+        List {
+            if let app = activeApp, !selecting {
+                AppThreadRows(app:app,query:query).id(app.id)
+            } else { friendRows }
         }
-        .task(id: query) { if !selecting { await history.update(query, in: nil, core: core) } }
+        .task(id: activeApp == nil && !selecting ? query : "") {
+            await history.update(activeApp == nil && !selecting ? query : "", in: nil, core: core)
+        }
         .safeAreaInset(edge:.top, spacing:0) {
-            if !showArchive, !selecting, let book = core.folderBook, !book.folders.isEmpty {
-                FolderTabs(folders:book.folders,selected:$currentFolder)
+            if showTabs && !selecting {
+                FolderTabs(folders:core.folderBook?.folders ?? [],selected:$currentFolder,apps:core.linkedApps,appID:$appID)
             }
+        }
+        .onChange(of:core.appLaunch,initial:true) { _,id in
+            guard let id else { return }
+            openApp(id)
+            core.appLaunch = nil
+        }
+        .onChange(of:core.apps) { _,_ in
+            if activeApp == nil { appID = nil }
+            selected.subtract(core.carrierIDs)
         }
         .safeAreaInset(edge:.bottom) {
             if selecting { selectionBar }
@@ -159,6 +190,7 @@ struct ChatList: View {
         .onChange(of:core.folderAccount) { _,_ in
             finishSelection()
             currentFolder = nil
+            appID = nil
             assistantChats = nil
         }
         .onChange(of: core.ready) { _, ready in if !ready { query = "" } }
@@ -175,7 +207,7 @@ struct ChatList: View {
                         if let book = core.folderBook { editor = FolderEdit(book:book,folder:folder,selected:folder.ids) }
                     }
                 }
-            } else if !selecting && rows.isEmpty && archivedCount == 0 && !showArchive && core.list.rows("join_requests").isEmpty {
+            } else if (!core.supportsPlugins || (core.appsLoaded && core.apps.isEmpty)) && !selecting && rows.isEmpty && archivedCount == 0 && !showArchive && core.list.rows("join_requests").isEmpty {
                 if query.isEmpty {
                     ContentUnavailableView {
                         Label("Start a conversation", systemImage: "bubble.left.and.bubble.right")
@@ -188,12 +220,13 @@ struct ChatList: View {
                 }
             }
         }
+        .navigationDestination(isPresented:$adding) { AddFriend() }
         .sheet(isPresented:$creating) { NewGroup(open:open) }
         .searchable(text: $query)
         .sheet(item:$editor) { FolderEditor(edit:$0) }
         .navigationDestination(isPresented:$manage) { FolderManager() }
         .navigationDestination(item:$assistantChats) { AssistantChat(session:core.assistant,selected:Set($0)) }
-        .navigationBarTitleDisplayMode((core.folderBook?.folders.isEmpty == false && !showArchive) ? .inline : .large)
+        .navigationBarTitleDisplayMode(showTabs ? .inline : .large)
         .navigationTitle(selecting ? "\(selected.count) selected" : showArchive ? "Archived" : "Chats")
         .toolbar {
             ToolbarItemGroup(placement:.topBarLeading) {
@@ -202,7 +235,9 @@ struct ChatList: View {
                     NavigationLink { Profile() } label: { Label("Settings",systemImage:"gearshape") }
                     if core.supportsFolders {
                         Menu {
-                            Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle") }
+                            if activeApp == nil {
+                                Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle") }
+                            }
                             Button { manage = true } label: { Label("Chat folders",systemImage:"folder") }
                         } label: { Text("Edit") }
                     }
@@ -218,9 +253,13 @@ struct ChatList: View {
                         Button { assistantChats = [] } label: { Label("Assistant",systemImage:"sparkles") }
                     }
                     if core.supportsGroups {
-                        Button { creating = true } label: { Label("New group",systemImage:"person.3") }
+                        Menu {
+                            Button { adding = true } label: { Label("Add friends",systemImage:"person.badge.plus") }
+                            Button { creating = true } label: { Label("New group",systemImage:"person.3") }
+                        } label: { Label("New chat",systemImage:"square.and.pencil") }
+                    } else {
+                        NavigationLink { AddFriend() } label: { Label("Add friends",systemImage:"person.badge.plus") }
                     }
-                    NavigationLink { AddFriend() } label: { Label("Add friends",systemImage:"person.badge.plus") }
                 }
             }
         }
@@ -252,6 +291,7 @@ struct ChatList: View {
                 assistantChats = selected.sorted()
                 finishSelection()
             } label: { Label("Assistant",systemImage:"sparkles") }
+                .disabled(!selected.isSubset(of:Set(core.agentChoices.map(\.id))))
         }.disabled(selected.isEmpty || core.editingFolders).padding().background(.bar)
     }
 
@@ -278,12 +318,7 @@ struct ChatList: View {
                     Spacer()
                     RouteBadge(row.object("route"))
                     if let unread = row["unread_count"] as? Int, unread > 0 {
-                        Text(unread > 999 ? "999+" : String(unread))
-                            .font(.caption.bold().monospacedDigit()).fixedSize()
-                            .foregroundStyle(.white).padding(.horizontal, 6)
-                            .frame(minWidth: 21, minHeight: 21)
-                            .background(.tint, in: Capsule())
-                            .accessibilityLabel("\(unread) unread")
+                        UnreadBadge(count:unread)
                     } else if row.flag("unread") {
                         Circle().fill(.tint).frame(width: 10, height: 10).accessibilityLabel("Unread")
                     }
@@ -360,7 +395,7 @@ struct Profile: View {
                 NavigationLink { LinkedDevices() } label: { Label("Devices", systemImage: "iphone.and.arrow.forward") }
                 if core.supportsFolders {
                     NavigationLink { FolderManager() } label: { Label("Chat folders",systemImage:"folder") }
-                    NavigationLink { AssistantChat(session:core.assistant) } label: { Label("Assistant",systemImage:"sparkles") }
+                    NavigationLink { AssistantChat(session:core.assistant) } label: { Label("Assistant chat",systemImage:"sparkles") }
                 }
                 NavigationLink { AppearancePane() } label: { Label("Appearance", systemImage: "paintpalette.fill") }
                 AppUpdateRow()

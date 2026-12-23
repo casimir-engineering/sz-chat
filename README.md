@@ -37,9 +37,15 @@ Choose the chats and context to share before asking the assistant to organize th
 
 OpenRouter and the chosen provider receive the prompt and any conversation history, titles, previews or folder details included in the request. These can contain private information. The app replaces internal chat and folder IDs with temporary references and requests restricted data collection and zero data retention. Account settings can affect which endpoints qualify. API usage can cost money.
 
-## Plugin feeds
+## Linked app folders
 
-A [local plugin bridge](plugins/README.md) can turn push events into searchable messages from a dedicated SZ Friends contact. Create a folder for the source and select that contact. Open its conversation to search the feed by sender, thread title or message text. The bridge is one-way. Replies in SZ Chat do not reach the original app. The optional notification listener belongs on the source emulator. It is separate from the chat client.
+A [local bridge](plugins/README.md) can bring conversations from another app into SZ Chat. Each source uses a dedicated Friends contact. After its first message arrives, open chat folders and choose **App folders** on Android, **Linked apps** on iOS or **Manage linked apps…** on Mac. Verify the source ID and sending contact before linking.
+
+Select the app folder to see separate conversations, unread counts and search. Linking hides the original sender chat in the main list. App conversations stay outside Assistant. **Unlink** keeps the original messages. Stop forwarding at the source to disconnect it.
+
+Replies are optional. The [dedicated sender](plugins/friends-sink/README.md) needs `--pipe --replies` and the source must allow replies on the latest incoming event. Type in the app conversation to reply. Friends encrypts the request and status on the way between paired profiles. **Queued** means the request is waiting. **Submitted** means the source accepted the handoff. **Sent** requires upstream confirmation. A request can expire after five minutes or if its target changes.
+
+An [authorized adapter](plugins/README.md#build-an-api-adapter) can import available history with original message times using `message_timestamp_ms`. The separate [Android notification listener](plugins/android-source/README.md) runs on a dedicated unlocked emulator. It can optionally import recent messages from active notifications within the past 24 hours. Previews can be missing or shortened. Replies require a separate opt-in and a matching live Android Reply action. The source and bridge host can read the content.
 
 ## Message info
 

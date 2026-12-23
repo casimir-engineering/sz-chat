@@ -32,20 +32,7 @@ void ChatWindow::State::loadFolders() {
 		if (!ok) return;
 		folderState = result;
 		folderRevision = result[u"revision"_q].toInt();
-		auto selected = currentFolder;
-		folderFilter->blockSignals(true);
-		folderFilter->clear();
-		folderFilter->addItem(tr("All chats"), QString());
-		for (const auto &value : result[u"folders"_q].toArray()) {
-			const auto item = value.toObject();
-			folderFilter->addItem(str(item, "name"), str(item, "id"));
-		}
-		const auto index = folderFilter->findData(selected);
-		if (index < 0) selected.clear();
-		folderFilter->setCurrentIndex(qMax(0, index));
-		folderFilter->blockSignals(false);
-		currentFolder = selected;
-		folderFilter->setVisible(tab == 0);
+		updateFolderChoices();
 		refreshList();
 	});
 }
@@ -61,6 +48,23 @@ void ChatWindow::State::manageFolders() {
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
+	if (!plugin.apps.isEmpty()) {
+		const auto links = new QComboBox();
+		links->setObjectName(u"pluginSettings"_q);
+		links->addItem(tr("Manage linked apps…"));
+		for (const auto value : plugin.apps) {
+			const auto a = value.toObject();
+			links->addItem((flag(a,"linked") ? tr("Unlink %1") : tr("Link %1"))
+				.arg(str(a,"name")) + u" · "_q + str(contact(str(a,"peer_id")), "title"));
+		}
+		const auto snapshot = plugin.apps;
+		connect(links, &QComboBox::activated, popup, [=, this](int i) {
+			if (i <= 0) return;
+			popup->reject();
+			linkApp(snapshot.at(i-1).toObject());
+		});
+		box->addWidget(links);
+	}
 	const auto folder = new QComboBox();
 	folder->setObjectName(u"folderChoice"_q);
 	folder->addItem(tr("New folder"), QString());
@@ -85,7 +89,7 @@ void ChatWindow::State::manageFolders() {
 	const auto append = [&](const QJsonObject &row, bool group) {
 		const auto id = str(row, group ? "group_id" : "conversation_id");
 		const auto title = str(row, "title");
-		if (id.isEmpty() || id == u"you" || title.isEmpty()) return;
+		if (id.isEmpty() || id == u"you" || title.isEmpty() || (!group && carrier(id))) return;
 		auto item = new QListWidgetItem((group ? tr("Group · %1").arg(title) : title), chats);
 		item->setData(Qt::UserRole, group ? u"group:"_q + id : id);
 		item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
