@@ -77,11 +77,15 @@ Android 29 and Mac 31 only check GitHub. If that service is blocked, install a n
 
 Open **Settings → App updates** on Android or **My profile → Check for updates** on Mac. The apps check daily and when a connected Friends peer advertises a newer build. Android can schedule downloads in the background and lets you turn off **Auto-download**. The Mac checks while running and catches up on wake or launch. Choose when to install.
 
+## Read a photo
+
+Open a received photo and choose **Text & QR**. Recognition runs on the device. The bundled Android text model is English. Select a passage or use the copy button for the text or an individual QR code. Links stay closed. Review any copied text before using it.
+
 ## Notifications
 
 Allow notifications after opening the app. On Android and Mac, direct messages and group posts can show sender names and previews. Open the chat from a banner, reply inline, or mark the conversation as read. The chat you’re reading stays quiet. Review your system’s lock-screen preview settings if your device is shared.
 
-- On Android, keep **Settings → Notifications and sounds → Background calls** enabled for incoming calls while other apps are open. Full-screen access lets the app present call controls on a locked phone. Android can delay or stop background work.
+- On Android, keep **Settings → Notifications and sounds → Background calls** enabled for incoming calls while other apps are open. Full-screen access lets the app present call controls on a locked phone. To hide the idle “Listening…” notification, open **Connection status** on the same page and turn off just that channel in Android settings. This leaves incoming and active call alerts enabled. Android can delay or stop background work.
 - On iOS, alerts hide names and message contents. CallKit can ring while the app is connected. Development builds can enable wakeups for messages and direct calls with APNs provisioning and a compatible Friends host. Whole-screen sharing requires a signed ReplayKit extension and shared App Group. Without these capabilities, the app uses local alerts and shares only SZ Chat. See [iOS setup and device checks](ios/Friends/README.md).
 - On Mac, closing the window keeps SZ Chat running. Quitting stops incoming alerts. Choose **Answer** or **Decline** on a call notification. Clicking the banner opens the call panel without answering.
 

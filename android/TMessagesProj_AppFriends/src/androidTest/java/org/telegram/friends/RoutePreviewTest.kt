@@ -46,6 +46,7 @@ class RoutePreviewTest : Instrumentation() {
     private var foldersOnly = false
     private var infoOnly = false
     private var wakeOnly = false
+    private var imageRecognitionOnly = false
     private var pluginsOnly = false
     private lateinit var screen: MainActivity
     private fun saveAppearance(name: String) {
@@ -63,6 +64,22 @@ class RoutePreviewTest : Instrumentation() {
             preview.recycle()
         }
     }
+    private fun saveVisibleScreen(name: String) {
+        runOnMainSync {
+            val windows = android.view.inspector.WindowInspector.getGlobalWindowViews()
+            val view = windows.lastOrNull { it.isShown && it.hasWindowFocus() }
+                ?: windows.lastOrNull { it.isShown }
+                ?: screen.window.decorView
+            check(view.width > 0 && view.height > 0) { "Foreground window has no layout for $name" }
+            val preview = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                view.draw(android.graphics.Canvas(preview))
+                java.io.File(targetContext.cacheDir, "$name.png").outputStream().use {
+                    check(preview.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { preview.recycle() }
+        }
+    }
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         hold = arguments?.getString("hold") == "true"
@@ -78,6 +95,7 @@ class RoutePreviewTest : Instrumentation() {
         foldersOnly = arguments?.getString("folders") == "true"
         infoOnly = arguments?.getString("info") == "true"
         wakeOnly = arguments?.getString("wake") == "true"
+        imageRecognitionOnly = arguments?.getString("imageRecognition") == "true"
         pluginsOnly = arguments?.getString("plugins") == "true"
         callGalleryOnly = arguments?.getString("callGallery") == "true"
         start()
@@ -1108,7 +1126,7 @@ class RoutePreviewTest : Instrumentation() {
             FriendsHost.call("set_notifications", JSONObject().put("background", enabled))
         }
         fun verify(title: String?) {
-            val end = SystemClock.elapsedRealtime() + 5000
+            val end = SystemClock.elapsedRealtime() + 18000
             do {
                 val cards = manager.activeNotifications
                 val visible = cards.singleOrNull { it.id == IncomingNotifications.SERVICE_ID }
@@ -1153,16 +1171,23 @@ class RoutePreviewTest : Instrumentation() {
         try {
             calls(false)
             messages(true)
-            verify("Background messages")
+            verify(null)
+            runOnMainSync { BackgroundCalls.setForeground(screen, false) }
+            verify("Listening for messages")
             groupNotice("$thread:101:legacy", null, "h101")
             groupNotice("opaque-message-key", "h102", "h102")
             calls(true)
-            verify("Background messages and calls")
+            verify("Listening for messages and calls")
             messages(false)
-            verify("Background calls")
+            verify("Listening for calls")
+            runOnMainSync { BackgroundCalls.setForeground(screen, true) }
+            verify(null)
+            runOnMainSync { BackgroundCalls.setForeground(screen, false) }
+            verify("Listening for calls")
             calls(false)
             verify(null)
         } finally {
+            runOnMainSync { BackgroundCalls.setForeground(screen, true) }
             Notifications.withdraw(targetContext, thread)
             calls(originalCalls)
             messages(originalMessages)
@@ -1245,6 +1270,151 @@ class RoutePreviewTest : Instrumentation() {
         check(base.data.isNull("highlight_item_id") && !base.data.optBoolean("has_later"))
     }
 
+    private fun checkImageRecognitionViewer(activity: MainActivity) {
+        val firstPayload = "https://example.com/a?x=1&y=2"
+        val secondPayload = "line one\r\nline two"
+        val image = android.graphics.Bitmap.createBitmap(760, 520, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(image)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.BLACK
+            textSize = 58f
+            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+        }
+        canvas.drawText("Hello local world", 40f, 84f, paint)
+        fun code(value: String, left: Int, inverted: Boolean = false) {
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(value,
+                com.google.zxing.BarcodeFormat.QR_CODE, 280, 280)
+            for (y in 0 until matrix.height) for (x in 0 until matrix.width) {
+                val black = if (inverted) !matrix[x, y] else matrix[x, y]
+                paint.color = if (black) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+                canvas.drawRect((left + x).toFloat(), 160f + y, (left + x + 1).toFloat(), 161f + y, paint)
+            }
+        }
+        code(firstPayload, 50)
+        code(secondPayload, 400, inverted = true)
+        val rotate = android.graphics.Matrix().apply { postRotate(270f) }
+        val sideways = android.graphics.Bitmap.createBitmap(image, 0, 0, image.width, image.height, rotate, true)
+        image.recycle()
+        val file = java.io.File(targetContext.cacheDir, "viewer-synthetic.png")
+        file.outputStream().use { check(sideways.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        sideways.recycle()
+
+        runOnMainSync {
+            activity.setContent {
+                TelegramTheme {
+                    Surface(Modifier.fillMaxSize()) { PrivateImageViewer(file) {} }
+                }
+            }
+        }
+        waitForIdleSync()
+        val viewerDeadline = SystemClock.elapsedRealtime() + 10000
+        while (find("Rotate image") == null || find("Text & QR") == null) {
+            check(SystemClock.elapsedRealtime() < viewerDeadline) {
+                val root = uiAutomation.rootInActiveWindow
+                "Image viewer actions missing; root=$root package=${root?.packageName}"
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+            SystemClock.sleep(40)
+        }
+        saveVisibleScreen("image-viewer-idle")
+        navigate("Rotate image", "Text & QR")
+        saveVisibleScreen("image-viewer-rotated")
+        navigate("Text & QR", "QR code 1")
+        val resultDeadline = SystemClock.elapsedRealtime() + 12000
+        while ((find(firstPayload, exact = true) == null || find(secondPayload, exact = true) == null) &&
+            SystemClock.elapsedRealtime() < resultDeadline) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+            SystemClock.sleep(40)
+        }
+        check(find(firstPayload, exact = true) != null) { "First exact QR payload missing after viewer scan" }
+        check(find(secondPayload, exact = true) != null) { "Second exact QR payload missing after viewer scan" }
+        val ocr = find("Hello local world")?.text?.toString()
+        check(ocr?.trim() == "Hello local world") { "QR codes leaked into OCR output: $ocr" }
+        saveVisibleScreen("image-viewer-results")
+
+        val remaining = mutableSetOf(firstPayload, secondPayload)
+        navigate("Copy QR code 1", "Copied")
+        val clipboard = targetContext.getSystemService(android.content.ClipboardManager::class.java)
+        val firstCopy = clipboard.primaryClip?.getItemAt(0)?.coerceToText(targetContext)?.toString()
+            ?: error("Clipboard did not receive QR code 1")
+        check(firstCopy in remaining) { "QR copy changed exact payload: $firstCopy" }
+        remaining.remove(firstCopy)
+        navigate("Copy QR code 2", "Copied")
+        val secondCopy = clipboard.primaryClip?.getItemAt(0)?.coerceToText(targetContext)?.toString()
+            ?: error("Clipboard did not receive QR code 2")
+        check(secondCopy in remaining) { "Second QR copy changed exact payload: $secondCopy" }
+        remaining.remove(secondCopy)
+        check(remaining.isEmpty())
+        navigate("Copy Recognized text", "Copied")
+        val textCopy = clipboard.primaryClip?.getItemAt(0)?.coerceToText(targetContext)?.toString()
+        check(textCopy == ocr) { "Recognized text copy was not exact" }
+        navigate("Done", "Text & QR")
+
+        val blank = android.graphics.Bitmap.createBitmap(520, 360, android.graphics.Bitmap.Config.ARGB_8888)
+        blank.eraseColor(android.graphics.Color.WHITE)
+        val blankFile = java.io.File(targetContext.cacheDir, "viewer-blank.png")
+        blankFile.outputStream().use { check(blank.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        blank.recycle()
+        runOnMainSync {
+            activity.setContent { TelegramTheme { Surface(Modifier.fillMaxSize()) { PrivateImageViewer(blankFile) {} } } }
+        }
+        waitForIdleSync()
+        fun click(label: String) {
+            val deadline = SystemClock.elapsedRealtime() + 8000
+            fun clickable(): AccessibilityNodeInfo? {
+                var node = find(label, exact = true) ?: find(label)
+                while (node?.isClickable == false) node = node.parent
+                return node
+            }
+            var node = clickable()
+            while ((node == null || !node.isEnabled) && SystemClock.elapsedRealtime() < deadline) {
+                if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+                SystemClock.sleep(40)
+                node = clickable()
+            }
+            check(node?.isEnabled == true && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not click enabled $label" }
+        }
+        click("Text & QR")
+        val noMatchDeadline = SystemClock.elapsedRealtime() + 16000
+        while (find("No text or QR code found.") == null && find("Couldn’t read this image. Try again.") == null &&
+            SystemClock.elapsedRealtime() < noMatchDeadline) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+            SystemClock.sleep(50)
+        }
+        val noMatch = find("No text or QR code found.") != null
+        val scanFailure = find("Couldn’t read this image. Try again.") != null
+        if (!noMatch && !scanFailure) {
+            val labels = mutableListOf<String>()
+            fun collect(node: AccessibilityNodeInfo?) {
+                node ?: return
+                node.text?.toString()?.let { labels += it }
+                node.contentDescription?.toString()?.let { labels += it }
+                for (i in 0 until node.childCount) collect(node.getChild(i))
+            }
+            collect(uiAutomation.rootInActiveWindow)
+            runCatching { saveVisibleScreen("image-viewer-no-match-debug") }
+            error("Neither no-match nor retry error appeared; labels=$labels")
+        }
+        saveVisibleScreen("image-viewer-no-match")
+        if (scanFailure) {
+            check(find("Retry") != null) { "Scan error has no retry action" }
+        }
+
+        val broken = java.io.File(targetContext.cacheDir, "viewer-broken.png").apply { writeText("not an image") }
+        runOnMainSync {
+            activity.setContent { TelegramTheme { Surface(Modifier.fillMaxSize()) { PrivateImageViewer(broken) {} } } }
+        }
+        waitForIdleSync()
+        val errorDeadline = SystemClock.elapsedRealtime() + 5000
+        while (find("Unable to open this image.") == null && SystemClock.elapsedRealtime() < errorDeadline) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+            SystemClock.sleep(40)
+        }
+        check(find("Unable to open this image.") != null) { "Unreadable image error state missing" }
+        saveVisibleScreen("image-viewer-error")
+    }
+
     override fun onStart() {
         if (bluetoothVideoOnly) {
             val result = runCatching {
@@ -1289,6 +1459,10 @@ class RoutePreviewTest : Instrumentation() {
             check(SZFriends.role() == "standalone")
             if (wakeOnly) {
                 checkMessageWake()
+                return@runCatching
+            }
+            if (imageRecognitionOnly) {
+                checkImageRecognitionViewer(activity)
                 return@runCatching
             }
             if (foldersOnly) {

@@ -11,6 +11,11 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import com.google.zxing.qrcode.detector.FinderPattern
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.hypot
+import com.google.zxing.multi.qrcode.QRCodeMultiReader
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.Closeable
 import java.io.File
@@ -124,6 +129,60 @@ internal fun qrPayload(pixels: ScanPixels, thorough: Boolean = false): String? {
     return null
 }
 
+// The three finder centres are ordered bottom-left, top-left, top-right.
+// Expand along the code axes to cover their outer modules without blanking
+// text in the corners of a rotated code's axis-aligned bounding rectangle.
+private fun ScanPixels.maskCode(result: com.google.zxing.Result, inverted: Boolean) {
+    val points = result.resultPoints ?: return
+    if (points.size < 3) return
+    val (bottom, origin, right) = points
+    val unit = (origin as? FinderPattern)?.estimatedModuleSize ?: return
+    val ux = right.x - origin.x
+    val uy = right.y - origin.y
+    val vx = bottom.x - origin.x
+    val vy = bottom.y - origin.y
+    val det = ux * vy - uy * vx
+    if (kotlin.math.abs(det) < 1f) return
+    // Inverted codes also have a dark quiet zone around the symbol.
+    val border = unit * (if (inverted) 8f else 4f) + 1f
+    val padU = border / hypot(ux, uy)
+    val padV = border / hypot(vx, vy)
+    val x0 = floor(origin.x + minOf(0f, ux) + minOf(0f, vx) - 2 * border).toInt().coerceAtLeast(0)
+    val x1 = ceil(origin.x + maxOf(0f, ux) + maxOf(0f, vx) + 2 * border).toInt().coerceAtMost(width)
+    val y0 = floor(origin.y + minOf(0f, uy) + minOf(0f, vy) - 2 * border).toInt().coerceAtLeast(0)
+    val y1 = ceil(origin.y + maxOf(0f, uy) + maxOf(0f, vy) + 2 * border).toInt().coerceAtMost(height)
+    for (y in y0 until y1) {
+        val dy = y + .5f - origin.y
+        for (x in x0 until x1) {
+            val dx = x + .5f - origin.x
+            val u = (dx * vy - dy * vx) / det
+            val v = (dy * ux - dx * uy) / det
+            if (u >= -padU && u <= 1 + padU && v >= -padV && v <= 1 + padV) bytes[y * width + x] = -1
+        }
+    }
+}
+
+// Mutates only the viewer's private grayscale scratch buffer after both
+// passes have decoded. The displayed image and QR payloads stay intact.
+internal fun qrPayloads(pixels: ScanPixels, maskForOcr: Boolean = false): List<String> {
+    val source = PlanarYUVLuminanceSource(pixels.bytes, pixels.width, pixels.height, 0, 0,
+        pixels.width, pixels.height, false)
+    val hints = mapOf(DecodeHintType.TRY_HARDER to true)
+    val payloads = linkedSetOf<String>()
+    val codes = mutableListOf<Pair<com.google.zxing.Result, Boolean>>()
+    for (luma in listOf(source, source.invert())) {
+        try {
+            QRCodeMultiReader().decodeMultiple(BinaryBitmap(HybridBinarizer(luma)), hints)
+                .forEach {
+                    payloads += it.text
+                    if (maskForOcr) codes += it to (luma !== source)
+                }
+        } catch (_: ReaderException) { /* Try inverted; single-code pages also work here. */ }
+    }
+    codes.forEach { (code, inverted) -> pixels.maskCode(code, inverted) }
+    return payloads.toList()
+}
+
 // The packaged language model is the sole persistent scanner file.
 // TessBaseAPI needs an ordinary file path and cannot open a compressed asset.
 private fun installLanguage(context: Context): String {
@@ -195,6 +254,18 @@ internal class FriendsRecognition(private val languagePath: () -> String) : Clos
                 api.setImage(pixels.bytes, w, h, 1, w)
             }
             return api.getUTF8Text()?.let(::scannedFriendsId)
+        } finally { api.clear() }
+    }
+
+    // General image-viewer recognition deliberately returns the printed text
+    // unchanged. It is local to the device and never uses the Friends ID
+    // normalizer, which is only appropriate for the dedicated ID scanner.
+    fun extractText(pixels: ScanPixels): String? {
+        val api = engine()
+        try {
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+            api.setImage(pixels.bytes, pixels.width, pixels.height, 1, pixels.width)
+            return api.getUTF8Text()?.takeIf { it.isNotBlank() }
         } finally { api.clear() }
     }
 

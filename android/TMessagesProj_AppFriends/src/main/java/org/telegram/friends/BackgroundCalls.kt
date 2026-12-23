@@ -56,6 +56,7 @@ internal fun shouldRestoreListener(action: String?, enabled: Boolean, previous: 
 class CallListenerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (BuildConfig.UPDATE_TEST || context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return
+        if (BackgroundCalls.visible) return // onPause will handle the next handoff.
         val messages = backgroundMessagesEnabled(context)
         if (!shouldRestoreListener(intent.action, backgroundCallsEnabled(context),
                 IncomingNotifications.previouslyStarted(context), IncomingNotifications.canNotify(context), messages)) return
@@ -77,6 +78,7 @@ internal object BackgroundCalls {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var app: Application
     private val resumed = mutableSetOf<Activity>()
+    val visible get() = resumed.isNotEmpty()
     private var receiveCalls = false
     private var receiveMessages = false
     private val monitor get() = receiveCalls || receiveMessages
@@ -133,10 +135,13 @@ internal object BackgroundCalls {
     }
 
     fun setForeground(owner: Activity, value: Boolean) {
-        if (value) resumed.add(owner) else resumed.remove(owner)
+        val leaving = !value && resumed.remove(owner) && resumed.isEmpty()
+        if (value) resumed.add(owner)
+        // onPause is the last visible handoff. Keep a pending incoming
+        // invitation alive until the service accepts responsibility.
+        if (leaving) refresh(leaving = true)
         client?.setForeground(resumed.isNotEmpty())
-        updateMesh()
-        if (value && monitor && service == null) refresh()
+        if (!leaving) refresh()
     }
 
     fun reconcile(context: Context) {
@@ -148,7 +153,7 @@ internal object BackgroundCalls {
             reconnect = null
         }
         // The user may press Home before the first account snapshot arrives.
-        // Start while the launcher is visible, bounded by the same reconnect timer.
+        // Keep the handoff possible until the reconnect timer expires.
         if (monitor && client == null && reconnect == null && !FriendsHost.ready.value) awaitAccount()
         refresh()
     }
@@ -191,7 +196,7 @@ internal object BackgroundCalls {
             client?.call != null || client?.busy == true)
     }
 
-    fun refresh() {
+    fun refresh(leaving: Boolean = false) {
         if (!::app.isInitialized) return
         updateMesh()
         val calls = client
@@ -213,7 +218,9 @@ internal object BackgroundCalls {
         }
         val ongoing = alert?.takeUnless { it.phase == Phase.Incoming }
         val current = service
-        if (!listening && !microphone) {
+        // A resumed activity already keeps polling alive. Only promote for
+        // direct reachability off screen or a real call.
+        if (!needsService) {
             current?.let { detach(it); it.finish() }
         } else if (current != null) {
             if (!current.promote(listening, microphone, alertToken.takeIf { ongoing != null },
@@ -228,10 +235,11 @@ internal object BackgroundCalls {
                 }
             }
             calls?.let { current.applyAvailability(it, listening && receiveCalls, microphone) }
-        } else if (!starting && resumed.isNotEmpty()) {
+        } else if (!starting && (leaving || resumed.isNotEmpty())) {
             starting = true
             try {
                 app.startForegroundService(Intent(app, CallService::class.java))
+                if (leaving && receiveCalls) calls?.setListening(true)
             } catch (e: Exception) {
                 starting = false
                 microphone = false
@@ -239,6 +247,9 @@ internal object BackgroundCalls {
             }
         }
     }
+
+    private val needsService get() = microphone ||
+        (listening && (resumed.isEmpty() || client?.call != null || client?.busy == true))
 
     fun command(sender: CallService, intent: Intent?): Boolean {
         val action = intent?.action.orEmpty()
@@ -264,7 +275,10 @@ internal object BackgroundCalls {
             if (client == null) awaitAccount()
             attach(sender)
         }
-        if (!::app.isInitialized || (!listening && !microphone)) return false
+        if (!::app.isInitialized || !needsService) {
+            client?.setListening(false)
+            return false
+        }
         service = sender
         refresh()
         if (service !== sender) return false
@@ -300,8 +314,20 @@ class CallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A package replacement or onPause may race onResume. Android
+        // still requires promotion even when the activity has already
+        // taken over by the time this start request reaches us. Deferred
+        // display keeps the short handoff out of the notification shade.
+        // Decline/End are ordinary service intents and need no promotion.
+        if (status == null && (intent?.action == null || intent.action == RESTORE_LISTENER)) {
+            if (!promote(true, false, null, null, null,
+                    backgroundCallsEnabled(this), backgroundMessagesEnabled(this))) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        }
         if (!BackgroundCalls.command(this, intent)) {
-            stopSelf(startId)
+            if (stopSelfResult(startId)) removeStatus()
             return START_NOT_STICKY
         }
         return if (status?.listening == true) START_STICKY else START_NOT_STICKY
@@ -344,8 +370,14 @@ class CallService : Service() {
         calls.setListening(listening)
     }
 
+    private fun removeStatus() {
+        if (status != null) stopForeground(STOP_FOREGROUND_REMOVE)
+        status = null
+        owner = null
+    }
+
     internal fun finish() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        removeStatus()
         stopSelf()
     }
 

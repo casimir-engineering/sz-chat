@@ -21,8 +21,18 @@ for token in ("content.userInfo", "content.attachments", "content.threadIdentifi
     assert token not in source, token
 assert 'state.join("received")' in Path("Bridge/src/lib.rs").read_text()
 for swift in Path("Sources").glob("*.swift"):
+    code = swift.read_text()
+    if swift.name == "ImageScan.swift":
+        # The only allowed clipboard access is a manual local write with an expiry.
+        write = "UIPasteboard.general.setItems([item],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(60)])"
+        assert code.count(write) == 1
+        code = code.replace(write, "")
+        assert "UTType.utf8PlainText.identifier:Data(string.utf8)" in code
+        assert "view.dataDetectorTypes = []" in code and "view.textDragInteraction?.isEnabled = false" in code
+        for api in ("URLSession", "UIApplication", "FileManager", "UserDefaults", "print("):
+            assert api not in code, api
     for api in ("ShareLink(", "UIActivityViewController(", "UIPasteboard.", "UIApplication.shared.open("):
-        assert api not in swift.read_text(), (swift, api)
+        assert api not in code, (swift, api)
 client = Path("Sources/Friends.swift").read_text()
 for capability in ("files.private", "notifications.focus", "notifications.ask", "szchat.notifications"):
     assert f'"{capability}"' in client

@@ -1,5 +1,6 @@
 package org.telegram.friends
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.edit
@@ -36,7 +37,12 @@ internal fun BackgroundCallSettings() {
     var fullScreen by remember { mutableStateOf(IncomingNotifications.canFullScreen(activity)) }
     val power = remember(activity) { activity.getSystemService(PowerManager::class.java) }
     var restricted by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(activity.packageName) == false) }
+    val manager = requireNotNull(activity.getSystemService(NotificationManager::class.java))
+    fun visible() = manager.areNotificationsEnabled() &&
+        manager.getNotificationChannel(IncomingNotifications.LISTENER_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    var showStatus by remember { mutableStateOf(visible()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        showStatus = visible()
         restricted = power?.isIgnoringBatteryOptimizations(activity.packageName) == false
         allowed = IncomingNotifications.canNotify(activity)
         fullScreen = IncomingNotifications.canFullScreen(activity)
@@ -77,6 +83,26 @@ internal fun BackgroundCallSettings() {
             }.heightIn(min = 48.dp).padding(start = 64.dp, end = 18.dp, top = 10.dp, bottom = 10.dp),
                 color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
         }
+    }
+    Column(Modifier.fillMaxWidth().clickable(role = Role.Button) {
+        IncomingNotifications.ensureChannels(activity)
+        val settings = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+            .putExtra(Settings.EXTRA_CHANNEL_ID, IncomingNotifications.LISTENER_CHANNEL)
+        try {
+            activity.startActivity(settings)
+        } catch (_: android.content.ActivityNotFoundException) {
+            activity.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
+        }
+    }.padding(start = 64.dp, end = 18.dp, top = 12.dp, bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Connection status", Modifier.weight(1f), fontSize = 17.sp)
+            Text(if (showStatus) "Shown" else "Hidden", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
+        }
+        Text(if (showStatus) "Hide the “Listening…” notification without muting calls or messages."
+            else "Show the “Listening…” notification in Android settings.",
+            Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
     }
     HorizontalDivider(Modifier.padding(start = 64.dp), thickness = 0.5.dp)
 }

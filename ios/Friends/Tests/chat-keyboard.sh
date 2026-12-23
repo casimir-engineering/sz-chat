@@ -13,7 +13,7 @@ case "${1:-}" in
         cp "$source_root/Simulator.entitlements" "$source_root/project.yml" "$work/"
         mkdir -p "$work/UITests" "$work/Bridge/target/aarch64-apple-ios-sim/debug"
         ln -s "$archive" "$work/Bridge/target/aarch64-apple-ios-sim/debug/libszfriends_ios.a"
-        cp "$source_root/Tests/ChatKeyboardFixture.swift" "$work/Sources/"
+        cp "$source_root/Tests/ChatKeyboardFixture.swift" "$source_root/Tests/ScanFixture.swift" "$work/Sources/"
         cp "$source_root/Tests/ChatKeyboardUITests.swift" "$work/UITests/"
         cd "$work"
         python3 - <<'PY'
@@ -37,6 +37,11 @@ source = source[:start] + '''    private func write(_ frame: JSON) {
     }
 ''' + source[end:]
 bridge.write_text(source)
+# Use a new test-only iOS pasteboard and assert the exact bytes after every user action.
+scan = Path('Sources/ImageScan.swift')
+source = scan.read_text()
+assert source.count("UIPasteboard.general.setItems(") == 1
+scan.write_text(source.replace("UIPasteboard.general.setItems(", "ScanFixture.setItems("))
 # The disposable UI harness never contacts OpenRouter, even if it accidentally gets a real key.
 network = Path("Sources/AssistantNetwork.swift")
 network.write_text('''import Foundation
@@ -72,10 +77,12 @@ PY
             -derivedDataPath "$work/DerivedData" -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build-for-testing >> "$work/build.log" 2>&1
         ;;
-    run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater|run-plugins)
+    run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater|run-plugins|run-scan|run-empty)
         check=testKeyboardRemainsVisibleAfterSending
         if [[ "$1" == run-group ]]; then check=testGroupSearchAcrossPages; fi
         if [[ "$1" == run-folders ]]; then check=testManualChatFolder; fi
+        if [[ "$1" == run-scan ]]; then check=testPrivateImageScan; fi
+        if [[ "$1" == run-empty ]]; then check=testImageWithoutText; fi
         if [[ "$1" == run-plugins ]]; then check=testLinkedAppRooms; fi
         if [[ "$1" == run-updater ]]; then check=testUpdateSettings; fi
         if [[ "$1" == run-access ]]; then check=testAgentAccessAndDeletion; fi
@@ -123,5 +130,5 @@ raise SystemExit(0 if len(matches) == 1 else "The supplied disposable iOS simula
             -only-testing:SZChatKeyboardUITests/ChatKeyboardUITests/"$check" \
             > "$evidence/test.log" 2>&1
         ;;
-    *) echo "Usage: $0 prepare | run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater|run-plugins FIXTURE_DIRECTORY BOOTED_SIM_UUID" >&2; exit 2 ;;
+    *) echo "Usage: $0 prepare | run|run-group|run-routes|run-assistant|run-folders|run-access|run-updater|run-plugins|run-scan|run-empty FIXTURE_DIRECTORY BOOTED_SIM_UUID" >&2; exit 2 ;;
 esac

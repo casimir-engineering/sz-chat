@@ -4,15 +4,25 @@ import SwiftUI
 struct ChatKeyboardFixtureApp: App {
     @StateObject private var core = Friends.shared
     @State private var path: [ChatDestination] = []
+    @State private var photoOpen = false
 
     var body: some Scene {
         WindowGroup {
-            NavigationStack(path:$path) {
-                if ProcessInfo.processInfo.arguments.contains("-organizer") { ChatList { _ in } }
-                else { Chat(id: ChatKeyboardFixture.conversation) }
-            }
-                .environmentObject(core)
-                .modifier(AppearanceModifier())
+            Group {
+                if ProcessInfo.processInfo.arguments.contains("-image-scan") {
+                    Button("Open photo") { photoOpen = true }.sheet(isPresented:$photoOpen) {
+                        if ProcessInfo.processInfo.arguments.contains("-no-match") {
+                            PrivatePreview(path:ScanFixture.pending.url.path,pending:ScanFixture.pending,
+                                           conversation:ChatKeyboardFixture.conversation)
+                        } else { PrivatePreview(path:ScanFixture.file) }
+                    }
+                } else {
+                    NavigationStack(path:$path) {
+                        if ProcessInfo.processInfo.arguments.contains("-organizer") { ChatList { _ in } }
+                        else { Chat(id: ChatKeyboardFixture.conversation) }
+                    }
+                }
+            }.environmentObject(core).modifier(AppearanceModifier())
         }
     }
 }
@@ -27,6 +37,9 @@ enum ChatKeyboardFixture {
     }
 
     static func configure(_ core: Friends) {
+        if ProcessInfo.processInfo.arguments.contains("-no-match") {
+            core.chat = ["conversation_id":conversation,"header":["title":"Garden"]]
+        }
         guard ProcessInfo.processInfo.arguments.contains("-organizer") else { return }
         if ProcessInfo.processInfo.arguments.contains("-plugins") {
             core.supportsPlugins = true

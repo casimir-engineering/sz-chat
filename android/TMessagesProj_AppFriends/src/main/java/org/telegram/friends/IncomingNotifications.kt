@@ -23,6 +23,7 @@ internal object IncomingNotifications {
     const val MISSED_ID = 5380
     private const val MISSED_CHANNEL = "missed-calls"
     const val INCOMING_CHANNEL = "incoming-calls"
+    const val LISTENER_CHANNEL = "direct-listener"
     private const val SERVICE_CHANNEL = "call-service"
     const val VIEW = "app.shenzhen.messenger.VIEW_CALL"
     const val ANSWER = "app.shenzhen.messenger.ANSWER_CALL"
@@ -52,6 +53,17 @@ internal object IncomingNotifications {
             system.createNotificationChannel(NotificationChannel(
                 MISSED_CHANNEL, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT
             ))
+        }
+        if (system.getNotificationChannel(LISTENER_CHANNEL) == null) {
+            system.createNotificationChannel(NotificationChannel(
+                LISTENER_CHANNEL, "Connection status", NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "You can hide this without muting messages or calls."
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            })
         }
         if (system.getNotificationChannel(SERVICE_CHANNEL) == null) {
             system.createNotificationChannel(NotificationChannel(
@@ -186,9 +198,9 @@ internal object IncomingNotifications {
         manager(context).notify(SERVICE_ID, notification)
     }
 
-    private fun status(context: Context): NotificationCompat.Builder {
+    private fun status(context: Context, channel: String = SERVICE_CHANNEL): NotificationCompat.Builder {
         ensureChannels(context)
-        return base(context, SERVICE_CHANNEL)
+        return base(context, channel)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
@@ -196,13 +208,15 @@ internal object IncomingNotifications {
     }
 
     fun ongoing(context: Context, connecting: Boolean = false, calls: Boolean = true,
-                messages: Boolean = false): Notification = status(context)
+                messages: Boolean = false): Notification = status(context, LISTENER_CHANNEL)
+        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
         .setContentTitle(when {
             connecting -> "Connecting…"
-            calls && messages -> "Background messages and calls"
-            messages -> "Background messages"
-            else -> "Background calls"
+            calls && messages -> "Listening for messages and calls"
+            messages -> "Listening for messages"
+            else -> "Listening for calls"
         })
         .setContentIntent(openInbox(context))
         .setVisibility(NotificationCompat.VISIBILITY_SECRET)

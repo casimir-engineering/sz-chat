@@ -53,11 +53,11 @@ add_custom_command(OUTPUT "${_media_lib}" "${_media_header}"
 add_custom_target(SZChatNative DEPENDS "${_media_lib}" "${_media_header}")
 add_dependencies(SZChatWidgets SZChatNative)
 set_target_properties(SZChatWidgets PROPERTIES OBJCXX_STANDARD 20)
-target_sources(SZChatWidgets PRIVATE ChatMedia.mm)
-set_source_files_properties(ChatMedia.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+target_sources(SZChatWidgets PRIVATE ChatMedia.mm ChatImageScan.mm)
+set_source_files_properties(ChatMedia.mm ChatImageScan.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(SZChatWidgets PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_directories(SZChatWidgets PUBLIC "${_swift_bin}/../lib/swift/macosx" "${_media_sdk}/usr/lib/swift")
 target_link_libraries(SZChatWidgets PUBLIC "${_media_lib}"
     "-framework AVFoundation" "-framework AVFAudio" "-framework CoreMedia" "-framework CoreVideo"
-    "-framework Vision" "-framework VideoToolbox" "-framework CoreImage" "-framework ScreenCaptureKit"
+    "-framework AppKit" "-framework Vision" "-framework VideoToolbox" "-framework CoreImage" "-framework ScreenCaptureKit"
     "-framework CoreGraphics" "-framework Foundation" "-framework ImageIO")

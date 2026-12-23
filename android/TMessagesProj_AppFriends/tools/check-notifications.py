@@ -142,14 +142,37 @@ def thread_unread(nodes, name):
     return any(node["content-desc"] == "Unread" and encloses(row, node) for node in nodes)
 
 
+def hide_connection_status(phone):
+    # Exercise the actual system channel, not just the app's preference.
+    phone.press("Notifications and sounds")
+    phone.wait("Background calls")
+    if not find(phone.screen(), "Connection status"):
+        phone.shell("input swipe 370 1270 370 490 320")
+    phone.press("Connection status")
+    nodes = phone.wait("Connection status")
+    assert "com.android.settings" in focus(phone), "Wrong settings destination"
+    switch = next(n for n in nodes if n["class"].endswith("Switch") and n["checked"] == "true")
+    phone.shell(tap(switch))
+    time.sleep(.5)
+    phone.shell("input keyevent BACK")
+    phone.wait("Hidden")
+    phone.press("Back")
+    phone.wait("App updates")
+    expect(lambda: RING["foreground_clear"](phone), "Visible activity retained idle notification")
+    print("PASS connection status hidden through Android settings", flush=True)
+
+
 def private_messages(a, b):
     b.press("Back")
     b.wait("New message")
     b.press("Settings")
     b.wait("App updates")
+    hide_connection_status(b)
     home(b)
     # Verify after the Friends helper's normal foreground grace period.
     time.sleep(23)
+    assert RING["idle"](b), "Hiding the status stopped the direct listener"
+    assert not active_records(b, "direct-listener"), "Hidden status still visible"
     first, second = unique("PrivOne"), unique("PrivTwo")
     send(a, first)
     expect(lambda: message_record(b, a.name, first) is not None,

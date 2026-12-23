@@ -33,6 +33,33 @@ class ScannerRecognitionTest {
         }
     }
 
+    @Test fun imageViewerFindsMultipleNormalAndInvertedQrCodes() {
+        val left = QRCodeWriter().encode("https://example.com/a?x=1&y=2", BarcodeFormat.QR_CODE, 320, 320)
+        val right = QRCodeWriter().encode("Line one\r\nLine two", BarcodeFormat.QR_CODE, 320, 320)
+        val pixels = ByteArray(640 * 320)
+        for (y in 0 until 320) for (x in 0 until 640) {
+            val black = if (x < 320) left[x, y] else !right[x - 320, y]
+            pixels[y * 640 + x] = if (black) 0 else -1
+        }
+        assertEquals(setOf("https://example.com/a?x=1&y=2", "Line one\r\nLine two"),
+            qrPayloads(ScanPixels(pixels, 640, 320)).toSet())
+    }
+
+    @Test fun masksSymbolsWithoutErasingAdjacentText() {
+        val symbol = QRCodeWriter().encode("two words", BarcodeFormat.QR_CODE, 290, 290)
+        for (inverted in listOf(false, true)) {
+            val raster = ByteArray(290 * 370) { -1 }
+            raster[40] = 0 // A mark outside the QR area.
+            for (y in 0 until 290) for (x in 0 until 290) {
+                raster[(y + 80) * 290 + x] = if (symbol[x, y] xor inverted) 0 else -1
+            }
+            val page = ScanPixels(raster, 290, 370)
+            assertEquals(listOf("two words"), qrPayloads(page, maskForOcr = true))
+            assertEquals(0, raster[40].toInt())
+            assertEquals(1, raster.count { it.toInt() != -1 })
+        }
+    }
+
     @Test fun squareCameraCropHandlesPaddingAndAllDeviceRotations() {
         // 5x3 source with a three-byte row pad.
         val source = byteArrayOf(0,1,2,3,0,0,0,0, 0,4,5,6,0,0,0,0, 0,7,8,9,0)

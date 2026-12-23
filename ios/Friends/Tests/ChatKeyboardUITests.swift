@@ -160,6 +160,78 @@ final class ChatKeyboardUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Changes undone"].waitForExistence(timeout:4))
     }
 
+    func testPrivateImageScan() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Disposable simulator fixture only")
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"app.shenzhen.messenger.keyboard-fixture")
+        app.launchArguments = ["-AppleLanguages","(en)","-AppleLocale","en_US","-image-scan"]
+        app.launch()
+        func tap(_ label: String) {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout:15),label)
+            button.tap()
+        }
+        XCTAssertTrue(app.buttons["Open photo"].waitForExistence(timeout:6))
+        app.buttons["Open photo"].tap()
+        XCTAssertTrue(app.buttons["Text & QR"].waitForExistence(timeout:8))
+        let photo = app.images["Photo"].firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout:6))
+        XCTAssertGreaterThan(photo.frame.width,photo.frame.height, "EXIF rotation should show the landscape photo upright")
+        photo.doubleTap()
+        XCTAssertEqual(photo.value as? String,"250%")
+        photo.tap()
+        XCTAssertTrue(app.buttons["Text & QR"].waitForNonExistence(timeout:3))
+        XCTAssertEqual(photo.value as? String,"250%")
+        photo.tap()
+        XCTAssertTrue(app.buttons["Text & QR"].waitForExistence(timeout:3))
+        XCTAssertEqual(photo.value as? String,"250%")
+        photo.doubleTap()
+        XCTAssertEqual(photo.value as? String,"100%")
+        tap("Text & QR")
+        let text = app.textViews.matching(NSPredicate(format:"value == 'GARDEN TICKETS'")).firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout:18))
+        tap("Copy QR code 1")
+        XCTAssertTrue(app.staticTexts["Copied for 1 minute"].waitForExistence(timeout:5))
+        tap("Copy QR code 2")
+        tap("Copy all text")
+        let feedback = app.staticTexts["Copied for 1 minute"]
+        XCTAssertTrue(feedback.waitForExistence(timeout:5))
+        XCTAssertTrue(feedback.waitForNonExistence(timeout:4))
+        text.coordinate(withNormalizedOffset:CGVector(dx:0.1,dy:0.5)).press(forDuration:1)
+        let selectedCopy = app.descendants(matching:.any).matching(NSPredicate(format:"label == 'Copy'")).firstMatch
+        XCTAssertTrue(selectedCopy.waitForExistence(timeout:4))
+        selectedCopy.tap()
+        XCTAssertTrue(feedback.waitForExistence(timeout:5))
+        tap("Done")
+        XCTAssertTrue(app.buttons["Text & QR"].waitForExistence(timeout:5))
+    }
+
+    func testImageWithoutText() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Disposable simulator fixture only")
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"app.shenzhen.messenger.keyboard-fixture")
+        app.launchArguments = ["-AppleLanguages","(en)","-AppleLocale","en_US","-image-scan","-no-match","-appearance","Night"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Open photo"].waitForExistence(timeout:6))
+        app.buttons["Open photo"].tap()
+        XCTAssertTrue(app.buttons["Text & QR"].waitForExistence(timeout:7))
+        XCTAssertTrue(app.buttons["Send"].isEnabled)
+        XCTAssertTrue(app.buttons["Cancel"].exists)
+        app.buttons["Text & QR"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["No text or QR codes"].waitForExistence(timeout:18))
+        app.buttons["Rotate and scan"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout:7))
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(app.staticTexts["No text or QR codes"].waitForExistence(timeout:7))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Text & QR"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["Send"].isEnabled)
+    }
+
     func testLinkedAppRooms() throws {
         #if !targetEnvironment(simulator)
         throw XCTSkip("Disposable simulator fixture only")

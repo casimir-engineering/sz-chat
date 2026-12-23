@@ -29,6 +29,15 @@ def notification(d):
     return d.shell("dumpsys notification --noredact | grep -E 'NotificationRecord.*id=5379 |mSoundNotificationKey='")
 
 
+def foreground_clear(d):
+    # Never search the historical notification archive for live records.
+    active = d.shell("dumpsys notification").split("Notification List:", 1)[-1].split("  Snoozed notifications:", 1)[0]
+    return not service(d) and not any(
+        "NotificationRecord(" in line and f"pkg={APP} " in line and "id=5378 " in line
+        for line in active.splitlines()
+    )
+
+
 def service(d):
     return d.shell("dumpsys activity services " + APP + " | grep 'foregroundId=5378' || true")
 
@@ -104,7 +113,9 @@ def connected(a, b, keyguard):
 
 
 def ended(a, b, keyguard, declined=False):
-    expect(lambda: idle(a) and idle(b), "leftover call notification or microphone service")
+    # A visible inbox needs no foreground service. The hidden receiver
+    # keeps its direct listener without microphone access.
+    expect(lambda: foreground_clear(a) and idle(b), "leftover call notification or microphone service")
     expect(lambda: APP not in focus(b), "call activity still visible")
     if keyguard:
         expect(lambda: locked(b), "keyguard not restored")
@@ -130,11 +141,29 @@ def upgrade_listener(b):
     print("PASS update restored one listener without a false restart warning, launcher or capture", flush=True)
 
 
+def upgrade_visible(a, b):
+    # Reopen immediately to race ACTION_MY_PACKAGE_REPLACED against
+    # onResume. A queued foreground-service start must be acknowledged
+    # even if the launcher has taken over before the service callback.
+    assert "Success" in a.adb("install", "-r", "--no-incremental", str(APK))
+    a.start()
+    a.wait("New message", 20)
+    pid = a.shell("pidof " + APP)
+    assert pid.isdigit()
+    a.press(b.name)
+    a.wait("Direct voice call")
+    expect(lambda: foreground_clear(a), "Idle card left after immediate relaunch")
+    return pid
+
+
 def background(a, b):
     upgrade_listener(b)
+    relaunched = upgrade_visible(a, b)
     # Go past the Friends helper's 20-second background grace period.
     time.sleep(23)
     assert APP not in focus(b)
+    assert a.shell("pidof " + APP) == relaunched and foreground_clear(a), "Relaunch crashed or leaked idle status"
+    print("PASS immediate relaunch after upgrade stayed open without an idle notification", flush=True)
     ring(a, b)
     assert APP not in focus(b)
     shade(b, "Decline", a.name)
@@ -181,5 +210,6 @@ if __name__ == "__main__":
     print("APK", hashlib.sha256(APK.read_bytes()).hexdigest(), flush=True)
     lan["pair"](a, b)
     lan["call"](a, b)
+    expect(lambda: foreground_clear(a) and foreground_clear(b), "idle service left in visible app")
     background(a, b)
     lockscreen(a, b)

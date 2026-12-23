@@ -80,7 +80,7 @@ internal fun checkIncomingNotifications(context: Context) {
     check(active.actions.size == 1)
     check(active.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
     if (Build.VERSION.SDK_INT >= 31) check(active.actions.single().actionIntent.isService)
-    check(idle.channelId == active.channelId && idle.channelId != channel.id)
+    check(idle.channelId == calls.LISTENER_CHANNEL && idle.channelId != active.channelId && idle.channelId != channel.id)
     check(system.getNotificationChannel(idle.channelId).sound == null)
     for (status in listOf(idle, active)) {
         check(status.fullScreenIntent == null && status.flags and Notification.FLAG_INSISTENT == 0)

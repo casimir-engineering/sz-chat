@@ -186,7 +186,11 @@ a separate action and microphone permission. The microphone starts only after
 the app resumes with permission and both parties accept the call.
 
 **Background calls** is on by default. Open SZ Chat once and allow
-notifications. One quiet status shows the active background features. **Connecting…** indicates that the app is reconnecting. Change the ringtone, vibration and importance
+notifications. While SZ Chat is open there is no idle service notification.
+Away from the app, Android requires a status for the direct listener. To hide
+it, open **Settings → Notifications and sounds → Connection status** and
+turn off only that channel. Incoming calls and active call controls use
+separate channels. **Connecting…** indicates that the app is reconnecting. Change the ringtone, vibration and importance
 in Android’s **Incoming calls** channel. Android controls volume and Do
 Not Disturb. The separate Friends setting for background file and message
 delivery does not control the call listener.

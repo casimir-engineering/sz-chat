@@ -1,5 +1,22 @@
 #include "ChatPreview.h"
 
+#ifdef Q_OS_MACOS
+#include "ChatImageScan.h"
+#endif
+
+#include <QApplication>
+#include <QGraphicsView>
+#include <QMouseEvent>
+#include <QMimeData>
+#include <QMenu>
+#include <QNativeGestureEvent>
+#include <QPointer>
+#include <QPushButton>
+#include <QShortcut>
+#include <QThreadPool>
+#include <QTimer>
+#include <algorithm>
+#include <utility>
 #include <QBuffer>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -110,6 +127,237 @@ QImage decode(QByteArray &bytes, bool png) {
 	return fits(image.size()) ? image : QImage();
 }
 
+class Canvas final : public QGraphicsView {
+public:
+	Canvas(QWidget *parent, const QImage &image, QWidget *controls)
+	: QGraphicsView(parent), _controls(controls) {
+		_toggle.callOnTimeout(this, [this] {
+			const auto visible = !_controls->isVisible();
+			_controls->setVisible(visible);
+			if (auto *scan = _controls->findChild<QPushButton*>("scanImage")) {
+				auto *results = window()->findChild<QScrollArea*>("scanPanel");
+				if (results) results->setVisible(visible && scan->isChecked());
+			}
+		});
+		setScene(new QGraphicsScene(this));
+		scene()->addPixmap(QPixmap::fromImage(image));
+		setFrameStyle(QFrame::NoFrame);
+		setBackgroundBrush(QColor("#101419"));
+		setRenderHint(QPainter::SmoothPixmapTransform);
+		setDragMode(ScrollHandDrag);
+		setTransformationAnchor(AnchorUnderMouse);
+		setAccessibleName("Photo");
+	}
+	void fit() {
+		_fit = true;
+		fitInView(sceneRect(), Qt::KeepAspectRatio);
+		if (transform().m11() > 1.) resetTransform();
+	}
+	void zoom(double factor) {
+		_fit = false;
+		const auto current = transform().m11();
+		const auto next = std::clamp(current * factor, .01, 8.);
+		scale(next / current, next / current);
+	}
+private:
+	void resizeEvent(QResizeEvent *event) override {
+		QGraphicsView::resizeEvent(event);
+		if (_fit) fit();
+	}
+	void mouseDoubleClickEvent(QMouseEvent *event) override {
+		_toggle.stop();
+		if (_fit) zoom(2.); else fit();
+		_down = QPoint(-100, -100);
+		event->accept();
+	}
+	void mousePressEvent(QMouseEvent *event) override {
+		_down = event->pos();
+		QGraphicsView::mousePressEvent(event);
+	}
+	void mouseReleaseEvent(QMouseEvent *event) override {
+		QGraphicsView::mouseReleaseEvent(event);
+		if (event->button() == Qt::LeftButton && (event->pos() - _down).manhattanLength() < 4) {
+			_toggle.setSingleShot(true);
+			_toggle.start(QApplication::doubleClickInterval());
+		}
+	}
+	bool viewportEvent(QEvent *event) override {
+		if (event->type() == QEvent::NativeGesture) {
+			auto gesture = static_cast<QNativeGestureEvent*>(event);
+			if (gesture->gestureType() == Qt::ZoomNativeGesture) {
+				zoom(1. + gesture->value());
+				return true;
+			}
+		}
+		return QGraphicsView::viewportEvent(event);
+	}
+	QWidget *_controls;
+	QTimer _toggle;
+	QPoint _down;
+	bool _fit = true;
+};
+
+#ifdef Q_OS_MACOS
+bool copyLocal(QWidget *source, const QString &value) {
+#ifdef SZCHAT_LOCAL_ONLY
+	if (QApplication::platformName() == "offscreen") {
+		source->setProperty("testCopy", value);
+		return true;
+	}
+#endif
+	return ChatImageScan::copy(value);
+}
+
+// A selection must follow the same local-only copy policy as the explicit action.
+class ScanField final : public QPlainTextEdit {
+public:
+	explicit ScanField(const QString &value) : QPlainTextEdit(), _original(value) {
+		setReadOnly(true);
+		setPlainText(value);
+		setAcceptDrops(false);
+	}
+private:
+	QMimeData *createMimeDataFromSelection() const override { return new QMimeData(); }
+	void contextMenuEvent(QContextMenuEvent *event) override {
+		QMenu menu;
+		auto *copy = menu.addAction("Copy");
+		copy->setEnabled(textCursor().hasSelection());
+		auto *all = menu.addAction("Select All");
+		const auto selected = menu.exec(event->globalPos());
+		if (selected == copy) copySelection();
+		else if (selected == all) selectAll();
+	}
+	void keyPressEvent(QKeyEvent *event) override {
+		if (event->matches(QKeySequence::Copy)) copySelection();
+		else QPlainTextEdit::keyPressEvent(event);
+	}
+	void copySelection() {
+		const auto cursor = textCursor();
+		if (!cursor.hasSelection()) return;
+		const auto entire = cursor.selectionStart() == 0
+			&& cursor.selectionEnd() == document()->characterCount() - 1;
+		copyLocal(this, entire ? _original : cursor.selectedText().replace(QChar::ParagraphSeparator, '\n'));
+	}
+	const QString _original;
+};
+
+void addResult(QVBoxLayout *list, const QString &title, const QString &value, bool qr) {
+	auto *row = new QHBoxLayout();
+	row->addWidget(new QLabel(title));
+	row->addStretch();
+	auto *button = new QPushButton(qr ? "Copy QR content" : "Copy text");
+	button->setObjectName(qr ? "copyQR" : "copyText");
+	button->setAutoDefault(false);
+	row->addWidget(button);
+	list->addLayout(row);
+	auto *field = new ScanField(value);
+	field->setAccessibleName(title);
+	const auto line = field->fontMetrics().lineSpacing();
+	const auto count = std::max<qsizetype>(value.count('\n') + 1, (value.size() + 29) / 30);
+	field->setFixedHeight(28 + int(std::clamp<qsizetype>(count, 2, qr ? 5 : 15)) * line);
+	list->addWidget(field);
+	const auto label = button->text();
+	QObject::connect(button, &QPushButton::clicked, button, [=] {
+		button->setText(copyLocal(button, value) ? "Copied" : "Copy failed");
+		QTimer::singleShot(1500, button, [=] { button->setText(label); });
+	});
+}
+
+void addRecognition(QDialog *dialog, QHBoxLayout *body, QHBoxLayout *toolbar, QByteArray bytes) {
+	auto *scan = new QPushButton("Text && QR");
+	scan->setObjectName("scanImage");
+	scan->setCheckable(true);
+	scan->setAutoDefault(false);
+	toolbar->addWidget(scan);
+	auto *panel = new QScrollArea(dialog);
+	panel->setFixedWidth(300);
+	panel->setObjectName("scanPanel");
+	panel->setFrameShape(QFrame::NoFrame);
+	panel->setWidgetResizable(true);
+	panel->hide();
+	body->addWidget(panel);
+	auto *content = new QWidget();
+	auto *results = new QVBoxLayout(content);
+	auto *status = new QLabel("Reading image…");
+	status->setObjectName("scanStatus");
+	status->setWordWrap(true);
+	results->addWidget(status);
+	panel->setWidget(content);
+	auto *retry = new QPushButton("Retry");
+	retry->setAutoDefault(false);
+	retry->hide();
+	results->addWidget(retry);
+	results->addStretch();
+	auto start = [=, guard = QPointer<QDialog>(dialog)] {
+		status->setText("Reading image…");
+		retry->hide();
+		QThreadPool::globalInstance()->start([=] {
+			auto result = ChatImageScan::recognize(bytes);
+			QMetaObject::invokeMethod(qApp, [=] {
+				if (!guard) return;
+				if (result.codes.isEmpty() && result.text.isEmpty()) {
+					status->setText(result.failed ? "Couldn’t read this image."
+						: result.unreadable ? "Unreadable QR code" : "No text or QR codes found.");
+					retry->setVisible(result.failed);
+					return;
+				}
+				if (result.failed) status->setText("Some results may be missing.");
+				else if (result.unreadable) status->setText("Unreadable QR code");
+				else status->hide();
+				delete results->takeAt(2);
+				for (auto i = 0; i < result.codes.size(); ++i) {
+					addResult(results, result.codes.size() == 1 ? "QR code"
+						: QString("QR code %1").arg(i + 1), result.codes.at(i), true);
+				}
+				if (!result.text.isEmpty()) addResult(results, "Text", result.text, false);
+				results->addStretch();
+			}, Qt::QueuedConnection);
+		});
+	};
+	QObject::connect(retry, &QPushButton::clicked, dialog, start);
+	QObject::connect(scan, &QPushButton::toggled, dialog, [=, started = false](bool visible) mutable {
+		panel->setVisible(visible);
+		if (visible && !std::exchange(started, true)) start();
+	});
+}
+#endif
+
+void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const QByteArray &bytes) {
+	auto *controls = new QWidget(dialog);
+	auto *toolbar = new QHBoxLayout(controls);
+	auto *body = new QHBoxLayout();
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
+	layout->addLayout(body, 1);
+	body->setSpacing(0);
+	auto *view = new Canvas(dialog, image, controls);
+	body->addWidget(view, 1);
+	layout->addWidget(controls);
+	dialog->setStyleSheet(
+		"QDialog, QWidget { background: #1d242d; color: #f5f8fb; }"
+		"QPushButton { border: none; padding: 7px 11px; border-radius: 6px; color: #77c5ff; font-weight: 600; }"
+		"QPushButton:hover, QPushButton:checked { background: #304259; }"
+		"QPushButton:focus { border: 1px solid #77c5ff; }"
+		"QPlainTextEdit { background: #101419; border: none; border-radius: 6px; padding: 7px; }");
+	auto button = [=](QString label, QString hint, QKeySequence key, auto action) {
+		auto *item = new QPushButton(label);
+		item->setAccessibleName(hint);
+		item->setToolTip(hint);
+		item->setAutoDefault(false);
+		toolbar->addWidget(item);
+		QObject::connect(item, &QPushButton::clicked, view, action);
+		QObject::connect(new QShortcut(key, dialog), &QShortcut::activated, view, action);
+	};
+	button("−", "Zoom out", QKeySequence::ZoomOut, [=] { view->zoom(1. / 1.4); });
+	button("Fit", "Fit photo", QKeySequence("Ctrl+0"), [=] { view->fit(); });
+	button("+", "Zoom in", QKeySequence::ZoomIn, [=] { view->zoom(1.4); });
+	toolbar->addStretch();
+#ifdef Q_OS_MACOS
+	addRecognition(dialog, body, toolbar, bytes);
+#endif
+	button("Close", "Close", QKeySequence::Close, [=] { dialog->reject(); });
+}
+
 }
 
 bool show(QWidget *parent, const QString &path) {
@@ -140,19 +388,14 @@ bool show(QWidget *parent, const QString &path) {
 		view->setLineWrapMode(QPlainTextEdit::NoWrap);
 		view->setPlainText(QString::fromUtf8(bytes));
 		layout->addWidget(view);
+		auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+		QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+		layout->addWidget(buttons);
+		dialog->resize(720, 520);
 	} else {
-		auto *area = new QScrollArea(dialog);
-		auto *view = new QLabel(area);
-		view->setPixmap(QPixmap::fromImage(image));
-		view->adjustSize();
-		area->setAlignment(Qt::AlignCenter);
-		area->setWidget(view);
-		layout->addWidget(area);
+		addPhoto(dialog, layout, image, bytes);
+		dialog->resize(940, 680);
 	}
-	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
-	QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-	layout->addWidget(buttons);
-	dialog->resize(720, 520);
 	dialog->show();
 	return true;
 }

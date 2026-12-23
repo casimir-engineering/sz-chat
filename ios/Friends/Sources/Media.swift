@@ -43,11 +43,14 @@ struct PrivatePreview: View {
     @State private var playing = false
     @State private var position = 0.0
     @State private var duration = 0.0
-    @State private var zoom = 1.0
+    @State private var scanning = false
+    @State private var controls = true
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if loading { ProgressView() }
                 else if let movie {
                     VStack { Movie(player:movie); transport }
@@ -57,19 +60,33 @@ struct PrivatePreview: View {
                         transport
                     }
                 } else if let image {
-                    GeometryReader { proxy in
-                        ScrollView([.horizontal,.vertical]) {
-                            Image(uiImage:image).resizable().scaledToFit()
-                                .frame(width:proxy.size.width * zoom, height:proxy.size.height * zoom)
-                                .onTapGesture(count:2) { zoom = zoom == 1 ? 2.5 : 1 }
-                                .gesture(MagnifyGesture().onChanged { zoom = min(4,max(1,$0.magnification)) })
+                    ZoomedPhoto(image:image) {
+                        guard !voiceOver else { return }
+                        withAnimation(reduced ? nil : .easeInOut(duration:0.2)) { controls.toggle() }
+                    }
+                    .ignoresSafeArea()
+                    .onChange(of:voiceOver) { _,active in if active { controls = true } }
+                    .background(Color.black.ignoresSafeArea())
+                    .overlay(alignment:.bottom) {
+                        if controls {
+                            Button { scanning = true } label: {
+                                Label("Text & QR",systemImage:"text.viewfinder")
+                                    .font(.subheadline.weight(.semibold)).frame(minHeight:44).padding(.horizontal,16)
+                            }
+                            .foregroundStyle(.white).background(.black.opacity(0.78),in:Capsule())
+                            .overlay(Capsule().stroke(.white.opacity(0.25))).padding(.bottom,12)
                         }
+                    }
+                    .sheet(isPresented:$scanning) {
+                        if let bitmap = image.cgImage { ImageScan(image:bitmap) }
                     }
                 } else if let text { ScrollView { Text(verbatim:text).padding() } }
                 else { ContentUnavailableView("No private preview", systemImage:"doc", description:Text("This file stays in SZ Chat.")) }
             }
             .navigationTitle(pending == nil ? "Preview" : "Send to " + core.chat.object("header").text("title"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(controls ? .visible : .hidden, for:.navigationBar)
+            .toolbarColorScheme(image == nil ? nil : .dark,for:.navigationBar)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button(pending == nil ? "Done" : "Cancel") { dismiss() } }
                 if let pending, let conversation {
@@ -80,9 +97,9 @@ struct PrivatePreview: View {
                 }
             }
             .safeAreaInset(edge:.bottom) {
-                if pending != nil {
+                if pending != nil && controls {
                     Text("The original file may contain location and camera details.").font(.footnote)
-                        .foregroundStyle(.secondary).padding().multilineTextAlignment(.center)
+                        .foregroundStyle(image == nil ? Color.secondary : .white).padding().multilineTextAlignment(.center)
                 }
             }
         }
@@ -94,6 +111,9 @@ struct PrivatePreview: View {
         .onDisappear { pause(); movie?.replaceCurrentItem(with:nil) }
         .task(id:path) {
             defer { loading = false }
+            image = nil
+            controls = true
+            scanning = false
             let file = URL(fileURLWithPath:path)
             let directory = pending == nil ? PrivateMedia.root.appendingPathComponent("received") : PendingMedia.staging
             let preview = await Task.detached(priority:.userInitiated) { Self.read(file, directory:directory) }.value
