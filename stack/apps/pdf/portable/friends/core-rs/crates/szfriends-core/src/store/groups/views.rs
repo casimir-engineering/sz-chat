@@ -18,7 +18,7 @@ impl Group {
             String::new()
         };
         let state = self.state();
-        let mut summary = json!({"group_id":self.id,"title":self.title,"state":state,"member_count":self.members.len(),"is_creator":self.members.iter().any(|m|m.conv.is_none() && m.key==self.owner),
+        let mut summary = json!({"group_id":self.id,"latest_history_id":latest_history_id(c,&self.id)?,"unread_count":unread(c,&self.id)?,"title":self.title,"state":state,"member_count":self.members.len(),"is_creator":self.members.iter().any(|m|m.conv.is_none() && m.key==self.owner),
             "can_send":state=="active","preview":preview,"updated_at":self.updated});
         if !self.single_device && state == "unavailable" {
             summary["unavailable_reason"] = json!(SINGLE_DEVICE);
@@ -30,7 +30,7 @@ impl Group {
         if !self.agreed() {
             return Ok(vec![]);
         }
-        let mut rows=c.prepare("SELECT mid,sender,body,sent FROM group_history WHERE gid=?1 AND body!='' ORDER BY seq DESC LIMIT ?2 OFFSET ?3")?;
+        let mut rows=c.prepare("SELECT mid,sender,body,sent,seq FROM group_history WHERE gid=?1 AND body!='' ORDER BY seq DESC LIMIT ?2 OFFSET ?3")?;
         let mut receipts =
             c.prepare("SELECT count(*),sum(state=?3),sum(state=?4) FROM outbox WHERE item_id=?1 AND kind=?2")?;
         let mut messages = Vec::new();
@@ -55,7 +55,7 @@ impl Group {
             } else {
                 "received"
             };
-            messages.push(json!({"message_id":mid,"sender":sender.name,"sender_conversation_id":sender.conv.as_deref().unwrap_or("you"),
+            messages.push(json!({"message_id":mid,"history_id":format!("h{}",row.get::<_,i64>(4)?),"sender":sender.name,"sender_conversation_id":sender.conv.as_deref().unwrap_or("you"),
                 "text":row.get::<_,String>(2)?,"sent_at":row.get::<_,f64>(3)?,"outgoing":outgoing,"state":state}));
         }
         Ok(messages)
@@ -82,9 +82,37 @@ impl Store {
     }
 
     pub fn group_view(&self, gid: &str, limit: usize) -> Result<Value> {
+        self.group_window(gid, limit, None)
+    }
+
+    pub fn group_window(&self, gid: &str, limit: usize, anchor: Option<&str>) -> Result<Value> {
+        let c = &self.conn;
+        let mut offset = limit.saturating_sub(300);
+        let size = limit.min(300);
+        if let Some(handle) = anchor {
+            let seq = history_seq(handle).ok_or(INVALID)?;
+            let newer: Option<i64> = c.query_row(
+                "SELECT (SELECT count(*) FROM group_history WHERE gid=?1 AND body!='' AND seq>?2)
+                    FROM group_history WHERE gid=?1 AND body!='' AND seq=?2",
+                params![gid, seq], |row| row.get(0)).optional()?;
+            offset += (newer.ok_or(StoreError::NotFound)? as usize).saturating_sub(25);
+        }
+        let mut data = self.group_slice(gid, size, offset)?;
+        if let Some(handle) = anchor {
+            if offset == 0 || limit <= 300 {
+                if !data["messages"].as_array().is_some_and(|rows| rows.iter().any(|row| row["history_id"] == handle)) {
+                    return Err(StoreError::NotFound);
+                }
+            }
+            data["highlight_item_id"] = json!(handle);
+        }
+        Ok(data)
+    }
+
+    fn group_slice(&self, gid: &str, limit: usize, offset: usize) -> Result<Value> {
         let c = &self.conn;
         if owner::managed(c, gid)? {
-            return owner::view(c, gid, limit);
+            return owner::view(c, gid, limit, offset);
         }
         let g = local_group(c, gid)?;
         let mut data = g.summary(c)?;
@@ -98,8 +126,6 @@ impl Store {
             })
             .collect();
         // A snapshot must stay within the IPC frame budget, even for all-escaped text.
-        let offset = limit.saturating_sub(300);
-        let limit = limit.min(300);
         let mut messages = g.messages(c, limit + 1, offset)?;
         data["has_earlier"] = json!(messages.len() > limit);
         data["has_later"] = json!(offset > 0);

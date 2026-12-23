@@ -84,6 +84,7 @@ pub enum Intent {
         view: View,
         conversation_id: Option<String>,
         message_ids: Option<Vec<String>>,
+        anchor: Option<String>,
     },
     Unsubscribe {
         subscription: String,
@@ -287,6 +288,9 @@ pub enum Intent {
     SearchMessages {
         query: String,
         conversation_id: Option<String>,
+        group_id: Option<String>,
+        include_groups: bool,
+        offset: usize,
         limit: usize,
     },
     DeleteHistory {

@@ -37,11 +37,32 @@ After moving from an ad hoc build, macOS can ask for Bluetooth access once more.
 
 The app starts its own helper on demand. The helper checks the connecting process against its parent PID and user. The client checks the helper executable and socket and verifies the helper PID and user. The app uses its own identity, separate from other desktop Friends clients. Only one running copy can use that profile.
 
-Profiles are kept under `~/Library/Application Support/SZChat/Friends` on macOS and `$XDG_DATA_HOME/SZChat/Friends` on Linux, normally `~/.local/share/SZChat/Friends`. The development helper uses private directories and mode 0600 files for identity keys. They have no additional Keychain or Secret Service wrapping. Local history and downloaded files rely on filesystem protection. Use encrypted storage. The macOS app receives message notifications from its own private helper and handles calls in the same notification center. Native alerts contain names, message previews and chat avatars. Use the macOS Show Previews setting to hide details while locked. The normal build can contact Friends infrastructure and discover devices. Quitting ends the dedicated service after the last connection leaves.
+Profiles are kept under `~/Library/Application Support/SZChat/Friends` on macOS and `$XDG_DATA_HOME/SZChat/Friends` on Linux, normally `~/.local/share/SZChat/Friends`. The development helper uses private directories and mode 0600 files for identity keys. They have no additional Keychain or Secret Service wrapping. Local history and downloaded files rely on filesystem protection. Use encrypted storage. The macOS app receives message notifications from its own private helper and handles calls in the same notification center. By default, native alerts contain names, message previews and chat avatars. Use the macOS Show Previews setting to hide details while locked. The normal build can contact Friends infrastructure and discover devices. Quitting ends the dedicated service after the last connection leaves.
 
 SZ Chat previews received JPEG and PNG images up to 12 MiB and 16 megapixels, with each edge at most 8,192 pixels. UTF-8 TXT previews allow up to 512 KiB. Previews stay inside the app and only open files in the profile’s private Downloads or received directory. Other formats have no desktop preview.
 
+## Mesh relay
+
+Open **My profile → Settings → Mesh relay** to choose whether to forward SZ Friends or BitChat traffic and set the hop count, photo size and hourly data limits. Set photo size to **Off** to skip SZ Friends pictures. BitChat uses Bluetooth only after macOS permission has been granted. It forwards eligible encrypted packet types through the shared relay policy. Public messages are excluded.
+
+Right-click a direct or group message and choose **Info** to see its recorded route and hop count. Missing details appear as **Unknown**. Under **My profile → Settings**, turn on **Debug mode** to record node names, addresses and link details for subsequent messages when available. Debug mode starts off. Switching it off clears recorded node details.
+
+## Search
+
+Press Cmd+F in a direct chat or group to search local history. In Chats, press Cmd+K, type a query and press Return to search across chats. Use Return or the arrow keys to move between results. Escape closes the results. Choose **Return to latest** after opening an older message. Direct chat search also covers file names.
+
+After the offline build below, run the following commands from `desktop` to check search, mesh settings and packet admission. They use three disposable profiles, offscreen Qt and a simulated Bluetooth source. No phone is required.
+
+```sh
+cmake --build out/szchat-local --target QtDeviceChats
+CARGO_TARGET_DIR="$PWD/out/szchat-device" cargo build --locked --manifest-path SZChat/tests/device/Cargo.toml --config ../stack/apps/pdf/portable/friends/core-rs/phone.toml
+cp out/szchat-local/QtDeviceChats out/szchat-device/debug/
+python3 -B SZChat/tests/device/history.py
+```
+
 ## Notifications on macOS
+
+Open **My profile** and select the bell to change message notifications, names and photos, text previews, message and call sounds, and the Dock badge. The badge counts unread chats. Hiding names also hides message content and disables inline replies. Answer and Decline remain available on private call alerts.
 
 While SZ Chat is running, direct messages and group posts arrive in Notification Center. Select a banner to open the chat, reply inline, or choose **Mark as Read**. Messages in the chat you are reading stay quiet. Closing the window or minimizing it allows notifications again. The system controls permissions, previews, Focus and sound. Dismissing a call alert leaves the invitation available in the app.
 
@@ -49,7 +70,7 @@ While SZ Chat is running, direct messages and group posts arrive in Notification
 
 Open a private chat and select the phone. Both people need a direct connection and a running client. The microphone starts after acceptance. The call uses Opus and tries encrypted UDP, with direct TCP or ICE fallback. A direct Bluetooth LE L2CAP session can also carry calls. If a direct path is unavailable, the call fails. Linux calls are disabled.
 
-- Allow notifications when macOS asks. Incoming alerts show the caller or group name. Answer and Decline work directly from the notification. Clicking the banner only opens the call panel. macOS controls the sound, visual alerts and Focus restrictions. Check **System Settings → Notifications → SZ Chat** if you miss alerts.
+- Allow notifications when macOS asks. Incoming alerts show the caller or group name unless you hide names. Answer and Decline work directly from the notification. Clicking the banner only opens the call panel. macOS controls the sound, visual alerts and Focus restrictions. Check **System Settings → Notifications → SZ Chat** if you miss alerts.
 - Clicking the red close button ends the current call. SZ Chat stays running for the next call. Click the Dock icon or an incoming call notification to reopen it. You can also **Answer** or **Decline** in the app. Use **Quit SZ Chat** to stop receiving calls.
 - Start video asks for camera access. After you answer a one-to-one call, incoming video opens in the visible call window without taking keyboard focus. It never starts your camera. Hide keeps it closed for the rest of that call unless you select View again.
 - Share screen opens the system picker after confirmation. Choose a window to limit exposure. A full display can include private chats and notifications. System audio stays off.

@@ -56,6 +56,7 @@ const FRIENDS_ID_MAX: usize = 64;
 const OFFER_IDS_MAX: usize = 20 * 16;
 const ID: FieldRule = rule(tag::ID, 16, 16, REQUIRED);
 
+const RADIO_RELAY: &[FieldRule] = &[ID, rule(tag::DATA, 1, 4160, REQUIRED)];
 const CALL: &[FieldRule] = &[ID, rule(tag::STEP, 1, 1, REQUIRED), rule(tag::DATA, 1, 600, 0)];
 const PROFILE: &[FieldRule] = &[
     rule(tag::NAME, 0, NAME_MAX, 0),
@@ -89,6 +90,7 @@ const MESSAGE: &[FieldRule] = &[
     rule(tag::TEXT, 0, FRAME_TEXT_MAX, 0),
     rule(tag::OFFER_IDS, 16, OFFER_IDS_MAX, MULTIPLE_OF_16),
     rule(tag::GROUP, 1, 25_600, 0),
+    rule(tag::GROUP_INGRESS, 2, 2, 0),
     rule(tag::VIA_ASSISTANT, 1, 1, BOOLEAN),
 ];
 const OFFER: &[FieldRule] = &[
@@ -219,6 +221,7 @@ pub fn for_type(frame_type: FrameType) -> &'static [FieldRule] {
         Boost => BOOST,
         Share => SHARE,
         Call => CALL,
+        RadioRelay => RADIO_RELAY,
     }
 }
 

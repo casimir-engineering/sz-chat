@@ -102,7 +102,7 @@ impl State {
                         return self.group_rejected(id, &conversation, &wire, owner_capable);
                     }
                     let verified = frame.get(tag::VERIFIED) == Some(&[1][..]);
-                    self.acknowledged(id, &conversation, wire, verified, frame.get(tag::GROUP)==Some(&[1][..]));
+                    self.acknowledged(id, carrier, &conversation, wire, verified, frame.get(tag::GROUP)==Some(&[1][..]));
                 }
                 return;
             }
@@ -132,7 +132,7 @@ impl State {
                     self.message(carrier, &frame, &conversation, wire)
                 }
             }
-            FrameType::Offer if person.relation == Relation::Friend => self.offer(id, &frame, &conversation, wire),
+            FrameType::Offer if person.relation == Relation::Friend => self.offer(id, carrier, &frame, &conversation, wire),
             FrameType::OfferReply => self.offer_reply(id, &frame, wire),
             FrameType::PresenceSecret => self.received_presence_secret(id, &frame, person, &wire),
             FrameType::Chunk => self.chunk(id, &frame, &conversation, wire),

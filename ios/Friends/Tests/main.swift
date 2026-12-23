@@ -1,6 +1,34 @@
 import Foundation
 import CoreGraphics
 
+// Test delivery bounds without creating a Bluetooth manager.
+do {
+    let source = UUID()
+    let peer = RelayAdmission.Link(peer: UUID())
+    let reconnected = RelayAdmission.Link(peer: peer.peer)
+    precondition(peer != reconnected)
+    let candidates = [(RelayAdmission.Link(peer: source), 512), (peer, 128), (reconnected, 512)]
+    precondition(RelayAdmission.targets(excluding: source, size: 128, candidates: candidates) == [peer])
+    precondition(RelayAdmission.targets(excluding: source, size: 129, candidates: candidates) == [reconnected])
+    for size in [0, 21, 513] {
+        precondition(RelayAdmission.targets(excluding: source, size: size, candidates: candidates).isEmpty)
+    }
+    var admission = RelayAdmission()
+    let batch = (0..<8).map { _ in admission.begin(now: 0)! }
+    precondition(admission.begin(now: 0) == nil)
+    for token in batch {
+        precondition(admission.finish(token, now: 0))
+        precondition(!admission.finish(token, now: 0))
+        precondition(admission.begin(now: 0) != nil)
+    }
+    let stale = admission.begin(now: 2)!
+    precondition(!admission.finish(stale, now: 4))
+    for _ in 0..<16 { precondition(admission.finish(admission.begin(now: 4)!, now: 4)) }
+    precondition(admission.begin(now: 4) == nil)
+    precondition(admission.begin(now: 4.1) != nil)
+    print("Bluetooth relay admission, expiration, MTU, duplicate and source suppression tests passed")
+}
+
 let live = Route(["kind": "online", "vpn": ["ours": true], "label": "Connected", "moving_label": "Receiving",
                   "live_routes": [["method":"lan", "state":"idle"], ["method":"relay", "state":"carrying"]]])
 precondition(live.label == "Connected, Receiving")
@@ -660,3 +688,118 @@ precondition(alert == vault.alertID(thread: "friend-a"))
 precondition(alert != vault.alertID(thread: "friend-b"))
 precondition(alert != other.alertID(thread: "friend-a"))
 precondition(!alert.contains("friend-a"))
+
+var historySearch = HistorySearch(conversation: localID, query: "  plans\n", paged: true)
+let (firstHistorySearch, firstHistoryFields) = historySearch.begin()!
+precondition(firstHistoryFields.text("query") == "plans" && firstHistoryFields.text("group_id") == groupID)
+precondition(firstHistoryFields["conversation_id"] == nil && firstHistoryFields["offset"] == nil)
+precondition(historySearch.begin() == nil)
+let groupSearchHit: JSON = ["conversation_id":localID, "group_id":groupID, "message_id":"local-3",
+                            "sender_label":"Ari", "excerpt":[["text":"plans", "match":true]]]
+var foreignHit = groupSearchHit
+foreignHit["group_id"] = "other-id"
+foreignHit["message_id"] = "foreign"
+historySearch.finish(UUID(), reply:nil)
+precondition(historySearch.pending == firstHistorySearch)
+historySearch.finish(firstHistorySearch, reply:["more":true, "results":[groupSearchHit,foreignHit]])
+precondition(historySearch.more && historySearch.results.compactMap(\.id.message) == ["local-3"])
+let (secondHistorySearch, secondHistoryFields) = historySearch.begin()!
+precondition(secondHistoryFields["offset"] as? Int == 2)
+var oldHit = groupSearchHit
+oldHit["message_id"] = "local-1"
+historySearch.finish(secondHistorySearch, reply:["more":false, "results":[groupSearchHit,oldHit]])
+precondition(historySearch.results.compactMap(\.id.message) == ["local-3","local-1"] && historySearch.begin() == nil)
+let groupWindow = HistorySearch.groupParams(group:groupID, message:"local-1")
+precondition(groupWindow.text("message_id") == "local-1" && groupWindow.text("group_id") == groupID)
+precondition(HistorySearch.groupParams(group:groupID, message:nil)["message_id"] == nil)
+var anchored: JSON = ["group_id":groupID, "title":"Trip", "state":"active", "has_later":true,
+                      "highlight_item_id":"local-1", "messages":[
+                        ["sender":"Ari", "message_id":"same", "history_id":"local-1", "text":"plans"],
+                        ["sender":"Ari", "message_id":"same", "history_id":"local-2", "text":"other"]]]
+let anchoredPage = GroupChat.snapshot(anchored)!
+precondition(anchoredPage.text("highlight_item_id") == "local-1" && anchoredPage.flag("has_later"))
+precondition(anchoredPage.rows("items").map { $0.text("item_id") } == ["local-1","local-2"])
+precondition(anchoredPage.rows("items").map { $0.flag("highlighted") } == [true,false])
+anchored["highlight_item_id"] = "same"
+precondition(GroupChat.snapshot(anchored)!.text("highlight_item_id").isEmpty)
+var directHistory = HistorySearch(conversation:"direct", query:"plans", paged:false)
+let (directSearch, directSearchFields) = directHistory.begin()!
+precondition(directSearchFields.text("conversation_id") == "direct" && directSearchFields["group_id"] == nil)
+directHistory.finish(directSearch, reply:nil)
+precondition(directHistory.problem != nil && directHistory.begin() != nil)
+var oversizedHistory = HistorySearch(conversation:localID, query:String(repeating:"🌻",count:101), paged:true)
+precondition(oversizedHistory.begin() == nil && oversizedHistory.problem != nil)
+print("Group history search, scoped pagination, duplicate identities, highlighting and retry checks passed")
+var globalHistory = HistorySearch(conversation:nil, query:"plans", paged:true)
+let (globalToken, globalFields) = globalHistory.begin()!
+precondition(globalFields.flag("include_groups") && globalFields["conversation_id"] == nil && globalFields["group_id"] == nil)
+let directHit: JSON = ["conversation_id":"direct", "message_id":"local-3"]
+globalHistory.finish(globalToken, reply:["results":[groupSearchHit,directHit],"more":true,"next_offset":5])
+precondition(globalHistory.results.map(\.id.conversation) == [localID, "direct"])
+precondition(globalHistory.begin()?.1["offset"] as? Int == 5)
+print("Mixed global search, cross-conversation IDs and filtered offsets passed")
+
+let directInfoItem: JSON = ["kind":"message", "item_id":"msg-a"]
+let directInfo = MessageInfo.Request(conversation:"direct", item:directInfoItem)!
+precondition(directInfo.fields.text("message_id") == "msg-a" && directInfo.fields["group_id"] == nil)
+precondition(MessageInfo.Request(conversation:localID, item:directInfoItem) == nil)
+let groupInfo = MessageInfo.Request(conversation:localID, item:anchoredPage.rows("items")[0])!
+precondition(groupInfo.fields.text("message_id") == "local-1" && groupInfo.fields.text("group_id") == groupID)
+precondition(groupInfo.fields["conversation_id"] == nil)
+let sampleInfo: JSON = ["route":"bluetooth", "hops":2, "nodes":[["address":"192.0.2.5"], [:]]]
+let hiddenInfo = MessageInfo(sampleInfo,debug:false)
+precondition(hiddenInfo.nodes.isEmpty && hiddenInfo.route == "Bluetooth" && hiddenInfo.hops == 2)
+precondition(MessageInfo(sampleInfo,debug:true).nodes == [.init(name:"",address:"192.0.2.5",info:"")])
+precondition(MessageInfo(["route":"unexpected","hops":-1],debug:true).hops == nil)
+precondition(MessageInfo([:],debug:false).route == "Unknown")
+var unseenPage = anchoredPage
+unseenPage["unread_count"] = 2
+precondition(GroupChat.readThrough(unseenPage,id:localID) == nil)
+unseenPage["has_later"] = false
+precondition(GroupChat.readThrough(unseenPage,id:"direct") == nil)
+precondition(GroupChat.readThrough(unseenPage,id:localID) == "local-2")
+unseenPage["unread_count"] = 0
+precondition(GroupChat.readThrough(unseenPage,id:localID) == nil)
+print("Message route, optional node disclosure and bounded read-through tests passed")
+
+let sealedCursor = vault.groupAlertCursor(thread: localID, history: "h123456")!
+precondition(vault.groupHistoryID(thread: localID, cursor: sealedCursor) == "h123456")
+precondition(vault.groupHistoryID(thread: localID, cursor: sealedCursor + "A") == nil)
+precondition(vault.groupHistoryID(thread:"group:" + String(repeating:"b",count:32), cursor: sealedCursor) == nil)
+precondition(other.groupHistoryID(thread: localID, cursor: sealedCursor) == nil)
+precondition(vault.groupAlertCursor(thread:localID,history:"h-1") == nil)
+precondition(vault.groupAlertCursor(thread:"direct",history:"h3") == nil)
+print("Group notification sealed cursors are scoped to the device and thread")
+
+let fileDetails = MessageInfo.Request(conversation:"friend", item:["kind":"transfer", "item_id":"file-ref"])
+precondition(fileDetails?.fields.text("message_id") == "file-ref")
+precondition(MessageInfo.Request(conversation:"friend", item:["kind":"transfer", "transfer_id":"opaque"]) == nil)
+let page2 = MessageInfo(["next_offset":64],debug:true,offset:32)
+precondition(page2.previousOffset == 0 && page2.nextOffset == 64)
+precondition(MessageInfo(["next_offset":64],debug:false,offset:32).nextOffset == nil)
+precondition(MessageInfo(["next_offset":32],debug:true,offset:32).nextOffset == nil)
+print("File Info and debug-only node paging passed")
+
+let authorRoute: JSON = ["route":"lan", "prior_route":"bluetooth", "hops":2,
+                         "nodes":[["name":"Ada", "info":"Author"], ["name":"Bo", "info":"TCP"], ["name":"You"]]]
+let authorInfo = MessageInfo(authorRoute, debug:true)
+precondition(authorInfo.route == "Bluetooth → Local network" && authorInfo.hops == 2)
+precondition(authorInfo.nodes.map(\.name) == ["Ada", "Bo", "You"])
+precondition(MessageInfo(authorRoute,debug:false).route == authorInfo.route)
+precondition(MessageInfo(authorRoute,debug:false).nodes.isEmpty)
+let sameRoute = MessageInfo(["route":"lan","prior_route":"lan","hops":3], debug:true)
+precondition(sameRoute.route == "Local network → Local network" && sameRoute.hops == 3)
+let peerRoute = MessageInfo(["route":"p2p_wifi", "prior_route":"internet", "hops":2], debug:false)
+precondition(peerRoute.route == "Internet → Peer-to-peer Wi-Fi" && peerRoute.hops == 2)
+let mixedRoute = MessageInfo(["route":"mixed", "prior_route":"p2p_wifi"], debug:true)
+precondition(mixedRoute.route == "Peer-to-peer Wi-Fi → Multiple routes" && mixedRoute.hops == nil)
+let missingRoute = MessageInfo(["route":"lan","prior_route":"unknown"], debug:true)
+precondition(missingRoute.route == "Unknown → Local network" && missingRoute.hops == nil)
+precondition(MessageInfo(["route":"lan","prior_route":NSNull()], debug:false).route == "Local network")
+print("Creator-forwarded route order, repeated segments and missing hop metadata passed")
+
+let routeAddress = String(repeating: "cc10", count: 16)
+let splitAddress = MessageInfo.Node(name: "", address: routeAddress, info: "").displayAddress
+    .replacingOccurrences(of:"\u{200B}", with:"").split(separator:"\n")
+precondition(splitAddress.map(\.count) == [32, 32] && splitAddress.joined() == routeAddress)
+precondition(MessageInfo.Node(name:"",address:"127.0.0.1",info:"").displayAddress == "127.0.0.1")

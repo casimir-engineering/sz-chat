@@ -88,6 +88,7 @@ QJsonObject ChatWindow::State::group(QString id) const {
 }
 
 void ChatWindow::State::changeTab(int index) {
+	closeSearch();
 	tabs->select(index, index != tab && TelegramUi::motionEnabled());
 	if (index == tab) return;
 	const auto before = TelegramUi::motionEnabled() ? list->grab() : QPixmap();
@@ -146,6 +147,12 @@ void ChatWindow::State::refreshList() {
 void ChatWindow::State::renderChats() {
 	const auto query = search->text().trimmed();
 	auto count = 0;
+	if (tab == 0 && !query.isEmpty()) {
+		const auto find = control(u"allMessages"_q, tr("Search all messages"),
+			[this] { findMessages(true); });
+		setIcon(find, u"search"_q, palette);
+		rows->addWidget(find);
+	}
 	const auto add = [&](QJsonObject summary, bool isGroup) {
 		if (!matches(summary, query)) return;
 		const auto key = str(summary, isGroup ? "group_id" : "conversation_id");
@@ -162,7 +169,7 @@ void ChatWindow::State::renderChats() {
 		const auto tile = rowButton({
 			(isGroup ? u"group-"_q : u"chat-"_q) + key,
 			str(summary, "title"), detail, str(summary, "time_label"),
-			obj(summary, "avatar"), routes, invited || flag(summary, "unread"),
+			obj(summary, "avatar"), routes, invited || flag(summary, "unread") || summary[u"unread_count"].toInt() > 0,
 			grouped == isGroup && id == key, isGroup
 		}, palette);
 		connect(tile, &QAbstractButton::clicked, this, [=, this] {
@@ -182,7 +189,7 @@ void ChatWindow::State::renderChats() {
 	}
 	if (count || inbox.isEmpty()) return;
 	if (!query.isEmpty()) {
-		rows->addWidget(heading(tr("No matches")));
+		rows->addWidget(heading(tab == 0 ? tr("No matching chats") : tr("No matching groups")));
 	} else if (tab == 2) {
 		rows->addWidget(heading(groups ? tr("No groups yet")
 			: tr("Update Friends to use groups.")));

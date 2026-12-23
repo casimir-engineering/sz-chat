@@ -130,7 +130,7 @@ class Peer:
             self.process.wait(3)
 
 class Test:
-    def __init__(self, temp, qt=False, tcp=False):
+    def __init__(self, temp, qt=False, tcp=False, qt_binary="QtDeviceCall"):
         self.temp = temp
         self.peers = []
         self.remote = None
@@ -138,7 +138,7 @@ class Test:
         self.env = environment(temp)
         self.a = temp/"SZChat-Local/Friends"
         if qt:
-            path = sp.check_output([BIN/"QtDeviceCall","path"],env=self.env,text=True).strip()
+            path = sp.check_output([BIN/qt_binary,"path"],env=self.env,text=True).strip()
             assert Path(path).resolve().is_relative_to(temp)
             self.a = Path(path)/"SZChat-Local/Friends"
         self.b = temp/"phone"

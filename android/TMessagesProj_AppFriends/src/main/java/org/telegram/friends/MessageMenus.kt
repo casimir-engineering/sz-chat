@@ -33,6 +33,7 @@ internal fun ActionMenu(
     forward: (() -> Unit)?,
     action: (JSONObject) -> Unit,
     more: () -> Unit,
+    info: (() -> Unit)?,
 ) {
     if (!expanded) return
     DropdownMenu(
@@ -42,6 +43,7 @@ internal fun ActionMenu(
     ) {
         if (reply != null) MenuEntry("Reply", R.drawable.msg_reply_small) { close(); reply() }
         if (forward != null) MenuEntry("Forward", R.drawable.msg_forward) { close(); forward() }
+        if (info != null) MenuEntry("Info", R.drawable.msg_info) { close(); info() }
         val available = supportedActions(item)
         for (entry in available) {
             val method = entry.string("action")

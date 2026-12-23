@@ -146,7 +146,7 @@ impl State {
     }
 
     /// Their offer: recorded and acknowledged; accepted at once only when they accept this friend's files.
-    pub fn offer(&mut self, id: u64, frame: &Frame, conversation: &str, wire: String) {
+    pub fn offer(&mut self, id: u64, carrier: u64, frame: &Frame, conversation: &str, wire: String) {
         let (Some(size), Some(digest), Some(name)) =
             (frame.integer(tag::SIZE), frame.get(tag::DIGEST), frame.text(tag::NAME))
         else {
@@ -157,6 +157,7 @@ impl State {
         let recorded =
             self.store.record_incoming_offer(&wire, conversation, name, file_type, size, &digest, unix_now());
         if recorded.is_ok() {
+            self.live_path(carrier, conversation, &wire, false);
             self.offered_tree(id, frame, conversation, &wire);
             // Which of their devices offered it: the answer and the file go on the session with that one (ADR 0016).
             if let Some(device) = self.sessions.map.get(&id).and_then(|s| s.channel.remote_identity().copied()) {

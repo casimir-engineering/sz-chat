@@ -65,7 +65,7 @@ pub use people::{Direction, Item, ItemKind, Person, Relation};
 pub use receive::DURABLE_BATCH_BYTES;
 pub use saved::{ReceivedFallback, SavedPlace, RECEIVED_FALLBACK_FILE};
 pub use schema::{Migration, SCHEMA_VERSION, SHIPPED};
-pub use search::{fold, SearchHit};
+pub use search::{fold, HistoryScope, SearchHit};
 pub use transfer_files::{file_digest, modified_ns, sanitized_file_name, unique_destination};
 pub use transfers::{TransferEvent, TransferRecord, TransferState};
 

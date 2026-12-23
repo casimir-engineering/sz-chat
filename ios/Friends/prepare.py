@@ -18,8 +18,8 @@ for source in sorted(plugin.glob("*.swift")):
     elif source.name == "Notifications.swift":
         # Replace the plugin's preview and deep-link behavior only in this native client.
         start = code.index("    let info = response.notification.request.content.userInfo")
-        end = code.index("    completionHandler()", start)
-        code = code[:start] + """    DispatchQueue.main.async { PrivateNotifications.shared.respond(response) }
+        end = code.index("    completionHandler()", start) + len("    completionHandler()")
+        code = code[:start] + """    DispatchQueue.main.async { PrivateNotifications.shared.respond(response, completion: completionHandler) }
 """ + code[end:]
         start = code.index("  @objc public func notifyPost")
         end = code.index("  @objc public func notifyBackground", start)

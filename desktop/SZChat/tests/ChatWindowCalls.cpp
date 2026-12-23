@@ -22,8 +22,8 @@ QString phase = "incoming";
 QString route = "lan";
 QString offered = "camera";
 QString video = "off";
-QString listToken, groupToken, lastOpen, focusThread;
-QJsonObject lastSend;
+QString listToken, settingsToken, groupToken, lastOpen, focusThread;
+QJsonObject lastSend, lastPreferences, readGroup;
 int sent = 0;
 bool holdReply = false;
 QString heldReply;
@@ -57,11 +57,13 @@ FriendsClient::~FriendsClient() = default;
 bool FriendsClient::isReady() const { return true; }
 void FriendsClient::unsubscribe(const QString &) {}
 void FriendsClient::start() {
-	Q_EMIT ready({ { "capabilities", QJsonArray{ "calls.direct", "groups", "notifications" } } });
+	Q_EMIT ready({ { "capabilities", QJsonArray{ "calls.direct", "groups", "notifications", "mesh.relay" } } });
 }
 QString FriendsClient::subscribe(const QString &view, QJsonObject params) {
 	const auto token = QString::number(++_counter);
 	if (view == "list") listToken = token;
+	else if (view == "settings") settingsToken = token;
+	else if (view == "profile") {}
 	else if (view == "groups") groupToken = token;
 	else if (view == "conversation") lastOpen = params["conversation_id"].toString();
 	else if (view == "group_conversation") lastOpen = "group:" + params["group_id"].toString();
@@ -70,6 +72,12 @@ QString FriendsClient::subscribe(const QString &view, QJsonObject params) {
 }
 QString FriendsClient::send(const QString &type, QJsonObject fields) {
 	const auto id = QString::number(++_counter);
+	if (type == "set_notifications" || type == "mark_group_read") {
+		if (type == "set_notifications") lastPreferences = fields;
+		else readGroup = fields;
+		QTimer::singleShot(0, this, [=, this] { Q_EMIT reply(id, true, {}, {}); });
+		return id;
+	}
 	if (type == "set_focus") {
 		focusThread = fields["conversation_id"].toString();
 		return id;
@@ -426,5 +434,51 @@ int main(int argc, char **argv) {
 	phase = "idle";
 	waitFor([&] { return !ringing && lastOpen == "peer"; });
 	require(permissions == 4, "Opening a deferred chat never answers a call");
-	qInfo("Desktop call lifecycle, native notification routes, replies, read, focus, dedupe and cleanup passed");
+	auto badge = 0;
+	QObject::connect(&window, &ChatWindow::unreadBadge, &window, [&](int count) { badge = count; });
+	client.snapshot(settingsToken, "settings", {{ "notifications", QJsonObject{
+		{ "enabled", QJsonObject{{ "value", true }} }, { "preview", QJsonObject{{ "value", true }} },
+	} }});
+	client.snapshot(groupToken, "groups", {{ "groups", QJsonArray{
+		QJsonObject{{ "group_id", "room" }, { "title", "Hike" }, { "state", "active" },
+			{ "latest_history_id", "h22" }, { "unread_count", 19 }}
+	} }});
+	require(badge == 1, "Dock badge counts unread chats rather than individual posts");
+	click("profile");
+	click("notificationSettings");
+	click("alertNames");
+	require(!visible("alertPreview"), "Names gate message previews");
+	click("alertSound");
+	click("callSound");
+	click("alertBadge");
+	click("saveAlerts");
+	waitFor([&] { return !visible("saveAlerts") && !badge; });
+	require(lastPreferences["enabled"].toBool() && !lastPreferences["preview"].toBool(true),
+		"Hide private data at the helper");
+	room["key"] = "group:hidden";
+	room["history_id"] = "h22";
+	client.notification(room);
+	waitFor([&] { return shown.contains(lastAlert) && shown.value(lastAlert)["kind"] == "group"; });
+	const auto hidden = shown.value(lastAlert);
+	require(hidden["title"] == "SZ Chat" && hidden["private"].toBool() && hidden["body"] == "New message"
+		&& hidden["avatar"].toObject().isEmpty() && hidden["category"] == "read"
+		&& !hidden["sound"].toBool(true), "No identity, message, inline reply or sound in private alerts");
+	const auto older = lastAlert;
+	room["key"] = "group:newer";
+	room["history_id"] = "h23";
+	client.notification(room);
+	waitFor([&] { return shown.contains(lastAlert) && lastAlert != older; });
+	window.notificationAction(older, "markAsRead");
+	require(shown.contains(lastAlert), "Newer notifications stay visible after an older group read");
+	require(readGroup["group_id"] == "room" && readGroup["through_history_id"] == "h22",
+		"Group mark-as-read respects the notified boundary");
+	phase = "incoming";
+	waitFor([&] { return ringing; });
+	require(shown.value(callAlert)["body"] == "Incoming call"
+		&& shown.value(callAlert)["title"] == "SZ Chat"
+		&& shown.value(callAlert)["category"] == "call" && !shown.value(callAlert)["sound"].toBool(true),
+		"Private calls keep actions and respect sound preference");
+	window.notificationAction(callAlert, "decline");
+	waitFor([&] { return !ringing; });
+	qInfo("Desktop call lifecycle, native notification routes, privacy, sound, badge, replies, read, focus, dedupe and cleanup passed");
 }

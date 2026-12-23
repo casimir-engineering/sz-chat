@@ -77,7 +77,14 @@ fn subscribe(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
         });
         message_ids = Some(ids.ok_or_else(|| IntentError::field("invalid_field", "params.message_ids"))?);
     }
-    Ok(Intent::Subscribe { view, conversation_id, message_ids })
+    let anchor = if view == View::GroupConversation {
+        match params.get("message_id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if crate::store::groups::history_seq(id).is_some() => Some(id.clone()),
+            _ => return Err(IntentError::field("invalid_field", "params.message_id")),
+        }
+    } else { None };
+    Ok(Intent::Subscribe { view, conversation_id, message_ids, anchor })
 }
 
 fn search(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
@@ -94,7 +101,25 @@ fn search(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
             limit.clamp(1, SEARCH_LIMIT_MAX as i64) as usize
         }
     };
-    Ok(Intent::SearchMessages { query, conversation_id, limit })
+    let group_id = frame.get("group_id").map(|_| group_id(frame)).transpose()?;
+    let include_groups = match frame.get("include_groups") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(IntentError::field("invalid_field", "include_groups")),
+    };
+    if (group_id.is_some() && conversation_id.is_some()) ||
+        (include_groups && (conversation_id.is_some() || group_id.is_some())) {
+        return Err(IntentError::field("invalid_field", "group_id"));
+    }
+    if (group_id.is_some() || include_groups) && !state.client_capabilities().contains("groups") {
+        return Err(IntentError::new("not_allowed"));
+    }
+    let offset = match frame.get("offset") {
+        None => 0,
+        Some(value) => integer(value).and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| IntentError::field("invalid_field", "offset"))?,
+    };
+    Ok(Intent::SearchMessages { query, conversation_id, group_id, include_groups, offset, limit })
 }
 
 /// subscribe, unsubscribe, set_filter, open_conversation, load_earlier, search_messages, delete_history and

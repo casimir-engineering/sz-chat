@@ -7,6 +7,9 @@
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 
+class QCheckBox;
+class QVBoxLayout;
+
 namespace ChatUi {
 
 struct Colors {
@@ -17,6 +20,7 @@ struct Colors {
 
 [[nodiscard]] Colors colors(bool dark);
 void applyTheme(QWidget *window, const Colors &c);
+QCheckBox *settingCheck(QVBoxLayout *box, QString key, QString title, bool checked);
 QLabel *label(QString value, QString kind = {}, bool wrap = false);
 QPushButton *button(QString text, QString name, QString kind = {});
 QPushButton *iconButton(QString name, QString text, QString icon);

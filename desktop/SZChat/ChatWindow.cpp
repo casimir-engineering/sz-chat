@@ -53,7 +53,8 @@ void ChatWindow::changeEvent(QEvent *event) {
 
 ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 : w(window)
-, host(client) {
+, host(client)
+, mesh(client) {
 	w->setWindowTitle(tr("SZ Chat"));
 	w->resize(st::windowWidth, st::windowHeight);
 	w->setMinimumSize(st::minWidth, st::minHeight);
@@ -73,10 +74,12 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	split->setHandleWidth(st::line);
 	split->setChildrenCollapsible(false);
 	installCalls(layout, split);
+	sidebar = new QStackedWidget();
 	const auto side = panel(u"side"_q);
-	side->setMinimumWidth(st::sideMin);
-	side->setMaximumWidth(st::sideMax);
-	split->addWidget(side);
+	sidebar->setMinimumWidth(st::sideMin);
+	sidebar->setMaximumWidth(st::sideMax);
+	sidebar->addWidget(side);
+	split->addWidget(sidebar);
 	const auto body = panel();
 	split->addWidget(body);
 	split->setStretchFactor(0, 0);
@@ -84,6 +87,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	split->setSizes({ st::sideWidth, st::windowWidth - st::sideWidth });
 	buildSidebar(side);
 	buildBody(body);
+	buildMessageSearch();
 	installAlerts();
 	sunset.setInterval(60000);
 	connect(&sunset, &QTimer::timeout, this, [this] {
@@ -114,6 +118,10 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	connect(new QShortcut(QKeySequence::Find, w), &QShortcut::activated,
 		this, [this] {
 			if (!currentCall.isEmpty() && !compact) return;
+			if (thread->isVisible() && findButton->isVisible()) {
+				findMessages();
+				return;
+			}
 			search->setFocus();
 			search->selectAll();
 		});
@@ -123,7 +131,8 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 				call->showControls();
 				return;
 			}
-			if (!search->text().isEmpty()) search->clear();
+			if (sidebar->currentIndex()) closeSearch(true);
+			else if (!search->text().isEmpty()) search->clear();
 			else if (pages->currentWidget() != welcomePage) closeConversation();
 			else changeTab(0);
 		});
@@ -170,7 +179,11 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	search->setAccessibleName(tr("Search"));
 	search->setClearButtonEnabled(true);
 	search->setMinimumHeight(st::button);
+	search->setMaxLength(200);
 	connect(search, &QLineEdit::textChanged, this, &State::refreshList);
+	connect(search, &QLineEdit::returnPressed, this, [this] {
+		if (tab == 0 && !search->text().trimmed().isEmpty()) findMessages(true);
+	});
 	top->addWidget(search, 1);
 	createButton = iconButton(u"newGroup"_q, tr("New group"), u"new"_q);
 	connect(createButton, &QPushButton::clicked, this, &State::newGroup);
@@ -245,6 +258,9 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	info->addWidget(title);
 	info->addWidget(subtitle);
 	top->addLayout(info, 1);
+	findButton = iconButton(u"findMessages"_q, tr("Search this chat"), u"search"_q);
+	connect(findButton, &QPushButton::clicked, this, [this] { findMessages(); });
+	top->addWidget(findButton);
 	dial = iconButton(u"call"_q, tr("Start a direct voice call"), u"call"_q);
 	dial->hide();
 	connect(dial, &QPushButton::clicked, this, &State::beginCall);
@@ -270,6 +286,11 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	messages->setSpacing(st::unit);
 	backdrop->addWidget(history);
 	chat->addWidget(wall, 1);
+	latest = control(u"latest"_q, tr("Return to latest"), [this] {
+		jumpToMessage({});
+	});
+	latest->hide();
+	chat->addWidget(latest, 0, Qt::AlignHCenter);
 	attachmentBar = panel();
 	const auto files = new QHBoxLayout(attachmentBar);
 	attachmentNames = new Elided({}, u"section"_q);
@@ -335,6 +356,7 @@ void ChatWindow::State::theme() {
 	applyTheme(w, palette);
 	welcomePage->setTheme(palette);
 	wall->setTheme(palette);
+	if (sidebar->currentIndex()) showMatches();
 	tabs->setTheme(palette);
 	refreshList();
 }
@@ -371,8 +393,11 @@ void ChatWindow::State::clearAccount() {
 	callbacks.clear();
 	requested.clear();
 	busy.clear();
+	applyMesh({});
 	drafts.clear();
 	nearby = inbox = profileData = groupList = {};
+	applyNotifications({});
+	updateBadge();
 	account.clear();
 	name->clear();
 	friendsId->clear();
@@ -385,13 +410,18 @@ void ChatWindow::State::clearAccount() {
 void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	const auto capabilities = welcome[u"capabilities"].toArray();
 	supportsFocus = capabilities.contains(u"notifications"_q);
+	supportsMesh = capabilities.contains(u"mesh.relay"_q);
 	groups = capabilities.contains(u"groups"_q);
+	groupSearch = capabilities.contains(u"groups.search"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
 	online = true;
 	notice->hide();
 	intro->setText(tr("Select a chat to start messaging"));
 	listToken = host->subscribe(u"list"_q);
 	if (groups) groupToken = host->subscribe(u"groups"_q);
+	if (supportsFocus || supportsMesh) {
+		settingsToken = host->subscribe(u"settings"_q);
+	}
 	if (tab == 1) {
 		host->send(u"activate"_q);
 		nearbyToken = host->subscribe(u"nearby"_q);
@@ -402,10 +432,12 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 void ChatWindow::State::onDisconnect(const QString &reason) {
 	online = false;
 	focusThread.clear();
+	readThrough.clear();
 	listToken.clear();
 	groupToken.clear();
 	nearbyToken.clear();
 	profileToken.clear();
+	settingsToken.clear();
 	chatToken.clear();
 	clearAccount();
 	intro->setText(tr("Friends disconnected"));
@@ -423,18 +455,27 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		if (!account.isEmpty() && account != next) {
 			clearAccount();
 			stop(groupToken);
+			if (!settingsToken.isEmpty()) {
+				stop(settingsToken);
+				settingsToken = host->subscribe(u"settings"_q);
+			}
 			stop(nearbyToken);
 			if (groups) groupToken = host->subscribe(u"groups"_q);
 			if (tab == 1) nearbyToken = host->subscribe(u"nearby"_q);
 		}
 		account = next;
 		inbox = data;
+		updateBadge();
 		openDeferredAlert();
 		refreshHeaderRoutes();
 		updateDial();
 		refreshList();
+	} else if (key == settingsToken && view == u"settings") {
+		applyMesh(obj(data, "mesh"));
+		applyNotifications(obj(data, "notifications"));
 	} else if (key == groupToken && view == u"groups") {
 		groupList = data;
+		updateBadge();
 		openDeferredAlert();
 		refreshList();
 	} else if (key == nearbyToken && view == u"nearby") {
@@ -448,11 +489,14 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		identity->setText(tr("Friends ID · %1").arg(str(info, "friends_id")));
 		idNote->setText(str(info, "note"));
 		profileAvatar->setPerson(obj(obj(data, "picture"), "avatar"), name->text());
-	} else if (key == chatToken && (grouped
-			? view == u"group_conversation" && str(data, "group_id") == id
-			: view == u"conversation" && str(data, "conversation_id") == id)) {
-		conversation = data;
-		refreshThread();
+	} else if (key == chatToken || key == jump.token) {
+		const auto room = key == jump.token ? jump.group : grouped;
+		const auto chat = key == jump.token ? jump.chat : id;
+		if (room
+				? view == u"group_conversation" && str(data, "group_id") == chat
+				: view == u"conversation" && str(data, "conversation_id") == chat) {
+			replaceHistory(key, data);
+		}
 	}
 }
 
@@ -468,8 +512,13 @@ void ChatWindow::State::onReply(
 		QJsonObject result,
 		QJsonObject error) {
 	if (!online || key.isEmpty()) return;
+	if (key == jump.token && !ok) {
+		jump = {};
+		notify(tr("Couldn’t open that message."));
+		return;
+	}
 	if (!callbacks.contains(key) && key != listToken && key != nearbyToken
-		&& key != groupToken && key != profileToken && key != chatToken) return;
+		&& key != groupToken && key != profileToken && key != settingsToken && key != chatToken) return;
 	auto done = callbacks.take(key);
 	if (!ok) {
 		auto message = str(error, "message");

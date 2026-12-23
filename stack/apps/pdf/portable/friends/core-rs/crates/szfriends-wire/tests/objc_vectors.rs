@@ -40,6 +40,11 @@ fn encodes_every_frame_type_as_the_helper_does() {
     assert_eq!(hex(&wire), "220100100000000000000000000000000000000030000101");
     assert_eq!(Frame::decode(&wire).unwrap(), call);
     covered.insert(FrameType::Call);
+    let relay = Frame::new(FrameType::RadioRelay).with(szfriends_wire::tag::ID, [0; 16]).with(szfriends_wire::tag::DATA, [1]);
+    let encoded = relay.encode().unwrap();
+    assert_eq!(hex(&encoded), "230100100000000000000000000000000000000009000101");
+    assert_eq!(Frame::decode(&encoded).unwrap(), relay);
+    covered.insert(FrameType::RadioRelay);
     assert_eq!(covered.len(), FrameType::ALL.len(), "a frame type has no encoding vector");
 }
 

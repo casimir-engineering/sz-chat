@@ -46,6 +46,16 @@ enum GroupChat {
         return fields
     }
 
+    // A later packet may reach the core while SwiftUI presents this page.
+    // Acknowledge only through the last locally visible history record.
+    static func readThrough(_ chat: JSON, id: String) -> String? {
+        guard rawID(id) != nil, chat.text("conversation_id") == id,
+              chat.text("group_state") == "active", !chat.flag("has_later"),
+              (chat["unread_count"] as? Int ?? 0) > 0,
+              let history = chat.rows("items").last?.text("history_id"), !history.isEmpty else { return nil }
+        return history
+    }
+
     static func canHost(_ chat: JSON, id: String) -> Bool {
         guard rawID(id) != nil, chat.text("conversation_id") == id, chat.text("group_state") == "active",
               chat.text("group_notice").isEmpty else { return false }
@@ -92,7 +102,9 @@ enum GroupChat {
         let subtitle = reason(data.text("unavailable_reason"))
             ?? (active && !data.text("preview").isEmpty ? data.text("preview") : status(data))
         return ["conversation_id":id, "title":data.text("title"), "subtitle":subtitle, "group_summary":status(data),
-                "unread":data.text("state") == "invited", "time_label":time(data["updated_at"], includeDate:true)]
+                "unread":data.text("state") == "invited" || data.flag("unread"),
+                "unread_count":max(0, data["unread_count"] as? Int ?? 0),
+                "latest_history_id":data.text("latest_history_id"), "time_label":time(data["updated_at"], includeDate:true)]
     }
 
     static func snapshot(_ data: JSON) -> JSON? {
@@ -103,6 +115,7 @@ enum GroupChat {
             && data.rows("members").contains { $0.flag("self") && $0.flag("creator") })
         let header: JSON = ["title":data.text("title"), "subtitle":status(data)]
         let composer: JSON = ["visible":active, "enabled":active, "max_text_bytes":4096]
+        let highlight = data.text("highlight_item_id")
         let items = data.rows("messages").map { message -> JSON in
             let outgoing = message.flag("outgoing")
             let state = message.text("state")
@@ -114,13 +127,17 @@ enum GroupChat {
             }
             let sender = message.text("sender_conversation_id")
             let origin = sender.isEmpty ? message.text("sender") : sender
-            let itemID = "\(origin.utf8.count):\(origin):" + message.text("message_id")
-            return ["kind":"message", "item_id":itemID, "text":message.text("text"),
+            let history = message.text("history_id")
+            let itemID = history.isEmpty ? "\(origin.utf8.count):\(origin):" + message.text("message_id") : history
+            return ["kind":"message", "item_id":itemID, "history_id":history, "text":message.text("text"),
+                    "highlighted":!history.isEmpty && history == highlight,
                     "time_label":time(message["sent_at"], includeDate:true), "status":["label":outgoing ? label : ""],
                     "direction":outgoing ? "out" : "in", "group_sender":outgoing ? "" : message.text("sender")]
         }
         return ["conversation_id":row.text("conversation_id"), "header":header, "items":items,
+                "highlight_item_id":items.first(where: { $0.flag("highlighted") })?.text("item_id") ?? "",
                 "has_earlier":data.flag("has_earlier"), "has_later":data.flag("has_later"),
+                "unread_count":row["unread_count"] as? Int ?? 0,
                 "group_state":data.text("state"), "group_notice":unavailable ?? "",
                 "distribution":data.text("distribution"), "is_creator":creator,
                 "creator_name":data.text("creator_name"), "audience_label":audience(data),

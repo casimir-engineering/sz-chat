@@ -90,11 +90,13 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
         val id = group.string("group_id")
         if (!validGroupId(id)) continue
         val state = group.string("state")
+        val unread = if (state == "active") group.optInt("unread_count").coerceAtLeast(0) else 0
         val preview = if (state == "active") group.string("preview") else ""
         rows.put(JSONObject().put("conversation_id", groupKey(id)).put("kind", "group")
             .put("group_id", id).put("title", group.string("title"))
             .put("subtitle", if (groupUnavailable(group)) GROUP_DEVICE_NOTICE else preview.ifBlank { groupState(group) })
-            .put("unread", state == "invited").put("time_label", groupTime(group.optLong("updated_at"))))
+            .put("latest_history_id", group.string("latest_history_id"))
+            .put("unread_count", unread).put("unread", state == "invited" || unread > 0).put("time_label", groupTime(group.optLong("updated_at"))))
     }
     inbox.entries("rows").forEach { rows.put(it) }
     return JSONObject().put("rows", rows)
@@ -102,6 +104,7 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
 
 internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
     if (snapshot.string("state") !in setOf("active", "unavailable")) return emptyList()
+    val target = snapshot.string("highlight_item_id")
     return snapshot.entries("messages").mapNotNull { row ->
         val outgoing = row.optBoolean("outgoing")
         val id = row.string("message_id")
@@ -114,7 +117,12 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
             "queued" -> "Queued"
             else -> ""
         } else ""
-        JSONObject().put("kind", "message").put("item_id", "$sender/$id")
+        // The wire ID is unique only for its sender. New helpers provide a
+        // local, sender-bound handle for precise search jumps in either mode.
+        val historyId = row.string("history_id")
+        JSONObject().put("kind", "message").put("item_id", historyId.ifBlank { "$sender/$id" })
+            .put("history_id", historyId)
+            .put("highlighted", target.isNotBlank() && historyId == target)
             .put("direction", if (outgoing) "out" else "in").put("text", row.string("text"))
             .put("sender", if (outgoing) "" else row.string("sender"))
             .put("status", JSONObject().put("label", status))
@@ -156,4 +164,15 @@ internal fun firstGroupMembers(data: JSONObject): List<JSONObject> {
     return if (distributed(data) && !data.optBoolean("is_creator"))
         rows.filter { it.optBoolean("creator") || it.optBoolean("self") }
     else rows
+}
+
+// Only acknowledge the newest history row rendered. A later arrival in the
+// helper between layout and dispatch must remain unread.
+internal fun groupReadTarget(data: JSONObject?, newest: JSONObject?): String? {
+    if (data?.string("state") != "active" || data.optInt("unread_count") <= 0 ||
+        data.optBoolean("has_later")) return null
+    val id = newest?.string("history_id")?.takeIf { it.isNotBlank() } ?: return null
+    if (data.string("latest_history_id") != id) return null
+    val messages = data.optJSONArray("messages") ?: return null
+    return id.takeIf { messages.optJSONObject(messages.length() - 1)?.string("history_id") == it }
 }

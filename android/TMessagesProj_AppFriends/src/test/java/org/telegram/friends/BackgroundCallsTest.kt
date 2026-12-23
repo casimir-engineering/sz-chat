@@ -1,10 +1,31 @@
 package org.telegram.friends
 
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import org.junit.Assert.*
 import org.junit.Test
 
 class BackgroundCallsTest {
+    @Test fun enabledMessageListenerRestoresWithBackgroundCallingDisabled() {
+        for (action in listOf(Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_BOOT_COMPLETED)) {
+            assertTrue(shouldRestoreListener(action, false, false, false, messages = true))
+            assertFalse(shouldRestoreListener(action, false, true, true, messages = false))
+        }
+        assertFalse(shouldRestoreListener(null, false, false, false, messages = true))
+        assertFalse(shouldRestoreListener(Intent.ACTION_LOCKED_BOOT_COMPLETED, false, false, false, messages = true))
+    }
+
+    @Test fun upgradeAndBootOnlyResumeAnExistingAllowedListener() {
+        for (action in listOf(Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_BOOT_COMPLETED)) {
+            assertTrue(shouldRestoreListener(action, enabled = true, previous = true, allowed = true))
+            assertFalse(shouldRestoreListener(action, enabled = false, previous = true, allowed = true))
+            assertFalse(shouldRestoreListener(action, enabled = true, previous = false, allowed = true))
+            assertFalse(shouldRestoreListener(action, enabled = true, previous = true, allowed = false))
+        }
+        for (action in listOf(null, Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_PACKAGE_REPLACED, "other"))
+            assertFalse(shouldRestoreListener(action, enabled = true, previous = true, allowed = true))
+    }
+
     @Test fun declineAndEndCannotCrossAnAnswerOrTargetANewCall() {
         val decline = IncomingNotifications.DECLINE
         val end = IncomingNotifications.END

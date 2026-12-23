@@ -89,6 +89,12 @@ impl std::fmt::Debug for PathWatch {
     }
 }
 
+#[derive(Clone)]
+pub struct DestinationWatch(pub std::sync::Arc<dyn Fn()->Vec<(bool,String)>+Send+Sync>);
+impl std::fmt::Debug for DestinationWatch {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{ f.write_str("DestinationWatch") }
+}
+
 /// One session's transport.
 #[derive(Debug)]
 pub enum LinkStream {

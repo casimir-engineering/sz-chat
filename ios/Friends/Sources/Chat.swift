@@ -31,7 +31,11 @@ struct Actions: View {
 struct Chat: View {
     @EnvironmentObject var core: Friends
     let id: String
+    var initialMessage: String? = nil
     @State private var forwarding: ForwardText?
+    @State private var info: MessageInfo.Request?
+    @State private var atBottom = false
+    @Environment(\.scenePhase) private var phase
     private var group: String? { GroupChat.rawID(id) }
     @State private var members = false
     @State private var confirmGroupCall = false
@@ -39,6 +43,7 @@ struct Chat: View {
     @State private var showingContact = false
     @State private var removedContact = false
     @State private var followingLatest = true
+    @State private var centering = ""
     @State private var latestRequest = 0
     @GestureState private var draggingHistory = false
     @FocusState private var focused: Bool
@@ -85,7 +90,8 @@ struct Chat: View {
                         Button { confirmGroupCall = true } label: { Label("Call group",systemImage:"phone") }
                     }
                     Button { members = true } label: { Label("Group members", systemImage:"person.3") }
-                } else {
+                }
+                if group == nil || (core.supportsGroupSearch && data.text("group_state") == "active") {
                     Button { searching = true } label: { Label("Search this chat", systemImage: "magnifyingglass") }
                 }
             }
@@ -130,6 +136,7 @@ struct Chat: View {
         .sheet(item:$pending) { item in
             PrivatePreview(path:item.url.path, pending:item, conversation:id)
         }
+        .sheet(item: $info) { MessageInfoSheet(request: $0) }
         .sheet(isPresented:$voice) { VoiceNote(conversation:id) }
         .sheet(isPresented:$members) { GroupMembers() }
         .sheet(item: $forwarding) { ForwardSheet(source: id, message: $0) }
@@ -139,8 +146,22 @@ struct Chat: View {
         }) {
             ConversationDetails(id: id) { removedContact = true }
         }
-        .onAppear { core.open(id) }
+        .task(id: visibleUnread(data)) {
+            guard let through = visibleUnread(data), let group else { return }
+            // Let a jump or sheet transition settle before marking the page seen.
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled, visibleUnread(core.chat) == through else { return }
+            core.call("mark_group_read", ["group_id": group, "through_history_id": through],
+                      showResultMessage: false, failure: { _ in }, done: nil)
+        }
+        .onAppear { core.open(id, at: initialMessage) }
         .onDisappear { core.close() }
+    }
+
+    private func visibleUnread(_ data: JSON) -> String? {
+        guard phase == .active, atBottom, !draggingHistory, core.ready, core.supportsMesh,
+              !searching, !members, info == nil, forwarding == nil, !confirmGroupCall else { return nil }
+        return GroupChat.readThrough(data, id: id)
     }
 
     private func messageHistory(_ data: JSON) -> some View {
@@ -176,6 +197,9 @@ struct Chat: View {
                                 .background(item.flag("highlighted") ? Color.accentColor.opacity(0.18) : Color.clear,
                                             in: RoundedRectangle(cornerRadius: 14))
                                 .contextMenu {
+                                    if core.supportsMesh, let request = MessageInfo.Request(conversation: id, item: item) {
+                                        Button { info = request } label: { Label("Info", systemImage: "info.circle") }
+                                    }
                                     if item.text("kind") == "message", !item.text("text").isEmpty {
                                         if core.chat.object("composer").flag("enabled") {
                                             Button {
@@ -186,6 +210,15 @@ struct Chat: View {
                                         Button { forwarding = ForwardText(text: item.text("text")) }
                                             label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
                                     }
+                                }
+                                .task(id: centering == item.text("item_id")) {
+                                    // LazyVStack estimates heights for unrendered cells. Once the
+                                    // requested bubble exists, resolve its actual center exactly once.
+                                    guard !centering.isEmpty, centering == item.text("item_id") else { return }
+                                    await Task.yield()
+                                    guard !Task.isCancelled, centering == highlight, !draggingHistory else { return }
+                                    centering = ""
+                                    proxy.scrollTo(highlight, anchor: .center)
                                 }
                                 .transition(reduced ? .identity : .move(edge: .bottom).combined(with: .opacity))
                                 .id(item.text("item_id"))
@@ -200,7 +233,7 @@ struct Chat: View {
                             .id(ConversationAnchor.latest)
                             .accessibilityHidden(true)
                     }
-                    .animation(reduced ? nil : .spring(response: 0.3, dampingFraction: 0.9),
+                    .animation(reduced || !highlight.isEmpty ? nil : .spring(response: 0.3, dampingFraction: 0.9),
                                value: items.last?.text("item_id"))
                     .padding(12)
                 }
@@ -212,12 +245,14 @@ struct Chat: View {
                 })
                 .onPreferenceChange(ConversationBottom.self) { bottom in
                     let nearLatest = bottom.map { $0 <= viewport.size.height + 40 } ?? false
+                    atBottom = bottom.map { $0 <= viewport.size.height + 14 } ?? false
                     if nearLatest || draggingHistory { followingLatest = nearLatest }
                 }
                 .onChange(of: items.last?.text("item_id")) { _, _ in
-                    if followingLatest { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
+                    if followingLatest && highlight.isEmpty { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
                 }
                 .onChange(of: highlight, initial: true) { _, hit in
+                    centering = hit
                     if !hit.isEmpty {
                         followingLatest = false
                         proxy.scrollTo(hit, anchor: .center)

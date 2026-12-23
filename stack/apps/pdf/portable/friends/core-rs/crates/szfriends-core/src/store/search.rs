@@ -118,6 +118,19 @@ pub struct SearchHit {
     pub text: String,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HistoryScope<'a> {
+    pub conversation: Option<&'a str>,
+    pub group: Option<&'a str>,
+    pub include_groups: bool,
+    pub offset: usize,
+}
+
+pub(crate) struct HistoryHit {
+    pub hit: SearchHit,
+    pub group: Option<(String, String)>,
+}
+
 /// FTS5 string syntax: a term in double quotes, inner quotes doubled, is matched literally.
 fn phrase(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
@@ -131,6 +144,25 @@ pub(super) fn search(
     limit: usize,
     use_index: bool,
 ) -> Result<Vec<SearchHit>> {
+    let hits = search_page(conn, query, conversation_ids, limit, use_index, HistoryScope::default())?;
+    Ok(hits.into_iter().map(|row| row.hit).collect())
+}
+
+impl super::Store {
+    pub(crate) fn history_page(&self, query: &str, scope: HistoryScope<'_>, limit: usize) -> Result<Vec<HistoryHit>> {
+        let ids = scope.conversation.map(|id| [id.to_owned()]);
+        search_page(&self.conn, query, ids.as_ref().map(|v| v.as_slice()), limit, self.search_uses_index(), scope)
+    }
+}
+
+fn search_page(
+    conn: &Connection,
+    query: &str,
+    conversation_ids: Option<&[String]>,
+    limit: usize,
+    use_index: bool,
+    scope: HistoryScope<'_>,
+) -> Result<Vec<HistoryHit>> {
     if limit == 0 || conversation_ids.is_some_and(<[String]>::is_empty) {
         return Ok(Vec::new());
     }
@@ -166,21 +198,71 @@ pub(super) fn search(
         clause.push_str(" AND search MATCH ?");
         binds.push(indexed.join(" AND ").into());
     }
-    binds.push((limit as i64).into());
-    let sql = format!(
-        "SELECT m.conversation_id, m.item_id, m.kind, m.sent_at, m.direction, m.body, instr(m.folded, ?1) > 0 \
-         AS exact FROM {from} WHERE {clause} ORDER BY exact DESC, m.sent_at DESC, m.item_id DESC LIMIT ?"
+    let mut sql = format!(
+        "SELECT m.conversation_id AS cid, m.item_id AS mid, m.kind, m.sent_at AS sent, m.direction, m.body,
+         instr(m.folded, ?1)>0 AS exact, NULL AS title, NULL AS name, NULL AS alias, NULL AS author
+         FROM {from} WHERE {clause}"
     );
+    if scope.include_groups || scope.group.is_some() {
+        let me = super::groups::prepare_search(conn)?;
+        if scope.group.is_some() {
+            sql.clear();
+            binds.truncate(1);
+            if me.is_none() { return Ok(Vec::new()); }
+        }
+        if let Some(me) = me {
+            if !sql.is_empty() { sql.push_str(" UNION ALL "); }
+            // The local member must have joined. A direct group also needs
+            // unanimous agreement. A guest cannot see the creator's roster.
+            binds.push(me.to_vec().into());
+            let key = binds.len();
+            sql.push_str(&format!(
+                "SELECT 'group:'||h.gid AS cid, 'h'||h.seq AS mid, 0, h.sent AS sent, h.sender=?{key},
+                 h.body, instr(idx.folded,?1)>0 AS exact, t.title, f.name,
+                 CASE WHEN m.conv IS NULL AND h.sender!=?{key} THEN p.alias END, h.sender
+                 FROM group_history h JOIN group_search idx ON idx.seq=h.seq
+                 JOIN group_threads t ON t.gid=h.gid
+                 JOIN group_members self ON self.gid=h.gid AND self.root=?{key} AND self.conv IS NULL AND self.answer=1
+                 LEFT JOIN group_distribution d ON d.gid=h.gid
+                 LEFT JOIN group_posts p ON p.gid=h.gid AND p.mid=h.mid AND p.sender=h.sender
+                 LEFT JOIN group_members m ON m.gid=h.gid AND m.root=h.sender
+                 LEFT JOIN friends f ON f.conversation_id=m.conv AND f.identity_pk=m.root
+                 WHERE h.body!='' AND ((d.gid IS NOT NULL AND p.wire IS NOT NULL) OR
+                   (d.gid IS NULL AND m.root IS NOT NULL AND NOT EXISTS
+                     (SELECT 1 FROM group_members mm WHERE mm.gid=h.gid AND mm.answer!=1)))"
+            ));
+            if let Some(gid) = scope.group {
+                sql.push_str(" AND h.gid=?");
+                binds.push(gid.to_owned().into());
+            }
+            for term in &terms {
+                sql.push_str(" AND instr(idx.folded,?)>0");
+                binds.push(term.to_string().into());
+            }
+        }
+    }
+    sql.push_str(" ORDER BY exact DESC, sent DESC, mid DESC, cid DESC LIMIT ? OFFSET ?");
+    binds.push((limit as i64).into());
+    binds.push((scope.offset as i64).into());
     let mut statement = conn.prepare(&sql)?;
     let rows = statement.query_map(rusqlite::params_from_iter(binds), |row| {
-        Ok(SearchHit {
+        let hit = SearchHit {
             conversation_id: row.get(0)?,
             item_id: row.get(1)?,
             kind: ItemKind::from_i64(row.get(2)?),
             sent_at: row.get(3)?,
             direction: Direction::from_i64(row.get(4)?),
             text: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-        })
+        };
+        let group = if let Some(title) = row.get::<_,Option<String>>(7)? {
+            let sender = if let Some(alias) = row.get::<_,Option<String>>(9)? {
+                super::groups::guest_name(&hit.conversation_id[6..], &row.get(10)?, &alias).0
+            } else {
+                row.get::<_, Option<String>>(8)?.unwrap_or_else(|| "Friend".into())
+            };
+            Some((title,sender))
+        } else { None };
+        Ok(HistoryHit { hit, group })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }

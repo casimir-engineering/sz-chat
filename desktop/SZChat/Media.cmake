@@ -29,13 +29,15 @@ set(_media_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/ChatMediaScreen.swift")
 if(NOT SZCHAT_LOCAL_ONLY)
     list(APPEND _media_sources
+        "${_shared}/BitChatBLE.swift"
+        "${CMAKE_CURRENT_SOURCE_DIR}/MacMesh.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdate.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdateFeed.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdateInstall.swift")
-    target_sources(SZChatWidgets PRIVATE MacUpdate.mm)
-    set_source_files_properties(MacUpdate.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_compile_definitions(SZChatWidgets PUBLIC SZCHAT_MAC_UPDATES=1)
-    target_link_libraries(SZChatWidgets PUBLIC "-framework Security")
+    target_sources(SZChatWidgets PRIVATE MacUpdate.mm MacMesh.mm)
+    set_source_files_properties(MacUpdate.mm MacMesh.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_compile_definitions(SZChatWidgets PUBLIC SZCHAT_MAC_UPDATES=1 SZCHAT_MAC_MESH=1)
+    target_link_libraries(SZChatWidgets PUBLIC "-framework Security" "-framework CoreBluetooth")
 endif()
 set(_media_lib "${CMAKE_CURRENT_BINARY_DIR}/libSZChatMedia.a")
 set(_media_header "${CMAKE_CURRENT_BINARY_DIR}/SZChatMedia-Swift.h")

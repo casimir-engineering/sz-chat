@@ -306,6 +306,35 @@ impl State {
         item
     }
 
+    /// Center a search jump using the same stable sort as the normal timeline.
+    /// Bound the IPC frame even when the desired item is years old.
+    pub fn conversation_window(&self, id: &str, limit: usize, anchor: Option<&str>) -> (Vec<ItemFacts>, bool, bool) {
+        if let Some(item) = anchor {
+            let c = self.store.connection();
+            let newer = c.query_row(
+                "SELECT (SELECT count(*) FROM messages WHERE conversation_id=?1 AND
+                 (sent_at,seq) > (a.sent_at,a.seq)) FROM messages a WHERE conversation_id=?1 AND item_id=?2",
+                params![id, item], |r| r.get::<_, i64>(0)).optional().ok().flatten();
+            if let Some(newer) = newer {
+                let offset = (newer as usize).saturating_sub(PAGE / 2) + limit.saturating_sub(300);
+                let size = limit.min(300);
+                let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE conversation_id=?1
+                    ORDER BY sent_at DESC, seq DESC LIMIT ?2 OFFSET ?3");
+                if let Ok(mut stmt) = c.prepare(&sql) {
+                    if let Ok(rows) = stmt.query_map(params![id, (size + 1) as i64, offset as i64], item_from_row) {
+                        let mut items: Vec<_> = rows.filter_map(Result::ok).map(|r| self.item_facts(r)).collect();
+                        let earlier = items.len() > size;
+                        items.truncate(size);
+                        items.reverse();
+                        return (items, earlier, offset != 0);
+                    }
+                }
+            }
+        }
+        let (items, earlier) = self.conversation_items(id, limit);
+        (items, earlier, false)
+    }
+
     /// The newest `limit` items of a conversation, oldest first, and whether earlier ones exist.
     pub fn conversation_items(&self, conversation_id: &str, limit: usize) -> (Vec<ItemFacts>, bool) {
         let rows = item_rows(&self.store, "WHERE conversation_id = ?1", conversation_id, limit + 1);

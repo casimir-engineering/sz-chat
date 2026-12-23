@@ -64,6 +64,11 @@ internal object IncomingNotifications {
         }
     }
 
+    // Older releases defaulted to listening without writing a preference. Only
+    // a previously started listener or call created the status channel.
+    fun previouslyStarted(context: Context): Boolean =
+        manager(context).getNotificationChannel(SERVICE_CHANNEL) != null
+
     fun canNotify(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -190,9 +195,15 @@ internal object IncomingNotifications {
             .setShowWhen(false)
     }
 
-    fun ongoing(context: Context, connecting: Boolean = false): Notification = status(context)
+    fun ongoing(context: Context, connecting: Boolean = false, calls: Boolean = true,
+                messages: Boolean = false): Notification = status(context)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setContentTitle(if (connecting) "Connecting for calls…" else "Background calls")
+        .setContentTitle(when {
+            connecting -> "Connecting…"
+            calls && messages -> "Background messages and calls"
+            messages -> "Background messages"
+            else -> "Background calls"
+        })
         .setContentIntent(openInbox(context))
         .setVisibility(NotificationCompat.VISIBILITY_SECRET)
         .build()

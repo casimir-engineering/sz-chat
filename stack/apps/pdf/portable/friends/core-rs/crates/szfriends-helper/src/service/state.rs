@@ -78,6 +78,7 @@ impl State {
             session_capabilities &= !(CAPABILITY_COMPRESSED_PARTS | CAPABILITY_LZ4_PARTS);
         }
         Self {
+            mesh: mesh::Relay::load(&store),
             identity,
             store,
             clients: HashMap::new(),
@@ -91,6 +92,8 @@ impl State {
             online,
             #[cfg(feature = "online")]
             mailbox: Default::default(),
+            #[cfg(feature="online")]
+            radio_mesh: Default::default(),
             #[cfg(feature="online")]
             wakes: Default::default(),
             #[cfg(feature = "online")]

@@ -1,0 +1,119 @@
+#include "ChatWindowState.h"
+
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QFormLayout>
+#include <QtWidgets/QSpinBox>
+
+using namespace ChatUi;
+
+void ChatWindow::State::applyMesh(const QJsonObject &settings) {
+	meshOptions = settings;
+	meshButton->setVisible(!settings.isEmpty());
+	mesh.setEnabled(!relayPausedForCall && flag(settings, "bitchat"));
+}
+
+void ChatWindow::State::meshSettings() {
+	if (!online || dialog || meshOptions.isEmpty() || (!currentCall.isEmpty() && !compact)) return;
+	const auto initial = meshOptions;
+	const auto popup = new QDialog(w);
+	dialog = popup;
+	popup->setObjectName(u"meshDialog"_q);
+	popup->setAttribute(Qt::WA_DeleteOnClose);
+	popup->setWindowTitle(tr("Settings"));
+	popup->setWindowModality(Qt::WindowModal);
+	popup->setMinimumWidth(st::sideWidth);
+	const auto box = new QVBoxLayout(popup);
+	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
+	box->setSpacing(st::inset);
+	box->addWidget(label(tr("Mesh relay"), u"section"_q));
+	box->addWidget(label(tr("Forward encrypted messages for nearby devices."), u"meta"_q, true));
+	const auto friends = settingCheck(box, u"friends"_q, tr("SZ Friends"), flag(initial, "friends"));
+	const auto bitChat = settingCheck(box, u"bitchat"_q, tr("BitChat over Bluetooth"), flag(initial, "bitchat"));
+#if !defined(SZCHAT_MAC_MESH) && !defined(SZCHAT_LOCAL_ONLY)
+	bitChat->hide();
+#endif
+	const auto limits = new QFormLayout();
+	limits->setSpacing(st::gap);
+	limits->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+	box->addLayout(limits);
+	const auto limit = [&](QString key, QString title, int low, int high) {
+		const auto input = new QSpinBox();
+		input->setAccessibleName(title);
+		input->setObjectName(key);
+		input->setRange(low, high);
+		input->setValue(initial.value(key).toInt());
+		input->setAlignment(Qt::AlignCenter);
+		input->setButtonSymbols(QAbstractSpinBox::NoButtons);
+		if (key != u"hops") input->setSuffix(tr(" KiB"));
+		const auto caption = label(title);
+		caption->setBuddy(input);
+		const auto row = new QWidget();
+		const auto controls = new QHBoxLayout(row);
+		controls->setContentsMargins(0, 0, 0, 0);
+		controls->setSpacing(0);
+		const auto step = [&](bool up) {
+			const auto action = button(up ? u"+"_q : u"−"_q, key + (up ? u"Up"_q : u"Down"_q));
+			action->setAccessibleName(up ? tr("Increase %1").arg(title) : tr("Decrease %1").arg(title));
+			action->setFixedSize(st::button, st::button);
+			connect(action, &QPushButton::clicked, input,
+				up ? &QSpinBox::stepUp : &QSpinBox::stepDown);
+			controls->addWidget(action);
+		};
+		step(false);
+		controls->addWidget(input, 1);
+		step(true);
+		limits->addRow(caption, row);
+		return input;
+	};
+	const auto hops = limit(u"hops"_q, tr("Maximum hops"), 1, 7);
+	const auto pictures = limit(u"picture_kib"_q, tr("Photo size limit"), 0, 256);
+	pictures->setSpecialValueText(tr("Off"));
+	const auto budget = limit(u"budget_kib_hour"_q, tr("Hourly data limit"), 16, 16384);
+	const auto update = [=] {
+		const auto active = friends->isChecked() || (!bitChat->isHidden() && bitChat->isChecked());
+		pictures->parentWidget()->setEnabled(friends->isChecked());
+		hops->parentWidget()->setEnabled(active);
+		budget->parentWidget()->setEnabled(active);
+	};
+	connect(bitChat, &QCheckBox::toggled, popup, update);
+	connect(friends, &QCheckBox::toggled, popup, update);
+	update();
+	const auto debug = settingCheck(box, u"debug"_q, tr("Debug mode"), flag(initial, "debug"));
+	debug->setVisible(initial.contains(u"debug"_q));
+	if (initial.contains(u"debug"_q)) box->addWidget(label(
+		tr("Save node names and addresses on this Mac for Message Info. Turning this off clears them."), u"meta"_q, true));
+	const auto actions = new QHBoxLayout();
+	actions->addStretch();
+	const auto cancel = button(tr("Cancel"), u"cancelMesh"_q);
+	connect(cancel, &QPushButton::clicked, popup, &QDialog::reject);
+	actions->addWidget(cancel);
+	const auto save = button(tr("Save"), u"saveMesh"_q, u"primary"_q);
+	save->setDefault(true);
+	actions->addWidget(save);
+	box->addLayout(actions);
+	connect(save, &QPushButton::clicked, popup, [=, this] {
+		if (!online || dialog != popup || meshOptions.isEmpty()) return;
+		auto changes = QJsonObject();
+		for (const auto check : { friends, bitChat, debug }) {
+			const auto key = check->objectName();
+			if (initial.value(key).toBool() != check->isChecked()) changes.insert(key, check->isChecked());
+		}
+		for (const auto input : { hops, pictures, budget }) {
+			const auto key = input->objectName();
+			if (initial.value(key).toInt() != input->value()) changes.insert(key, input->value());
+		}
+		if (changes.isEmpty()) {
+			popup->accept();
+			return;
+		}
+		popup->setEnabled(false);
+		const auto guard = QPointer<QDialog>(popup);
+		send(u"set_mesh"_q, changes, [guard, this](bool ok, QJsonObject data) {
+			if (ok) applyMesh(data);
+			if (!guard) return;
+			guard->setEnabled(true);
+			if (ok) guard->accept();
+		});
+	});
+	popup->show();
+}

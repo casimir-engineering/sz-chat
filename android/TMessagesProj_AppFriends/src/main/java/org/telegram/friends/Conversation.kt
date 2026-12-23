@@ -32,12 +32,14 @@ import org.telegram.ui.Components.EditTextSuggestionsFix
 fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, ready: Boolean, preview: (String) -> Unit, home: () -> Unit, more: (JSONObject?) -> Unit) {
     val inbox by FriendsHost.list.collectAsState()
     val ownerId = inbox?.optJSONObject("footer")?.string("friends_id").orEmpty()
+    var anchor by remember(id, ownerId, highlight) { mutableStateOf(highlight) }
+    val search = rememberHistorySearch(ownerId, HistoryScope(direct = id), ready) { anchor = it }
     val firstRow = remember(id, inbox) {
         inbox?.entries("rows")?.firstOrNull { it.string("conversation_id") == id }
     }
     var snapshot by remember(id, ownerId, ready) { mutableStateOf<JSONObject?>(null) }
     val cached = remember(id, ownerId, ready, inbox) {
-        if (ready && snapshot == null && highlight == null) recentChats.get(id, ready, inbox) else null
+        if (ready && snapshot == null && anchor == null) recentChats.get(id, ready, inbox) else null
     }
     var pending by remember(id, ownerId, ready) { mutableStateOf<PendingAction?>(null) }
     var advancedItem by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
@@ -54,10 +56,12 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     var error by remember { mutableStateOf<String?>(null) }
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(id, ready, owner, ownerId, highlight) {
+    LaunchedEffect(id, ready, owner, ownerId, anchor) {
         if (ready) owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
-                watchChat(id, highlight) { sub, data ->
+                val requested = anchor
+                watchChat(id, requested) { sub, data ->
+                    if (anchor != requested) return@watchChat
                     subscription = sub
                     snapshot = data
                     recentChats.keep(ownerId, data, FriendsHost.ready.value, FriendsHost.list.value)
@@ -65,7 +69,10 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "Couldn’t load this conversation."
+                if (anchor != null) {
+                    anchor = null
+                    notice = "Message unavailable"
+                } else error = e.message ?: "Couldn’t load this conversation."
             }
         }
     }
@@ -114,11 +121,15 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Header(header?.string("title") ?: "Chat",
-            data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() },
-            home, connection(route, firstRow?.optJSONObject("found")),
-            onTitleClick = if (ready && header != null) ({ more(request) }) else null) {
-            if (ready) DirectCallButton(firstRow)
+        SearchHeader(search) {
+            Header(header?.string("title") ?: "Chat",
+                data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() },
+                home, connection(route, firstRow?.optJSONObject("found")),
+                onTitleClick = if (ready && header != null) ({ more(request) }) else null) {
+                if (ready && request == null) TelegramButton(R.drawable.msg_search, "Search messages",
+                    enabled = draft.value.pending.isEmpty()) { search.edit("") }
+                if (ready) DirectCallButton(firstRow)
+            }
         }
         Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
             ChatPattern()
@@ -137,6 +148,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                             MessageBubble(
                                 item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true,
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
+                                onInfo = if (data != null) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it) },
                                 onForward = { forward = it },
                                 onAction = { action ->
@@ -161,8 +173,11 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                             }) { Text("Show earlier messages") }
                         }
                     }
-                    if (away) SmallFloatingActionButton(
-                        onClick = { scope.launch { list.animateScrollToItem(0) } },
+                    if (away || display.optBoolean("has_later")) SmallFloatingActionButton(
+                        onClick = {
+                            if (display.optBoolean("has_later")) anchor = null
+                            scope.launch { list.animateScrollToItem(0) }
+                        },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
                         shape = androidx.compose.foundation.shape.CircleShape,
                         containerColor = MaterialTheme.colorScheme.surface,
@@ -172,12 +187,17 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                     }
                 }
             }
+            if (search.list) SearchList(search)
             notice?.let {
                 Snackbar(Modifier.align(Alignment.BottomCenter).padding(12.dp)) { Text(it) }
             }
         }
         error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-        if (composer?.optBoolean("visible") == true) Composer(id, draft, composer, { sent++ }) { error = it }
+        if (search.visible) SearchControls(search)
+        else if (composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
+            anchor = null
+            sent++
+        }) { error = it }
     }
 }
 

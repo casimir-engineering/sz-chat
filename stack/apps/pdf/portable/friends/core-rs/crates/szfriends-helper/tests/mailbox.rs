@@ -173,7 +173,7 @@ fn offline_text_and_file() {
         });
     }
     for (home_device, conversation, last) in [(&b, &from, false), (&c, &second_from, true)] {
-        let mut bo = Client::connect(&home_device.0);
+        let mut bo = Client::chat_profile(&home_device.0,&["drop.files","mentions"]);
         let chat = bo.send("open_conversation", json!({"conversation_id":conversation}))["subscription"]
             .as_str()
             .unwrap()
@@ -181,6 +181,8 @@ fn offline_text_and_file() {
         bo.snapshot(&chat, "message and file appear", |d| {
             texts(d).contains(message) && texts(d).contains("accept_offer") && !texts(d).contains("withdrawn text")
         });
+        let info=bo.send("message_info",json!({"conversation_id":conversation,"message_id":sent}));
+        assert_eq!(info,json!({"route":"mailbox","hops":2}));
         until("unaccepted file retained", || count("pending") == if last { 1 } else { 3 });
         bo.send("accept_offer", json!({"transfer_id":transfer}));
         bo.snapshot(&chat, "file published", |d| texts(d).contains("open_file"));

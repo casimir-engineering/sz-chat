@@ -34,8 +34,9 @@ fn pair(label: &str, relayed: bool) {
         std::fs::write(b.0.join(BLOCK_DIRECT_FILE), b"").unwrap();
     }
     let caps = &["drop.files", "mentions", "calls.direct"];
-    let mut ada = Client::connect_with(&a.0, caps);
-    let mut bo = Client::connect_with(&b.0, caps);
+    let mut ada = Client::chat_profile(&a.0, caps);
+    let mut bo = Client::chat_profile(&b.0, caps);
+    for client in [&mut ada,&mut bo] {client.send("set_mesh",json!({"debug":true}));}
     exchange(&a.0, &b.0, &mut ada, &mut bo, (&bo_in_a, &ada_in_b), 400_000);
     // Delivery alone cannot distinguish an Internet route from TURN.
     // Check exactly the route advertised to each conversation header.
@@ -47,6 +48,17 @@ fn pair(label: &str, relayed: bool) {
         let route = &snapshot["data"]["header"]["route"];
         eprintln!("{label} {side} conversation route after 400000 bytes: {route}");
         assert_eq!(route["method"], expected);
+        let items=snapshot["data"]["items"].as_array().unwrap();
+        let messages:Vec<_>=items.iter().filter(|i|i["kind"]=="message").collect();
+        assert_eq!(messages.len(),2);
+        for message in messages {
+            let facts=client.send("message_info",json!({"conversation_id":conversation,"message_id":message["item_id"]}));
+            assert_eq!(facts["route"],expected,"{facts}");
+            let hops=facts["hops"].as_u64().unwrap();
+            assert_eq!(facts["nodes"].as_array().unwrap().len(),hops as usize+1);
+            if relayed {assert!(hops>=2);assert_eq!(facts["nodes"][1]["info"],"TURN");}
+            else {assert_eq!(hops,1);}
+        }
         assert_eq!(route["carried"], json!([expected]));
         assert_eq!(route["live_routes"], json!([{"method":expected,"state":"carrying"}]));
     }

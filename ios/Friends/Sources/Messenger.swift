@@ -6,18 +6,20 @@ struct Messenger: App {
     @Environment(\.scenePhase) private var phase
     @StateObject private var core = Friends.shared
 
-    @State private var path: [String] = []
+    @State private var path: [ChatDestination] = []
 
     var body: some Scene {
         WindowGroup {
             NavigationStack(path:$path) {
-                ChatList { path.append($0) }
-                    .navigationDestination(for: String.self) { Chat(id: $0) }
+                ChatList { path.append(ChatDestination(conversation: $0)) }
+                    .navigationDestination(for: ChatDestination.self) {
+                        Chat(id: $0.conversation, initialMessage: $0.message)
+                    }
             }
             .environmentObject(core)
             .modifier(AppearanceModifier())
             .onReceive(core.alertDestination) { destination in
-                path = destination.isEmpty ? [] : [destination]
+                path = destination.isEmpty ? [] : [ChatDestination(conversation: destination)]
             }
             .privacySensitive()
             .overlay {
@@ -75,6 +77,7 @@ struct ChatList: View {
     @EnvironmentObject var core: Friends
     @State private var query = ""
     @State private var showArchive = false
+    @StateObject private var history = HistorySearchModel()
 
     private var archivedCount: Int {
         allRows.filter { core.local.archived.contains($0.text("conversation_id")) }.count
@@ -114,7 +117,7 @@ struct ChatList: View {
                 let row = entry.data
                 let pinned = core.local.pinned.contains(entry.id)
                 let draft = core.local.drafts[entry.id]
-                NavigationLink(value: row.text("conversation_id")) {
+                NavigationLink(value: ChatDestination(conversation: entry.id)) {
                     HStack(spacing: 12) {
                         Avatar(row: row)
                         VStack(alignment: .leading, spacing: 4) {
@@ -133,7 +136,14 @@ struct ChatList: View {
                                 }
                                 Spacer()
                                 RouteBadge(row.object("route"))
-                                if row.flag("unread") {
+                                if let unread = row["unread_count"] as? Int, unread > 0 {
+                                    Text(unread > 999 ? "999+" : String(unread))
+                                        .font(.caption.bold().monospacedDigit()).fixedSize()
+                                        .foregroundStyle(.white).padding(.horizontal, 6)
+                                        .frame(minWidth: 21, minHeight: 21)
+                                        .background(.tint, in: Capsule())
+                                        .accessibilityLabel("\(unread) unread")
+                                } else if row.flag("unread") {
                                     Circle().fill(.tint).frame(width: 10, height: 10).accessibilityLabel("Unread")
                                 }
                             }
@@ -158,7 +168,14 @@ struct ChatList: View {
                     }.tint(.blue)
                 }
             }
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, core.ready {
+                Section("Messages") {
+                    HistoryResults(model: history, archivedOnly: showArchive)
+                }
+            }
         }
+        .task(id: query) { await history.update(query, in: nil, core: core) }
+        .onChange(of: core.ready) { _, ready in if !ready { query = "" } }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Wallpaper(chat: false).ignoresSafeArea())
@@ -174,7 +191,7 @@ struct ChatList: View {
                         NavigationLink("Add a friend") { AddFriend() }.buttonStyle(.borderedProminent)
                         NavigationLink("Use an existing profile") { Join() }
                     }
-                } else { ContentUnavailableView.search(text: query) }
+                }
             }
         }
         .sheet(isPresented:$creating) { NewGroup(open:open) }
@@ -226,6 +243,21 @@ struct Profile: View {
                 NavigationLink { LinkedDevices() } label: { Label("Devices", systemImage: "iphone.and.arrow.forward") }
                 NavigationLink { AppearancePane() } label: { Label("Appearance", systemImage: "paintpalette.fill") }
                 NavigationLink { NotificationsSettings() } label: { Label("Notifications and sounds", systemImage: "bell.badge") }
+                if core.supportsMesh, !core.settings.object("mesh").isEmpty {
+                    NavigationLink { RelaySettings() } label: {
+                        Label("Bluetooth relays", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                }
+            }
+            if core.supportsMesh, core.settings.object("mesh")["debug"] != nil {
+                Section {
+                    Toggle(isOn: Binding(get: { core.settings.object("mesh").flag("debug") },
+                                         set: { core.setRelay("debug", $0) })) {
+                        Label("Debug mode", systemImage: "ladybug")
+                    }.disabled(core.savingRelay)
+                } footer: {
+                    Text("Save node details for message info. Turning this off clears saved details.")
+                }
             }
             ProfileLinks()
         }

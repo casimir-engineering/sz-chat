@@ -28,20 +28,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.plugin.FriendsAvatar
 import app.shenzhen.friends.plugin.FriendsHost
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
     addFriends: () -> Unit, accountRequests: () -> Unit,
-    groups: GroupFeed?, newGroup: () -> Unit, openGroup: (String) -> Unit, open: (String, String?) -> Unit) {
+    groups: GroupFeed?, newGroup: () -> Unit, openGroup: (String, String?) -> Unit, open: (String, String?) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val snapshot by FriendsHost.list.collectAsState()
     val data = snapshot.takeIf { ready }
     var nearby by rememberSaveable { mutableStateOf(false) }
     BackHandler(nearby) { nearby = false }
     val inbound = remember(data) { data?.entries("rows")?.count(::incomingRequest) ?: 0 }
-    var search by remember { mutableStateOf<String?>(null) }
-    BackHandler(search != null) { search = null }
+    val history = rememberHistorySearch(data?.optJSONObject("footer")?.string("friends_id").orEmpty(),
+        HistoryScope(), ready)
+    val search = history.input
     val index = library.state
     var archive by rememberSaveable { mutableStateOf(false) }
     BackHandler(archive && search == null) { archive = false }
@@ -69,39 +76,39 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                     if (!selectedRow.optBoolean("unread")) ChatOption(
                         if (marked) R.drawable.msg_markread else R.drawable.msg_markunread,
                         if (marked) "Mark as read" else "Mark as unread") { apply(index.remind(id)) }
+                    if (groups != null && selectedRow.string("kind") == "group" &&
+                        selectedRow.optInt("unread_count") > 0 && "mesh.relay" in FriendsHost.helperCapabilities()) {
+                        ChatOption(R.drawable.msg_markread, "Mark as read") {
+                            val group = selectedRow.string("group_id")
+                            selected = null
+                            scope.launch {
+                                try {
+                                    if (!groups.markFromInbox(group, selectedRow.string("latest_history_id"))) return@launch
+                                    if (id in library.state.reminders) library.update(library.state.remind(id))
+                                    MessageNotifications.withdraw(context, "group:$group")
+                                } catch (cancel: CancellationException) { throw cancel }
+                                catch (_: Exception) {
+                                    Toast.makeText(context, "Couldn’t mark as read", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
                     if (id in index.drafts) ChatOption(R.drawable.msg_delete, "Discard draft") {
                         apply(index.edit(id, Draft()))
                     }
                 }
             }, confirmButton = { TextButton(onClick = { selected = null }) { Text("Close") } })
     }
-    var matches by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
-    LaunchedEffect(search, ready) {
-        matches = emptyList()
-        val query = search?.trim().orEmpty()
-        if (ready && query.isNotEmpty()) {
-            kotlinx.coroutines.delay(180)
-            matches = runCatching {
-                FriendsHost.call("search_messages", JSONObject().put("query", query).put("limit", 50))
-                    .entries("results")
-            }.getOrDefault(emptyList())
-        }
-    }
+    val matches = history.hits
     val alert = data?.optJSONObject("removed") ?: data?.optJSONObject("banner")
     val count = data?.optJSONArray("join_requests")?.length() ?: 0
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            if (search == null) {
+            SearchHeader(history) {
                 Header(if (archive) "Archived Chats" else "SZ Chat", back = if (archive) ({ archive = false }) else null) {
-                    if (!nearby) TelegramButton(R.drawable.msg_search, "Search chats") { search = "" }
+                    if (!nearby) TelegramButton(R.drawable.msg_search, "Search chats") { history.edit("") }
                     TelegramButton(R.drawable.msg_addcontact, "Add friends", onClick = addFriends)
                     TelegramButton(R.drawable.msg_settings, "Settings", onClick = settings)
-                }
-            } else {
-                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TelegramButton(R.drawable.msg_arrow_back, "Back") { search = null }
-                    OutlinedTextField(search.orEmpty(), { search = it.take(200) }, Modifier.weight(1f),
-                        singleLine = true, placeholder = { Text("Search chats and messages") }, shape = CircleShape)
                 }
             }
             if (search == null && !archive) {
@@ -135,7 +142,7 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                         }
                         HorizontalDivider(Modifier.padding(start = 78.dp))
                     }
-                    if (rows.isEmpty() && matches.isEmpty() && data != null) {
+                    if (rows.isEmpty() && matches.isEmpty() && data != null && !history.failed && !history.loading) {
                         val empty = data.optJSONObject("empty")
                         Column(Modifier.fillMaxSize().padding(34.dp), verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -162,10 +169,10 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                                     when {
                                         incomingRequest(row) -> {
                                             archive = false
-                                            search = null
+                                            history.edit(null)
                                             nearby = true
                                         }
-                                        row.string("kind") == "group" -> openGroup(row.string("group_id"))
+                                        row.string("kind") == "group" -> openGroup(row.string("group_id"), null)
                                         else -> open(id, null)
                                     }
                                 }
@@ -175,11 +182,19 @@ internal fun Inbox(ready: Boolean, library: ChatLibrary, settings: () -> Unit,
                                 color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                         }
                         items(matches) { hit ->
+                            val group = hit.string("group_id")
+                            val sender = hit.string("sender_label").takeIf { group.isNotEmpty() && it.isNotEmpty() }
+                            val excerpt = hit.entries("excerpt").joinToString("") { it.string("text") }
                             val row = JSONObject().put("title", hit.string("conversation_title"))
-                                .put("subtitle", hit.entries("excerpt").joinToString("") { it.string("text") })
+                                .put("subtitle", if (sender == null) excerpt else "$sender · $excerpt")
                                 .put("time_label", hit.string("time_label")).put("avatar", hit.optJSONObject("avatar"))
-                            DialogRow(row) { open(hit.string("conversation_id"), hit.string("message_id")) }
+                            if (group.isNotEmpty()) row.put("kind", "group")
+                            DialogRow(row) {
+                                if (group.isNotEmpty()) openGroup(group, hit.string("message_id"))
+                                else open(hit.string("conversation_id"), hit.string("message_id"))
+                            }
                         }
+                        if (history.page.more || history.failed) item { MoreSearchResults(history) }
                     }
                 }
             }
@@ -245,7 +260,14 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 connection(row.optJSONObject("route"), row.optJSONObject("found"))?.let { RouteIndicator(it) }
-                if (marked || row.optBoolean("unread")) Box(Modifier.size(12.dp).background(tint, CircleShape)
+                val unread = row.optInt("unread_count")
+                if (unread > 0) Box(Modifier.defaultMinSize(22.dp, 22.dp).background(tint, CircleShape)
+                    .padding(horizontal = 6.dp).semantics {
+                        contentDescription = if (unread == 1) "1 unread message" else "$unread unread messages"
+                    }, contentAlignment = Alignment.Center) {
+                    Text(unread.toString(), fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimary,
+                        fontWeight = FontWeight.SemiBold)
+                } else if (marked || row.optBoolean("unread")) Box(Modifier.size(12.dp).background(tint, CircleShape)
                     .semantics { contentDescription = "Unread" })
                 else if (pinned) Icon(painterResource(R.drawable.list_pin), "Pinned", Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)

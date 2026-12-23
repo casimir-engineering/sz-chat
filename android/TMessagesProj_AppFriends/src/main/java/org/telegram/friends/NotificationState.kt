@@ -60,3 +60,20 @@ internal fun noticeCompletion(reply: Boolean, group: Boolean, current: Boolean, 
     group -> NoticeCompletion.ReadGroup
     else -> NoticeCompletion.ReadConversation
 }
+
+// Like Telegram's max_id, this caps a read at the last message shown by that
+// notification. Older helpers placed the same sequence in their request key.
+internal fun groupNoticeHistory(thread: String, key: String, handle: String?): String? {
+    if (!thread.startsWith("group:") || !validGroupId(thread.removePrefix("group:"))) return null
+    val raw = when {
+        handle != null -> if (handle.startsWith('h')) handle.drop(1) else return null
+        key.startsWith("$thread:") -> {
+            val suffix = key.removePrefix("$thread:")
+            if (suffix.substringAfter(':', "").isBlank()) return null
+            suffix.substringBefore(':')
+        }
+        else -> return null
+    }
+    val seq = raw.toLongOrNull()?.takeIf { it > 0 && it.toString() == raw } ?: return null
+    return "h$seq"
+}

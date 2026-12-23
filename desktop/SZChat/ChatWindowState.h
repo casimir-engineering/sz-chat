@@ -2,6 +2,7 @@
 
 #include "ChatWindow.h"
 #include "ChatItems.h"
+#include "ChatMesh.h"
 #include "FriendsClient.h"
 #include "TelegramUi.h"
 
@@ -34,6 +35,7 @@ private:
 		QString kind;
 		QString call;
 		bool reply = false;
+		QString through;
 	};
 	QHash<QString, Alert> alerts;
 	QHash<QString, QStringList> pendingPreviews;
@@ -41,11 +43,28 @@ private:
 	QString deferredAlertThread;
 	QString focusThread;
 	bool supportsFocus = false;
+	bool supportsMesh = false;
+	QString readThrough;
+	void markGroupRead();
+	void messageInfo(const QJsonObject &item);
+	struct NotificationOptions {
+		bool enabled = true;
+		bool preview = true;
+		bool names = true;
+		bool sound = true;
+		bool calls = true;
+		bool badge = true;
+	} notifications;
+	int badgeCount = 0;
+	QPushButton *notificationsButton = nullptr;
+	void notificationSettings();
+	void applyNotifications(const QJsonObject &settings);
+	void updateBadge();
 	void installAlerts();
 	void incomingAlert(QJsonObject request);
-	void clearAlerts(QString thread = {}, bool includeCalls = false);
+	void clearAlerts(QString thread = {}, bool includeCalls = false, quint64 through = 0);
 	void finishRing(bool missed);
-	void readAlert(QString target);
+	void readAlert(const Alert &alert);
 	bool openAlertThread(const QString &target);
 	void openDeferredAlert();
 	struct Draft {
@@ -56,6 +75,15 @@ private:
 	};
 	using Handler = std::function<void(bool, QJsonObject)>;
 	void buildSidebar(QWidget *side);
+	void buildMessageSearch();
+	void findMessages(bool global = false);
+	void showThread(const QString &key, bool groupMode, const QJsonObject &summary);
+	void closeSearch(bool animate = false);
+	void loadMatches(int offset);
+	void showMatches();
+	void selectMatch(int step);
+	void jumpToMessage(QJsonObject hit = {});
+	void replaceHistory(QString key, QJsonObject data);
 	void installCalls(QVBoxLayout *layout, QWidget *content);
 	void updateCalls(const QJsonObject &state);
 	void updateDial();
@@ -78,9 +106,11 @@ private:
 	void renderGroup(QVBoxLayout *inside);
 	void profile(bool adding = false);
 	void showProfile();
+	void meshSettings();
+	void applyMesh(const QJsonObject &settings);
 	void open(const QString &id, bool group, const QJsonObject &summary);
 	void closeConversation();
-	void refreshThread();
+	void refreshThread(bool jumping = false);
 	void refreshHeaderRoutes();
 	void refreshComposer();
 	void attachFiles();
@@ -106,6 +136,11 @@ private:
 
 	ChatWindow *w;
 	FriendsClient *host;
+	ChatMesh mesh;
+	QString settingsToken;
+	QJsonObject meshOptions;
+	bool relayPausedForCall = false;
+	QPushButton *meshButton = nullptr;
 	ChatUi::Colors palette;
 	ChatCallEngine *engine = nullptr;
 	ChatCallPanel *call = nullptr;
@@ -128,6 +163,31 @@ private:
 	QPushButton *themeButton = nullptr;
 	QPushButton *createButton = nullptr;
 	QLineEdit *search = nullptr;
+	QStackedWidget *sidebar = nullptr;
+	QPushButton *findButton = nullptr;
+	QPushButton *latest = nullptr;
+	bool groupSearch = false;
+	struct MessageSearch {
+		QLineEdit *field = nullptr;
+		ChatUi::Elided *scope = nullptr;
+		QVBoxLayout *rows = nullptr;
+		QScrollArea *list = nullptr;
+		QTimer debounce;
+		QString request;
+		QJsonArray results;
+		bool global = false;
+		bool more = false;
+		bool selectOnReply = false;
+		bool failed = false;
+		int offset = 0;
+	} finder;
+	struct HistoryJump {
+		QString token;
+		QString message;
+		QString chat;
+		bool group = false;
+	} jump;
+	QString highlighted;
 	QScrollArea *list = nullptr;
 	QVBoxLayout *rows = nullptr;
 	QStackedWidget *pages = nullptr;

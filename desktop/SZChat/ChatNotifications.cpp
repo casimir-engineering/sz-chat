@@ -3,6 +3,8 @@
 #include "ChatCallPanel.h"
 
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QScrollBar>
+#include <QtCore/QSettings>
 #include <algorithm>
 
 using namespace ChatUi;
@@ -12,6 +14,11 @@ void ChatWindow::notificationAction(QString token, QString action, QString text)
 }
 
 void ChatWindow::State::installAlerts() {
+	const auto prefs = QSettings();
+	notifications.names = prefs.value(u"alerts/names"_q, true).toBool();
+	notifications.sound = prefs.value(u"alerts/sound"_q, true).toBool();
+	notifications.calls = prefs.value(u"alerts/calls"_q, true).toBool();
+	notifications.badge = prefs.value(u"alerts/badge"_q, true).toBool();
 	connect(host, &FriendsClient::notification, this, &State::incomingAlert);
 	connect(host, &FriendsClient::withdrawal, this, [this](QString target) {
 		if (!target.isEmpty()) clearAlerts(target);
@@ -22,6 +29,7 @@ void ChatWindow::State::installAlerts() {
 		focusAlerts();
 	});
 	connect(qApp, &QApplication::focusChanged, this, &State::focusAlerts);
+	connect(history->verticalScrollBar(), &QScrollBar::valueChanged, this, &State::markGroupRead);
 	connect(pages, &QStackedWidget::currentChanged, this, &State::focusAlerts);
 	connect(layers, &QStackedWidget::currentChanged, this, &State::focusAlerts);
 }
@@ -29,19 +37,40 @@ void ChatWindow::State::installAlerts() {
 void ChatWindow::State::focusAlerts() {
 	const auto focused = online && w->isActiveWindow() && w->isVisible() && !w->isMinimized()
 		&& qApp->applicationState() == Qt::ApplicationActive
-		&& thread->isVisible() && !id.isEmpty() && !QApplication::activeModalWidget();
+		&& !flag(conversation, "has_later") && thread->isVisible() && !id.isEmpty() && !QApplication::activeModalWidget();
 	const auto target = focused ? ((grouped ? u"group:"_q : QString()) + id) : QString();
 	if (focusThread == target) return;
 	focusThread = target;
+	if (target.isEmpty()) readThrough.clear();
+	else markGroupRead();
 	if (!target.isEmpty()) clearAlerts(target);
 	if (online && supportsFocus) {
 		host->send("set_focus", {{ "conversation_id", target.isEmpty() ? QJsonValue::Null : QJsonValue(target) }});
 	}
 }
 
-void ChatWindow::State::clearAlerts(QString target, bool includeCalls) {
+void ChatWindow::State::markGroupRead() {
+	if (!supportsMesh || !online || !grouped || !thread->isVisible()
+			|| focusThread != u"group:"_q + id || flag(conversation, "has_later")
+			|| str(conversation, "group_id") != id) return;
+	const auto bar = history->verticalScrollBar();
+	if (bar->value() != bar->maximum()) return;
+	const auto items = conversation[u"messages"].toArray();
+	if (items.isEmpty()) return;
+	const auto through = str(items.last().toObject(), "history_id");
+	if (through.isEmpty() || readThrough == through
+			|| through != str(conversation, "latest_history_id")
+			|| conversation[u"unread_count"].toInt() <= 0) return;
+	readThrough = through;
+	host->send(u"mark_group_read"_q, {
+		{ u"group_id"_q, id }, { u"through_history_id"_q, through },
+	});
+}
+
+void ChatWindow::State::clearAlerts(QString target, bool includeCalls, quint64 through) {
 	for (auto it = alerts.begin(); it != alerts.end();) {
-		if ((!target.isEmpty() && it->thread != target) || (!includeCalls && it->kind == "call")) {
+		if ((!target.isEmpty() && it->thread != target)
+				|| (through && it->sequence > through) || (!includeCalls && it->kind == "call")) {
 			++it;
 			continue;
 		}
@@ -72,7 +101,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		if (seenAlerts.size() > 512) seenAlerts.removeFirst();
 	}
 	focusAlerts();
-	if (kind != "call" && target == focusThread) return;
+	if (kind != "call" && (!notifications.enabled || target == focusThread)) return;
 	// Like Telegram Desktop's notification tokens, only random identifiers
 	// reach the OS. The destination and call id stay in this session.
 	auto group = token();
@@ -82,7 +111,17 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 			break;
 		}
 	}
-	const auto preview = str(request, "body").simplified().left(512);
+	const auto showName = notifications.names;
+	auto through = str(request, "history_id");
+	if (through.isEmpty() && kind == u"group") through = str(this->group(target.mid(6)), "latest_history_id");
+	const auto preview = [&] {
+		if (kind == u"call") return showName ? str(request, "body").simplified().left(512) : tr("Incoming call");
+		if (kind == u"missed") return tr("Missed call");
+		if (showName && notifications.preview) return str(request, "body").simplified().left(512);
+		if (kind == u"file") return tr("New file");
+		if (kind == u"message" || kind == u"group") return tr("New message");
+		return tr("New notification");
+	}();
 	const auto batch = kind == "message" || kind == "group";
 	// The helper sends each entry in a burst so mobile clients can display
 	// a history. On Mac deliver one banner and one sound for the burst.
@@ -90,12 +129,14 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		for (auto i = pendingPreviews.begin(); i != pendingPreviews.end(); ++i) {
 			const auto pending = alerts.find(i.key());
 			if (pending == alerts.end() || pending->thread != target || pending->kind != kind) continue;
+			pending->through = through;
+			if (!showName || !notifications.preview) return;
 			if (i->size() >= 3) i->removeFirst();
 			i->append(preview);
 			return;
 		}
 	}
-	const auto reply = (kind == "message" && request["reply"].isObject()) || kind == "group";
+	const auto reply = showName && ((kind == "message" && request["reply"].isObject()) || kind == "group");
 	const auto handle = token();
 	// Notification Center can silently age items out without a dismissal.
 	// Bound the in-memory routing table while preserving a ringing call.
@@ -112,14 +153,18 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 			Q_EMIT w->removeAlert(previous);
 		}
 	}
-	alerts.insert(handle, Alert{ ++nextAlert, target, group, kind, callId, reply });
+	alerts.insert(handle, Alert{ ++nextAlert, target, group, kind, callId, reply, through });
 	auto content = QJsonObject{
-		{ "title", str(request, "title").simplified().left(160) },
+		{ "title", showName ? str(request, "title").simplified().left(160) : tr("SZ Chat") },
+		{ "sound", kind == u"call" ? notifications.calls : kind != u"missed" && notifications.sound },
+		{ "private", !showName },
 		{ "body", preview },
 		{ "group", group }, { "kind", kind },
-		{ "avatar", obj(target.startsWith("group:") ? this->group(target.mid(6)) : contact(target), "avatar") },
+		{ "avatar", showName
+			? obj(target.startsWith("group:") ? this->group(target.mid(6)) : contact(target), "avatar")
+			: QJsonObject() },
 		{ "category", kind == "call" ? "call" : reply ? "message"
-			: kind == "file" || kind == "missed" ? "read" : "" },
+			: kind == "file" || kind == "missed" || batch ? "read" : "" },
 	};
 	if (!batch) {
 		Q_EMIT w->postAlert(handle, content);
@@ -152,9 +197,17 @@ void ChatWindow::State::finishRing(bool missed) {
 	}
 }
 
-void ChatWindow::State::readAlert(QString target) {
-	clearAlerts(target);
-	if (target.startsWith("group:")) return;
+void ChatWindow::State::readAlert(const Alert &alert) {
+	const auto target = alert.thread;
+	const auto through = alert.through;
+	clearAlerts(target, false, through.isEmpty() ? 0 : alert.sequence);
+	if (target.startsWith(u"group:")) {
+		if (!supportsMesh) return;
+		auto fields = QJsonObject{{ u"group_id"_q, target.mid(6) }};
+		if (!through.isEmpty()) fields.insert(u"through_history_id"_q, through);
+		send(u"mark_group_read"_q, fields);
+		return;
+	}
 	// Friends marks a conversation read on open. Cancel the temporary
 	// subscription immediately without replacing the user's current chat.
 	host->unsubscribe(host->subscribe("conversation", {{ "conversation_id", target }}));
@@ -170,6 +223,7 @@ bool ChatWindow::State::openAlertThread(const QString &target) {
 	changeTab(room ? 2 : 0);
 	search->clear();
 	open(key, room, row);
+	if (flag(conversation, "has_later")) jumpToMessage();
 	clearAlerts(target);
 	return true;
 }
@@ -212,7 +266,7 @@ void ChatWindow::State::handleAlert(QString handle, QString action, QString text
 		w->reopen();
 		if (!openAlertThread(target)) deferredAlertThread = target;
 	} else if (action == "markAsRead") {
-		readAlert(target);
+		readAlert(alert);
 	} else if (action == "reply" && alert.reply && !row.isEmpty() && !flag(row, "blocked")
 		&& !text.trimmed().isEmpty() && text.toUtf8().size() <= (room ? 4096 : 32768)) {
 		// Consume only this notification. The helper's read operation covers

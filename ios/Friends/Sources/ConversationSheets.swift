@@ -367,59 +367,198 @@ struct ForwardSheet: View {
     }
 }
 
+@MainActor
+final class HistorySearchModel: ObservableObject {
+    @Published private(set) var page = HistorySearch(conversation: nil, query: "", paged: false)
+
+    func update(_ query: String, in conversation: String?, core: Friends) async {
+        page = HistorySearch(conversation: conversation, query: "", paged: false)
+        guard !query.isEmpty, core.ready else { return }
+        do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+        guard !Task.isCancelled else { return }
+        page = HistorySearch(conversation: conversation, query: query, paged: core.supportsGroupSearch)
+        fetchPage(core)
+    }
+
+    func fetchPage(_ core: Friends) {
+        guard let (token, fields) = page.begin() else { return }
+        core.call("search_messages", fields, failure: { [weak self] _ in
+            self?.page.finish(token, reply: nil)
+        }) { [weak self] result in
+            self?.page.finish(token, reply: result)
+        }
+    }
+}
+
 struct ConversationSearch: View {
     let id: String
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var query = ""
-    @State private var results: [JSON] = []
-    @State private var loading = false
+    @StateObject private var history = HistorySearchModel()
 
     var body: some View {
         NavigationStack {
             List {
-                let hits = results
-                ForEach(hits.indices, id: \.self) { index in
-                    let hit = hits[index]
-                    Button {
-                        dismiss()
-                        core.open(id, at: hit.text("message_id"))
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: hit.text("sender_label") + " · " + hit.text("time_label"))
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: hit.rows("excerpt").map { $0.text("text") }.joined())
-                                .lineLimit(3).foregroundStyle(.primary)
-                        }
-                    }
-                }
+                HistoryResults(model: history, conversation: id)
             }
-            .overlay {
-                if loading { ProgressView() }
-                else if !query.isEmpty && results.isEmpty { ContentUnavailableView.search(text: query) }
-            }
+            .task(id: query) { await history.update(query, in: id, core: core) }
             .navigationTitle("Search this chat")
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Messages and files")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: GroupChat.rawID(id) == nil ? "Messages and files" : "Messages")
             .autocorrectionDisabled()
             .toolbar { Button("Done") { dismiss() } }
-            .task(id: query) {
-                let term = query
-                let value = term.trimmingCharacters(in: .whitespacesAndNewlines)
-                results = []
-                loading = !value.isEmpty
-                guard loading else { return }
-                do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
-                core.call("search_messages", ["conversation_id": id, "query": value, "limit": 50]) { reply in
-                    guard query == term else { return }
-                    loading = false
-                    results = reply.rows("results").filter { $0.text("conversation_id") == id && !$0.text("message_id").isEmpty }
-                }
-            }
         }
         .privacySensitive()
         .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
         .onChange(of: core.ready) { _, ready in if !ready { dismiss() } }
         .onChange(of: core.notice) { _, value in if value != nil { dismiss() } }
+    }
+}
+
+struct HistoryResults: View {
+    @ObservedObject var model: HistorySearchModel
+    var conversation: String? = nil
+    var archivedOnly = false
+    @EnvironmentObject private var core: Friends
+    @Environment(\.dismiss) private var dismiss
+
+    private func excerpt(_ hit: HistorySearch.Hit) -> AttributedString {
+        var text = AttributedString()
+        for segment in hit.excerpt {
+            var part = AttributedString(segment.text("text"))
+            if segment.flag("match") {
+                part.inlinePresentationIntent = .stronglyEmphasized
+                part.foregroundColor = .accentColor
+            }
+            text += part
+        }
+        return text
+    }
+
+    private func row(_ hit: HistorySearch.Hit) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if conversation == nil {
+                Text(verbatim: hit.title).font(.headline).lineLimit(1)
+            }
+            Text(verbatim: hit.sender + " · " + hit.time)
+                .font(.caption).foregroundStyle(.secondary)
+            Text(excerpt(hit)).lineLimit(3).foregroundStyle(.primary)
+        }
+    }
+
+    var body: some View {
+        let search = model.page
+        let hits = search.results.filter { !archivedOnly || core.local.archived.contains($0.id.conversation) }
+        Group {
+            ForEach(hits) { hit in
+                if let conversation {
+                    Button {
+                        guard core.chat.text("conversation_id") == conversation else { return }
+                        dismiss()
+                        core.open(conversation, at: hit.id.message)
+                    } label: { row(hit) }
+                } else {
+                    NavigationLink(value: hit.id) { row(hit) }
+                }
+            }
+            if let problem = search.problem {
+                Text(problem).foregroundStyle(.secondary)
+                if search.query.utf16.count <= 200 { Button("Try again") { model.fetchPage(core) } }
+            } else if search.more {
+                Button("More results") { model.fetchPage(core) }.disabled(search.pending != nil)
+            } else if hits.isEmpty && !search.query.isEmpty {
+                if search.pending != nil { ProgressView() }
+                else { Text("No matching messages").foregroundStyle(.secondary) }
+            }
+        }
+    }
+}
+
+struct MessageInfoSheet: View {
+    let request: MessageInfo.Request
+    @EnvironmentObject private var core: Friends
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var details: MessageInfo?
+    @State private var pending = false
+    @State private var failedOffset: Int?
+    private var debug: Bool { core.settings.object("mesh").flag("debug") }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let details {
+                    Section {
+                        LabeledContent("Route") {
+                            Text(verbatim: details.route)
+                                .multilineTextAlignment(.trailing)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        LabeledContent("Hops", value: details.hops.map(String.init) ?? "Unknown")
+                    }
+                    if debug, let previous = details.previousOffset {
+                        Button("Previous page") { fetch(previous) }.disabled(pending)
+                    }
+                    if debug && !details.nodes.isEmpty {
+                        Section("Nodes") {
+                            ForEach(details.nodes.indices, id: \.self) { index in
+                                let node = details.nodes[index]
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if !node.name.isEmpty { Text(verbatim: node.name).font(.headline) }
+                                    if !node.address.isEmpty {
+                                        Text(verbatim: node.displayAddress)
+                                            .font(.footnote.monospaced()).fixedSize(horizontal: false, vertical: true)
+                                            .accessibilityLabel(Text(verbatim: node.address))
+                                    }
+                                    if !node.info.isEmpty { Text(verbatim: node.info).foregroundStyle(.secondary) }
+                                }
+                            }
+                        }
+                    }
+                    if debug, let next = details.nextOffset {
+                        Button("More nodes") { fetch(next) }.disabled(pending)
+                    }
+                }
+                if let failedOffset {
+                    Text("Message info unavailable")
+                    Button("Try again") { fetch(failedOffset) }
+                } else if pending {
+                    ProgressView().accessibilityLabel("Loading message info")
+                }
+            }
+            .id(details?.offset ?? 0)
+            .navigationTitle("Message info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        .privacySensitive()
+        .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+        .presentationDetents(debug ? [.large] : [.medium, .large])
+        .onAppear { fetch() }
+        .onChange(of: core.chat.text("conversation_id")) { _, next in
+            if next != request.conversation { dismiss() }
+        }
+        .onChange(of: debug) { _, _ in dismiss() }
+    }
+
+    private func fetch(_ offset: Int = 0) {
+        guard !pending else { return }
+        guard (offset == 0 || debug), core.supportsMesh, core.chat.text("conversation_id") == request.conversation else {
+            dismiss()
+            return
+        }
+        pending = true
+        failedOffset = nil
+        var fields = request.fields
+        fields["offset"] = offset
+        core.call("message_info", fields, showResultMessage: false, failure: { _ in
+            pending = false
+            failedOffset = offset
+        }) {
+            pending = false
+            details = MessageInfo($0, debug: debug, offset: offset)
+        }
     }
 }

@@ -26,7 +26,7 @@ pub(in crate::store::groups) fn summary(c: &Connection, gid: &str) -> Result<Val
             .flatten()
             .unwrap_or_else(|| "Creator".into())
     };
-    let mut data = json!({"group_id":gid,"title":title,"state":state,"can_send":state=="active",
+    let mut data = json!({"group_id":gid,"latest_history_id":latest_history_id(c,gid)?,"unread_count":super::super::unread(c,gid)?,"title":title,"state":state,"can_send":state=="active",
         "member_count":count,"preview":preview,"updated_at":updated,"distribution":"owner","is_creator":t.owner(),"creator_name":name});
     if t.owner() {
         data["joined_count"] = json!(delivery::joined(c, gid)? + 1);
@@ -63,17 +63,15 @@ impl Store {
         page(&self.conn, gid, offset)
     }
 }
-pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize) -> Result<Value> {
+pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, offset: usize) -> Result<Value> {
     let mut data = summary(c, gid)?;
     let t = Thread::load(c, gid)?;
     let members = page(c, gid, 0)?;
     for k in ["members", "member_offset", "has_more_members"] {
         data[k] = members[k].clone();
     }
-    let offset = limit.saturating_sub(300);
-    let limit = limit.min(300);
     let mut q = c.prepare(
-        "SELECT h.mid,h.sender,h.body,h.sent,p.wire,p.targets,p.alias,m.conv,f.name
+        "SELECT h.mid,h.sender,h.body,h.sent,p.wire,p.targets,p.alias,m.conv,f.name,h.seq
         FROM group_history h JOIN group_posts p USING(gid,sender,mid)
         LEFT JOIN group_members m ON h.gid=m.gid AND h.sender=m.root
         LEFT JOIN friends f ON m.conv=f.conversation_id AND f.identity_pk=m.root
@@ -117,14 +115,10 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize) ->
         } else if let Some(conv) = r.get::<_, Option<String>>(7)? {
             (r.get::<_, Option<String>>(8)?.unwrap_or_else(|| "Friend".into()), conv)
         } else {
-            let mut h = Sha256::new();
-            h.update(gid.as_bytes());
-            h.update(author);
-            let label = hex::encode(&h.finalize()[..4]);
-            (format!("{} · {label}", r.get::<_, String>(6)?), format!("member-{label}"))
+            super::super::guest_name(gid, &author, &r.get::<_,String>(6)?)
         };
         messages
-            .push(json!({"message_id":wire,"sender":name,"sender_conversation_id":conv,"text":r.get::<_,String>(2)?,
+            .push(json!({"message_id":wire,"history_id":format!("h{}",r.get::<_,i64>(9)?),"sender":name,"sender_conversation_id":conv,"text":r.get::<_,String>(2)?,
             "sent_at":r.get::<_,f64>(3)?,"outgoing":outgoing,"state":state}));
     }
     data["has_earlier"] = json!(messages.len() > limit);

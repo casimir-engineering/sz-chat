@@ -93,14 +93,14 @@ NSSet<UNNotificationCategory *> *categories() {
 	content.body = info.value("body").toString().toNSString();
 	content.threadIdentifier = info.value("group").toString().toNSString();
 	content.categoryIdentifier = info.value("category").toString().toNSString();
-	if (info.value("kind") != "missed") {
+	if (info.value("sound").toBool()) {
 		content.sound = [UNNotificationSound soundNamed:info.value("kind") == "call"
 			? @"call_incoming.caf" : @"msg_incoming.caf"];
 	}
 	// Telegram renders the userpic into a temporary attachment. Keep it
 	// private and alive until the notification center takes its copy.
-	const auto temp = std::make_shared<QTemporaryDir>();
-	if (temp->isValid() && !info.value("title").toString().isEmpty()) {
+	const auto temp = info.value("private").toBool() ? nullptr : std::make_shared<QTemporaryDir>();
+	if (temp && temp->isValid() && !info.value("title").toString().isEmpty()) {
 		ChatUi::Avatar avatar(info.value("avatar").toObject(), info.value("title").toString(), 96);
 		const auto path = temp->filePath("avatar.png");
 		if (avatar.grab().save(path, "PNG")) {
@@ -137,9 +137,10 @@ NSSet<UNNotificationCategory *> *categories() {
 		}
 		const auto inPanel = [notification.request.content.categoryIdentifier isEqual:@"call"]
 			&& self->_window->isActiveWindow() && self->_window->isVisible() && !self->_window->isMinimized();
-		complete(inPanel ? UNNotificationPresentationOptionSound
-			: UNNotificationPresentationOptionSound | UNNotificationPresentationOptionBanner
-				| UNNotificationPresentationOptionList);
+		const auto sound = notification.request.content.sound
+			? UNNotificationPresentationOptionSound : UNNotificationPresentationOptionNone;
+		complete(inPanel ? sound : sound | UNNotificationPresentationOptionBanner
+			| UNNotificationPresentationOptionList);
 	});
 }
 
@@ -167,6 +168,9 @@ NSSet<UNNotificationCategory *> *categories() {
 void InstallMacCallAlerts(ChatWindow *window) {
 	qApp->setQuitOnLastWindowClosed(false);
 	const auto alerts = [[SZChatAlerts alloc] initWithWindow:window];
+	QObject::connect(window, &ChatWindow::unreadBadge, window, [](int count) {
+		NSApp.dockTile.badgeLabel = count > 0 ? QString::number(count).toNSString() : nil;
+	});
 	QObject::connect(window, &ChatWindow::postAlert, window, [alerts](QString token, QJsonObject info) {
 		[alerts post:token.toNSString() content:info];
 	});

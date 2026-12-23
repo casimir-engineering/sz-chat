@@ -116,8 +116,22 @@ def ended(a, b, keyguard, declined=False):
     assert "5379|" not in notification(b)
 
 
-def background(a, b):
+def upgrade_listener(b):
     b.shell("input keyevent HOME")
+    expect(lambda: idle(b) and APP not in focus(b), "old listener inactive")
+    old = b.shell("pidof " + APP)
+    assert old.isdigit()
+    assert "Success" in b.adb("install", "-r", "--no-incremental", str(APK))
+    expect(lambda: idle(b) and b.shell("pidof " + APP) != old, "listener missing after update", 20)
+    assert APP not in focus(b)
+    assert "friends.restarted" not in b.shell("dumpsys notification | grep 'NotificationRecord.*friends.restarted' || true")
+    assert "ReachableService" not in b.shell("dumpsys activity services " + APP + " | grep 'ServiceRecord.*ReachableService' || true")
+    no_capture(b)
+    print("PASS update restored one listener without a false restart warning, launcher or capture", flush=True)
+
+
+def background(a, b):
+    upgrade_listener(b)
     # Go past the Friends helper's 20-second background grace period.
     time.sleep(23)
     assert APP not in focus(b)

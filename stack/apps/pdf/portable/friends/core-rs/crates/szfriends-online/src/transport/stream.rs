@@ -104,6 +104,22 @@ impl StreamWriter {
         }
     }
 
+    /// Local-to-remote TURN allocations or the direct remote socket. Exclude
+    /// ICE username fragments, credentials and arbitrary candidate parameters.
+    pub fn selected_destinations(&self) -> impl Fn() -> Vec<(bool,String)> + Send + Sync + 'static {
+        let channel=Arc::downgrade(&self.channel);
+        move || {
+            let Some((local,remote))=channel.upgrade().and_then(|c|c.selected_pair())
+                .and_then(|(a,b)|Candidate::parse(&a).zip(Candidate::parse(&b))) else{return vec![]};
+            let mut result=vec![];
+            for c in [&local,&remote] {
+                if c.kind==CandidateType::Relay {result.push((true,c.address.to_string()));}
+            }
+            if result.is_empty(){result.push((false,remote.address.to_string()));}
+            result
+        }
+    }
+
     /// Pin a call to a direct ICE connection. Once pinned, no TURN candidate can ever be installed.
     pub fn voice_watcher(&self) -> impl Fn() -> Option<std::net::SocketAddr> + Send + Sync + 'static {
         let voice = self.voice.clone();

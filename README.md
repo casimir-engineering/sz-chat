@@ -19,6 +19,26 @@ Android 31 and Mac 33 can send adaptive camera video on a direct Bluetooth conne
 
 On IP links, video can fall to 32 or 48 kbps, pause for speech and return to higher quality without another call. Each direction adapts separately. On Android, software AVC can reach 720p at 24 fps on capable devices. The [two-emulator check](android/TMessagesProj_AppFriends/tools/check-adaptation.py) exercises congestion and recovery with generated camera input. Physical Bluetooth results depend on the devices and radio conditions.
 
+## Message info
+
+Available from Android build 32, Mac build 34 and iOS development build 20.
+
+Long-press a message on Android or iOS, or right-click it on Mac, then choose **Info**. The route and hop count describe Friends delivery. One direct link counts as one hop. A message through one intermediary takes two. These counts exclude Internet routers. Older messages may show **Unknown**.
+
+**Settings → Debug mode** starts off. Turn it on to save the available node names, Friends device addresses and transport details locally for new deliveries. Turn it off to remove those details from the local database. Debug mode does not change what the transport sends. You can page through nodes in large groups.
+
+When the group creator forwards a post, the route shows both legs in order. For example, **Bluetooth → Local network** means the creator received the post over Bluetooth and forwarded it over the local network. The creator reports the first transport and count. Private socket addresses and relay identities from that leg stay on the creator’s device. If the creator uses an older version, the first leg and total hop count can be unknown. Sent group posts summarize acknowledged recipients. Multiple transports are labeled **Multiple routes**. The client leaves an ambiguous hop count unknown. For a changing connection, the record describes the selected transport at receipt or acknowledgment. A file’s record describes its offer.
+
+## Bluetooth relays
+
+In **Settings**, open **Mesh relay** on Android or **Bluetooth relays** on iOS. Mac shows relay controls directly in Settings. You can adjust Friends and BitChat forwarding separately. Both start on and require Bluetooth permission and compatible peers. Defaults are four hops, 64 KiB per picture and 1 MiB of forwarding per hour across adapters. Set the picture limit to zero for text only. The usage window is held in memory and resets when the helper restarts.
+
+Friends prefers a live direct chat. When a recipient is unreachable, an existing Bluetooth connection to a mutual friend can carry a sealed message, signed group post or small picture. The final device verifies the sender and saves the message or accepts the picture. Only destination receipts count as delivery. Calls stay direct.
+
+BitChat forwarding is separate. It accepts supported encrypted packet types, their fragments and Noise handshakes. Public text, unencrypted file transfers and calls are excluded. It does not turn a BitChat user into a Friends contact. Forwarding depends on available Bluetooth packet sizes and operating system restrictions. On iOS, BitChat relay discovery runs only in the foreground.
+
+See the [radio integration notes](stack/apps/pdf/portable/friends/docs/sealed-radio.md) for protocol details, metadata and the future LoRa and Reticulum adapter boundary.
+
 ## Updates
 
 Android 30 and Mac 32 support two configured HTTPS mirrors for signed updates. SZ Chat checks GitHub first. If the check or download fails, it can try the Friends mirrors at `friends.meerkat.orgabots.com` and `friends-iroh.numberslabs.com`. The same release signature, build, file integrity and app signing checks apply everywhere.

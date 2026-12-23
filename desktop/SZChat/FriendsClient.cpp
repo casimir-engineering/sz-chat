@@ -106,7 +106,7 @@ QString socketPath(const QString &profile) {
 
 QJsonObject hello(bool calls) {
 	auto caps = QJsonArray{ "drop.files", "list.menu", "nearby.found",
-		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups" };
+		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups", "groups.search", "mesh.relay" };
 #ifdef SZCHAT_MAC_UPDATES
 	caps.append("szchat.updates");
 	caps.append("szchat.notifications");

@@ -53,6 +53,7 @@ class Messenger : Application() {
         MessageNotifications.install(this)
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", privateFormats,
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
+        MeshRelay.install(this)
     }
 }
 
@@ -76,8 +77,7 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun updateCallService() {
-        if (backgroundCallsEnabled(this) && IncomingNotifications.canNotify(this)) BackgroundCalls.start(this)
-        else BackgroundCalls.stop(this)
+        BackgroundCalls.reconcile(this)
     }
 
     override fun onPause() {
@@ -117,12 +117,13 @@ private sealed interface Page {
     data class Devices(val from: Page) : Page
     data object Notifications : Page
     data object Storage : Page
+    data object Mesh : Page
     data object AddFriends : Page
     data object Updates : Page
     data object Appearance : Page
     data object Cities : Page
     data class NewGroup(val account: String) : Page
-    data class Group(val account: String, val id: String) : Page
+    data class Group(val account: String, val id: String, val highlight: String? = null) : Page
     data class Chat(val id: String, val highlight: String? = null) : Page
     data class Details(val chat: Chat, val account: String, val request: JSONObject?) : Page
     data class SharedFiles(val arrival: FriendsHost.OpenRequest) : Page
@@ -185,7 +186,7 @@ private fun MessengerScreens() {
     }
     val currentThread = when (val selected = page) {
         is Page.Chat -> selected.id
-        is Page.Group -> "group:" + selected.id
+        // GroupContent manages focus while the newest message is visible.
         else -> null
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -230,7 +231,7 @@ private fun MessengerScreens() {
         when (val current = page) {
             is Page.Details -> page = current.chat
             is Page.Devices -> page = current.from
-            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage -> page = Page.Settings
+            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Mesh -> page = Page.Settings
             Page.Cities -> page = Page.Appearance
             else -> home()
         }
@@ -239,7 +240,7 @@ private fun MessengerScreens() {
     // Subscribe on entry to Settings so its child pages can draw immediately.
     // Discard private account data when leaving this branch or switching users.
     val accountPages = page == Page.Settings || page == Page.Profile || page is Page.Devices ||
-        page == Page.Notifications || page == Page.Storage
+        page == Page.Notifications || page == Page.Storage || page == Page.Mesh
     val profileData = if (accountPages) nativeView("profile") else null
     val settingsData = if (accountPages) nativeView("settings") else null
     Surface(Modifier.fillMaxSize()) {
@@ -258,7 +259,7 @@ private fun MessengerScreens() {
                 when (current) {
                     Page.Chats -> holder.SaveableStateProvider("inbox") {
                         Inbox(ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
-                            groupList, { page = Page.NewGroup(account) }, { page = Page.Group(account, it) }) {
+                            groupList, { page = Page.NewGroup(account) }, { id, target -> page = Page.Group(account, id, target) }) {
                             id, highlight -> page = Page.Chat(id, highlight)
                         }
                     }
@@ -266,11 +267,12 @@ private fun MessengerScreens() {
                     Page.Settings -> holder.SaveableStateProvider("settings") {
                         ChatSettings(home, { page = Page.Profile }, { page = Page.Appearance },
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
-                            { page = Page.Storage })
+                            { page = Page.Storage }, { page = Page.Mesh }, settingsData)
                     }
                     Page.Profile -> key(account) { NativeProfile(profileData, back) { page = Page.Devices(current) } }
                     is Page.Devices -> NativeDevices(profileData, settingsData, back)
                     Page.Notifications -> key(account) { AlertSettings(settingsData, back) }
+                    Page.Mesh -> key(account) { MeshSettings(settingsData, back) }
                     Page.Storage -> key(account) { StorageSettings(settingsData, back) }
                     Page.Updates -> UpdateScreen(back)
                     Page.Appearance -> AppearanceScreen(back) { page = Page.Cities }
@@ -290,7 +292,7 @@ private fun MessengerScreens() {
                     }
                     is Page.Group -> if (current.account == account) {
                         DraftScreen(groupKey(current.id), library) { draft ->
-                            GroupConversation(current.id, groupList, draft, library.loaded, home)
+                            GroupConversation(current.id, current.highlight, groupList, draft, library.loaded, home)
                         }
                     }
                     is Page.Chat -> holder.SaveableStateProvider("chat:$account:${current.id}:${current.highlight.orEmpty()}") {

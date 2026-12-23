@@ -59,6 +59,9 @@ impl SecureChannel {
             return false;
         }
         // ADR 0029: SHARE only to a peer that set the shared-folders bit.
+        if frame_type == FrameType::RadioRelay && !self.radio_relay() {
+            return false;
+        }
         if frame_type == FrameType::Call && !self.direct_calls() {
             return false;
         }
@@ -76,7 +79,7 @@ impl SecureChannel {
         self.liveness.active_at = now;
         if matches!(
             frame_type,
-            FrameType::Chunk | FrameType::Done | FrameType::Thumbnail | FrameType::Hashes | FrameType::Part
+            FrameType::Chunk | FrameType::Done | FrameType::Thumbnail | FrameType::Hashes | FrameType::Part | FrameType::RadioRelay
         ) {
             self.bulk_queue.push_back(plaintext);
         } else {
@@ -371,6 +374,7 @@ impl SecureChannel {
         if !type_allowed(frame_type, self.pattern, !self.is_initiator())
             || (is_fast_transfer_frame(frame_type) && !self.fast_transfers())
             || (frame_type == FrameType::Boost && !self.direct_wifi_boost())
+            || (frame_type == FrameType::RadioRelay && !self.radio_relay())
             || (frame_type == FrameType::Call && !self.direct_calls())
             || (frame_type == FrameType::Share && !self.shared_folders())
         {

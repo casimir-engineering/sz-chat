@@ -48,6 +48,8 @@ class Request(
   val reply: ReplyLabels?,
   /** A test build's: no sound or vibration (SZFRIENDS_TEST_SILENT_NOTIFICATIONS, tauri/src/phone/notify.rs). */
   val silent: Boolean = false,
+  /** Opaque local group row acknowledged by the displayed notification. */
+  val historyId: String? = null,
 )
 
 class ReplyLabels(val label: String, val placeholder: String, val send: String)
@@ -55,6 +57,8 @@ class ReplyLabels(val label: String, val placeholder: String, val send: String)
 // A standalone chat host can present the core's already-authorized requests
 // itself. Other embedded Friends clients retain their original privacy policy.
 interface NotificationPresenter {
+  /** This host observes BACKGROUND_ON and owns service startup and restoration. */
+  val ownsBackgroundListener: Boolean get() = false
   fun post(context: Context, request: Request): Boolean
   fun withdraw(context: Context, thread: String)
 }
@@ -353,7 +357,7 @@ object Notifications {
     editor.apply()
     if (!on) cancelRestarted(context)
     val intent = Intent(context, ReachableService::class.java)
-    if (on && !hostServiceRunning) {
+    if (on && !hostServiceRunning && presenter?.ownsBackgroundListener != true) {
       ContextCompat.startForegroundService(context, intent)
     } else {
       context.stopService(intent)

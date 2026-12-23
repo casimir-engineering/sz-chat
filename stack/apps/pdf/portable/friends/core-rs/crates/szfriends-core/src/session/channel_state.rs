@@ -184,6 +184,12 @@ impl SecureChannel {
             && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_DIRECT_CALLS != 0
     }
 
+    /// Forwarding is never available on anonymous or introductory links.
+    pub fn radio_relay(&self) -> bool {
+        self.pattern == Pattern::IK && self.negotiated_minor() >= 4
+            && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_RADIO_RELAY != 0
+    }
+
     pub fn adaptive_audio(&self) -> bool {
         self.direct_calls()
             && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_ADAPTIVE_AUDIO != 0

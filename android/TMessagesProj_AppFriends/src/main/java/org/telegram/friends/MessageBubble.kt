@@ -67,6 +67,7 @@ internal fun MessageBubble(
     onForward: (String) -> Unit,
     onAction: (JSONObject) -> Unit,
     modifier: Modifier = Modifier,
+    onInfo: (() -> Unit)? = null,
 ) {
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
@@ -86,7 +87,7 @@ internal fun MessageBubble(
     val replyAction: (() -> Unit)? = if (canReply && excerpt.isNotBlank()) ({ onReply(excerpt) }) else null
     val forwardAction: (() -> Unit)? = forward?.let { { onForward(it) } }
     val actions = item.entries("actions")
-    val hasMenu = replyAction != null || forwardAction != null || actions.isNotEmpty()
+    val hasMenu = onInfo != null || replyAction != null || forwardAction != null || actions.isNotEmpty()
     var menu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val currentReply by rememberUpdatedState(replyAction)
@@ -125,6 +126,7 @@ internal fun MessageBubble(
                 Column(Modifier.widthIn(max = 310.dp)
                     .semantics {
                         customActions = listOfNotNull(
+                            onInfo?.let { CustomAccessibilityAction("Info") { it(); true } },
                             replyAction?.let { CustomAccessibilityAction("Reply") { it(); true } },
                             forwardAction?.let { CustomAccessibilityAction("Forward") { it(); true } },
                         )
@@ -172,7 +174,7 @@ internal fun MessageBubble(
                     }
                 }
             }
-            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more)
+            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo)
         }
     }
 }

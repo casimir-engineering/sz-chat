@@ -1,0 +1,73 @@
+"""Exercise the real Qt search panel and local Rust helper with disposable profiles."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+os.environ.setdefault("ANDROID_SERIAL", "unused")
+import check
+
+
+def seed(test):
+    sender = check.Peer(test, "desktop", [check.BIN / "szchat-helper"],
+                        dict(test.env, SZFRIENDS_STATE_DIR=str(test.a)), test.a)
+    peers = [check.Peer(test, name, [check.BIN / "qa-peer", path],
+                        dict(test.env, SZFRIENDS_STATE_DIR=str(path),
+                             SZFRIENDS_TEST_LOOPBACK=str(test.net)))
+             for name, path in (("second", test.b), ("third", test.c))]
+    lists = [p.sub("groups") for p in peers]
+    gid = sender.ask("create_group", distribution="owner", title="History",
+                     conversation_ids=[test.ab, test.ac], client_token=check.uid())["group_id"]
+    for peer, key in zip(peers, lists):
+        peer.wait(key, lambda d: any(g["group_id"] == gid and g["state"] == "invited"
+                                     for g in d["groups"]))
+        peer.ask("accept_group", group_id=gid)
+    key = sender.sub("group_conversation", group_id=gid)
+    sender.wait(key, lambda d: d.get("joined_count") == 3)
+    sender.ask("unsubscribe", subscription=key)
+    for i in range(325):
+        suffix = f"needle {i}" if i < 52 else f"row {i}"
+        sender.ask("send_message", conversation_id=test.ab, text="Direct " + suffix,
+                   client_token=check.uid())
+        sender.ask("send_group_message", group_id=gid, text="Group " + suffix,
+                   client_token=check.uid())
+    settings = sender.sub("settings")
+    sender.wait(settings, lambda data: data["mesh"]["debug"] is False)
+    assert sender.ask("set_mesh", debug=True)["debug"] is True
+    direct = sender.ask("open_conversation", conversation_id=test.ab)["subscription"]
+    group = sender.sub("group_conversation", group_id=gid)
+    peers[0].ask("send_message", conversation_id=test.ba, text="Direct path", client_token=check.uid())
+    peers[0].ask("send_group_message", group_id=gid, text="Group path", client_token=check.uid())
+    for view, rows, scope, body, handle in [
+        (direct, "items", dict(conversation_id=test.ab), "Direct path", "item_id"),
+        (group, "messages", dict(group_id=gid), "Group path", "history_id"),
+    ]:
+        data = sender.wait(view, lambda d: any(m.get("text")==body for m in d[rows]))
+        item = next(m for m in data[rows] if m.get("text")==body)
+        result = sender.ask("message_info", message_id=item[handle], **scope)
+        print(body, result.get("route"), result.get("hops"), len(result.get("nodes", [])))
+        assert result.get("route") == "lan" and result.get("hops") == 1 and result.get("nodes")
+        if view == group:
+            assert data["unread_count"] == 1
+    return gid
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=Path, default=check.BIN)
+    check.BIN = parser.parse_args().bin.resolve()
+    assert subprocess.check_output([check.BIN / "szchat-helper", "--version"],
+                                   text=True).endswith("local-only\n")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="szh.") as folder:
+        test = check.Test(Path(folder).resolve(), qt=True, qt_binary="QtDeviceChats")
+        try:
+            gid = seed(test)
+        finally:
+            test.cleanup()
+        subprocess.run([check.BIN / "QtDeviceChats", test.ab, "--history", gid],
+                       check=True, timeout=60, env=test.env)
+
+
+if __name__ == "__main__":
+    run()

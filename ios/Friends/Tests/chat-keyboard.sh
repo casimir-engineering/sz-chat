@@ -29,7 +29,7 @@ bridge = Path('Sources/Friends.swift')
 source = bridge.read_text()
 start = source.index('    private init() {')
 end = source.index('\n    private func loadLocal(', start)
-source = source[:start] + '    private init() { ready = true }\n' + source[end:]
+source = source[:start] + '    private init() { ready = true; supportsGroups = true; supportsGroupSearch = true; supportsMesh = true }\n' + source[end:]
 start = source.index('    private func write(_ frame: JSON) {')
 end = source.index('\n    func call(', start)
 source = source[:start] + '''    private func write(_ frame: JSON) {
@@ -57,7 +57,10 @@ PY
             -derivedDataPath "$work/DerivedData" -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build-for-testing >> "$work/build.log" 2>&1
         ;;
-    run)
+    run|run-group|run-routes)
+        check=testKeyboardRemainsVisibleAfterSending
+        if [[ "$1" == run-group ]]; then check=testGroupSearchAcrossPages; fi
+        if [[ "$1" == run-routes ]]; then check=testForwardedGroupRoutes; fi
         work=${2:?Pass the fixture directory printed by prepare}
         simulator=${3:?Pass the UUID of a booted disposable iOS simulator}
         python3 - "$work" <<'PY'
@@ -97,8 +100,8 @@ raise SystemExit(0 if len(matches) == 1 else "The supplied disposable iOS simula
         grep -q 'Recording started' "$evidence/record.log"
         xcodebuild test-without-building -xctestrun "$xctestrun" -destination "platform=iOS Simulator,id=$simulator" \
             -parallel-testing-enabled NO -collect-test-diagnostics never -resultBundlePath "$evidence/test.xcresult" \
-            -only-testing:SZChatKeyboardUITests/ChatKeyboardUITests/testKeyboardRemainsVisibleAfterSending \
+            -only-testing:SZChatKeyboardUITests/ChatKeyboardUITests/"$check" \
             > "$evidence/test.log" 2>&1
         ;;
-    *) echo "Usage: $0 prepare | run FIXTURE_DIRECTORY BOOTED_SIM_UUID" >&2; exit 2 ;;
+    *) echo "Usage: $0 prepare | run|run-group|run-routes FIXTURE_DIRECTORY BOOTED_SIM_UUID" >&2; exit 2 ;;
 esac

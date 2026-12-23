@@ -91,6 +91,19 @@ impl QuicStream {
         move || via_of(&connection)
     }
 
+    /// Selected transports at the time a frame arrives. Multiple selected paths
+    /// are parallel alternatives, so they must never be counted as serial hops.
+    pub fn selected_destinations(&self) -> impl Fn() -> Vec<(bool,String)> + Send + Sync + 'static {
+        let connection=self.connection.clone();
+        move || {
+            connection.paths().iter().filter(|p|p.is_selected()).filter_map(|p| match p.remote_addr() {
+                TransportAddr::Ip(addr)=>Some((false,addr.to_string())),
+                TransportAddr::Relay(url)=>Some((true,url.to_string())),
+                _=>None
+            }).collect()
+        }
+    }
+
     /// What reads every path the connection has now: the peer's address on it (`None` on the relay) and the bytes it
     /// carried both ways so far (several carry at once, ADR 0028 § 2).
     pub fn paths_watcher(&self) -> impl Fn() -> Vec<(Option<SocketAddr>, u64)> + Send + Sync + 'static {

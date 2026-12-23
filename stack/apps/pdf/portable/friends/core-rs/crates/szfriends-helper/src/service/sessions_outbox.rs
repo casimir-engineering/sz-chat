@@ -117,7 +117,7 @@ impl State {
                 if !self.sessions.map.get(&id)?.channel.groups() {
                     return None;
                 }
-                let frame = self.store.group_frame(entry).ok()?;
+                let frame = self.group_delivery_frame(entry)?;
                 if crate::service::groups::owner_frame(&frame) && !self.sessions.map.get(&id)?.channel.owner_groups() {
                     return None;
                 }
@@ -162,7 +162,8 @@ impl State {
             received_at: unix_now(),
             via_assistant: frame.integer(tag::VIA_ASSISTANT) == Some(1),
         };
-        if self.store.insert_item(&item).is_ok() {
+        if let Ok(fresh)=self.store.insert_item(&item) {
+            if fresh {self.live_path(id,conversation,&wire,false);}
             self.send_ack(id, &unhex(&wire).unwrap_or_default());
             self.changed();
         }
@@ -173,7 +174,7 @@ impl State {
     }
 
     /// The ACK for something this session sent. `verified`: it says a file of ours arrived (VERIFIED).
-    pub(in crate::service) fn acknowledged(&mut self, id: u64, conversation: &str, wire: String, verified: bool, owner_ack: bool) {
+    pub(in crate::service) fn acknowledged(&mut self, id: u64, carrier: u64, conversation: &str, wire: String, verified: bool, owner_ack: bool) {
         use szfriends_core::store::TransferState::{Offered, Sending};
         let Some(session) = self.sessions.map.get_mut(&id) else { return };
         if owner_ack != session.expecting.get(&wire).is_some_and(|s| s.starts_with("owner:"))
@@ -213,6 +214,11 @@ impl State {
         session.expecting.remove(&wire);
         session.receipts.remove(&wire);
         let Some(entry) = entry else { return };
+        if matches!(entry.kind, OutboxKind::Message | OutboxKind::Offer | OutboxKind::Group) {
+            if let Some(path) = self.session_path(carrier, true) {
+                self.record_sent_path(&entry, path);
+            }
+        }
         if entry.kind == OutboxKind::Offer {
             if let Some(transfer) = &entry.item_id {
                 let _ = self.store.mark_offer_delivered(transfer, conversation);

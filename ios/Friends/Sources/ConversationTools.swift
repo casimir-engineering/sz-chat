@@ -129,3 +129,90 @@ struct LocalVault {
         #endif
     }
 }
+
+struct ChatDestination: Hashable {
+    let conversation: String
+    var message: String? = nil
+}
+
+/// Local search results can overlap when a new message arrives between two
+/// pages. Deduplicate by conversation and message, not by bare message ID.
+struct HistorySearch {
+    struct Hit: Identifiable {
+        let id: ChatDestination
+        let title: String
+        let sender: String
+        let time: String
+        let excerpt: [JSON]
+    }
+
+    let conversation: String?
+    let query: String
+    private let paged: Bool
+    private var consumed = 0
+    private var seen = Set<ChatDestination>()
+    private(set) var results = [Hit]()
+    private(set) var pending: UUID?
+    private(set) var more = false
+    private(set) var problem: String?
+
+    init(conversation: String?, query: String, paged: Bool) {
+        self.conversation = conversation
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.paged = paged
+        if self.query.utf16.count > 200 { problem = "Try a shorter search." }
+    }
+
+    static func groupParams(group: String, message: String?) -> JSON {
+        var params: JSON = ["group_id": group]
+        if let message, !message.isEmpty { params["message_id"] = message }
+        return params
+    }
+
+    mutating func begin() -> (UUID, JSON)? {
+        guard pending == nil, !query.isEmpty, query.utf16.count <= 200, consumed == 0 || more else { return nil }
+        var fields: JSON = ["query": query, "limit": 50]
+        if let conversation {
+            if let group = GroupChat.rawID(conversation) {
+                guard paged else { return nil }
+                fields["group_id"] = group
+            } else {
+                guard !conversation.isEmpty, !conversation.hasPrefix("group:") else { return nil }
+                fields["conversation_id"] = conversation
+            }
+        } else if paged {
+            fields["include_groups"] = true
+        }
+        if consumed > 0 { fields["offset"] = consumed }
+        let token = UUID()
+        pending = token
+        problem = nil
+        return (token, fields)
+    }
+
+    mutating func finish(_ token: UUID, reply: JSON?) {
+        guard pending == token else { return }
+        pending = nil
+        guard let reply else {
+            problem = "Couldn’t search this chat."
+            return
+        }
+        let rows = reply.rows("results")
+        for row in rows {
+            let message = row.text("message_id")
+            let chat = row.text("conversation_id")
+            let group = GroupChat.rawID(chat)
+            let target = ChatDestination(conversation: chat, message: message)
+            guard !chat.isEmpty, conversation == nil || chat == conversation,
+                  !chat.hasPrefix("group:") || (paged && group != nil),
+                  row["group_id"] as? String == group, !message.isEmpty,
+                  seen.insert(target).inserted else { continue }
+            results.append(Hit(id: target, title: row.text("conversation_title"),
+                               sender: row.text("sender_label"), time: row.text("time_label"),
+                               excerpt: row.rows("excerpt")))
+        }
+        let next = reply["next_offset"] as? Int ?? consumed + rows.count
+        more = paged && reply.flag("more") && next > consumed
+        consumed = next
+    }
+}

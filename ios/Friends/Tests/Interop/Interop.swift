@@ -29,7 +29,11 @@ enum Interop {
     let messages = core.chat.rows("items").map { $0.text("text") }.filter {
       $0.hasPrefix("interop")
     }
+    let nearby = core.nearby.rows("people").filter { $0.text("title") == "CrossAndroid" }
     let status: JSON = [
+      "nearby":nearby.count, "canSend":core.chat.object("composer").flag("enabled"),
+      "peerVerified":rows.count == 1 && rows[0].text("title") == "CrossAndroid",
+      "comparison":core.chat.object("request").text("comparison_code"),
       "pushScope": core.supportsPushWake && core.pushAccount != nil,
       "ready": core.ready, "rows": destinations, "request": request, "reply": feedback,
       "pictures": pictures, "viewing": phone.video.viewing, "local": phone.video.local.rawValue,
@@ -76,6 +80,16 @@ enum Interop {
     case "answer": phone.accept()
     case "end": phone.end()
     case "mute": phone.mute()
+    case "quiet":
+      UNUserNotificationCenter.current().requestAuthorization(options:[.provisional,.alert]) { granted, _ in
+        DispatchQueue.main.async {
+          guard granted else { feedback = "authorization"; return }
+          FriendsNotifications.shared.report(always:true)
+          send("set_notifications", ["enabled":true,"preview":false])
+        }
+      }
+    case "ask" where nearby.count == 1 && rows.isEmpty:
+      send("send_request", ["nearby_id":nearby[0].text("nearby_id")])
     case "near": core.watchNearby(true)
     case "alerts":
       alerts = -1

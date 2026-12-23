@@ -19,6 +19,6 @@
     <key>NSScreenCaptureUsageDescription</key><string>Share the window or display you choose during a direct call.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Find nearby friends and connect directly over Wi-Fi.</string>
     <key>NSBonjourServices</key><array><string>_szfriends._tcp</string></array>
-    <key>NSBluetoothAlwaysUsageDescription</key><string>Find nearby friends and connect when Wi-Fi is unavailable.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>Connect with nearby friends and relay encrypted messages over Bluetooth when mesh is enabled.</string>
 </dict>
 </plist>

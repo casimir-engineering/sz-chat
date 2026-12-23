@@ -36,43 +36,47 @@ internal fun nativeView(view: String): JSONObject? {
     var data by remember(account, ready, view) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(account, ready, view) {
         if (!ready || account.isEmpty()) return@LaunchedEffect
-        while (isActive) {
-            var subscription: String? = null
-            try {
-                withContext(NonCancellable) {
-                    val routed = FriendsHost.request(FriendsHost.HOST, "subscribe", JSONObject().put("view", view))
-                    val id = routed.reply.optJSONObject("result")?.string("subscription")
-                    if (id.isNullOrBlank()) return@withContext
-                    subscription = id
-                    fun update(frame: JSONObject) {
-                        if (FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") == account)
-                            frame.optJSONObject("data")?.let { data = it }
-                    }
-                    routed.snapshot?.let(::update)
-                    FriendsHost.watch(id, ::update)
-                }
-                if (subscription == null) break
-                awaitCancellation()
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                delay(1500)
-            } finally {
-                subscription?.let { id ->
-                    FriendsHost.unwatch(id)
-                    withContext(NonCancellable) {
-                        runCatching { FriendsHost.call("unsubscribe", JSONObject().put("subscription", id), 2000) }
-                    }
-                }
-            }
-        }
+        watchNativeView(view, account) { data = it }
     }
     return data
 }
 
+internal suspend fun watchNativeView(view: String, account: String, accept: (JSONObject) -> Unit) = coroutineScope {
+    while (isActive) {
+        var subscription: String? = null
+        try {
+            withContext(NonCancellable) {
+                val routed = FriendsHost.request(FriendsHost.HOST, "subscribe", JSONObject().put("view", view))
+                val id = routed.reply.optJSONObject("result")?.string("subscription")
+                if (id.isNullOrBlank()) return@withContext
+                subscription = id
+                fun update(frame: JSONObject) {
+                    if (FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") == account)
+                        frame.optJSONObject("data")?.let(accept)
+                }
+                routed.snapshot?.let(::update)
+                FriendsHost.watch(id, ::update)
+            }
+            if (subscription == null) break
+            awaitCancellation()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            delay(1500)
+        } finally {
+            subscription?.let { id ->
+                FriendsHost.unwatch(id)
+                withContext(NonCancellable) {
+                    runCatching { FriendsHost.call("unsubscribe", JSONObject().put("subscription", id), 2000) }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
-                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit) {
+                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, settings: JSONObject?) {
     val list by FriendsHost.list.collectAsState()
     val footer = list?.optJSONObject("footer")
     val id = footer?.string("friends_id").orEmpty()
@@ -95,8 +99,16 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             SettingsLink(R.drawable.msg_notifications, "Notifications and sounds", notifications)
             SettingsLink(R.drawable.msg_newphone, "Devices", devices)
             SettingsLink(R.drawable.msg_filled_storageusage, "Data and storage", storage)
+            if ("mesh.relay" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_link, "Mesh relay", mesh)
             AppearanceLink(appearance)
             if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
+            val debug = settings?.optJSONObject("mesh")?.opt("debug") as? Boolean
+            if (debug != null && "mesh.relay" in FriendsHost.helperCapabilities()) {
+                val run = settingsAction()
+                Preference("Debug mode", debug, "Save node names and addresses on this device for Message info. Turning this off deletes saved node details.") {
+                    run("set_mesh", JSONObject().put("debug", it))
+                }
+            }
         }
     }
     val bitmap by key(id) { produceState<android.graphics.Bitmap?>(null, id) {
@@ -248,5 +260,63 @@ internal fun AccountNotice(notice: FriendsHome.Notice) {
                 TextButton(onClick = { SZFriends.askAgain() }) { Text("Ask again") }
             }
         }
+    }
+}
+
+@Composable
+internal fun MeshSettings(settings: JSONObject?, back: () -> Unit) {
+    val mesh = MeshOptions.read(settings?.optJSONObject("mesh"))
+    val run = settingsAction()
+    val context = LocalContext.current
+    fun set(field: String, value: Any) = run("set_mesh", JSONObject().put(field, value))
+    Column(Modifier.fillMaxSize()) {
+        Header("Mesh relay", back = back)
+        if (mesh == null) return@Column
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("Forward encrypted packets for nearby devices.", Modifier.padding(18.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+            Preference("SZ Friends", mesh.friends) { set("friends", it) }
+            Preference("BitChat", mesh.bitChat, "Bluetooth only") { set("bitchat", it) }
+            if (mesh.bitChat && !MeshRelay.granted(context)) {
+                val access = if (android.os.Build.VERSION.SDK_INT >= 31) "Nearby devices" else "Location"
+                Text("To relay over Bluetooth, allow $access in Android settings.",
+                    Modifier.fillMaxWidth().clickable {
+                        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.fromParts("package", context.packageName, null))
+                        if (details.resolveActivity(context.packageManager) != null) context.startActivity(details)
+                    }.padding(horizontal = 18.dp, vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
+            }
+            HorizontalDivider(Modifier.padding(vertical = 10.dp), thickness = 0.5.dp)
+            MeshLimit("Maximum hops", mesh.hops, (1..7).toList(), Int::toString) { set("hops", it) }
+            MeshLimit("SZ Friends picture limit", mesh.pictureKiB, listOf(0, 16, 32, 64, 128, 256),
+                ::meshBytes) { set("picture_kib", it) }
+            MeshLimit("Hourly relay limit", mesh.budgetKiB, (4..14).map { 1 shl it },
+                ::meshBytes) { set("budget_kib_hour", it) }
+        }
+    }
+}
+
+private fun meshBytes(kib: Int) = when {
+    kib == 0 -> "Off"
+    kib % 1024 == 0 -> "${kib / 1024} MiB"
+    else -> "$kib KiB"
+}
+
+@Composable
+private fun MeshLimit(title: String, value: Int, options: List<Int>, label: (Int) -> String, set: (Int) -> Unit) {
+    val choices = remember(value) { (options + value).distinct().sorted() }
+    var index by remember(value) { mutableIntStateOf(choices.indexOf(value)) }
+    Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), fontSize = 17.sp)
+            Text(label(choices[index]), color = MaterialTheme.colorScheme.primary)
+        }
+        Slider(index.toFloat(), onValueChange = { index = it.toInt().coerceIn(choices.indices) },
+            valueRange = 0f..choices.lastIndex.toFloat(), steps = choices.size - 2,
+            onValueChangeFinished = {
+                if (choices[index] != value) set(choices[index])
+                index = choices.indexOf(value)
+            })
     }
 }

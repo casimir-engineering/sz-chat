@@ -104,10 +104,11 @@ pub enum FrameType {
     /// Session minor 4, and only when both sides set the shared-folders capability (ADR 0029).
     Share = 33,
     Call = 34,
+    RadioRelay = 35,
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 34] = [
+    pub const ALL: [FrameType; 35] = [
         Self::Hello,
         Self::Profile,
         Self::PresenceSecret,
@@ -142,6 +143,7 @@ impl FrameType {
         Self::Boost,
         Self::Share,
         Self::Call,
+        Self::RadioRelay,
     ];
 
     pub fn from_byte(byte: u8) -> Option<Self> {
@@ -154,7 +156,7 @@ impl FrameType {
             Self::Thumbnail => 1,
             Self::Chain | Self::Join | Self::Sync => 2,
             Self::Again => 3,
-            Self::Hashes | Self::Want | Self::Part | Self::Have | Self::Boost | Self::Share | Self::Call => 4,
+            Self::Hashes | Self::Want | Self::Part | Self::Have | Self::Boost | Self::Share | Self::Call | Self::RadioRelay => 4,
             _ => 0,
         }
     }
@@ -240,6 +242,9 @@ pub mod tag {
     pub const SHARE: u8 = 58;
     /// MESSAGE for a small, fixed Friends group. Never interpreted as ordinary text.
     pub const GROUP: u8 = 60;
+    /// Optional creator-reported ingress transport and link count on a forwarded signed post.
+    /// Older decoders skip this field. No endpoint addresses or labels cross into another chat.
+    pub const GROUP_INGRESS: u8 = 61;
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {

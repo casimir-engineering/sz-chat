@@ -121,9 +121,19 @@ and QR samples. It uses temporary files and leaves the camera closed.
 - The microphone records an AAC voice attachment after a permission prompt. Stop, preview, attach and send separately. A recording stops if the app loses focus. Attachments stay in app-private storage. Physical microphone capture has not been tested.
 - The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. Opening Nearby can prompt for discovery access.
 
+## Search and message details
+
+Use **Search chats** in the inbox or **Search messages** inside a conversation. Direct and group results can jump to an older page. Use the arrows to move between matches and **Newest messages** to return to the latest page.
+
+Hold a message and select **Info** to see the recorded route and hop count. **Unknown** means those details were unavailable. **Settings → Debug mode** enables collection and display of available node details, including addresses. It starts off. Turning it off clears stored node details.
+
+## Mesh relay
+
+**Settings → Mesh relay** controls SZ Friends and BitChat forwarding separately. Set the maximum hops, the SZ Friends picture limit and the hourly forwarding budget. BitChat forwarding needs Bluetooth permission already granted to the app. The relay uses short low-power scan windows and can also accept connections from nearby devices. It pauses during calls. It handles eligible encrypted packets that fit the negotiated Bluetooth link. Public messages and plain file transfers are excluded.
+
 ## Message notifications
 
-Allow notifications after opening SZ Chat. Build 30 groups direct messages, files and group posts by chat, with up to ten recent entries in a conversation alert. Tap a notification to open its chat. For supported messages, use **Reply** or **Mark as read** without switching away from another app. Reading a chat suppresses new alerts for that conversation and clears earlier ones.
+Allow notifications after opening SZ Chat. Build 30 groups direct messages, files and group posts by chat, with up to ten recent entries in a conversation alert. Tap a notification to open its chat. For supported messages, use **Reply** or **Mark as read** without switching away from another app. Group alerts track the last displayed message so a reply or read action leaves later arrivals unread. Group history advances its read position when the newest message is in view and the window has focus.
 
 The system can show names and previews. The app supplies a generic **New message** version when Android hides sensitive content. Use Android’s lock-screen and **Messages** channel settings to control visibility and sound.
 
@@ -135,7 +145,7 @@ a separate action and microphone permission. The microphone starts only after
 the app resumes with permission and both parties accept the call.
 
 **Background calls** is on by default. Open SZ Chat once and allow
-notifications. A silent **Background calls** status indicates the listener is running. **Connecting for calls…** indicates that it is reconnecting. Change the ringtone, vibration and importance
+notifications. One quiet status shows the active background features. **Connecting…** indicates that the app is reconnecting. Change the ringtone, vibration and importance
 in Android’s **Incoming calls** channel. Android controls volume and Do
 Not Disturb. The separate Friends setting for background file and message
 delivery does not control the call listener.
@@ -156,7 +166,7 @@ delivery does not control the call listener.
   battery use. Direct Friends calling relies on a live connection without
   a central push server. Android can suspend network access during
   [Doze](https://developer.android.com/training/monitoring-device-state/doze-standby).
-- Reopen the app after a force-stop, phone restart or update. Network
+- After a phone restart or update, SZ Chat tries to restore previously enabled listeners once the phone is unlocked. Reopen the app after a force-stop or if Android prevents automatic startup. Network
   loss, manufacturer power restrictions or a stopped listener can prevent
   ringing. The listener never restores microphone consent after process death.
 
@@ -413,6 +423,15 @@ adb shell am instrument -w app.shenzhen.messenger.test/org.telegram.friends.Rout
 adb shell settings put secure show_ime_with_hard_keyboard 1
 adb shell am instrument -w -e composer true app.shenzhen.messenger.test/org.telegram.friends.RoutePreviewTest
 ```
+
+Wait for the launcher to finish starting before running instrumentation. If the runner reports a resumed activity with no focus and cannot find Settings or Search, check `adb shell dumpsys window | grep mCurrentFocus`. A system error dialog can own that window even when the SZ Chat activity is resumed. Resolve the emulator error and repeat the affected test. Check the result text for exceptions even when ADB exits successfully.
+
+For focused tests, add one of the following flags after `-w` on the disposable emulator.
+
+- `-e search true` checks the embedded search API and pagination with fixture history.
+- `-e info true` checks the long-press menu, segment order, signed author display, missing route data, debug visibility, pagination and group read position.
+- `-e mesh true` uses fake links and the real helper. Leave Nearby devices permission ungranted for this test. For the GATT path, use the separate [three-emulator relay check](tools/ble-relay/README.md). Neither check measures physical radio performance.
+- `-e wake true` checks listener settings and Android notification history through the plugin. Use `tools/check-ringing.py` separately on the paired test emulators for the upgrade broadcast and incoming calls.
 
 The composer mode delays both group send responses and message snapshots.
 It verifies immediate touch-up submission, canceled gestures, duplicate

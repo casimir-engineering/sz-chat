@@ -1,0 +1,76 @@
+  // Simulator-only input. Do not browse or advertise on the host network.
+  private var hostRecords: [String:[[String]]] = [:]
+
+  private func publishHosts() {
+    let rows = listeners.keys.sorted().compactMap { name -> [String:Any]? in
+      guard let port = listeners[name]?.port, let txt = hostRecords[name],
+            !withdrawn.contains(name) else { return nil }
+      return ["name": name, "port": Int(port.rawValue), "txt": txt]
+    }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("interop-host-services")
+    try? JSONSerialization.data(withJSONObject: rows).write(to: file, options: .atomic)
+  }
+
+  func register(type: String, name: String, txt: [[String]]) throws {
+    try queue.sync {
+      hostRecords[name] = txt
+      withdrawn.remove(name)
+      if listeners[name] != nil { publishHosts(); return }
+      let params = parameters()
+      params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+      let listener = try NWListener(using: params)
+      listeners[name] = listener
+      listener.stateUpdateHandler = { [weak self] state in
+        if case .ready = state { self?.publishHosts() }
+      }
+      listener.newConnectionHandler = { [weak self] connection in
+        self?.accepted(connection, entry: name)
+      }
+      listener.start(queue: queue)
+    }
+  }
+
+  func withdraw(name: String) {
+    queue.async {
+      self.withdrawn.insert(name)
+      self.publishHosts()
+    }
+  }
+
+  func unregister(name: String) {
+    queue.async {
+      self.withdrawn.remove(name)
+      self.listeners.removeValue(forKey:name)?.cancel()
+      self.hostRecords.removeValue(forKey:name)
+      self.publishHosts()
+    }
+  }
+
+  func browse(type: String, channel: Channel) {
+    queue.async {
+      self.channel = channel
+      self.send(NetworkEvent(kind: "ready"))
+      self.pollRecords()
+    }
+  }
+
+  private func pollRecords() {
+    guard channel != nil else { return }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("interop-services")
+    if let data = try? Data(contentsOf: file),
+       let records = (try? JSONSerialization.jsonObject(with: data)) as? [[String:Any]] {
+      try? FileManager.default.removeItem(at:file)
+      let names = Set(records.compactMap { $0["name"] as? String })
+      for name in Array(endpoints.keys) where !names.contains(name) {
+        endpoints[name] = nil
+        send(NetworkEvent(kind:"lost", name:name))
+      }
+      for row in records {
+        guard let name = row["name"] as? String, let number = row["port"] as? UInt16,
+              let port = NWEndpoint.Port(rawValue:number), let txt = row["txt"] as? [[String]] else { continue }
+        endpoints[name] = .hostPort(host: "127.0.0.1", port: port)
+        send(NetworkEvent(kind:"foundByPlatform", name:name, txt:txt, peerToPeer:false))
+      }
+    }
+    queue.asyncAfter(deadline:.now()+0.4) { [weak self] in self?.pollRecords() }
+  }

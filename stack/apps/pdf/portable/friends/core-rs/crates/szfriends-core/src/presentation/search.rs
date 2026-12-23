@@ -282,3 +282,61 @@ pub fn search_result_from_store(
     let (hits, more) = search_messages(store, query, conversation_id, limit)?;
     Ok(builder.search_result(&hits, people, more, now))
 }
+
+impl SnapshotBuilder {
+    /// Apply one stable page to the union so a global result cannot crowd
+    /// out one source only to reappear on the next page.
+    pub fn history_results(
+        &self,
+        store: &Store,
+        query: &str,
+        scope: crate::store::HistoryScope<'_>,
+        limit: usize,
+        people: &std::collections::HashMap<String, super::facts::PersonFacts>,
+        now: f64,
+    ) -> Result<Value, StoreError> {
+        let query = trim(query);
+        let terms = search_terms(query);
+        let hits = store.history_page(query, scope, limit+1)?;
+        let more = hits.len() > limit;
+        let mut results = Vec::new();
+        for row in hits.into_iter().take(limit) {
+            let hit = row.hit;
+            let message = hit.kind == ItemKind::Message;
+            let match_ranges = hit_ranges(&hit.text, message, &terms);
+            if match_ranges.is_empty() && message && !text_links(&hit.text).is_empty() {
+                continue;
+            }
+            let facts = SearchHitFacts {
+                match_ranges,
+                conversation_id: hit.conversation_id,
+                item_id: hit.item_id,
+                sent_at: hit.sent_at,
+                outgoing: hit.direction == Direction::Outgoing,
+                text: hit.text,
+            };
+            if let Some((title, sender)) = row.group {
+                let Some(hit) = self.displayed_hit(&facts) else { continue };
+                results.push(serde_json::json!({
+                    "group_id": &hit.conversation_id[6..], "conversation_id": hit.conversation_id,
+                    "message_id": hit.item_id, "conversation_title": title,
+                    "sender_label": if hit.outgoing { self.strings.text("search.sender.you") } else {sender},
+                    "time_label": self.strings.time_label(hit.sent_at, now),
+                    "excerpt": self.excerpt(&hit)
+                }));
+            } else {
+                let mut direct = self.search_result(&[facts], people, false, now);
+                if let Some(item) = direct["results"].as_array_mut().and_then(Vec::pop) {
+                    results.push(item);
+                }
+            }
+        }
+        let empty = results.is_empty().then(|| self.strings.text("search.empty"));
+        let mut result = serde_json::json!({"results": results, "more": more, "empty_label": empty});
+        if more {
+            // A mention may be omitted after applying the local display name.
+            result["next_offset"] = serde_json::json!(scope.offset.saturating_add(limit));
+        }
+        Ok(result)
+    }
+}

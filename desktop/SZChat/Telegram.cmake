@@ -36,7 +36,7 @@ szchat_resource("${_td_resources}/art/background.tgv" wallpaper.svgz)
 foreach(pair
     send:chat/input_send attach:chat/input_attach search:title_search back:title_back
     menu:dialogs/dialogs_menu new:menu/edit group:menu/groups nearby:chat/filled_location
-    check:poll_select_check settings:menu/settings close:info/info_close user:menu/profile
+    check:poll_select_check notifications:settings/notifications settings:menu/settings close:info/info_close user:menu/profile
     sun:menu/header_mode_day moon:menu/header_mode_night
     call:top_bar_call hangup:calls/call_discard microphone:calls/video_mini_mute
     muted:calls/call_record_muted camera:calls/call_camera_active cameraOff:calls/call_camera_muted

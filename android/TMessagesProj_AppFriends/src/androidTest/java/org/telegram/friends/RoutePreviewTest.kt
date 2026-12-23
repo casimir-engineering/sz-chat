@@ -25,6 +25,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import org.json.JSONObject
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 
 // Device-only visual and accessibility smoke test. The examples stay in the
 // instrumentation APK, separate from the application and the real Friends store.
@@ -38,6 +40,10 @@ class RoutePreviewTest : Instrumentation() {
     private var cameraPreviewOnly = false
     private var callGalleryOnly = false
     private var settingsOnly = false
+    private var searchOnly = false
+    private var meshOnly = false
+    private var infoOnly = false
+    private var wakeOnly = false
     private lateinit var screen: MainActivity
     private fun saveAppearance(name: String) {
         check(find("Color theme") != null)
@@ -64,6 +70,10 @@ class RoutePreviewTest : Instrumentation() {
         callVideoOnly = arguments?.getString("callVideo") == "true"
         cameraPreviewOnly = arguments?.getString("cameraPreview") == "true"
         settingsOnly = arguments?.getString("settings") == "true"
+        searchOnly = arguments?.getString("search") == "true"
+        meshOnly = arguments?.getString("mesh") == "true"
+        infoOnly = arguments?.getString("info") == "true"
+        wakeOnly = arguments?.getString("wake") == "true"
         callGalleryOnly = arguments?.getString("callGallery") == "true"
         start()
     }
@@ -653,6 +663,340 @@ class RoutePreviewTest : Instrumentation() {
         }
     }
 
+    // Run only on a fresh isolated emulator with no Bluetooth grants.
+    private fun checkMeshRelay() = kotlinx.coroutines.runBlocking {
+        check(!MeshRelay.granted(targetContext))
+        check("mesh.relay" in FriendsHost.helperCapabilities())
+        val saved = FriendsHost.call("set_mesh")
+        check(MeshOptions.read(saved)?.bitChat == true)
+        class FakeLink(override val address: String) : MeshLink {
+            override val capacity = 512
+            val packets = mutableListOf<ByteArray>()
+            override fun offer(packet: ByteArray) { packets.add(packet) }
+        }
+        val a = FakeLink("a")
+        val b = FakeLink("b")
+        val links = listOf(a, b)
+        val packet = java.nio.ByteBuffer.allocate(46).put(1).put(0x11).put(6)
+            .putLong(System.currentTimeMillis()).put(1).putShort(16)
+            .putLong(1).putLong(2).putLong(3).putLong(4).array()
+        suspend fun forward(bytes: ByteArray) {
+            relayPacket(a, bytes, { links }) { FriendsHost.call("relay_bitchat", it, 2000) }
+        }
+        try {
+            navigate("Settings", "My QR code")
+            navigate("Mesh relay", "BitChat")
+            check(find("Maximum hops") != null)
+            navigate("BitChat", "SZ Friends")
+            check(!FriendsHost.call("set_mesh").getBoolean("bitchat"))
+            forward(packet)
+            check(b.packets.isEmpty())
+            navigate("BitChat", "SZ Friends")
+            check(FriendsHost.call("set_mesh").getBoolean("bitchat"))
+            FriendsHost.call("set_mesh", JSONObject().put("hops", 4))
+            forward(packet.clone().apply { this[1] = 0x02 })
+            check(b.packets.isEmpty())
+            forward(packet)
+            forward(packet)
+            check(a.packets.isEmpty() && b.packets.single()[2].toInt() == 3)
+            navigate("Back", "My QR code")
+            check(!MeshRelay.granted(targetContext))
+        } finally {
+            FriendsHost.call("set_mesh", saved)
+        }
+    }
+
+    private fun checkMessageInfo() = kotlinx.coroutines.runBlocking {
+        fun awaitLabel(label: String): AccessibilityNodeInfo {
+            val until = SystemClock.elapsedRealtime() + 5500
+            do {
+                if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+                find(label)?.let { return it }
+                SystemClock.sleep(30)
+            } while (SystemClock.elapsedRealtime() < until)
+            error("Missing $label")
+        }
+        fun longPress(label: String) {
+            var node: AccessibilityNodeInfo? = awaitLabel(label)
+            while (node?.isLongClickable == false) node = node.parent
+            check(node?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true)
+            awaitLabel("Info")
+        }
+        val saved = FriendsHost.call("set_mesh")
+        check(!saved.getBoolean("debug"))
+        try {
+            navigate("Settings", "My QR code")
+            if (find("Debug mode") == null) {
+                fun scroll(node: AccessibilityNodeInfo?): Boolean {
+                    node ?: return false
+                    if (node.isScrollable && node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true
+                    return (0 until node.childCount).any { scroll(node.getChild(it)) }
+                }
+                scroll(uiAutomation.rootInActiveWindow)
+                SystemClock.sleep(350)
+            }
+            navigate("Debug mode", "Mesh relay")
+            check(FriendsHost.call("set_mesh").getBoolean("debug"))
+            val item = JSONObject().put("item_id", "m1").put("kind", "message").put("text", "Route sample")
+            val file = JSONObject().put("item_id", "f1").put("kind", "transfer")
+                .put("file", JSONObject().put("name", "route.pdf"))
+            val groupScope = HistoryScope(group = "ad".repeat(16))
+            val delivery = JSONObject().put("kind", "message").put("text", "Relayed group message")
+                .put("history_id", "h913").put("item_id", "h913")
+            val path = JSONObject().put("route", "lan").put("prior_route", "bluetooth").put("hops", 3)
+                .put("nodes", org.json.JSONArray().put(JSONObject().put("name", "Author"))
+                    .put(JSONObject().put("name", "Creator")).put(JSONObject().put("name", "You")))
+            val route = JSONObject().put("route", "bluetooth").put("hops", 2).put("next_offset", 32)
+                .put("nodes", org.json.JSONArray().put(JSONObject().put("name", "Test relay").put("address", "node42")).apply {
+                    for (n in 2..32) put(JSONObject().put("name", "Relay $n"))
+                })
+            val last = JSONObject().put("route", "bluetooth").put("hops", 2)
+                .put("nodes", org.json.JSONArray().put(JSONObject().put("name", "Relay 33")))
+            runOnMainSync {
+                screen.setContent {
+                    TelegramTheme {
+                        Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                            Column {
+                                MessageBubble(item, {}, true, false, {}, {}, {},
+                                    onInfo = messageInfoAction(HistoryScope(direct = "peer"), item) {
+                                        check(it.string("message_id") == "m1" && it.string("conversation_id") == "peer")
+                                        when (it.getInt("offset")) {
+                                            0 -> route
+                                            32 -> last
+                                            else -> error("Unexpected node offset")
+                                        }
+                                    })
+                                MessageBubble(file, {}, true, false, {}, {}, {},
+                                    onInfo = messageInfoAction(HistoryScope(direct = "peer"), file) {
+                                        check(it.string("message_id") == "f1")
+                                        JSONObject().put("route", "lan").put("hops", 1)
+                                    })
+                                MessageBubble(delivery, {}, true, false, {}, {}, {},
+                                    onInfo = messageInfoAction(groupScope, delivery) {
+                                        check(it.string("message_id") == "h913" && it.string("group_id") == groupScope.group)
+                                        path
+                                    })
+                            }
+                        }
+                    }
+                }
+            }
+            waitForIdleSync()
+            longPress("Route sample")
+            navigate("Info", "Bluetooth")
+            awaitLabel("Hops")
+            awaitLabel("node42")
+            navigate("More nodes", "Relay 33")
+            check(find("More nodes") == null)
+            navigate("Previous page", "node42")
+            navigate("Close", "Route sample")
+            longPress("route.pdf")
+            navigate("Info", "Local network")
+            navigate("Close", "Route sample")
+            longPress("Relayed group message")
+            navigate("Info", "Bluetooth → Local network")
+            awaitLabel("3")
+            val order = listOf("Author", "Creator", "You").map { label ->
+                val bounds = android.graphics.Rect()
+                awaitLabel(label).getBoundsInScreen(bounds)
+                bounds.centerY()
+            }
+            check(order.zipWithNext().all { (first, second) -> first < second })
+            navigate("Close", "Route sample")
+            FriendsHost.call("set_mesh", JSONObject().put("debug", false))
+            longPress("Route sample")
+            navigate("Info", "Bluetooth")
+            check(find("node42") == null && find("Test relay") == null && find("More nodes") == null)
+            navigate("Close", "Route sample")
+            val base = GroupFixture()
+            val marks = java.util.concurrent.LinkedBlockingQueue<String>()
+            val group = object : GroupSession by base {
+                override suspend fun markRead(through: String) { marks.add(through) }
+            }
+            val message = JSONObject().put("message_id", "m91").put("history_id", "h910")
+                .put("sender_conversation_id", "peer").put("text", "Group sample")
+            runOnMainSync {
+                base.data = JSONObject(base.data.toString()).put("state", "active").put("unread_count", 2)
+                    .put("has_later", true).put("latest_history_id", "h910")
+                    .put("messages", org.json.JSONArray().put(message))
+                screen.setContent {
+                    TelegramTheme {
+                        Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                            GroupContent(base.id, group, group.data, base.draft, true) {}
+                        }
+                    }
+                }
+            }
+            waitForIdleSync()
+            awaitLabel("Group sample")
+            SystemClock.sleep(350)
+            check(marks.isEmpty())
+            runOnMainSync { base.data = JSONObject(base.data.toString()).put("has_later", false) }
+            check(marks.poll(4, java.util.concurrent.TimeUnit.SECONDS) == "h910")
+            longPress("Group sample")
+            // The real helper has no route record for this synthetic group.
+            navigate("Info", "Unknown")
+            awaitLabel("Hops")
+            navigate("Close", "Group sample")
+        } finally {
+            FriendsHost.call("set_mesh", saved)
+        }
+    }
+
+    // Disposable emulator only. Restore both independent settings after testing.
+    private fun checkMessageWake() = kotlinx.coroutines.runBlocking {
+        check(Notifications.allowed(targetContext)) { "Grant notification permission to the disposable emulator" }
+        val manager = targetContext.getSystemService(NotificationManager::class.java)
+        val prefs = targetContext.getSharedPreferences("call_settings", android.content.Context.MODE_PRIVATE)
+        val originalCalls = prefs.all["background"] as? Boolean
+        val originalMessages = Notifications.preferences(targetContext).getBoolean(Notifications.BACKGROUND_ON, false)
+        fun calls(enabled: Boolean?) = runOnMainSync {
+            val edit = prefs.edit()
+            if (enabled == null) edit.remove("background") else edit.putBoolean("background", enabled)
+            edit.apply()
+            screen.updateCallService()
+        }
+        suspend fun messages(enabled: Boolean) {
+            FriendsHost.call("set_notifications", JSONObject().put("background", enabled))
+        }
+        fun verify(title: String?) {
+            val end = SystemClock.elapsedRealtime() + 5000
+            do {
+                val cards = manager.activeNotifications
+                val visible = cards.singleOrNull { it.id == IncomingNotifications.SERVICE_ID }
+                    ?.notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                if (visible == title && cards.none { it.tag == "friends.restarted" || it.notification.channelId == "friends.background" }) return
+                SystemClock.sleep(75)
+            } while (SystemClock.elapsedRealtime() < end)
+            error("Wrong listener status for $title")
+        }
+        val gid = "cf".repeat(16)
+        val thread = "group:$gid"
+        // Welcome precedes the first list snapshot on a cold start. No
+        // account-specific tags or preferences until the actual identity arrives.
+        val owner = kotlinx.coroutines.withTimeout(15_000) {
+            FriendsHost.list.mapNotNull {
+                it?.optJSONObject("footer")?.string("friends_id")?.takeIf(String::isNotBlank)
+            }.first()
+        }
+        val tag = noticeTag(owner, thread)
+        fun groupNotice(key: String, history: String?, expected: String) {
+            val args = JSONObject().put("key", key).put("thread", thread).put("kind", "group")
+                .put("channel", "messages").put("title", "Group probe").put("body", "Test sender: Test message")
+                .put("open", JSONObject().put("url", "")).put("silent", true).put("history_id", history)
+            val posted = java.util.concurrent.CompletableFuture<Boolean>()
+            SZFriends.command("notifyPost", args) { value, err ->
+                posted.complete(err == null && value != null && JSONObject(value).optBoolean("done"))
+            }
+            check(posted.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            val end = SystemClock.elapsedRealtime() + 5000
+            do {
+                val card = manager.activeNotifications.singleOrNull { it.tag == tag }?.notification
+                if (card?.extras?.getString(NOTICE_HISTORY) == expected) {
+                    check(!card.publicVersion.extras.containsKey(NOTICE_HISTORY))
+                    check(card.actions.map { it.title.toString() }.containsAll(listOf("Reply", "Mark as read")))
+                    check(card.visibility == Notification.VISIBILITY_PRIVATE)
+                    return
+                }
+                SystemClock.sleep(75)
+            } while (SystemClock.elapsedRealtime() < end)
+            error("Group history handle missing from posted card")
+        }
+        try {
+            calls(false)
+            messages(true)
+            verify("Background messages")
+            groupNotice("$thread:101:legacy", null, "h101")
+            groupNotice("opaque-message-key", "h102", "h102")
+            calls(true)
+            verify("Background messages and calls")
+            messages(false)
+            verify("Background calls")
+            calls(false)
+            verify(null)
+        } finally {
+            Notifications.withdraw(targetContext, thread)
+            calls(originalCalls)
+            messages(originalMessages)
+        }
+    }
+
+    private fun checkHistorySearch() {
+        // Confirm the bundled helper accepts the new API, then exercise
+        // pagination and navigation on isolated deterministic group data.
+        check("groups.search" in FriendsHost.helperCapabilities())
+        kotlinx.coroutines.runBlocking {
+            val page = FriendsHost.call("search_messages", HistoryScope().request("lake", 0, true))
+            check(page.has("results") && page.has("more"))
+        }
+        val base = GroupFixture(ownerDistributed = true)
+        val draft = base.draft.value
+        val group = object : GroupSession by base {
+            override val searchable = true
+            override suspend fun search(fields: JSONObject): JSONObject {
+                check(fields.string("group_id") == base.id && fields.string("query") == "lake")
+                val newest = fields.optInt("offset") == 0
+                val hit = JSONObject().put("group_id", base.id).put("conversation_id", "group:" + base.id)
+                    .put("message_id", if (newest) "h401" else "h1").put("sender_label", "Alex")
+                    .put("excerpt", org.json.JSONArray().put(JSONObject().put("text", if (newest) "Lake today" else "Lake last year")))
+                return JSONObject().put("results", org.json.JSONArray().put(hit)).put("more", newest)
+                    .apply { if (newest) put("next_offset", 1) }
+            }
+            override fun seek(historyId: String?) {
+                val older = historyId == "h1"
+                val id = if (older) 1 else 401
+                val rows = org.json.JSONArray()
+                for (n in id..id + 16) rows.put(JSONObject().put("history_id", "h$n")
+                    .put("sender_conversation_id", "a").put("sender", "Alex")
+                    .put("message_id", "m$n").put("text", when (n) {
+                        1 -> "Lake last year"
+                        401 -> "Lake today"
+                        417 -> "Latest post"
+                        else -> "Message $n"
+                    }))
+                base.data = JSONObject(base.data.toString()).put("state", "active").put("can_send", true)
+                    .put("messages", rows).put("highlight_item_id", historyId).put("has_later", older)
+            }
+        }
+        runOnMainSync {
+            group.seek(null)
+            screen.setContent {
+                TelegramTheme {
+                    Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        GroupContent(base.id, group, group.data, base.draft, true) {}
+                    }
+                }
+            }
+        }
+        waitForIdleSync()
+        navigate("Search messages", "Close search")
+        fun editor(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            node ?: return null
+            if (node.isEditable) return node
+            for (i in 0 until node.childCount) editor(node.getChild(i))?.let { return it }
+            return null
+        }
+        val text = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "lake") }
+        check(editor(uiAutomation.rootInActiveWindow)?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text) == true)
+        val deadline = SystemClock.elapsedRealtime() + 5000
+        while (find("1 of 1+") == null || find("Lake today") == null) {
+            check(SystemClock.elapsedRealtime() < deadline) { "First search result missing" }
+            if (android.os.Build.VERSION.SDK_INT >= 33) uiAutomation.clearCache()
+            SystemClock.sleep(50)
+        }
+        navigate("Older match", "Lake last year")
+        check(find("2 of 2") != null)
+        saveScreen("group-search-match")
+        navigate("Newer match", "Lake today")
+        navigate("Show list", "Show in chat")
+        saveScreen("group-search-list")
+        navigate("Lake last year", "Show list")
+        navigate("Close search", "Send to group")
+        check(base.draft.value === draft)
+        navigate("Newest messages", "Latest post")
+        check(base.data.isNull("highlight_item_id") && !base.data.optBoolean("has_later"))
+    }
+
     override fun onStart() {
         if (bluetoothVideoOnly) {
             val result = runCatching {
@@ -695,6 +1039,22 @@ class RoutePreviewTest : Instrumentation() {
             check(FriendsHome.isolated(targetContext))
             check(FriendsHome.role(targetContext) == FriendsHome.Role.Standalone)
             check(SZFriends.role() == "standalone")
+            if (wakeOnly) {
+                checkMessageWake()
+                return@runCatching
+            }
+            if (infoOnly) {
+                checkMessageInfo()
+                return@runCatching
+            }
+            if (meshOnly) {
+                checkMeshRelay()
+                return@runCatching
+            }
+            if (searchOnly) {
+                checkHistorySearch()
+                return@runCatching
+            }
             if (settingsOnly) {
                 navigate("Settings", "My QR code")
                 saveScreen("settings")
@@ -847,6 +1207,10 @@ class RoutePreviewTest : Instrumentation() {
         }
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: when {
+                wakeOnly -> "Message-only and shared listener transitions, group bridge and private notification bounds verified"
+                infoOnly -> "File and message Info, group route order, node pages, real unknown route, debug and newest-only group read verified"
+                meshOnly -> "Mesh settings, helper routing to fake links, replay and public filtering verified without Bluetooth grants"
+                searchOnly -> "Group search, older and newer jumps, list selection, draft and return to latest verified"
                 settingsOnly -> "Native account screens, nested device navigation and Back verified"
                 notificationsOnly -> "Private message and call notification checks passed"
                 routesOnly -> "LAN, direct internet and Bluetooth glyph pixels verified for carrying, idle and discovered routes"

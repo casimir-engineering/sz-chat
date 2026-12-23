@@ -61,6 +61,14 @@ impl Drop for Client {
 }
 
 impl Client {
+    pub fn chat_profile(home: &Path, capabilities: &[&str]) -> Self {
+        let service = Service::start(home, seed::test_key_store(home)).expect("the service starts");
+        let server = Self::server(service.clone());
+        let client = Self::join_as(&server, service, capabilities, ("app.shenzhen.messenger", "SZ Chat", None));
+        std::mem::forget(server);
+        client
+    }
+
     pub fn connect(home: &Path) -> Self {
         Self::connect_with(home, &["drop.files", "mentions"])
     }

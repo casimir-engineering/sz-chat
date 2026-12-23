@@ -215,7 +215,7 @@ impl SnapshotBuilder {
         json!({ "files": files })
     }
 
-    fn excerpt(&self, hit: &SearchHitFacts) -> Vec<Value> {
+    pub(super) fn excerpt(&self, hit: &SearchHitFacts) -> Vec<Value> {
         let text = &hit.text;
         let units = utf16(text);
         let length = units.len();

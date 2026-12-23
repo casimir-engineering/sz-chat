@@ -16,11 +16,15 @@ internal interface GroupSession {
     var revision: Int
     suspend fun answer(join: Boolean)
     suspend fun send(draft: Draft)
+    val searchable: Boolean get() = false
+    fun seek(historyId: String?) { revision++ }
+    suspend fun search(fields: JSONObject): JSONObject = error("Group search unavailable")
+    suspend fun markRead(through: String) {}
     suspend fun earlier()
     suspend fun members(offset: Int): JSONObject
 }
 
-internal class GroupFeed(val account: String, val id: String? = null) : GroupSession {
+internal class GroupFeed(val account: String, val id: String? = null, private var anchor: String? = null) : GroupSession {
     override var data by mutableStateOf<JSONObject?>(null)
         private set
     override var failure by mutableStateOf(false)
@@ -33,6 +37,20 @@ internal class GroupFeed(val account: String, val id: String? = null) : GroupSes
         "groups" in FriendsHost.helperCapabilities()
 
     val supportsOwner get() = "groups.owner" in FriendsHost.helperCapabilities()
+
+    override val searchable get() = "groups.search" in FriendsHost.helperCapabilities()
+
+    override suspend fun search(fields: JSONObject): JSONObject {
+        check(current() && searchable && id != null && fields.string("group_id") == id)
+        val result = FriendsHost.call("search_messages", fields)
+        check(current())
+        return result
+    }
+
+    override fun seek(historyId: String?) {
+        anchor = historyId
+        revision++
+    }
 
     suspend fun create(title: String, ids: List<String>, token: String, direct: Boolean): String {
         check(id == null && current() && (direct || supportsOwner))
@@ -61,7 +79,22 @@ internal class GroupFeed(val account: String, val id: String? = null) : GroupSes
     override suspend fun send(draft: Draft) {
         check(id != null && current() && canSendGroup(data))
         FriendsHost.call("send_group_message", groupMessage(id, draft))
-        if (data?.optBoolean("has_later") == true) revision++
+        if (anchor != null || data?.optBoolean("has_later") == true) seek(null)
+    }
+
+    override suspend fun markRead(through: String) {
+        check(!id.isNullOrBlank() && current() && through.isNotBlank())
+        markGroupRead(id, through)
+    }
+
+    suspend fun markFromInbox(group: String, through: String): Boolean {
+        check(id == null && current() && data?.entries("groups")?.any {
+            it.string("group_id") == group && it.optInt("unread_count") > 0
+        } == true)
+        markGroupRead(group, through)
+        return current() && data?.entries("groups")?.any {
+            it.string("group_id") == group && it.string("latest_history_id") == through
+        } == true
     }
 
     override suspend fun earlier() {
@@ -70,20 +103,25 @@ internal class GroupFeed(val account: String, val id: String? = null) : GroupSes
         FriendsHost.call("load_earlier", JSONObject().put("subscription", sub))
     }
 
-    suspend fun observe() {
+    suspend fun observe(version: Int) {
+        var owned: String? = null
         failure = false
         try {
             check(current())
             val fields = JSONObject().put("view", if (id == null) "groups" else "group_conversation")
-            if (id != null) fields.put("params", JSONObject().put("group_id", id))
+            if (id != null) fields.put("params", JSONObject().put("group_id", id).apply {
+                if (searchable && !anchor.isNullOrBlank()) put("message_id", anchor)
+            })
             withContext(NonCancellable) {
                 val routed = FriendsHost.request(FriendsHost.HOST, "subscribe", fields)
                 val sub = routed.reply.optJSONObject("result")?.string("subscription")
                 check(!sub.isNullOrBlank())
+                owned = sub
+                if (version != revision) return@withContext
                 subscription = sub
                 fun update(frame: JSONObject) {
                     val next = frame.optJSONObject("data") ?: return
-                    if (subscription == sub && current() && (id == null || next.string("group_id") == id)) data = next
+                    if (version == revision && subscription == sub && current() && (id == null || next.string("group_id") == id)) data = next
                 }
                 routed.snapshot?.let(::update)
                 FriendsHost.watch(sub, ::update)
@@ -92,11 +130,14 @@ internal class GroupFeed(val account: String, val id: String? = null) : GroupSes
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            data = null
-            failure = true
+            if (version == revision) {
+                anchor = null // A deleted search target must not strand Retry on the same missing message.
+                data = null
+                failure = true
+            }
         } finally {
-            val sub = subscription
-            subscription = null
+            val sub = owned
+            if (subscription == sub) subscription = null
             if (sub != null) withContext(NonCancellable) {
                 FriendsHost.unwatch(sub)
                 runCatching { FriendsHost.call("unsubscribe", JSONObject().put("subscription", sub)) }
@@ -106,13 +147,14 @@ internal class GroupFeed(val account: String, val id: String? = null) : GroupSes
 }
 
 @Composable
-internal fun groups(ready: Boolean, account: String, id: String? = null): GroupFeed? {
+internal fun groups(ready: Boolean, account: String, id: String? = null, highlight: String? = null): GroupFeed? {
     if (!ready || account.isBlank() || SZFriends.role() != "standalone" ||
         "groups" !in FriendsHost.helperCapabilities() || (id != null && !validGroupId(id))) return null
-    val feed = remember(account, id) { GroupFeed(account, id) }
+    val feed = remember(account, id, highlight) { GroupFeed(account, id, highlight) }
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(feed, owner, feed.revision) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { feed.observe() }
+    val version = feed.revision
+    LaunchedEffect(feed, owner, version) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { feed.observe(version) }
     }
     return feed
 }
@@ -123,4 +165,12 @@ internal fun groupFailure(error: Exception, direct: Boolean = false) = when ((er
         else "The group can’t be updated. Check your friendship with the creator and try again."
     "stale", "not_found" -> "This group changed. Reopen the chat and try again."
     else -> "Couldn’t update the group. Please try again."
+}
+
+internal suspend fun markGroupRead(group: String, through: String) {
+    check(validGroupId(group) && "mesh.relay" in FriendsHost.helperCapabilities())
+    val fields = JSONObject().put("group_id", group)
+    check(through.isNotBlank())
+    fields.put("through_history_id", through)
+    FriendsHost.call("mark_group_read", fields)
 }

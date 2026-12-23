@@ -14,6 +14,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--simulator", required=True)
 parser.add_argument("--android", required=True)
 parser.add_argument("--video", action="store_true")
+parser.add_argument("--loopback", action="store_true", help="Use an isolated ADB TCP connection")
+parser.add_argument("--pair", action="store_true", help="Pair two new test accounts over the loopback bridge")
 parser.add_argument("--cold-call", action="store_true", help="Call from iOS first, before any message")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[4]
@@ -62,9 +64,13 @@ def command(op, value=""):
 
 
 def check_pair():
-    assert not any(phone.serial in row for row in phone.adb("forward", "--list").splitlines())
+    if not args.loopback:
+        assert not any(phone.serial in row for row in phone.adb("forward", "--list").splitlines())
     assert state()["state"] == "idle"
-    wait(lambda: state()["pushScope"])
+    if args.loopback:
+        wait(lambda: state()["peerVerified"] and not state()["pushScope"])
+    else:
+        wait(lambda: state()["pushScope"])
     wait(lambda: len(state()["rows"]) == 1)
 
 
@@ -118,7 +124,9 @@ def media():
     for _ in range(5):
         time.sleep(2)
         last = state()
-        assert last["state"] == "active" and last["route"] == "internet" and last["transport"] == "ICE"
+        expected = ("lan", "TCP") if args.loopback else ("internet", "ICE")
+        actual = last["route"], last["transport"]
+        assert last["state"] == "active" and actual == expected, (last["state"], actual, expected)
     delta = [b - a for a, b in zip(initial, phone.audio())]
     counts = [last[k] - first[k] for k in ("tx", "rx", "nonzero")]
     print("Android capture/playback frames", delta, "iOS sent/decoded/nonzero packets", counts, flush=True)
@@ -205,15 +213,57 @@ def call(from_ios, cold=False):
     print("PASS", "iOS to background Android" if from_ios else "Android to iOS", flush=True)
 
 
-check_pair()
-conversation = state()["rows"][0]["conversation_id"]
-assert conversation and lan["find"](phone.wait("Direct voice call"), "CrossIOS")
+
+def pair_local():
+    global conversation
+    assert args.loopback and not state()["rows"] and not state()["pushScope"]
+    assert lan["find"](phone.wait("Visible nearby"), "Stop")
+    conversation = ""
+    command("name")
+    command("quiet")
+    command("near")
+    wait(lambda: services.refresh() and state()["nearby"] == 1)
+    command("ask")
+    wait(lambda: state()["peerVerified"])
+    conversation = state()["rows"][0]["conversation_id"]
+    command("open")
+    wait(lambda: state()["comparison"])
+    phone.press("Compare")
+    digits = re.sub(r"[^0-9]", "", state()["comparison"])
+    assert len(digits) == 6 and any(
+        digits == re.sub(r"[^0-9]", "", n["text"] or n["content-desc"])
+        for n in phone.wait("Accept CrossIOS")), "Comparison codes differ"
+    phone.press("Accept CrossIOS")
+    wait(lambda: services.refresh() and state()["canSend"])
+    phone.press("Stop")
+    phone.press("Chats")
+    phone.press("CrossIOS")
+    phone.wait("Direct voice call")
+    print("PASS Nearby account pairing and verified comparison codes", flush=True)
+
+
+services = None
+conversation = ""
 try:
+    if args.loopback:
+        from avd_service import LocalServices
+        assert not state()["pushScope"] and (base / "interop-host-services").exists()
+        services = LocalServices(phone, base)
+        if args.pair:
+            pair_local()
+        wait(services.refresh)
+    check_pair()
+    conversation = state()["rows"][0]["conversation_id"]
+    assert conversation and lan["find"](phone.wait("Direct voice call"), "CrossIOS")
     if args.cold_call:
         call(True, cold=True)
     messages()
     call(False)
     call(True)
 finally:
-    if state()["state"] != "idle":
-        command("end")
+    try:
+        if conversation and state()["state"] != "idle":
+            command("end")
+    finally:
+        if services:
+            services.close()

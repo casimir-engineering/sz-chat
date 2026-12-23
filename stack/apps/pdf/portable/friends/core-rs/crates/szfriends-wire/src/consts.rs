@@ -208,3 +208,5 @@ pub const CAPABILITY_ADAPTIVE_AUDIO: u32 = 1 << 18;
 pub const CAPABILITY_GROUP_CALLS: u32 = 1 << 19;
 /// Symmetric conference publishing and direct continuation between accepted participants.
 pub const CAPABILITY_GROUP_MEDIA: u32 = 1 << 20;
+/// Short-lived forwarding of sealed items over preauthenticated nearby links.
+pub const CAPABILITY_RADIO_RELAY: u32 = 1 << 21;

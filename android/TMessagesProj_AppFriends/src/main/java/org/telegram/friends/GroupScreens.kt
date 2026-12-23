@@ -13,6 +13,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,8 +115,8 @@ private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?
 }
 
 @Composable
-internal fun GroupConversation(id: String, groups: GroupFeed?, draft: MutableState<Draft>, loaded: Boolean, home: () -> Unit) {
-    val feed = groups(groups != null, groups?.account.orEmpty(), id)
+internal fun GroupConversation(id: String, highlight: String?, groups: GroupFeed?, draft: MutableState<Draft>, loaded: Boolean, home: () -> Unit) {
+    val feed = groups(groups != null, groups?.account.orEmpty(), id, highlight)
     val data = feed?.data
     val summary = data ?: groups?.data?.entries("groups")?.firstOrNull { it.string("group_id") == id }
     GroupContent(id, feed, summary, draft, loaded, home)
@@ -145,11 +151,49 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             finally { busy = false }
         }
     }
-    val away = followMessages(list, history, sent)
+    val available = feed?.searchable == true && data?.string("state") in setOf("active", "unavailable")
+    val search = rememberHistorySearch((feed as? GroupFeed)?.account.orEmpty(), HistoryScope(group = id),
+        available, extended = available, query = { checkNotNull(feed).search(it) }) { feed?.seek(it) }
+    val away = followMessages(list, history, sent, data?.string("highlight_item_id").orEmpty())
+    val target = groupReadTarget(data, history.firstOrNull())
+    val focused = LocalWindowInfo.current.isWindowFocused
+    val owner = LocalLifecycleOwner.current
+    val first = history.firstOrNull()?.string("item_id")
+    val visible by remember(list, first) {
+        derivedStateOf {
+            !list.isScrollInProgress && (first == null || list.layoutInfo.visibleItemsInfo.any {
+                it.index == 0 && it.key == first
+            })
+        }
+    }
+    val atLatest = visible && focused && !search.list && !members && forward == null &&
+        data?.optBoolean("has_later") == false
+    if (atLatest && feed is GroupFeed) {
+        val context = LocalContext.current
+        LaunchedEffect(owner, feed) {
+            owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                MessageNotifications.focus(context, "group:$id")
+            }
+        }
+    }
+    if (target != null && feed != null && atLatest) {
+        LaunchedEffect(owner, feed, target) {
+            owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(220) // Let the opening transition or search jump settle.
+                try { feed.markRead(target) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* Keep unread until a later visit. */ }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
-        Header(title, summary?.let(::groupSummary).orEmpty(), home) {
-            GroupCallButton(id, feed)
-            TelegramButton(R.drawable.msg_groups, if (distributed(data)) "Group details" else "Group members", enabled = data != null) { members = true }
+        SearchHeader(search) {
+            Header(title, summary?.let(::groupSummary).orEmpty(), home) {
+                if (available) TelegramButton(R.drawable.msg_search, "Search messages",
+                    enabled = draft.value.pending.isEmpty()) { search.edit("") }
+                GroupCallButton(id, feed)
+                TelegramButton(R.drawable.msg_groups, if (distributed(data)) "Group details" else "Group members", enabled = data != null) { members = true }
+            }
         }
         if (groupUnavailable(summary)) Text(GROUP_DEVICE_NOTICE,
             Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -171,6 +215,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                         contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { item ->
                             MessageBubble(item, { members = true }, true, send,
+                                onInfo = messageInfoAction(HistoryScope(group = id), item),
                                 onReply = { draft.value = draft.value.replyingTo(it) },
                                 onForward = { forward = it }, onAction = {},
                                 modifier = Modifier.animateItem(null, tween(160), null))
@@ -180,7 +225,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                         }
                     }
                     if (away || data.optBoolean("has_later")) SmallFloatingActionButton({
-                        if (data.optBoolean("has_later")) feed.revision++
+                        if (data.optBoolean("has_later")) feed.seek(null)
                         scope.launch { list.animateScrollToItem(0) }
                     },
                         Modifier.align(Alignment.BottomEnd).padding(8.dp), shape = CircleShape,
@@ -189,13 +234,15 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                     }
                 }
             }
+            if (search.list) SearchList(search)
         }
         error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
         if (invited) Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { decline = true }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Decline") }
             Button(onClick = { perform { feed.answer(true) } }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Join group") }
         }
-        if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed) { error = it }
+        if (search.visible) SearchControls(search)
+        else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed) { error = it }
     }
     if (members && data != null) AlertDialog(onDismissRequest = { members = false }, properties = secureGroupDialog,
         title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },

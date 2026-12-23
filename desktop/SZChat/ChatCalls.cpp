@@ -172,6 +172,11 @@ void ChatWindow::State::endCall() {
 void ChatWindow::State::updateCalls(const QJsonObject &state) {
 	const auto key = str(state, "call_id");
 	const auto phase = str(state, "state");
+	const auto pause = flag(state, "busy") || phase == u"incoming" || phase == u"outgoing" || phase == u"active";
+	if (pause != relayPausedForCall) {
+		relayPausedForCall = pause;
+		mesh.setEnabled(!pause && online && flag(meshOptions, "bitchat"));
+	}
 	const auto title = !flag(state, "screen") ? tr("SZ Chat")
 		: flag(state, "video_paused") ? tr("Screen sharing paused · SZ Chat")
 		: tr("Sharing screen · SZ Chat");

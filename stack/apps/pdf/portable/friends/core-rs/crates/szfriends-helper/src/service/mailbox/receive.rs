@@ -83,6 +83,7 @@ impl Mailbox {
                         if !content.eof() {
                             return None;
                         }
+                        let before=state.history_cursor();
                         match state.store.receive_group_with_targets(
                             &person.conversation_id,
                             &delivery.device,
@@ -93,7 +94,9 @@ impl Mailbox {
                                 if !targets.is_empty() {
                                     self.prompt(2.1);
                                 }
+                                state.record_group_path(before, Some(self.route(state, delivery.device, true)), &delivery.device, &content.frame);
                                 state.group_changed(targets);
+                                state.notify_new_group_post(before);
                                 true
                             }
                             Err(szfriends_core::store::StoreError::Invalid(_)) => false,
@@ -104,13 +107,15 @@ impl Mailbox {
                         if !content.eof() {
                             return None;
                         }
-                        if message(&mut state.store, &person, &content.frame, wire)? {
+                        if message(&mut state.store, &person, &content.frame, wire.clone())? {
+                            state.record_path(&person.conversation_id,&wire,self.route(state,delivery.device,true));
                             state.changed();
                         }
                         true
                     }
                     FrameType::Offer => {
                         let transfer = offer(state, &person, &content.frame, &wire, &delivery.device)?;
+                        state.record_path(&person.conversation_id,&wire,self.route(state,delivery.device,true));
                         if transfer.state == TransferState::WaitingForYou {
                             self.waiting.insert(id, wire);
                             return None;
@@ -179,7 +184,7 @@ impl Mailbox {
     }
 }
 
-fn message(store: &mut Store, person: &Person, frame: &Frame, wire: String) -> Option<bool> {
+pub(super) fn message(store: &mut Store, person: &Person, frame: &Frame, wire: String) -> Option<bool> {
     let item = Item {
         item_id: wire,
         conversation_id: person.conversation_id.clone(),
@@ -195,7 +200,7 @@ fn message(store: &mut Store, person: &Person, frame: &Frame, wire: String) -> O
     store.insert_item(&item).ok()
 }
 
-fn offer(
+pub(super) fn offer(
     state: &mut State,
     person: &Person,
     frame: &Frame,
@@ -231,7 +236,7 @@ fn offer(
     Some(record)
 }
 
-fn finish(
+pub(super) fn finish(
     state: &mut State,
     content: &mut content::Content,
     transfer: szfriends_core::store::TransferRecord,

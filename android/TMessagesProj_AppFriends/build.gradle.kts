@@ -17,7 +17,7 @@ val uiSources by tasks.registering(Sync::class) {
         include("java/org/telegram/ui/Components/EditTextSuggestionsFix.java")
         include("java/org/telegram/ui/Components/CubicBezierInterpolator.java")
         include("assets/day.attheme", "assets/night.attheme", "res/raw/default_pattern.svg")
-        for (icon in listOf("msg_arrow_back", "msg_contacts", "msg_settings", "msg_edit", "msg_search",
+        for (icon in listOf("msg_arrow_back", "msg_contacts", "msg_settings", "msg_edit", "msg_search", "msg_go_up", "msg_go_down",
                 "input_attach", "msg_send", "msg_addcontact", "ic_ab_other", "msg_reply_small", "input_reply", "msg_forward",
                 "msg_cancel", "msg_delete", "msg_retry", "msg_download", "input_mic", "input_done",
                 "ic_play", "ic_pause", "msg_pin", "msg_unpin", "msg_markread", "msg_markunread",
@@ -41,7 +41,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 31
+        versionCode = 32
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")

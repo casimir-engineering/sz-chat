@@ -176,6 +176,10 @@ impl State {
     ) -> Option<u64> {
         let mut channel = channel;
         let mut capabilities = self.session_capabilities | self.direct_wifi_capability();
+        #[cfg(feature="online")]
+        if meta.dialed_route == szfriends_core::wire::RouteMethod::Bluetooth && self.chat_radio() {
+            capabilities |= szfriends_core::wire::consts::CAPABILITY_RADIO_RELAY;
+        }
         use szfriends_core::wire::consts::{CAPABILITY_ADAPTIVE_AUDIO, CAPABILITY_DIRECT_CALLS, CAPABILITY_GROUP_CALLS};
         if !self.clients.values().any(|c| c.audience.capabilities.contains("calls.direct")) {
             capabilities &= !CAPABILITY_DIRECT_CALLS;
@@ -222,6 +226,16 @@ impl State {
         meta.tcp_fd = stream.tcp_fd();
         meta.transport = stream.transport();
         use crate::nearby::stream::{LinkStream, PathWatch};
+        #[cfg(feature="online")]
+        {
+            use crate::nearby::stream::DestinationWatch;
+            meta.destinations=match &stream{
+                LinkStream::Online(ch)=>Some(DestinationWatch(std::sync::Arc::new(ch.writer.selected_destinations()))),
+                #[cfg(feature="quic")]
+                LinkStream::Quic(ch)=>Some(DestinationWatch(std::sync::Arc::new(ch.selected_destinations()))),
+                _=>None,
+            };
+        }
         meta.voice_path = match &stream {
             LinkStream::Platform(native) if native.direct_tcp => {
                 meta.native_tcp = true;
@@ -378,6 +392,8 @@ impl State {
             match event {
                 Event::Established => self.went_live(id),
                 // Never redirect call control or media to a different carrier.
+                #[cfg(feature="online")]
+                Event::Frame(frame) if frame.frame_type == FrameType::RadioRelay => self.radio_packet(id, &frame),
                 Event::Frame(frame) if frame.frame_type == FrameType::Call => self.call_frame(id, &frame),
                 // A lane's frames are its group's first session's (lanes.rs); a PART's HAVE goes back on its lane.
                 Event::Frame(frame) if frame.frame_type == szfriends_core::wire::FrameType::Part => {

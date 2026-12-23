@@ -47,12 +47,14 @@ private const val SUMMARY = 5802
 private const val GROUP = "szchat.dialogs"
 private const val CHANNEL = "szchat.messages"
 private const val REVISION = "szchat.revision"
+internal const val NOTICE_HISTORY = "szchat.history"
 private const val INPUT = "text"
 private val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 private fun Context.notifier() = getSystemService(NotificationManager::class.java)
 private fun account() = FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id").orEmpty()
 
 internal object MessageNotifications : NotificationPresenter {
+    override val ownsBackgroundListener = true
     val target = MutableStateFlow<String?>(null)
     private val focus = NoticeFocus()
     private val focusUpdates = Mutex()
@@ -220,6 +222,12 @@ internal object MessageNotifications : NotificationPresenter {
             builder.setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
         }
         builder.extras.putString(REVISION, revision)
+        if (group) {
+            val through = batch.asSequence().filter { it.kind == "group" }
+                .mapNotNull { groupNoticeHistory(it.thread, it.key, it.historyId) }
+                .maxByOrNull { it.drop(1).toLong() }
+            if (through != null) builder.extras.putString(NOTICE_HISTORY, through)
+        }
         if (messages) {
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
                 .setGroupConversation(group)
@@ -337,6 +345,9 @@ internal object MessageNotifications : NotificationPresenter {
             val id = conversation(tag, owner) ?: error("Chat unavailable")
             if (owner != account() || current() == null) return
             val group = id.startsWith("group:")
+            // Read the immutable displayed revision, never a newer group-list
+            // snapshot or user-supplied extras from a mutable reply intent.
+            val through = current()?.extras?.getString(NOTICE_HISTORY)?.let { groupNoticeHistory(id, "", it) }
             val reply = intent.action == REPLY
             if (reply) {
                 val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT)?.toString()
@@ -344,6 +355,15 @@ internal object MessageNotifications : NotificationPresenter {
                 val draft = Draft(text, token = revision)
                 if (group) FriendsHost.call("send_group_message", groupMessage(id.removePrefix("group:"), draft))
                 else draft.send(id)
+            }
+            if (group && through != null && owner == account() && current() != null &&
+                "mesh.relay" in FriendsHost.helperCapabilities()) {
+                try { markGroupRead(id.removePrefix("group:"), through) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (failure: Exception) {
+                    // Never invite a second send when only the read receipt failed.
+                    if (!reply) throw failure
+                }
             }
             when (noticeCompletion(reply, group, owner == account() && current() != null, tag in pending)) {
                 NoticeCompletion.Keep -> Unit
@@ -353,7 +373,9 @@ internal object MessageNotifications : NotificationPresenter {
                     manager.cancel(tag, CHILD)
                     updateGroup(context)
                 }
-                NoticeCompletion.ReadGroup -> remove(context, tag)
+                NoticeCompletion.ReadGroup -> {
+                    if (owner == account() && current() != null && tag !in pending) remove(context, tag)
+                }
                 NoticeCompletion.ReadConversation -> {
                     val result = FriendsHost.call("open_conversation", JSONObject().put("conversation_id", id))
                     val sub = result.string("subscription")

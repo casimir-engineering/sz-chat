@@ -82,6 +82,7 @@ QWidget *bubble(
 	const QJsonObject &item,
 	int limit,
 	bool canReply,
+	bool canInspect,
 	std::function<void(QString, QJsonObject)> action);
 
 }

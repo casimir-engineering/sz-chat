@@ -145,7 +145,11 @@ impl State {
         let elsewhere = Self::waiting_elsewhere(world, subscription.conversation_id.as_deref());
         Some(match subscription.view {
             ViewKind::Groups => self.store.groups_view().ok()?,
-            ViewKind::GroupConversation => self.store.group_view(subscription.conversation_id.as_deref()?, subscription.limit).ok()?,
+            ViewKind::GroupConversation => {
+                let gid = subscription.conversation_id.as_deref()?;
+                self.store.group_window(gid, subscription.limit, subscription.highlight.as_deref())
+                    .or_else(|_| self.store.group_view(gid, PAGE)).ok()?
+            },
             ViewKind::Badge => builder.badge(&world.people, world.join_requests.len()),
             ViewKind::List => {
                 let previews = self.preview_items(&world.people);
@@ -164,14 +168,20 @@ impl State {
             ViewKind::Nearby => builder.nearby(&self.nearby_facts(), &world.profile, &subscription.query, world.now),
             ViewKind::Details => builder.details(person()?, elsewhere, world.now),
             ViewKind::Profile => builder.profile(&world.profile, elsewhere),
-            ViewKind::Settings => builder.settings(&world.profile, &world.people),
+            ViewKind::Settings => {
+                let mut data = builder.settings(&world.profile, &world.people);
+                data["mesh"] = self.mesh.settings.json();
+                data
+            },
             ViewKind::Join => builder.join(&self.joining_facts()),
             ViewKind::Received => builder.received(&self.store.received_files()),
             ViewKind::Conversation | ViewKind::ConversationPreview => {
                 let person = person()?;
-                let (items, earlier) = self.conversation_items(&person.conversation_id, subscription.limit);
                 let highlight = subscription.highlight.as_deref();
-                builder.conversation(person, &items, earlier, highlight, elsewhere, world.now)
+                let (items, earlier, later) = self.conversation_window(&person.conversation_id, subscription.limit, highlight);
+                let mut data = builder.conversation(person, &items, earlier, highlight, elsewhere, world.now);
+                if later { data["has_later"] = json!(true); }
+                data
             }
         })
     }

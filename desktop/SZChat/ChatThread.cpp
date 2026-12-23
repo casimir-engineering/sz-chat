@@ -9,6 +9,10 @@
 using namespace ChatUi;
 
 void ChatWindow::State::closeConversation() {
+	closeSearch();
+	stop(jump.token);
+	jump = {};
+	highlighted.clear();
 	stop(chatToken);
 	stop(profileToken);
 	id.clear();
@@ -31,6 +35,22 @@ void ChatWindow::State::open(
 		composer->setFocus();
 		return;
 	}
+	closeSearch();
+	stop(jump.token);
+	jump = {};
+	showThread(key, groupMode, summary);
+	chatToken = grouped
+		? host->subscribe(u"group_conversation"_q, {{ u"group_id"_q, id }})
+		: host->subscribe(u"conversation"_q, {{ u"conversation_id"_q, id }});
+}
+
+void ChatWindow::State::showThread(
+		const QString &key,
+		bool groupMode,
+		const QJsonObject &summary) {
+	highlighted.clear();
+	latest->hide();
+	findButton->hide();
 	stop(profileToken);
 	stop(chatToken);
 	grouped = groupMode;
@@ -53,9 +73,6 @@ void ChatWindow::State::open(
 	focusAlerts();
 	refreshList();
 	updateDial();
-	chatToken = grouped
-		? host->subscribe(u"group_conversation"_q, {{ u"group_id"_q, id }})
-		: host->subscribe(u"conversation"_q, {{ u"conversation_id"_q, id }});
 }
 
 void ChatWindow::State::refreshHeaderRoutes() {
@@ -68,7 +85,14 @@ void ChatWindow::State::refreshHeaderRoutes() {
 	subtitle->setRoutes(routeStatus(obj(header, "route"), found));
 }
 
-void ChatWindow::State::refreshThread() {
+void ChatWindow::State::refreshThread(bool jumping) {
+	latest->setVisible(flag(conversation, "has_later"));
+	focusAlerts();
+	findButton->setVisible(grouped
+		? groupSearch && (str(conversation, "state") == u"active"
+			|| str(conversation, "state") == u"unavailable")
+		: obj(conversation, "request").isEmpty());
+	if (findButton->isHidden() && !finder.global) closeSearch();
 	updateDial();
 	const auto header = grouped ? conversation : obj(conversation, "header");
 	if (!str(header, "title").isEmpty()) title->setText(str(header, "title"));
@@ -125,6 +149,7 @@ void ChatWindow::State::refreshThread() {
 	refreshComposer();
 	const auto key = grouped ? u"messages"_q : u"items"_q;
 	const auto data = conversation[key].toArray();
+	auto match = QPointer<QWidget>();
 	const auto limit = std::clamp(history->viewport()->width() * 3 / 4,
 		st::sideMin, st::messageLimit);
 	if ((grouped && (str(conversation, "state") == u"active"
@@ -132,10 +157,17 @@ void ChatWindow::State::refreshThread() {
 		|| (!grouped && obj(conversation, "request").isEmpty())) {
 		for (const auto value : data) {
 			const auto item = grouped ? groupItem(value.toObject()) : value.toObject();
-			messages->addWidget(bubble(item, limit, composerBar->isVisible(),
+			const auto inspect = supportsMesh && !str(item, grouped ? "history_id" : "item_id").isEmpty();
+			const auto row = bubble(item, limit, composerBar->isVisible(), inspect,
 				[=, this](QString command, QJsonObject offer) {
 					if (chatToken == active) onMessageAction(item, command, offer);
-				}));
+				});
+			if (!highlighted.isEmpty() && str(item, grouped ? "history_id" : "item_id") == highlighted) {
+				row->setObjectName(u"highlightedMessage"_q);
+				row->setAttribute(Qt::WA_StyledBackground);
+				match = row;
+			}
+			messages->addWidget(row);
 		}
 		if (!grouped && data.isEmpty()) {
 			messages->addWidget(label(tr("Start the conversation"), u"day"_q),
@@ -150,10 +182,16 @@ void ChatWindow::State::refreshThread() {
 	messages->activate();
 	QTimer::singleShot(0, this, [=, this] {
 		if (chatToken != active) return;
-		bar->setValue(atEnd ? bar->maximum() : position + bar->maximum() - previous);
+		if (jumping && match) {
+			const auto height = history->viewport()->height();
+			bar->setValue(match->y() - std::max(0, (height - match->height()) / 2));
+		} else {
+			bar->setValue(jumping || atEnd ? bar->maximum() : position + bar->maximum() - previous);
+		}
+		markGroupRead();
 	});
-	if (first && composerBar->isVisible()) composer->setFocus();
-	if (first) {
+	if (first && !sidebar->currentIndex() && composerBar->isVisible()) composer->setFocus();
+	if (first && !jumping) {
 		QTimer::singleShot(48, this, [=, this] {
 			if (chatToken == active) bar->setValue(bar->maximum());
 		});
@@ -164,6 +202,10 @@ void ChatWindow::State::onMessageAction(
 		const QJsonObject &item,
 		const QString &command,
 		const QJsonObject &offer) {
+	if (command == u"info") {
+		messageInfo(item);
+		return;
+	}
 	if (command == u"reply") {
 		if (!composerBar->isVisible()) return;
 		const auto excerpt = str(item, "text").toStdU32String();
@@ -299,7 +341,8 @@ void ChatWindow::State::sendDraft() {
 				filling = true;
 				composer->clear();
 				filling = false;
-				history->verticalScrollBar()->setValue(history->verticalScrollBar()->maximum());
+				if (flag(conversation, "has_later") || !highlighted.isEmpty()) jumpToMessage({});
+				else history->verticalScrollBar()->setValue(history->verticalScrollBar()->maximum());
 			}
 			refreshComposer();
 			composer->setFocus();

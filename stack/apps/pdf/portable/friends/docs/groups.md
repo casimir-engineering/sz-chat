@@ -86,3 +86,11 @@ SZFRIENDS_HOST_SERVER_DIR="$(cd ../../server/friends && pwd)" cargo test --locke
 ```
 
 The helper tests use isolated test homes, private loopback links and a local relay. Offline tests start one participant at a time. The distribution test uses 521 synthetic contacts to exercise pagination, restart, transaction failure and recovery.
+
+## Delivery history
+
+Use `message_info` with a group ID and the local `history_id` as `message_id`. Direct chats use a conversation ID and item ID. Read the recorded route on demand. Presence and current connections cannot reconstruct a past delivery. A direct link is one hop. Messages sent to multiple people summarize acknowledged paths. Inconsistent counts produce an unknown total. A file records the offer.
+
+For a signed v2 guest post, the creator can attach optional MESSAGE tag 61 when forwarding over a live, mailbox or Bluetooth link. Its two bytes describe the transport and count observed on arrival at the creator. Transport codes 0 to 7 mean unknown, LAN, Internet, Bluetooth, relay, mailbox, mixed and peer-to-peer Wi-Fi, respectively. Zero denotes an unknown count. Older decoders discard unrecognized tags before checking the group event. Only a verified post from the authenticated creator with a different signed author uses this field. It never affects routing, authorization, receipts or the signed post. The creator reports this leg and could misreport it.
+
+The receiving client combines `prior_route` and `route` in delivery order. It adds hop counts only if both legs are known. Without an ingress field, it shows an unknown first leg. Debug mode starts off. Enabled clients store available local observations and can show the signed author, creator, relay nodes and recipient. The ingress field discloses no IP address or relay identity. Intermediate nodes on the prior leg are labeled unavailable. Turning off debug mode removes saved node rows and inline details. Later enabling it cannot recover them. Nodes are returned in pages of 32 using `next_offset`.

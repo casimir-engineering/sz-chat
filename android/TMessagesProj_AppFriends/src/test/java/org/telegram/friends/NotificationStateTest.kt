@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NotificationStateTest {
+    @Test fun notificationReadIsBoundToItsDisplayedGroupRowEvenAcrossHelperVersions() {
+        val thread = "group:" + "ac".repeat(16)
+        assertEquals("h17", groupNoticeHistory(thread, "opaque", "h17"))
+        assertEquals("h21", groupNoticeHistory(thread, "$thread:21:mid", null))
+        assertEquals("h22", groupNoticeHistory(thread, "$thread:22:mid:with:colon", null))
+        assertNull(groupNoticeHistory(thread, "other:21:mid", null))
+        assertNull(groupNoticeHistory("peer", "peer:21:mid", "h17"))
+        for (handle in listOf("", "17", "h-1", "h0", "h001", "h4wire", "h9223372036854775808"))
+            assertNull(groupNoticeHistory(thread, "$thread:21:mid", handle))
+        for (bad in listOf(":21", ":21:", ":0:mid", ":abc:mid"))
+            assertNull(groupNoticeHistory(thread, thread + bad, null))
+    }
+
     @Test fun aReplayStaysSuppressedAfterTheFirstBatchOrFocusChange() {
         val recent = NoticeReplayWindow(capacity = 2)
         assertTrue(recent.remember("thread-one", "message"))

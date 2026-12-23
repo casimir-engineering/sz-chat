@@ -390,6 +390,7 @@ QWidget *bubble(
 		const QJsonObject &item,
 		int limit,
 		bool canReply,
+		bool canInspect,
 		std::function<void(QString, QJsonObject)> action) {
 	const auto root = new QWidget();
 	const auto line = new QHBoxLayout(root);
@@ -436,16 +437,21 @@ QWidget *bubble(
 			body = body.mid(quote + 2);
 		}
 		column->addWidget(new MessageText(body));
-		if (canReply) {
-			card->setContextMenuPolicy(Qt::CustomContextMenu);
-			QObject::connect(card, &QWidget::customContextMenuRequested, card,
-				[=](QPoint pos) {
-					const auto menu = new QMenu(card);
-					menu->setAttribute(Qt::WA_DeleteOnClose);
-					menu->addAction(u"Reply"_q, card, [=] { action(u"reply"_q, {}); });
-					menu->popup(card->mapToGlobal(pos));
-				});
-		}
+	}
+	if ((canReply && kind == u"message") || canInspect) {
+		card->setContextMenuPolicy(Qt::CustomContextMenu);
+		QObject::connect(card, &QWidget::customContextMenuRequested, card, [=](QPoint pos) {
+			const auto menu = new QMenu(card);
+			menu->setAttribute(Qt::WA_DeleteOnClose);
+			if (canReply && kind == u"message") {
+				menu->addAction(u"Reply"_q, card, [=] { action(u"reply"_q, {}); });
+			}
+			if (canInspect) {
+				const auto info = menu->addAction(u"Info"_q, card, [=] { action(u"info"_q, {}); });
+				info->setObjectName(u"messageInfoAction"_q);
+			}
+			menu->popup(card->mapToGlobal(pos));
+		});
 	}
 	auto meta = str(item, "status_label");
 	if (meta.isEmpty()) meta = str(obj(item, "status"), "label");

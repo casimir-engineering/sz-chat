@@ -6,11 +6,17 @@ import SwiftUI
 final class DirectCalls: ObservableObject {
     static let shared = DirectCalls()
     private var core: Friends { Friends.shared }
-    @Published private(set) var current = CallState()
+    @Published private(set) var current = CallState() {
+        didSet {
+            if (oldValue.state == .idle) != (current.state == .idle) { core.reconcileRelay() }
+        }
+    }
     @Published private(set) var covered = true
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
-    @Published private(set) var busy = false
+    @Published private(set) var busy = false {
+        didSet { if busy != oldValue { core.reconcileRelay() } }
+    }
     @Published private(set) var since = Date()
     @Published var problem: String?
     private var enabled = false
@@ -28,7 +34,10 @@ final class DirectCalls: ObservableObject {
     private var observations: [NSObjectProtocol] = []
     private var background = false
     private var helperAwake: Bool?
-    private var pushInvite: (id: String, account: PushAccount)?
+    private var pushInvite: (id: String, account: PushAccount)? {
+        didSet { if (pushInvite == nil) != (oldValue == nil) { core.reconcileRelay() } }
+    }
+    var idleForRelay: Bool { current.state == .idle && !busy && pushInvite == nil }
     private var pushPolling = false
     private var refreshingPush = false
     private var interrupted = false

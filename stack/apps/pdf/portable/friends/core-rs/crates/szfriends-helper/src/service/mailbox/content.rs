@@ -43,8 +43,7 @@ pub(super) struct Source {
 }
 
 impl Source {
-    fn pack(self, dir: &Path) -> Option<File> {
-        let mut out = tempfile::tempfile_in(dir).ok()?;
+    fn pack_into(self, mut out: impl Write) -> Option<()> {
         out.write_all(VERSION).ok()?;
         write_block(&mut out, &self.frame.encode().ok()?).ok()?;
         if let Some((mut input, mut left)) = self.file {
@@ -56,8 +55,44 @@ impl Source {
                 left -= n as u64;
             }
         }
+        Some(())
+    }
+
+    fn pack(self, dir: &Path) -> Option<File> {
+        let mut out = tempfile::tempfile_in(dir).ok()?;
+        self.pack_into(&mut out)?;
         out.rewind().ok()?;
         Some(out)
+    }
+
+    // The radio path has a strict small-picture cap. Avoid file creation,
+    // sync and rename on the UI service thread for these short-lived packets.
+    pub(super) fn seal_small(
+        self,
+        identity: &Identity,
+        root: &Key,
+        device: Key,
+        cert: &[u8],
+    ) -> Option<(Key, Vec<u8>)> {
+        if self.file.as_ref().is_some_and(|(_, n)| *n > 256 * 1024) {
+            return None;
+        }
+        let mut packed = Vec::new();
+        self.pack_into(&mut packed)?;
+        let mut id = [0; 32];
+        szfriends_crypto::random_bytes(&mut id);
+        let mut out = vec![];
+        crypto::seal_reader(
+            identity,
+            root,
+            &id,
+            &[(device, cert.to_vec())],
+            packed.len() as u64,
+            packed.as_slice(),
+            &mut out,
+        )
+        .ok()?;
+        Some((id, out))
     }
 
     pub fn seal(self, identity: &Identity, root: &Key, keys: Vec<(Key, Vec<u8>)>, path: &Path) -> Option<Value> {
@@ -95,6 +130,13 @@ impl Content {
         }
         let frame = Frame::decode(&read_block(&mut packed, FRAME_PLAINTEXT_MAX).ok()?).ok()?;
         Some(Self { frame, packed })
+    }
+
+    pub(super) fn prefix(&mut self) -> Option<Vec<u8>> {
+        let offset = self.packed.stream_position().ok()?;
+        let data = read_block(&mut self.packed, BLOCK).ok()?;
+        self.packed.seek(SeekFrom::Start(offset)).ok()?;
+        Some(data)
     }
 
     pub fn eof(&mut self) -> bool {

@@ -326,10 +326,17 @@ fn sustained_radio_video(bytes_per_second: u32, medium: bool) {
     let mut last_delivery = [None; 2];
     let mut last_rate: [Option<(u64, u64, bool, bool)>; 2] = [None; 2];
     let start = Instant::now();
+    // A busy host can stall both clients. Preserve the audio/video thresholds,
+    // but distinguish missed input deadlines from the emulated link's effect.
+    let mut max_lag = [Duration::ZERO; WINDOWS];
+    let mut late = [0usize; WINDOWS];
     for tick in 0..WINDOW * WINDOWS {
         let due = start + Duration::from_millis((tick as u64 + 1) * 20);
         sleep(due.saturating_duration_since(Instant::now()));
         let window = tick / WINDOW;
+        let lag = Instant::now().saturating_duration_since(due);
+        max_lag[window] = max_lag[window].max(lag);
+        late[window] += usize::from(lag >= Duration::from_millis(20));
         for (side, client) in [&mut a, &mut b].into_iter().enumerate() {
             // Advertise the camera request from the first poll, including when
             // the codec has not been selected or video is admitted only as a probe.
@@ -419,6 +426,7 @@ fn sustained_radio_video(bytes_per_second: u32, medium: bool) {
         "{bytes_per_second} B/s per direction, four-second windows; camera inputs {:?}; received {delivery:#?}",
         cameras.each_ref().map(|camera| camera.sent.len()),
     );
+    eprintln!("{bytes_per_second} B/s peak scheduler lag {max_lag:?}, missed 20 ms deadlines {late:?}");
     for (direction, measured) in delivery.iter().enumerate() {
         assert!(
             measured.video[2..].iter().all(|frames| *frames >= 4)

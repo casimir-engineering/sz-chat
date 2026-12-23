@@ -13,6 +13,8 @@ final class Friends: ObservableObject {
     @Published var supportsGroupCalls = false
     @Published var supportsGroupMedia = false
     @Published var supportsGroups = false
+    @Published var supportsMesh = false
+    @Published var supportsGroupSearch = false
     @Published var supportsOwnerGroups = false
     @Published var groupRows: [JSON] = []
     @Published var nearby: JSON = [:]
@@ -70,7 +72,53 @@ final class Friends: ObservableObject {
 
     func sceneChanged(active: Bool) {
         sceneActive = active
+        reconcileRelay()
         publishFocus()
+    }
+
+    @Published private(set) var savingRelay = false
+
+    func setRelay(_ field: String, _ value: Any) {
+        guard ready, supportsMesh, !savingRelay else { return }
+        savingRelay = true
+        if field == "bitchat" && value as? Bool == false {
+            DispatchQueue.main.async { BitChatBLE.shared.stop() }
+        }
+        call("set_mesh", [field: value], showResultMessage: false, failure: { [weak self] _ in
+            self?.savingRelay = false
+            self?.notice = "Couldn’t save relay settings."
+            self?.reconcileRelay()
+        }) { [weak self] saved in
+            self?.settings["mesh"] = saved
+            self?.savingRelay = false
+            self?.reconcileRelay()
+        }
+    }
+
+    private var relayActive: Bool {
+        ready && sceneActive && supportsMesh && settings.object("mesh").flag("bitchat") && DirectCalls.shared.idleForRelay
+    }
+
+    func reconcileRelay() {
+        #if !LOCAL_ONLY && !targetEnvironment(simulator)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.relayActive else { BitChatBLE.shared.stop(); return }
+            guard !self.savingRelay else { return }
+            BitChatBLE.shared.start { [weak self] packet, fanout, finish in
+                guard let self, self.relayActive else { finish(nil, 0); return }
+                let size = packet.count
+                self.call("relay_bitchat", ["packet": packet.base64EncodedString(), "fanout": fanout],
+                          showResultMessage: false, failure: { _ in finish(nil, 0) }) { result in
+                    guard let delay = result["delay_ms"] as? Int, (10...70).contains(delay),
+                          let data = Data(base64Encoded: result.text("packet")), data.count == size else {
+                        finish(nil, 0)
+                        return
+                    }
+                    finish(data, delay)
+                }
+            }
+        }
+        #endif
     }
 
     private func publishFocus() {
@@ -206,10 +254,11 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
+            supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
             canSetFocus = (frame["capabilities"] as? [String] ?? []).contains("notifications")
             canPreview = (frame["capabilities"] as? [String] ?? []).contains("conversation.preview")
@@ -217,6 +266,7 @@ final class Friends: ObservableObject {
             for view in ["list", "profile", "join", "settings"] { call("subscribe", ["view": view]) }
             supportsCalls = (frame["capabilities"] as? [String] ?? []).contains("calls.direct")
             supportsGroups = (frame["capabilities"] as? [String] ?? []).contains("groups")
+            supportsGroupSearch = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.search")
             supportsGroupCalls = supportsCalls && supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("calls.group")
             supportsGroupMedia = supportsGroupCalls && (frame["capabilities"] as? [String] ?? []).contains("calls.group.media")
             supportsOwnerGroups = (frame["capabilities"] as? [String] ?? []).contains("groups.owner")
@@ -231,6 +281,9 @@ final class Friends: ObservableObject {
             PrivateNotifications.shared.reset()
             PushWake.shared.disconnected()
             ready = false
+            savingRelay = false
+            supportsMesh = false
+            reconcileRelay()
             supportsPushWake = false
             conversation = nil
             previews.removeAll()
@@ -244,6 +297,7 @@ final class Friends: ObservableObject {
             failures.removeAll()
             silentResults.removeAll()
             supportsGroups = false
+            supportsGroupSearch = false
             supportsOwnerGroups = false
             groupRows.removeAll()
             pending.removeAll()
@@ -280,6 +334,7 @@ final class Friends: ObservableObject {
             case "join": join = data
             case "settings":
                 settings = data
+                reconcileRelay()
                 PushWake.shared.permissionsChanged()
                 PushWake.shared.sync()
             case "nearby" where nearbySession != nil: nearby = data
@@ -341,7 +396,15 @@ final class Friends: ObservableObject {
 
     func open(_ id: String, at message: String? = nil) {
         PrivateNotifications.shared.clear(id)
-        close()
+        if selected == id {
+            // Keep the previous page on screen while the helper locates a hit.
+            if ready, let conversation { call("unsubscribe", ["subscription": conversation]) }
+            selection = UUID()
+            conversation = nil
+            chat.removeValue(forKey: "highlight_item_id")
+        } else {
+            close()
+        }
         selected = id
         publishFocus()
         let request = selection
@@ -352,9 +415,17 @@ final class Friends: ObservableObject {
             if let raw = GroupChat.rawID(id) {
                 guard supportsGroups else { return }
                 intent = "subscribe"
-                fields = ["view":"group_conversation", "params":["group_id":raw]]
+                fields = ["view":"group_conversation", "params":HistorySearch.groupParams(group: raw, message: message)]
             }
-            call(intent, fields) { [weak self] result in
+            call(intent, fields, failure: { [weak self] error in
+                guard let self, self.selection == request else { return }
+                if message != nil {
+                    self.open(id)
+                    self.notice = "This message is no longer available."
+                } else {
+                    self.notice = GroupChat.reason(error.text("code")) ?? "Couldn’t open this chat."
+                }
+            }) { [weak self] result in
                 if self?.selection != request && self?.conversation != result.text("subscription") {
                     self?.call("unsubscribe", ["subscription": result.text("subscription")])
                 }

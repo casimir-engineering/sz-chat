@@ -64,14 +64,21 @@ pub struct Request {
 
 impl Request {
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut request=serde_json::json!({
             "key": self.key, "kind": self.kind, "channel": self.channel,
             "conversation_id": self.conversation_id, "thread": self.thread,
             "title": self.title, "body": self.body, "time": self.time,
             "reply": self.reply.as_ref().map(|r| serde_json::json!({
                 "label": r.label, "placeholder": r.placeholder, "send": r.send })),
             "open": { "url": self.open.url, "app_id": self.open.app_id, "app_path": self.open.app_path },
-        })
+        });
+        if self.kind=="group" {
+            if let Some(seq)=self.key.strip_prefix(&self.thread).and_then(|v|v.strip_prefix(':'))
+                .and_then(|s|s.split_once(':')).and_then(|(n,_)|n.parse::<i64>().ok()){
+                request["history_id"]=serde_json::json!(format!("h{seq}"));
+            }
+        }
+        request
     }
 }
 

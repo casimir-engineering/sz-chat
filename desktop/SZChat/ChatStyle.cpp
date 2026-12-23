@@ -8,6 +8,9 @@
 #include <QtCore/QUuid>
 #include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QStyleOptionButton>
+#include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QGraphicsOpacityEffect>
 #include <QtWidgets/QLayout>
 
@@ -92,7 +95,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QMainWindow, QDialog, QWidget[panel="true"], QMenu {
 			background: $surface; color: $text;
 		}
-		QLabel, QCheckBox, QPushButton, QLineEdit, QListWidget, QPlainTextEdit {
+		QLabel, QCheckBox, QPushButton, QLineEdit, QListWidget, QPlainTextEdit, QSpinBox {
 			color: $text; font-size: $body; background: transparent; border: none;
 		}
 		QLabel[kind="title"] { font-size: $title; font-weight: 600; }
@@ -116,7 +119,8 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QPushButton[kind="send"]:disabled { background: $disabledSend; }
 		QPushButton:focus { border: $line solid $ink; }
 		QLineEdit { padding: $gap $curve; background: $wash; border-radius: $round; }
-		QLineEdit:focus { border: $line solid $ink; }
+		QSpinBox { padding: $gap $curve; background: $wash; border-radius: $curve; }
+		QLineEdit:focus, QSpinBox:focus { border: $line solid $ink; }
 		QPlainTextEdit { padding: $pad; selection-background-color: $accent; }
 		QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {
 			background: transparent; border: none;
@@ -125,6 +129,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QWidget#side { border-right: $line solid $edge; }
 		QWidget#profileBar, QWidget#composerBar { border-top: $line solid $edge; }
 		QWidget#chatHeader, QWidget#tabs { border-bottom: $line solid $edge; }
+		QWidget#highlightedMessage { background: $match; border-radius: $curve; }
 		QWidget#selected { background: $selected; }
 		QWidget#selected QLabel { color: $selectedInk; }
 		QWidget#tile:hover { background: $hover; }
@@ -174,6 +179,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		.replace(u"$edge"_q, edge.name())
 		.replace(u"$selectedInk"_q, QColor(Qt::white).name())
 		.replace(u"$selected"_q, c.selected.name())
+		.replace(u"$match"_q, QColor(c.accent.red(), c.accent.green(), c.accent.blue(), 105).name(QColor::HexArgb))
 		.replace(u"$incomingText"_q, c.incomingText.name())
 		.replace(u"$outgoingText"_q, c.outgoingText.name())
 		.replace(u"$incoming"_q, c.incoming.name())
@@ -233,6 +239,36 @@ QPushButton *iconButton(QString name, QString text, QString icon) {
 	result->setIconSize({ st::icon, st::icon });
 	result->setProperty("symbol", icon);
 	return result;
+}
+
+namespace {
+
+class SettingOption final : public QCheckBox {
+public:
+	using QCheckBox::QCheckBox;
+
+private:
+	void paintEvent(QPaintEvent *event) override {
+		QCheckBox::paintEvent(event);
+		if (!isChecked()) return;
+		auto option = QStyleOptionButton();
+		initStyleOption(&option);
+		const auto rect = style()->subElementRect(QStyle::SE_CheckBoxIndicator, &option, this);
+		auto painter = QPainter(this);
+		TelegramUi::icon(u"check"_q, Qt::white).paint(&painter, rect);
+	}
+
+};
+
+}
+
+QCheckBox *settingCheck(QVBoxLayout *box, QString key, QString title, bool checked) {
+	const auto check = new SettingOption(title);
+	check->setObjectName(key);
+	check->setCursor(Qt::PointingHandCursor);
+	check->setChecked(checked);
+	box->addWidget(check);
+	return check;
 }
 
 void setIcon(QPushButton *button, QString name, const Colors &c) {

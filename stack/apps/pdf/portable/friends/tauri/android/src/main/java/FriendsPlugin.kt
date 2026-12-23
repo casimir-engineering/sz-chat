@@ -240,6 +240,7 @@ class NotifyPostArgs {
   var reply: NotifyReplyArgs? = null
   var open: NotifyOpenArgs = NotifyOpenArgs()
   var silent: Boolean = false
+  var history_id: String? = null
 }
 
 @InvokeArg
@@ -890,7 +891,7 @@ class FriendsPlugin(private val activity: Activity) : NearbyPlugin(activity) {
     val args = invoke.parseArgs(NotifyPostArgs::class.java)
     val reply = args.reply?.let { ReplyLabels(it.label, it.placeholder, it.send) }
     val request = Request(args.key, args.kind, args.channel, args.thread, args.title, args.body, args.time,
-      args.open.url, reply, args.silent)
+      args.open.url, reply, args.silent, args.history_id)
     done(invoke, Notifications.post(activity, request))
   }
 

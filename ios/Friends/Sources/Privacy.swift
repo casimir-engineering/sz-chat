@@ -33,7 +33,28 @@ final class PrivacyDelegate: NSObject, UIApplicationDelegate {
 final class PrivateNotifications {
     static let shared = PrivateNotifications()
     private let center = UNUserNotificationCenter.current()
-    private var pending: [(id: String, action: String, text: String, at: Date)] = []
+    private struct Response {
+        let id: String
+        let action: String
+        let cursor: String?
+        let text: String
+        let completion: Completion
+    }
+
+    /// A cold notification action gets one completion, after the helper replies
+    /// or a bounded timeout if the account is unavailable.
+    private final class Completion {
+        private var callback: (() -> Void)?
+        var finished: Bool { callback == nil }
+        init(_ callback: @escaping () -> Void) { self.callback = callback }
+        func finish() {
+            let work = callback
+            callback = nil
+            work?()
+        }
+    }
+
+    private var pending = [Response]()
     private var transient = [String:String]()
     private struct Post: Decodable {
         let thread: String
@@ -41,6 +62,7 @@ final class PrivateNotifications {
         let kind: String
         let reply: [String:String]?
         let silent: Bool?
+        let history_id: String?
     }
 
     func install() {
@@ -51,7 +73,7 @@ final class PrivateNotifications {
         func category(_ name: String, _ actions: [UNNotificationAction]) -> UNNotificationCategory {
             UNNotificationCategory(identifier: name, actions: actions, intentIdentifiers: [])
         }
-        center.setNotificationCategories([category("chat", [reply,read]), category("group", [reply]),
+        center.setNotificationCategories([category("chat", [reply,read]), category("group", [reply,read]),
                                           category("file", [read]), category("request", []), category("contact", [])])
     }
 
@@ -75,7 +97,12 @@ final class PrivateNotifications {
         }
         if post.kind == "join" { content.categoryIdentifier = "request" }
         else if post.channel == "requests" { content.categoryIdentifier = "contact" }
-        else if post.kind == "group" { content.categoryIdentifier = "group" }
+        else if post.kind == "group" {
+            content.categoryIdentifier = "group"
+            if let history = post.history_id {
+                content.targetContentIdentifier = Friends.shared.vault?.groupAlertCursor(thread: thread, history: history)
+            }
+        }
         else { content.categoryIdentifier = post.reply != nil ? "chat" : "file" }
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) {
             invoke.resolve(["done": $0 == nil])
@@ -93,44 +120,66 @@ final class PrivateNotifications {
         invoke.resolve(["done": true])
     }
 
-    func respond(_ response: UNNotificationResponse) {
+    func respond(_ response: UNNotificationResponse, completion: @escaping () -> Void = {}) {
         let action = response.actionIdentifier
-        guard [UNNotificationDefaultActionIdentifier, "read", "reply"].contains(action) else { return }
+        guard [UNNotificationDefaultActionIdentifier, "read", "reply"].contains(action) else { completion(); return }
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
-        if action == "reply" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        if action == "reply" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completion(); return }
         let request = response.notification.request
         if request.content.categoryIdentifier == "request" {
             Friends.shared.alertDestination.send("")
+            completion()
             return
         }
-        pending.append((request.identifier, action, text, Date()))
+        let handler = Completion(completion)
+        pending.append(Response(id: request.identifier, action: action,
+                                cursor: request.content.targetContentIdentifier, text: text, completion: handler))
+        DispatchQueue.main.asyncAfter(deadline: .now()+15) { [weak self] in
+            handler.finish()
+            self?.pending.removeAll { $0.completion.finished }
+        }
         deliver()
-        DispatchQueue.main.asyncAfter(deadline: .now()+20) { [weak self] in self?.deliver() }
     }
 
     func reset() {
         transient.removeAll()
+        let unresolved = pending
         pending.removeAll()
+        for response in unresolved { response.completion.finish() }
     }
 
     func deliver() {
-        pending.removeAll { Date().timeIntervalSince($0.at) >= 20 }
         let core = Friends.shared
         guard !pending.isEmpty, core.ready, let storage = core.vault,
               UIApplication.shared.isProtectedDataAvailable else { return }
         let rows = core.list.rows("rows") + core.groupRows
         let batch = pending
         pending.removeAll()
-        for item in batch {
-            guard let id = rows.lazy.map({ $0.text("conversation_id") }).first(where: {
-                !$0.isEmpty && (storage.alertID(thread: $0) == item.id || self.transient[$0] == item.id)
+        for item in batch where !item.completion.finished {
+            guard let row = rows.first(where: {
+                let id = $0.text("conversation_id")
+                return !id.isEmpty && (storage.alertID(thread: id) == item.id || self.transient[id] == item.id)
             }) else { pending.append(item); continue }
+            let id = row.text("conversation_id")
             let group = GroupChat.rawID(id)
+            let finish = item.completion.finish
             if item.action == "read" {
-                if group == nil {
-                    core.call("open_conversation", ["conversation_id":id]) { response in
+                if let group {
+                    let cursor: String
+                    if let token = item.cursor {
+                        guard let exact = storage.groupHistoryID(thread: id, cursor: token) else { finish(); continue }
+                        cursor = exact
+                    } else { cursor = row.text("latest_history_id") }
+                    guard !cursor.isEmpty else { finish(); continue }
+                    core.call("mark_group_read", ["group_id":group, "through_history_id":cursor],
+                              showResultMessage:false, failure:{ _ in finish() }) { _ in finish() }
+                    // A newer alert may already have replaced the one being handled.
+                    if cursor != row.text("latest_history_id") { continue }
+                } else {
+                    core.call("open_conversation", ["conversation_id":id], failure:{ _ in finish() }) { response in
                         let sub = response.text("subscription")
                         if !sub.isEmpty { core.call("unsubscribe", ["subscription":sub]) }
+                        finish()
                     }
                 }
             } else {
@@ -138,8 +187,11 @@ final class PrivateNotifications {
                 if item.action == "reply" {
                     let fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
                                         "text":item.text, "client_token":UUID().uuidString]
-                    core.call(group == nil ? "send_message" : "send_group_message", fields)
-                }
+                    core.call(group == nil ? "send_message" : "send_group_message", fields, failure: { _ in
+                        core.notice = "Couldn’t send your reply."
+                        finish()
+                    }) { _ in finish() }
+                } else { finish() }
             }
             clear(id)
         }

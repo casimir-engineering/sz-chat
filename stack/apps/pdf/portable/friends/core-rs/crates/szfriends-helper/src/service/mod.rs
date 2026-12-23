@@ -47,6 +47,8 @@ mod link_receive;
 mod links;
 #[cfg(feature = "online")]
 mod mailbox;
+mod mesh;
+mod message_info;
 mod meter;
 #[cfg(feature = "online")]
 pub use mailbox::radio as sealed_radio;
@@ -122,6 +124,8 @@ const CAPABILITIES: &[&str] = &[
     "calls.group.media",
     "groups",
     "groups.owner",
+    "groups.search",
+    "mesh.relay",
     "messages.cancel",
     "mentions",
     "devices",
@@ -418,6 +422,7 @@ pub(crate) use test_routes::{route_name, route_rates};
 pub use test_routes::{ENV_TEST_ROUTE_BUFFERS, ENV_TEST_ROUTE_DELAYS, ENV_TEST_ROUTE_RATES, ENV_TEST_ROUTE_SILENCE};
 
 pub(crate) struct State {
+    mesh: mesh::Relay,
     pub identity: Identity,
     pub store: Store,
     pub clients: HashMap<u64, Client>,
@@ -431,6 +436,8 @@ pub(crate) struct State {
     pub online: Option<online::OnlineRoutes>,
     #[cfg(feature = "online")]
     mailbox: mailbox::Mailbox,
+    #[cfg(feature="online")]
+    radio_mesh: mailbox::mesh::Network,
     #[cfg(feature="online")]
     wakes: mailbox::wake::Wakes,
     /// The download links the online thread serves.

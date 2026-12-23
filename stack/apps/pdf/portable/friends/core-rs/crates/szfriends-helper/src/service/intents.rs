@@ -91,6 +91,14 @@ impl State {
         if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister") {
             return self.push_intent(connection, frame, reply);
         }
+        if matches!(kind.as_str(), "set_mesh" | "relay_bitchat" | "message_info" | "mark_group_read") {
+            let allowed = connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id));
+            if !allowed { return reply.error("not_allowed", None, json!({})); }
+            return match self.mesh_intent(&kind, frame) {
+                Ok(data) => reply.ok(data),
+                Err(e) => reply.error(e.code, None, json!({})),
+            };
+        }
         if kind.starts_with("call_") {
             let answer = if self.removed_computer() || !audience.capabilities.contains("calls.direct") {
                 refused("not_allowed")
@@ -244,14 +252,14 @@ impl State {
                 self.stop_visibility();
                 Ok(json!({}))
             }
-            Intent::Subscribe { view, conversation_id, .. } => {
+            Intent::Subscribe { view, conversation_id, anchor, .. } => {
                 let name = match view {
                     szfriends_core::intents::View::GroupConversation => "group_conversation".to_owned(),
                     szfriends_core::intents::View::ConversationPreview => "conversation_preview".to_owned(),
                     _ => format!("{view:?}").to_lowercase(),
                 };
                 let view = ViewKind::from_name(&name).ok_or(IntentError::new("unavailable"))?;
-                if view == ViewKind::GroupConversation && self.store.group_view(conversation_id.as_deref().unwrap_or_default(), 1).is_err() {
+                if view == ViewKind::GroupConversation && self.store.group_window(conversation_id.as_deref().unwrap_or_default(), super::facts::PAGE, anchor.as_deref()).is_err() {
                     return refused("not_found");
                 }
                 if view == ViewKind::Received && !self.capabilities.iter().any(|c| c == "received.folder") {
@@ -267,9 +275,9 @@ impl State {
                 {
                     return refused("not_found");
                 }
-                let id = self
-                    .subscribe(client, Subscription::new(view, conversation_id))
-                    .ok_or(IntentError::new("internal"))?;
+                let mut sub = Subscription::new(view, conversation_id);
+                sub.highlight = anchor;
+                let id = self.subscribe(client, sub).ok_or(IntentError::new("internal"))?;
                 Ok(json!({"subscription": id}))
             }
             Intent::Unsubscribe { subscription } => {
@@ -439,8 +447,11 @@ impl State {
                 self.changed();
                 Ok(json!({}))
             }
-            Intent::SearchMessages { query, conversation_id, limit } => {
-                self.search(client, &query, conversation_id.as_deref(), limit)
+            Intent::SearchMessages { query, conversation_id, group_id, include_groups, offset, limit } => {
+                let scope = szfriends_core::store::HistoryScope {
+                    conversation: conversation_id.as_deref(), group: group_id.as_deref(), include_groups, offset,
+                };
+                self.search(client, &query, scope, limit)
             }
             Intent::SetPicture { picture } => self.set_picture(&picture),
             Intent::AcceptKeyChange { conversation_id } => self.accept_key_change(&conversation_id),

@@ -18,6 +18,7 @@ public:
 
 Q_SIGNALS:
 	void ringingChanged(bool ringing);
+	void unreadBadge(int count);
 	void postAlert(QString token, QJsonObject content);
 	void removeAlert(QString token);
 

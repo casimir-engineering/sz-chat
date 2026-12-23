@@ -3,6 +3,15 @@
 //! Both modes use existing authenticated sessions and encrypted per-recipient mailboxes.
 mod owner;
 mod views;
+mod search;
+pub(super) use search::prepare_search;
+
+/// A local history handle identifies one row even when two senders reuse a wire id.
+/// Scope every lookup to its group. These handles are never sent to a peer.
+pub fn history_seq(handle: &str) -> Option<i64> {
+    let seq = handle.strip_prefix('h')?.parse::<i64>().ok()?;
+    (seq > 0 && handle == format!("h{seq}")).then_some(seq)
+}
 
 use super::{
     devices, new_identifier, unix_now, OutboxEntry, OutboxKind, OutboxState, Relation, Result, Store, StoreError,
@@ -13,12 +22,35 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 type Key = [u8; 32];
+
+pub(super) fn guest_name(gid: &str, author: &Key, alias: &str) -> (String, String) {
+    let mut h = Sha256::new();
+    h.update(gid.as_bytes());
+    h.update(author);
+    let label = hex::encode(&h.finalize()[..4]);
+    (format!("{alias} · {label}"), format!("member-{label}"))
+}
 const INVALID: StoreError = StoreError::Invalid("group event");
 pub const SINGLE_DEVICE: &str = "group_single_device";
 const LIMIT: i64 = 128;
 
 // An optional, local extension like the search index. Install lazily in the transaction creating the
 // first group. History, group membership and every fan-out job share the store's durability boundary.
+// Existing histories start read. New inbound posts advance the count, never
+// an outgoing post, a duplicate or a cleared tombstone.
+fn track_read(c:&Connection,gid:&str)->Result<()> {
+    c.execute("INSERT OR IGNORE INTO meta(key,value) SELECT 'groups.read.'||?1,coalesce(max(seq),0) FROM group_history WHERE gid=?1",[gid])?;
+    Ok(())
+}
+fn latest_history_id(c:&Connection,gid:&str)->Result<Option<String>> {
+    Ok(c.query_row("SELECT 'h'||seq FROM group_history WHERE gid=?1 AND body!='' ORDER BY seq DESC LIMIT 1",[gid],|r|r.get(0)).optional()?)
+}
+fn unread(c:&Connection,gid:&str)->Result<i64> {
+    Ok(c.query_row("SELECT count(*) FROM group_history WHERE gid=?1 AND seq>
+        (SELECT CAST(value AS INTEGER) FROM meta WHERE key='groups.read.'||?1)
+        AND token IS NULL AND body!=''",[gid],|r|r.get(0))?)
+}
+
 fn install(c: &Connection) -> Result<()> {
     c.execute_batch(
         "
@@ -447,7 +479,9 @@ impl Store {
     }
 
     pub fn receive_group_with_targets(&mut self, conv: &str, device: &Key, frame: &Frame) -> Result<Vec<String>> {
-        if frame.frame_type != FrameType::Message || frame.fields.len() != 3 {
+        if frame.frame_type != FrameType::Message
+            || frame.fields.len() != 3 + usize::from(frame.get(tag::GROUP_INGRESS).is_some())
+        {
             return Err(INVALID);
         }
         let data = frame.get(tag::GROUP).ok_or(INVALID)?;
@@ -470,6 +504,7 @@ impl Store {
                 if !owner::available(c)? {
                     install(c)?;
                 }
+                track_read(c,id)?;
                 owner::receive(c, conv, device, &me, &mid, sent, &event)
             });
         }
@@ -487,6 +522,7 @@ impl Store {
             if !installed(c)? {
                 install(c)?;
             }
+            track_read(c,id)?;
             let op = event[1].as_str().ok_or(INVALID)?;
             if op == "invite" && len == 5 && mid == id {
                 install_invite(c, &sender, &event, None)?;

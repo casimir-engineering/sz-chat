@@ -17,6 +17,10 @@ void ChatWindow::State::showProfile() {
 	top->addWidget(back);
 	top->addWidget(label(tr("My profile"), u"title"_q));
 	top->addStretch();
+	notificationsButton = iconButton(u"notificationSettings"_q, tr("Notifications and sounds"), u"notifications"_q);
+	connect(notificationsButton, &QPushButton::clicked, this, &State::notificationSettings);
+	notificationsButton->hide();
+	top->addWidget(notificationsButton);
 #ifdef SZCHAT_MAC_UPDATES
 	const auto update = button(tr("Check for updates"), u"appUpdate"_q, {});
 	top->addWidget(update);
@@ -95,8 +99,13 @@ void ChatWindow::State::showProfile() {
 	connect(friendsId, &QLineEdit::returnPressed, invite, &QPushButton::click);
 	adding->addWidget(invite);
 	info->addLayout(adding);
-	info->addWidget(control(u"findPeople"_q, tr("Find people nearby"),
-		[this] { changeTab(1); }), 0, Qt::AlignCenter);
+	const auto links = new QHBoxLayout();
+	links->addWidget(control(u"findPeople"_q, tr("Find people nearby"),
+		[this] { changeTab(1); }));
+	meshButton = control(u"meshSettings"_q, tr("Settings"), [this] { meshSettings(); });
+	meshButton->hide();
+	links->addWidget(meshButton);
+	info->addLayout(links);
 	column->addWidget(card, 0, Qt::AlignHCenter);
 	column->addStretch();
 }

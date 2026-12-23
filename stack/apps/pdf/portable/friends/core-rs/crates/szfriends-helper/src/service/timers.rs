@@ -111,6 +111,8 @@ impl State {
         self.mailbox_step(None);
         #[cfg(feature="online")]
         self.wake_tick();
+        #[cfg(feature="online")]
+        self.radio_tick();
         self.probes_tick();
         self.boost_tick();
         self.direct_wifi_tick();

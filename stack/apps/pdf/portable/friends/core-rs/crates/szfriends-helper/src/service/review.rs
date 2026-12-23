@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use rusqlite::OptionalExtension;
 use serde_json::json;
 use szfriends_core::intents::IntentError;
-use szfriends_core::presentation::search::search_result_from_store;
+use szfriends_core::store::HistoryScope;
 use szfriends_core::presentation::{AnimalSet, MentionDirectory, PersonFacts, SnapshotBuilder};
 use szfriends_core::store::{OutboxEvent, OutboxState, StoreError, TransferState};
 
@@ -27,7 +27,7 @@ fn protocol_code(error: &StoreError) -> &'static str {
 
 impl State {
     /// search_messages: this computer's history only, never the network; excerpts show each mention as "@Name".
-    pub(crate) fn search(&mut self, client: u64, query: &str, conversation_id: Option<&str>, limit: usize) -> Answer {
+    pub(crate) fn search(&mut self, client: u64, query: &str, scope: HistoryScope<'_>, limit: usize) -> Answer {
         let audience = self.clients.get(&client).map(|c| c.audience.clone()).unwrap_or_default();
         let world = self.world();
         let mut builder = SnapshotBuilder::new(audience, AnimalSet::bundled().cloned());
@@ -35,7 +35,7 @@ impl State {
         builder.mention_directory = Some(MentionDirectory::new(&everyone, &world.profile));
         let people: HashMap<String, PersonFacts> =
             everyone.into_iter().map(|person| (person.conversation_id.clone(), person)).collect();
-        search_result_from_store(&builder, &self.store, query, conversation_id, limit, &people, world.now)
+        builder.history_results(&self.store, query, scope, limit, &people, world.now)
             .map_err(|error| IntentError::new(protocol_code(&error)))
     }
 
