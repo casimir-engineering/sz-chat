@@ -194,6 +194,8 @@ impl State {
         match input {
             Input::Connected(connection) => {
                 if let Some(client) = connection.client() {
+                    #[cfg(feature = "feedback")]
+                    self.channels_known(&client);
                     let audience = audience(&client, &self.capabilities);
                     let id = connection.id();
                     self.clients.insert(id, Client { connection, audience, subscriptions: HashMap::new() });

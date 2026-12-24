@@ -94,6 +94,9 @@ impl SnapshotBuilder {
             RouteKind::None => return ShownRoute::None,
             RouteKind::Offline => {}
         }
+        if self.strings.reaches_online() && person.online_reach == OnlineReach::Untried {
+            return ShownRoute::None;
+        }
         // Attempts reach friends only, and never one whose new key waits for review.
         if !self.strings.reaches_online() || person.relation != Relation::Friend || person.key_change_pending {
             return ShownRoute::Offline;
@@ -101,7 +104,7 @@ impl SnapshotBuilder {
         match person.online_reach {
             OnlineReach::Connecting => ShownRoute::Connecting,
             OnlineReach::Unreachable => ShownRoute::Unreachable,
-            OnlineReach::Unknown => ShownRoute::Offline,
+            OnlineReach::Unknown | OnlineReach::Untried => ShownRoute::Offline,
         }
     }
 

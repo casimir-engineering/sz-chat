@@ -67,6 +67,12 @@ pub(super) struct Channel {
     removed: Option<i64>,
     /// Asked once more though the app is not in front.
     pub once: bool,
+    /// Listed since the last look at what is news (`news.rs`).
+    pub fresh: HashSet<String>,
+    /// Since when `fresh` has any.
+    pub fresh_at: Option<Instant>,
+    /// When it was last asked for, in ms.
+    asked: i64,
     fails: u32,
     at: Option<Instant>,
     /// The relay answered, so `at` stands: a new network or the app coming to the front does not change that.
@@ -90,6 +96,9 @@ impl Channel {
             swept: None,
             removed: None,
             once: false,
+            fresh: HashSet::new(),
+            fresh_at: None,
+            asked: 0,
             fails: 0,
             at: None,
             held: false,
@@ -97,6 +106,10 @@ impl Channel {
     }
     pub fn floor(&self) -> Option<i64> {
         self.floor
+    }
+    /// There is more to fetch, or to tell, and nothing keeps it from that.
+    pub fn looks(&self) -> bool {
+        (self.once || self.fresh_at.is_some()) && self.at.is_none_or(|at| at <= Instant::now())
     }
     pub fn end_if_late(&self, now: Instant) {
         for run in [&self.run, &self.posts.run].into_iter().flatten().filter(|r| r.until <= now) {
@@ -551,6 +564,11 @@ impl State {
         if req["on"].as_bool().ok_or_else(|| field("on"))? {
             if self.feedback.watching.insert(client) && self.feedback.watching.len() == 1 {
                 for channel in &mut self.feedback.channels {
+                    if channel.polling {
+                        // The connection it waits on may be dead.
+                        channel.run = None;
+                        channel.polling = false;
+                    }
                     channel.ask();
                 }
                 self.feedback_grant();
@@ -564,11 +582,8 @@ impl State {
     }
 
     pub(in crate::service) fn channels_unwatch(&mut self, client: u64) {
-        if self.feedback.watching.remove(&client) && self.feedback.watching.is_empty() {
-            for channel in self.feedback.channels.iter_mut().filter(|c| c.polling) {
-                channel.run = None;
-                channel.polling = false;
-            }
+        if self.feedback.watching.remove(&client) {
+            self.channels_pump();
         }
     }
 
@@ -591,8 +606,25 @@ impl State {
         if self.feedback.channels.is_empty() || self.mobile_data_off() {
             return;
         }
-        let watched = !self.feedback.watching.is_empty();
+        let front = !self.feedback.watching.is_empty();
         for at in 0..self.feedback.channels.len() {
+            let hears = !front && self.channels_tell() && !self.at_rest();
+            let watched = front || hears;
+            let look = !watched
+                && self.channel_tells(&self.feedback.channels[at].id)
+                && now_ms() - self.feedback.channels[at].asked >= self.channel_look_ms();
+            let channel = &mut self.feedback.channels[at];
+            if !watched && channel.polling {
+                channel.run = None;
+                channel.polling = false;
+            }
+            // One that nobody asked for since the start, or not for long.
+            if (hears && channel.swept.is_none() || look) && channel.at.is_none_or(|at| at <= Instant::now()) {
+                if channel.list.is_none() {
+                    channel.ask();
+                }
+                channel.once = true;
+            }
             let channel = &self.feedback.channels[at];
             if channel.run.is_some() || channel.at.is_some_and(|at| at > Instant::now()) {
                 continue;
@@ -606,6 +638,8 @@ impl State {
             } else if let Some((n, id, received)) = self.channel_wanted(channel) {
                 Job::Get(n, id, received)
             } else if watched {
+                let channel = &mut self.feedback.channels[at];
+                channel.once = false;
                 Job::Wait(channel.after)
             } else {
                 let channel = &mut self.feedback.channels[at];
@@ -614,9 +648,10 @@ impl State {
             };
             self.channel_run(at, job);
         }
+        self.channels_news();
     }
 
-    fn channel_wanted(&self, channel: &Channel) -> Option<(i64, String, i64)> {
+    pub(super) fn channel_wanted(&self, channel: &Channel) -> Option<(i64, String, i64)> {
         let sql = "SELECT n,id,received FROM feedback_items WHERE channel=?1 AND state=?2 AND n>?3 ORDER BY n DESC LIMIT 1";
         self.store
             .connection()
@@ -635,6 +670,7 @@ impl State {
         let Some((mut http, cancel)) = kept.or_else(|| client(&channel.host)) else { return };
         channel.run = Some(Running::new(serial, cancel.clone(), 180));
         channel.polling = matches!(job, Job::Wait(_));
+        channel.asked = now_ms();
         let (id, reader, mut skew, input) = (channel.id.clone(), channel.reader.clone(), channel.skew, self.input.clone());
         // Answered at once when something was removed.
         let removed = channel.removed.map(|n| format!("&removed={n}")).unwrap_or_default();
@@ -761,6 +797,7 @@ impl State {
         } else if let Some(content) = &content {
             let channel = self.feedback.channels[at].id.clone();
             self.channel_changes(&channel, id, content);
+            self.channel_news_checked(&channel);
         }
         self.feedback.stale = true;
     }
@@ -773,6 +810,11 @@ impl State {
         let posts = post::ids_in(&tx, &channel.id).map_err(internal)?;
         let arrived: Vec<&String> = items.iter().map(|i| &i.1).filter(|id| posts.contains(*id)).collect();
         for (n, id, received) in &items {
+            // None of what the first list names is news.
+            if channel.floor.is_some() && *n > channel.after && !arrived.contains(&id) {
+                channel.fresh.insert(id.clone());
+                channel.fresh_at.get_or_insert_with(Instant::now);
+            }
             if arrived.contains(&id) {
                 // Written here: the relay's number and time, and what is shown already stays as it is.
                 post::arrived(&tx, &channel.id, id, *n, *received, &ours).map_err(internal)?;
@@ -831,8 +873,11 @@ impl State {
             remove(&post::path(&self.store, id));
         }
         let id = self.feedback.channels[at].id.clone();
-        for (n, item) in gone {
-            self.channel_lost(&id, &item, n);
+        if !gone.is_empty() {
+            for (n, item) in gone {
+                self.channel_lost(&id, &item, n);
+            }
+            self.channel_news_checked(&id);
         }
         for post in &lost {
             // Sent, and somebody deleted it before it was listed here.

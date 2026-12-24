@@ -60,6 +60,8 @@ struct Burst {
     kind: BurstKind,
     first_at: f64,
     entries: Vec<Entry>,
+    /// Several are told by their number, not one by one.
+    counted: bool,
 }
 
 /// A notification as it was posted, and what it is about.
@@ -87,7 +89,7 @@ pub struct NotifyArea {
     relations: HashMap<String, Relation>,
     join_ids: HashSet<String>,
     /// Files accepted automatically, notified once they arrive: transfer id to (conversation, sent at).
-    awaiting: HashMap<String, (String, f64)>,
+    awaiting: HashMap<String, Awaited>,
     bursts: Vec<Burst>,
     posted: VecDeque<Posted>,
     /// Threads with delivered notifications, and whether their conversation was seen unread since.
@@ -166,6 +168,11 @@ impl NotifyArea {
     }
 }
 
+/// A channel's chat (`feedback/chat.rs`).
+fn is_channel(conversation: &str) -> bool {
+    conversation.starts_with("channel:")
+}
+
 fn newest_group_post(store: &Store) -> i64 {
     let newest = "SELECT coalesce(max(seq),0) FROM group_history";
     store.connection().query_row(newest, [], |r| r.get(0)).unwrap_or(0) // no table: nobody made a group yet
@@ -191,7 +198,17 @@ struct NewItem {
     sent_at: f64,
     received_at: f64,
     by_sync: bool,
+    transfer_id: Option<String>,
     transfer: Option<Transfer>,
+}
+
+/// A file that is news once it is here, or once its record says what became of it.
+#[derive(Clone)]
+struct Awaited {
+    conversation: String,
+    sent_at: f64,
+    /// It came to another of the person's devices: when, and its item.
+    synced: Option<(f64, String)>,
 }
 
 struct Transfer {
@@ -406,6 +423,7 @@ impl State {
                         sent_at: r.get(7)?,
                         received_at: r.get(8)?,
                         by_sync: r.get(9)?,
+                        transfer_id: r.get(13)?,
                         transfer,
                     },
                 ))
@@ -417,6 +435,18 @@ impl State {
         };
         let mut links = HashMap::new();
         let any = !rows.is_empty();
+        // What arrives in the chat in front of the person is read, whether or not they have other devices.
+        let mut arrived: Vec<&String> =
+            rows.iter().filter(|(_, item)| item.incoming && item.kind != 2).map(|(_, item)| &item.conversation).collect();
+        arrived.sort();
+        arrived.dedup();
+        let read: Vec<String> = arrived.into_iter().filter(|c| self.notify_focused(c)).cloned().collect();
+        for conversation in read {
+            let sql = "UPDATE friends SET unread_count = 0 WHERE conversation_id = ?1 AND unread_count > 0";
+            if self.store.connection().execute(sql, [&conversation]).is_ok_and(|n| n > 0) {
+                self.changed();
+            }
+        }
         let marked = |item: &NewItem| item.body.as_deref().is_some_and(|body| body.contains("\nSZP2 {"));
         let linked = rows.iter().any(|(_, item)| marked(item))
             && super::plugins::sync(self.store.connection()).is_ok();
@@ -478,8 +508,18 @@ impl State {
                         }
                     } else if transfer.automatic && !item.by_sync {
                         // Accepted by itself: news once it is here, not before.
-                        self.notify.awaiting.insert(transfer.id.clone(), (item.conversation.clone(), item.sent_at));
+                        let awaited =
+                            Awaited { conversation: item.conversation.clone(), sent_at: item.sent_at, synced: None };
+                        self.notify.awaiting.insert(transfer.id.clone(), awaited);
                         self.notify_check_awaiting(now);
+                    }
+                }
+                // Sent to another of the person's devices, which has the file; its record may come after this item.
+                (1, None) if item.by_sync && self.notify_admits(&item.conversation, now, synced) => {
+                    if let Some(transfer) = item.transfer_id {
+                        let synced = Some((item.received_at, item.item_id));
+                        let awaited = Awaited { conversation: item.conversation, sent_at: item.sent_at, synced };
+                        self.notify.awaiting.insert(transfer, awaited);
                     }
                 }
                 _ => {}
@@ -488,34 +528,38 @@ impl State {
         (any, links)
     }
 
-    /// Files accepted automatically that finished arriving since the last pass.
+    /// Files accepted automatically that finished arriving since the last pass, and files offered to or received by
+    /// another of the person's devices.
     fn notify_check_awaiting(&mut self, now: f64) {
-        if self.notify.awaiting.is_empty() {
-            return;
-        }
-        let waiting: Vec<(String, String, f64)> =
-            self.notify.awaiting.iter().map(|(t, (c, at))| (t.clone(), c.clone(), *at)).collect();
-        for (transfer, conversation, sent_at) in waiting {
-            let row: Option<(i64, String)> = self
-                .store
-                .connection()
-                .query_row("SELECT state, file_name FROM transfers WHERE transfer_id = ?1", [&transfer], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .optional()
-                .ok()
-                .flatten();
-            match row {
-                Some((state, name)) if state == TransferState::Received as i64 => {
-                    self.notify.awaiting.remove(&transfer);
-                    if self.notify_admits(&conversation, now, None) {
-                        let entry = Entry { id: transfer, text: name, sent_at };
-                        self.notify_add(&conversation, BurstKind::Received, entry, now);
-                    }
+        for (transfer, awaited) in self.notify.awaiting.clone() {
+            let conn = self.store.connection();
+            let sql = "SELECT state, file_name FROM transfers WHERE transfer_id = ?1";
+            let here: Option<(i64, String)> =
+                conn.query_row(sql, [&transfer], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+            let elsewhere = here.is_none() && awaited.synced.is_some();
+            let row = match here {
+                None if elsewhere => {
+                    let file = szfriends_core::store::sync_files::sync_file(conn, &transfer).ok().flatten();
+                    file.map(|file| (file.state, file.file_name))
                 }
-                Some((state, _))
-                    if state == TransferState::Receiving as i64 || state == TransferState::WaitingForYou as i64 => {}
-                _ => _ = self.notify.awaiting.remove(&transfer),
+                here => here,
+            };
+            let (waiting, receiving) = (TransferState::WaitingForYou as i64, TransferState::Receiving as i64);
+            let (kind, name) = match row {
+                Some((state, name)) if state == TransferState::Received as i64 => (BurstKind::Received, name),
+                Some((state, name)) if state == waiting && elsewhere => (BurstKind::Offers, name),
+                Some((state, _)) if state == receiving || state == waiting => continue,
+                None if elsewhere && now - awaited.sent_at <= SYNC_FRESH_SECONDS => continue,
+                _ => {
+                    self.notify.awaiting.remove(&transfer);
+                    continue;
+                }
+            };
+            self.notify.awaiting.remove(&transfer);
+            let synced = awaited.synced.as_ref().map(|(at, item)| (awaited.sent_at, *at, item.as_str()));
+            if self.notify_admits(&awaited.conversation, now, synced) {
+                let entry = Entry { id: transfer, text: name, sent_at: awaited.sent_at };
+                self.notify_add(&awaited.conversation, kind, entry, now);
             }
         }
     }
@@ -543,6 +587,10 @@ impl State {
 
     /// What was said of `item` goes, and nothing else that conversation's notifications say.
     pub(super) fn notify_gone(&mut self, conversation: &str, item: &str) {
+        for burst in self.notify.bursts.iter_mut().filter(|b| b.conversation == conversation) {
+            burst.entries.retain(|e| e.id != item);
+        }
+        self.notify.bursts.retain(|b| !b.entries.is_empty());
         let about = |p: &Posted| {
             // A group's messages are posted one by one, each named by its own key.
             let named = p.burst.as_ref().map_or(p.request.key == item, |b| b.entries.iter().any(|e| e.id == item));
@@ -582,6 +630,10 @@ impl State {
 
     /// Whose notifications these are, or `None` when there is nothing to say of them any more.
     fn notify_named(&self, conversation: &str) -> Option<PersonFacts> {
+        #[cfg(feature = "feedback")]
+        if let Some(named) = self.channel_named(conversation) {
+            return named;
+        }
         if chats::is_linked(conversation) {
             // Read on another device meanwhile, or no longer linked.
             return chats::named(self, conversation).filter(|_| chats::waits(self, conversation)).map(|(facts, _)| facts);
@@ -589,12 +641,46 @@ impl State {
         self.store.person_with_conversation(conversation).ok().flatten().map(|person| self.person_facts(&person))
     }
 
+    /// Whether something in a linked app's chat or a channel still waits to be read.
+    fn chat_waits(&self, conversation: &str) -> bool {
+        #[cfg(feature = "feedback")]
+        if let Some(named) = self.channel_named(conversation) {
+            return named.is_some();
+        }
+        chats::waits(self, conversation)
+    }
+
+    /// What is new in a channel: ID, words and time of each.
+    #[cfg(feature = "feedback")]
+    pub(super) fn notify_channel(&mut self, conversation: &str, news: Vec<(String, String, f64)>, counted: bool) {
+        for (id, text, sent_at) in news {
+            self.notify_add(conversation, BurstKind::Messages, Entry { id, text, sent_at }, unix_now());
+        }
+        for burst in self.notify.bursts.iter_mut().filter(|b| b.conversation == conversation) {
+            burst.counted |= counted;
+        }
+    }
+
+    /// The items of `conversation` that a notification says, or is about to.
+    #[cfg(feature = "feedback")]
+    pub(super) fn notify_told(&self, conversation: &str) -> std::collections::BTreeSet<String> {
+        let posted = self.notify.posted.iter().filter(|p| p.standing).filter_map(|p| p.burst.as_ref());
+        let of = posted.chain(&self.notify.bursts).filter(|b| b.conversation == conversation);
+        of.flat_map(|b| b.entries.iter().map(|e| e.id.clone())).collect()
+    }
+
+    /// Whether anything may be posted on this device now.
+    #[cfg(feature = "feedback")]
+    pub(super) fn notify_may_post(&self) -> bool {
+        self.notify.may_post()
+    }
+
     fn notify_add(&mut self, conversation: &str, kind: BurstKind, entry: Entry, now: f64) {
         let bursts = &mut self.notify.bursts;
         match bursts.iter_mut().find(|b| b.conversation == conversation && b.kind == kind) {
             Some(burst) => burst.entries.push(entry),
             None => {
-                bursts.push(Burst { conversation: conversation.to_owned(), kind, first_at: now, entries: vec![entry] })
+                bursts.push(Burst { conversation: conversation.to_owned(), kind, first_at: now, entries: vec![entry], counted: false })
             }
         }
     }
@@ -614,14 +700,14 @@ impl State {
                 continue;
             }
             let Some(facts) = self.notify_named(&burst.conversation) else { continue };
-            if burst.kind == BurstKind::Messages && self.notify.prefs.preview && burst.entries.len() > 1
+            if burst.kind == BurstKind::Messages && self.notify.prefs.preview && burst.entries.len() > 1 && !burst.counted
                 && self.clients.values().any(|c| c.audience.has("szchat.notifications"))
             {
                 // Supply the conversation history for MessagingStyle. The UI
                 // groups these entries into one alert per conversation.
                 for entry in burst.entries.into_iter().rev().take(10).rev() {
                     let one = Burst { conversation: burst.conversation.clone(), kind: burst.kind,
-                                      first_at: burst.first_at, entries: vec![entry] };
+                                      first_at: burst.first_at, entries: vec![entry], counted: false };
                     if let Some(request) = self.burst_request(&builder, &facts, &one) {
                         self.notify.post_about(request, Some(one));
                     }
@@ -634,12 +720,12 @@ impl State {
 
     fn burst_request(&self, builder: &SnapshotBuilder, person: &PersonFacts, burst: &Burst) -> Option<Request> {
         let newest = burst.entries.last()?;
-        let preview = self.notify.prefs.preview;
+        let preview = self.notify.prefs.preview && !(burst.counted && burst.entries.len() > 1);
         let conversation = burst.conversation.clone();
         let (key, kind, channel, words, reply) = match burst.kind {
             BurstKind::Messages => {
                 let texts: Vec<&str> = burst.entries.iter().map(|e| super::plugins::display_text(&e.text)).collect();
-                let direct = match chats::is_linked(&conversation) {
+                let direct = match chats::is_linked(&conversation) || is_channel(&conversation) {
                     true => person.relation == Relation::Friend,
                     false => burst.entries.iter().zip(&texts).all(|(e, text)| e.text.len() == text.len()),
                 };
@@ -684,7 +770,7 @@ impl State {
     }
 
     /// The words notifications are built from: this helper's catalog, mentions shown as the list shows them.
-    fn notification_builder(&mut self) -> SnapshotBuilder {
+    pub(super) fn notification_builder(&mut self) -> SnapshotBuilder {
         let audience = Audience {
             app_name: self.notify.target.app_name.clone(),
             one_app: super::mesh::chat_app(&self.notify.target.app_id),
@@ -839,8 +925,8 @@ impl State {
             .map(|(t, s)| (t.clone(), *s))
             .collect();
         for (thread, seen_unread) in threads {
-            if chats::is_linked(&thread) {
-                if !chats::waits(self, &thread) {
+            if chats::is_linked(&thread) || is_channel(&thread) {
+                if !self.chat_waits(&thread) {
                     self.notify.withdraw(&thread);
                 }
                 continue;
@@ -969,6 +1055,10 @@ impl State {
             }
             Response::Reply { text, .. } => {
                 let conversation = request.conversation_id.filter(|_| request.reply.is_some()).ok_or("not_allowed")?;
+                #[cfg(feature = "feedback")]
+                if is_channel(&conversation) {
+                    return self.channel_answer(&conversation, &text).map_err(|e| e.code);
+                }
                 if chats::is_linked(&conversation) {
                     return chats::answer(self, &conversation, &text).map_err(|e| e.code);
                 }

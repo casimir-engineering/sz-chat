@@ -375,7 +375,7 @@ private:
 	void addMute(QHBoxLayout *choices);
 	void addTranslate(QVBoxLayout *box, const QString &ref);
 	void friendInfo(QVBoxLayout *box, const QString &ref);
-	void friendFacts(QVBoxLayout *box, const QString &ref, const QJsonObject &data);
+	void friendFacts(QVBoxLayout *doubts, QVBoxLayout *box, const QString &ref, const QJsonObject &data);
 	void friendAction(const QString &ref, const QJsonObject &action, const QString &digits);
 	void channelInfo(QVBoxLayout *box, const QString &ref);
 	std::function<void(QJsonObject)> groupMembers(QVBoxLayout *box, const QString &key);

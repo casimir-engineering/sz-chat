@@ -562,6 +562,8 @@ impl HostClient {
                     self.verifies(&json!({"host_sig":message.get("wake_own_sig")}), &["wake_own".into(),"1".into()]),
                     "wake_alert": message["wake_alert"] == 1 &&
                     self.verifies(&json!({"host_sig":message.get("wake_alert_sig")}), &["wake_alert".into(),"1".into()]),
+                    "wake_channel": message["wake_channel"] == 1 &&
+                    self.verifies(&json!({"host_sig":message.get("wake_channel_sig")}), &["wake_channel".into(),"1".into()]),
                     "rest": rests, "wake_key":wake_key,
                     "host":self.connected_entry().map(|e| &e.id), "generation":self.generation}),
             )));

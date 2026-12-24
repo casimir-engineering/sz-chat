@@ -129,6 +129,8 @@ pub enum AdapterState {
 pub enum OnlineReach {
     #[default]
     Unknown,
+    /// Nobody tried to reach them since the start or their last session, so nothing is known and nothing is said.
+    Untried,
     Connecting,
     Unreachable,
 }

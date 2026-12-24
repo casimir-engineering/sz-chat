@@ -23,7 +23,7 @@ const PRESSES: usize = 100;
 pub(in crate::service) fn channel_of(id: &str) -> Option<&str> {
     id.strip_prefix(PREFIX)
 }
-fn chat_id(channel: &str) -> String {
+pub(super) fn chat_id(channel: &str) -> String {
     format!("{PREFIX}{channel}")
 }
 /// How the person's devices call it among themselves.
@@ -31,16 +31,16 @@ fn mute_name(channel: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{}{}", linked::MUTE, &hex(&Sha256::digest(format!("channel\0{channel}").as_bytes()))[..40])
 }
-fn time_of(item: &Value) -> i64 {
+pub(super) fn time_of(item: &Value) -> i64 {
     item["received_at_ms"].as_i64().unwrap_or(0)
 }
 
 impl State {
-    fn channel_muted(&self, channel: &str) -> bool {
+    pub(super) fn channel_muted(&self, channel: &str) -> bool {
         linked::is_muted(self.store.connection(), &mute_name(channel))
     }
 
-    fn channel_chat(&self, channel: &str) -> Result<LinkedChat> {
+    pub(super) fn channel_chat(&self, channel: &str) -> Result<LinkedChat> {
         let (title, seen) = self.channel_name(channel)?;
         Ok(LinkedChat {
             id: chat_id(channel),
@@ -90,7 +90,7 @@ impl State {
     }
 
     /// An item as the ordinary chat draws it. `id` is the relay's.
-    fn channel_line(
+    pub(super) fn channel_line(
         &self,
         builder: &SnapshotBuilder,
         channel: &str,

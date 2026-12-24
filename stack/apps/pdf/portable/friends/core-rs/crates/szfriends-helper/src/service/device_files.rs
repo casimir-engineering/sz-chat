@@ -104,6 +104,12 @@ impl State {
         exchange.is_some_and(|e| e.peer_has_more(&self.devices.engine, &self.store))
     }
 
+    /// The other way round: that computer does not have all that is here, or has not confirmed it yet.
+    pub(crate) fn device_lacks_more(&self, key: &[u8; 32]) -> bool {
+        let exchange = self.own_device_live_link(key).and_then(|id| self.devices.exchanges.get(&id));
+        exchange.is_some_and(|e| e.peer_lacks(&self.devices.engine, &self.store))
+    }
+
     /// Another of our computers that is connected, or was not long ago: it can still give a file. One that was wiped
     /// or lost never connects again, and nothing says so.
     pub(crate) fn device_may_answer(&self, key: &[u8; 32]) -> bool {

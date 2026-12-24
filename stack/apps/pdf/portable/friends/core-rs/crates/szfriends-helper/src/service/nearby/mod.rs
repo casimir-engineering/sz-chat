@@ -99,6 +99,10 @@ pub struct Nearby {
     pub dialing: HashSet<String>,
     pub retry_after: HashMap<String, f64>,
     pub failures: HashMap<String, u32>,
+    /// Friends the last try to reach failed for, and none connected since: their line says so (facts.rs).
+    pub not_reached: HashSet<String>,
+    /// Friends to reach while there is no way to try (no connection of our own), since when, Unix seconds.
+    pub cannot_try: HashMap<String, f64>,
     /// Sessions in a row a friend closed as superseded while keeping one with another of our devices (dial.rs).
     pub kept_elsewhere: HashMap<String, u32>,
     /// By device key: their dials that lost to, or doubled, a live session with them, and when the last came
@@ -157,6 +161,8 @@ impl Nearby {
             dialing: HashSet::new(),
             retry_after: HashMap::new(),
             failures: HashMap::new(),
+            not_reached: HashSet::new(),
+            cannot_try: HashMap::new(),
             kept_elsewhere: HashMap::new(),
             repeated_dials: HashMap::new(),
             trace: trace::Trace::default(),

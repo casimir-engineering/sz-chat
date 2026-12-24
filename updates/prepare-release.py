@@ -21,6 +21,7 @@ from package_release import check_public_key, files, openssl, prepare, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT / "android/TMessagesProj_AppFriends"
+LIBRARY = "lib/arm64-v8a/libszfriends_android.so"
 MAC = ROOT / "desktop/SZChat"
 MAC_OUTPUT = ROOT / "desktop/out/szchat"
 DIST = ROOT / "dist/0.5"
@@ -80,6 +81,24 @@ def apk_signers(apksigner, apk):
     return {digest.lower() for digest in signers}
 
 
+def library_size(apk):
+    with ZipFile(apk) as archive:
+        entries = [entry for entry in archive.infolist() if entry.filename.startswith("lib/")]
+    if other := {entry.filename.split("/")[1] for entry in entries} - {"arm64-v8a"}:
+        raise ValueError(f"{apk} has libraries for {', '.join(sorted(other))}, only arm64-v8a is released")
+    return next((entry.file_size for entry in entries if entry.filename == LIBRARY), 0)
+
+
+def check_library(apk, previous):
+    # Gradle packages an APK without the library just as happily, and the app then opens
+    # to an empty list. A library half the size of the last one is not the real one either.
+    size, before = library_size(apk), library_size(previous)
+    if not size:
+        raise ValueError(f"Android APK is missing {LIBRARY}")
+    if size < before / 2:
+        raise ValueError(f"{LIBRARY} is only {size:,} bytes, the previous release has {before:,}")
+
+
 def check_android(args, expected, pin):
     tools = android_tools(args.android_sdk)
     badging = run(tools / "aapt2", "dump", "badging", args.apk)
@@ -90,6 +109,7 @@ def check_android(args, expected, pin):
         raise ValueError(f"Android APK has {package} {version} ({build}), expected app.shenzhen.messenger {expected[1]} ({expected[0]})")
     if "native-code: 'arm64-v8a'" not in badging.splitlines():
         raise ValueError("Android APK must target ARM64")
+    check_library(args.apk, args.previous_apk)
     signer = tools / "apksigner"
     if apk_signers(signer, args.apk) != apk_signers(signer, args.previous_apk):
         raise ValueError("Android APK signer differs from the previous release")

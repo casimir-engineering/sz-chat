@@ -337,6 +337,11 @@ void ChatWindow::State::openDeferredAlert() {
 	if (!openAlertThread(target)) deferredAlertThread = target;
 }
 
+static bool isTooLong(const QString &thread, const QString &text) {
+	if (thread.startsWith(u"channel:"_q)) return text.toUcs4().size() > 8000; // Characters, as in its message box.
+	return text.toUtf8().size() > (thread.startsWith(u"group:"_q) ? 4096 : 32768);
+}
+
 void ChatWindow::State::replyFromAlert(const QString &handle, const QString &text) {
 	if (text.trimmed().isEmpty()) return;
 	auto reply = Reply{ {}, text, token() };
@@ -351,7 +356,7 @@ void ChatWindow::State::replyFromAlert(const QString &handle, const QString &tex
 	const auto room = reply.thread.startsWith(u"group:");
 	const auto key = room ? reply.thread.mid(6) : reply.thread;
 	const auto row = room ? group(key) : contact(key);
-	if (!online || row.isEmpty() || flag(row, "blocked") || text.toUtf8().size() > (room ? 4096 : 32768)) {
+	if (!online || row.isEmpty() || flag(row, "blocked") || isTooLong(reply.thread, text)) {
 		keepReply(reply);
 		return;
 	}
@@ -391,7 +396,7 @@ void ChatWindow::State::keepReply(const Reply &reply) {
 	refreshList();
 	if (!online || !openAlertThread(reply.thread)) deferredAlertThread = reply.thread;
 	const auto name = str(row, "title");
-	const auto tooLong = reply.text.toUtf8().size() > (room ? 4096 : 32768);
+	const auto tooLong = isTooLong(reply.thread, reply.text);
 	notify(name.isEmpty() ? tr("Your reply wasn’t sent. It’s in the message box of the chat you were answering.")
 		: tooLong ? tr("Your reply to %1 is too long. It’s in the message box so you can shorten it.").arg(name)
 		: tr("Your reply to %1 wasn’t sent. It’s in the message box so you can try again.").arg(name));

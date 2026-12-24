@@ -161,6 +161,10 @@ impl SnapshotBuilder {
             false => self.strings.text_with("linked.recalled.in", &[("first", first)]),
         }
     }
+    /// Where a name would stand, for what somebody sent to the makers of the app.
+    pub fn linked_feedback(&self) -> String {
+        self.strings.text("linked.feedback")
+    }
     /// Who wrote it gave no name and no Friends ID.
     pub fn linked_no_name(&self) -> String {
         self.strings.text("linked.no_name")
