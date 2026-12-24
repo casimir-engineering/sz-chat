@@ -1,0 +1,2 @@
+# Compared and signed byte for byte: Git must not change the line ends, as it does on Windows.
+/stack/apps/pdf/portable/friends/** -text

@@ -64,7 +64,7 @@ private fun FolderRow(icon: Int, label: String, detail: String = "", enabled: Bo
     }
 }
 
-private suspend fun changePicture(context: android.content.Context, change: suspend () -> Unit) {
+internal suspend fun changePicture(context: android.content.Context, change: suspend () -> Unit) {
     try { change() }
     catch (_: kotlinx.coroutines.TimeoutCancellationException) { pictureNotice(context) }
     catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }

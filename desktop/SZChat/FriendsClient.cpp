@@ -19,6 +19,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 #endif
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -104,11 +107,32 @@ QString socketPath(const QString &profile) {
 }
 #endif
 
+#ifdef Q_OS_WIN
+// The helper writes the name of its pipe here once it listens (szfriends-helper, windows/ipc.rs).
+// Only a local pipe with the prefix of our own names is ever opened.
+QString pipeName(const QString &profile) {
+	auto file = QFile(profile + u"/ipc/helper.pipe"_q);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	const auto name = QString::fromUtf8(file.read(512)).trimmed();
+	const auto start = QStringLiteral("\\\\.\\pipe\\");
+	return (name.startsWith(start) && !name.mid(start.size()).contains(u'\\')) ? name : QString();
+}
+
+bool ourChild(qintptr descriptor, qint64 pid) {
+	auto server = ULONG();
+	return pid > 0
+		&& GetNamedPipeServerProcessId(reinterpret_cast<HANDLE>(descriptor), &server)
+		&& qint64(server) == pid;
+}
+#endif
+
 QJsonObject hello(bool calls) {
 	auto caps = QJsonArray{ "drop.files", "list.menu", "nearby.found",
 		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups", "groups.search", "mesh.relay",
 		"feedback.v1", "chats.linked" };
-#ifdef SZCHAT_MAC_UPDATES
+#if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
 	caps.append("szchat.updates");
 	caps.append("szchat.notifications");
 	caps.append("notifications.focus");
@@ -211,8 +235,40 @@ struct FriendsClient::Session final : QObject {
 		process.setStandardErrorFile(QProcess::nullDevice());
 		deadline.start(10000);
 		process.start(executable, QStringList());
+#elif defined(Q_OS_WIN)
+		const auto executable = QCoreApplication::applicationDirPath() + u"/szchat-helper.exe"_q;
+		if (!QFileInfo(executable).isFile()) {
+			return fail(tr("Part of SZ Chat is missing. Please install it again."));
+		}
+		// %LOCALAPPDATA%, which only this person can open and which never leaves the computer.
+		const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+#ifdef SZCHAT_LOCAL_ONLY
+		const auto state = base + u"/SZChat-Local/Friends"_q;
 #else
-		fail(tr("This build requires macOS or Linux."));
+		const auto state = base + u"/SZChat/Friends"_q;
+#endif
+		if (!QDir::isAbsolutePath(base) || !QDir().mkpath(state)) {
+			return fail(tr("Could not open a private SZ Chat profile."));
+		}
+		address = state;
+		// A name that an earlier helper left behind is not this one's.
+		QFile::remove(state + u"/ipc/helper.pipe"_q);
+		auto env = QProcessEnvironment::systemEnvironment();
+		for (const auto &name : env.keys()) {
+			if (name.startsWith("SZFRIENDS_", Qt::CaseInsensitive) || name.startsWith("FRIENDS_", Qt::CaseInsensitive)) {
+				env.remove(name);
+			}
+		}
+		env.insert(u"SZFRIENDS_STATE_DIR"_q, QDir::toNativeSeparators(state));
+		process.setProcessEnvironment(env);
+		process.setWorkingDirectory(state);
+		process.setStandardInputFile(QProcess::nullDevice());
+		process.setStandardOutputFile(QProcess::nullDevice());
+		process.setStandardErrorFile(QProcess::nullDevice());
+		deadline.start(20000);
+		process.start(executable, QStringList());
+#else
+		fail(tr("SZ Chat can’t run on this computer."));
 #endif
 	}
 
@@ -234,6 +290,18 @@ struct FriendsClient::Session final : QObject {
 		if (!greeted && !closing) {
 			QTimer::singleShot(40, this, &Session::poll);
 		}
+#elif defined(Q_OS_WIN)
+		if (closing || greeted) {
+			return;
+		}
+		if (socket.state() == QLocalSocket::UnconnectedState) {
+			if (const auto name = pipeName(address); !name.isEmpty()) {
+				socket.connectToServer(name);
+			}
+		}
+		if (!greeted && !closing) {
+			QTimer::singleShot(40, this, &Session::poll);
+		}
 #endif
 	}
 
@@ -241,7 +309,7 @@ struct FriendsClient::Session final : QObject {
 		if (closing) {
 			return;
 		}
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_UNIX) || defined(Q_OS_WIN)
 		if (!ourChild(socket.socketDescriptor(), process.processId())) {
 			return fail(tr("Another process is using the SZ Chat profile."));
 		}

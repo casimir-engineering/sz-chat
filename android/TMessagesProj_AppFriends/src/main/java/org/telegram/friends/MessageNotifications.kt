@@ -208,9 +208,10 @@ internal object MessageNotifications : NotificationPresenter {
         return PendingIntent.getBroadcast(context, 0, intent, flags)
     }
 
-    private fun avatar(context: Context, name: String): Bitmap {
-        val avatar = initialsAvatar(name)
+    private fun avatar(context: Context, name: String, picture: String): Bitmap {
         val size = (48 * context.resources.displayMetrics.density).toInt().coerceIn(48, 192)
+        if (picture.isNotEmpty()) roundPicture(picture, size)?.let { return it }
+        val avatar = initialsAvatar(name)
         return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { image ->
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             val canvas = Canvas(image)
@@ -242,11 +243,13 @@ internal object MessageNotifications : NotificationPresenter {
         val latest = batch.last()
         val revision = UUID.randomUUID().toString()
         // A group of a linked app is an ordinary conversation to the library.
-        val linkedGroup = isAppRef(latest.thread) && FriendsHost.list.value?.entries("rows")
-            ?.firstOrNull { it.string("conversation_id") == latest.thread }?.optBoolean("group") == true
+        val linked = if (!isAppRef(latest.thread)) null else FriendsHost.list.value?.entries("rows")
+            ?.firstOrNull { it.string("conversation_id") == latest.thread && it.optBoolean("group") }
+        val linkedGroup = linked != null
         val group = latest.kind == "group" || linkedGroup
         val messages = latest.kind in setOf("message", "file", "group")
-        val icon = avatar(context, latest.title)
+        val own = if (latest.kind == "group") GroupPictures.of(latest.thread.removePrefix("group:")) else linked?.optJSONObject("avatar")
+        val icon = avatar(context, latest.title, own?.takeIf { it.string("kind") == "image" }?.string("path").orEmpty())
         val count = (old?.number ?: 0) + batch.size
         val builder = base(context).setContentTitle(latest.title).setContentText(latest.body)
             .setLargeIcon(icon).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)

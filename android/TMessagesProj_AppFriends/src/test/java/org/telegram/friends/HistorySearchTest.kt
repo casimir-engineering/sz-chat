@@ -51,11 +51,11 @@ class HistorySearchTest {
         val jumps = mutableListOf<String>()
         val search = HistorySearch(scope, true) { jumps.add(it) }
         search.edit("gate")
-        search.fetch { page("h5", "h4", more = true).put("next_offset", 3) }
+        search.fetch(search.revision) { page("h5", "h4", more = true).put("next_offset", 3) }
         assertEquals("h5", jumps.single())
         search.select(1)
         search.more(next = true)
-        search.fetch {
+        search.fetch(search.revision) {
             assertEquals(3, it.getInt("offset"))
             page("h4", "h3")
         }
@@ -73,17 +73,17 @@ class HistorySearchTest {
     @Test fun obsoleteResponsesCannotJumpOrReplaceCurrentQuery() = runBlocking {
         val search = HistorySearch(scope, true) { fail("No valid match expected") }
         search.edit("first")
-        search.fetch {
+        search.fetch(search.revision) {
             search.edit("second")
             page("h1")
         }
         assertEquals("second", search.input)
         assertTrue(search.loading)
         assertTrue(search.hits.isEmpty())
-        search.fetch { error("offline") }
+        search.fetch(search.revision) { error("offline") }
         assertTrue(search.failed)
         search.more()
-        search.fetch { page() }
+        search.fetch(search.revision) { page() }
         assertFalse(search.failed)
         assertFalse(search.loading)
     }

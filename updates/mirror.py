@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from package_release import check_public_key, verified_manifest, fingerprint
-from protocol import EXTENSIONS, MAX_MANIFEST, MAX_ARTIFACT
+from protocol import EXTENSIONS, MAX_MANIFEST, MAX_ARTIFACT, OPTIONAL
 
 ROOT = "https://github.com/casimir-engineering/sz-chat/releases/"
 KEY = Path(__file__).with_name("release-public.pem")
@@ -54,7 +55,17 @@ def pull(root, key=KEY, download=fetch):
             prefix = "SZChat-" + platform
             manifest = prefix + ".json"
             asset = prefix + "." + suffix
-            download(manifest, stage / manifest, MAX_MANIFEST)
+            try:
+                download(manifest, stage / manifest, MAX_MANIFEST)
+            except HTTPError as error:
+                if error.code != 404 or platform not in OPTIONAL:
+                    raise
+                # What was released before stays. The other platforms go on.
+                if (root / "latest" / manifest).exists():
+                    shutil.copyfile(root / "latest" / manifest, stage / manifest)
+                    (stage / manifest).chmod(0o644)
+                print("Not in this release:", platform, flush=True)
+                continue
             release, _ = verified_manifest(stage / manifest, platform, key)
             build = release["build"]
             previous = root / "latest" / manifest

@@ -9,7 +9,7 @@ so=${FRIENDS_SO:-$friends/../build/friends/android/jniLibs/arm64-v8a/libszfriend
 # Cargo tracks changed Rust sources and protocol dependencies. A cached .so
 # alone is insufficient when Android and desktop are released together.
 if [[ -z "${FRIENDS_SO:-}" ]]; then
-  (cd "$friends/core-rs" && SZFRIENDS_FEEDBACK=1 tools/android-so.sh arm64-v8a)
+  (cd "$friends/core-rs" && SZFRIENDS_FEEDBACK=1 SZFRIENDS_TRANSLATE=1 tools/android-so.sh arm64-v8a)
 fi
 stage="$PWD/build/stage"
 mkdir -p "$stage"/{assets/friends-licenses,jniLibs/arm64-v8a}

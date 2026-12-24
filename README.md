@@ -1,11 +1,45 @@
 # SZ Chat
 
-[Download the latest preview](https://github.com/casimir-engineering/sz-chat/releases/latest) for Android ARM64 or Apple Silicon. SZ Chat uses SZ Friends for messaging, groups and calls. The clients use parts of Telegram’s open-source interface. Telegram accounts, servers and chat history are separate.
+[Download the latest preview](https://github.com/casimir-engineering/sz-chat/releases/latest) for Android ARM64, Apple Silicon or Windows. SZ Chat uses SZ Friends for messaging, groups and calls. The clients use parts of Telegram’s open-source interface. Telegram accounts, servers and chat history are separate.
 
 ## First installation
 
 - Android 10 or newer on ARM64 needs `SZChat-android-arm64.apk`. Open it and confirm Android’s installation prompt. This preview retains its local preview signing identity.
 - Apple Silicon with macOS 26 or newer needs `SZChat-macos-arm64.zip`. Extract the archive and move SZ Chat to Applications. The app is signed with Developer ID and notarized by Apple.
+- Windows 10 or 11 on a 64-bit PC needs `SZChat-windows-x64.exe`. See [Windows](#windows).
+
+## Windows
+
+You need Windows 11, or Windows 10 version 1809 or newer, on a 64-bit PC with an Intel or AMD processor. PCs with an ARM processor haven’t been tried.
+
+**Install**
+
+1. Download `SZChat-windows-x64.exe` from the [latest release](https://github.com/casimir-engineering/sz-chat/releases/latest).
+2. Check that it is the published file. Open PowerShell and enter:
+
+   ~~~powershell
+   Get-FileHash "$HOME\Downloads\SZChat-windows-x64.exe"
+   ~~~
+
+   The result must be the SHA-256 that the release page shows beside the file. Capital and small letters don’t matter. If it differs, delete the file and don’t open it.
+3. Open the file. This preview’s installer has no publisher certificate, so Windows can’t say who made it and may show **Windows protected your PC**. If the SHA-256 was the same, choose **More info**, then **Run anyway**. Your browser may ask about the download for the same reason.
+4. Choose **Install**. SZ Chat is installed for your Windows account. You don’t need an administrator.
+
+If Windows offers no **Run anyway**, this preview can’t be installed on that PC.
+
+If Windows asks whether SZ Chat may use the network, allow **private networks**. Devices in the same network then connect directly. Without it, your chats still work over the internet.
+
+**Update**
+
+Open **My profile → Check for updates**. When the update is downloaded, choose **Restart to update**. SZ Chat closes, installs it and opens again. Your chats and unsent text stay.
+
+**Uninstall**
+
+Open Windows **Settings → Apps**, find SZ Chat and choose **Uninstall**. Your profile and chats stay on the PC and are there again if you install SZ Chat later. To delete them too, delete the folder `%LOCALAPPDATA%\SZChat` afterwards. If this PC is your only device, that can’t be undone.
+
+**Not on Windows yet**
+
+Video and screen sharing in calls, Bluetooth connections, **Text & QR** in photos and scanning with the camera. To use a QR code, choose or paste a picture of it. A link in a card that belongs to another app can’t be opened.
 
 ## iPhone builds
 
@@ -17,7 +51,7 @@ On Android and iOS, tap a chat title for **Contact info**. Back returns to the c
 
 In private chats you can react to a message, edit your own or delete it for everyone. These appear once every device of your friend, and each of yours, has a version that knows them. A file your friend has already saved stays with them.
 
-To use the profile from your phone on a Mac, choose **Use my existing profile** on the Mac, enter your Friends ID and approve the Mac on your phone. **My profile → Devices** on the Mac links, renames and removes devices.
+To use the profile from your phone on a Mac, choose **Use my existing profile** on the Mac, enter your Friends ID and approve the Mac on your phone. **My profile → Devices** on the Mac links, renames and removes devices. The steps on a Windows PC are the same.
 
 Android 31 and Mac 33 can send adaptive camera video on a direct Bluetooth connection. Tap **Start video** during an answered call. Incoming video opens automatically in a visible call. **Hide** stops automatic viewing. Each person controls their own camera. Speech takes priority, so the picture can slow down, pause or resume as capacity changes.
 
@@ -63,6 +97,12 @@ A code works once, for 10 minutes. One scan covers every device that uses the sa
 
 An [authorized adapter](plugins/README.md#build-an-api-adapter) can import available history with original message times using `message_timestamp_ms`. The separate [Android notification listener](plugins/android-source/README.md) runs on a dedicated unlocked emulator. It can optionally import recent messages from active notifications within the past 24 hours. Previews can be missing or shortened. Replies require a separate opt-in and a matching live Android Reply action. The source and bridge host can read the content.
 
+## Paste pictures
+
+On Android, copy a picture and choose **Paste** in the message field, or insert one from your keyboard. It waits above the field until you send it. This works in every chat that takes photos, but not yet in groups you create in SZ Chat.
+
+Your keyboard may learn from what you type. If you don’t want that on Android, turn on **Settings → Privacy → Keyboard doesn’t learn from what I type**. Some keyboards then don’t offer voice typing.
+
 ## Feedback
 
 Tap the small tab at the edge of the screen, or the speech bubble on Mac, also over an open menu, a dialog or a call, to tell the people who make SZ Chat what went wrong or what you would like. You see the picture of your screen before it is sent. Messages, names, pictures and typed text are covered in it, unless you turn off **Hide messages and names**. You can leave the picture out. Your name and Friends ID are only sent if you choose **You can answer me**.
@@ -70,6 +110,8 @@ Tap the small tab at the edge of the screen, or the speech bubble on Mac, also o
 Feedback is encrypted on your device. Only people with the channel’s code can read it, not the relay that stores it. To read the channel, scan its code with **Scan QR code**: feedback then appears in your chats.
 
 You can also write in the channel: answer a message, add a photo, and delete what you wrote. Everyone with the channel’s code can read it. The person who sent the feedback can’t see answers there, unless they have the code too. Mark an entry as done, with a few words if you like, and use **Open** to see only what is left.
+
+On Android, **Use a screenshot instead** sends a picture you took yourself, for example of your keyboard or a notification. Nothing in it is covered, so we can read everything it shows.
 
 To hide the tab, turn off **Settings → Feedback button**. **Settings → Send feedback** always works.
 
@@ -101,11 +143,11 @@ Android 30 and Mac 32 support two configured HTTPS mirrors for signed updates. S
 
 Android 29 and Mac 31 only check GitHub. If that service is blocked, install a newer signed package manually once. Earlier previews also need a manual upgrade. Keep the existing app data and use the same signing identity.
 
-Open **Settings → App updates** on Android or **My profile → Check for updates** on Mac. The apps check daily and when a connected Friends peer advertises a newer build. Android can schedule downloads in the background and lets you turn off **Auto-download**. The Mac checks while running and catches up on wake or launch. Choose when to install.
+Open **Settings → App updates** on Android or **My profile → Check for updates** on Mac and Windows. The apps check daily and when a connected Friends peer advertises a newer build. Android can schedule downloads in the background and lets you turn off **Auto-download**. The Mac checks while running and catches up on wake or launch. Choose when to install.
 
 ## Read a photo
 
-Open a received photo and choose **Text & QR**. Recognition runs on the device. The bundled Android text model is English. Select a passage or use the copy button for the text or an individual QR code. Links stay closed. Review any copied text before using it.
+On Android, iPhone and Mac, open a received photo and choose **Text & QR**. Recognition runs on the device. The bundled Android text model is English. Select a passage or use the copy button for the text or an individual QR code. Links stay closed. Review any copied text before using it.
 
 ## Notifications
 
@@ -113,6 +155,7 @@ Allow notifications after opening the app. On Android and Mac, direct messages a
 
 - On Android, messages, files and calls arrive while the app is closed and after the phone restarts. To silence them, turn off **Settings → Notifications and sounds → Show notifications**. Full-screen access lets the app present call controls on a locked phone. On phones without Google Play services, allow SZ Chat to keep working while the phone sleeps when it asks. To hide its standing notification, open **Connection status** on the same page and turn off just that channel in Android settings. This leaves message and call alerts on. After **Force stop** in Android settings, open SZ Chat once to receive anything again.
 - On iOS, alerts hide names and message contents. CallKit can ring while the app is connected. Development builds can enable wakeups for messages and direct calls with APNs provisioning and a compatible Friends host. Whole-screen sharing requires a signed ReplayKit extension and shared App Group. Without these capabilities, the app uses local alerts and shares only SZ Chat. See [iOS setup and device checks](ios/Friends/README.md).
+- On Windows, closing the window keeps SZ Chat running next to the clock, and messages still arrive. Right-click its icon there and choose **Quit SZ Chat** to stop. To have it running after you start your PC, turn on **My profile → Open SZ Chat when I sign in to Windows**.
 - On Mac, closing the window keeps SZ Chat running. Quitting stops incoming alerts. Choose **Answer** or **Decline** on a call notification. Clicking the banner opens the call panel without answering.
 
 This developer preview has incomplete Telegram feature coverage and has not been independently audited. Use test accounts. Calls connect directly when they can and through a relay when nothing else works. They stay end-to-end encrypted. Both people need a current version for that. Network conditions and operating system background limits can affect connectivity.
@@ -124,6 +167,7 @@ This repository contains the client build inputs, the changed Friends implementa
 - [Android prerequisites and tests](android/TMessagesProj_AppFriends/README.md). From the repository root run `./android/TMessagesProj_AppFriends/build.sh :assemblePreview :testDebugUnitTest` and `./android/TMessagesProj_AppFriends/verify-preview.sh`.
 - [iOS prerequisites and simulator tests](ios/Friends/README.md). Run `cd ios/Friends && ./build.sh` for the simulator. For a locally signed development build use `python3 -B device.py` from that directory.
 - [Mac prerequisites and tests](desktop/SZChat/README.md). Run `./desktop/SZChat/build.sh` with a Developer ID Application identity or `SZCHAT_LOCAL_ONLY=1 ./desktop/SZChat/build.sh` for a local test build.
+- Windows builds run on GitHub: see the [Windows workflow](.github/workflows/windows.yml) for the steps, with Qt 6.8.3, Visual Studio 2022, Rust and Inno Setup 6.
 - [Release verification and emulator tests](updates/README.md). The public verification key is in [release-public.pem](updates/release-public.pem). Private signing keys are excluded.
 
 The iOS client uses the bubble renderer from [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS). The Android and desktop clients include modified source and UI resources from [Telegram Android](https://github.com/DrKLO/Telegram) and [Telegram Desktop](https://github.com/telegramdesktop/tdesktop). See [Android license](android/LICENSE), [desktop license](desktop/LICENSE), [desktop notices](desktop/LEGAL), [Friends license](stack/apps/pdf/portable/friends/LICENSE) and [Friends notices](stack/apps/pdf/portable/friends/NOTICE). Third-party components retain their respective terms.

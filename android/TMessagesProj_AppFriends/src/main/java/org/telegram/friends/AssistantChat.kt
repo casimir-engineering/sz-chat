@@ -26,6 +26,32 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+/** Takes an OpenRouter key: no suggestions, no autofill, nothing saved with the screen. */
+@Composable
+internal fun SecretField(secret: String, change: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val changed by rememberUpdatedState(change)
+    AndroidView(factory = { context ->
+        EditText(context).apply {
+            isSaveEnabled = false
+            isSaveFromParentEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            if (android.os.Build.VERSION.SDK_INT >= 30) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
+            setSingleLine(true)
+            hint = "OpenRouter API key"
+            setText(secret)
+            setSelection(secret.length)
+            doAfterTextChanged { changed(it.toString()) }
+        }
+    }, update = {
+        it.setTextColor(colors.onSurface.toArgb())
+        it.setHintTextColor(colors.onSurfaceVariant.toArgb())
+    }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp))
+}
+
 @Composable
 private fun AssistantSettings(session: AssistantSession, agent: Agent, agents: () -> Unit, close: () -> Unit) {
     var secret by remember { mutableStateOf(session.secret) }
@@ -37,25 +63,7 @@ private fun AssistantSettings(session: AssistantSession, agent: Agent, agents: (
             TextButton(agents) { Text("Manage agents and models") }
             Text("Your key stays in memory for this session. Requests may use paid credits.",
                 Modifier.padding(vertical = 8.dp), color = colors.onSurfaceVariant)
-            AndroidView(factory = { context ->
-                EditText(context).apply {
-                    isSaveEnabled = false
-                    isSaveFromParentEnabled = false
-                    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-                    if (android.os.Build.VERSION.SDK_INT >= 30) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                    setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
-                    setSingleLine(true)
-                    hint = "OpenRouter API key"
-                    setText(secret)
-                    setSelection(secret.length)
-                    doAfterTextChanged { secret = it.toString() }
-                }
-            }, update = {
-                it.setTextColor(colors.onSurface.toArgb())
-                it.setHintTextColor(colors.onSurfaceVariant.toArgb())
-            }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp))
+            SecretField(secret) { secret = it }
             if (session.secret.isNotEmpty()) TextButton({ session.secret = ""; close() }) { Text("Forget key") }
             if (session.turns.isNotEmpty()) TextButton({ session.clear(); close() }) { Text("Clear assistant chat") }
         }

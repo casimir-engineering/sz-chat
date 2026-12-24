@@ -54,7 +54,7 @@ internal fun photoWithin(photo: File, target: File, limit: Long): File {
     error("This photo is too large.")
 }
 
-private fun jpeg(photo: File, target: File, side: Int) {
+internal fun jpeg(photo: File, target: File, side: Int) {
     val picture = if (photo.extension.lowercase() in videoForms) frame(photo) else ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo)) { decoder, info, _ ->
         val longest = maxOf(info.size.width, info.size.height)
         require(longest in 1..32768)

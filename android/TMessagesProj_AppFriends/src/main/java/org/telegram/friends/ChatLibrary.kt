@@ -84,14 +84,12 @@ internal data class ChatIndex(
 }
 
 // The Android Keystore owns the non-exportable key. Bind each blob to its Friends account.
-internal class ChatVault(context: Context, account: String) {
-    private val scope = "szchat.index.1/$account".toByteArray()
-    private val root = context.noBackupFilesDir
+internal class SealedFile(context: Context, private val alias: String, folder: String, bound: String) {
+    private val scope = bound.toByteArray()
     private val name = MessageDigest.getInstance("SHA-256").digest(scope).joinToString("") { "%02x".format(it) }
-    internal val path = File(root, "ChatIndex/$name")
+    val path = File(context.noBackupFilesDir, "$folder/$name")
     private val file = AtomicFile(path)
     private val key: SecretKey by lazy {
-        val alias = "szchat.index.1"
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         store.getKey(alias, null) as? SecretKey ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -100,21 +98,21 @@ internal class ChatVault(context: Context, account: String) {
             generateKey()
         }
     }
-    fun read(): ChatIndex {
-        if (!path.exists()) return ChatIndex()
+    fun read(): ByteArray? {
+        if (!path.exists()) return null
         val bytes = file.readFully()
         require(bytes.size >= 28)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
         cipher.updateAAD(scope)
-        return ChatIndex.decode(cipher.doFinal(bytes, 12, bytes.size - 12), File(root, "Friends/Outgoing"))
+        return cipher.doFinal(bytes, 12, bytes.size - 12)
     }
-    fun write(state: ChatIndex) {
-        if (state == ChatIndex()) { file.delete(); return }
+    fun delete() = file.delete()
+    fun write(plain: ByteArray) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
         cipher.updateAAD(scope)
-        val bytes = cipher.doFinal(state.encode())
+        val bytes = cipher.doFinal(plain)
         require(cipher.iv.size == 12)
         val output = file.startWrite()
         try {
@@ -126,6 +124,14 @@ internal class ChatVault(context: Context, account: String) {
             throw failure
         }
     }
+}
+
+internal class ChatVault(context: Context, account: String) {
+    private val outgoing = File(context.noBackupFilesDir, "Friends/Outgoing")
+    private val file = SealedFile(context, "szchat.index.1", "ChatIndex", "szchat.index.1/$account")
+    internal val path = file.path
+    fun read() = file.read()?.let { ChatIndex.decode(it, outgoing) } ?: ChatIndex()
+    fun write(state: ChatIndex) = if (state == ChatIndex()) file.delete() else file.write(state.encode())
 }
 
 // A single writer orders changes across navigation and activity recreation. Coalesce typing bursts.

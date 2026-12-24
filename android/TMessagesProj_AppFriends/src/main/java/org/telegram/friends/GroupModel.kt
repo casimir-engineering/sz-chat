@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val GROUP_BYTES = 4096
+internal const val GROUP_UPDATE_NOTICE = "Works again once everyone has updated SZ Chat."
+// From libraries whose groups live on one device of each member.
 internal const val GROUP_DEVICE_LIMIT = "People who use their account on more than one device can’t join."
 internal const val GROUP_DEVICE_NOTICE = "This group works only if everyone uses one device. " +
     "If you linked another device, remove it in Settings > Devices. Otherwise, ask the other members to."
@@ -40,7 +42,14 @@ internal fun groupMessage(id: String, draft: Draft): JSONObject {
     return JSONObject().put("group_id", id).put("text", draft.text).put("client_token", draft.token)
 }
 
-internal fun groupUnavailable(data: JSONObject?) = data?.string("unavailable_reason") == "group_single_device"
+internal fun groupUnavailable(data: JSONObject?) = groupNotice(data) != null
+
+/** Why nothing can be sent in the group now, for its members. */
+internal fun groupNotice(data: JSONObject?) = when (data?.string("unavailable_reason")) {
+    "group_needs_update" -> GROUP_UPDATE_NOTICE
+    "group_single_device" -> GROUP_DEVICE_NOTICE
+    else -> null
+}
 
 internal fun distributed(data: JSONObject?) = data?.string("distribution") == "owner"
 
@@ -82,8 +91,9 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
         val preview = if (state == "active") group.string("preview") else ""
         rows.put(JSONObject().put("conversation_id", groupKey(id)).put("kind", "group")
             .put("group_id", id).put("group_state", state).put("title", group.string("title"))
-            .put("subtitle", if (groupUnavailable(group)) GROUP_DEVICE_NOTICE else preview.ifBlank { groupState(group) })
+            .put("subtitle", groupNotice(group) ?: preview.ifBlank { groupState(group) })
             .put("latest_history_id", group.string("latest_history_id"))
+            .putOpt("avatar", group.optJSONObject("avatar"))
             .put("unread_count", unread).put("unread", state == "invited" || unread > 0)
             .put("timestamp_ms", group.optLong("updated_at") * 1000).put("time_label", groupTime(group.optLong("updated_at"))))
     }
@@ -118,6 +128,7 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
             .put("status", JSONObject().put("label", status))
             .put("time_label", groupTime(row.optLong("sent_at")))
             .put("edited", row.optBoolean("edited")).putOpt("reactions", row.optJSONArray("reactions"))
+            .putOpt("translation", row.optJSONObject("translation"))
             .apply {
                 if (event) put("label", row.string("label"))
                 // They name the message by its local handle.

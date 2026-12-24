@@ -107,7 +107,10 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
 }
 
 /** One feedback being written. */
-internal class FeedbackDraft(val picture: FeedbackPicture?, val screen: String, val owner: Class<*>)
+internal class FeedbackDraft(val picture: FeedbackPicture?, val screen: String, val owner: Class<*>) {
+    /** A screenshot the person chose instead. It can show what the app can't draw, and nothing in it is covered. */
+    var own by mutableStateOf<Bitmap?>(null)
+}
 
 internal object Feedback {
     /** The library can take feedback. */

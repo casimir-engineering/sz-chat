@@ -36,7 +36,12 @@ QWidget *ChatUi::sharedCard(const QJsonObject &item, int width, std::function<vo
 	const auto card = obj(item, "card");
 	const auto url = str(card, "url");
 	const auto app = obj(card, "open");
+#ifdef Q_OS_MACOS
 	const auto direct = !str(app, "url").isEmpty();
+#else
+	// Nothing here opens a link in another app, so nothing offers it.
+	const auto direct = false;
+#endif
 	const auto state = str(card, "state");
 	const auto ask = url.isEmpty() && !direct && state != u"asking" ? offered(item, u"resolve_card"_q) : QJsonObject();
 	const auto root = panel(u"sharedCard"_q);

@@ -1,5 +1,8 @@
 #include "ChatRows.h"
 #include "ChatWindowState.h"
+#ifdef Q_OS_WIN
+#include "WinFiles.h"
+#endif
 
 #include <QtCore/QUrl>
 #include <QtGui/QClipboard>
@@ -355,6 +358,14 @@ void ChatWindow::State::addControl(const QJsonObject &data) {
 				if (!returningFromSettings) notify(tr("Couldn’t open System Settings."));
 			}), 0, Qt::AlignLeft);
 		}
+#elif defined(Q_OS_WIN)
+	} else if (command == u"open_settings") {
+		const auto action = obj(data, "action");
+		const auto target = str(action, "settings_target");
+		layout->addWidget(control(command, str(action, "label"), [=, this] {
+			if (!adding.open || !WinFiles::openSettings(w, target)) return;
+			if (target == u"firewall_allow") send(u"activate"_q, {});
+		}), 0, Qt::AlignLeft);
 #endif
 	}
 	if (!layout->count()) delete controlBox;

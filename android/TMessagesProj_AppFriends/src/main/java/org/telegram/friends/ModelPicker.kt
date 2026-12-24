@@ -110,7 +110,7 @@ internal object Models {
 }
 
 @Composable
-internal fun ModelPicker(current: String, close: () -> Unit, choose: (String) -> Unit) {
+internal fun ModelPicker(current: String, close: () -> Unit, typed: Boolean = true, choose: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
@@ -133,7 +133,7 @@ internal fun ModelPicker(current: String, close: () -> Unit, choose: (String) ->
         Column {
             when {
                 failed -> Column {
-                    Text("Couldn’t load the models. You can still type a name.",
+                    Text(if (typed) "Couldn’t load the models. You can still type a name." else "Couldn’t load the models.",
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error)
                     TextButton({ scope.launch { load() } }) { Text("Retry") }
                 }

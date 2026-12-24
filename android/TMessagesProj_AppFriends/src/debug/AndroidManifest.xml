@@ -1,5 +1,6 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <!-- For the stand-ins on the Mac, which have no certificate. -->
+    <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic">
         <!-- Isolated emulator fixture. Only a privileged shell may send it records. -->
         <receiver android:name=".InteropReceiver" android:exported="true" android:permission="android.permission.DUMP" />
     </application>

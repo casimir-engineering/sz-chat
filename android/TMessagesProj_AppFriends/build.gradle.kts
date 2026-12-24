@@ -52,7 +52,7 @@ val uiSources by tasks.registering(Sync::class) {
                 "msg_calls", "msg_endcall", "msg_voice_muted", "msg_voice_unmuted",
                 "msg_call_speaker", "msg_call_earpiece", "msg_gallery", "msg_location", "msg_groups", "msg_groups_create",
                 "msg_addphoto", "msg_link", "msg_qrcode", "msg_notifications", "msg_newphone", "msg_filled_storageusage", "msg_info",
-                "msg_folders", "msg_addfolder", "msg_removefolder", "msg_bot", "msg_check_s", "chats_undo", "msg_copy", "msg_select", "msg_openin", "msg_saved")) {
+                "msg_folders", "msg_addfolder", "msg_removefolder", "msg_bot", "msg_check_s", "chats_undo", "msg_copy", "msg_select", "msg_openin", "msg_saved", "msg_translate", "msg_permissions")) {
             include("res/drawable-*/$icon.webp")
         }
     }
@@ -75,13 +75,21 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 41
+        versionCode = 42
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")
         buildConfigField("String", "UPDATE_KEY", "\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw6/tX30nugT2QETh/Yifwnl21pIq8ots/CIJ135mHIR0J9jir6B1Ud4p3UdeNk9yKJKCLh2iLnAvJ7aVxa6sSw==\"")
+        buildConfigField("String", "OPENROUTER", "\"https://openrouter.ai/api/v1/chat/completions\"")
         versionName = "0.5-dev"
         ndk { abiFilters += "arm64-v8a" }
+    }
+    // A stand-in on the Mac for trying what needs a key. Only the debug build can have one.
+    buildTypes.getByName("debug") {
+        providers.gradleProperty("szOpenRouterTest").orNull?.let { address ->
+            require(address.matches(Regex("""http://10[.]0[.]2[.]2:[0-9]{1,5}/chat""")))
+            buildConfigField("String", "OPENROUTER", "\"$address\"")
+        }
     }
     buildTypes.create("preview") {
         initWith(buildTypes.getByName("release"))

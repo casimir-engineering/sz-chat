@@ -1,0 +1,46 @@
+# What only the Windows client has. Included by CMakeLists.txt.
+include(FetchContent)
+
+# Used only to try out an update with a key and a server of one's own: never in a release.
+set(SZCHAT_TEST_BUILD "" CACHE STRING "Build number of a trial build")
+set(SZCHAT_TEST_UPDATES "" CACHE STRING "Definitions for a trial of the updater")
+if(SZCHAT_TEST_BUILD)
+    set(SZCHAT_BUILD "${SZCHAT_TEST_BUILD}")
+endif()
+
+add_compile_options(/utf-8 /Zc:preprocessor)
+add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_compile_options(SZChatWidgets PUBLIC /utf-8 /Zc:preprocessor)
+target_compile_definitions(SZChatWidgets PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+
+# Reads QR codes. Version 3.2.2.
+set(ZXING_READERS ON CACHE BOOL "" FORCE)
+set(ZXING_WRITERS OFF CACHE STRING "" FORCE)
+set(ZXING_C_API OFF CACHE BOOL "" FORCE)
+set(ZXING_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF)
+FetchContent_Declare(zxing GIT_REPOSITORY https://github.com/zxing-cpp/zxing-cpp.git
+    GIT_TAG 16f1d281f280700abb73ea14b16f6af197a98a09 GIT_SUBMODULES "" EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(zxing)
+
+target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinScan.cpp)
+target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing
+    user32 shell32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
+    propsys mfuuid wmcodecdspuuid dmoguids strmiids)
+set_source_files_properties(ChatFeedback.cpp PROPERTIES COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD}")
+if(NOT SZCHAT_LOCAL_ONLY)
+    target_sources(SZChatWidgets PRIVATE WinUpdate.cpp)
+    target_compile_definitions(SZChatWidgets PUBLIC SZCHAT_WIN_UPDATES=1)
+    set_source_files_properties(WinUpdate.cpp PROPERTIES
+        COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD};${SZCHAT_TEST_UPDATES}")
+endif()
+
+function(szchat_windows_app target)
+    enable_language(RC)
+    string(REPLACE "." "," numbers "${PROJECT_VERSION}")
+    configure_file(windows/app.rc.in "${CMAKE_CURRENT_BINARY_DIR}/app.rc" @ONLY)
+    target_sources(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app.rc" windows/app.manifest)
+    set_target_properties(${target} PROPERTIES
+        WIN32_EXECUTABLE ON
+        OUTPUT_NAME "SZ Chat")
+endfunction()

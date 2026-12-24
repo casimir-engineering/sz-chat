@@ -21,6 +21,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,9 +77,10 @@ private fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, l
             item {
                 Text(heading, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 Text(groupExplanation(data), Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 20.sp)
-                if (data.string("state") == "invited") Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 6.dp), fontSize = 14.sp)
                 if (guest) Text("Only the creator sees the full list.", Modifier.padding(top = 4.dp),
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = .78f), fontSize = 14.sp)
+                if (data.string("state") == "invited" && groupsOnOneDevice()) Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 6.dp), fontSize = 14.sp)
+                TranslateChat(data.string("group_id"), data.optJSONObject("translate"), Modifier.padding(vertical = 10.dp))
                 ListSearch(filter, if (more) maxOf(data.optInt("member_count"), first.size + extra.size) else first.size + extra.size,
                     Modifier.padding(vertical = 6.dp), "Search members") { filter = it }
                 if (rows.isEmpty() && filter.isNotBlank() && (!more || failed)) NothingFound()
@@ -96,6 +98,52 @@ private fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, l
             }
         }
     }
+}
+
+/** The group's picture and name. Its creator can change both here. */
+@Composable
+private fun GroupTitle(data: JSONObject, title: String, changeable: Set<String>, choose: () -> Unit, remove: () -> Unit, rename: () -> Unit) {
+    val picture = data.optJSONObject("avatar")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val shown: @Composable () -> Unit = {
+            ChatAvatar(remember(picture?.toString()) { JSONObject().put("kind", "group").putOpt("avatar", picture) }, 52.dp)
+        }
+        if ("picture" in changeable) ChangeablePicture(picture != null, "Remove picture", true, choose, remove, shown)
+        else if (picture != null) shown()
+        Column(Modifier.weight(1f)) {
+            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if ("rename" in changeable) Text("Rename group", Modifier.clickable(role = Role.Button, onClick = rename).padding(vertical = 6.dp),
+                color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+private fun RenameGroup(old: String, close: () -> Unit, save: suspend (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var value by remember { mutableStateOf(old) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val valid = validGroupTitle(value)
+    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Rename group") },
+        text = {
+            Column {
+                OutlinedTextField(value, { value = it.take(250) }, Modifier.fillMaxWidth(), label = { Text("Group name") },
+                    singleLine = true, enabled = !busy, isError = value.isNotEmpty() && !valid)
+                if (failed) Text("Couldn’t rename the group. Try again.", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("Cancel") } },
+        confirmButton = { TextButton(enabled = valid && !busy && value.trim() != old, onClick = {
+            busy = true
+            failed = false
+            scope.launch {
+                try { save(value.trim()); close() }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { failed = true }
+                finally { busy = false }
+            }
+        }) { Text("Save") } })
 }
 
 @Composable
@@ -134,6 +182,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val send = loaded && canSendGroup(data)
     val title = summary?.string("title").orEmpty().ifBlank { "Group" }
     var members by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     var decline by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var forward by remember { mutableStateOf<List<Forwarded>?>(null) }
@@ -175,6 +224,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val search = rememberHistorySearch((feed as? GroupFeed)?.account.orEmpty(), HistoryScope(group = id),
         available, extended = available, query = { checkNotNull(feed).search(it) }) { feed?.seek(it) }
     val away = followMessages(list, history, sent, data?.string("highlight_item_id").orEmpty())
+    TranslateVisible(id, list, history, data?.optJSONObject("translate"))
     val target = groupReadTarget(data, history.firstOrNull())
     val focused = LocalWindowInfo.current.isWindowFocused
     val owner = LocalLifecycleOwner.current
@@ -220,8 +270,9 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                 TelegramButton(R.drawable.msg_groups, if (distributed(data)) "Group details" else "Group members", enabled = data != null) { members = true }
             }
         }
-        if (groupUnavailable(summary)) Text(GROUP_DEVICE_NOTICE,
-            Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        groupNotice(summary)?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
             ChatPattern()
             when {
@@ -246,6 +297,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                     ({ showPerson(PersonRef("group:$id", member, item.string("sender"), null)) })
                                 },
                                 onForward = { forward = listOf(it) },
+                                extra = tooLongToTranslate(item, data?.optJSONObject("translate")),
+                                onTranslate = { Translation.retry(id, item.string("item_id")) },
                                 onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
                                     change("react", item.string("item_id"), JSONObject().put("emoji", emoji), "Couldn’t react. Try again.")
                                 },
@@ -286,9 +339,14 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         if (search.visible) SearchControls(search)
         else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed) { error = it }
     }
-    if (members && data != null) AlertDialog(onDismissRequest = { members = false }, title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+    val choosePicture = rememberPicturePicker { checkNotNull(feed).changeGroup(JSONObject().put("picture", it)) }
+    if (members && data != null) AlertDialog(onDismissRequest = { members = false },
+        title = { GroupTitle(data, title, feed.changeable, choosePicture, {
+            scope.launch { changePicture(context) { feed.changeGroup(JSONObject().put("picture", JSONObject().put("kind", "none"))) } }
+        }) { renaming = true } },
         text = { GroupRoster(data, feed, groupSummary(data)) { members = false } },
         confirmButton = { TextButton(onClick = { members = false }) { Text("Done") } })
+    if (renaming && feed != null) RenameGroup(title, { renaming = false }) { feed.changeGroup(JSONObject().put("title", it)) }
     if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },
         confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },
         dismissButton = { TextButton(onClick = { decline = false }) { Text("Cancel") } })

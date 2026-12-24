@@ -196,11 +196,11 @@ impl Response {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 static DESKTOP_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Dedicated desktop processes without OS notifications opt out before opening a store, including after resets.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) fn disable_desktop_notifications() {
     DESKTOP_SILENT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -208,7 +208,7 @@ pub(crate) fn disable_desktop_notifications() {
 /// The notifier this desktop posts with: the test home's sink, Windows toasts, freedesktop notifications on Linux, the
 /// notification centre on macOS (for a bundled helper); None elsewhere (a phone's host installs its own, `Service::install_notifier`).
 pub fn platform_notifier(state_dir: &Path, test_home: bool, responder: Responder) -> Option<Arc<dyn Notifier>> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if DESKTOP_SILENT.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }

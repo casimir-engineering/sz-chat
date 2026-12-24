@@ -165,7 +165,7 @@ internal fun GroupPicker(
             item {
                 Text(if (direct) "Everyone sees the list and must be friends. Once all accept, you can go offline."
                     else "Your friends can join independently. Your device forwards messages while online. Members see who wrote each message. No past messages are shared.")
-                Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 8.dp))
+                if (groupsOnOneDevice()) Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 8.dp))
                 Text("${ids.size} invitations".asLabel(), Modifier.padding(vertical = 12.dp),
                     color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
             }

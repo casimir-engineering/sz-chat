@@ -75,8 +75,8 @@ internal fun GroupAvatar(size: Dp) {
 /** The picture that any chat has. With [badge], also the icon of the app it comes from. */
 @Composable
 internal fun ChatAvatar(row: JSONObject, size: Dp, badge: Boolean = true) {
-    val group = row.string("kind") == "group" ||
-        row.optBoolean("group") && row.optJSONObject("avatar")?.string("kind") != "image"
+    val group = (row.string("kind") == "group" || row.optBoolean("group")) &&
+        row.optJSONObject("avatar")?.string("kind") != "image"
     val app = row.optJSONObject("app")
     Box(Modifier.size(size)) {
         if (group) GroupAvatar(size) else FriendsAvatar(row.optJSONObject("avatar"), size)

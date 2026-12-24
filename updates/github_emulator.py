@@ -109,6 +109,7 @@ class GitHubHandler(BaseHTTPRequestHandler):
         etag = f'"{Path(stream.name).parent.name}/{filename}"'
         headers = {
             "Content-Type": {"android-arm64": "application/vnd.android.package-archive", "macos-arm64": "application/zip",
+                             "windows-x64": "application/vnd.microsoft.portable-executable",
                              "ios-adhoc": "application/octet-stream"}[platform],
             "Cache-Control": "public, max-age=31536000, immutable, no-transform",
             "Accept-Ranges": "bytes",

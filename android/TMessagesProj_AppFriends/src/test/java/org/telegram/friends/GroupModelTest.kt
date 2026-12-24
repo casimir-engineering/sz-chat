@@ -20,14 +20,15 @@ class GroupModelTest {
         assertEquals("?", initialsAvatar(" ").getString("initials"))
     }
 
-    @Test fun singleDeviceRequirementExplainsSnapshotAndCommandFailure() {
+    @Test fun neededUpdateExplainsSnapshotAndCommandFailure() {
         val item = JSONObject().put("group_id", gid).put("state", "unavailable")
-            .put("unavailable_reason", "group_single_device").put("can_send", true)
+            .put("unavailable_reason", "group_needs_update").put("can_send", true)
         val data = JSONObject().put("groups", JSONArray().put(item))
         assertFalse(canSendGroup(item))
         assertTrue(groupUnavailable(item))
-        assertEquals(GROUP_DEVICE_NOTICE, inboxWithGroups(inbox, data)?.entries("rows")?.first()?.string("subtitle"))
-        assertEquals(GROUP_DEVICE_NOTICE, groupFailure(app.shenzhen.friends.plugin.FriendsException("group_single_device")))
+        assertEquals(GROUP_UPDATE_NOTICE, inboxWithGroups(inbox, data)?.entries("rows")?.first()?.string("subtitle"))
+        assertEquals("Someone in this group needs to update SZ Chat first.",
+            groupFailure(app.shenzhen.friends.plugin.FriendsException("group_needs_update")))
     }
 
     @Test fun namesCountCodePointsAndExcludeControlCharacters() {

@@ -1,6 +1,6 @@
 #include "ChatWindowState.h"
 
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 
 #include "ChatImageScan.h"
 
@@ -228,6 +228,7 @@ void ChatWindow::State::scanCode(QByteArray dropped) {
 			}, Qt::QueuedConnection);
 		});
 	};
+#ifdef Q_OS_MACOS
 	const auto camera = std::make_shared<std::unique_ptr<ChatImageScan::Camera>>();
 	connect(popup, &QDialog::finished, popup, [=] { camera->reset(); });
 	const auto live = button(tr("Use camera"), u"scanCamera"_q);
@@ -250,6 +251,7 @@ void ChatWindow::State::scanCode(QByteArray dropped) {
 		});
 	});
 	choices->addWidget(live);
+#endif
 	const auto choose = button(tr("Choose picture…"), u"scanFile"_q);
 	connect(choose, &QPushButton::clicked, popup, [=] {
 		const auto path = QFileDialog::getOpenFileName(popup, tr("Choose picture"), {},

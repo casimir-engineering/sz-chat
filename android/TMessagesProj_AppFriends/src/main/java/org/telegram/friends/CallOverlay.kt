@@ -305,7 +305,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
             } else {
                 Text(if (group) "SZ Chat  ·  Encrypted group call" else "SZ Chat  ·  Encrypted call", color = Color.White.copy(.88f), fontSize = 15.sp)
                 Column(Modifier.padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    FriendsAvatar(peer?.takeUnless { group }?.optJSONObject("avatar") ?: remember(name) { initialsAvatar(name) }, 118.dp)
+                    FriendsAvatar((if (!group) peer?.optJSONObject("avatar") else if (locked) null else GroupPictures.of(call.key.peer)) ?: remember(name) { initialsAvatar(name) }, 118.dp)
                     Text(name, Modifier.padding(top = 18.dp), color = Color.White, fontSize = 29.sp, lineHeight = 35.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center)

@@ -2,6 +2,8 @@
 
 #ifdef Q_OS_MACOS
 #include "ChatImageScan.h"
+#elif defined(Q_OS_WIN)
+#include "WinFiles.h"
 #endif
 
 #include <QApplication>
@@ -117,6 +119,8 @@ QByteArray readPrivate(const QString &path, int limit) {
 	}
 	const auto bytes = input.read(limit + 1);
 	return (bytes.size() == info.st_size) ? bytes : QByteArray();
+#elif defined(Q_OS_WIN)
+	return WinFiles::readPrivate(path, limit);
 #else
 	return {};
 #endif
@@ -176,7 +180,13 @@ QImage native(const QByteArray &bytes, int side, bool checked = false) {
 	if (!canvas) return {};
 	return clear ? result : result.convertToFormat(QImage::Format_RGB32);
 }
+#elif defined(Q_OS_WIN)
+QImage native(const QByteArray &bytes, int side, bool checked = false) {
+	return WinFiles::decode(bytes, side, checked);
+}
+#endif
 
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 // WebP, and HEIC as phones make it. Qt has no reader for these in the app.
 bool nativeOnly(const QByteArray &bytes) {
 	if (bytes.startsWith("RIFF")) return bytes.mid(8, 4) == "WEBP";
@@ -186,7 +196,7 @@ bool nativeOnly(const QByteArray &bytes) {
 #endif
 
 QImage decode(QByteArray &bytes) {
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 	if (nativeOnly(bytes)) return native(bytes, 1600, true);
 #endif
 	const auto png = bytes.startsWith("\x89PNG\r\n\x1a\n");
@@ -478,7 +488,14 @@ QImage chosen(const QString &path, int side) {
 	if (const auto size = reader.size(); std::max(size.width(), size.height()) > side) {
 		reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio));
 	}
-	return reader.read();
+	auto result = reader.read();
+#ifdef Q_OS_WIN
+	if (result.isNull()) {
+		auto file = QFile(path);
+		if (file.open(QIODevice::ReadOnly)) result = native(file.readAll(), side);
+	}
+#endif
+	return result;
 #endif
 }
 
@@ -548,6 +565,8 @@ bool save(const QString &path, const QString &target) {
 	// As for any file that came from someone else, the Mac asks before running it.
 	const auto mark = QByteArray("0081;") + QByteArray::number(QDateTime::currentSecsSinceEpoch(), 16) + ";SZ Chat;";
 	setxattr(QFile::encodeName(target).constData(), "com.apple.quarantine", mark.constData(), size_t(mark.size()), 0, 0);
+#elif defined(Q_OS_WIN)
+	WinFiles::mark(target);
 #endif
 	return true;
 }

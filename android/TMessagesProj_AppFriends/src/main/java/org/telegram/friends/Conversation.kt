@@ -13,9 +13,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.widget.doAfterTextChanged
@@ -24,7 +27,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.telegram.ui.Components.EditTextSuggestionsFix
 
@@ -187,6 +192,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                     val list = androidx.compose.foundation.lazy.rememberLazyListState()
                     val target = display.string("highlight_item_id")
                     val away = followMessages(list, history, sent, target)
+                    TranslateVisible(id, list, history, data?.optJSONObject("translate"))
                     LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
                         contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { item ->
@@ -196,6 +202,8 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
+                                extra = tooLongToTranslate(item, data?.optJSONObject("translate")),
+                                onTranslate = { Translation.retry(id, item.string("item_id")) },
                                 onQuote = { anchor = it },
                                 onSender = item.string("sender_id").takeIf { linked && it.isNotBlank() }?.let { member ->
                                     ({ showPerson(PersonRef(id, member, item.string("sender"), item.optJSONObject("sender_avatar"))) })
@@ -289,6 +297,8 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     val overLimit = remember(draft.text) { tooLong(draft) }
     var editor by remember { mutableStateOf<EditText?>(null) }
     val attaches = features == null || "photo" in features || "file" in features
+    // Pictures being read that were pasted or came from the keyboard. Send waits for them.
+    var reading by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(draft.reply?.quote) {
         if (draft.reply != null) {
             editor?.let { field ->
@@ -327,13 +337,33 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         }
     }
     fun submit() {
-        if (!enabled || picking || draft.empty || (!sending && draft.pending.isNotEmpty()) ||
+        if (!enabled || picking || reading > 0 || draft.empty || (!sending && draft.pending.isNotEmpty()) ||
             tooLong(draft)) return
         draft = draft.submit()
         // Clear synchronously: text typed before the next composition belongs
         // to the next message, even on a slow send.
         editor?.replaceBody("")
         drain()
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    fun take(given: GivenPictures) {
+        report(null)
+        val much = when {
+            group != null || !attaches -> "Photos can’t be sent in this chat."
+            draft.files.size + given.uris.size <= most -> null
+            most == 1 -> "Send one photo at a time."
+            else -> "Attach up to 20 files at once."
+        }
+        if (much != null) return report(much)
+        reading++
+        scope.launch {
+            try {
+                val files = withContext(Dispatchers.IO) { keepPictures(context.applicationContext, given) }
+                draft = draft.withFiles(draft.files + files)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { report("Couldn’t read this picture.") }
+            finally { reading-- }
+        }
     }
     if (paused) {
         val first = draft.pending.first()
@@ -360,9 +390,17 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     }
     if (features != null && "mention" in features) MentionChoices(id, draft.body) { draft = draft.withBody(it) }
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
-    if (draft.files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp)) {
+    if (draft.files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         draft.files.forEach { file ->
-            InputChip(selected = true, enabled = enabled, onClick = { draft = draft.withFiles(draft.files - file) },
+            val shown = if (isPicture(file)) rememberPicture(file.path, 256) else null
+            val remove = { draft = draft.withFiles(draft.files - file) }
+            if (shown != null) Row(Modifier.padding(end = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                .background(colors.secondaryContainer).clickable(enabled, onClick = remove).semantics { contentDescription = "Remove photo" },
+                verticalAlignment = Alignment.CenterVertically) {
+                Image(shown, null, Modifier.size(52.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                Text("×", Modifier.padding(horizontal = 12.dp), color = colors.onSecondaryContainer, fontSize = 22.sp)
+            } else InputChip(selected = true, enabled = enabled, onClick = remove,
+                modifier = Modifier.padding(end = 6.dp).semantics { contentDescription = "Remove ${file.name}" },
                 label = { Text(file.name + "  ×") })
         }
     }
@@ -384,11 +422,11 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
                 }
             }
         }
-        MessageEditor(draftState, state.string("placeholder"), enabled) { editor = it }
+        MessageEditor(draftState, state.string("placeholder"), enabled, take = ::take) { editor = it }
         if (draft.empty && group == null && (features == null || "voice" in features)) VoiceRecorder(enabled && !picking && !sending && !paused,
             { file -> draft = draft.withFiles(listOf(file)) }, report)
         else TelegramButton(R.drawable.msg_send, state.string("send_label").ifBlank { "Send" },
-            enabled = enabled && !picking && !paused && !overLimit && !draft.empty, sendOnRelease = true, onClick = ::submit)
+            enabled = enabled && !picking && reading == 0 && !paused && !overLimit && !draft.empty, sendOnRelease = true, onClick = ::submit)
     }
 }
 
@@ -419,12 +457,13 @@ private fun MentionChoices(id: String, body: String, choose: (String) -> Unit) {
 
 @Composable
 internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder: String, enabled: Boolean,
-                                    memoryOnly: Boolean = false, editor: (EditText) -> Unit = {}) {
+                                    memoryOnly: Boolean = false, take: ((GivenPictures) -> Unit)? = null, editor: (EditText) -> Unit = {}) {
     var draft by draftState
     val colors = MaterialTheme.colorScheme
     val messageSize = LocalAppearance.current.textSize.sp
+    val forget = KeyboardPrivacy.of(androidx.compose.ui.platform.LocalContext.current).on
     AndroidView(factory = { context ->
-        EditText(context).apply {
+        MessageField(context).apply {
             background = null
             if (memoryOnly) {
                 isSaveEnabled = false
@@ -433,8 +472,7 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
             }
             gravity = Gravity.CENTER_VERTICAL
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
-                android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
             setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
             maxLines = 6
             addTextChangedListener(EditTextSuggestionsFix())
@@ -447,6 +485,8 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
         it.textSize = messageSize.value
         if (it.hint != placeholder) it.hint = placeholder
         if (it.isEnabled != enabled) it.isEnabled = enabled
+        it.take = take
+        it.forgetful(forget)
         it.setTextColor(colors.onSurface.toArgb())
         it.setHintTextColor(colors.onSurfaceVariant.toArgb())
         editor(it)

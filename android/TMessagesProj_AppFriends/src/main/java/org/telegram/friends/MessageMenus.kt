@@ -36,7 +36,8 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 
-internal class MenuChoice(val title: String, val icon: Int, val run: () -> Unit)
+/** Without [run] it only says something. */
+internal class MenuChoice(val title: String, val icon: Int, val run: (() -> Unit)?)
 
 @Composable
 internal fun ActionMenu(
@@ -74,7 +75,7 @@ internal fun ActionMenu(
         if (words.isNotBlank()) MenuEntry("Copy", null) { close(); copyPrivateText(context, "Message", words) }
         val address = sharedCard(item)?.let(::cardAddress).orEmpty()
         if (address.isNotEmpty()) MenuEntry("Copy link", R.drawable.msg_link) { close(); copyPrivateText(context, "Link", address) }
-        for (choice in extra) MenuEntry(choice.title, choice.icon) { close(); choice.run() }
+        for (choice in extra) MenuEntry(choice.title, choice.icon, enabled = choice.run != null) { close(); choice.run?.invoke() }
         if (select != null) MenuEntry("Select", R.drawable.msg_select) { close(); select() }
         if (info != null) MenuEntry("Info", R.drawable.msg_info) { close(); info() }
         for (entry in supportedActions(item).sortedBy { it.string("action") == "recall_message" }) {
@@ -99,8 +100,8 @@ internal fun ActionMenu(
 }
 
 @Composable
-private fun MenuEntry(title: String, icon: Int?, destructive: Boolean = false, run: () -> Unit) {
-    val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+private fun MenuEntry(title: String, icon: Int?, destructive: Boolean = false, enabled: Boolean = true, run: () -> Unit) {
+    val color = if (!enabled) MaterialTheme.colorScheme.onSurfaceVariant else if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     DropdownMenuItem(
         text = { Text(title, color = color) },
         leadingIcon = {
@@ -108,6 +109,7 @@ private fun MenuEntry(title: String, icon: Int?, destructive: Boolean = false, r
             else CopyIcon(color)
         },
         onClick = run,
+        enabled = enabled,
     )
 }
 

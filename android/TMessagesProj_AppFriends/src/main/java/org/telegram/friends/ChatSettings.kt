@@ -76,12 +76,14 @@ internal suspend fun watchNativeView(view: String, account: String, accept: (JSO
 @Composable
 internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
                           devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, assistant: () -> Unit,
-                          phoneAssistant: () -> Unit) {
+                          phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit) {
     val context = LocalContext.current
     val list by FriendsHost.list.collectAsState()
     val footer = list?.optJSONObject("footer")
     val id = footer?.string("friends_id").orEmpty()
-    val waiting = nativeView("profile")?.optJSONObject("id")?.takeIf { it.string("state") == "waiting" }
+    // Until the host has confirmed a new ID it could still become another, so nobody gets to see it.
+    val given = id.isNotEmpty() && idReady(footer)
+    val waiting = nativeView("profile")?.optJSONObject("id")?.takeIf { it.string("state") in setOf("waiting", "setting_up") }
     var qr by remember(id) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Header("Settings", back = back) { ThemeToggle() }
@@ -92,9 +94,12 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
                 Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                     Text(footer?.string("name").orEmpty().ifBlank { "My profile" }, fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (id.isNotEmpty()) Text("@$id", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
+                    if (given) Text("@$id", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
+                    else footer?.string("id_label")?.takeIf(String::isNotBlank)?.let {
+                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+                    }
                 }
-                if (id.isNotEmpty()) TelegramButton(R.drawable.msg_qrcode, "My QR code") { qr = true }
+                if (given) TelegramButton(R.drawable.msg_qrcode, "My QR code") { qr = true }
             }
             waiting?.string("note")?.takeIf(String::isNotBlank)?.let {
                 Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
@@ -102,10 +107,12 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             HorizontalDivider(thickness = 0.5.dp)
             SettingsLink(R.drawable.msg_edit, "Edit profile", profile)
             SettingsLink(R.drawable.msg_notifications, "Notifications and sounds", notifications)
+            SettingsLink(R.drawable.msg_permissions, "Privacy", privacy)
             SettingsLink(R.drawable.msg_newphone, "Devices", devices)
             SettingsLink(R.drawable.msg_filled_storageusage, "Data and storage", storage)
             if ("mesh.relay" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_link, "Mesh relay", mesh)
             AppearanceLink(appearance)
+            if (Translation.offered) SettingsLink(R.drawable.msg_translate, "Translation", translation)
             if ("chat.folders" in FriendsHost.helperCapabilities()) {
                 SettingsLink(R.drawable.msg_folders, "Chat folders", folders)
                 SettingsLink(R.drawable.msg_bot, "Assistant", assistant)
@@ -121,11 +128,14 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
         }
     }
-    val bitmap by key(id) { produceState<android.graphics.Bitmap?>(null, id) {
-        if (id.isNotEmpty()) value = withContext(Dispatchers.Default) { runCatching { friendsIdBitmap(id) }.getOrNull() }
+    val bitmap by key(id) { produceState<android.graphics.Bitmap?>(null, id, given) {
+        if (given) value = withContext(Dispatchers.Default) { runCatching { friendsIdBitmap(id) }.getOrNull() }
     } }
-    if (qr) ProfileCode(id, bitmap) { qr = false }
+    LaunchedEffect(given) { if (!given) qr = false }
+    if (qr && given) ProfileCode(id, bitmap) { qr = false }
 }
+
+internal fun idReady(footer: JSONObject?) = footer?.optBoolean("id_ready", true) != false
 
 @Composable
 private fun ProfileCode(id: String, bitmap: android.graphics.Bitmap?, close: () -> Unit) {
@@ -153,7 +163,7 @@ private fun SettingsLink(icon: Int, title: String, open: () -> Unit, destructive
 }
 
 @Composable
-private fun Preference(title: String, value: Boolean, note: String = "", set: (Boolean) -> Unit) {
+internal fun Preference(title: String, value: Boolean, note: String = "", set: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(value, role = Role.Switch, onValueChange = set)
         .heightIn(min = 58.dp).padding(horizontal = 18.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {

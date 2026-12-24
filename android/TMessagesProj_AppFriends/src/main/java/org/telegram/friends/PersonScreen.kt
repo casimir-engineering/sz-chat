@@ -75,8 +75,11 @@ internal fun PersonPicture(avatar: JSONObject?, name: String, size: Dp) {
 @Composable
 internal fun PersonFacts(facts: JSONObject?) {
     val context = LocalContext.current
+    val list by FriendsHost.list.collectAsState()
+    // One's own ID is not shown before it is confirmed.
+    val hidden = facts?.optBoolean("self") == true && !idReady(list?.optJSONObject("footer"))
     val rows = listOf("Friends ID" to "friends_id", "Username" to "username", "Phone" to "phone")
-        .map { (label, field) -> label to facts?.string(field).orEmpty() }.filter { it.second.isNotBlank() }
+        .map { (label, field) -> label to facts?.string(field).orEmpty() }.filter { (label, value) -> value.isNotBlank() && !(hidden && label == "Friends ID") }
     if (rows.isNotEmpty()) ContactSection {
         for ((label, value) in rows) ContactRow(value, label, trailing = "Copy", clickLabel = "Copy") { copyPrivateText(context, label, value) }
     }

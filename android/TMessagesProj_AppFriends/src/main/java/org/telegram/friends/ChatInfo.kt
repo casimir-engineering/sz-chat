@@ -120,6 +120,9 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                             Switch(muted, onCheckedChange = null, enabled = ready && !busy)
                         }
                     }
+                    view?.optJSONObject("translate")?.let { ContactSection {
+                        TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                    } }
                     ContactSection {
                         ContactRow("Delete chat", tint = colors.error, enabled = ready && !busy) { deleting = true }
                     }

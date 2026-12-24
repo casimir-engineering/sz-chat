@@ -101,12 +101,28 @@ static QString draftsFile(const QString &owner) {
 		+ u"/"_q + QString::fromLatin1(name) + u".json"_q;
 }
 
+// Pasted pictures are kept beside the drafts. Only their place within that folder is written down, so that the drafts
+// survive when the folder itself moves.
+static QString keptPath(QString path, bool saving) {
+#ifdef Q_OS_WIN
+	const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + u'/';
+	const auto sign = u"local:"_q;
+	if (saving && path.startsWith(base, Qt::CaseInsensitive)) return sign + path.mid(base.size());
+	if (!saving && path.startsWith(sign)) return base + path.mid(sign.size());
+#endif
+	return path;
+}
+
 void ChatWindow::State::loadDrafts() {
 	savedDrafts.clear();
 	if (!draftTimer.isSingleShot()) {
 		draftTimer.setSingleShot(true);
 		draftTimer.setInterval(500);
 		connect(&draftTimer, &QTimer::timeout, this, &State::saveDrafts);
+#ifdef Q_OS_WIN
+		// Signing out of Windows ends the app without closing the window first.
+		connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &State::saveDrafts);
+#endif
 	}
 	auto file = QFile(draftsFile(draftAccount));
 	if (draftAccount.isEmpty() || !file.open(QIODevice::ReadOnly)) return;
@@ -119,7 +135,7 @@ void ChatWindow::State::loadDrafts() {
 		draft.text = str(data, "text");
 		draft.nonce = str(data, "token");
 		draft.quote = obj(data, "quote");
-		for (const auto path : data[u"files"].toArray()) draft.paths.append(path.toString());
+		for (const auto path : data[u"files"].toArray()) draft.paths.append(keptPath(path.toString(), false));
 		drafts.insert(it.key(), draft);
 	}
 	if (!draftKey.isEmpty()) showDraft(draftKey);
@@ -132,8 +148,10 @@ void ChatWindow::State::saveDrafts() {
 	for (auto it = drafts.cbegin(); it != drafts.cend(); ++it) {
 		const auto &draft = it.value();
 		if (!draft.editing.isEmpty() || (draft.text.isEmpty() && draft.paths.isEmpty())) continue;
+		auto files = QJsonArray();
+		for (const auto &path : draft.paths) files.append(keptPath(path, true));
 		all.insert(it.key(), QJsonObject{ { u"text"_q, draft.text }, { u"token"_q, draft.nonce },
-			{ u"quote"_q, draft.quote }, { u"files"_q, QJsonArray::fromStringList(draft.paths) } });
+			{ u"quote"_q, draft.quote }, { u"files"_q, files } });
 	}
 	const auto bytes = all.isEmpty() ? QByteArray() : QJsonDocument(all).toJson(QJsonDocument::Compact);
 	if (bytes == savedDrafts) return;
