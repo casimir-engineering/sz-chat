@@ -245,7 +245,7 @@ internal fun TranslateChat(chat: String, translate: JSONObject?, modifier: Modif
 internal fun chatTranslation(id: String, ready: Boolean): JSONObject? {
     var translate by remember(id, ready) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(id, ready) {
-        if (ready && Translation.offered) try { watchChat(id, null) { _, data -> translate = data.optJSONObject("translate") } }
+        if (ready && Translation.offered) try { watchPreview(id) { translate = it.optJSONObject("translate") } }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { /* The rest of the page doesn't need it. */ }
     }

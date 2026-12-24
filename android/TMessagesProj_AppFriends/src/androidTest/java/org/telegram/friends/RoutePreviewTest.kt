@@ -841,7 +841,7 @@ class RoutePreviewTest : Instrumentation() {
             screen.setContent {
                 TelegramTheme { Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Inbox(snapshot, true, library, {}, {}, {}, reopened, { selection.set(it) },
-                        { error("Unexpected assistant") }, null, PluginStore(), ChannelStore(), {}, {},
+                        { error("Unexpected assistant") }, null, PluginStore(), {},
                         { _, _ -> error("Opened group") }) { _, _ -> error("Opened chat") }
                 } }
             }

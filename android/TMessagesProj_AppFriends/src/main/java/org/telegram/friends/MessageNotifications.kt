@@ -249,8 +249,8 @@ internal object MessageNotifications : NotificationPresenter {
         val old = card.takeUnless { again }
         val latest = batch.last()
         val revision = UUID.randomUUID().toString()
-        // A group of a linked app is an ordinary conversation to the library.
-        val linked = if (!isAppRef(latest.thread)) null else FriendsHost.list.value?.entries("rows")
+        // A group of a linked app, or a channel, is an ordinary conversation to the library.
+        val linked = if (!isLinkedRef(latest.thread)) null else FriendsHost.list.value?.entries("rows")
             ?.firstOrNull { it.string("conversation_id") == latest.thread && it.optBoolean("group") }
         val linkedGroup = linked != null
         val group = latest.kind == "group" || linkedGroup

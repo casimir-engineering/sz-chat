@@ -57,7 +57,7 @@ internal fun nearbyPeople(inbox: JSONObject?, nearby: JSONObject?, answered: Set
     val linked = discovered.filter { it.string("conversation_id").isNotBlank() }.associateBy { it.string("conversation_id") }
     val result = mutableListOf<NearbyPerson>()
     for ((id, row) in contacts) {
-        if (id == "you" || isAppRef(id) || row.string("kind") in setOf("you", "group") || row.optBoolean("blocked")) continue
+        if (id == "you" || isLinkedRef(id) || row.string("kind") in setOf("you", "group") || row.optBoolean("blocked")) continue
         val nearbyRow = linked[id]
         val incoming = incomingRequest(row)
         val pending = row.string("request_direction") == "outgoing" && row.isNull("waiting") && row.string("drop_label").isBlank()

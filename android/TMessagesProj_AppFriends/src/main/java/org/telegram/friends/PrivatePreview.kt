@@ -54,7 +54,8 @@ val privateFormats = documents + audio + images
 @Composable
 fun PrivatePreview(path: String, close: () -> Unit) {
     val context = LocalContext.current
-    val root = File(context.noBackupFilesDir, "Friends/received")
+    // Photos in a channel have folders of their own: those that came, and those on their way.
+    val roots = listOf("received", "feedback/in", "feedback/out").map { File(context.noBackupFilesDir, "Friends/$it") }
     var media by remember(path) { mutableStateOf<File?>(null) }
     var text by remember(path) { mutableStateOf("Loading…") }
     var validationDone by remember(path) { mutableStateOf(false) }
@@ -62,7 +63,7 @@ fun PrivatePreview(path: String, close: () -> Unit) {
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(path).canonicalFile
-                require(FriendsHost.wasOffered(path) && file.toPath().startsWith(root.canonicalFile.toPath()))
+                require(FriendsHost.wasOffered(path) && roots.any { file.toPath().startsWith(it.canonicalFile.toPath()) })
                 require(file.isFile && file.length() <= 32L * 1024 * 1024)
                 val ext = file.extension.lowercase()
                 require(ext in privateFormats)
@@ -79,7 +80,9 @@ fun PrivatePreview(path: String, close: () -> Unit) {
     }
     val image = media?.takeIf { it.extension.lowercase() in images }
     if (image != null) {
-        PrivateImageViewer(image, close = close)
+        // A channel's photos come without the name they had.
+        val named = image.toPath().startsWith(roots[0].canonicalFile.toPath())
+        PrivateImageViewer(image, name = if (named) image.name else "Photo", close = close)
     } else if (!validationDone && File(path).extension.lowercase() in images) {
         Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false)) {
@@ -131,7 +134,7 @@ private fun rotateBitmap(bitmap: Bitmap, degrees: Int): Bitmap {
 
 /** [title]: for a person's picture, which is only shown. */
 @Composable
-internal fun PrivateImageViewer(file: File, title: String? = null, close: () -> Unit) {
+internal fun PrivateImageViewer(file: File, title: String? = null, name: String = file.name, close: () -> Unit) {
     val context = LocalContext.current.applicationContext
     var bitmap by remember(file) { mutableStateOf<Bitmap?>(null) }
     var loadError by remember(file) { mutableStateOf(false) }
@@ -224,7 +227,7 @@ internal fun PrivateImageViewer(file: File, title: String? = null, close: () -> 
                         panY = nextY.coerceIn(-limitY, limitY)
                     }
                 }, contentAlignment = Alignment.Center) {
-                    Image(image.asImageBitmap(), file.name, Modifier.fillMaxSize()
+                    Image(image.asImageBitmap(), name, Modifier.fillMaxSize()
                         .layout { measurable, constraints ->
                             val rotated = rotation % 180 != 0
                             val childConstraints = if (rotated) {
@@ -251,7 +254,7 @@ internal fun PrivateImageViewer(file: File, title: String? = null, close: () -> 
                         modifier = Modifier.size(48.dp).semantics { contentDescription = "Back" }) {
                         Icon(painterResource(R.drawable.msg_arrow_back), "Back", tint = Color.White)
                     }
-                    Text(title ?: file.name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White,
+                    Text(title ?: name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White,
                         maxLines = 1, fontWeight = FontWeight.Medium)
                     if (image != null) TextButton(onClick = {
                         rotation = (rotation + 90) % 360

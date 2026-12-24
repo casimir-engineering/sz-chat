@@ -67,7 +67,7 @@ internal fun readCall(data: JSONObject, allowGroup: Boolean = false): DirectCall
         if (full) data.opt("continuity_ready") as? Boolean else null)
 }
 
-internal fun callablePeer(row: JSONObject?) = row != null && !isAppRef(row.string("conversation_id")) &&
+internal fun callablePeer(row: JSONObject?) = row != null && !isLinkedRef(row.string("conversation_id")) &&
     row.string("conversation_id").isNotBlank() && row.string("conversation_id") != "you" &&
     row.string("kind") !in setOf("you", "group") && row.string("drop_label").isNotBlank() &&
     // A pending file offer does not invalidate an accepted identity.

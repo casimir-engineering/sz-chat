@@ -34,7 +34,8 @@ import org.json.JSONObject
 import org.telegram.ui.Components.EditTextSuggestionsFix
 
 @Composable
-fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, ready: Boolean, preview: (String) -> Unit, home: () -> Unit, more: (JSONObject?) -> Unit) {
+internal fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, ready: Boolean, preview: (String) -> Unit, home: () -> Unit,
+                 answer: (FeedbackContact) -> Unit = {}, more: (JSONObject?) -> Unit) {
     val inbox by FriendsHost.list.collectAsState()
     val ownerId = inbox?.optJSONObject("footer")?.string("friends_id").orEmpty()
     var anchor by remember(id, ownerId, highlight) { mutableStateOf(highlight) }
@@ -65,15 +66,19 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(id, ready, owner, ownerId, anchor) {
+    val channel = rememberChannel(id) { error = it }
+    val openOnly = channel?.openOnly == true
+    // A message found or quoted may be done already.
+    LaunchedEffect(anchor) { if (anchor != null) channel?.openOnly = false }
+    LaunchedEffect(id, ready, owner, ownerId, anchor, openOnly) {
         if (ready) owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
                 val requested = anchor
-                watchChat(id, requested) { sub, data ->
-                    if (anchor != requested) return@watchChat
+                watchChat(id, requested, openOnly) { sub, data ->
+                    if (anchor != requested || (channel?.openOnly == true) != openOnly) return@watchChat
                     subscription = sub
                     snapshot = data
-                    recentChats.keep(ownerId, data, FriendsHost.ready.value, FriendsHost.list.value)
+                    if (!openOnly) recentChats.keep(ownerId, data, FriendsHost.ready.value, FriendsHost.list.value)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -90,9 +95,11 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     val header = data?.optJSONObject("header") ?: firstRow.takeIf { ready }
     val route = header?.optJSONObject("route")
     val request = data?.optJSONObject("request")
-    val composer = data?.optJSONObject("composer")
+    val composer = remember(data) {
+        data?.optJSONObject("composer")?.let { if (channel == null) it else JSONObject(it.toString()).put("max_characters", CHANNEL_CHARACTERS) }
+    }
     // The chat says what can be done in it. Writing, files and quotes always work in the person's own chats.
-    val linked = isAppRef(id)
+    val linked = isLinkedRef(id)
     val features = remember(data) { data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() }
     val showPerson = LocalShowPerson.current
     val tapCard = rememberCardTaps(id) { error = it }
@@ -108,7 +115,8 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
         }
     }
     editing?.let { item ->
-        EditMessage(copyText(item), composer?.optInt("max_text_bytes", 32768) ?: 32768, { editing = null }) { text ->
+        EditMessage(copyText(item), composer?.optInt("max_text_bytes", 32768) ?: 32768,
+            if (channel == null) Int.MAX_VALUE else CHANNEL_CHARACTERS, { editing = null }) { text ->
             FriendsHost.call("edit_message", JSONObject().put("conversation_id", id).put("item_id", item.string("item_id")).put("text", text))
         }
     }
@@ -160,6 +168,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
             notice = "Forwarded to $name"
         }
     }
+    channel?.Dialogs()
     Column(Modifier.fillMaxSize()) {
         if (chosen.isNotEmpty()) Header(chosen.size.toString(), back = { picked = emptySet() }) {
             val words = chosen.map(::copyText).filter { it.isNotBlank() }
@@ -176,6 +185,11 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                     ?: data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() },
                 home, connection(route, firstRow?.optJSONObject("found")),
                 onTitleClick = if (ready && header != null) ({ more(request) }) else null) {
+                if (channel != null && ready) FilterChip(openOnly, {
+                    anchor = null
+                    channel.openOnly = !openOnly
+                    sent++
+                }, { Text("Open") }, Modifier.padding(horizontal = 4.dp))
                 if (ready && request == null) TelegramButton(R.drawable.msg_search, "Search messages",
                     enabled = draft.value.pending.isEmpty()) { search.edit("") }
                 if (ready) DirectCallButton(firstRow)
@@ -203,11 +217,12 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
-                                extra = tooLongToTranslate(item, data?.optJSONObject("translate")),
+                                extra = tooLongToTranslate(item, data?.optJSONObject("translate")) + if (data == null) emptyList() else channel?.choices(item).orEmpty(),
+                                footer = channel?.footer(item, answer),
                                 chat = if (linked || data == null) "" else id,
                                 onTranslate = { Translation.retry(id, item.string("item_id")) },
                                 onQuote = { anchor = it },
-                                onSender = item.string("sender_id").takeIf { linked && it.isNotBlank() }?.let { member ->
+                                onSender = item.string("sender_id").takeIf { isAppRef(id) && it.isNotBlank() }?.let { member ->
                                     ({ showPerson(PersonRef(id, member, item.string("sender"), item.optJSONObject("sender_avatar"))) })
                                 },
                                 onCard = if (data == null) null else ({ tapCard(item, it) }),
@@ -249,6 +264,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                             }) { Text("Show earlier messages") }
                         }
                     }
+                    channel?.run { EmptyState(display) }
                     if (away || display.optBoolean("has_later")) NewestMessages {
                         if (display.optBoolean("has_later")) anchor = null
                         scope.launch { list.animateScrollToItem(0) }
@@ -261,6 +277,9 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
             }
         }
         error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
+        if (!search.visible) channel?.AnswerNote(remember(data, draft.value.quoted) {
+            draft.value.quoted?.let { quoted -> data?.entries("items")?.firstOrNull { it.string("item_id") == quoted } }
+        }, answer)
         if (search.visible) SearchControls(search)
         else if (composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
             anchor = null
@@ -436,7 +455,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     } }
 }
 
-private fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
+internal fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
 
 private val mention = Regex("""(?:^|\s)@([^\s@]{0,40})$""")
 

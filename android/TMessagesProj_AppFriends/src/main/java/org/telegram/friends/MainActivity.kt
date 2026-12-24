@@ -135,10 +135,8 @@ private sealed interface Page {
     data class Chat(val id: String, val highlight: String? = null) : Page
     data class Details(val chat: Chat, val account: String, val request: JSONObject?, val from: Page = chat) : Page
     data class GroupInfo(val account: String, val id: String, val from: Page) : Page
-    data class ChannelInfo(val id: String, val from: Page) : Page
     data class Person(val account: String, val from: Page, val person: PersonRef) : Page
     data class SharedFiles(val arrival: FriendsHost.OpenRequest) : Page
-    data class Channel(val id: String) : Page
 
     /** For a feedback: which screen it is, never whose. */
     val label get() = when (this) {
@@ -160,12 +158,11 @@ private sealed interface Page {
         Cities -> "City"
         is NewGroup -> "New group"
         is Group -> "Group chat"
-        is Chat -> "Chat"
-        is Details, is Person -> "Contact info"
+        is Chat -> if (isChannelRef(id)) "Feedback channel" else "Chat"
+        is Details -> if (isChannelRef(chat.id)) "Channel info" else "Contact info"
+        is Person -> "Contact info"
         is SharedFiles -> "Send files"
-        is Channel -> "Feedback channel"
         is GroupInfo -> "Group info"
-        is ChannelInfo -> "Channel info"
     }
 }
 
@@ -202,7 +199,7 @@ private fun MessengerScreens() {
     val assistant = remember(account) { AssistantSession(account) }
     val channels = remember(account) { ChannelStore() }
     // Only there when the library can take feedback.
-    val feedback = list?.opt("feedback_revision")?.takeIf { ready }
+    val feedback = ready && list?.opt("feedback_revision") != null
     FollowFeedback(channels, feedback)
     DisposableEffect(assistant) { onDispose { assistant.reset() } }
     val supportsPlugins = ready && account.isNotBlank() && "chat.plugins" in FriendsHost.helperCapabilities()
@@ -252,10 +249,10 @@ private fun MessengerScreens() {
     }
     scanned?.let { text ->
         val channel = remember(text) { readScan(text) as? Scan.Channel }
-        if (channel != null && (!ready || list == null || feedback != null)) {
-            ReadChannel(channel.name, text, feedback != null, channels, {
+        if (channel != null && (!ready || list == null || feedback)) {
+            ReadChannel(channel.name, text, feedback, channels, {
                 scanned = null
-                page = if (it == null) Page.Chats else Page.Channel(it)
+                page = if (it == null) Page.Chats else Page.Chat(it)
             }) { scanned = null }
         } else ScannedCode(text, ready, plugins, { scanned = null; connecting = it }) { scanned = null }
     }
@@ -303,7 +300,7 @@ private fun MessengerScreens() {
             Tool.FOLDERS -> Page.Folders(account, Page.Chats)
             Tool.CHAT, Tool.CALL -> {
                 val ref = control.chats.single()
-                if (ref !in directory || isAppRef(ref)) return
+                if (ref !in directory || isLinkedRef(ref)) return
                 if (ref.startsWith("group:")) Page.Group(account, ref.removePrefix("group:")) else Page.Chat(ref)
             }
             Tool.CHATS, Tool.ARCHIVED, Tool.SEARCH -> {
@@ -329,6 +326,17 @@ private fun MessengerScreens() {
     LaunchedEffect(page, plugins.apps) {
         val open = (page as? Page.Chat)?.id ?: (page as? Page.Details)?.chat?.id ?: (page as? Page.Person)?.person?.chat ?: return@LaunchedEffect
         if (plugins.loaded && plugins.failure == null && !plugins.shows(open)) page = Page.Chats
+    }
+    // A channel that was removed here, or on another account. One just joined isn't in the list yet.
+    var channelSeen by remember(account) { mutableStateOf<String?>(null) }
+    LaunchedEffect(page, list) {
+        val open = ((page as? Page.Chat)?.id ?: (page as? Page.Details)?.chat?.id)?.takeIf(::isChannelRef)
+        val rows = list?.entries("rows")?.map { it.string("conversation_id") } ?: return@LaunchedEffect
+        if (open in rows) channelSeen = open
+        val gone = channelSeen?.takeIf { it !in rows } ?: return@LaunchedEffect
+        channelSeen = null
+        library.update(library.state.edit(gone, Draft()))
+        if (open == gone) page = Page.Chats
     }
     val target by MessageNotifications.target.collectAsState()
     LaunchedEffect(target, ready, list, groupList?.data, plugins.loaded, plugins.connectionsLoaded) {
@@ -420,7 +428,6 @@ private fun MessengerScreens() {
         when (val current = page) {
             is Page.Details -> page = current.from
             is Page.GroupInfo -> page = current.from
-            is Page.ChannelInfo -> page = current.from
             is Page.Person -> page = current.from
             is Page.Devices -> page = current.from
             is Page.Assistant -> { dismissInput(); page = current.from }
@@ -461,7 +468,6 @@ private fun MessengerScreens() {
                     else to == Page.Chats || from == Page.Cities ||
                     (to == (from as? Page.Details)?.from) ||
                     (to == (from as? Page.GroupInfo)?.from) ||
-                    (to == (from as? Page.ChannelInfo)?.from) ||
                     (to == (from as? Page.Person)?.from) ||
                     (to == (from as? Page.Devices)?.from) ||
                     (to == (from as? Page.Folders)?.from) ||
@@ -473,7 +479,7 @@ private fun MessengerScreens() {
                     Page.Chats -> holder.SaveableStateProvider(place.over?.let { "inbox/$it" } ?: "inbox") {
                         Inbox(visibleList, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
-                            groupList, plugins, channels, { page = Page.Channel(it) }, { page = Page.NewGroup(account) },
+                            groupList, plugins, { page = Page.NewGroup(account) },
                             { id, target -> page = Page.Group(account, id, target) },
                             { connecting = it }, { ref ->
                                 val id = ref.substringAfter(':')
@@ -481,7 +487,6 @@ private fun MessengerScreens() {
                                     isAppRef(ref) -> Page.Details(Page.Chat(ref), account, null, current)
                                     ref.startsWith("folder:") -> Page.Folders(account, current, only = id)
                                     ref.startsWith("group:") -> Page.GroupInfo(account, id, current)
-                                    ref.startsWith("channel:") -> Page.ChannelInfo(id, current)
                                     else -> Page.Details(Page.Chat(ref), account, null, current)
                                 }
                             }, place.over, place == shown) {
@@ -489,13 +494,6 @@ private fun MessengerScreens() {
                         }
                     }
                     is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, shared = folderChanges != null, only = current.only) }
-                    is Page.Channel -> key(account, current.id) {
-                        DraftScreen("channel:" + current.id, library) { draft ->
-                            ChannelScreen(current.id, channels, feedback, draft, back) {
-                                if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
-                            }
-                        }
-                    }
                     is Page.Assistant -> key(account) {
                         AssistantChat(assistant, folders, library, remember(directory) { accessibleChats(directory) }, groupList != null, back) {
                             dismissInput()
@@ -527,7 +525,7 @@ private fun MessengerScreens() {
                     is Page.Details -> if (current.account == account) {
                         key(account, current.chat.id) {
                             val row = list?.entries("rows")?.firstOrNull { it.string("conversation_id") == current.chat.id }
-                            if (isAppRef(current.chat.id)) ChatInfo(current.chat.id, row, ready, back, { page = current.chat }, home)
+                            if (isLinkedRef(current.chat.id)) ChatInfo(current.chat.id, row, ready, back, { page = current.chat }, home)
                             else ConversationDetails(current.chat.id, row, current.request, ready,
                                 back, { page = current.chat }, home, { preview = it })
                         }
@@ -548,10 +546,11 @@ private fun MessengerScreens() {
                     is Page.GroupInfo -> if (current.account == account) key(account, current.id) {
                         GroupInfo(current.id, groupList, back) { page = current.from as? Page.Group ?: Page.Group(account, current.id) }
                     }
-                    is Page.ChannelInfo -> key(account, current.id) { ChannelInfo(current.id, channels, back) { page = Page.Channel(current.id) } }
                     is Page.Chat -> holder.SaveableStateProvider("chat:$account:${current.id}:${current.highlight.orEmpty()}") {
                         DraftScreen(current.id, library) { draft ->
-                            Conversation(current.id, current.highlight, draft, ready && library.loaded, { preview = it }, home) { request ->
+                            Conversation(current.id, current.highlight, draft, ready && library.loaded, { preview = it }, home, {
+                                if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
+                            }) { request ->
                                 dismissInput()
                                 page = Page.Details(current, account, request)
                             }

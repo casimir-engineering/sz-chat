@@ -144,6 +144,7 @@ private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?
                 member.optBoolean("creator") -> "Creator"
                 member.optBoolean("declined") -> "Declined"
                 member.optBoolean("joined") -> "Joined"
+                member.optBoolean("needs_update") -> "Needs to update SZ Chat first"
                 else -> "Invited"
             }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -365,7 +366,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },
         dismissButton = { TextButton(onClick = { decline = false }) { Text("Cancel") } })
     editing?.let { item ->
-        EditMessage(copyText(item), GROUP_BYTES, { editing = null }) { text ->
+        EditMessage(copyText(item), GROUP_BYTES, close = { editing = null }) { text ->
             checkNotNull(feed).change("edit_message", item.string("item_id"), JSONObject().put("text", text))
         }
     }

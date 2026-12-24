@@ -48,7 +48,7 @@ internal class ChatMembers(private val id: String) {
     }
 }
 
-/** The page behind the title of a chat or group from a linked app. */
+/** The page behind the title of a channel, or of a chat or group from a linked app. */
 @Composable
 internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> Unit, message: () -> Unit, deleted: () -> Unit) {
     var view by remember(id) { mutableStateOf<JSONObject?>(null) }
@@ -79,6 +79,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
     var busy by remember(id) { mutableStateOf(false) }
     var error by remember(id) { mutableStateOf<String?>(null) }
     var deleting by remember(id) { mutableStateOf(false) }
+    val channel = isChannelRef(id)
     fun run(kind: String, fields: JSONObject, failure: String, done: () -> Unit = {}) {
         if (busy || !ready) return
         busy = true
@@ -92,7 +93,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
     }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize()) {
-        Header(if (group) "Group info" else "Contact info", back = back)
+        Header(if (channel) "Channel info" else if (group) "Group info" else "Contact info", back = back)
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
@@ -100,7 +101,8 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                     val face = JSONObject().put("group", group).put("app", facts.optJSONObject("app"))
                         .put("avatar", header?.optJSONObject("avatar") ?: row?.optJSONObject("avatar") ?: initialsAvatar(title))
                     // In a chat of two it is that person's profile.
-                    if (group) ChatAvatar(face, 88.dp)
+                    if (channel) ChannelAvatar(132.dp)
+                    else if (group) ChatAvatar(face, 88.dp)
                     else PersonPicture(profile.facts?.optJSONObject("avatar") ?: face.optJSONObject("avatar"), title, 132.dp)
                     Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                     if (group && count > 0) Text(peopleLabel(count).asLabel(), color = colors.onSurfaceVariant, fontSize = 14.sp)
@@ -124,7 +126,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                         TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                     } }
                     ContactSection {
-                        ContactRow("Delete chat", tint = colors.error, enabled = ready && !busy) { deleting = true }
+                        ContactRow(if (channel) "Remove from chats" else "Delete chat", tint = colors.error, enabled = ready && !busy) { deleting = true }
                     }
                 }
             }
@@ -156,7 +158,18 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
             item { Spacer(Modifier.height(20.dp)) }
         }
     }
-    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete this chat?") },
+    if (deleting && channel) LeaveChannel(title, { deleting = false }) {
+        deleting = false
+        busy = true
+        error = null
+        scope.launch {
+            try { ChannelStore().remove(id); deleted() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { error = "Couldn’t remove it. Please try again." }
+            finally { busy = false }
+        }
+    }
+    else if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete this chat?") },
         text = { Text("Its messages will be deleted here. The chat comes back when someone writes in it again.") },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         confirmButton = { TextButton({

@@ -11,7 +11,7 @@ import org.json.JSONObject
 // Group drafts have a different namespace on Android. Never infer a group from its display name.
 internal fun chatRef(row: JSONObject): String {
     val key = row.string("conversation_id")
-    if (isAppRef(key)) return key
+    if (isLinkedRef(key)) return key
     return when (row.string("kind")) {
         "group" -> {
             val id = row.string("group_id")
@@ -70,8 +70,8 @@ internal fun editFolder(folder: ChatFolder?, name: String, chats: Set<String>): 
     if (folder == null) add(folderAction("create", name = name, chats = chats))
     else {
         if (folder.name != name.trim()) add(folderAction("rename", folder.id, name = name))
-        // The conversations of an unlinked app stay in the folder unseen. Name only what the person changed.
-        if (folder.chats.any(::isAppRef)) {
+        // The conversations of an unlinked app stay in the folder unseen, and a channel this phone has left. Name only what the person changed.
+        if (folder.chats.any(::isLinkedRef)) {
             (chats - folder.chats).takeIf { it.isNotEmpty() }?.let { add(folderAction("add", folder.id, it)) }
             (folder.chats - chats).takeIf { it.isNotEmpty() }?.let { add(folderAction("remove", folder.id, it)) }
         } else if (folder.chats != chats) add(folderAction("set", folder.id, chats))

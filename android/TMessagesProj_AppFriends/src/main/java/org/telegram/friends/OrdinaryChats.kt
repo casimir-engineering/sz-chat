@@ -7,7 +7,7 @@ import org.json.JSONObject
 
 // Some contacts only carry an app's messages. They are no chats of their own, so every list of chats to choose
 // from starts with shownChats and never with FriendsHost.list. Where only friends will do (calls, new groups,
-// Assistant), it starts with ordinaryChats, which leaves out the chats of linked apps too.
+// Assistant), it starts with ordinaryChats, which leaves out the chats of linked apps and channels too.
 
 internal fun carriersOf(apps: List<PluginApp>, connections: List<PluginConnection>): Set<String> =
     apps.filter { it.linked }.mapTo(hashSetOf()) { it.peerId }.apply {
@@ -25,9 +25,9 @@ private fun JSONObject.withRows(keep: (String) -> Boolean): JSONObject {
 internal fun shownChats(list: JSONObject?, carriers: Set<String>?): JSONObject? =
     if (list == null || carriers == null) null else list.withRows { it !in carriers }
 
-/** The person's own chats, without those of linked apps. */
+/** The person's own chats, without those of linked apps and channels. */
 internal fun ordinaryChats(list: JSONObject?, carriers: Set<String>?): JSONObject? =
-    shownChats(list, carriers)?.withRows { !isAppRef(it) }
+    shownChats(list, carriers)?.withRows { !isLinkedRef(it) }
 
 /** Null until the linked apps are loaded. */
 internal val LocalCarriers = compositionLocalOf<Set<String>?> { emptySet() }
