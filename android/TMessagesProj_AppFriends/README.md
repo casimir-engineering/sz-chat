@@ -156,7 +156,10 @@ a picture. With a helper that sends `folders_revision` they are the same on all 
 person's devices. Deleting a folder keeps its chats. A folder is a row in
 Chats with its newest message and its unread count, sorted by time like a chat. Tap it
 to see its chats. From build 44 a chat in a folder shows there only, and a search still
-finds it. A chat can be in more than one folder.
+finds it. A chat can be in more than one folder. From build 45 a tap on a
+picture in the list opens that folder's, group's, channel's or person's page, where the
+picture of a folder or of your own group can be a photo, an icon on a color, or one that
+an OpenRouter model makes with your own key.
 
 Open **New message → Assistant** or select chats and tap **Ask Assistant**.
 Tap **Choose agent** to create, rename, switch or delete an agent. Each agent has

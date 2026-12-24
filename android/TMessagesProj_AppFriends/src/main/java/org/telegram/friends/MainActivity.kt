@@ -108,13 +108,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun groupPlace(group: Page.Group) = "group:${group.account}:${group.id}:${group.highlight.orEmpty()}"
+
 /** What is on screen: a page, and over Chats the folder that is open or the archive. */
 private data class Shown(val page: Page, val over: String?)
 
 private sealed interface Page {
     data object Chats : Page
     data object Settings : Page
-    data class Folders(val account: String, val from: Page, val initial: Set<String>? = null) : Page
+    data class Folders(val account: String, val from: Page, val initial: Set<String>? = null, val only: String? = null) : Page
     data class Assistant(val from: Page) : Page
     data class Translation(val from: Page) : Page
     data object Profile : Page
@@ -131,7 +133,9 @@ private sealed interface Page {
     data class NewGroup(val account: String) : Page
     data class Group(val account: String, val id: String, val highlight: String? = null) : Page
     data class Chat(val id: String, val highlight: String? = null) : Page
-    data class Details(val chat: Chat, val account: String, val request: JSONObject?) : Page
+    data class Details(val chat: Chat, val account: String, val request: JSONObject?, val from: Page = chat) : Page
+    data class GroupInfo(val account: String, val id: String, val from: Page) : Page
+    data class ChannelInfo(val id: String, val from: Page) : Page
     data class Person(val account: String, val from: Page, val person: PersonRef) : Page
     data class SharedFiles(val arrival: FriendsHost.OpenRequest) : Page
     data class Channel(val id: String) : Page
@@ -160,6 +164,8 @@ private sealed interface Page {
         is Details, is Person -> "Contact info"
         is SharedFiles -> "Send files"
         is Channel -> "Feedback channel"
+        is GroupInfo -> "Group info"
+        is ChannelInfo -> "Channel info"
     }
 }
 
@@ -313,6 +319,7 @@ private fun MessengerScreens() {
     LaunchedEffect(page, account) {
         val current = page
         if ((current is Page.Group && current.account != account) ||
+            (current is Page.GroupInfo && current.account != account) ||
             (current is Page.NewGroup && current.account != account) ||
             (current is Page.Folders && current.account != account) ||
             (current is Page.Person && current.account != account) ||
@@ -411,7 +418,9 @@ private fun MessengerScreens() {
     }
     val back = {
         when (val current = page) {
-            is Page.Details -> page = current.chat
+            is Page.Details -> page = current.from
+            is Page.GroupInfo -> page = current.from
+            is Page.ChannelInfo -> page = current.from
             is Page.Person -> page = current.from
             is Page.Devices -> page = current.from
             is Page.Assistant -> { dismissInput(); page = current.from }
@@ -423,6 +432,9 @@ private fun MessengerScreens() {
         }
     }
     BackHandler(page != Page.Chats) { back() }
+    // A group keeps its place while its own pages are open over it, and starts at the newest message otherwise.
+    val under = generateSequence(page) { (it as? Page.GroupInfo)?.from ?: (it as? Page.Person)?.from }.firstNotNullOfOrNull { it as? Page.Group }
+    DisposableEffect(under) { onDispose { under?.let { holder.removeState(groupPlace(it)) } } }
     // Subscribe on entry to Settings so its child pages can draw immediately.
     // Discard private account data when leaving this branch or switching users.
     val accountPages = page == Page.Settings || page == Page.Profile || page is Page.Devices ||
@@ -431,7 +443,8 @@ private fun MessengerScreens() {
     val settingsData = if (accountPages) nativeView("settings") else null
     val translating = androidx.compose.ui.platform.LocalContext.current.applicationContext
     LaunchedEffect(account) { Translation.open(translating, account) }
-    CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan, LocalCarriers provides carriers, LocalGroups provides groupList?.data,
+    CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
+        LocalAssistantKey provides { assistant.secret }, LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         Box(Modifier.safeDrawingPadding().imePadding()) {
             // A folder and the archive are pages over Chats.
@@ -446,7 +459,9 @@ private fun MessengerScreens() {
                 val to = targetState.page
                 screenChange(back = if (from == Page.Chats && to == Page.Chats) targetState.over == null
                     else to == Page.Chats || from == Page.Cities ||
-                    (from is Page.Details && to is Page.Chat) ||
+                    (to == (from as? Page.Details)?.from) ||
+                    (to == (from as? Page.GroupInfo)?.from) ||
+                    (to == (from as? Page.ChannelInfo)?.from) ||
                     (to == (from as? Page.Person)?.from) ||
                     (to == (from as? Page.Devices)?.from) ||
                     (to == (from as? Page.Folders)?.from) ||
@@ -460,11 +475,20 @@ private fun MessengerScreens() {
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, plugins, channels, { page = Page.Channel(it) }, { page = Page.NewGroup(account) },
                             { id, target -> page = Page.Group(account, id, target) },
-                            { connecting = it }, place.over, place == shown) {
+                            { connecting = it }, { ref ->
+                                val id = ref.substringAfter(':')
+                                page = when {
+                                    isAppRef(ref) -> Page.Details(Page.Chat(ref), account, null, current)
+                                    ref.startsWith("folder:") -> Page.Folders(account, current, only = id)
+                                    ref.startsWith("group:") -> Page.GroupInfo(account, id, current)
+                                    ref.startsWith("channel:") -> Page.ChannelInfo(id, current)
+                                    else -> Page.Details(Page.Chat(ref), account, null, current)
+                                }
+                            }, place.over, place == shown) {
                             id, highlight -> page = Page.Chat(id, highlight)
                         }
                     }
-                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, shared = folderChanges != null) }
+                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, shared = folderChanges != null, only = current.only) }
                     is Page.Channel -> key(account, current.id) {
                         DraftScreen("channel:" + current.id, library) { draft ->
                             ChannelScreen(current.id, channels, feedback, draft, back) {
@@ -503,9 +527,9 @@ private fun MessengerScreens() {
                     is Page.Details -> if (current.account == account) {
                         key(account, current.chat.id) {
                             val row = list?.entries("rows")?.firstOrNull { it.string("conversation_id") == current.chat.id }
-                            if (isAppRef(current.chat.id)) ChatInfo(current.chat.id, row, ready, { page = current.chat }, home)
+                            if (isAppRef(current.chat.id)) ChatInfo(current.chat.id, row, ready, back, { page = current.chat }, home)
                             else ConversationDetails(current.chat.id, row, current.request, ready,
-                                { page = current.chat }, home, { preview = it })
+                                back, { page = current.chat }, home, { preview = it })
                         }
                     }
                     is Page.Person -> if (current.account == account) key(account, current.person) {
@@ -515,10 +539,16 @@ private fun MessengerScreens() {
                         NewGroup(groupList, home, { page = Page.AddFriends }) { page = Page.Group(account, it) }
                     }
                     is Page.Group -> if (current.account == account) {
-                        DraftScreen(groupKey(current.id), library) { draft ->
-                            GroupConversation(current.id, current.highlight, groupList, draft, library.loaded, home)
+                        holder.SaveableStateProvider(groupPlace(current)) {
+                            DraftScreen(groupKey(current.id), library) { draft ->
+                                GroupConversation(current.id, current.highlight, groupList, draft, library.loaded, { page = Page.GroupInfo(account, current.id, current) }, home)
+                            }
                         }
                     }
+                    is Page.GroupInfo -> if (current.account == account) key(account, current.id) {
+                        GroupInfo(current.id, groupList, back) { page = current.from as? Page.Group ?: Page.Group(account, current.id) }
+                    }
+                    is Page.ChannelInfo -> key(account, current.id) { ChannelInfo(current.id, channels, back) { page = Page.Channel(current.id) } }
                     is Page.Chat -> holder.SaveableStateProvider("chat:$account:${current.id}:${current.highlight.orEmpty()}") {
                         DraftScreen(current.id, library) { draft ->
                             Conversation(current.id, current.highlight, draft, ready && library.loaded, { preview = it }, home) { request ->

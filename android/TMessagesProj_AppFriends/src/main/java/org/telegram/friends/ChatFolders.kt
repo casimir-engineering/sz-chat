@@ -78,7 +78,7 @@ private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val se
 
 @Composable
 internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>, initial: Set<String>?,
-                         open: () -> Unit, back: () -> Unit, plugins: PluginStore, shared: Boolean = false) {
+                         open: () -> Unit, back: () -> Unit, plugins: PluginStore, shared: Boolean = false, only: String? = null) {
     val scope = rememberCoroutineScope()
     val base = store.state
     if (base == null) {
@@ -88,15 +88,17 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
         return
     }
     var query by remember { mutableStateOf("") }
-    var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it) }) }
-    fun cancel() { if (initial != null) back() else edit = null }
+    // With [only], this page is for that one folder.
+    var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it) }
+        ?: base.named(only)?.let { FolderEdit(base, it, it.chats) }) }
+    fun cancel() { if (initial != null || only != null) back() else edit = null }
     BackHandler(edit != null) { cancel() }
     AnimatedContent(edit, transitionSpec = { screenChange(back = targetState == null) }, label = "Folder editor") { editing ->
         if (editing != null) EditFolder(store, editing, directory, plugins, shared, ::cancel) { saved ->
             if (initial != null) {
                 store.tab = saved?.id
                 open()
-            } else edit = null
+            } else cancel()
         } else Column {
             Header("Chat folders", back = back)
             LazyColumn(Modifier.padding(horizontal = 12.dp)) {
@@ -239,13 +241,11 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (pictures && old != null) {
                 val picture = store.state?.named(old.id)?.picture.orEmpty()
-                val context = androidx.compose.ui.platform.LocalContext.current
-                val choose = rememberPicturePicker { store.setPicture(old.id, it) }
+                var changing by remember { mutableStateOf(false) }
                 Box(Modifier.padding(end = 12.dp)) {
-                    ChangeablePicture(picture.isNotBlank(), "Remove photo", !store.busy, choose, {
-                        scope.launch { changePicture(context) { store.setPicture(old.id, null) } }
-                    }) { FolderPicture(picture, 52.dp) }
+                    PictureButton(!store.busy, { changing = true }) { FolderPicture(picture, 64.dp) }
                 }
+                if (changing) PictureSheet(old.name, picture.isNotBlank(), { changing = false }, { store.setPicture(old.id, it) }) { FolderPicture(picture, it) }
             }
             OutlinedTextField(name, { name = it.take(160) }, Modifier.weight(1f),
                 label = { Text("Folder name") }, singleLine = true, enabled = !store.busy, isError = name.isNotEmpty() && !valid)

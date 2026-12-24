@@ -34,22 +34,17 @@ internal data class ModelOption(val id: String, val name: String, val maker: Str
     val detail get() = listOf(maker, price).filter(String::isNotEmpty).joinToString(" · ")
 }
 
-/** OpenRouter's public list of models. Kept until the app closes. */
-internal object Models {
+/** Some of OpenRouter's public list of models. Kept until the app closes. */
+internal abstract class ModelList {
     var list by mutableStateOf<List<ModelOption>?>(null)
-        private set
-
-    // What a request of the Assistant asks for: a text reply in a given form, from a provider that keeps nothing.
-    private const val ADDRESS = "https://openrouter.ai/api/v1/models?output_modalities=text" +
-        "&supported_parameters=structured_outputs&endpoints=/api/v1/chat/completions&zdr=true"
-
-    suspend fun load() {
-        if (list == null) list = read(fetch()).also { check(it.isNotEmpty()) }
-    }
+        protected set
+    /** What the prices mean, above the list. */
+    abstract val note: String
+    abstract suspend fun load()
 
     // Without the key, and with nothing about the person or the phone.
-    private suspend fun fetch(): JSONObject = withContext(Dispatchers.IO) {
-        val connection = URL(ADDRESS).openConnection() as HttpsURLConnection
+    protected suspend fun fetch(address: String): JSONObject = withContext(Dispatchers.IO) {
+        val connection = URL(address).openConnection() as HttpsURLConnection
         try {
             connection.instanceFollowRedirects = false
             connection.useCaches = false
@@ -75,10 +70,7 @@ internal object Models {
         }
     }
 
-    internal fun read(answer: JSONObject): List<ModelOption> {
-        val rows = answer.entries("data").filter {
-            validModel(it.string("id")) && it.optJSONObject("architecture")?.strings("output_modalities") == listOf("text")
-        }
+    protected fun options(rows: List<JSONObject>, price: (JSONObject) -> String = { "" }): List<ModelOption> {
         fun maker(row: JSONObject) = row.string("name").substringBefore(": ", "").trim()
         // A few names don't say who made the model. Another model from the same place does.
         val makers = rows.filter { maker(it).isNotEmpty() }.associate { it.string("id").substringBefore('/') to maker(it) }
@@ -86,8 +78,28 @@ internal object Models {
             val id = row.string("id")
             val name = row.string("name").trim()
             ModelOption(id, name.substringAfter(": ").trim().ifEmpty { id },
-                maker(row).ifEmpty { makers[id.substringBefore('/')].orEmpty() }, price(row.optJSONObject("pricing")))
+                maker(row).ifEmpty { makers[id.substringBefore('/')].orEmpty() }, price(row))
         }.distinctBy { it.id }.sortedWith(compareBy({ plain(it.maker.ifEmpty { it.name }) }, { plain(it.name) }))
+    }
+}
+
+/** The models that write. */
+internal object Models : ModelList() {
+    override val note = "Prices are for a million tokens, about 750,000 words. Long requests can cost more."
+
+    // What a request of the Assistant asks for: a text reply in a given form, from a provider that keeps nothing.
+    private const val ADDRESS = "https://openrouter.ai/api/v1/models?output_modalities=text" +
+        "&supported_parameters=structured_outputs&endpoints=/api/v1/chat/completions&zdr=true"
+
+    override suspend fun load() {
+        if (list == null) list = read(fetch(ADDRESS)).also { check(it.isNotEmpty()) }
+    }
+
+    internal fun read(answer: JSONObject): List<ModelOption> {
+        val rows = answer.entries("data").filter {
+            validModel(it.string("id")) && it.optJSONObject("architecture")?.strings("output_modalities") == listOf("text")
+        }
+        return options(rows) { price(it.optJSONObject("pricing")) }
     }
 
     /** The list gives dollars for one token. A missing or negative price is unknown. */
@@ -110,19 +122,19 @@ internal object Models {
 }
 
 @Composable
-internal fun ModelPicker(current: String, close: () -> Unit, typed: Boolean = true, choose: (String) -> Unit) {
+internal fun ModelPicker(current: String, close: () -> Unit, typed: Boolean = true, models: ModelList = Models, choose: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
     suspend fun load() {
         failed = false
-        try { Models.load() }
+        try { models.load() }
         catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { failed = true }
+        catch (_: Exception) { failed = models.list == null }
     }
     LaunchedEffect(Unit) { load() }
-    val all = Models.list
+    val all = models.list
     // The chosen one is on top, also when it was typed and isn't in the list.
     val rows = remember(all, current) {
         val chosen = all?.firstOrNull { it.id == current } ?: ModelOption(current, current, "", "").takeIf { validModel(current) }
@@ -142,7 +154,7 @@ internal fun ModelPicker(current: String, close: () -> Unit, typed: Boolean = tr
                     ListSearch(query, rows.size) { query = it }
                     LazyColumn(Modifier.weight(1f, fill = false)) {
                         if (query.isEmpty()) item {
-                            Text("Prices are for a million tokens, about 750,000 words. Long requests can cost more.",
+                            Text(models.note,
                                 Modifier.padding(vertical = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
                         }
                         if (shown.isEmpty()) item { NothingFound() }

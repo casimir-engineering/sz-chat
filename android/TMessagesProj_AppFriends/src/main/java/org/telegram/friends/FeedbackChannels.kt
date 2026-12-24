@@ -247,6 +247,50 @@ internal fun ReadChannel(name: String, link: String, ready: Boolean, channels: C
 }
 
 @Composable
+private fun LeaveChannel(title: String, close: () -> Unit, leave: () -> Unit) =
+    AlertDialog(onDismissRequest = close, title = { Text("Remove $title from your chats?") },
+        text = { Text("The others in the channel keep it.") },
+        confirmButton = { TextButton(leave) { Text("Remove", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(close) { Text("Cancel") } })
+
+/** The page behind a channel's picture in the list. */
+@Composable
+internal fun ChannelInfo(id: String, channels: ChannelStore, back: () -> Unit, message: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val row = channels.rows.firstOrNull { it.string("channel_id") == id }
+    val title = remember(id) { row?.string("title").orEmpty() }
+    var leaving by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(row == null) { if (row == null) back() }
+    Column(Modifier.fillMaxSize()) {
+        Header("Channel info", back = back)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+            ChannelAvatar(132.dp)
+            Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            TextButton(message) { Text(if (row?.optBoolean("can_post") == true) "Message" else "Read") }
+            if (failed) Text("Couldn’t remove it. Please try again.", Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.error)
+        }
+        Column(Modifier.padding(horizontal = 16.dp)) { ContactSection {
+            ContactRow("Remove from chats", tint = MaterialTheme.colorScheme.error, enabled = !busy) { leaving = true }
+        } }
+    }
+    if (leaving) LeaveChannel(title, { leaving = false }) {
+        leaving = false
+        busy = true
+        failed = false
+        scope.launch {
+            try { channels.remove(id) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { failed = true }
+            finally { busy = false }
+        }
+    }
+}
+
+@Composable
 internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, draft: MutableState<Draft>,
                            back: () -> Unit, answer: (FeedbackContact) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -327,13 +371,10 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, d
             perform("Couldn’t mark it. Please try again.") { channels.mark(id, item.id, true, text); changed++ }
         }
     }
-    if (leaving) AlertDialog(onDismissRequest = { leaving = false }, title = { Text("Remove ${row?.string("title").orEmpty()} from your chats?") },
-        text = { Text("The others in the channel keep it.") },
-        confirmButton = { TextButton({
-            leaving = false
-            perform("Couldn’t remove it. Please try again.") { channels.remove(id); draft.value = Draft(); back() }
-        }) { Text("Remove", color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton({ leaving = false }) { Text("Cancel") } })
+    if (leaving) LeaveChannel(row?.string("title").orEmpty(), { leaving = false }) {
+        leaving = false
+        perform("Couldn’t remove it. Please try again.") { channels.remove(id); draft.value = Draft(); back() }
+    }
     Column(Modifier.fillMaxSize()) {
         Header(row?.string("title").orEmpty(), back = back) {
             if (marks) FilterChip(openOnly, { openOnly = !openOnly }, { Text("Open") }, Modifier.padding(horizontal = 4.dp))

@@ -105,6 +105,8 @@ An [authorized adapter](plugins/README.md#build-an-api-adapter) can import avail
 
 From Android 44, Mac 43 and iPhone 29, a group works on all devices of your profile, and whoever made it can change its name and picture. This needs every member to have updated. In a group with an older version, the app tells you.
 
+From Android 45, tap a picture in the chat list to open the page of that person, group, folder or channel. A folder or a group you created can have an icon, a photo or a picture made with your own OpenRouter key.
+
 ## Translation
 
 From Android 44, Mac 43 and iPhone 29, SZ Chat can translate messages. Turn it on in **Settings → Translation**, where you also choose how it is done and see what leaves your device. On Android, it uses your own OpenRouter key. Translating on the iPhone itself needs iOS 26.
