@@ -1,9 +1,11 @@
 """The SZ Chat window as a person uses it: found through Windows' accessibility tree, driven with mouse and keyboard."""
 
+import base64
+import io
 import pathlib
 import time
 
-from PIL import ImageGrab
+from PIL import Image, ImageDraw, ImageGrab
 from pywinauto import Desktop, keyboard, mouse
 
 OUT = pathlib.Path("shots")
@@ -84,3 +86,30 @@ def chat(name, seconds=60):
 
 def typed(text):
     keyboard.send_keys(text, with_spaces=True, pause=0.02)
+
+
+def photo(dot, ground, wide=256):
+    """A dot on a ground, 256 pixels high, as set_picture and change_group take it. What is wider is white at both sides."""
+    image = Image.new("RGB", (wide, 256), "white")
+    left = (wide - 256) // 2
+    ImageDraw.Draw(image).rectangle((left, 0, left + 255, 255), fill=ground)
+    ImageDraw.Draw(image).ellipse((left + 56, 56, left + 200, 200), fill=dot)
+    return image
+
+
+def choice(image):
+    file = io.BytesIO()
+    image.save(file, "JPEG", quality=88)
+    return {"kind": "image", "data_base64": base64.b64encode(file.getvalue()).decode()}
+
+
+def shows(dot, ground, seconds=40):
+    """Whether both colors of such a photo are on the screen."""
+    until = time.monotonic() + seconds
+    while True:
+        colors = ImageGrab.grab().convert("RGB").getcolors(1 << 24)
+        if all(sum(n for n, c in colors if all(abs(a - b) < 14 for a, b in zip(c, w))) > 60 for w in (dot, ground)):
+            return True
+        if time.monotonic() > until:
+            return False
+        time.sleep(1)

@@ -1,7 +1,5 @@
 """Group, reaction, edit, delete, reply from a notification, start with Windows, a code in a picture, a small screen."""
 
-import base64
-import io
 import json
 import os
 import pathlib
@@ -12,7 +10,7 @@ import time
 import winreg
 
 import qrcode
-from PIL import Image, ImageDraw, ImageGrab
+from PIL import Image
 from pywinauto import Desktop, keyboard, mouse
 
 import screen
@@ -43,13 +41,6 @@ def token():
 
 def data(text):
     return lambda d: text in json.dumps(d, ensure_ascii=False)
-
-
-def blue(image):
-    """The blue dot of the group's picture, and its orange ground around it."""
-    colors = image.convert("RGB").getcolors(1 << 24)
-    near = lambda c, w: all(abs(a - b) < 14 for a, b in zip(c, w))
-    return all(sum(n for n, c in colors if near(c, w)) > 60 for w in ((20, 90, 220), (240, 120, 30)))
 
 
 box = bo.sub("list")
@@ -126,17 +117,41 @@ def _():
     screen.typed("Me")
     keyboard.send_keys("{ENTER}")
     bo.wait(seen, lambda d: any(m.get("text") == "Me" for m in d.get("messages", [])), 60)
-    picture = Image.new("RGB", (256, 256), (240, 120, 30))
-    ImageDraw.Draw(picture).ellipse((56, 56, 200, 200), fill=(20, 90, 220))
-    file = io.BytesIO()
-    picture.save(file, "JPEG", quality=88)
-    bo.ask("change_group", group_id=group, picture={"kind": "image", "data_base64": base64.b64encode(file.getvalue()).decode()})
-    until = time.monotonic() + 40
-    while time.monotonic() < until and not blue(ImageGrab.grab()):
-        time.sleep(1)
+    colors = (20, 90, 220), (240, 120, 30)
+    bo.ask("change_group", group_id=group, picture=screen.choice(screen.photo(*colors)))
+    there = screen.shows(*colors)
     shot("group")
     cy.stop()
-    return "messages both ways; the group's picture is on the screen: " + str(blue(ImageGrab.grab()))
+    return "messages both ways; the group's picture is on the screen: " + str(there)
+
+
+@step("own group with a picture")
+def _():
+    colors = (200, 20, 120), (20, 170, 160)
+    file = work / "wide.png"
+    screen.photo(*colors, wide=600).save(file)
+    click("newGroup")
+    click("groupName")
+    screen.typed("Harbour")
+    for name in ("Bo Lindgren", "Dora Quist"):
+        click(text=name, kind="ListItem")
+        keyboard.send_keys("{SPACE}")
+    time.sleep(0.5)
+    shot("new-group")
+    click("create_group")
+    time.sleep(3)
+    screen.chat("Harbour")
+    click("members")
+    click("groupPicture")
+    time.sleep(2)
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:CLIP"], env=dict(os.environ, CLIP=str(file)), check=True)
+    keyboard.send_keys("^v{ENTER}")
+    time.sleep(2)
+    shot("group-picture-chosen")
+    keyboard.send_keys("{ESC}")
+    there = screen.shows(*colors)
+    shot("own-group")
+    return "its picture is on the screen: " + str(there)
 
 
 @step("paste a picture")

@@ -42,6 +42,7 @@ def texts(data):
 
 bo = Peer(helper, work, "bo")
 bo.ask("set_name", name="Bo Lindgren")
+bo.ask("set_picture", picture=screen.choice(screen.photo((40, 150, 60), (150, 60, 200))))
 box = bo.sub("list")
 early = bo.wait(box, lambda d: d.get("footer", {}).get("friends_id"))["footer"]["friends_id"]
 bo_id = bo.friends_id()
@@ -70,7 +71,7 @@ shot("accepted")
 
 view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
 click("closeAdd")
-time.sleep(1)
+say("Bo's photo is on the screen:", screen.shows((40, 150, 60), (150, 60, 200)))
 shot("chats")
 screen.chat("Bo Lindgren")
 time.sleep(1)
