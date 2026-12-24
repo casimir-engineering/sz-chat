@@ -1,6 +1,7 @@
 package org.telegram.friends
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -130,87 +131,89 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
 
     var query by remember { mutableStateOf("") }
     BackHandler(enabled = linking, onBack = ::closeJoin)
-    Column(Modifier.fillMaxSize()) {
-        Header(if (linking) join?.string("title").orEmpty().ifBlank { "Link a device" } else "Devices",
-            back = if (linking) ::closeJoin else back)
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (linking) {
-                if (join == null) Text("Loading…")
-                else DeviceJoin(join, ready && !busy, ::submit, ::closeJoin)
-            } else {
-                if (devices == null && profile == null) Text("Loading devices…")
-                if (requests.isNotEmpty()) {
-                    DeviceHeading("Link requests")
-                    for (request in requests) key(request.string("join_id"), request.string("state")) {
-                        DeviceApproval(request, ready && !busy, ::submit)
-                        HorizontalDivider()
-                    }
-                }
-                if (devices != null) {
-                    DeviceHeading(devices.string("title").ifBlank { "Your devices" })
-                    val rows = devices.entries("rows")
-                    val shown = rows.filter { found(query, it.string("name"), it.string("title")) }
-                    ListSearch(query, rows.size) { query = it }
-                    if (shown.isEmpty() && rows.isNotEmpty()) NothingFound()
-                    for (row in shown) {
-                        DeviceRow(row, ready && !busy,
-                            rename = { renaming = row },
-                            remove = {
-                                val action = row.optJSONObject("remove")
-                                val words = action?.optJSONObject("confirm")
-                                val intent = action?.let { deviceIntent(it, row.string("device_id")) }
-                                if (words != null && intent != null && !row.optBoolean("this_computer")) {
-                                    confirmation = DeviceConfirmation(words, intent)
-                                }
-                            })
-                        HorizontalDivider()
-                    }
-                    devices.optJSONObject("files")?.let { files ->
-                        val action = files.optJSONObject("action")
-                        val intent = action?.let { deviceIntent(it) }?.takeIf { it.name == "copy_from_devices" }
-                        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                            Text(files.string("label"), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (intent != null) TextButton({ submit(intent) }, enabled = ready && !busy) { Text(action.string("label")) }
+    AnimatedContent(linking, transitionSpec = { screenChange(back = !targetState) }, label = "Link a device") { joining ->
+        Column(Modifier.fillMaxSize()) {
+            Header(if (joining) join?.string("title").orEmpty().ifBlank { "Link a device" } else "Devices",
+                back = if (joining) ::closeJoin else back)
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (joining) {
+                    if (join == null) Text("Loading…")
+                    else DeviceJoin(join, ready && !busy, ::submit, ::closeJoin)
+                } else {
+                    if (devices == null && profile == null) Text("Loading devices…")
+                    if (requests.isNotEmpty()) {
+                        DeviceHeading("Link requests")
+                        for (request in requests) key(request.string("join_id"), request.string("state")) {
+                            DeviceApproval(request, ready && !busy, ::submit)
+                            HorizontalDivider()
                         }
                     }
-                    devices.optJSONObject("only_here")?.string("label")?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    val username = account.orEmpty().removePrefix("@")
-                    if (devices.optJSONObject("add") != null && username.isNotBlank()) {
-                        DeviceHeading("Link another device")
-                        Text("On your other device, choose Use my existing profile and enter @$username." +
-                            if (inactive) " Your ID isn’t active yet, so keep both devices next to each other." else "",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                when {
-                    joinState in listOf("waiting", "checking", "wrong_code", "not_reached", "denied", "expired", "too_many_attempts") ->
-                        Button(onClick = { linking = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Continue linking")
+                    if (devices != null) {
+                        DeviceHeading(devices.string("title").ifBlank { "Your devices" })
+                        val rows = devices.entries("rows")
+                        val shown = rows.filter { found(query, it.string("name"), it.string("title")) }
+                        ListSearch(query, rows.size) { query = it }
+                        if (shown.isEmpty() && rows.isNotEmpty()) NothingFound()
+                        for (row in shown) {
+                            DeviceRow(row, ready && !busy,
+                                rename = { renaming = row },
+                                remove = {
+                                    val action = row.optJSONObject("remove")
+                                    val words = action?.optJSONObject("confirm")
+                                    val intent = action?.let { deviceIntent(it, row.string("device_id")) }
+                                    if (words != null && intent != null && !row.optBoolean("this_computer")) {
+                                        confirmation = DeviceConfirmation(words, intent)
+                                    }
+                                })
+                            HorizontalDivider()
                         }
-                    joinOffer != null -> {
-                        val action = joinOffer.optJSONObject("action")
-                        if (action != null) {
-                            OutlinedButton(onClick = {
-                                if (action.string("action") == "open_join") linking = true
-                                else {
-                                    val words = action.optJSONObject("confirm")
-                                    val intent = deviceIntent(action)
-                                    if (words != null && intent?.name == "reset_friends")
-                                        confirmation = DeviceConfirmation(words, intent, openJoin = true)
+                        devices.optJSONObject("files")?.let { files ->
+                            val action = files.optJSONObject("action")
+                            val intent = action?.let { deviceIntent(it) }?.takeIf { it.name == "copy_from_devices" }
+                            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                                Text(files.string("label"), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (intent != null) TextButton({ submit(intent) }, enabled = ready && !busy) { Text(action.string("label")) }
+                            }
+                        }
+                        devices.optJSONObject("only_here")?.string("label")?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        val username = account.orEmpty().removePrefix("@")
+                        if (devices.optJSONObject("add") != null && username.isNotBlank()) {
+                            DeviceHeading("Link another device")
+                            Text("On your other device, choose Use my existing profile and enter @$username." +
+                                if (inactive) " Your ID isn’t active yet, so keep both devices next to each other." else "",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    when {
+                        joinState in listOf("waiting", "checking", "wrong_code", "not_reached", "denied", "expired", "too_many_attempts") ->
+                            Button(onClick = { linking = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Continue linking")
+                            }
+                        joinOffer != null -> {
+                            val action = joinOffer.optJSONObject("action")
+                            if (action != null) {
+                                OutlinedButton(onClick = {
+                                    if (action.string("action") == "open_join") linking = true
+                                    else {
+                                        val words = action.optJSONObject("confirm")
+                                        val intent = deviceIntent(action)
+                                        if (words != null && intent?.name == "reset_friends")
+                                            confirmation = DeviceConfirmation(words, intent, openJoin = true)
+                                    }
+                                }, enabled = ready && !busy, modifier = Modifier.fillMaxWidth()) {
+                                    Text(action.string("label").ifBlank { "Use my existing profile" })
                                 }
-                            }, enabled = ready && !busy, modifier = Modifier.fillMaxWidth()) {
-                                Text(action.string("label").ifBlank { "Use my existing profile" })
                             }
                         }
                     }
                 }
-            }
-            failure?.let {
-                Text(it, color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                failure?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
             }
         }
     }

@@ -259,6 +259,17 @@ impl State {
                 self.run_code_exchange(id);
                 self.changed();
             }
+            Some(mut p) if p.relation == Relation::OutgoingRequest && !self.asked_this_key(&p, &key, now) => {
+                p.unconfirmed_answer_id = self.id_asked_for(&p, now);
+                p.relation = Relation::IncomingRequest;
+                p.request_at = Some(now);
+                p.request_found_nearby = false;
+                p.last_interaction_at = now;
+                if self.store.save_person(&p).is_err() {
+                    return;
+                }
+                self.finish_request(id, &wire, &p.conversation_id);
+            }
             Some(mut p) if p.relation == Relation::OutgoingRequest => {
                 // We asked them too: two requests are two acceptances.
                 p.relation = Relation::Friend;
@@ -351,7 +362,10 @@ impl State {
         let accepted = frame.frame_type == FrameType::Accept;
         let session = &self.sessions.map[&id];
         let callback = session.channel.presented_token().is_some();
-        let unconfirmed = callback && !session.meta.answer_attested && !person.friends_id_confirmed;
+        // The host's word for their ID, kept with their row, is for their own key: another device of theirs, which they
+        // may have removed since we last heard, needs its own.
+        let confirmed = person.friends_id_confirmed && session.channel.remote_identity() == person.identity_key.as_ref();
+        let unconfirmed = callback && !session.meta.answer_attested && !confirmed;
         let bytes = super::super::unhex(wire).unwrap_or_default();
         if person.relation == Relation::OutgoingRequest && accepted && unconfirmed {
             // An ACCEPT on our Add by ID's callback that no host vouched for: anyone nearby who heard the broadcast

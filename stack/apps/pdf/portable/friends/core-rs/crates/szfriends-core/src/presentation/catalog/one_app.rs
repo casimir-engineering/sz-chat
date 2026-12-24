@@ -1,10 +1,13 @@
 //! What people read in an app of its own (`Audience::one_app`) where the plain entry says "Friends": they know the
 //! app by its name, and nothing else by that word. "Friends ID" is what their app calls the ID.
 
-// The first two have no plain entry: only these apps show them.
+// The first five have no plain entry: only these apps show them.
 #[rustfmt::skip]
 pub(super) const ONE_APP: &[(&str, &str)] = &[
-    ("id.waiting", "People can’t add you with this ID yet. {apps} keeps trying by itself."),
+    ("id.waiting", "People can’t add you with this ID yet. Meanwhile you can add them with theirs. {apps} keeps trying by itself."),
+    ("id.setting_up", "Your ID is being set up. You’ll see it here once {apps} is online."),
+    ("id.setting_up.waits", "Your ID isn’t ready yet, so nobody can add you by it. Meanwhile you can add friends with their ID. {apps} keeps trying by itself."),
+    ("id.setting_up.label", "Setting up your ID…"),
     ("join.waiting.hint", "Nothing to approve on your other device? Check that this ID is right: {id}. {apps} must be open there."),
     ("static.button_label.one_app", "Chats"),
     ("static.button_tooltip.one_app", "{apps}"),

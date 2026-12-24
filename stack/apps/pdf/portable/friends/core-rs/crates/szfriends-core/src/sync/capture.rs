@@ -16,6 +16,7 @@ use super::{person_key, read_key, ref_for_person, Kind, BODY_MAX, PERSON_GROUPS,
 use super::{GROUP_RELATION, SETTING_RENEWED, STATE_RENEWED, TAG_APP, TAG_CONVERSATION, TAG_RELEASED};
 use crate::store::{carried, changes};
 use crate::store::devices;
+use crate::store::groups::own;
 use crate::store::linked;
 use crate::store::sync_files::{self, SyncFile};
 use crate::store::sync_log::{self, atomically, Register, CAPTURE_ROW_KEY, YOU};
@@ -88,7 +89,27 @@ impl SyncEngine {
             }
             count += recorded;
         }
-        count
+        count + self.capture_groups(store)
+    }
+
+    /// The person's groups (`store/groups/own.rs`).
+    fn capture_groups(&mut self, store: &Store) -> usize {
+        let conn = &store.conn;
+        let mut count = 0;
+        let _ = own::vouch(conn, &self.identity);
+        loop {
+            let told = own::unshared(conn).unwrap_or_default();
+            let list = told.iter().map(|(name, value)| {
+                let mut fields = Fields::new();
+                fields.set_data(2, Some(value));
+                pending(Kind::Setting, "", name, fields.encode())
+            });
+            let recorded = self.commit(store, list.collect());
+            if recorded == 0 || own::mark_shared(conn, &told).is_err() {
+                return count;
+            }
+            count += recorded;
+        }
     }
 
     fn commit(&mut self, store: &Store, list: Vec<Pending>) -> usize {

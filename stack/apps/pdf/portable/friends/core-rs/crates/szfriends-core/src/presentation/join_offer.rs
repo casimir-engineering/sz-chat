@@ -32,7 +32,10 @@ impl SnapshotBuilder {
 
     /// profile.devices.add: what to do there, the ID to type, and Approve here; null on a removed computer.
     pub(crate) fn add_device(&self, facts: &DevicesFacts) -> Value {
-        let Some(id) = facts.friends_id.as_deref().filter(|id| !id.is_empty() && !facts.removed) else {
+        // An ID still being set up is nothing to type on another device yet.
+        let setting_up = facts.id_setting_up && self.audience().one_app;
+        let shown = facts.friends_id.as_deref().filter(|id| !id.is_empty() && !facts.removed && !setting_up);
+        let Some(id) = shown else {
             return Value::Null;
         };
         let s = &self.strings;
@@ -67,11 +70,47 @@ impl SnapshotBuilder {
         let mut action = self.action("reset_friends", label, style);
         let id = self.strings.display_id(facts.friends_id.as_deref());
         let body = self.device_key(&self.deletion_body_key("join.offer.confirm.body"));
-        let confirm =
+        let mut confirm =
             self.confirm("join.offer.confirm.title", &body, "join.offer.confirm.button", &[("id", &id)], true);
+        if facts.id_setting_up && self.audience().one_app {
+            // Not shown anywhere yet, so not named here: "This device’s own ID and its friends …".
+            confirm["body"] = json!(confirm["body"].as_str().unwrap_or_default().replacen(&format!(", {id},"), "", 1));
+        }
+        if let Some(groups) = self.groups_lost(facts) {
+            confirm["body"] = json!(format!("{}\n\n{groups}", confirm["body"].as_str().unwrap_or_default()));
+            confirm["groups"] = json!(groups); // for a client whose question has its own words
+        }
         action.insert("confirm".into(), confirm);
         action.insert("then".into(), json!("open_join"));
         Some(action)
+    }
+
+    /// What joining costs the person and others in their groups; none in no group.
+    fn groups_lost(&self, facts: &DevicesFacts) -> Option<String> {
+        const NAMED: usize = 3;
+        let s = &self.strings;
+        let mut parts = Vec::new();
+        let made: Vec<String> = facts.groups_made.iter().map(|title| format!("“{title}”")).collect();
+        if !made.is_empty() {
+            let named = made[..made.len().min(NAMED)].join(", ");
+            let groups = match made.len() {
+                1 => named,
+                2 | NAMED => {
+                    let (last, first) = made.split_last().expect("two or more");
+                    s.text_with("join.offer.confirm.groups.two", &[("first", &first.join(", ")), ("last", last)])
+                }
+                all => {
+                    let more = (all - NAMED).to_string();
+                    s.text_with("join.offer.confirm.groups.more", &[("first", &named), ("count", &more)])
+                }
+            };
+            let key = if made.len() == 1 { "one" } else { "many" };
+            parts.push(s.text_with(&format!("join.offer.confirm.groups.made.{key}"), &[("groups", &groups)]));
+        }
+        if !facts.groups_joined.is_empty() {
+            parts.push(s.text("join.offer.confirm.groups"));
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
     }
 
     /// settings.join, or None when joining is not offered here.

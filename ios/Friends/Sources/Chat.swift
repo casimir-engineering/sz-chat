@@ -60,7 +60,14 @@ struct Chat: View {
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     private var draft: Draft { core.local.drafts[id] ?? Draft() }
+
+    init(id: String, initialMessage: String? = nil) {
+        self.id = id
+        self.initialMessage = initialMessage
+        _voice = StateObject(wrappedValue:VoiceInput(id))
+    }
 
     private func revise(body: String? = nil, quote: String? = nil, of item: String? = nil) {
         let value = Draft(body: body ?? draft.body, quote: quote ?? draft.quote, quoteID: quote == nil ? draft.quoteID : item)
@@ -70,9 +77,17 @@ struct Chat: View {
     @State private var photos = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var pending: PendingBatch?
-    @State private var voice = false
+    @StateObject private var voice: VoiceInput
     @State private var importing = false
+    @State private var pasted: [PastedPicture] = []
     @State private var sending = false
+    /// Messages switched back from their translation.
+    @State private var originals = Set<String>()
+    @State private var seen = SeenMessages()
+    @ObservedObject private var translation = Translation.shared
+    @State private var translationSettings = false
+    @State private var languages: LanguagePair?
+    @State private var untranslated = ""
 
     var body: some View {
         let data = core.visibleChat(id)
@@ -116,13 +131,13 @@ struct Chat: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens contact info")
-                } else if features.members && !header.text("title").isEmpty {
+                } else if (features.members || features.group) && !header.text("title").isEmpty {
                     // An icon for it as well would leave no room for the group’s name.
                     Button { members = true } label: {
                         chatTitle(data).modifier(FeedbackCover())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHint("Shows the members")
+                    .accessibilityHint(features.members ? "Shows the members" : "Opens group info")
                 } else if features.person && !header.text("title").isEmpty {
                     Button {
                         let row = core.list.rows("rows").first { $0.text("conversation_id") == id } ?? [:]
@@ -180,9 +195,15 @@ struct Chat: View {
             } else { PendingBatchSheet(batch:batch,conversation:id) }
         }
         .coveredSheet(item: $info) { MessageInfoSheet(request: $0) }
-        .coveredSheet(isPresented:$voice) { VoiceNote(conversation:id) }
         .coveredSheet(isPresented:$members) {
             if group == nil { ChatMembersSheet(id:id,members:roster,message:write) } else { GroupMembers(message:write) }
+        }
+        .coveredSheet(isPresented:$translationSettings) {
+            NavigationStack { TranslationSettings().toolbar { Button(words:"Done") { translationSettings = false } } }
+        }
+        .downloadsLanguages($languages) { translation.downloaded(retrying:untranslated,in:id) }
+        .onChange(of:SeenMessages.Reading(data,id:id,active:phase == .active && core.ready,revision:translation.revision),initial:true) { _,now in
+            seen.reading = now
         }
         .coveredSheet(item:$person) { PersonSheet(person:$0,message:write) }
         .coveredSheet(item: $forwarding) { ForwardSheet(source: id, batch: $0) }
@@ -224,7 +245,7 @@ struct Chat: View {
             if !chat.isEmpty && chat != id { core.alertDestination.send(chat) }
         }
         .onAppear { core.open(id, at: initialMessage, by: screen) }
-        .onDisappear { core.close(id, by: screen) }
+        .onDisappear { seen.reading = nil; core.close(id, by: screen); voice.keep(); VoicePlayer.shared.stop() }
     }
 
     /// Messages counted as new while this chat is on screen, such as those written before a request was accepted.
@@ -270,6 +291,8 @@ struct Chat: View {
             focused = true
         case .forward: forwarding = ForwardBatch([item])
         case .copy: MessageClipboard.copy([item])
+        case .copyTranslation(let words): MessageClipboard.copy(words)
+        case .translate: translation.retry(key,in:id)
         case .copyLink(let address): MessageClipboard.copy(address)
         case .select: focused = false; picks = [key]
         case .save:
@@ -310,7 +333,17 @@ struct Chat: View {
                                        person = PersonRef(conversation:id,member:item.text("sender_id"),name:MessageContent(item).sender,
                                                           avatar:item.object("sender_avatar"))
                                    },
-                                   resolveCard:{ run("resolve_card",key) })
+                                   resolveCard:{ run("resolve_card",key) },
+                                   original:originals.contains(key)) { tap in
+            switch tap {
+            case .switched: originals.formSymmetricDifference([key])
+            case .retry: translation.retry(key,in:id)
+            case .settings: focused = false; translationSettings = true
+            case .download(let language):
+                untranslated = key
+                languages = LanguagePair(from:language,to:translation.state.text("to"))
+            }
+        }
         if let picks, ["message","transfer"].contains(item.text("kind")) {
             let active = picks.contains(key)
             Button { if active { self.picks?.remove(key) } else { self.picks?.insert(key) } } label: {
@@ -331,7 +364,8 @@ struct Chat: View {
     private static func lines(_ item: JSON) -> [String] {
         [item.text("text"), item.object("status").text("label"), String(item.rows("actions").count),
          String(item.rows("reactions").count), String(!item.object("progress").isEmpty),
-         String(item.object("thumbnail").text("path").isEmpty), SharedCard(item)?.shape ?? ""]
+         String(item.object("thumbnail").text("path").isEmpty), SharedCard(item)?.shape ?? "",
+         item.object("translation").text("state"), item.object("translation").text("text")]
     }
 
     private func messageHistory(_ data: JSON, _ features: ChatFeatures) -> some View {
@@ -340,6 +374,7 @@ struct Chat: View {
         let request = data.object("request")
         let app = request.isEmpty ? [:] : core.list.rows("rows").first { $0.text("conversation_id") == id }?.object("app") ?? data.object("app")
         let highlight = data.text("highlight_item_id")
+        let translating = data.object("translate").flag("on")
         return GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -375,17 +410,22 @@ struct Chat: View {
                         ForEach(ShownMessage.rows(items)) { entry in
                             let item = entry.item
                             let canWrite = data.object("composer").flag("enabled")
-                            SettledRow(item: item, features: features, canWrite: canWrite, picked: picks.map { $0.contains(entry.id) }) {
+                            SettledRow(item: item, features: features, canWrite: canWrite, picked: picks.map { $0.contains(entry.id) },
+                                       original: originals.contains(entry.id)) {
                                 row(item, features)
                                     .background(item.flag("highlighted") ? Color.accentColor.opacity(0.18) : Color.clear,
                                                 in: RoundedRectangle(cornerRadius: 14))
                                     .contextMenu {
                                         if picks == nil {
-                                            MessageMenu(item:item,features:features,canWrite:canWrite) { act($0,item) }
+                                            MessageMenu(item:item,features:features,canWrite:canWrite,translating:translating) { act($0,item) }
                                         }
                                     }
                             }
                                 .equatable()
+                                .onGeometryChange(for:CGRect?.self) { row in
+                                    let frame = row.frame(in:.named(ConversationAnchor.viewport))
+                                    return translating && frame.maxY > 0 && frame.minY < viewport.size.height ? frame : nil
+                                } action: { seen.place(entry.id,$0) }
                                 .transition(reduced ? .identity : .move(edge: .bottom).combined(with: .opacity))
                         }
                     }
@@ -432,11 +472,13 @@ struct Chat: View {
                 }
                 // Messages grow when they fail, are edited, get a reaction or their file arrives. The end, or the message
                 // that was looked for, keeps its place until the person scrolls.
-                .onChange(of: items.map(Self.lines)) { _, _ in
+                .onChange(of: items.map { Self.lines($0) + [String(originals.contains($0.text("item_id")))] }) { _, _ in
+                    let held = seen.hold(in:viewport.size.height)
                     DispatchQueue.main.async {
                         guard !draggingHistory else { return }
                         if !highlight.isEmpty { if !scrolled { proxy.scrollTo(highlight, anchor: .center) } }
                         else if followingLatest { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
+                        else if let held { seen.keep(held,in:viewport.size.height) { proxy.scrollTo($0,anchor:$1) } }
                     }
                 }
                 .onChange(of: draggingHistory) { _, dragging in if dragging { scrolled = true } }
@@ -503,9 +545,24 @@ struct Chat: View {
             } else if !draft.quote.isEmpty {
                 FieldBanner(text:QuotedText(text:draft.quote),cancel:"Cancel reply") { revise(quote: "") }
             }
+            if editing == nil && !pasted.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing:6) {
+                        ForEach(pasted) { picture in
+                            FieldPicture(image:picture.small) { drop([picture]) }.disabled(sending)
+                        }
+                    }.padding(.horizontal,8)
+                }.scrollIndicators(.hidden).fixedSize(horizontal:false,vertical:true)
+            }
             entry(features)
         }
         .padding(8).background(.bar)
+        .onChange(of:core.folderAccount,initial:true) { _,account in
+            pasted = PastedPicture.all(id,account:account)
+            voice.load(account)
+        }
+        // One field, one thing at a time.
+        .onChange(of:editing != nil) { _,active in if active { voice.keep() } }
         .onChange(of:features.mention && MentionStrip.term(draft.body) != nil,initial:true) { _,naming in
             if naming { roster.load(id,core:core,all:true) }
         }
@@ -518,7 +575,8 @@ struct Chat: View {
     }
 
     private func entry(_ features: ChatFeatures) -> some View {
-        HStack(alignment: .bottom) {
+        let speaking = editing == nil && (voice.recording || features.voice && voice.stage == .kept)
+        return HStack(alignment: .bottom) {
             if features.attach && editing == nil {
                 if importing { ProgressView().padding(6) }
                 else {
@@ -530,18 +588,51 @@ struct Chat: View {
                         }
                         if features.file { Button { choosingFiles = true } label: { Label("Files", systemImage:"doc").shown() } }
                     } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
-                    .accessibilityLabel("Attach media or files")
+                    .accessibilityLabel("Attach media or files").opacity(speaking ? 0 : 1)
                 }
             }
             ChatMessageField(text: Binding(get: { editing?.text ?? draft.body }, set: {
                 if editing == nil { revise(body: $0) } else { editing?.text = $0 }
-            }), focused: $focused)
+            }), focused: $focused, paste: features.photo && editing == nil ? paste : nil)
+                // It stays there with its keyboard while a voice message is recorded over it.
+                .opacity(speaking ? 0 : 1).accessibilityHidden(speaking)
             if editing != nil { editButton }
-            else if features.voice && draft.body.isEmpty && draft.quote.isEmpty {
-                Button { focused = false; voice = true } label: { Image(systemName:"mic.fill").shown().font(.title2).padding(6) }
-                    .accessibilityLabel("Record voice message")
+            else if speaking && !voice.recording {
+                SendButton { followingLatest = true; latestRequest += 1; voice.send() }.frame(width:40,height:40)
+            } else if voice.recording || features.voice && draft.body.isEmpty && draft.quote.isEmpty && pasted.isEmpty {
+                VoiceMicButton(voice:voice)
             } else { sendButton }
         }
+        .overlay(alignment:.bottom) { if speaking { VoiceRow(voice:voice,chat:id).padding(.trailing,48) } }
+        .overlay(alignment:.bottomTrailing) {
+            ZStack {
+                if voice.recording {
+                    VoiceKnob(voice:voice).transition(reduced ? .opacity : .scale(scale:0.2).combined(with:.opacity))
+                } else if speaking {
+                    Button { voice.goOn() } label: {
+                        Image(systemName:"mic.fill").shown().font(.system(size:18)).frame(width:40,height:40)
+                            .background(.regularMaterial,in:Circle()).overlay(Circle().stroke(.separator,lineWidth:0.5)).contentShape(Circle())
+                    }.buttonStyle(.plain).foregroundStyle(.tint).accessibilityLabel("Continue recording").offset(y:-56)
+                }
+            }.frame(width:40,height:40).allowsHitTesting(speaking)
+        }
+        .overlay(alignment:.topTrailing) {
+            if voice.hint {
+                Words("Hold to record audio").font(.subheadline).foregroundStyle(.white).fixedSize()
+                    .padding(.horizontal,12).padding(.vertical,8).background(.black.opacity(0.75),in:Capsule())
+                    .offset(y:-52).transition(.opacity).allowsHitTesting(false)
+            }
+        }
+        .animation(reduced ? nil : voice.recording ? .spring(response:0.5,dampingFraction:0.55) : .easeOut(duration:0.18),value:voice.stage)
+        .animation(.easeInOut(duration:0.2),value:voice.hint)
+        .alert(Text(verbatim:ScreenCover.own("Microphone is off")),isPresented:$voice.off) {
+            Button(words:"Open Settings") { if let settings = URL(string:UIApplication.openSettingsURLString) { openURL(settings) } }
+            Button(words:"Not now",role:.cancel) {}
+        } message: { Words("To record voice messages, allow the microphone for SZ Chat in Settings.") }
+        .alert(Text(verbatim:ScreenCover.own("Trim to selected range?")),isPresented:$voice.asksToCut) {
+            Button(words:"Record") { voice.cutAndGoOn() }
+            Button(words:"Cancel",role:.cancel) {}
+        } message: { Words("Audio outside that range will be discarded, and recording will start immediately.") }
         .disabled(!core.chat.object("composer").flag("enabled"))
         .onChange(of: core.notice) { _, value in if value != nil { sending = false } }
         .onChange(of: core.ready) { _, value in if !value { sending = false } }
@@ -557,31 +648,73 @@ struct Chat: View {
         .accessibilityLabel("Save")
     }
 
+    private func paste(_ media: PendingMedia?) {
+        guard pasted.count < 20 else { core.notice = "Send these photos first. One message can have up to 20."; return }
+        guard let picture = media.flatMap({ PastedPicture.keep($0,for:id,account:core.folderAccount) }) else {
+            core.notice = "This photo couldn’t be opened. Try another one."
+            return
+        }
+        pasted.append(picture)
+    }
+
+    private func drop(_ pictures: [PastedPicture]) {
+        pictures.forEach { $0.remove() }
+        pasted.removeAll { pictures.contains($0) }
+    }
+
     private var sendButton: some View {
         SendButton {
             guard core.ready, core.chat.text("conversation_id") == id else { return }
             let value = draft
+            let empty = written.isEmpty
             guard value.outgoing.utf8.count <= (core.chat.object("composer")["max_text_bytes"] as? Int ?? 32768) else {
                 core.notice = "This message is too long. Shorten the message or remove the quote."
                 return
             }
+            guard !pasted.isEmpty else { send(value); return }
+            let pictures = pasted
             sending = true
             latestRequest += 1
-            var fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
-                                "text":value.outgoing, "client_token":value.token]
-            if group == nil, !value.quote.isEmpty, let quoted = value.quoteID { fields["quote_item_id"] = quoted }
-            core.call(group == nil ? "send_message" : "send_group_message", fields, failure: { reply in
-                sending = false
-                let message = reply.text("message")
-                core.notice = GroupChat.reason(reply.text("code"))
-                    ?? (message.isEmpty ? "Couldn’t send the message. Try again." : message)
-            }) { _ in
-                core.edit { $0.acknowledge(value, in: id) }
-                sending = false
-                if followingLatest { latestRequest += 1 }
+            core.copyOut(pictures.map(\.url)) { files in
+                guard let files else {
+                    sending = false
+                    core.notice = "This attachment could not be saved."
+                    return
+                }
+                guard empty else { send(value,with:files) { drop(pictures) }; return }
+                core.sendFiles(files,to:id,token:UUID().uuidString) {
+                    drop(pictures)
+                    sending = false
+                    if followingLatest { latestRequest += 1 }
+                }
             }
         }
-        .disabled(sending || draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(sending || (written.isEmpty && pasted.isEmpty))
+    }
+
+    private var written: String { draft.body.trimmingCharacters(in:.whitespacesAndNewlines) }
+
+    private func send(_ value: Draft, with files: [JSON] = [], done: @escaping () -> Void = {}) {
+        sending = true
+        latestRequest += 1
+        var fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
+                            "text":value.outgoing, "client_token":value.token]
+        if group == nil, !value.quote.isEmpty, let quoted = value.quoteID { fields["quote_item_id"] = quoted }
+        if !files.isEmpty { fields["attachments"] = files }
+        func tidy() { files.forEach { SmallPicture.remove($0.text("preview")) } }
+        core.call(group == nil ? "send_message" : "send_group_message", fields, failure: { reply in
+            tidy()
+            sending = false
+            let message = reply.text("message")
+            core.notice = GroupChat.reason(reply.text("code"))
+                ?? (message.isEmpty ? "Couldn’t send the message. Try again." : message)
+        }) { _ in
+            tidy()
+            done()
+            core.edit { $0.acknowledge(value, in: id) }
+            sending = false
+            if followingLatest { latestRequest += 1 }
+        }
     }
 }
 
@@ -612,9 +745,12 @@ struct SendButton: View {
 struct ChatMessageField: View {
     @Binding var text: String
     let focused: FocusState<Bool>.Binding
+    /// Set where a pasted picture can be sent too.
+    var paste: ((PendingMedia?) -> Void)?
 
     var body: some View {
         TextField("Message", text:$text, axis:.vertical)
+            .background(PicturePaste(use:paste))
             .focused(focused)
             .autocorrectionDisabled().lineLimit(1...5).padding(.horizontal,14).padding(.vertical,9)
             .background(.background, in:RoundedRectangle(cornerRadius:20))
@@ -643,10 +779,11 @@ private struct SettledRow<Content: View>: View, Equatable {
     let canWrite: Bool
     /// nil while messages aren’t being selected.
     let picked: Bool?
+    let original: Bool
     @ViewBuilder let content: () -> Content
     var body: some View { VStack(spacing: 0) { content() } }
     static func == (a: Self, b: Self) -> Bool {
-        a.canWrite == b.canWrite && a.picked == b.picked && a.features == b.features
+        a.canWrite == b.canWrite && a.picked == b.picked && a.original == b.original && a.features == b.features
             && NSDictionary(dictionary: a.item).isEqual(to: b.item)
     }
 }

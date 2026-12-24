@@ -275,12 +275,12 @@ private fun AnimalChooser(set: Int, selected: Int, busy: Boolean, close: () -> U
 
 // Decode only a bounded, orientation-correct preview. The original image and
 // its metadata never enter the helper, the clipboard or a temporary file.
-internal fun profileBitmap(context: Context, uri: Uri): Bitmap {
+internal fun profileBitmap(context: Context, uri: Uri, side: Int = 1536): Bitmap {
     require(uri.scheme == "content")
     return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
         val (width, height) = info.size.let { it.width to it.height }
         require(width in 1..16384 && height in 1..16384 && width.toLong() * height <= 120_000_000L)
-        val scale = minOf(1f, 1536f / maxOf(width, height))
+        val scale = minOf(1f, side.toFloat() / maxOf(width, height))
         decoder.setTargetSize(maxOf(1, (width * scale).roundToInt()), maxOf(1, (height * scale).roundToInt()))
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))

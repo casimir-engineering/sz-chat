@@ -12,6 +12,7 @@
 # Test builds only, never a release: SZFRIENDS_TEST_HOMES=1 honours the app's Config.testHome, SZFRIENDS_TEST_NETSIM=1
 # compiles in the network-conditions tool (core-rs/README.md § Network conditions).
 # SZ Chat's builds only: SZFRIENDS_FEEDBACK=1 compiles in its feedback channel (sz-messenger/feedback/PROTOCOL.md).
+# SZFRIENDS_TRANSLATE=1 its translation of messages.
 
 set -euo pipefail
 
@@ -29,6 +30,7 @@ features=()
 [ "${SZFRIENDS_TEST_HOMES:-}" != 1 ] || features+=(test-homes)
 [ "${SZFRIENDS_TEST_NETSIM:-}" != 1 ] || features+=(netsim)
 [ "${SZFRIENDS_FEEDBACK:-}" != 1 ] || features+=(feedback)
+[ "${SZFRIENDS_TRANSLATE:-}" != 1 ] || features+=(translate)
 feature_flags=()
 [ ${#features[@]} -eq 0 ] || feature_flags=(--features "$(IFS=,; echo "${features[*]}")")
 

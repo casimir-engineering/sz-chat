@@ -69,11 +69,13 @@ struct ChatRow {
 	bool appOnly = false;
 	bool pinned = false;
 	bool muted = false;
+	bool folder = false; // One of the person’s folders, standing for its chats.
+	bool quiet = false; // All that is unread is in muted chats.
 };
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c);
-// One of the person’s folders, above the chats. With back it stands above its own chats and leaves it.
-QAbstractButton *folderRow(const QString &key, const QString &name, int unread, bool back, const Colors &c);
+// Above the chats of an open folder. It leaves the folder.
+QAbstractButton *folderRow(const QString &key, const QString &name, const Colors &c);
 QJsonObject groupItem(const QJsonObject &message);
 
 // What a message answers, whether the chat says so itself or the text starts with it.
@@ -81,6 +83,9 @@ struct Quote {
 	QString sender, text, item, body;
 };
 Quote quoted(const QJsonObject &item);
+// The words of a message in the reader’s language, if they are there.
+QString translated(const QJsonObject &item);
+QString spokenLanguage(const QString &code);
 // Where the file of this message is on this Mac, if it is here.
 QString filePath(const QJsonObject &item);
 // The words of a message as a person would copy them.
@@ -96,6 +101,8 @@ struct Bubble {
 	bool select = false;
 	bool picking = false;
 	bool picked = false;
+	bool original = false; // Shows what was written although there is a translation.
+	bool keyless = false; // There is no key for OpenRouter.
 	bool person = false; // The sender’s name opens their profile.
 	QString mark; // “mark_done” or “mark_open”, where that can be chosen.
 	QWidget *note = nullptr; // Below the words.

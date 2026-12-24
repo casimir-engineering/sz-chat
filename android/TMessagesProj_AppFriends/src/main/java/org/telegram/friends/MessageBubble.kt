@@ -54,17 +54,13 @@ internal fun QuotedText(text: String, limit: Int = 4, sender: String = "", open:
     }
 }
 
-private fun lengthLabel(ms: Long) = String.format(java.util.Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60)
-
 @Composable
-private fun FileContent(item: JSONObject, pictured: Boolean) {
+private fun FileContent(item: JSONObject, pictured: Boolean, voice: Boolean) {
     // Under its picture, a photo that is here says nothing more.
     val name = mediaName(item)
     val here = item.string("state") in setOf("received", "delivered")
-    if (!pictured) Text(name.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, fontWeight = FontWeight.SemiBold,
+    if (!pictured && !voice) Text(name.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, fontWeight = FontWeight.SemiBold,
         fontSize = LocalAppearance.current.textSize.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-    if (item.string("media") == "voice" && item.optLong("duration_ms") > 0)
-        Text(lengthLabel(item.optLong("duration_ms")).asLabel(), fontSize = 13.sp)
     for (key in listOf("meta_label", "status_label")) {
         val line = item.string(key)
         if (line.isBlank() || key == "meta_label" && (pictured || name.isNotEmpty()) ||
@@ -72,7 +68,7 @@ private fun FileContent(item: JSONObject, pictured: Boolean) {
         Text(line, fontSize = 13.sp)
     }
     item.optJSONObject("progress")?.let { progress ->
-        if (progress.optBoolean("determinate")) {
+        if (!voice && progress.optBoolean("determinate")) {
             LinearProgressIndicator(progress = { progress.optDouble("fraction", 0.0).toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier.width(180.dp).padding(vertical = 6.dp), color = LocalContentColor.current)
         }
@@ -101,6 +97,8 @@ internal fun MessageBubble(
     onCard: ((CardTap) -> Unit)? = null,
     // More for its menu.
     extra: List<MenuChoice> = emptyList(),
+    // Asks again for a translation that didn't work.
+    onTranslate: (() -> Unit)? = null,
     // What else belongs to this message, above its time.
     footer: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -158,9 +156,15 @@ internal fun MessageBubble(
     val answered = quoted?.string("item_id").orEmpty()
     val pictured = picture != null && isPhotoOrVideo(item)
     val card = remember(item) { sharedCard(item) }
+    val voice = remember(item) { isVoice(item) }
     val sticker = picture != null && isSticker(item)
     val words = if (file) item.string("caption") else if (card != null) card.string("caption") else quote?.body ?: item.string("text")
-    val links = remember(words) { messageLinks(words) }
+    val translation = item.optJSONObject("translation")
+    val inYours = remember(item) { translated(item) }
+    val both = translation?.optBoolean("uncertain") == true
+    var original by remember(item.string("item_id")) { mutableStateOf(false) }
+    val read = if (inYours.isEmpty() || both || original) words else inYours
+    val links = remember(read) { messageLinks(read) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val opening = actions.firstOrNull { canRunInline(it) && it.string("action") in setOf("open", "open_file", "accept_offer") }
     val reactions = item.entries("reactions")
@@ -198,20 +202,26 @@ internal fun MessageBubble(
                     if (file) {
                         if (sticker) StickerContent(picture!!) { menu = hasMenu }
                         else if (picture != null) PictureContent(item, picture, opening?.let { { onAction(it) } }) { menu = hasMenu }
+                        if (voice) VoiceContent(item, outgoing, opening?.takeIf { it.string("action") == "accept_offer" }?.let { { onAction(it) } })
                         // A sticker comes by itself and quickly, so nothing needs saying meanwhile.
-                        if (!sticker || item.optJSONObject("progress") == null) FileContent(item, pictured)
-                        if (words.isNotBlank()) MessageWords(words, links, messageSize, outgoing) { menu = hasMenu }
+                        if (!sticker || item.optJSONObject("progress") == null) FileContent(item, pictured, voice)
+                        if (read.isNotBlank()) MessageWords(read, links, messageSize, outgoing) { menu = hasMenu }
                     } else {
-                        if (words.isNotEmpty()) {
+                        if (read.isNotEmpty()) {
                             if (quoted != null || quote != null) Spacer(Modifier.height(5.dp))
-                            MessageWords(words, links, messageSize, outgoing) { menu = hasMenu }
+                            MessageWords(read, links, messageSize, outgoing) { menu = hasMenu }
                         }
                         if (card != null) SharedCard(item, card, onCard) { menu = hasMenu }
                     }
+                    if (both && inYours.isNotEmpty()) {
+                        HorizontalDivider(Modifier.padding(vertical = 6.dp), thickness = .5.dp, color = LocalContentColor.current.copy(alpha = .3f))
+                        MessageWords(inYours, remember(inYours) { messageLinks(inYours) }, messageSize, outgoing) { menu = hasMenu }
+                    }
+                    if (translation != null) TranslationLine(translation, original, { original = !original }) { onTranslate?.invoke() }
                     // Keep the main task visible. Destructive choices stay in
                     // the menu and go through the same confirmation logic.
                     val primary = actions.filter { canRunInline(it) &&
-                        !(pictured && it.string("action") in setOf("open", "open_file")) }
+                        !((pictured || voice) && it.string("action") in setOf("open", "open_file")) }
                     if (primary.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             primary.forEach { entry ->
@@ -250,7 +260,8 @@ internal fun MessageBubble(
                     }
                 }
             }
-            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra)
+            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect,
+                if (inYours.isEmpty()) extra else listOf(MenuChoice("Copy translation", R.drawable.msg_copy) { copyPrivateText(context, "Message", inYours) }) + extra)
         }
         // Over everything, so that no link or picture opens meanwhile.
         if (selected != null) Box(Modifier.matchParentSize().semantics { contentDescription = excerpt }.toggleable(selected) { onSelect?.invoke() })

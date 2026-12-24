@@ -17,6 +17,9 @@ final class Friends: ObservableObject {
     @Published var supportsFolders = false
     @Published var folderBook: FolderBook?
     @Published var editingFolders = false
+    @Published var foldersFailed = false
+    /// Until then a chat that is in a folder could show up in the main list, or a folder without its chats.
+    var foldersReady: Bool { !supportsFolders || (!listSubscription.isEmpty && (folderBook != nil || foldersFailed)) }
     let assistant = AssistantSession()
     var folderAccount: String { device }
     var choices: [ChatChoice] { ChatChoice.available(groupRows + personRows) }
@@ -83,6 +86,9 @@ final class Friends: ObservableObject {
     @Published var supportsMesh = false
     @Published var supportsGroupSearch = false
     @Published var supportsOwnerGroups = false
+    @Published var supportsTranslation = false
+    /// Its creator can give a group another name or a picture.
+    @Published var changesGroups = false
     @Published var groupRows: [JSON] = []
     @Published var nearby: JSON = [:]
     private var nearbySubscription = ""
@@ -128,8 +134,13 @@ final class Friends: ObservableObject {
     private var vaultProblem = ""
     // Changes made before the saved state of that device could be opened.
     private var unsaved: [String: ChatState] = [:]
+    /// This profile's ID to show, copy or scan. Empty while it is being set up, as it may still change.
+    var ownID: String {
+        let id = profile.object("id")
+        return id.text("state") == "setting_up" ? "" : id.text("friends_id")
+    }
     var pushAccount: PushAccount? {
-        let id = profile.object("id").text("friends_id")
+        let id = ownID
         // Only the native profile's own-device row defines the local scope.
         guard ready, !id.isEmpty, !device.isEmpty, list.object("footer").text("friends_id") == id else { return nil }
         return PushAccount(friendsID: id, deviceID: device)
@@ -237,6 +248,7 @@ final class Friends: ObservableObject {
         if !next.isEmpty { refreshApps(now:true) }
         assistant.disconnect()
         folderBook = nil
+        foldersFailed = false
         editingFolders = false
         if !next.isEmpty && supportsFolders { refreshFolders(); assistant.refresh(core:self) }
         vault = nil
@@ -350,7 +362,7 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "chat.plugins", "chat.plugins2", "chats.linked", "feedback.v1", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "chat.plugins", "chat.plugins2", "chats.linked", "feedback.v1", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"] + Translation.capabilities,
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
@@ -358,11 +370,13 @@ final class Friends: ObservableObject {
             supportsLinkedChats = supportsPlugins && (frame["capabilities"] as? [String] ?? []).contains("chat.plugins2")
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
             supportsFeedback = (frame["capabilities"] as? [String] ?? []).contains("feedback.v1")
+            supportsTranslation = (frame["capabilities"] as? [String] ?? []).contains("translate.v1")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
             canSetFocus = (frame["capabilities"] as? [String] ?? []).contains("notifications")
             canPreview = (frame["capabilities"] as? [String] ?? []).contains("conversation.preview")
             ready = true
+            if supportsTranslation { Translation.shared.load() }
             watchChannels()
             refreshChannels()
             for view in ["list", "profile", "join", "settings"] { call("subscribe", ["view": view]) }
@@ -374,6 +388,7 @@ final class Friends: ObservableObject {
             DirectCalls.shared.changed()
             supportsGroupMedia = supportsGroupCalls && (frame["capabilities"] as? [String] ?? []).contains("calls.group.media")
             supportsOwnerGroups = (frame["capabilities"] as? [String] ?? []).contains("groups.owner")
+            changesGroups = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.change")
             if supportsGroups { call("subscribe", ["view": "groups"]) }
             if let selected { open(selected) }
             #if LOCAL_ONLY || targetEnvironment(simulator)
@@ -390,6 +405,8 @@ final class Friends: ObservableObject {
             supportsPlugins = false
             supportsLinkedChats = false
             supportsFeedback = false
+            supportsTranslation = false
+            Translation.shared.reset()
             channels = []
             feedbackRevision = nil
             foldersRevision = nil
@@ -411,6 +428,7 @@ final class Friends: ObservableObject {
             supportsGroups = false
             supportsGroupSearch = false
             supportsOwnerGroups = false
+            changesGroups = false
             groupRows.removeAll()
             pending.removeAll()
             loadLocal([:])

@@ -50,8 +50,9 @@ def source_config():
     mac_version, = match(r"^project\(SZChat VERSION ([\d.]+) ", mac, "Mac version")
     mac_pin, = match(r'key: Data\(base64Encoded: "([A-Za-z0-9+/=]+)"\)', (MAC / "MacUpdateFeed.swift").read_text(), "Mac update pin")
     hinted = match(r"^const SZCHAT_RELEASE: \[u32; 2\] = \[(\d+),\s*(\d+)\];", STATUS.read_text(), "Friends release hint")
-    if hinted != (android_build, mac_build):
-        raise ValueError(f"Android/Mac build numbers {android_build}, {mac_build} do not match SZCHAT_RELEASE {', '.join(hinted)}")
+    if any(int(hint) < int(build) for hint, build in zip(hinted, (android_build, mac_build))):
+        # Friends then hear of the new build at their daily check only, not from a friend who has it.
+        print(f"Note: SZCHAT_RELEASE is {', '.join(hinted)}, the apps are {android_build} and {mac_build}")
     if android_pin != mac_pin:
         raise ValueError("Android and Mac update key pins differ")
     return (int(android_build), android_version), (int(mac_build), mac_version), android_pin.encode("ascii")
@@ -137,6 +138,7 @@ def windows_release(installer):
     build = low & 0xFFFF
     if not build:
         raise ValueError(f"the Windows installer has no build number: {installer}")
+    print(f"Windows installer {high >> 16}.{high & 0xFFFF}.{low >> 16} build {build}")
     return build, f"{high >> 16}.{high & 0xFFFF}.{low >> 16}"
 
 
@@ -171,32 +173,24 @@ def stage_release(args, temporary, android, mac, pin):
     public_der = openssl("pkey", "-pubin", "-in", public_pem, "-outform", "DER")
     if base64.b64encode(public_der) != pin:
         raise ValueError("manifest signing key does not match the installed client pins")
-    # The ticket becomes part of the app. The ZIP and its signed digest come after it.
-    notarize(args.mac_app, temporary)
-    zipped = temporary / "SZ Chat.zip"
-    run("ditto", "-c", "-k", "--keepParent", args.mac_app, zipped)
     stage = temporary / "assets"
-    for platform, (build, version), artifact, notes in (
-        ("android-arm64", android, args.apk, args.android_notes),
-        ("macos-arm64", mac, zipped, args.mac_notes),
-    ):
-        prepare(stage, args.key, public_pem, platform, build, version, artifact, notes, args.previous_assets)
-        verify(stage, public_pem, platform)
-    windows = "windows-x64"
+    releases = []
+    if "android" in args.only:
+        releases.append(("android-arm64", android, args.apk, args.android_notes))
+    if "mac" in args.only:
+        # The ticket becomes part of the app. The ZIP and its signed digest come after it.
+        notarize(args.mac_app, temporary)
+        zipped = temporary / "SZ Chat.zip"
+        run("ditto", "-c", "-k", "--keepParent", args.mac_app, zipped)
+        releases.append(("macos-arm64", mac, zipped, args.mac_notes))
     if args.windows:
-        build, version = windows_release(args.windows)
-        prepare(stage, args.key, public_pem, windows, build, version, args.windows, args.windows_notes,
-                args.previous_assets if args.previous_assets and files(args.previous_assets, windows)[0].exists() else None)
-    elif args.previous_assets and files(args.previous_assets, windows)[0].exists():
-        # Clients look in the newest release only. Without a new Windows build it carries the last one on.
-        for path in files(args.previous_assets, windows):
-            shutil.copyfile(path, stage / path.name)
-    if files(stage, windows)[0].exists():
-        verify(stage, public_pem, windows)
-    else:
-        print("WARNING: no Windows files. If a Windows version was ever released, give --windows or --previous-assets.")
+        releases.append(("windows-x64", windows_release(args.windows), args.windows, args.windows_notes))
+    for platform, (build, version), artifact, notes in releases:
+        prepare(stage, args.key, public_pem, platform, build, version, artifact, notes,
+                args.previous_assets if args.previous_assets and files(args.previous_assets, platform)[0].exists() else None)
+        verify(stage, public_pem, platform)
     stage.rename(args.stage)
-    print(f"Prepared {len(list(args.stage.iterdir()))} release assets in {args.stage}")
+    print(f"Prepared {2 * len(releases)} release assets in {args.stage}")
 
 
 def main():
@@ -211,12 +205,15 @@ def main():
     parser.add_argument("--previous-assets", type=Path)
     parser.add_argument("--android-notes", default="")
     parser.add_argument("--mac-notes", default="")
+    parser.add_argument("--only", choices=("android", "mac", "windows"), action="append",
+                        help="release only this platform; the others keep their files")
     parser.add_argument("--windows", type=Path, help="the Windows installer, SZChat-windows-x64.exe")
     parser.add_argument("--windows-notes", default="")
     parser.add_argument("--check", action="store_true", help="check artifacts without preparing a release")
     parser.add_argument("--key", type=Path, help="offline P-256 release private PEM")
     parser.add_argument("--stage", type=Path, help="a new directory for the verified assets")
     args = parser.parse_args()
+    args.only = args.only or ["android", "mac"]
     if args.check and (args.stage or args.key):
         parser.error("--check uses neither --stage nor --key")
     if not args.check and (not args.key or not args.stage or os.path.lexists(args.stage)):
@@ -227,17 +224,16 @@ def main():
             temporary = Path(temporary)
             if not args.check:
                 # Package the same copies that passed the signing and version checks.
-                apk = temporary / "SZMessenger-preview.apk"
-                shutil.copyfile(args.apk, apk)
-                app = temporary / "SZ Chat.app"
-                run("ditto", args.mac_app, app)
-                args.apk = apk
-                args.mac_app = app
-            check_android(args, android, pin)
-            check_mac(args, mac, pin, temporary)
-            if args.windows:
-                build, version = windows_release(args.windows)
-                print(f"Windows installer {version} build {build}")
+                if "android" in args.only:
+                    args.apk = Path(shutil.copyfile(args.apk, temporary / "SZMessenger-preview.apk"))
+                if "mac" in args.only:
+                    app = temporary / "SZ Chat.app"
+                    run("ditto", args.mac_app, app)
+                    args.mac_app = app
+            if "android" in args.only:
+                check_android(args, android, pin)
+            if "mac" in args.only:
+                check_mac(args, mac, pin, temporary)
             if not args.check:
                 stage_release(args, temporary, android, mac, pin)
     except subprocess.CalledProcessError as exc:

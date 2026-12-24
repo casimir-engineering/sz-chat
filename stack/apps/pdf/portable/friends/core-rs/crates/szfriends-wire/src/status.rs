@@ -35,6 +35,8 @@ pub mod inner {
     pub const ENDPOINT_ADDRS: u8 = 13;
     /// Optional SZ Chat public release pair (Android, macOS), two big-endian u32s.
     pub const SZCHAT_RELEASE: u8 = 14;
+    /// The person's devices all take part in groups: a digest of which they are, 8 bytes.
+    pub const GROUP_DEVICES: u8 = 15;
 }
 
 /// `flags` bits.
@@ -144,6 +146,7 @@ pub struct Status {
     pub endpoint: Option<[u8; 32]>,
     pub endpoint_addrs: Vec<SocketAddr>,
     pub szchat_release: Option<[u32; 2]>,
+    pub group_devices: Option<[u8; 8]>,
 }
 
 impl Status {
@@ -244,6 +247,9 @@ impl Status {
             builds[4..].copy_from_slice(&mac.to_be_bytes());
             put(inner::SZCHAT_RELEASE, &builds);
         }
+        if let Some(devices) = &self.group_devices {
+            put(inner::GROUP_DEVICES, devices);
+        }
         if out.len() > STATUS_MAX {
             return Err(WireError::FieldOutOfLimits { tag: crate::tag::STATUS, length: out.len() });
         }
@@ -322,6 +328,7 @@ impl Status {
                         status.szchat_release = Some(builds);
                     }
                 }
+                inner::GROUP_DEVICES => status.group_devices = Some(eight()?),
                 inner::ENDPOINT_ADDRS => status.endpoint_addrs = endpoint_addrs(value).ok_or_else(bad)?,
                 _ => {}
             }

@@ -6,7 +6,7 @@ use super::{IntentError, Wording};
 
 /// Every intent of protocol 1.0 this helper implements. The assistant_* family needs `assistant.scopes`, which no
 /// helper announces yet, so those are unknown_intent.
-pub const KNOWN_INTENTS: [&str; 68] = [
+pub const KNOWN_INTENTS: [&str; 69] = [
     "ping",
     "activate",
     "subscribe",
@@ -20,6 +20,7 @@ pub const KNOWN_INTENTS: [&str; 68] = [
     "accept_group",
     "decline_group",
     "send_group_message",
+    "change_group",
     "send_files",
     "cancel_transfer",
     "accept_offer",

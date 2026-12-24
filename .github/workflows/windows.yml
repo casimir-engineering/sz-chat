@@ -2,7 +2,7 @@ name: Windows
 on:
   push:
     branches: [windows-port]
-    paths-ignore: ["desktop/SZChat/windows/try/**", ".github/workflows/windows-try.yml", ".github/workflows/windows-group.yml"]
+    paths-ignore: ["desktop/SZChat/windows/try/**", ".github/workflows/windows-try.yml"]
   workflow_dispatch:
 permissions:
   contents: read

@@ -166,8 +166,12 @@ impl SnapshotBuilder {
             group.insert("preview".into(), json!(self.linked_recalled(by.is_empty(), by)));
         }
         let offered = group.remove("changes") == Some(json!(true)) && self.audience().has("chats.linked");
-        if offered {
-            group.insert("features".into(), json!(["react", "recall", "edit"]));
+        let mut features = if offered { vec!["react", "recall", "edit"] } else { vec![] };
+        if group.remove("may_change") == Some(json!(true)) {
+            features.extend(["rename", "picture"]);
+        }
+        if !features.is_empty() {
+            group.insert("features".into(), json!(features));
         }
         for message in group.get_mut("messages").and_then(Value::as_array_mut).into_iter().flatten() {
             let Some(message) = message.as_object_mut() else { continue };

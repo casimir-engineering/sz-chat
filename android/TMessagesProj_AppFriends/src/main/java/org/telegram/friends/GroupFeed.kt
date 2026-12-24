@@ -24,6 +24,9 @@ internal interface GroupSession {
     suspend fun members(offset: Int): JSONObject
     /** React to a message, edit it or take it back. */
     suspend fun change(kind: String, item: String, fields: JSONObject = JSONObject()): Unit = error("Unavailable")
+    /** What of the group itself can be changed here: its name ("rename"), its picture ("picture"). */
+    val changeable: Set<String> get() = emptySet()
+    suspend fun changeGroup(fields: JSONObject): Unit = error("Unavailable")
 }
 
 internal class GroupFeed(val account: String, val id: String? = null, private var anchor: String? = null) : GroupSession {
@@ -76,6 +79,14 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
     override suspend fun change(kind: String, item: String, fields: JSONObject) {
         check(id != null && current())
         FriendsHost.call(kind, fields.put("conversation_id", "group:$id").put("item_id", item))
+    }
+
+    override val changeable get() = if ("groups.change" !in FriendsHost.helperCapabilities()) emptySet()
+        else data?.takeIf { it.has("features") }?.strings("features").orEmpty().toSet().intersect(setOf("rename", "picture"))
+
+    override suspend fun changeGroup(fields: JSONObject) {
+        check(id != null && current())
+        FriendsHost.call("change_group", fields.put("group_id", id))
     }
 
     override suspend fun answer(join: Boolean) {
@@ -168,6 +179,7 @@ internal fun groups(ready: Boolean, account: String, id: String? = null, highlig
 
 internal fun groupFailure(error: Exception, direct: Boolean = false, sending: Boolean = false) = when ((error as? FriendsException)?.code) {
     "group_single_device" -> GROUP_DEVICE_NOTICE
+    "group_needs_update" -> if (sending) GROUP_UPDATE_NOTICE else "Someone in this group needs to update SZ Chat first."
     "not_allowed" -> if (direct) "Everyone in a direct group must be friends with each other."
         else if (sending) "Couldn’t send. Check that you’re still friends with the group’s creator."
         else "The group can’t be updated. Check your friendship with the creator and try again."
@@ -182,3 +194,6 @@ internal suspend fun markGroupRead(group: String, through: String) {
     fields.put("through_history_id", through)
     FriendsHost.call("mark_group_read", fields)
 }
+
+/** Whether the library keeps a group on one device of each member. */
+internal fun groupsOnOneDevice() = "groups.change" !in FriendsHost.helperCapabilities()

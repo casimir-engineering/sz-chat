@@ -381,10 +381,10 @@ impl Store {
     /// The entries waiting for one friend that import an older message of a linked app (plugins/PROTOCOL.md,
     /// `history`): anything new goes ahead of them. Their order among themselves says nothing to the receiver.
     pub fn history_waiting(&self, conversation_id: &str) -> Result<HashSet<String>> {
-        let sql = "SELECT o.entry_id FROM outbox o JOIN messages m ON m.conversation_id = o.conversation_id \
+        let sql = format!("SELECT o.entry_id FROM outbox o JOIN messages m ON m.conversation_id = o.conversation_id \
                    AND m.item_id = o.item_id WHERE o.conversation_id = ?1 AND o.state IN (0, 1, 2) AND o.kind = ?2 \
-                   AND instr(m.body, 'SZP2 {') > 0 AND instr(m.body, '\"history\":true') > 0";
-        let mut query = self.conn.prepare(sql)?;
+                   AND {}", super::linked::says_sql(&["\"history\":true"]));
+        let mut query = self.conn.prepare(&sql)?;
         let rows = query.query_map(params![conversation_id, OutboxKind::Message as i64], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

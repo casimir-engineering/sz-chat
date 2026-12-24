@@ -520,14 +520,7 @@ private struct ChannelField: View {
                 }
             }
             if let picture {
-                Image(uiImage:picture).resizable().scaledToFill().frame(width:72,height:72)
-                    .clipShape(RoundedRectangle(cornerRadius:11)).accessibilityLabel("Photo")
-                    .overlay(alignment:.topTrailing) {
-                        Button { ChannelPicture.remove(id); self.picture = nil } label: {
-                            Image(systemName:"xmark.circle.fill").shown().symbolRenderingMode(.palette).foregroundStyle(.white,.black.opacity(0.6))
-                        }.font(.title3).padding(3).accessibilityLabel("Remove photo").disabled(sending)
-                    }
-                    .padding(.horizontal,8)
+                FieldPicture(image:picture) { ChannelPicture.remove(id); self.picture = nil }.disabled(sending).padding(.horizontal,8)
             }
             HStack(alignment:.bottom) {
                 if importing { ProgressView().padding(6) }
@@ -535,7 +528,9 @@ private struct ChannelField: View {
                     Button { picking = true } label: { Image(systemName:"photo.on.rectangle").shown().font(.title2).padding(6) }
                         .accessibilityLabel(picture == nil ? "Add a photo" : "Choose another photo").disabled(sending)
                 }
-                ChatMessageField(text:Binding(get:{ draft.body },set:{ revise(body:$0) }),focused:$focused)
+                ChatMessageField(text:Binding(get:{ draft.body },set:{ revise(body:$0) }),focused:$focused) { media in
+                    Task { await use(media) }
+                }
                 SendButton(action:send).disabled(sending || importing || (written.isEmpty && picture == nil))
             }
         }
@@ -547,12 +542,20 @@ private struct ChannelField: View {
         .task(id:picked) {
             guard let picked else { return }
             importing = true
+            importing = true
             let file = try? await picked.loadTransferable(type:ImportedMedia.self)
-            let made: UIImage? = if let file { await ChannelPicture.keep(file.pending.url,for:id) } else { nil }
-            importing = false
+            await use(file?.pending)
             self.picked = nil
-            if let made { picture = made } else { core.notice = "This photo couldn’t be opened. Try another one." }
         }
+    }
+
+    /// In place of the one that is there.
+    private func use(_ media: PendingMedia?) async {
+        guard !sending else { return }
+        importing = true
+        let made: UIImage? = if let media { await ChannelPicture.keep(media.url,for:id) } else { nil }
+        importing = false
+        if let made { picture = made } else { core.notice = "This photo couldn’t be opened. Try another one." }
     }
 
     private func revise(body: String? = nil, quote: String? = nil) {

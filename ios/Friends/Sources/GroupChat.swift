@@ -11,11 +11,15 @@ extension Dictionary where Key == String, Value == Any {
 
 /// Namespace group IDs locally. Raw IDs cross the bridge only with group-specific intents.
 enum GroupChat {
-    static let originalDeviceOnly = "Groups require each member to use only their original device."
+    /// Why nobody can write in a group for now.
+    static func pause(_ code: String) -> String? {
+        code == "group_needs_update" ? "Works again once everyone has updated SZ Chat." : reason(code)
+    }
 
+    /// Why a group couldn’t be created, joined or changed.
     static func reason(_ code: String) -> String? {
         switch code {
-        case "group_single_device": return originalDeviceOnly
+        case "group_needs_update": return "Someone in this group needs to update SZ Chat first."
         case "frame_too_large": return "That’s too many people for one invitation. Select fewer."
         default: return nil
         }
@@ -28,8 +32,8 @@ enum GroupChat {
         return String(raw)
     }
 
-    static let ownerNote = "Only you need to be friends with each invitee. Your device distributes new messages as they join. Messages wait while you’re offline. Members see who wrote each message and get no earlier history."
-    static let guestNote = "Only the creator needs to be your friend. Their device distributes new messages as people join. Messages wait while the creator is offline. Members see each author’s identity. You won’t receive earlier history."
+    static let ownerNote = "Only you need to be friends with each invitee. New messages wait while you’re offline. Members see who wrote each message and get no earlier history."
+    static let guestNote = "Only the creator needs to be your friend. New messages wait while the creator is offline. Members see each author’s identity. You won’t receive earlier history."
     static let directNote = "Choose 2 to 7 mutual friends. Everyone must accept before chatting. After setup you can chat directly without the creator online."
 
     static func valid(_ name: String, count: Int, direct: Bool) -> Bool {
@@ -99,10 +103,10 @@ enum GroupChat {
         let id = "group:" + data.text("group_id")
         guard rawID(id) != nil else { return nil }
         let active = data.text("state") == "active"
-        let subtitle = reason(data.text("unavailable_reason"))
+        let subtitle = pause(data.text("unavailable_reason"))
             ?? (active && !data.text("preview").isEmpty ? data.text("preview") : status(data))
         let updated = Int(((data["updated_at"] as? NSNumber)?.doubleValue ?? 0) * 1000)
-        return ["conversation_id":id, "title":data.text("title"), "group_state":data.text("state"), "subtitle":subtitle, "group_summary":status(data),
+        return ["conversation_id":id, "title":data.text("title"), "avatar":data.object("avatar"), "group_state":data.text("state"), "subtitle":subtitle, "group_summary":status(data),
                 "unread":data.text("state") == "invited" || data.flag("unread"),
                 "unread_count":max(0, data["unread_count"] as? Int ?? 0),
                 "latest_history_id":data.text("latest_history_id"), "time_label":ChatTime.list(updated), "timestamp_ms":updated]
@@ -110,7 +114,7 @@ enum GroupChat {
 
     static func snapshot(_ data: JSON) -> JSON? {
         guard let row = row(data) else { return nil }
-        let unavailable = reason(data.text("unavailable_reason"))
+        let unavailable = pause(data.text("unavailable_reason"))
         let active = unavailable == nil && data.text("state") == "active" && data.flag("can_send")
         let creator = data["is_creator"] as? Bool ?? (data.text("distribution") != "owner"
             && data.rows("members").contains { $0.flag("self") && $0.flag("creator") })
@@ -135,14 +139,15 @@ enum GroupChat {
             }
             let itemID = history.isEmpty ? "\(origin.utf8.count):\(origin):" + message.text("message_id") : history
             return ["kind":"message", "item_id":itemID, "history_id":history, "text":message.text("text"),
+                    "translation":message.object("translation"),
                     "highlighted":!history.isEmpty && history == highlight, "edited":message.flag("edited"),
                     "reactions":message.rows("reactions"), "actions":message.rows("actions"),
                     "time_label":time(message["sent_at"], includeDate:true), "status":["label":outgoing ? label : ""],
                     "direction":outgoing ? "out" : "in", "group_sender":outgoing ? "" : message.text("sender"),
                     "sender_id":outgoing ? "" : sender]
         }
-        return ["conversation_id":row.text("conversation_id"), "header":header, "items":items,
-                "features":data["features"] as? [String] ?? [],
+        return ["conversation_id":row.text("conversation_id"), "avatar":data.object("avatar"), "header":header, "items":items,
+                "features":data["features"] as? [String] ?? [], "translate":data.object("translate"),
                 "highlight_item_id":items.first(where: { $0.flag("highlighted") })?.text("item_id") ?? "",
                 "has_earlier":data.flag("has_earlier"), "has_later":data.flag("has_later"),
                 "unread_count":row["unread_count"] as? Int ?? 0,

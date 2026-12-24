@@ -3,7 +3,7 @@
 //! The first snapshot goes before the reply that names the subscription.
 
 use serde_json::{json, Value};
-use szfriends_core::presentation::{NearbyFacts, PersonFacts, ProfileFacts, Relation, SnapshotBuilder};
+use szfriends_core::presentation::{IdState, NearbyFacts, PersonFacts, ProfileFacts, Relation, SnapshotBuilder};
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::unix_now;
 
@@ -109,7 +109,8 @@ impl State {
         if let Some(you) = devices.you.as_mut() {
             // You are named and pictured as your profile is, and the row shows your newest item.
             you.name = profile.name.clone();
-            you.friends_id = Some(profile.friends_id.clone());
+            you.friends_id =
+                (profile.friends_id_state != IdState::SettingUp).then(|| profile.friends_id.clone());
             you.picture = profile.picture.clone();
             let id = you.last_preview_item_id.clone();
             devices.you_preview = id.and_then(|id| self.preview_items(std::slice::from_ref(you)).remove(&id));
@@ -215,6 +216,14 @@ impl State {
             if client.audience.has(super::feedback::CAPABILITY) && self.feedback.is_on() {
                 data["feedback_revision"] = json!(self.feedback.revision());
             }
+        }
+        #[cfg(feature = "translate")]
+        if let Some(chat) = subscription.conversation_id.as_deref().filter(|_| {
+            matches!(subscription.view, ViewKind::Conversation | ViewKind::GroupConversation)
+                && client.is_chat_app()
+                && client.audience.has(super::translate::CAPABILITY)
+        }) {
+            self.translate_shown(chat, &mut data);
         }
         if self.devices.missing_seen.take() {
             self.schedule_sync_capture(); // a file moved or deleted here: our other devices hear it is gone

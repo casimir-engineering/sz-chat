@@ -50,10 +50,14 @@ void ChatWindow::State::startOver(bool join) {
 	if (!online) return;
 	if (!currentCall.isEmpty() || waitingForDial) return notify(tr("Finish the call first."));
 	const auto owner = account;
+	// Which groups the person leaves with that, and which ones end for everybody.
+	const auto offer = obj(linking.offer.isEmpty() ? obj(inbox, "join") : linking.offer, "action");
+	const auto groups = str(obj(offer, "confirm"), "groups");
+	const auto own = idReady() ? tr("This Mac already has its own profile, %1.").arg(owner) : tr("This Mac already has its own profile.");
 	const auto yes = join
 		? confirm(tr("Use your existing profile on this Mac?"),
-			tr("This Mac already has its own profile, %1. It is deleted for good, with its friends, chats, groups, folders, linked apps and unsent messages. Of the files you received, only those in your Downloads folder stay, so save any others you need first.").arg(owner)
-				+ u"\n\n"_q + tr("Then you type the Friends ID of your existing profile and approve this Mac on your other device. The friends and chats of that profile come here."),
+			own + u" "_q + tr("It is deleted for good, with its friends, chats, groups, folders, linked apps and unsent messages. Of the files you received, only those in your Downloads folder stay, so save any others you need first.")
+				+ (groups.isEmpty() ? QString() : u"\n\n"_q + groups) + u"\n\n"_q + tr("Then you type the Friends ID of your existing profile and approve this Mac on your other device. The friends and chats of that profile come here."),
 			tr("Delete and Continue"))
 		: confirm(tr("Start over on this Mac?"),
 			tr("The chats, folders, linked apps and unsent messages on this Mac are deleted. Your other devices keep theirs. Of the files you received, only those in your Downloads folder stay, so save any others you need first."),
@@ -67,6 +71,7 @@ void ChatWindow::State::startOver(bool join) {
 			if (dialog) dialog->setEnabled(true);
 			return linkingFailed(error);
 		}
+		forgetTranslationKey(owner);
 		drafts.clear();
 		saveDrafts();
 		linking.resume = join;

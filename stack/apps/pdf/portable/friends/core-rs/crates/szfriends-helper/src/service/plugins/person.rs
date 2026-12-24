@@ -2,7 +2,7 @@
 //! known here; what is not known is left out.
 use super::chats::{builder_for, unknown, App, Reader};
 use super::*;
-use szfriends_core::presentation::LinkedChat;
+use szfriends_core::presentation::{IdState, LinkedChat};
 use szfriends_core::store::Relation;
 
 fn no_member() -> IntentError {
@@ -182,7 +182,9 @@ pub(super) fn of_ours(state: &mut State, client: u64, id: &str, req: &Value) -> 
     if own {
         let profile = state.profile_facts();
         let mut out = builder.own_card(&profile);
-        out["friends_id"] = json!(profile.friends_id);
+        if profile.friends_id_state != IdState::SettingUp {
+            out["friends_id"] = json!(profile.friends_id);
+        }
         return Ok(out);
     }
     let Some(person) = person else {

@@ -207,13 +207,13 @@ struct FriendsIDNote: View {
 
     var body: some View {
         let id = core.profile.object("id")
-        if id.text("state") == "waiting" { Text(id.text("note")) }
+        if ["waiting","setting_up"].contains(id.text("state")) { Text(id.text("note")).shown() }
     }
 }
 
 struct MyFriendsQR: View {
     @EnvironmentObject var core: Friends
-    private var id: String { core.profile.object("id").text("friends_id") }
+    private var id: String { core.ownID }
 
     var body: some View {
         ScrollView {
@@ -232,6 +232,8 @@ struct MyFriendsQR: View {
                     } else {
                         Words("Ask your friend to scan this code in SZ Chat.").font(.footnote).foregroundStyle(.secondary)
                     }
+                } else if core.profile.object("id").text("state") == "setting_up" {
+                    FriendsIDNote().foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top,40)
                 } else {
                     ContentUnavailableView("Friends ID unavailable", systemImage: "qrcode").shown()
                 }

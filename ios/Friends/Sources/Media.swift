@@ -253,6 +253,7 @@ struct PrivatePreview: View {
                 if playing { pause() }
                 else {
                     if position >= duration - 0.05 { seek(0) }
+                    VoicePlayer.shared.pause()
                     movie?.play()
                     player?.play()
                     playing = true

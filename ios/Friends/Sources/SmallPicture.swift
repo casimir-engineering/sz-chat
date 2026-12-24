@@ -40,6 +40,9 @@ enum SmallPicture {
         return nil
     }
 
+    /// Large enough to read what is in it. Slow, so not for the main queue.
+    static func whole(_ file: URL) -> UIImage? { photo(file,2400).map { UIImage(cgImage:$0) } }
+
     private static func jpeg(_ image: CGImage, _ side: CGFloat) -> Data {
         let scale = min(1,side / CGFloat(max(image.width,image.height,1)))
         let size = CGSize(width:max(1,floor(CGFloat(image.width) * scale)),height:max(1,floor(CGFloat(image.height) * scale)))

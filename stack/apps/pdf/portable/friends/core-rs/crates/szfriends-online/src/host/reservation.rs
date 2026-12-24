@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::attestation::{Attestation, Verdict};
-use super::client::{HostClient, HostOutcome, RESERVES_PER_CONNECTION};
+use super::client::{jitter, HostClient, HostOutcome, RESERVES_PER_CONNECTION};
 use super::codec::DEVICES_PROTOCOL;
 
 /// The person this computer checks in for: their root key, and the chain to bring (none on a first computer that is
@@ -21,8 +21,14 @@ pub type Membership = Arc<dyn Fn() -> Option<([u8; 32], Option<Vec<u8>>)> + Send
 /// The close code a host ends a removed computer's connection with (HOST-PROTOCOL.md § Devices).
 pub const CLOSE_DEVICE_REVOKED: u16 = 4002;
 
-/// Between two tries for an ID the host would not reserve.
-const RESERVE_AGAIN: f64 = 1800.0;
+/// Collisions answered with another ID at once. The words are millions, so more of them in a row are no accident.
+const COLLISIONS_AT_ONCE: u32 = 5;
+
+/// Until the next try for an ID after `waits` in a row that got none: about 5 s, doubling to 15 min, without end. A new
+/// person cannot be added by their ID before.
+fn pause(waits: u32) -> f64 {
+    (5.0 * f64::from(1u32 << waits.min(8))).min(900.0) * (0.75 + jitter() / 2.0)
+}
 
 /// What a check-in was made for: the root, and the chain's digest.
 pub(super) type CheckedInFor = ([u8; 32], Option<[u8; 32]>);
@@ -103,6 +109,8 @@ impl HostClient {
                 self.reserved = true;
                 self.pending_id = id.clone();
                 self.collisions = 0;
+                self.reserve_waits = 0;
+                self.reserve_at = f64::INFINITY;
                 let attestation = self.attestation_for(&id, proof);
                 self.outcomes.push(HostOutcome::Reserved(id, attestation));
             }
@@ -111,22 +119,31 @@ impl HostClient {
             ("taken" | "invalid", _) => {
                 self.reserved = false;
                 self.collisions += 1;
-                self.reserves += 1;
-                if self.reserves > RESERVES_PER_CONNECTION {
-                    return;
-                }
                 self.pending_id = (self.id_provider)(self.collisions);
+                // The host reads nothing in what this app draws: another one may be no better, so not at once.
+                if result == "invalid" || self.collisions > COLLISIONS_AT_ONCE {
+                    return self.ask_later();
+                }
+                self.reserves += 1;
                 if let Value::Object(fields) = json!({ "friends_id": self.pending_id }) {
                     self.send("reserve", fields);
                 }
             }
             // It grants no new ID now (a limit, or its copy of them is not complete): asked again while connected.
-            ("unavailable", _) if self.draws_ids() && !self.reserved => {
-                self.reserve_at = (self.clock)() + RESERVE_AGAIN;
-                self.outcomes.push(HostOutcome::ReservationWaits);
+            ("unavailable", _) if self.draws_ids() && !self.reserved => self.ask_later(),
+            // Reserved, but not what was asked: this key holds another ID, which only a check-in's answer may name.
+            ("reserved", None) if self.draws_ids() && !self.reserved => {
+                self.reserves = RESERVES_PER_CONNECTION;
+                self.ask_later();
             }
             _ => {}
         }
+    }
+
+    fn ask_later(&mut self) {
+        self.reserve_at = (self.clock)() + pause(self.reserve_waits);
+        self.reserve_waits = self.reserve_waits.saturating_add(1);
+        self.outcomes.push(HostOutcome::ReservationWaits);
     }
 
     pub(super) fn reserve_again(&mut self, now: f64) {

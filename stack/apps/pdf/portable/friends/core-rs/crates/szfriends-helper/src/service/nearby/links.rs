@@ -13,6 +13,10 @@ use szfriends_core::wire::{CloseReason, Fields, Pattern, RouteMethod};
 use super::policy::{key_policy, Hooks};
 use crate::service::{sessions::Rival, State};
 
+/// How long a second key's answer to one Add by ID waits for the list that says whose device it is. After that it is
+/// someone else's answer.
+const SECOND_DEVICE_WAIT: f64 = 10.0;
+
 /// Why a link exists (`SZFriendsLinkPurpose`). A responder link starts Incoming and its handshake says the rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Purpose {
@@ -310,6 +314,13 @@ impl State {
         } else {
             let person = remote.and_then(|k| self.store.person_with_identity_key(&k).ok().flatten());
             conversation = person.as_ref().map(|p| p.conversation_id.clone());
+            if let (Some(token), Some(key)) = (&token, &remote) {
+                if self.store.answer_may_be_a_second_device(token, key, SECOND_DEVICE_WAIT, now) {
+                    crate::log!("session {id}: a second answer to one Add by ID waits until we know whose it is");
+                    self.hold_answer(token, now);
+                    return self.close(id, CloseReason::Normal);
+                }
+            }
             if token.is_some() {
                 let Some(callback) = self.conversation_for_callback(id) else {
                     return self.close(id, CloseReason::Normal);

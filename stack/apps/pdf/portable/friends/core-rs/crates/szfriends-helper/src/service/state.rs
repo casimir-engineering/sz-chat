@@ -37,6 +37,12 @@ impl State {
             #[cfg(all(feature = "online", any(target_os = "ios", target_os = "android")))]
             capabilities.push("push.wake.v1".to_owned());
         }
+        #[cfg(feature = "translate")]
+        let translate = translate::Translate::load(&store);
+        #[cfg(feature = "translate")]
+        if translate.is_on() {
+            capabilities.push(translate::CAPABILITY.to_owned());
+        }
         #[cfg(feature = "feedback")]
         let feedback = feedback::Feedback::load(&store);
         #[cfg(feature = "feedback")]
@@ -74,6 +80,9 @@ impl State {
         }
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_DIRECT_CALLS;
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_RESTS;
+        if let Err(error) = store.start_group_devices(&identity) {
+            crate::log!("groups with several devices are off: {error}");
+        }
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CALLS_ANYWHERE;
         if szfriends_core::store::changes::prepare(store.connection()).is_ok() && !switched_off(ENV_TEST_CHANGES) {
             session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CHANGES;
@@ -98,6 +107,8 @@ impl State {
             connects: plugins::Connects::load(&store),
             #[cfg(feature = "feedback")]
             feedback,
+            #[cfg(feature = "translate")]
+            translate,
             mesh: mesh::Relay::load(&store),
             identity,
             store,

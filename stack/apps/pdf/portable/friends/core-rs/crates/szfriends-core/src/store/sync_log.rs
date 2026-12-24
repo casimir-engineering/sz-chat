@@ -196,6 +196,15 @@ pub fn has_bodiless_event(conn: &Connection, kind: i64, subject: &str) -> Result
     Ok(count > 0)
 }
 
+/// What an author told under names that begin so is to be applied once more.
+pub fn unapply(conn: &Connection, author: &[u8; 32], kind: i64, prefix: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE sync_events SET applied = 0 WHERE author = ?1 AND kind = ?2 AND substr(subject, 1, length(?3)) = ?3",
+        params![author.to_vec(), kind, prefix],
+    )?;
+    Ok(())
+}
+
 pub fn mark_applied(conn: &Connection, author: &[u8; 32], seq: u64) -> Result<()> {
     conn.execute(
         "UPDATE sync_events SET applied = 1 WHERE author = ?1 AND seq = ?2",

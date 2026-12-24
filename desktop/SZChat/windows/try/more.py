@@ -1,5 +1,7 @@
 """Group, reaction, edit, delete, reply from a notification, start with Windows, a code in a picture, a small screen."""
 
+import base64
+import io
 import json
 import os
 import pathlib
@@ -10,6 +12,7 @@ import time
 import winreg
 
 import qrcode
+from PIL import Image, ImageDraw, ImageGrab
 from pywinauto import Desktop, keyboard, mouse
 
 import screen
@@ -40,6 +43,13 @@ def token():
 
 def data(text):
     return lambda d: text in json.dumps(d, ensure_ascii=False)
+
+
+def blue(image):
+    """The blue dot of the group's picture, and its orange ground around it."""
+    colors = image.convert("RGB").getcolors(1 << 24)
+    near = lambda c, w: all(abs(a - b) < 14 for a, b in zip(c, w))
+    return all(sum(n for n, c in colors if near(c, w)) > 60 for w in ((20, 90, 220), (240, 120, 30)))
 
 
 box = bo.sub("list")
@@ -116,10 +126,67 @@ def _():
     screen.typed("Me")
     keyboard.send_keys("{ENTER}")
     bo.wait(seen, lambda d: any(m.get("text") == "Me" for m in d.get("messages", [])), 60)
-    time.sleep(1)
+    picture = Image.new("RGB", (256, 256), (240, 120, 30))
+    ImageDraw.Draw(picture).ellipse((56, 56, 200, 200), fill=(20, 90, 220))
+    file = io.BytesIO()
+    picture.save(file, "JPEG", quality=88)
+    bo.ask("change_group", group_id=group, picture={"kind": "image", "data_base64": base64.b64encode(file.getvalue()).decode()})
+    until = time.monotonic() + 40
+    while time.monotonic() < until and not blue(ImageGrab.grab()):
+        time.sleep(1)
     shot("group")
     cy.stop()
-    return "messages both ways"
+    return "messages both ways; the group's picture is on the screen: " + str(blue(ImageGrab.grab()))
+
+
+@step("paste a picture")
+def _():
+    screen.chat("Bo Lindgren")
+    file = work / "pasted.png"
+    Image.effect_mandelbrot((900, 600), (-2, -1.2, 1, 1.2), 90).convert("RGB").save(file)
+    subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+                    "[Windows.Forms.Clipboard]::SetImage([Drawing.Image]::FromFile($env:CLIP))"], env=dict(os.environ, CLIP=str(file)), check=True)
+    offers = lambda d: [i for i in d.get("items", []) if i.get("transfer_id")]
+    before = len(offers(bo.views[view]))
+    click("composer")
+    keyboard.send_keys("^v")
+    time.sleep(1.5)
+    shot("pasted")
+    keyboard.send_keys("{ENTER}")
+    bo.wait(view, lambda d: len(offers(d)) > before, 60)
+    time.sleep(1)
+    shot("pasted-sent")
+    return "Bo has it: " + json.dumps(offers(bo.views[view])[-1], ensure_ascii=False)[:200]
+
+
+@step("translation settings")
+def _():
+    kept = lambda: "OpenRouter" in subprocess.run(["cmdkey", "/list"], capture_output=True, text=True, errors="replace").stdout
+    click("menu")
+    click("translationSettings")
+    time.sleep(1)
+    shot("translation")
+    click("translateMessages")
+    time.sleep(1)
+    shot("translation-on")
+    click("translateKey")
+    screen.typed("not-a-real-key")
+    model = find("translateModel").element_info.name
+    click("saveTranslation")
+    time.sleep(1)
+    shot("translation-asked")
+    [b for b in screen.window().descendants(control_type="Button") if b.element_info.name == "Use OpenRouter"][0].click_input()
+    time.sleep(2)
+    saved = kept()
+    click("translationSettings")
+    time.sleep(1)
+    shot("translation-saved")
+    click("forgetTranslateKey")
+    time.sleep(1)
+    after = kept()
+    click("cancelTranslation")
+    click("closeProfile")
+    return f"key kept in Windows: {saved}, after Forget key: {after}"
 
 
 @step("starts with Windows")

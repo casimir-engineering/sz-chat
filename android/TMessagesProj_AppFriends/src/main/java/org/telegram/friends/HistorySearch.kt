@@ -136,9 +136,10 @@ internal class HistorySearch(val scope: HistoryScope, val extended: Boolean, pri
         revision++
     }
 
-    suspend fun fetch(request: suspend (JSONObject) -> JSONObject) {
-        if (!loading) return
-        val generation = revision
+    // [generation] is the revision this was started for. One that starts late, after the next letter, leaves the
+    // search to the next: cancelled in its place, it would end it without an answer.
+    suspend fun fetch(generation: Int, request: suspend (JSONObject) -> JSONObject) {
+        if (!loading || generation != revision) return
         val query = input?.trim().orEmpty()
         val before = hits.size
         try {
@@ -169,8 +170,9 @@ internal fun rememberHistorySearch(
 ): HistorySearch {
     val currentJump by rememberUpdatedState(jump)
     val search = remember(account, scope, ready, extended) { HistorySearch(scope, extended) { currentJump(it) } }
-    LaunchedEffect(search, search.revision) {
-        if (ready) search.fetch(query)
+    val revision = search.revision
+    LaunchedEffect(search, revision) {
+        if (ready) search.fetch(revision, query)
     }
     BackHandler(search.visible) {
         if (search.list) search.list = false else search.edit(null)

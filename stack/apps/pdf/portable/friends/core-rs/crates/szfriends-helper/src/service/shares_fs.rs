@@ -105,7 +105,8 @@ impl Grants {
 
 /// Reads a small JSON file of the state directory; `None` when missing or unreadable.
 pub fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&szfriends_core::store::moved::brought_along(text, path)).ok()
 }
 
 /// Writes a small JSON file of the state directory whole: 0600, renamed over the old one.

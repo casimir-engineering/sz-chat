@@ -144,6 +144,10 @@ fn save_in(conn: &Connection, person: &Person) -> Result<()> {
     super::people::save_person_in(conn, person)
 }
 
+/// The person whose own list of devices, never ours, names this key as one of theirs.
+const PERSON_OF_DEVICE: &str = "identity_pk = (SELECT d.root_pk FROM chain_devices d JOIN device_chains c \
+     ON c.root_pk = d.root_pk WHERE d.device_pk = ?1 AND d.state = 1 AND c.own = 0)";
+
 /// The conversation a newly admitted key belongs to (`SZFriendsAnswerConversation`).
 fn answer_conversation(
     conn: &Connection,
@@ -204,6 +208,12 @@ impl Store {
     pub fn id_request_with_token(&self, token: &[u8], now: f64) -> Option<IdRequest> {
         let rows = requests(&self.conn, "WHERE request_token = ?1 AND expires_at > ?2", &[&token.to_vec(), &now]);
         rows.ok()?.into_iter().next()
+    }
+
+    /// The unexpired request by ID of a row, answered or not.
+    pub fn id_request_of(&self, conversation_id: &str, now: f64) -> Option<IdRequest> {
+        let clause = "WHERE conversation_id = ?1 AND expires_at > ?2";
+        requests(&self.conn, clause, &[&conversation_id, &now]).ok()?.into_iter().next()
     }
 
     /// add_by_id: the "Request sent" row and its request in one transaction, so a refused fifth request leaves no row.
@@ -291,6 +301,16 @@ impl Store {
             .unwrap_or(false)
     }
 
+    /// Whether someone else answered this request within `seconds`, and `identity_key` is nobody's we know yet: it may
+    /// be another device of theirs, whose list of devices is on its way.
+    pub fn answer_may_be_a_second_device(&self, token: &[u8], identity_key: &[u8; 32], seconds: f64, now: f64) -> bool {
+        let sql = "SELECT EXISTS(SELECT 1 FROM id_request_answers WHERE request_token = ?1 AND answered_at > ?3 AND answered_at <= ?4)
+             AND NOT EXISTS(SELECT 1 FROM id_request_answers WHERE request_token = ?1 AND identity_pk = ?2)";
+        let bound = params![token, identity_key.to_vec(), now - seconds, now];
+        let recent = self.conn.query_row(sql, bound, |r| r.get::<_, bool>(0)).unwrap_or(false);
+        recent && self.person_with_identity_key(identity_key).ok().flatten().is_none()
+    }
+
     /// An IK callback presenting a token went live: which conversation it belongs to, decided and recorded in one
     /// transaction (the rules are `SZFriendsStore.h`'s). `NotFound` for an unknown or expired token, `Invalid` for a
     /// blocked key, `Constraint` when the request has all the answers it admits.
@@ -308,7 +328,19 @@ impl Store {
                 .into_iter()
                 .next()
                 .ok_or(StoreError::NotFound)?;
-            let known = person_where(conn, "identity_pk = ?1", &identity_key.to_vec())?;
+            let mut known = person_where(conn, "identity_pk = ?1", &identity_key.to_vec())?;
+            let mut answered_for = false;
+            if known.is_none() {
+                // Another device of someone in the list, by the list they signed: it answers in their row.
+                known = person_where(conn, PERSON_OF_DEVICE, &identity_key.to_vec())?;
+                if let Some(person) = &known {
+                    answered_for = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM id_request_answers WHERE request_token = ?1 AND conversation_id = ?2)",
+                        params![token, person.conversation_id],
+                        |r| r.get(0),
+                    )?;
+                }
+            }
             if known.as_ref().is_some_and(|p| p.relation == Relation::Blocked) {
                 return Err(StoreError::Invalid("blocked"));
             }
@@ -336,7 +368,11 @@ impl Store {
             {
                 return Err(StoreError::Constraint);
             }
-            let conversation = answer_conversation(conn, &request, known, identity_key, static_key, attested, now)?;
+            let conversation = match known {
+                // The person's answer was taken already: this changes nothing about them.
+                Some(person) if answered_for => person.conversation_id,
+                known => answer_conversation(conn, &request, known, identity_key, static_key, attested, now)?,
+            };
             conn.execute(
                 "INSERT INTO id_request_answers (request_token, identity_pk, conversation_id, answered_at, attested) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",

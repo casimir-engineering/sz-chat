@@ -185,6 +185,8 @@ impl SnapshotBuilder {
                 None => s.text("id.changed"),
             };
             ("changed", Some(note))
+        } else if self.id_setting_up(profile) {
+            ("setting_up", Some(self.setting_up_note(profile)))
         } else if profile.id_waits && self.audience().one_app {
             ("waiting", Some(s.text("id.waiting")))
         } else if profile.nearby_only {
@@ -248,7 +250,8 @@ impl SnapshotBuilder {
                 "hint": s.text("profile.add.hint"),
             }),
         );
-        if let Some(links) = self.links_section(profile.links.as_ref()) {
+        // The invite link carries the ID too.
+        if let Some(links) = self.links_section(profile.links.as_ref()).filter(|_| !self.id_setting_up(profile)) {
             data.insert("links".into(), links);
         }
         Value::Object(data)

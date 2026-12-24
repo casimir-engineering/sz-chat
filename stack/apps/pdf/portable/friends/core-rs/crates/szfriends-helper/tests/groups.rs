@@ -386,7 +386,7 @@ fn failed_invitation_does_not_claim_group_delivery() {
 }
 
 #[test]
-fn linked_friend_prevents_creation_with_specific_client_error_and_no_invites() {
+fn a_friend_whose_devices_do_not_all_take_groups_prevents_creation() {
     use szfriends_core::store::{devices, Person, Relation, Store};
     use szfriends_identity::chain::{device_consent, DeviceChain};
     use szfriends_identity::Identity;
@@ -415,7 +415,7 @@ fn linked_friend_prevents_creation_with_specific_client_error_and_no_invites() {
     ada.send("activate", json!({}));
     let create =
         json!({"title":"Team","conversation_ids":[ab, friend.conversation_id],"client_token":"group-no-link-001"});
-    assert_eq!(ada.refused("create_group", create), "group_single_device");
+    assert_eq!(ada.refused("create_group", create), "group_needs_update");
     let sub = list(&mut ada);
     ada.snapshot(&sub, "no group was created", |data| data["groups"] == json!([]));
     drop(ada);

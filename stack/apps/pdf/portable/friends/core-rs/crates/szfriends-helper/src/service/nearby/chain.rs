@@ -7,7 +7,8 @@
 //!
 //! Only friends get our chain: it names our computers, which a stranger who reached a public entry has no reason to
 //! learn. The one exception is first contact: a request or an answer from a computer other than our first, whose chain
-//! goes first so the other side files it under the person, not under that computer.
+//! goes first so the other side files it under the person, not under that computer. A request to the address in a
+//! connect code carries it too (by_id.rs): whoever made the code learns our computers.
 
 use szfriends_core::identity::chain::DeviceChain;
 use szfriends_core::store::devices::{self, ChainMerge};
@@ -16,7 +17,7 @@ use szfriends_core::wire::{tag, CloseReason, Frame, FrameType, Pattern};
 
 use crate::log;
 use crate::service::devices::{local_device_name, local_device_system};
-use crate::service::State;
+use crate::service::{mailbox::address, State};
 
 impl State {
     fn carries_chains(&self, id: u64) -> bool {
@@ -109,6 +110,17 @@ impl State {
                 if devices::rekey_conversation(conn, &person.conversation_id, &device, &theirs).is_ok() {
                     return self.people_changed();
                 }
+            }
+        }
+        // A friend kept under the key of another of their devices (its request came without the list): that key is who
+        // we know, so the list, which starts from another, says no more than whose mailbox reaches it, and is no reason
+        // to close.
+        if root == device && person.relation == Relation::Friend {
+            if let Some(theirs) = self.verified_first_contact_chain(id, &data) {
+                if address::learn(&self.store, &person, &theirs) {
+                    self.mailbox.prompt(0.0);
+                }
+                return;
             }
         }
         let merged = match devices::merge_friend_chain(conn, &data, &root) {

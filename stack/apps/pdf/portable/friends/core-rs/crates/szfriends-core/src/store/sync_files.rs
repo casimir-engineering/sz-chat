@@ -181,6 +181,13 @@ pub fn undelivered_from(conn: &Connection, device: &[u8; 32]) -> Result<i64> {
     Ok(conn.query_row(sql, params![device, crate::store::sync_log::YOU, kind], |r| r.get(0))?)
 }
 
+/// The device that sent a file: the first to tell of it.
+pub fn sender_of(conn: &Connection, transfer_id: &str) -> Result<Option<[u8; 32]>> {
+    let sql = "SELECT author FROM sync_events WHERE kind=?1 AND subject=?2 ORDER BY lamport LIMIT 1";
+    let kind = crate::sync::Kind::File as i64;
+    Ok(conn.query_row(sql, params![kind, transfer_id], |r| r.get(0)).optional()?)
+}
+
 pub fn save_sync_file(conn: &Connection, file: &SyncFile) -> Result<()> {
     if !is_valid_identifier(&file.transfer_id)
         || !is_valid_identifier(&file.conversation_id)

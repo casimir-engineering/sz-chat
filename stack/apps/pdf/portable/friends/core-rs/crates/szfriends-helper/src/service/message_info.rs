@@ -135,24 +135,12 @@ impl State {
         let Some(seq) = seq else {
             return if through.is_some() { Err(bad()) } else { Ok(json!({})) };
         };
-        let advanced = c
-            .execute(
-                "UPDATE meta SET value=?2 WHERE key='groups.read.'||?1 AND CAST(value AS INTEGER)<?2",
-                params![gid, seq],
-            )
-            .map_err(|_| IntentError::new("internal"))?;
-        let unread: bool = c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND token IS NULL AND body NOT IN('',char(0))
-             AND seq > (SELECT CAST(value AS INTEGER) FROM meta WHERE key='groups.read.'||?1))",
-                [gid],
-                |row| row.get(0),
-            )
-            .map_err(|_| IntentError::new("internal"))?;
+        let advanced = self.store.read_group(gid, seq).map_err(|_| IntentError::new("internal"))?;
+        let unread = self.store.group_unread(gid) > 0;
         if !unread {
             self.notify_read(&format!("group:{gid}"));
         }
-        if advanced > 0 {
+        if advanced {
             self.changed();
         }
         Ok(json!({}))

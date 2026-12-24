@@ -110,6 +110,8 @@ pub(crate) struct RoutesArea {
     pub(crate) pairs: HashMap<String, Pair>,
     /// This device's status as last gathered, without the per-session hashes.
     pub(crate) local: Status,
+    /// What friends are told of this person's devices and groups, and the store's version it was read at.
+    pub(super) group_devices: (u64, Option<[u8; 8]>),
     network: NetworkFacts,
     /// What the platform (or the desktop's own tables) said last.
     pub(crate) platform: crate::nearby::platform_status::PlatformStatus,
@@ -152,6 +154,7 @@ impl Default for RoutesArea {
             epoch: Instant::now(),
             around_failed_at: None,
             pairs: HashMap::new(),
+            group_devices: (u64::MAX, None),
             local: Status::default(),
             network: NetworkFacts::default(),
             platform: Default::default(),

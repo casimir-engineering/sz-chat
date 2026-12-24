@@ -73,7 +73,7 @@ impl State {
         let mut more_waits = false;
         let mut going: Vec<Going> = Vec::new();
         for entry in pending {
-            if busy.contains(&entry.entry_id) || !deliverable(&entry, &person) {
+            if busy.contains(&entry.entry_id) || self.group_waits(&entry.entry_id) || !deliverable(&entry, &person) {
                 continue;
             }
             let target = match answer_transfer(&entry) {

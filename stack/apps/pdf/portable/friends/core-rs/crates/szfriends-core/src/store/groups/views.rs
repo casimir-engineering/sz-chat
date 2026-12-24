@@ -10,8 +10,8 @@ impl Group {
         if let Some(sender) = gone.and_then(|key| self.members.iter().find(|m| m.key == key)) {
             summary["gone_by"] = json!(if sender.conv.is_some() { sender.name.as_str() } else { "" });
         }
-        if !self.single_device && state == "unavailable" {
-            summary["unavailable_reason"] = json!(SINGLE_DEVICE);
+        if !self.devices && state == "unavailable" {
+            summary["unavailable_reason"] = json!(NEEDS_UPDATE);
         }
         Ok(summary)
     }
@@ -20,7 +20,7 @@ impl Group {
         if !self.agreed() {
             return Ok(vec![]);
         }
-        let mut rows=c.prepare("SELECT mid,sender,body,sent,seq FROM group_history WHERE gid=?1 AND body!='' ORDER BY seq DESC LIMIT ?2 OFFSET ?3")?;
+        let mut rows=c.prepare(&format!("SELECT mid,sender,body,sent,seq,token FROM group_history h WHERE gid=?1 AND body!='' ORDER BY {NEWEST} LIMIT ?2 OFFSET ?3"))?;
         let mut receipts =
             c.prepare("SELECT count(*),sum(state=?3),sum(state=?4) FROM outbox WHERE item_id=?1 AND kind=?2")?;
         let mut messages = Vec::new();
@@ -30,7 +30,13 @@ impl Group {
             let key: Key = row.get(1)?;
             let sender = self.members.iter().find(|m| m.key == key).ok_or(INVALID)?;
             let outgoing = sender.conv.is_none();
-            let state = if outgoing {
+            let state = if let Some(there) = own::elsewhere(row.get::<_, Option<String>>(5)?.as_deref()) {
+                if there {
+                    "delivered"
+                } else {
+                    "queued"
+                }
+            } else if outgoing {
                 let (n, delivered, failed): (i64, Option<i64>, Option<i64>) = receipts.query_row(
                     params![mid, OutboxKind::Group as i64, OutboxState::Delivered as i64, OutboxState::Failed as i64],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -62,14 +68,15 @@ impl Store {
             let mut stmt = c.prepare("SELECT gid FROM group_threads ORDER BY updated DESC,gid")?;
             for gid in stmt.query_map([], |r| r.get::<_, String>(0))? {
                 let gid = gid?;
-                if owner::managed(c, &gid)? {
-                    groups.push(owner::summary(c, &gid)?);
-                    continue;
-                }
-                let group = Group::load(c, &gid)?;
-                groups.push(group.summary(c)?);
+                // One that cannot be shown does not take the others away.
+                let summary = match owner::managed(c, &gid)? {
+                    true => owner::summary(c, &gid),
+                    false => Group::load(c, &gid).and_then(|group| group.summary(c)),
+                };
+                groups.extend(summary.ok());
             }
         }
+        groups.iter_mut().try_for_each(|group| self.describe_group(group))?;
         Ok(json!({"groups":groups}))
     }
 
@@ -84,8 +91,8 @@ impl Store {
         if let Some(handle) = anchor {
             let seq = history_seq(handle).ok_or(INVALID)?;
             let newer: Option<i64> = c.query_row(
-                "SELECT (SELECT count(*) FROM group_history WHERE gid=?1 AND body!='' AND seq>?2)
-                    FROM group_history WHERE gid=?1 AND body!='' AND seq=?2",
+                "SELECT (SELECT count(*) FROM group_history n WHERE n.gid=?1 AND n.body!='' AND (n.pos,n.seq)>(h.pos,h.seq))
+                    FROM group_history h WHERE gid=?1 AND body!='' AND seq=?2",
                 params![gid, seq], |row| row.get(0)).optional()?;
             offset += (newer.ok_or(StoreError::NotFound)? as usize).saturating_sub(25);
         }
@@ -104,7 +111,9 @@ impl Store {
     fn group_slice(&self, gid: &str, limit: usize, offset: usize) -> Result<Value> {
         let c = &self.conn;
         if owner::managed(c, gid)? {
-            return owner::view(c, gid, limit, offset);
+            let mut data = owner::view(c, gid, limit, offset)?;
+            self.describe_group(&mut data)?;
+            return Ok(data);
         }
         let g = local_group(c, gid)?;
         let mut data = g.summary(c)?;
@@ -126,6 +135,7 @@ impl Store {
         messages.reverse();
         data["messages"] = Value::Array(messages);
         data["members"] = Value::Array(members);
+        self.describe_group(&mut data)?;
         Ok(data)
     }
 }
@@ -150,8 +160,8 @@ impl Store {
         let me = own(c)?;
         let creator = if hosting { &me } else { key };
         Ok(friend(c, conv)? == *key
-            && original_only(c, &me)?
-            && original_only(c, key)?
+            && own::single(c, &me)?
+            && own::single(c, key)?
             && c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM group_threads t
              JOIN group_members a USING(gid) JOIN group_members b USING(gid)

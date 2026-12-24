@@ -146,6 +146,7 @@ private:
 		QVBoxLayout *requests = nullptr, *controls = nullptr, *found = nullptr;
 		QLineEdit *filter = nullptr;
 		QLabel *id = nullptr, *note = nullptr;
+		QPushButton *copy = nullptr;
 		QString token;
 		QJsonObject drawn;
 		bool open = false;
@@ -154,9 +155,9 @@ private:
 	void setupPlugins();
 	void refreshApps();
 	void linkApp(QJsonObject app);
-	void chooseFolder(const QString &folder = {}); // A folder’s id, app:<id> or nothing for all chats.
+	void chooseFolder(const QString &folder = {}); // A folder’s id, app:<id> or nothing for the main list.
 	void updateTabs();
-	void renderFolders(const QString &query);
+	void renderFolders(const QString &query, const std::function<void(QWidget*, qint64)> &place);
 	QJsonObject folder(const QString &id) const;
 	QString sourceApp() const;
 	bool carrier(const QString &peer, bool linkedOnly = true) const;
@@ -314,6 +315,34 @@ private:
 		QTimer refresh, poll;
 	} plugin;
 	void newGroup();
+	void groupChanges(QDialog *popup, QVBoxLayout *box);
+	// What others wrote, in the person’s language.
+	struct Translation {
+		bool supported = false;
+		QString key, owner; // For OpenRouter, and whose profile it belongs to.
+		bool passing = false; // It couldn’t be saved, so it is gone when the app quits.
+		QString chat; // Whose messages the library knows to be on screen, and which.
+		QStringList seen;
+		QSet<QString> original; // Messages that were switched back to what was written.
+		QSet<QString> quiet;
+		QTimer timer;
+		QNetworkAccessManager *network = nullptr;
+	} translation;
+	QPushButton *translateButton = nullptr;
+	QPushButton *translationSettingsButton = nullptr;
+	[[nodiscard]] QString translationKey();
+	void forgetTranslationKey(const QString &owner);
+	void askQuietly(const QString &command, const QJsonObject &fields, Handler done);
+	void showTranslation();
+	void translationMenu();
+	void watchVisible();
+	void reportVisible();
+	void translateNext(const QJsonObject &answer);
+	void translateOnline(const QJsonObject &job, std::function<void(QJsonObject)> done);
+	void translateAgain(const QJsonObject &item);
+	void translationSettings();
+	void editTranslation(const QJsonObject &now);
+	void saveTranslation(const QJsonObject &fields);
 	void groupInfo();
 	void renderGroup(QVBoxLayout *inside);
 	void profile();
@@ -487,6 +516,8 @@ private:
 	QSet<QString> busy;
 	QString listToken, nearbyToken, groupToken, profileToken, chatToken;
 	QString id, account, draftKey;
+	// The account can be known before its ID may be shown to anyone.
+	[[nodiscard]] bool idReady() const { return ChatUi::obj(inbox, "footer")[u"id_ready"].toBool(true); }
 	QString draftAccount;
 	QTimer draftTimer;
 	QByteArray savedDrafts; // As they are on disk.
@@ -524,7 +555,9 @@ private:
 	bool grouped = false;
 	bool groups = false;
 	bool ownerGroups = false;
+	bool changesGroups = false;
 	bool supportsFolders = false;
+	bool foldersKnown = false;
 	bool filling = false;
 
 };

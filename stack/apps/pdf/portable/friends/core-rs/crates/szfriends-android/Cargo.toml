@@ -19,6 +19,7 @@ default = ["online"]
 online = ["szfriends-helper/online"]
 # SZ Chat's own library only: its feedback channel (tools/android-so.sh, SZFRIENDS_FEEDBACK=1).
 feedback = ["online", "szfriends-helper/feedback"]
+translate = ["online", "szfriends-helper/translate"]
 # Test builds only: a test home from the app's config in a release build (debug builds honour one anyway).
 test-homes = []
 # Test builds only, never a release: the core's network-conditions tool (core-rs/README.md § Network conditions).

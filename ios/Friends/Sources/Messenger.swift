@@ -59,7 +59,9 @@ private struct Root: View {
         NavigationStack(path:$path) {
             ChatList(target:target,openFolder:{ path.append(ChatDestination(folder:$0)) }) { path.append(ChatDestination(conversation: $0)) }
                 .navigationDestination(for: ChatDestination.self) {
-                    if let folder = $0.folder {
+                    if $0.archive {
+                        ChatList(archive:true,leave:{ path.removeAll(where:\.archive) }) { path.append(ChatDestination(conversation: $0)) }
+                    } else if let folder = $0.folder {
                         ChatList(folder:folder,leave:{ path.removeAll { $0.folder == folder } }) { path.append(ChatDestination(conversation: $0)) }
                     } else {
                         Chat(id: $0.conversation, initialMessage: $0.message).id($0.conversation)
@@ -123,16 +125,18 @@ struct ChatList: View {
     let open: (String) -> Void
     /// Set where one folder's chats are shown on their own.
     private let currentFolder: String?
+    private let showArchive: Bool
     private let openFolder: (String) -> Void
     private let leave: () -> Void
     @State private var creating = false
     @State private var adding: String?
 
-    init(target: ScanTarget? = nil, folder: String? = nil, openFolder: @escaping (String) -> Void = { _ in }, leave: @escaping () -> Void = {}, open: @escaping (String) -> Void) {
+    init(target: ScanTarget? = nil, folder: String? = nil, archive: Bool = false, openFolder: @escaping (String) -> Void = { _ in }, leave: @escaping () -> Void = {}, open: @escaping (String) -> Void) {
         self.open = open
         self.openFolder = openFolder
         self.leave = leave
         currentFolder = folder
+        showArchive = archive
         switch target {
         case .friend(let id): _adding = State(initialValue:id)
         case .app(let id): _appID = State(initialValue:id)
@@ -147,16 +151,16 @@ struct ChatList: View {
     private var activeApp: LinkedApp? { core.linkedApps.first(where: { $0.id == appID }) }
     /// The list of all chats, not one app's or one folder's.
     private var home: Bool { currentFolder == nil && activeApp == nil }
+    /// A folder and the archive open like a chat, from the main list.
+    private var inside: Bool { currentFolder != nil || showArchive }
     private var showTabs: Bool { !showArchive && currentFolder == nil && !core.linkedApps.isEmpty }
 
     private func openApp(_ id: String) {
         finishSelection()
-        showArchive = false
         appID = id
     }
     @EnvironmentObject var core: Friends
     @State private var query = ""
-    @State private var showArchive = false
     @State private var selecting = false
     @State private var selected: Set<String> = []
     @State private var editor: FolderEdit?
@@ -179,9 +183,60 @@ struct ChatList: View {
         return !LinkedChat.isRef(id) || showArchive || !query.isEmpty
     }
 
+    /// Chats in a folder are found there, and wherever chats are searched or archived.
+    private var filed: Set<String> {
+        guard home, query.isEmpty, !showArchive else { return [] }
+        return (core.folderBook?.folders ?? []).reduce(into:Set()) { $0.formUnion($1.ids) }
+    }
+
+    private enum Entry: Identifiable {
+        case chat(ChatRow), folder(ChatFolder,[JSON])
+        var id: String {
+            switch self {
+            case .chat(let row): row.id
+            case .folder(let folder,_): "folder:" + folder.id
+            }
+        }
+        var time: Int {
+            switch self {
+            case .chat(let row): FolderRow.time(row.data)
+            case .folder(_,let chats): FolderRow.newest(chats).map(FolderRow.time) ?? 0
+            }
+        }
+    }
+
+    private var folders: [Entry] {
+        guard home, !selecting, !showArchive else { return [] }
+        let all = allRows.filter { !core.local.archived.contains($0.text("conversation_id")) }
+        return (core.folderBook?.folders ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+            .map { folder in .folder(folder,all.filter { folder.ids.contains($0.text("conversation_id")) }) }
+    }
+
+    /// The main list: what is pinned, then friends in the library’s order, with groups and folders among them by time.
+    private var entries: [Entry] {
+        let chats = rows.map(Entry.chat)
+        guard home, query.isEmpty, !showArchive else { return folders + chats }
+        let folders = folders
+        let pinned = chats.filter { core.local.pinned.contains($0.id) }
+        let others = chats.filter { !core.local.pinned.contains($0.id) }
+        var timed = (folders.filter { $0.time > 0 } + others.filter { GroupChat.rawID($0.id) != nil })
+            .enumerated().sorted { $0.element.time == $1.element.time ? $0.offset < $1.offset : $0.element.time > $1.element.time }
+            .map(\.element)[...]
+        var list = pinned
+        for chat in others where GroupChat.rawID(chat.id) == nil {
+            while let next = timed.first, next.time > chat.time { list.append(next); timed.removeFirst() }
+            list.append(chat)
+        }
+        return list + timed + folders.filter { $0.time == 0 }
+    }
+
     private var rows: [ChatRow] {
+        guard !home || core.foldersReady else { return [] }
+        let filed = filed
         let visible = allRows.filter {
-            guard listed($0.text("conversation_id")) else { return false }
+            // Somebody who wants to be friends waits for an answer in the main list.
+            guard listed($0.text("conversation_id")),
+                  !filed.contains($0.text("conversation_id")) || $0.text("request_direction") == "incoming" else { return false }
             return query.isEmpty || $0.text("title").localizedCaseInsensitiveContains(query) ||
                 $0.text("subtitle").localizedCaseInsensitiveContains(query)
         }
@@ -197,8 +252,16 @@ struct ChatList: View {
         activeApp.map { LinkedChat.inApp(id,$0.id) } ?? chosen.map { $0.ids.contains(id) } ?? true
     }
 
+    @ViewBuilder private func chatItem(_ entry: ChatRow) -> some View {
+        if selecting {
+            if entry.id != "you", !entry.id.hasPrefix("request:"), !entry.data.flag("blocked") {
+                SelectableRow(id:entry.id,selected:$selected) { chatRow(entry) }.listRowBackground(Color.clear)
+            }
+        } else { chatLink(entry) }
+    }
+
     @ViewBuilder private var friendRows: some View {
-            ForEach((selecting || !home ? [] : core.list.rows("join_requests")).indices, id: \.self) { i in
+            ForEach((selecting || !home || showArchive ? [] : core.list.rows("join_requests")).indices, id: \.self) { i in
                 let item = core.list.rows("join_requests")[i]
                 VStack(alignment: .leading, spacing: 8) {
                     Text(item.text("title")).bold()
@@ -210,23 +273,21 @@ struct ChatList: View {
                     Actions(item: item, key: "join_id")
                 }
             }
-            if !selecting && home && (showArchive || archivedCount > 0) {
-                Button { showArchive.toggle() } label: {
-                    Label(showArchive ? "Chats" : "Archived (\(archivedCount))",
-                          systemImage: showArchive ? "bubble.left.and.bubble.right" : "archivebox").shown()
-                }
+            if !selecting && home && !showArchive && archivedCount > 0 {
+                NavigationLink(value:ChatDestination(archive:true)) {
+                    Label("Archived (\(archivedCount))",systemImage:"archivebox").shown().foregroundStyle(.tint)
+                }.listRowBackground(Color.clear)
             }
             if query.isEmpty && !selecting && !showArchive && home { ConnectionRows() }
             if core.supportsPlugins && !selecting && !showArchive && home {
                 AppDirectoryRows(query:query,manage:$manage)
             }
             if !selecting && !showArchive && home { ChannelRows(query:query) { channel = $0 } }
-            ForEach(rows) { entry in
-                if selecting {
-                    if entry.id != "you", !entry.id.hasPrefix("request:"), !entry.data.flag("blocked") {
-                        SelectableRow(id:entry.id,selected:$selected) { chatRow(entry) }.listRowBackground(Color.clear)
-                    }
-                } else { chatLink(entry) }
+            ForEach(entries) {
+                switch $0 {
+                case .folder(let folder,let chats): FolderRow(folder:folder,chats:chats)
+                case .chat(let entry): chatItem(entry)
+                }
             }
             if activeApp != nil && query.isEmpty && rows.isEmpty && core.ready && !core.moreChats {
                 Words("No conversations yet").foregroundStyle(.secondary).listRowBackground(Color.clear)
@@ -241,7 +302,6 @@ struct ChatList: View {
 
     var body: some View {
         List {
-            if home && !selecting && !showArchive { FolderRows(query:query,rows:allRows) }
             friendRows
         }
         .task(id: selecting ? "" : query) { await history.update(selecting ? "" : query, in: nil, core: core) }
@@ -251,7 +311,7 @@ struct ChatList: View {
             }
         }
         .onChange(of:core.appLaunch,initial:true) { _,id in
-            guard let id, currentFolder == nil else { return }
+            guard let id, !inside else { return }
             openApp(id)
             core.appLaunch = nil
         }
@@ -268,16 +328,17 @@ struct ChatList: View {
         }
         .onChange(of:core.folderAccount) { _,_ in
             finishSelection()
-            if currentFolder != nil { leave() }
+            if inside { leave() }
             appID = nil
             assistantChats = nil
         }
+        .onChange(of:archivedCount) { _,count in if showArchive && count == 0 && core.ready { leave() } }
         .onChange(of: core.ready) { _, ready in if !ready { query = "" } }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Wallpaper(chat: false).ignoresSafeArea())
         .overlay {
-            if !core.ready { ProgressView().accessibilityLabel("Starting SZ Chat") }
+            if !core.ready || (home && !core.foldersReady) { ProgressView().accessibilityLabel("Starting SZ Chat") }
             else if let folder = chosen, rows.isEmpty && query.isEmpty && !showArchive && !selecting {
                 ContentUnavailableView {
                     Label("No chats here",systemImage:"folder").shown()
@@ -286,7 +347,7 @@ struct ChatList: View {
                         if let book = core.folderBook { editor = FolderEdit(book:book,folder:folder,selected:folder.ids) }
                     }
                 }
-            } else if (core.appsReady && core.apps.isEmpty) && home && !selecting && rows.isEmpty && archivedCount == 0 && !showArchive && core.channels.isEmpty && core.openConnections.isEmpty && core.list.rows("join_requests").isEmpty {
+            } else if (core.appsReady && core.apps.isEmpty) && home && !selecting && rows.isEmpty && folders.isEmpty && archivedCount == 0 && !showArchive && core.channels.isEmpty && core.openConnections.isEmpty && core.list.rows("join_requests").isEmpty {
                 if query.isEmpty {
                     ContentUnavailableView {
                         Label("Start a conversation", systemImage: "bubble.left.and.bubble.right").shown()
@@ -304,7 +365,11 @@ struct ChatList: View {
             Button("Delete chat",role:.destructive) {
                 core.call("delete_history",["conversation_id":entry.id],showResultMessage:false,failure:{ _ in
                     core.notice = "Couldn’t delete this chat. Try again."
-                }) { _ in core.edit { $0.forget(entry.id) } }
+                }) { _ in
+                    core.edit { $0.forget(entry.id) }
+                    PastedPicture.forget(entry.id,account:core.folderAccount)
+                    VoiceTake.forget(entry.id,account:core.folderAccount)
+                }
             }
             Button("Cancel",role:.cancel) {}
         } message: { entry in Text("It stays in \(entry.data.object("app").text("name")). A new message brings it back here.") }
@@ -322,18 +387,19 @@ struct ChatList: View {
         }
         .navigationDestination(isPresented:$manage) { FolderManager() }
         .navigationDestination(item:$assistantChats) { AssistantChat(session:core.assistant,selected:Set($0)) }
-        .navigationBarTitleDisplayMode(showTabs || currentFolder != nil ? .inline : .large)
+        .navigationBarTitleDisplayMode(showTabs || inside ? .inline : .large)
         .screen("Chats",title:selecting ? "\(selected.count) selected" : showArchive ? "Archived" : chosen?.name ?? ScreenCover.own("Chats"))
         .scanButton()
         .toolbar {
             ToolbarItemGroup(placement:.topBarLeading) {
                 if selecting { Button(words:"Cancel") { finishSelection() } }
-                else if currentFolder == nil {
+                else if !inside {
                     NavigationLink { Profile() } label: { Label("Settings",systemImage:"gearshape").shown() }
                     if core.supportsFolders {
                         Menu {
                             if activeApp == nil || core.supportsLinkedChats {
                                 Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle").shown() }
+                                    .disabled(rows.isEmpty)
                             }
                             Button { manage = true } label: { Label("Chat folders",systemImage:"folder").shown() }
                         } label: { Words("Edit") }
@@ -344,6 +410,12 @@ struct ChatList: View {
                 if selecting {
                     Button(words:"Select shown") {
                         selected.formUnion(rows.filter { $0.id != "you" && !$0.id.hasPrefix("request:") && !$0.data.flag("blocked") }.map(\.id))
+                    }
+                } else if showArchive {
+                    if core.supportsFolders {
+                        Menu {
+                            Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle").shown() }
+                        } label: { Words("Edit") }
                     }
                 } else if let folder = chosen {
                     Menu {
@@ -403,7 +475,7 @@ struct ChatList: View {
             if let error { core.notice = error }
             else {
                 finishSelection()
-                if currentFolder == nil { openFolder(folder.id) }
+                if !inside { openFolder(folder.id) }
             }
         }
     }
@@ -500,7 +572,6 @@ struct ChatList: View {
             .listRowBackground(Color.clear)
             .swipeActions(edge: .leading) {
                 Button {
-                    if showArchive && archivedCount == 1 { showArchive = false }
                     core.edit { $0.togglePin(entry.id) }
                 } label: {
                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
@@ -508,7 +579,6 @@ struct ChatList: View {
             }
             .swipeActions(edge: .trailing) {
                 Button {
-                    if showArchive && archivedCount == 1 { showArchive = false }
                     core.edit { $0.toggleArchive(entry.id) }
                 } label: {
                     Label(showArchive ? "Unarchive" : "Archive", systemImage: "archivebox")
@@ -541,8 +611,8 @@ struct Profile: View {
                 } label: {
                     LabeledContent("Display name", value: displayName.isEmpty ? "Set name" : displayName)
                 }.foregroundStyle(.primary).disabled(saving || id.isEmpty)
-                if !id.isEmpty {
-                    LabeledContent("Friends ID", value: id)
+                if !core.ownID.isEmpty {
+                    LabeledContent("Friends ID", value: core.ownID)
                     NavigationLink { MyFriendsQR() } label: { Label("My QR code", systemImage: "qrcode").shown() }
                 }
             } header: { Words("Your profile") } footer: { FriendsIDNote() }
@@ -554,6 +624,9 @@ struct Profile: View {
                 }
                 NavigationLink { AppearancePane() } label: { Label("Appearance", systemImage: "paintpalette.fill").shown() }
                 AppUpdateRow()
+                if core.supportsTranslation {
+                    NavigationLink { TranslationSettings() } label: { Label("Translation", systemImage: "character.bubble").shown() }
+                }
                 NavigationLink { NotificationsSettings() } label: { Label("Notifications and sounds", systemImage: "bell.badge").shown() }
                 if core.supportsMesh, !core.settings.object("mesh").isEmpty {
                     NavigationLink { RelaySettings() } label: {

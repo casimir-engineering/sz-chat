@@ -127,7 +127,7 @@ struct MessageContent {
         path = isFile ? offered ?? file["path"] as? String : nil
         name = file.text("name")
         ext = (path.map { URL(fileURLWithPath:$0).pathExtension } ?? URL(fileURLWithPath:file.text("name")).pathExtension).lowercased()
-        media = item.text("media").nonempty ?? (!isFile ? "" : PrivateMedia.photos.contains(ext) ? "photo" : PrivateMedia.videos.contains(ext) ? "video" : "file")
+        media = isFile && VoiceTake.isVoice(name) ? "voice" : item.text("media").nonempty ?? (!isFile ? "" : PrivateMedia.photos.contains(ext) ? "photo" : PrivateMedia.videos.contains(ext) ? "video" : "file")
         sticker = isFile && item.flag("sticker")
         let original = item.object("quote")
         if original.isEmpty && !isFile {
@@ -165,8 +165,8 @@ struct MessageContent {
         }
     }
 
-    /// A voice message says how long it is, not what its file is called.
-    var heading: String { media == "voice" ? "Voice message" : name }
+    /// One that this app can play in the chat.
+    var isVoice: Bool { isFile && media == "voice" && (path == nil || ext == "m4a") }
 
     var picture: String? {
         guard let path, PrivateMedia.photos.contains(ext), PrivateMedia.shows(path) else { return nil }
@@ -191,6 +191,9 @@ struct MessageBubble: View {
     var openSender: (() -> Void)?
     /// Asks for the address of something shared.
     var resolveCard: (() -> Void)?
+    /// The person switched this message back to how it was written.
+    var original = false
+    var translation: ((TranslationLine.Tap) -> Void)?
     @State private var preview = false
     private var outgoing: Bool { item.text("direction") == "out" }
 
@@ -235,7 +238,16 @@ struct MessageBubble: View {
                     if let card = SharedCard(item) {
                         if !card.caption.isEmpty { Text(MessageLinks.text(card.caption)) }
                         MessageCard(card:card,resolve:resolveCard)
-                    } else if !message.body.isEmpty { Text(MessageLinks.text(message.body)) }
+                    } else if !message.body.isEmpty {
+                        let translated = Translation.words(item)
+                        let both = item.object("translation").flag("uncertain")
+                        if translated == nil || original || both { Text(MessageLinks.text(message.body)) }
+                        if let translated, both || !original {
+                            if both { Divider() }
+                            Text(MessageLinks.text(translated))
+                        }
+                        TranslationLine(translation:item.object("translation"),original:original) { translation?($0) }
+                    }
                     if !item.rows("actions").isEmpty {
                         Actions(item: item, key: message.isFile ? "transfer_id" : "item_id")
                     }
@@ -313,6 +325,9 @@ struct MessageBubble: View {
         let progress = item.object("progress")
         if message.sticker {
             Sticker(path:message.path,thumbnail:thumbnail)
+        } else if message.isVoice {
+            VoiceBubble(id:item.text("item_id"),path:message.path,seconds:Double(item["duration_ms"] as? Int ?? 0) / 1000,outgoing:outgoing,
+                        fetch:item.rows("actions").contains { $0.text("action") == "accept_offer" } ? get : nil)
         } else if let path = message.picture, let size = BubblePictures.size(path) {
             Button { preview = true } label: { BubblePicture(path:path,size:size) }
                 .buttonStyle(.plain).accessibilityLabel("Photo")
@@ -332,14 +347,11 @@ struct MessageBubble: View {
                 }.frame(width:size.width,height:size.height).clipShape(RoundedRectangle(cornerRadius:11))
             }.buttonStyle(.plain).accessibilityLabel(message.media == "video" ? "Video" : "Photo")
         } else {
-            let length = item["duration_ms"] as? Int ?? 0
             let row = HStack(spacing:10) {
                 Image(systemName:message.icon).shown().font(.title2).foregroundStyle(.tint)
                 VStack(alignment:.leading,spacing:2) {
-                    Text(verbatim:message.heading).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
-                    Text(verbatim:message.media == "voice" && length > 0
-                         ? Duration.milliseconds(length).formatted(.time(pattern:.minuteSecond(padMinuteToLength:1)))
-                         : item.text("meta_label")).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim:message.name).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(verbatim:item.text("meta_label")).font(.caption).foregroundStyle(.secondary)
                 }
             }.contentShape(Rectangle())
             if message.path != nil {

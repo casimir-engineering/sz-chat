@@ -23,7 +23,7 @@ pub mod links;
 pub mod media;
 mod memo;
 mod migrate;
-mod moved;
+pub mod moved;
 mod outbox;
 mod people;
 pub mod quotes;
@@ -202,6 +202,7 @@ impl Store {
             "PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; \
              PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;",
         )?;
+        linked::teach(&conn)?;
         memo::forget();
         let migrations = options.migrations.clone().unwrap_or_else(|| SHIPPED.to_vec());
         let code_version = migrations.iter().map(|m| m.version).max().unwrap_or(0);

@@ -7,12 +7,12 @@ use std::collections::HashMap;
 use rusqlite::{params, OptionalExtension};
 use szfriends_core::presentation::{AnimalSet, Picture};
 use szfriends_core::presentation::{
-    IdState, ItemFacts, ItemKind, OutboxState, PersonFacts, ProfileFacts, RouteKind, RouteMethod, TransferState,
+    failure, IdState, ItemFacts, ItemKind, OutboxState, PersonFacts, ProfileFacts, RouteKind, RouteMethod, TransferState,
 };
 use szfriends_core::store::changes;
 use szfriends_core::store::linked::hidden_sql;
 use szfriends_core::store::sync_records::Picture as StoredPicture;
-use szfriends_core::store::{sync_files, Relation, ThumbnailSource};
+use szfriends_core::store::{devices, sync_files, Relation, ThumbnailSource};
 use szfriends_core::sync::holds_transfer;
 use szfriends_identity::friends_id::{system_uniform, word_count_for_new_id, WordList};
 
@@ -339,6 +339,15 @@ impl State {
             item.file_missing =
                 (you || !file.outgoing && file.state == 6) && !file.holders.iter().any(|h| self.is_own_device(h));
         }
+        // Only the device a file was sent from sends it to the friend. That one is removed: nothing will.
+        let waits = matches!(item.state(), TransferState::Queued | TransferState::Offered | TransferState::Sending);
+        if item.outgoing && waits && row.conversation_id != szfriends_core::store::sync_log::YOU {
+            let sender = item.transfer_id.as_deref().and_then(|id| sync_files::sender_of(conn, id).ok()?);
+            if sender.is_some_and(|d| devices::is_revoked_device(conn, &d).unwrap_or(false)) {
+                item.transfer_state = Some(TransferState::Failed);
+                item.failure_reason = Some(failure::SENDER_REMOVED.to_owned());
+            }
+        }
         if let Some(transfer_id) = item.transfer_id.clone().filter(|_| !item.outgoing) {
             self.again_facts(&mut item, &transfer_id, &row.conversation_id);
         }
@@ -440,9 +449,9 @@ impl State {
             .ok()
             .flatten();
         let (name, friends_id, id_state, previous_friends_id) = row.unwrap_or((None, None, 0, None));
-        let friends_id = match friends_id {
-            Some(id) => id,
-            None => self.draw_friends_id(),
+        let (friends_id, id_state) = match friends_id {
+            Some(id) => (id, id_state),
+            None => draw_friends_id(&self.store),
         };
         ProfileFacts {
             name,
@@ -450,6 +459,7 @@ impl State {
             friends_id_state: match id_state {
                 1 => IdState::Reserved,
                 2 => IdState::Changed,
+                IdState::STORED_SETTING_UP => IdState::SettingUp,
                 _ => IdState::Unreserved,
             },
             id_waits: self.devices.id_waits,
@@ -490,18 +500,6 @@ impl State {
             return stored;
         }
         chosen
-    }
-
-    fn draw_friends_id(&mut self) -> String {
-        let id = WordList::bundled()
-            .map(|list| list.random_id(word_count_for_new_id(2, 0), system_uniform))
-            .unwrap_or_default();
-        let _ = self.store.connection().execute(
-            "INSERT INTO profile (id, friends_id) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET friends_id = ?1 \
-             WHERE friends_id IS NULL",
-            [&id],
-        );
-        id
     }
 
     pub fn set_own_name(&mut self, name: &str) -> bool {
@@ -563,4 +561,22 @@ pub fn item_row(store: &szfriends_core::store::Store, conversation_id: &str, ite
 pub(super) fn item_row_at(store: &szfriends_core::store::Store, seq: i64) -> Option<ItemRow> {
     let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE seq = ?1");
     store.connection().query_row(&sql, [seq], item_from_row).optional().ok().flatten()
+}
+
+/// Draws a new profile's Friends ID: the ID and its stored state. Without online no host ever confirms it, so it is
+/// this person's at once.
+pub(super) fn draw_friends_id(store: &szfriends_core::store::Store) -> (String, i64) {
+    let id = WordList::bundled()
+        .map(|list| list.random_id(word_count_for_new_id(2, 0), system_uniform))
+        .unwrap_or_default();
+    let state = if cfg!(feature = "online") { IdState::STORED_SETTING_UP } else { 0 };
+    if id.is_empty() {
+        return (id, state); // a build without its words: the next one draws
+    }
+    let _ = store.connection().execute(
+        "INSERT INTO profile (id, friends_id, friends_id_state) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET \
+         friends_id = ?1, friends_id_state = ?2 WHERE friends_id IS NULL",
+        params![id, state],
+    );
+    (id, state)
 }

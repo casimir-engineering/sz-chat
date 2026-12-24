@@ -15,12 +15,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -55,6 +49,7 @@ class Messenger : Application() {
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", privateFormats,
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
         MeshRelay.install(this)
+        GroupPictures.install()
     }
 }
 
@@ -113,15 +108,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** What is on screen: a page, and over Chats the folder that is open or the archive. */
+private data class Shown(val page: Page, val over: String?)
+
 private sealed interface Page {
     data object Chats : Page
     data object Settings : Page
     data class Folders(val account: String, val from: Page, val initial: Set<String>? = null) : Page
     data class Assistant(val from: Page) : Page
+    data class Translation(val from: Page) : Page
     data object Profile : Page
     data class Devices(val from: Page) : Page
     data object Notifications : Page
     data object Storage : Page
+    data object Privacy : Page
     data object Mesh : Page
     data object PhoneAssistant : Page
     data object AddFriends : Page
@@ -142,10 +142,12 @@ private sealed interface Page {
         Settings -> "Settings"
         is Folders -> "Chat folders"
         is Assistant -> "Assistant"
+        is Translation -> "Translation"
         Profile -> "Edit profile"
         is Devices -> "Devices"
         Notifications -> "Notifications and sounds"
         Storage -> "Data and storage"
+        Privacy -> "Privacy"
         Mesh -> "Mesh relay"
         PhoneAssistant -> "Phone assistant"
         AddFriends -> "Add friends"
@@ -413,8 +415,9 @@ private fun MessengerScreens() {
             is Page.Person -> page = current.from
             is Page.Devices -> page = current.from
             is Page.Assistant -> { dismissInput(); page = current.from }
+            is Page.Translation -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
-            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
+            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Privacy, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
             Page.Cities -> page = Page.Appearance
             else -> home()
         }
@@ -426,30 +429,38 @@ private fun MessengerScreens() {
         page == Page.Notifications || page == Page.Storage || page == Page.Mesh
     val profileData = if (accountPages) nativeView("profile") else null
     val settingsData = if (accountPages) nativeView("settings") else null
-    CompositionLocalProvider(LocalScan provides scan, LocalCarriers provides carriers, LocalGroups provides groupList?.data,
+    val translating = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    LaunchedEffect(account) { Translation.open(translating, account) }
+    CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan, LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         Box(Modifier.safeDrawingPadding().imePadding()) {
-            AnimatedContent(page, transitionSpec = {
-                val back = targetState == Page.Chats || initialState == Page.Cities ||
-                    (initialState is Page.Details && targetState is Page.Chat) ||
-                    (targetState == (initialState as? Page.Person)?.from) ||
-                    (targetState == (initialState as? Page.Devices)?.from) ||
-                    (targetState == (initialState as? Page.Folders)?.from) ||
-                    (targetState == (initialState as? Page.Assistant)?.from) ||
-                    (initialState != Page.Chats && targetState == Page.Settings)
-                val direction = if (back) -1 else 1
-                val easing = androidx.compose.animation.core.Easing { CubicBezierInterpolator.EASE_OUT.getInterpolation(it) }
-                ((slideInHorizontally(tween(185, easing = easing)) { direction * it / 7 } + fadeIn(tween(125))) togetherWith
-                    (slideOutHorizontally(tween(170, easing = easing)) { -direction * it / 12 } +
-                        fadeOut(tween(115)))).using(null)
-            }, label = "Navigation") { current ->
-                when (current) {
-                    Page.Chats -> holder.SaveableStateProvider("inbox") {
+            // A folder and the archive are pages over Chats.
+            val over = when {
+                page != Page.Chats -> null
+                folders.archive -> ARCHIVE
+                else -> folders.state?.named(folders.tab)?.id
+            }
+            val shown = Shown(page, over)
+            AnimatedContent(shown, transitionSpec = {
+                val from = initialState.page
+                val to = targetState.page
+                screenChange(back = if (from == Page.Chats && to == Page.Chats) targetState.over == null
+                    else to == Page.Chats || from == Page.Cities ||
+                    (from is Page.Details && to is Page.Chat) ||
+                    (to == (from as? Page.Person)?.from) ||
+                    (to == (from as? Page.Devices)?.from) ||
+                    (to == (from as? Page.Folders)?.from) ||
+                    (to == (from as? Page.Assistant)?.from) ||
+                    (to == (from as? Page.Translation)?.from) ||
+                    (from != Page.Chats && to == Page.Settings))
+            }, label = "Navigation") { place ->
+                when (val current = place.page) {
+                    Page.Chats -> holder.SaveableStateProvider(place.over?.let { "inbox/$it" } ?: "inbox") {
                         Inbox(visibleList, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, plugins, channels, { page = Page.Channel(it) }, { page = Page.NewGroup(account) },
                             { id, target -> page = Page.Group(account, id, target) },
-                            { connecting = it }) {
+                            { connecting = it }, place.over, place == shown) {
                             id, highlight -> page = Page.Chat(id, highlight)
                         }
                     }
@@ -473,8 +484,10 @@ private fun MessengerScreens() {
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
                             { page = Page.Storage }, { page = Page.Mesh },
                             { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) },
-                            { page = Page.PhoneAssistant })
+                            { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy })
                     }
+                    Page.Privacy -> PrivacySettings(back)
+                    is Page.Translation -> key(account) { TranslationSettings(back) }
                     Page.Profile -> key(account) { NativeProfile(profileData, back) { page = Page.Devices(current) } }
                     is Page.Devices -> NativeDevices(profileData, settingsData, back)
                     Page.Notifications -> key(account) { AlertSettings(settingsData, back) }

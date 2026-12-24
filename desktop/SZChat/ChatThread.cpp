@@ -1,8 +1,10 @@
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
 
+#include <QtGui/QClipboard>
 #include <QtGui/QShortcut>
 #include <QtGui/QTextCursor>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QScrollBar>
 
 using namespace ChatUi;
@@ -20,6 +22,8 @@ void ChatWindow::State::closeConversation() {
 	conversation = {};
 	grouped = false;
 	picked.keys.clear();
+	translation.original.clear();
+	watchVisible();
 	clear(messages);
 	composer->clear();
 	attachmentNames->clear();
@@ -61,6 +65,8 @@ void ChatWindow::State::showThread(
 	draftKey = (grouped ? u"g/"_q : u"p/"_q) + key;
 	conversation = {};
 	picked.keys.clear();
+	translation.original.clear();
+	translateButton->hide();
 	mentions.chat.clear();
 	mentions.box->hide();
 	clear(messages);
@@ -121,6 +127,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	const auto about = grouped ? tr("Group details") : tr("Members");
 	members->setToolTip(about);
 	members->setAccessibleName(about);
+	showTranslation();
 	const auto first = messages->count() == 0;
 	const auto bar = history->verticalScrollBar();
 	const auto atEnd = first || bar->maximum() - bar->value() < st::row;
@@ -218,11 +225,14 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.react = can("react");
 			options.person = !choosing && !senderKey(item).isEmpty();
 			options.picking = choosing;
+			options.original = translation.original.contains(handle);
+			options.keyless = str(obj(conversation, "translate"), "engine") == u"openrouter" && translationKey().isEmpty();
 			options.picked = picked.keys.contains(handle);
 			options.action = [=, this](QString command, QJsonObject offer) {
 				if (chatToken == active) onMessageAction(item, command, offer);
 			};
 			const auto row = bubble(item, options);
+			row->setProperty("item", handle);
 			if (!highlighted.isEmpty() && handle == highlighted) {
 				row->setObjectName(u"highlightedMessage"_q);
 				row->setAttribute(Qt::WA_StyledBackground);
@@ -253,6 +263,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			bar->setValue(jumping || atEnd ? bar->maximum() : position + bar->maximum() - previous);
 		}
 		markGroupRead();
+		watchVisible();
 	});
 	if (first && !sidebar->currentIndex() && composerBar->isVisible()) composer->setFocus();
 	if (first && !jumping) {
@@ -271,6 +282,15 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"person") return showPerson(senderKey(item));
 	if (command == u"reply") return startReply(item);
 	if (command == u"copy") return copyItems({ handle });
+	if (command == u"copy_translation") {
+		QApplication::clipboard()->setText(translated(item));
+		return;
+	}
+	if (command == u"switch_translation") {
+		if (!translation.original.remove(handle)) translation.original.insert(handle);
+		return refreshThread();
+	}
+	if (command == u"translate_again") return translateAgain(item);
 	if (command == u"forward") return forward({ handle });
 	if (command == u"pick") return pick(handle);
 	if (command == u"open_file") return openFile(str(offer, "path"));

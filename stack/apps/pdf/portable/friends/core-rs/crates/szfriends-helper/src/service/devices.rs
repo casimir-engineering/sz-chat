@@ -94,6 +94,9 @@ pub struct DeviceArea {
     pub matched_own: Vec<(String, Vec<u8>)>,
     /// Changes become events this soon while a session with another of our devices is live.
     pub capture_at: Option<f64>,
+    /// Who takes part in groups with several devices is looked at this soon after a friend's device said so. Not with
+    /// the capture: a STATUS comes all the time, and what it tells our other devices would leave at any moment.
+    pub groups_at: Option<f64>,
     /// A snapshot found a file moved or deleted here: the next capture tells our other devices (ADR 0016).
     pub missing_seen: std::cell::Cell<bool>,
     /// The device list last acted on, to notice a joined, renamed or removed computer.
@@ -136,6 +139,7 @@ impl DeviceArea {
             dial_after: HashMap::new(),
             matched_own: Vec::new(),
             capture_at: None,
+            groups_at: None,
             missing_seen: std::cell::Cell::new(false),
             known: String::new(),
             refresh_at: None,
@@ -313,14 +317,21 @@ impl State {
         let (files, only_here) = self.device_file_facts(&names, &records, now);
         let you = people.iter().find(|p| p.conversation_id == YOU).cloned();
         let join_offered = !removed && self.join_available();
-        let friends_id: Option<String> =
-            conn.query_row("SELECT friends_id FROM profile WHERE id = 1", [], |r| r.get(0)).ok().flatten();
+        let (friends_id, id_state): (Option<String>, i64) = conn
+            .query_row("SELECT friends_id, friends_id_state FROM profile WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap_or_default();
+        let (groups_joined, groups_made) = self.store.groups_here().unwrap_or_default();
         DevicesFacts {
             now,
+            groups_joined,
+            groups_made,
             join_offered,
             // Joining after Reset Friends: a profile here only, with people in it that joining would replace.
             join_replaces: !removed && !join_offered && self.profile_here_only(),
             friends_id,
+            id_setting_up: id_state == szfriends_core::presentation::IdState::STORED_SETTING_UP,
             removed,
             // With other computers, or with something in it (the person's own notes stay reachable on one computer).
             you: you.filter(|you| computers.len() >= 2 || you.last_preview_item_id.is_some()),

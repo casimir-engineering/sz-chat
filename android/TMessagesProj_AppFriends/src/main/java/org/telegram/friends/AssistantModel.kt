@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URL
-import javax.net.ssl.HttpsURLConnection
+import java.net.HttpURLConnection
 
 internal const val DEFAULT_MODEL = "openai/gpt-4.1-mini"
 internal data class Turn(val user: Boolean, val text: String) {
@@ -101,7 +101,7 @@ internal data class Proposal(val base: Folders, val agent: Agent, val ticket: St
     }
 }
 
-internal class ModelFailure(val reason: String) : Exception()
+internal class ModelFailure(val reason: String, val code: Int = 0, val wait: Long? = null) : Exception()
 
 internal fun completion(response: JSONObject): String {
     val choice = response.getJSONArray("choices").getJSONObject(0)
@@ -119,7 +119,8 @@ internal suspend fun openRouter(key: String, body: JSONObject): String = withCon
     val policy = body.getJSONObject("provider")
     require(policy.string("data_collection") == "deny" && policy.opt("zdr") == true)
     val bytes = body.toString().toByteArray()
-    val connection = URL("https://openrouter.ai/api/v1/chat/completions").openConnection() as HttpsURLConnection
+    require(BuildConfig.DEBUG || BuildConfig.OPENROUTER.startsWith("https://"))
+    val connection = URL(BuildConfig.OPENROUTER).openConnection() as HttpURLConnection
     try {
         connection.requestMethod = "POST"
         connection.instanceFollowRedirects = false
@@ -135,9 +136,9 @@ internal suspend fun openRouter(key: String, body: JSONObject): String = withCon
         connection.outputStream.use { it.write(bytes) }
         when (connection.responseCode) {
             200 -> Unit
-            401, 403 -> throw ModelFailure("Check your OpenRouter key and model access.")
-            402 -> throw ModelFailure("OpenRouter needs more credits.")
-            429 -> throw ModelFailure("Too many requests. Try again later.")
+            401, 403 -> throw ModelFailure("Check your OpenRouter key and model access.", 401)
+            402 -> throw ModelFailure("OpenRouter needs more credits.", 402)
+            429 -> throw ModelFailure("Too many requests. Try again later.", 429, connection.getHeaderField("Retry-After")?.toLongOrNull())
             400, 404 -> throw ModelFailure("Choose a model with private routing and structured replies.")
             else -> throw ModelFailure("OpenRouter is unavailable. Try again later.")
         }

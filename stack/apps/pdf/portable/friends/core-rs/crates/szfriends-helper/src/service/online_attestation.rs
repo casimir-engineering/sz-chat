@@ -7,6 +7,7 @@
 
 use szfriends_online::host::attestation::{judge_answer, Answer, Attestation, Verdict, MAX_BYTES};
 
+use szfriends_core::presentation::IdState;
 use szfriends_core::store::{sync_log, unix_now};
 
 use super::super::devices::PRE_JOIN_RELEASE;
@@ -27,7 +28,9 @@ impl State {
             })
             .ok();
         let (shown, state) = row.unwrap_or((None, 0));
-        let changed = state != 0 && shown.as_deref().is_some_and(|s| s != id);
+        // One still being set up was never shown as this person's, so another in its place is no change to tell.
+        let was_theirs = state != 0 && state != IdState::STORED_SETTING_UP;
+        let changed = was_theirs && shown.as_deref().is_some_and(|s| s != id);
         let (state, previous) = if changed { (2, shown) } else { (1, None) };
         let written = conn.execute(
             "INSERT INTO profile (id, friends_id, friends_id_state) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET \

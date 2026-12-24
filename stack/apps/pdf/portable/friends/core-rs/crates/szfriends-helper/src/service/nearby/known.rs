@@ -42,6 +42,13 @@ impl State {
         self.know(key, conversation, addr, None, next);
     }
 
+    /// Whether `endpoint` is one a code named for the person this request asks.
+    pub(super) fn is_known_source(&self, endpoint: &[u8; 32], token: &[u8; 16]) -> bool {
+        let Some(request) = self.store.id_request_with_token(token, unix_now()) else { return false };
+        let mut named = self.nearby.known.values().filter(|k| k.until.is_none());
+        named.any(|k| &k.addr.id == endpoint && k.conversation == request.conversation_id)
+    }
+
     pub(crate) fn forget_source(&mut self, key: &[u8; 32]) {
         self.nearby.known.remove(key);
     }

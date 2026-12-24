@@ -140,6 +140,14 @@ pub enum IdState {
     Unreserved,
     Reserved,
     Changed,
+    /// Drawn here for a new profile, and not this person's until a host confirms it: an app of its own shows words
+    /// in its place and offers nothing to copy or scan.
+    SettingUp,
+}
+
+impl IdState {
+    /// `friends_id_state` of a new profile's ID. An ID drawn before this value existed keeps 0, and shows as it did.
+    pub const STORED_SETTING_UP: i64 = 3;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +193,8 @@ pub mod failure {
     pub const NOT_FETCHED: &str = "not_fetched";
     pub const GONE: &str = "gone";
     pub const DIGEST_MISMATCH: &str = "digest_mismatch";
+    /// The person's device that was sending it was removed before the file had gone.
+    pub const SENDER_REMOVED: &str = "sender_removed";
 }
 
 /// One person and their conversation (`SZFriendsPersonFacts`).

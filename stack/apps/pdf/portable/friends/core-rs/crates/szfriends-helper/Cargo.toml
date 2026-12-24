@@ -21,6 +21,8 @@ default = ["online", "bluetooth", "quic"]
 # SZ Chat's feedback channel (`src/service/feedback.rs`). SZ Chat's own builds turn it on, never a default: the other
 # apps' helpers have neither its code nor its tables.
 feedback = ["online", "szfriends-online/https"]
+# SZ Chat's translation of messages (`src/service/translate.rs`), for SZ Chat's own builds alone like `feedback`.
+translate = ["online", "szfriends-online/https"]
 # Opted-in macOS hosts can restore Nearby after a signing identity change.
 # Only a previously activated profile with undetermined Bluetooth access may prompt.
 resume-macos-bluetooth = []

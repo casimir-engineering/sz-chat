@@ -266,6 +266,8 @@ const EVENT: i32 = 0;
 const REPLY: i32 = 1;
 const RESULT: i32 = 2;
 const RECORD: i32 = 3;
+/// The place of a message that its app removed: shown nowhere, and it keeps that message away.
+const GONE: i32 = 4;
 
 struct Item<'a> {
     source: &'a str,
@@ -292,6 +294,8 @@ struct Item<'a> {
     /// The reply that this one sends again, or empty.
     again: String,
     notice: bool,
+    /// Its app takes it out without a trace.
+    removed: bool,
 }
 impl<'a> Item<'a> {
     fn parse(v: &'a Value) -> Result<Self> {
@@ -345,6 +349,7 @@ impl<'a> Item<'a> {
             extra: more::extra(v, kind),
             again: if kind == REPLY { token(v, "again").unwrap_or_default() } else { String::new() },
             notice: kind == EVENT && v["notice"] == true,
+            removed: kind == EVENT && v["recalled"] == true && v["removed"] == true,
         })
     }
     fn insert(&self, c: &Connection, seq: i64, peer: &str, outgoing: bool) -> Result<()> {
@@ -383,6 +388,9 @@ impl<'a> Item<'a> {
             return Ok(());
         }
         let search = format!("{}\n{}\n{}", self.title, self.sender, self.body).to_lowercase();
+        if self.kind == EVENT && !outgoing && self.gone(c, &app, seq)? {
+            return Ok(());
+        }
         if self.kind == EVENT && self.settled(c, &app, outgoing, &search)? {
             return Ok(());
         }
@@ -444,6 +452,39 @@ impl<'a> Item<'a> {
             .map_err(internal)?;
         }
         Ok(())
+    }
+
+    /// The app removed this message, now or before. Its row stays without words: the message and corrections of it can
+    /// still come, from the app or another of the person's devices, and must not bring it back.
+    fn gone(&self, c: &Connection, app: &str, seq: i64) -> Result<bool> {
+        let place = "WHERE app=?1 AND thread=?2 AND outgoing=0 AND event=?3";
+        let args = params![app, self.thread, self.event];
+        if exists(c, &format!("SELECT 1 FROM szp_items {place} AND kind={GONE}"), args)? {
+            if self.rev == 0 {
+                let found = format!("UPDATE szp_items SET seq=?4 {place} AND kind={GONE}");
+                c.execute(&found, params![app, self.thread, self.event, seq]).map_err(internal)?;
+            }
+            return Ok(true);
+        }
+        if !self.removed || self.rev == 0 {
+            return Ok(false);
+        }
+        c.execute("DELETE FROM szp_reactions WHERE app=?1 AND thread=?2 AND event=?3", args).map_err(internal)?;
+        let emptied = format!(
+            "UPDATE szp_items SET kind={GONE},title='',sender='',body='',search='',extra='',twin='',replyable=0,seen=1,rev=?4
+            {place} AND kind={EVENT}"
+        );
+        if c.execute(&emptied, params![app, self.thread, self.event, self.rev]).map_err(internal)? == 0 {
+            c.execute(
+                &format!(
+                    "INSERT INTO szp_items(seq,app,thread,event,kind,outgoing,title,sender,body,ts,replyable,target,
+                    status,search,seen,rev) VALUES(?1,?2,?3,?4,{GONE},0,'','','',?5,0,'','','',1,?6)"
+                ),
+                params![seq, app, self.thread, self.event, self.ts, self.rev],
+            )
+            .map_err(internal)?;
+        }
+        Ok(true)
     }
 
     /// An event about a message already here: a correction, or the person's own reply seen in the other app.
@@ -930,6 +971,9 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value, strings: &Strin
     if kind == "plugin_link" {
         let enable = req["linked"].as_bool().ok_or_else(invalid)?;
         c.execute("UPDATE szp_apps SET linked=?1 WHERE app=?2", params![enable, app]).map_err(internal)?;
+        if enable && !linked {
+            connect::read_before(c, &peer)?;
+        }
         state.assistant_tickets = Default::default();
         return apps(state);
     }

@@ -11,7 +11,7 @@ use szfriends_core::identity::join::{self, EndReason, MessageKind, Receipt, Step
 use szfriends_core::nearby::callbacks::{window, window_end};
 use szfriends_core::nearby::limits::{BY_ID_REPLY_LINGER_SECONDS, BY_ID_SESSION_LIFE_SECONDS};
 use szfriends_core::nearby::merger::Candidate;
-use szfriends_core::presentation::JoiningState;
+use szfriends_core::presentation::{IdState, JoiningState};
 use szfriends_core::session::HandshakeOptions;
 use szfriends_core::store::sync_records::{self, Picture};
 use szfriends_core::store::{devices, unix_now};
@@ -245,7 +245,8 @@ impl State {
         let approval = self.devices.approvals.remove(&id);
         let profile = self.welcome_profile();
         let state = match sync_records::profile_value(self.store.connection(), "friends_id_state") {
-            Ok(rusqlite::types::Value::Integer(state)) => state,
+            // The person typed this ID on the other computer, so there it is one to show.
+            Ok(rusqlite::types::Value::Integer(state)) if state != IdState::STORED_SETTING_UP => state,
             _ => 0,
         };
         let mut stored = true;

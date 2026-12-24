@@ -311,6 +311,21 @@ pub(super) fn parse_group(kind: &str, frame: &Value) -> Result<Intent> {
         };
         return Ok(Intent::GroupMembers { group_id, offset });
     }
+    if kind == "change_group" {
+        let bad = |field| IntentError::field("invalid_field", field);
+        let title = match frame.get("title") {
+            None => None,
+            Some(_) => {
+                let title = string(frame, "title").map(str::trim).filter(|t| crate::store::groups::valid_title(t));
+                Some(title.ok_or_else(|| bad("title"))?.to_owned())
+            }
+        };
+        let picture = frame.get("picture").cloned();
+        if title.is_none() && picture.is_none() {
+            return Err(bad("title"));
+        }
+        return Ok(Intent::ChangeGroup { group_id, title, picture });
+    }
     if kind == "send_group_message" {
         let text = string(frame, "text")
             .filter(|s| crate::store::groups::valid_text(s))

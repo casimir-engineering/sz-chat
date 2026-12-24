@@ -12,6 +12,9 @@ struct Delivery {
     size: u64,
 }
 
+/// How often a group's message is looked at that needs something from another of the person's devices first.
+const LATER_MOST: usize = 72;
+
 impl Delivery {
     fn parse(item: &Value) -> Option<Self> {
         let size = item["size"].as_u64()?;
@@ -128,10 +131,22 @@ impl Mailbox {
                                     self.prompt(2.1);
                                 }
                                 state.record_group_path(before, Some(self.route()), &delivery.device);
-                                state.group_changed(targets);
+                                state.group_changed(targets.clone());
                                 state.withdraw_group_notice(&content.frame);
+                                state.group_event_taken(&content.frame, &targets);
                                 state.notify_new_group_post(before);
                                 true
+                            }
+                            // On its way from another of the person's devices.
+                            Err(szfriends_core::store::StoreError::Invalid(szfriends_core::store::groups::LATER)) => {
+                                let times = self.paused.get(&id).map_or(0, |(_, n)| *n);
+                                // Three days are enough for it: what nobody here knows does not stay for ever.
+                                if times < LATER_MOST {
+                                    let wait = [20.0, 120.0, 900.0, 3600.0][times.min(3)];
+                                    self.paused.insert(id, (unix_now() + wait, times + 1));
+                                    return None;
+                                }
+                                false
                             }
                             Err(szfriends_core::store::StoreError::Invalid(_)) => false,
                             Err(_) => return None,

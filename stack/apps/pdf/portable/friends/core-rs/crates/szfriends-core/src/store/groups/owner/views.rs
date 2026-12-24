@@ -27,8 +27,8 @@ pub(in crate::store::groups) fn summary(c: &Connection, gid: &str) -> Result<Val
     if t.owner() {
         data["joined_count"] = json!(delivery::joined(c, gid)? + 1);
     }
-    if state == "unavailable" && !t.eligible(c)? {
-        data["unavailable_reason"] = json!(SINGLE_DEVICE);
+    if state == "unavailable" && !t.eligible(c, gid)? {
+        data["unavailable_reason"] = json!(NEEDS_UPDATE);
     }
     Ok(data)
 }
@@ -86,11 +86,11 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, of
         data[k] = members[k].clone();
     }
     let mut q = c.prepare(&format!(
-        "SELECT h.mid,h.sender,h.body,h.sent,p.wire,p.targets,p.alias,m.conv,{},h.seq
+        "SELECT h.mid,h.sender,h.body,h.sent,p.wire,p.targets,p.alias,m.conv,{},h.seq,h.token
         FROM group_history h JOIN group_posts p USING(gid,sender,mid)
         LEFT JOIN group_members m ON h.gid=m.gid AND h.sender=m.root
         LEFT JOIN friends f ON m.conv=f.conversation_id AND f.identity_pk=m.root
-        WHERE h.gid=?1 AND h.body!='' ORDER BY h.seq DESC LIMIT ?2 OFFSET ?3",
+        WHERE h.gid=?1 AND h.body!='' ORDER BY {NEWEST} LIMIT ?2 OFFSET ?3",
         friend_name()
     ))?;
     let mut cursor = q.query(params![gid, limit as i64 + 1, offset as i64])?;
@@ -102,7 +102,14 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, of
         let author: Key = r.get(1)?;
         let outgoing = author == t.me;
         let wire: String = r.get(4)?;
-        let state = if outgoing {
+        let there = own::elsewhere(r.get::<_, Option<String>>(10)?.as_deref());
+        let state = if let Some(there) = there {
+            match (there, t.owner()) {
+                (false, _) => "queued",
+                (true, true) => "delivered",
+                (true, false) => "accepted_by_owner",
+            }
+        } else if outgoing {
             let (total, ok, fail): (i64, i64, i64) = receipts.query_row(
                 params![wire, OutboxKind::Group as i64, OutboxState::Delivered as i64, OutboxState::Failed as i64],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -131,7 +138,7 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, of
         } else if let Some(conv) = r.get::<_, Option<String>>(7)? {
             (r.get::<_, Option<String>>(8)?.unwrap_or_else(|| "Friend".into()), conv)
         } else {
-            super::super::guest_name(gid, &author, &r.get::<_,String>(6)?)
+            super::super::guest_name(gid, &author, &r.get::<_, String>(6)?)
         };
         let mut message = json!({"message_id":wire,"history_id":format!("h{}",r.get::<_,i64>(9)?),"sender":name,"sender_conversation_id":conv,"text":r.get::<_,String>(2)?,
             "sent_at":r.get::<_,f64>(3)?,"outgoing":outgoing,"state":state});

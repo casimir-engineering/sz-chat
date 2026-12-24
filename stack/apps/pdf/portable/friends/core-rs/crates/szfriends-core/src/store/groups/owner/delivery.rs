@@ -21,8 +21,12 @@ pub(super) fn install(c: &Connection) -> Result<()> {
 pub(super) fn joined(c: &Connection, gid: &str) -> Result<i64> {
     Ok(c.query_row("SELECT COALESCE(MAX(pos),0) FROM group_audience WHERE gid=?1", [gid], |r| r.get(0))?)
 }
-pub(super) fn append(c: &Connection, gid: &str, key: &Key) -> Result<()> {
-    c.execute("INSERT INTO group_audience VALUES(?1,?2,?3)", params![gid, joined(c, gid)? + 1, key])?;
+pub(in crate::store::groups) fn append(c: &Connection, gid: &str, key: &Key) -> Result<()> {
+    c.execute(
+        "INSERT INTO group_audience SELECT ?1,?2,?3
+         WHERE NOT EXISTS(SELECT 1 FROM group_audience WHERE gid=?1 AND root=?3)",
+        params![gid, joined(c, gid)? + 1, key],
+    )?;
     Ok(())
 }
 struct Job {

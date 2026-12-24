@@ -179,7 +179,8 @@ void Composer::keyPressEvent(QKeyEvent *event) {
 }
 
 bool Composer::canInsertFromMimeData(const QMimeData *data) const {
-	return (files && files(data, false)) || QPlainTextEdit::canInsertFromMimeData(data);
+	// A picture or file that can’t go here is still taken, to say so.
+	return (files && (data->hasImage() || data->hasUrls())) || QPlainTextEdit::canInsertFromMimeData(data);
 }
 
 void Composer::insertFromMimeData(const QMimeData *data) {
@@ -188,12 +189,11 @@ void Composer::insertFromMimeData(const QMimeData *data) {
 
 class FolderRow final : public QAbstractButton, public ChatHide::Personal {
 public:
-	FolderRow(const QString &key, QString name, int unread, bool back, Colors c)
-	: _name(std::move(name)), _unread(unread), _back(back), _c(std::move(c)) {
+	FolderRow(const QString &key, QString name, Colors c)
+	: _name(std::move(name)), _c(std::move(c)) {
 		setObjectName(key);
 		setCursor(Qt::PointingHandCursor);
-		setAccessibleName(back ? QObject::tr("%1, back to all chats").arg(_name)
-			: unread ? QObject::tr("Folder %1, %2 unread").arg(_name).arg(unread) : QObject::tr("Folder %1").arg(_name));
+		setAccessibleName(QObject::tr("%1, back to the main list").arg(_name));
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		setFixedHeight(st::button + st::gap);
 		setFocusPolicy(Qt::StrongFocus);
@@ -209,22 +209,9 @@ protected:
 		p.setRenderHint(QPainter::Antialiasing);
 		p.fillRect(rect(), underMouse() || hasFocus() ? _c.hover : _c.surface);
 		const auto middle = st::inset + st::avatar / 2;
-		TelegramUi::icon(_back ? u"back"_q : u"folder"_q, _c.accent).paint(&p,
+		TelegramUi::icon(u"back"_q, _c.accent).paint(&p,
 			QRect(middle - st::icon / 2, (height() - st::icon) / 2, st::icon, st::icon));
-		auto right = width() - st::inset;
-		if (_unread > 0 && !_back) {
-			const auto value = TelegramUi::unread(_unread);
-			p.setFont(ChatUi::font(st::meta, true));
-			const auto wide = qMax(st::title + st::line, p.fontMetrics().horizontalAdvance(value) + st::gap + st::line);
-			right -= wide;
-			const auto pill = QRect(right, (height() - st::title - st::line) / 2, wide, st::title + st::line);
-			p.setPen(Qt::NoPen);
-			p.setBrush(_c.accent);
-			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
-			p.setPen(TelegramUi::contrastText(_c.accent));
-			p.drawText(pill, Qt::AlignCenter, value);
-			right -= st::gap;
-		}
+		const auto right = width() - st::inset;
 		const auto left = st::inset + st::avatar + st::gap + st::unit;
 		p.setFont(ChatUi::font(st::text, true));
 		p.setPen(_c.text);
@@ -236,8 +223,6 @@ protected:
 
 private:
 	QString _name;
-	int _unread = 0;
-	bool _back = false;
 	Colors _c;
 	QRegion _written;
 
@@ -249,7 +234,10 @@ public:
 		setObjectName(_row.key);
 		setCursor(Qt::PointingHandCursor);
 		const auto linked = !_row.source.isEmpty() && !_row.appOnly;
-		setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
+		const auto unread = _row.count ? QObject::tr("Folder %1, %2 unread").arg(_row.title).arg(_row.count)
+			: QObject::tr("Folder %1").arg(_row.title);
+		if (_row.folder) setAccessibleName(_row.detail.isEmpty() ? unread : unread + u", "_q + _row.detail);
+		else setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
 			+ (_row.muted ? u", "_q + QObject::tr("Muted") : QString())
 			+ (_row.pinned ? u", "_q + QObject::tr("Pinned") : QString()));
 		setAccessibleDescription(_row.routes.accessible);
@@ -257,6 +245,7 @@ public:
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		setFixedHeight(st::row);
 		setFocusPolicy(Qt::StrongFocus);
+		if (_row.folder) return;
 		const auto avatar = new Avatar(_row.avatar, _row.title, st::avatar);
 		if (!_row.source.isEmpty()) avatar->setApp(_row.source, _row.app, _row.appOnly);
 		avatar->setParent(this);
@@ -278,6 +267,15 @@ protected:
 		const auto fg = _row.selected ? QColor(Qt::white) : _c.text;
 		const auto muted = _row.selected ? fg : _c.muted;
 		p.fillRect(rect(), bg);
+		if (_row.folder) {
+			const auto disc = QRect(st::inset, (st::row - st::avatar) / 2, st::avatar, st::avatar);
+			p.setPen(Qt::NoPen);
+			p.setBrush(_c.accent);
+			p.drawEllipse(disc);
+			auto icon = QRect(0, 0, st::icon, st::icon);
+			icon.moveCenter(disc.center());
+			TelegramUi::icon(u"folder"_q, TelegramUi::contrastText(_c.accent)).paint(&p, icon);
+		}
 		auto left = st::inset + st::avatar + st::gap + st::unit;
 		auto right = width() - st::inset;
 		const auto text = [&](QString value, QColor ink, int x, int y,
@@ -313,7 +311,7 @@ protected:
 			p.setFont(ChatUi::font(st::meta, true));
 			const auto wide = qMax(st::title + st::line, p.fontMetrics().horizontalAdvance(value) + st::gap + st::line);
 			right -= wide;
-			const auto fill = _row.selected ? fg : _row.muted ? _c.muted : _c.accent;
+			const auto fill = _row.selected ? fg : (_row.muted || _row.quiet) ? _c.muted : _c.accent;
 			const auto pill = QRect(right, st::row/2 + st::line, wide, st::title + st::line);
 			p.setPen(Qt::NoPen);
 			p.setBrush(fill);
@@ -359,8 +357,8 @@ private:
 
 };
 
-QAbstractButton *folderRow(const QString &key, const QString &name, int unread, bool back, const Colors &c) {
-	return new FolderRow(key, name, unread, back, c);
+QAbstractButton *folderRow(const QString &key, const QString &name, const Colors &c) {
+	return new FolderRow(key, name, c);
 }
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c) {

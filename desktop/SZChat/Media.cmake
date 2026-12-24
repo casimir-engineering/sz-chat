@@ -26,7 +26,9 @@ set(_media_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/ChatMedia.swift"
     "${CMAKE_CURRENT_SOURCE_DIR}/ChatMediaCapture.swift"
     "${CMAKE_CURRENT_SOURCE_DIR}/ChatMediaAudio.swift"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ChatMediaScreen.swift")
+    "${CMAKE_CURRENT_SOURCE_DIR}/ChatMediaScreen.swift"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ChatTranslator.swift"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DeviceTranslator.swift")
 if(NOT SZCHAT_LOCAL_ONLY)
     list(APPEND _media_sources
         "${_shared}/BitChatBLE.swift"
@@ -53,11 +55,12 @@ add_custom_command(OUTPUT "${_media_lib}" "${_media_header}"
 add_custom_target(SZChatNative DEPENDS "${_media_lib}" "${_media_header}")
 add_dependencies(SZChatWidgets SZChatNative)
 set_target_properties(SZChatWidgets PROPERTIES OBJCXX_STANDARD 20)
-target_sources(SZChatWidgets PRIVATE ChatMedia.mm ChatImageScan.mm ChatLink.mm ChatShare.mm ChatVoice.mm)
-set_source_files_properties(ChatMedia.mm ChatImageScan.mm ChatLink.mm ChatShare.mm ChatVoice.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+target_sources(SZChatWidgets PRIVATE ChatMedia.mm ChatImageScan.mm ChatLink.mm ChatSecret.mm ChatShare.mm ChatTranslator.mm ChatVoice.mm)
+set_source_files_properties(ChatMedia.mm ChatImageScan.mm ChatLink.mm ChatSecret.mm ChatShare.mm ChatTranslator.mm ChatVoice.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(SZChatWidgets PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_directories(SZChatWidgets PUBLIC "${_swift_bin}/../lib/swift/macosx" "${_media_sdk}/usr/lib/swift")
 target_link_libraries(SZChatWidgets PUBLIC "${_media_lib}"
     "-framework AVFoundation" "-framework AVFAudio" "-framework CoreMedia" "-framework CoreVideo"
     "-framework AppKit" "-framework Vision" "-framework VideoToolbox" "-framework CoreImage" "-framework ScreenCaptureKit"
-    "-framework CoreGraphics" "-framework Foundation" "-framework ImageIO")
+    "-framework CoreGraphics" "-framework Foundation" "-framework ImageIO"
+    "-framework SwiftUI" "-framework Security" "-framework NaturalLanguage" "-weak_framework Translation")

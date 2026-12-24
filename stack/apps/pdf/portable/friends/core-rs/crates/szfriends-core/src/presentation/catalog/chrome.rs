@@ -320,6 +320,8 @@ pub(super) const CORE: &[(&str, &str)] = &[
     ("preview.status.connecting.spoken", "connecting to {first}"),
     ("preview.status.failed", "Not sent"),
     ("preview.status.failed.spoken", "it wasn’t sent"),
+    ("preview.status.unsure", "May not have arrived"),
+    ("preview.status.unsure.spoken", "it may not have arrived"),
     ("preview.status.offered", "Waiting for {first} to accept"),
     ("preview.status.offered.spoken", "waiting for {first} to accept"),
     ("preview.status.sending", "Sending"),

@@ -57,9 +57,11 @@ Android 31 and Mac 33 can send adaptive camera video on a direct Bluetooth conne
 
 On IP links, video can fall to 32 or 48 kbps, pause for speech and return to higher quality without another call. Each direction adapts separately. On Android, software AVC can reach 720p at 24 fps on capable devices. The [two-emulator check](android/TMessagesProj_AppFriends/tools/check-adaptation.py) exercises congestion and recovery with generated camera input. Physical Bluetooth results depend on the devices and radio conditions.
 
+On Android and, from build 30, iPhone, hold the microphone to record a voice message and let go to send it. Slide left to cancel, or slide up to keep recording without holding. Pause to listen, trim, delete or continue. If a call comes in or you leave the app, the recording waits in the chat until you send or delete it.
+
 ## Chat folders
 
-Open **Folders** in Chats and select multiple conversations. A folder can contain private chats, groups and chats from connected apps, and can have its own picture. The same conversation can appear in several folders. Select **All chats** to clear the filter. Deleting a folder keeps its chats. From Android 41, Mac 42 and iPhone 28, folders are the same on all devices of your profile. The assistant’s undo history stays on this device.
+Open **Folders** in Chats and select multiple conversations. A folder can contain private chats, groups and chats from connected apps, and can have its own picture. The same conversation can appear in several folders. From Android 44, Mac 43 and iPhone 29, a chat in a folder shows only in its folders, no longer in the main list too. The folder’s row shows its newest message and how many are unread, and search still finds every chat. Take a chat out of its last folder, or delete the folder, and it is back in the main list. From Android 41, Mac 42 and iPhone 28, folders are the same on all devices of your profile. The assistant’s undo history stays on this device.
 
 ## Assistant
 
@@ -97,6 +99,20 @@ A code works once, for 10 minutes. One scan covers every device that uses the sa
 
 An [authorized adapter](plugins/README.md#build-an-api-adapter) can import available history with original message times using `message_timestamp_ms`. The separate [Android notification listener](plugins/android-source/README.md) runs on a dedicated unlocked emulator. It can optionally import recent messages from active notifications within the past 24 hours. Previews can be missing or shortened. Replies require a separate opt-in and a matching live Android Reply action. The source and bridge host can read the content.
 
+## Groups
+
+From Android 44, Mac 43 and iPhone 29, a group works on all devices of your profile, and whoever made it can change its name and picture. This needs every member to have updated. In a group with an older version, the app tells you.
+
+## Translation
+
+From Android 44, Mac 43 and iPhone 29, SZ Chat can translate messages. Turn it on in **Settings → Translation**, where you also choose how it is done and see what leaves your device. On Android, it uses your own OpenRouter key. Translating on the iPhone itself needs iOS 26.
+
+## Paste pictures
+
+On Android and, from build 29, iPhone, copy a picture and choose **Paste** in the message field, or insert one from your keyboard. It waits above the field until you send it. This works in every chat that takes photos, but not yet in groups you create in SZ Chat.
+
+Your keyboard may learn from what you type. If you don’t want that on Android, turn on **Settings → Privacy → Keyboard doesn’t learn from what I type**. Some keyboards then don’t offer voice typing.
+
 ## Feedback
 
 Tap the small tab at the edge of the screen, or the speech bubble on Mac, also over an open menu, a dialog or a call, to tell the people who make SZ Chat what went wrong or what you would like. You see the picture of your screen before it is sent. Messages, names, pictures and typed text are covered in it, unless you turn off **Hide messages and names**. You can leave the picture out. Your name and Friends ID are only sent if you choose **You can answer me**.
@@ -104,6 +120,8 @@ Tap the small tab at the edge of the screen, or the speech bubble on Mac, also o
 Feedback is encrypted on your device. Only people with the channel’s code can read it, not the relay that stores it. To read the channel, scan its code with **Scan QR code**: feedback then appears in your chats.
 
 You can also write in the channel: answer a message, add a photo, and delete what you wrote. Everyone with the channel’s code can read it. The person who sent the feedback can’t see answers there, unless they have the code too. Mark an entry as done, with a few words if you like, and use **Open** to see only what is left.
+
+On Android, **Use a screenshot instead** sends a picture you took yourself, for example of your keyboard or a notification. Nothing in it is covered, so we can read everything it shows.
 
 To hide the tab, turn off **Settings → Feedback button**. **Settings → Send feedback** always works.
 
@@ -162,4 +180,4 @@ This repository contains the client build inputs, the changed Friends implementa
 - Windows builds run on GitHub: see the [Windows workflow](.github/workflows/windows.yml) for the steps, with Qt 6.8.3, Visual Studio 2022, Rust and Inno Setup 6.
 - [Release verification and emulator tests](updates/README.md). The public verification key is in [release-public.pem](updates/release-public.pem). Private signing keys are excluded.
 
-The iOS client uses the bubble renderer from [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS). The Android and desktop clients include modified source and UI resources from [Telegram Android](https://github.com/DrKLO/Telegram) and [Telegram Desktop](https://github.com/telegramdesktop/tdesktop). See [Android license](android/LICENSE), [desktop license](desktop/LICENSE), [desktop notices](desktop/LEGAL), [Friends license](stack/apps/pdf/portable/friends/LICENSE) and [Friends notices](stack/apps/pdf/portable/friends/NOTICE). Third-party components retain their respective terms.
+The iOS client uses the bubble renderer and, for voice messages, the moving button shapes from [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS). The Android and desktop clients include modified source and UI resources from [Telegram Android](https://github.com/DrKLO/Telegram) and [Telegram Desktop](https://github.com/telegramdesktop/tdesktop). See [Android license](android/LICENSE), [desktop license](desktop/LICENSE), [desktop notices](desktop/LEGAL), [Friends license](stack/apps/pdf/portable/friends/LICENSE) and [Friends notices](stack/apps/pdf/portable/friends/NOTICE). Third-party components retain their respective terms.

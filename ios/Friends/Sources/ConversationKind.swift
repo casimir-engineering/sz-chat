@@ -32,6 +32,8 @@ struct ChatFeatures: Equatable {
     let contact: Bool
     /// The title of a chat of two opens the other person's profile.
     let person: Bool
+    /// The title of a group whose people aren’t listed opens what else there is.
+    let group: Bool
     let deleteMessage: Bool
     var attach: Bool { photo || file }
 
@@ -49,6 +51,7 @@ struct ChatFeatures: Equatable {
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")
         person = linked && !chat.flag("group")
+        group = linked && chat.flag("group") && chat["features"] != nil
         deleteMessage = linked || (contact && chat.object("request").isEmpty)
     }
 }

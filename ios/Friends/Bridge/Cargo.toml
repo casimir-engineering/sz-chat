@@ -9,7 +9,7 @@ crate-type = ["staticlib"]
 
 [features]
 default = ["online"]
-online = ["szfriends-helper/online", "szfriends-helper/feedback"]
+online = ["szfriends-helper/online", "szfriends-helper/feedback", "szfriends-helper/translate"]
 
 [dependencies]
 base64 = "0.22"

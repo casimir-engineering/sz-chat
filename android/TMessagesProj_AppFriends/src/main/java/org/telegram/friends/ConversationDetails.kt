@@ -99,6 +99,7 @@ internal fun ConversationDetails(
         }
     }
 
+    val translate = chatTranslation(id, ready && request == null)
     val data = details
     val title = data?.string("title").orEmpty().ifBlank { row?.string("title").orEmpty().ifBlank { "Contact" } }
     val route = connection(data?.optJSONObject("route") ?: row?.optJSONObject("route"), row?.optJSONObject("found"))
@@ -221,6 +222,9 @@ internal fun ConversationDetails(
                         Switch(muted, onCheckedChange = null, enabled = ready && !busy)
                     }
                 }
+                translate?.let { ContactSection {
+                    TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                } }
                 request?.let { card ->
                     ContactSection {
                         ContactRow(card.string("title"), card.string("subtitle"))

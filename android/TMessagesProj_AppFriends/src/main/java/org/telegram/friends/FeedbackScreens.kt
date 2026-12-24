@@ -2,6 +2,9 @@ package org.telegram.friends
 
 import android.widget.Toast
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -28,7 +31,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** For a control that reaches the right edge of the screen: the feedback button moves out of its way. */
 internal fun Modifier.keepClear(): Modifier = composed {
@@ -73,7 +78,19 @@ internal fun FeedbackSheet() {
     var sending by remember(draft) { mutableStateOf(false) }
     var failed by remember(draft) { mutableStateOf(false) }
     var large by remember(draft) { mutableStateOf(false) }
-    val picture = draft.picture?.takeIf { include }?.let { if (hide) it.hidden else it.open }
+    val own = draft.own
+    val picture = if (!include) null else own ?: draft.picture?.let { if (hide) it.hidden else it.open }
+    var unread by remember(draft) { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            unread = false
+            try {
+                draft.own = withContext(Dispatchers.IO) { profileBitmap(context, uri, 2400) }
+                include = true
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { unread = true }
+        }
+    }
     val tooLong = Feedback.text.length > 8000
     val colors = MaterialTheme.colorScheme
     fun close() { if (!sending) Feedback.draft = null }
@@ -90,9 +107,16 @@ internal fun FeedbackSheet() {
             OutlinedTextField(Feedback.text, { Feedback.text = it }, Modifier.fillMaxWidth(), enabled = !sending, minLines = 3,
                 maxLines = 8, isError = tooLong, placeholder = { Text("What went wrong, or what would you like?") })
             if (tooLong) Text("Message is too long.", color = colors.error)
-            if (draft.picture != null) {
+            if (own != null && include) Text("Names can’t be hidden in your own screenshot. We can read everything in it.", color = colors.onSurface)
+            val flush = PaddingValues(vertical = 8.dp)
+            if (own != null && draft.picture != null) TextButton({ draft.own = null }, enabled = !sending, contentPadding = flush) { Text("Use the picture of this screen") }
+            else TextButton({
+                try { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) } catch (_: Exception) { unread = true }
+            }, enabled = !sending, contentPadding = flush) { Text(if (draft.picture != null || own != null) "Use a screenshot instead" else "Add a screenshot") }
+            if (unread) Text("This photo couldn’t be opened. Try another one.", color = colors.error)
+            if (draft.picture != null || own != null) {
                 FeedbackChoice("Include screenshot", include, !sending) { include = it }
-                if (include) FeedbackChoice("Hide messages and names", hide, !sending) { hide = it }
+                if (include && own == null) FeedbackChoice("Hide messages and names", hide, !sending) { hide = it }
             }
             FeedbackChoice("You can answer me", contact, !sending, "Sends your name and Friends ID") { contact = it }
             Text("The SZ Chat team gets this with your app and Android version, phone model, language and the name of this screen.",
@@ -105,7 +129,7 @@ internal fun FeedbackSheet() {
             failed = false
             scope.launch {
                 try {
-                    Feedback.send(context.applicationContext, picture, hide, contact, draft.screen)
+                    Feedback.send(context.applicationContext, picture, hide && own == null, contact, draft.screen)
                     Feedback.draft = null
                     Toast.makeText(context, "Thank you. Your feedback is on its way.", Toast.LENGTH_SHORT).show()
                 } catch (cancel: CancellationException) { sending = false; throw cancel }

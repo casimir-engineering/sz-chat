@@ -236,7 +236,7 @@ impl SnapshotBuilder {
             json!({
                 "title": s.text("name_prompt.title"),
                 "placeholder": s.text("name.placeholder"),
-                "note": s.text_with("name_prompt.note", &[("id", &id)]),
+                "note": if self.id_setting_up(profile) { Value::Null } else { json!(s.text_with("name_prompt.note", &[("id", &id)])) },
             })
         };
         let mut list = Map::new();

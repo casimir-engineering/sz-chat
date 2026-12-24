@@ -47,6 +47,9 @@ public:
 				"your Mac model, and your SZ Chat and macOS versions.",
 				u"This goes to the people who make SZ Chat, with the screen you were on, your language, "
 				"your computer’s model, and your SZ Chat and Windows versions."_q },
+			{ "Your key stays in this Mac’s keychain.", u"Your key stays on this PC, with your other passwords in Windows."_q },
+			{ "SZ Chat can’t open this Mac’s keychain. You’ll need to enter the key again after you quit SZ Chat.",
+				u"SZ Chat can’t save your key on this PC. You’ll need to enter it again after you quit SZ Chat."_q },
 		};
 		const auto key = QByteArray(source);
 		if (const auto found = exact.constFind(key); found != exact.cend()) return *found;

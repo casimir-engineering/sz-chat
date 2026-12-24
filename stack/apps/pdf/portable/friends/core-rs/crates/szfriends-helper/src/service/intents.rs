@@ -105,6 +105,10 @@ impl State {
         let Some(reply) = self.feedback_intent(connection, &kind, frame, reply) else {
             return;
         };
+        #[cfg(feature = "translate")]
+        let Some(reply) = self.translate_intent(connection, &kind, frame, reply) else {
+            return;
+        };
         #[cfg(feature = "feedback")]
         if kind == "push_refresh" {
             self.feedback_woke();
@@ -210,6 +214,17 @@ impl State {
             let context = Context { state: self, client, capabilities: audience.capabilities.clone() };
             parse(frame, &context)
         });
+        // A search of all chats has two sources, the chats and the linked apps': each fills half of every page, so that a
+        // page is as long as asked and the next one starts where both ended.
+        let both = kind == "search_messages" && linked && frame["conversation_id"].is_null() && frame["group_id"].is_null();
+        let (mut parsed, mut more, mut next) = (parsed, frame.clone(), None);
+        if let Ok(Intent::SearchMessages { include_groups: true, offset, limit, .. }) = &mut parsed {
+            if both && *limit > 1 && super::plugins::chats::any_linked(self) {
+                next = Some(*offset + *limit / 2 * 2);
+                (*offset, *limit) = (*offset / 2, *limit / 2);
+                (more["offset"], more["limit"]) = (json!(*offset), json!(*limit));
+            }
+        }
         let answer = match parsed {
             Ok(Intent::DismissNotificationsBanner) => {
                 self.notify_dismiss_ask();
@@ -248,13 +263,14 @@ impl State {
             Err(error) => Err(error),
         };
         let answer = match answer {
-            Ok(result) if kind == "search_messages" && linked && frame["conversation_id"].is_null() && frame["group_id"].is_null() => {
-                // The linked apps' messages, by the same page.
-                Ok(match super::plugins::chats::search_all(self, client, frame) {
-                    Ok(more) => join_results(result, more),
-                    Err(_) => result,
-                })
-            }
+            // The linked apps' messages, by the same page. Without them "nothing found" could be untrue.
+            Ok(result) if both => super::plugins::chats::search_all(self, client, &more).map(|found| {
+                let mut all = join_results(result, found);
+                if let Some(next) = next.filter(|_| all["more"] == true) {
+                    all["next_offset"] = json!(next);
+                }
+                all
+            }),
             answer => answer,
         };
         match answer {
@@ -410,6 +426,7 @@ impl State {
             }
             Intent::GroupMembers { group_id, offset } => self.group_members(group_id, offset),
             Intent::AnswerGroup { group_id, accept } => self.answer_group(group_id, accept),
+            Intent::ChangeGroup { group_id, title, picture } => self.set_group(&group_id, title, picture),
             Intent::SendGroupMessage { group_id, text, client_token } => self.send_group_message(group_id, text, client_token),
             Intent::SendMessage { conversation_id, text, client_token, attachments, .. } => {
                 self.friend(&conversation_id)?;

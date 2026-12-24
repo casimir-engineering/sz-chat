@@ -1,0 +1,15 @@
+#pragma once
+
+#include <QtCore/QString>
+
+// A secret that stays on this computer, in the store the system has for them. Never asks the person anything:
+// where the store can't be opened without a question, it counts as closed.
+namespace ChatSecret {
+
+enum class Result { Done, Missing, Closed };
+
+[[nodiscard]] Result read(const QString &owner, QString *secret);
+[[nodiscard]] Result write(const QString &owner, const QString &secret);
+[[nodiscard]] Result forget(const QString &owner);
+
+}
