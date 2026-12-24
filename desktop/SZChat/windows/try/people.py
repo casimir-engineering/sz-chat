@@ -108,6 +108,12 @@ note.write_bytes(b"%PDF-1.4\n" + secrets.token_bytes(3_000_000))
 bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16),
        files=[{"path": str(photo), "display_name": photo.name}, {"path": str(note), "display_name": note.name}])
 downloads = pathlib.Path(os.environ["USERPROFILE"]) / "Downloads"
+find(text="Accept", kind="Button", seconds=60)
+time.sleep(1)
+shot("offered")
+for _ in range(2):
+    click(text="Accept", kind="Button")
+    time.sleep(2)
 until = time.monotonic() + 120
 while time.monotonic() < until and not all((downloads / f.name).exists() for f in (photo, note)):
     time.sleep(0.5)
@@ -144,6 +150,7 @@ while time.monotonic() < until and not arrived():
     for item in bo.views.get(view, {}).get("items", []):
         if item.get("transfer_id") and any(a.get("action") == "accept_offer" for a in item.get("actions", [])):
             bo.ask("accept_offer", transfer_id=item["transfer_id"])
+time.sleep(3)
 say("Ada's file with Bo:", bool(arrived()) and arrived()[0].read_bytes() == back.read_bytes())
 shot("sent")
 
@@ -164,6 +171,9 @@ say("the laptop uses Ada's profile")
 inbox = laptop.sub("list")
 laptop.wait(inbox, lambda d: any("Bo Lindgren" in json.dumps(r) for r in rows(d)), 90)
 say("the laptop has the chat with Bo")
+click("devicesDone")
+click("closeProfile")
+click(text="Bo Lindgren")
 bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="To both your devices")
 find(text="To both your devices", seconds=60)
 there = [r for r in rows(laptop.views[inbox]) if "Bo Lindgren" in json.dumps(r)][0]["conversation_id"]
