@@ -24,7 +24,10 @@ if(WIN32)
     include(Windows.cmake)
 endif()
 
-if(WIN32)
+if(WIN32 AND SZCHAT_HELPER_READY)
+    # Built before, into the same folder.
+    add_custom_target(SZChatHelper)
+elseif(WIN32)
     add_custom_target(SZChatHelper
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/helper/build.ps1"
             "${CMAKE_BINARY_DIR}" "${SZCHAT_LOCAL_ONLY}" "${SZCHAT_BUILD}" "${PROJECT_VERSION}"

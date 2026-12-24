@@ -2,6 +2,9 @@
 #include "ChatWindow.h"
 #include "FriendsClient.h"
 #include "MacUpdate.h"
+#ifdef Q_OS_WIN
+#include "WinApp.h"
+#endif
 
 #include <QtCore/QStandardPaths>
 #include <QtWidgets/QApplication>
@@ -11,6 +14,9 @@ void InstallMacCallAlerts(ChatWindow *window);
 #endif
 
 int main(int argc, char *argv[]) {
+#ifdef Q_OS_WIN
+	WinApp::prepare();
+#endif
 	auto app = QApplication(argc, argv);
 #ifdef SZCHAT_LOCAL_ONLY
 	QStandardPaths::setTestModeEnabled(true);
@@ -26,16 +32,25 @@ int main(int argc, char *argv[]) {
 	app.setApplicationVersion(QString::fromLatin1(SZCHAT_VERSION));
 	app.setWindowIcon(QIcon(u":/szchat/launcher.svg"_q));
 
+#ifdef Q_OS_WIN
+	WinApp::speakWindows();
+	const auto quiet = WinApp::startsQuietly();
+	if (WinApp::handOver(quiet)) return 0;
+#endif
 	auto client = FriendsClient();
 	auto window = ChatWindow(&client);
 #if defined(Q_OS_MACOS) && !defined(SZCHAT_LOCAL_ONLY)
 	if (app.platformName() == u"cocoa") InstallMacCallAlerts(&window);
 #endif
+#ifdef Q_OS_WIN
+	WinApp::install(&window);
+	if (!quiet)
+#endif
 	window.show();
 	client.start();
 	const auto result = app.exec();
 	client.stop();
-#ifdef SZCHAT_MAC_UPDATES
+#if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
 	FinishMacUpdates();
 #endif
 	return result;

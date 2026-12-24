@@ -107,6 +107,10 @@ void ChatWindow::State::loadDrafts() {
 		draftTimer.setSingleShot(true);
 		draftTimer.setInterval(500);
 		connect(&draftTimer, &QTimer::timeout, this, &State::saveDrafts);
+#ifdef Q_OS_WIN
+		// Signing out of Windows ends the app without closing the window first.
+		connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &State::saveDrafts);
+#endif
 	}
 	auto file = QFile(draftsFile(draftAccount));
 	if (draftAccount.isEmpty() || !file.open(QIODevice::ReadOnly)) return;

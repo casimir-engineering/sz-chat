@@ -1,5 +1,8 @@
 #include "ChatWindowState.h"
 #include "MacUpdate.h"
+#ifdef Q_OS_WIN
+#include "WinApp.h"
+#endif
 
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QListWidget>
@@ -21,7 +24,7 @@ void ChatWindow::State::showProfile() {
 	connect(notificationsButton, &QPushButton::clicked, this, &State::notificationSettings);
 	notificationsButton->hide();
 	top->addWidget(notificationsButton);
-#ifdef SZCHAT_MAC_UPDATES
+#if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
 	const auto update = button(tr("Check for updates"), u"appUpdate"_q, {});
 	top->addWidget(update);
 	StartMacUpdates(update, [this](const QString &prompt) {
@@ -85,6 +88,10 @@ void ChatWindow::State::showProfile() {
 	meshButton->hide();
 	links->addWidget(meshButton);
 	info->addLayout(links);
+#ifdef Q_OS_WIN
+	const auto start = settingCheck(info, u"startWithWindows"_q, tr("Open SZ Chat when I sign in to Windows"), WinApp::startsAtSignIn());
+	connect(start, &QCheckBox::clicked, this, [](bool on) { WinApp::setStartsAtSignIn(on); });
+#endif
 	const auto across = new QHBoxLayout();
 	across->addStretch(1);
 	across->addWidget(card, 100);

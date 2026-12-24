@@ -13,28 +13,56 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { workspaces: "desktop/SZChat/helper -> ../../out/win-helper" }
       - name: Helper
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop/out/win | Out-Null
           desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF 41 0.5.0
-      - uses: actions/upload-artifact@v4
-        with: { name: helper, path: desktop/out/win/szchat-helper.exe }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: helper, path: desktop/out/win/szchat-helper.exe, retention-days: 7 }
   app:
     runs-on: windows-2022
+    needs: helper
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: ilammy/msvc-dev-cmd@v1
-      - uses: jurplel/install-qt-action@v4
-        with: { version: "6.8.3", arch: win64_msvc2022_64, cache: true }
-      - name: App
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with: { version: "6.8.3", arch: win64_msvc2022_64, modules: qtimageformats, cache: true }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: helper, path: desktop/out/win }
+      - name: App and installer
         shell: pwsh
         run: |
-          cmake -S desktop -B desktop/out/win -G Ninja -DSZCHAT_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build desktop/out/win --target SZChatWidgets SZChatTelegramUi -- -k 0
+          cmake -S desktop -B desktop/out/win -G Ninja -DSZCHAT_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release -DSZCHAT_HELPER_READY=ON
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build desktop/out/win --target SZChat -- -k 0
+          if ($LASTEXITCODE) { exit 1 }
+          $app = Get-ChildItem desktop/out/win -Recurse -Filter 'SZ Chat.exe' | Select-Object -First 1
+          desktop/SZChat/windows/package.ps1 $app.DirectoryName 41 0.5.0 "$PWD/out/release"
+      # The same app, looking for updates on this computer with a throwaway key: an older and a newer one.
+      - name: Trial of an update
+        shell: pwsh
+        run: |
+          python -m pip install --quiet cryptography==44.0.0
+          python desktop/SZChat/windows/trial.py key out/trial
+          $key = Get-Content out/trial/public.txt
+          foreach ($build in 41, 42) {
+            cmake -S desktop -B desktop/out/win "-DSZCHAT_TEST_BUILD=$build" "-DSZCHAT_TEST_UPDATES=SZCHAT_UPDATE_TEST_BASE=`"http://127.0.0.1:8471/`";SZCHAT_UPDATE_TEST_KEY=`"$key`""
+            if ($LASTEXITCODE) { exit 1 }
+            cmake --build desktop/out/win --target SZChat
+            if ($LASTEXITCODE) { exit 1 }
+            $app = Get-ChildItem desktop/out/win -Filter 'SZ Chat.exe' | Select-Object -First 1
+            desktop/SZChat/windows/package.ps1 $app.DirectoryName $build 0.5.0 "$PWD/out/trial/$build"
+          }
+          python desktop/SZChat/windows/trial.py sign out/trial 42
+          Remove-Item out/trial/private.pem
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: installer, path: out/release, retention-days: 7 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: trial, path: out/trial, retention-days: 3 }
