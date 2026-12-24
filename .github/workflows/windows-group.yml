@@ -51,4 +51,4 @@ jobs:
           python desktop/SZChat/windows/try/toast.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-toast${{ matrix.machine }}, path: shots, retention-days: 3 }
+        with: { name: "shots-toast${{ matrix.machine }}", path: shots, retention-days: 3 }
