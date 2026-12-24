@@ -201,7 +201,7 @@ impl Store {
             if changed == 0 {
                 return Err(StoreError::NotFound);
             }
-            Ok(())
+            super::trust::changed_key(conn, conversation_id)
         })
     }
 

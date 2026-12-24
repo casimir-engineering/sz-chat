@@ -357,7 +357,9 @@ impl State {
             Intent::RemoveFriend { conversation_id, delete_history } => {
                 self.remove_friend(&conversation_id, delete_history)
             }
-            Intent::MarkVerified { conversation_id } => self.mark_verified(&conversation_id),
+            Intent::MarkVerified { conversation_id, comparison_code } => {
+                self.mark_verified(&conversation_id, comparison_code.as_deref())
+            }
             Intent::StartVisibility => {
                 let deadline = self.start_visibility();
                 Ok(json!({"deadline": szfriends_core::presentation::time::rfc3339(deadline)}))
@@ -569,7 +571,9 @@ impl State {
                 self.search(client, &query, scope, limit)
             }
             Intent::SetPicture { picture } => self.set_picture(&picture),
-            Intent::AcceptKeyChange { conversation_id } => self.accept_key_change(&conversation_id),
+            Intent::AcceptKeyChange { conversation_id, comparison_code } => {
+                self.accept_key_change(&conversation_id, comparison_code.as_deref())
+            }
             Intent::RetryItem { item_id } => self.retry_item(&item_id),
             Intent::DismissBanner => self.dismiss_id_changed(),
             _ => refused("unavailable"),

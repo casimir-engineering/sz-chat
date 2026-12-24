@@ -433,7 +433,7 @@ internal fun SharedFilesScreen(
                 else -> {
                     Text(files.joinToString("\n") { it.name }, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val recipients = dialogs(inbox, null).filter {
-                        it.string("drop_label").isNotBlank() && !it.optBoolean("blocked")
+                        it.string("drop_label").isNotBlank() && !it.optBoolean("blocked") && takesFiles(it.string("conversation_id"), files)
                     }
                     if (recipients.isEmpty()) Text("No conversations can receive these files.")
                     else ListSearch(query, recipients.size, hint = "Search chats") { query = it }

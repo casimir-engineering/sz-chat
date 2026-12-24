@@ -80,7 +80,7 @@ internal val recentChats = RecentChats()
 
 private fun eligibleRows(list: JSONObject?) = list?.entries("rows").orEmpty().filter {
     it.string("conversation_id").isNotBlank() && !it.optBoolean("blocked") && it.isNull("waiting") &&
-        (it.string("drop_label").isNotBlank() || it.string("kind") == "you" || isAppRef(it.string("conversation_id")))
+        (it.string("drop_label").isNotBlank() || it.string("kind") == "you" || isLinkedRef(it.string("conversation_id")))
 }
 
 @Composable
@@ -96,7 +96,7 @@ internal fun WarmConversations(ready: Boolean) {
         LaunchedEffect(owner, id, lifecycle) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {
-                    watchPreview(owner, id)
+                    watchPreview(id) { recentChats.keep(owner, it, FriendsHost.ready.value, FriendsHost.list.value) }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
@@ -107,7 +107,8 @@ internal fun WarmConversations(ready: Boolean) {
     }
 }
 
-private suspend fun watchPreview(owner: String, id: String) {
+/** A chat as the list knows it, without opening it. */
+internal suspend fun watchPreview(id: String, seen: (JSONObject) -> Unit) {
     val fields = JSONObject().put("view", "conversation_preview")
         .put("params", JSONObject().put("conversation_id", id))
     val subscription = withContext(NonCancellable) {
@@ -116,9 +117,7 @@ private suspend fun watchPreview(owner: String, id: String) {
             ?: return@withContext null
         fun snapshot(frame: JSONObject) {
             val data = frame.optJSONObject("data") ?: return
-            if (data.string("conversation_id") == id) {
-                recentChats.keep(owner, data, FriendsHost.ready.value, FriendsHost.list.value)
-            }
+            if (data.string("conversation_id") == id) seen(data)
         }
         routed.snapshot?.let(::snapshot)
         FriendsHost.watch(sub, ::snapshot)

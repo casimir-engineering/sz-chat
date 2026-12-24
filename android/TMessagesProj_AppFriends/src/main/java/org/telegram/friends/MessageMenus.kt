@@ -172,7 +172,8 @@ internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () 
             it.string("kind") == "group" && it.string("group_state") == "active" &&
                 it.string("conversation_id") != source && found(search, it.string("title"))
         }
-        return newestFirst(open + forwardRecipients(list, source, search, files), emptyList())
+        val direct = forwardRecipients(list, source, search, files).filter { takesFiles(it.string("conversation_id"), messages.mapNotNull(Forwarded::file)) }
+        return newestFirst(open + direct, emptyList())
     }
     val ready by FriendsHost.ready.collectAsState()
     var selected by remember { mutableStateOf<String?>(null) }
@@ -255,14 +256,14 @@ internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () 
 }
 
 @Composable
-internal fun EditMessage(text: String, limit: Int, close: () -> Unit, save: suspend (String) -> Unit) {
+internal fun EditMessage(text: String, limit: Int, characters: Int = Int.MAX_VALUE, close: () -> Unit, save: suspend (String) -> Unit) {
     var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     val next = field.text
     val focus = remember { FocusRequester() }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val tooLong = next.toByteArray().size > limit
+    val tooLong = next.toByteArray().size > limit || next.codePointCount(0, next.length) > characters
     AlertDialog(onDismissRequest = { if (!busy) close() },
         title = { Text("Edit message") },
         text = {

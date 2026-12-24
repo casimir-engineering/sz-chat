@@ -42,7 +42,7 @@ import org.json.JSONObject
 internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, settings: () -> Unit,
     addFriends: () -> Unit, accountRequests: () -> Unit,
     store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
-    groups: GroupFeed?, plugins: PluginStore, channels: ChannelStore, openChannel: (String) -> Unit,
+    groups: GroupFeed?, plugins: PluginStore,
     newGroup: () -> Unit, openGroup: (String, String?) -> Unit,
     openConnection: (String) -> Unit = {}, info: (String) -> Unit = {}, over: String?, active: Boolean, open: (String, String?) -> Unit) {
     val context = LocalContext.current
@@ -90,11 +90,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     var selected by remember { mutableStateOf<String?>(null) }
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
-    val needle = search.orEmpty().takeCodePoints(160).trim()
     // The folders come a moment after the chats. Until then the list doesn't show chats that are about to leave it.
     val settling = base == null && store.failure == null && store.account.isNotBlank() && app == null && search == null && !archive &&
         "chat.folders" in FriendsHost.helperCapabilities()
-    val rows = remember(combined, search, index, archive, folder, base, settling, app?.id, channels.rows) {
+    val rows = remember(combined, search, index, archive, folder, base, settling, app?.id) {
         if (settling) return@remember emptyList()
         val sorted = if (search != null || archive) emptySet() else base?.items.orEmpty().flatMapTo(mutableSetOf()) { it.chats }
         val chats = index.rows(combined, search, archive).filter { row ->
@@ -107,10 +106,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 else -> search != null || archive || !isAppRef(ref) && (incomingRequest(row) || chatRef(row) !in sorted)
             }
         }
-        val feedback = if (folder != null || app != null || archive) emptyList()
-            else channels.rows.filter { it.string("title").contains(needle, true) }
-        if (feedback.isEmpty() && chats.none { isAppRef(it.string("conversation_id")) }) chats
-        else newestFirst(chats + feedback, index.pins)
+        if (chats.none { isLinkedRef(it.string("conversation_id")) }) chats else newestFirst(chats, index.pins)
     }
     val folderRows = remember(base, combined, index, app?.id, folder, search, archive) {
         if (base == null || app != null || folder != null || search != null || archive) emptyList()
@@ -205,8 +201,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 fun batch(next: ChatIndex) { library.update(next); picked = emptySet() }
                 Header(localIds.size.toString(), back = { picked = emptySet() }) {
                     if (base != null) TelegramButton(R.drawable.msg_addfolder, "Add to folder") { showFolders = true }
-                    // Conversations of linked apps never go to Assistant.
-                    if (base != null && refs.none(::isAppRef)) TelegramButton(R.drawable.msg_bot, "Ask Assistant") { assistant(refs) }
+                    // Conversations of linked apps and channels never go to Assistant.
+                    if (base != null && refs.none(::isLinkedRef)) TelegramButton(R.drawable.msg_bot, "Ask Assistant") { assistant(refs) }
                     if (localIds.size == 1) {
                         TelegramButton(R.drawable.msg_settings, "Chat options") { selected = localIds.first() }
                     } else {
@@ -339,18 +335,17 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                                 checked = id in localIds, badge = app == null,
                                 // A request has nothing to show but itself. While chats are being selected, the picture selects too.
                                 face = if (localIds.isNotEmpty() || incomingRequest(row)) null else ({
-                                    info(if (row.string("kind") == "channel") "channel:" + row.string("channel_id") else chatRef(row))
+                                    info(chatRef(row))
                                 }),
-                                options = if (incomingRequest(row) || row.string("kind") == "channel") null else ({ picked = localIds.toggleChat(id) })) {
+                                options = if (incomingRequest(row)) null else ({ picked = localIds.toggleChat(id) })) {
                                     when {
-                                        localIds.isNotEmpty() -> if (!incomingRequest(row) && row.string("kind") != "channel") picked = localIds.toggleChat(id)
+                                        localIds.isNotEmpty() -> if (!incomingRequest(row)) picked = localIds.toggleChat(id)
                                         incomingRequest(row) -> {
                                             store.archive = false
                                             history.edit(null)
                                             addFriends()
                                         }
                                         row.string("kind") == "group" -> openGroup(row.string("group_id"), null)
-                                        row.string("kind") == "channel" -> openChannel(row.string("channel_id"))
                                         else -> open(id, null)
                                     }
                                 }
@@ -457,7 +452,7 @@ private fun listKey(row: JSONObject) =
 /** What a tap on the picture opens, for screen readers. */
 private fun faceLabel(row: JSONObject) = "${row.string("title")}, " + when {
     row.string("kind") == "folder" -> "folder settings"
-    row.string("kind") == "channel" -> "channel info"
+    isChannelRef(row.string("conversation_id")) -> "channel info"
     row.string("kind") == "group" || row.optBoolean("group") -> "group info"
     else -> "contact info"
 }
@@ -513,7 +508,6 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
             Box(if (face == null) Modifier else Modifier.clearAndSetSemantics { }) {
                 when (row.string("kind")) {
                     "folder" -> FolderPicture(row.string("picture"), 54.dp)
-                    "channel" -> ChannelAvatar(54.dp)
                     else -> ChatAvatar(row, 54.dp, badge)
                 }
             }

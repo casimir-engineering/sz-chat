@@ -61,10 +61,12 @@ class Draft(
     internal fun recover(): Draft = if (blank && pending.size == 1) pending.single() else this
 
     /** [previews]: small pictures of the photos among the files, for the other side to see before a photo arrives. */
-    fun fields(id: String, previews: Map<File, File> = emptyMap()): JSONObject {
+    fun fields(id: String, previews: Map<File, File> = emptyMap(), files: List<File> = this.files): JSONObject {
         require(id.isNotBlank() && !empty)
+        // A channel takes the quote from the message it answers, and only what was written as text.
+        val words = if (isChannelRef(id) && quoted != null) body else text
         return JSONObject().put("conversation_id", id).put("client_token", token).apply {
-            if (text.isNotBlank()) put("text", text)
+            if (words.isNotBlank()) put("text", words)
             if (reply != null && quoted != null) put("quote_item_id", quoted)
             if (files.isNotEmpty()) put(if (text.isBlank()) "files" else "attachments", JSONArray().apply {
                 files.forEach { put(JSONObject().put("path", it.absolutePath).put("display_name", it.name)
@@ -75,19 +77,20 @@ class Draft(
 
     suspend fun send(id: String) {
         check(SZFriends.role() == "standalone") { "Sending requires the local Friends account." }
-        withPreviews(files) { previews ->
-            FriendsHost.call(if (text.isBlank()) "send_files" else "send_message", fields(id, previews))
-        }
+        val kind = if (text.isBlank()) "send_files" else "send_message"
+        if (isChannelRef(id)) withChannelPhotos(files) { FriendsHost.call(kind, fields(id, files = it)) }
+        else withPreviews(files) { previews -> FriendsHost.call(kind, fields(id, previews)) }
     }
 }
 
-suspend fun watchChat(id: String, highlight: String?, update: (String, JSONObject) -> Unit) {
+/** [open]: of a channel only what isn't done. */
+suspend fun watchChat(id: String, highlight: String?, open: Boolean = false, update: (String, JSONObject) -> Unit) {
     val fields = JSONObject().put("conversation_id", id)
     // Acquisition and release must both finish even if Back races the open reply.
     val sub = withContext(NonCancellable) {
-        val open = JSONObject(fields.toString())
-        if (!highlight.isNullOrBlank()) open.put("message_id", highlight)
-        val result = FriendsHost.request(FriendsHost.HOST, "open_conversation", open)
+        if (!highlight.isNullOrBlank()) fields.put("message_id", highlight)
+        if (open) fields.put("open", true)
+        val result = FriendsHost.request(FriendsHost.HOST, "open_conversation", fields)
         val subscription = result.reply.optJSONObject("result")?.string("subscription")
         check(!subscription.isNullOrBlank()) { "This conversation isn’t available." }
         fun snapshot(frame: JSONObject) {

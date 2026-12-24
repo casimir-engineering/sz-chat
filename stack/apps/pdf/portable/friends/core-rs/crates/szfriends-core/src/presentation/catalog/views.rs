@@ -181,7 +181,7 @@ pub(super) const TRANSFERS_AND_CONVERSATIONS: &[(&str, &str)] = &[
     // When queued messages go is static.queued_note (SZFriendsCatalog.m), shared with the hosts' own surfaces.
     ("composer.note.blocked", "You blocked {first}. Unblock them in their details to send messages."),
     ("composer.note.removed", "You’re no longer friends. Add {first} again to send messages."),
-    ("composer.note.key_change", "{first}’s key changed. Check it in their details before sending."),
+    ("composer.note.key_change", "This may not be {first}. Check in their details before sending."),
     // They answered, but no way to connect worked just now, the relay included. Nothing is lost: it all waits, and
     // the helper tries again.
     (

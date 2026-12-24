@@ -35,6 +35,12 @@ pub(super) fn of(store: &Store, person: &Person) -> Option<Key> {
     Some(first.filter(|first| matches!(store.person_with_identity_key(first), Ok(None))).unwrap_or(known))
 }
 
+/// Whether the friend is kept under another of their devices' keys: they go by the first key themselves, so the two
+/// sides would work out different comparison codes.
+pub(in crate::service) fn other_key(store: &Store, conversation: &str) -> bool {
+    read(store).iter().any(|a| a["conversation"] == conversation && key(&a["first"]) != key(&a["device"]))
+}
+
 /// `chain` came from the stored device of `person` over its own session, verifies and names it (nearby/chain.rs). The
 /// first one counts, then only one that continues it.
 pub(in crate::service) fn learn(store: &Store, person: &Person, chain: &DeviceChain) -> bool {

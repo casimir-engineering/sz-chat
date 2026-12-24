@@ -235,6 +235,9 @@ pub struct PersonFacts {
     pub unconfirmed_answer_id: Option<String>,
     /// Six ASCII digits as the session derived them; grouped for display.
     pub comparison_code: Option<String>,
+    /// The 40 digits of the keys in use, or of the new key waiting for this person's answer; the details view alone
+    /// has them.
+    pub comparison_number: Option<String>,
     pub received_file_count: i64,
     pub received_reveal_path: Option<String>,
     /// In the list only because they sent a file through a download link, and not a friend (relation Removed).
@@ -288,6 +291,7 @@ impl Default for PersonFacts {
             request_found_nearby: false,
             unconfirmed_answer_id: None,
             comparison_code: None,
+            comparison_number: None,
             received_file_count: 0,
             received_reveal_path: None,
             link_contact: false,

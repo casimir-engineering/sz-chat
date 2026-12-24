@@ -15,6 +15,16 @@ pub(super) const PEOPLE_AND_SETTINGS: &[(&str, &str)] = &[
         "verification.body.later",
         "Compare codes the next time you’re both online or nearby to be sure this is really {first}.",
     ),
+    (
+        "verification.body.friend",
+        "Compare this code with {first} in person or by phone: {first} finds it in your details. If both are the same, \
+         this is really {first}. You both need the latest version of {apps} to see the same code.",
+    ),
+    (
+        "verification.body.none",
+        "There’s no code to compare right now. To be sure this is really {first}, ask them in person or by phone.",
+    ),
+    ("verification.body.verified", "If {first} wants to compare too, this is the code."),
     ("details.copy_id", "Copy {first}’s ID"),
     ("details.received.one", "Received from {first}: 1 file"),
     ("details.received.other", "Received from {first}: {count} files"),
@@ -35,7 +45,11 @@ pub(super) const PEOPLE_AND_SETTINGS: &[(&str, &str)] = &[
     ("remove.confirm.button", "Remove"),
     ("remove.confirm.keep", "Keep request"),
     ("details.block_note", "{first} can’t reach you or send requests until you unblock."),
-    ("details.unblock_note", "{first} can reach you and send requests again."),
+    (
+        "details.block_note.friend",
+        "{first} can’t reach you or send requests until you unblock. This also ends your friendship.",
+    ),
+    ("details.unblock_note", "{first} can send you a friend request again, and you can send one too. Until one is accepted, you aren’t friends."),
     ("details.history.action", "Delete chat history…"),
     ("details.history.note", "Clears this chat on this computer."),
     ("details.history.note.friend", "Clears this chat on this computer. {first} stays your friend."),
@@ -68,13 +82,19 @@ pub(super) const PEOPLE_AND_SETTINGS: &[(&str, &str)] = &[
         "auto_accept.body",
         "Files from {first} download without asking. They’re saved where other received files go and never open by themselves.",
     ),
-    ("key_change.title", "{first}’s key changed"),
+    ("key_change.title", "This may not be {first}"),
     (
         "key_change.body",
-        "This happens when {first} resets Friends or starts over on a new computer or phone. If you’re not sure it’s \
-         really them, compare codes before you continue.",
+        "This normally doesn’t happen. Somebody else could be pretending to be {first}. Ask {first} another way, in \
+         person or by phone, and compare the code shown here. Until you decide, nothing you write goes to {first}.",
     ),
-    ("key_change.accept", "Continue with the new key"),
+    (
+        "key_change.body.ask",
+        "This normally doesn’t happen. Somebody else could be pretending to be {first}. Ask {first} another way, in \
+         person or by phone, whether it’s really them. Until you decide, nothing you write goes to {first}.",
+    ),
+    ("key_change.accept", "Continue without comparing"),
+    ("key_change.accept.ask", "Continue anyway"),
     // Profile
     ("profile.title", "Your profile and ID"),
     ("profile.name.label", "Name friends see"),
@@ -306,8 +326,5 @@ pub(super) const ERRORS: &[(&str, &str)] = &[
     ),
     // Once this computer reaches friends online: the request also travels through the Friends host, from and to
     // any computer of either person.
-    (
-        "add_by_id.sent.online",
-        "Request sent to {id}. We’ll tell you when they accept.",
-    ),
+    ("add_by_id.sent.online", "Request sent to {id}. We’ll tell you when they accept."),
 ];

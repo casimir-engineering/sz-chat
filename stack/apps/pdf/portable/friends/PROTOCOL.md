@@ -352,8 +352,8 @@ composer on the reply already shows the sent message. Field types are in § Sche
 | `block` | `conversation_id` | Block: they cannot reconnect, send requests or offer files; turns off automatic acceptance |
 | `unblock` | `conversation_id` | Undo a block |
 | `remove_friend` | `conversation_id`, `delete_history?` | Take anyone but You off the list: a friend is removed without being told, an incoming request declined and an outgoing one withdrawn (as `decline_request` and `cancel_request` do), a blocked person stays blocked. The conversation stays unless `delete_history` is true, which then deletes it as `delete_history` does; a new request from either side brings the person back. The removed friend still holds this person as a friend, so when this person asks them again from Nearby, their helper answers at once with an acceptance, as `accept_request` does: both are friends again in the same conversation, no request card appears on their side, and what either had queued for the other goes, including messages the removed friend sent meanwhile. Asked again by Friends ID, their helper answers the same way, on the callback the request asks for; as with any answer to Add by ID that the host did not vouch for, this person then accepts it before they are friends again. If the removed friend removes this person too and then asks, this person gets an ordinary request to accept or decline. `not_allowed` for You; someone already off the list succeeds with no change |
-| `mark_verified` | `conversation_id` | The person confirmed the comparison codes match |
-| `accept_key_change` | `conversation_id` | Continue with a friend's new key after review; the friend becomes unverified |
+| `mark_verified` | `conversation_id`, `comparison_code?` | The person confirmed the comparison codes match. `comparison_code` is `verification.comparison_code` exactly as the page showed it; only its digits count. It verifies the friend for exactly the key that code was worked out from, and while a new key waits (`key_change`) it also accepts that key. `stale` with `details.field` `comparison_code` when the code is not (or no longer) the friend's, or there is none: nothing is kept, and a new snapshot follows. Without the field (older apps) it counts only while the friend's key never changed |
+| `accept_key_change` | `conversation_id`, `comparison_code?` | Continue with a friend's new key without comparing; the friend stays unverified. With `comparison_code` (as the page showed it), `stale` with `details.field` `comparison_code` when another key came meanwhile |
 | `set_name` | `name` | The name friends see; `""` clears it (friends then see the Friends ID) |
 | `set_picture` | `picture` | An animal (`kind` `animal`, `set`, `index`) or a photo (`kind` `image`, `data_base64` or `path`, optional `crop`) |
 | `set_auto_accept` | `conversation_id`, `enabled` | Accept files from this friend automatically |
@@ -756,8 +756,13 @@ snapshot replaces it as soon as it comes. A host never shows a preview as the co
 
 A friend's details, opened from the conversation header: ID with Copy, verification (comparison codes),
 **Accept files from Mei automatically**, received files, Delete chat history, Remove and Block.
-`verification.comparison_code` is shown only while a live session has one; `key_change` appears when the friend
-presented a new key, which is never accepted silently. `auto_accept.available` is false for blocked people. Delete
+`verification.comparison_code` for a friend is 40 digits in eight groups of five, worked out from the keys both are
+reached with now (ADR 0001 § Comparison number), so it needs no connection and both sides show the same; `null` when
+it cannot be worked out, and then there is no action either. An app sends it back with `mark_verified`. For a pending
+request it is the request's own six digits, while connected. `key_change` appears when the friend presented a new key,
+which is never accepted silently: `state` is `unverified` from that moment, nothing is sent to them, and
+`verification` already has the new key's code. Verifying again takes comparing again; continuing does not bring it
+back. `auto_accept.available` is false for blocked people. Delete
 chat history comes first in `actions`, for anyone whose details show: `delete_history` with the details'
 `conversation_id`, behind a `confirm` that says what goes (the messages and file history with that person, from this
 Mac, and anything still waiting to go to them) and what stays (the person as friend or blocked, their own copy, files
@@ -2446,6 +2451,7 @@ state: enum(verified,unverified)
 label: string
 body: string|null
 comparison_code: string|null
+comparison_code_accessibility_label: string|null
 action: @action|null
 ```
 
@@ -2769,10 +2775,12 @@ delete_history?: bool        # also delete this conversation's history, as delet
 
 ```schema intent.mark_verified
 conversation_id: string
+comparison_code?: string|null
 ```
 
 ```schema intent.accept_key_change
 conversation_id: string
+comparison_code?: string|null
 ```
 
 ```schema intent.set_name

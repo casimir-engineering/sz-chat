@@ -332,19 +332,25 @@ impl Strings {
         extension.to_uppercase()
     }
 
-    /// "418 270".
-    pub fn grouped_comparison_code(&self, digits: &str) -> String {
+    /// A comparison code in the groups people read: "418 270", or eight groups of five.
+    fn code_groups(digits: &str) -> Vec<String> {
         let chars: Vec<char> = digits.chars().collect();
-        if chars.len() != 6 {
+        let size = if chars.len() == 40 { 5 } else { 3 };
+        chars.chunks(size).map(|group| group.iter().collect()).collect()
+    }
+
+    /// "418 270"; the 40 digits as eight groups of five.
+    pub fn grouped_comparison_code(&self, digits: &str) -> String {
+        if !matches!(digits.chars().count(), 6 | 40) {
             return digits.to_owned();
         }
-        format!("{} {}", chars[..3].iter().collect::<String>(), chars[3..].iter().collect::<String>())
+        Self::code_groups(digits).join(" ")
     }
 
     /// "Comparison code 4 1 8, 2 7 0".
     pub fn spoken_comparison_code(&self, digits: &str) -> String {
-        let chars: Vec<String> = digits.chars().map(String::from).collect();
-        let groups: Vec<String> = chars.chunks(3).map(|g| g.join(" ")).collect();
+        let spoken = |group: String| group.chars().map(String::from).collect::<Vec<_>>().join(" ");
+        let groups: Vec<String> = Self::code_groups(digits).into_iter().map(spoken).collect();
         self.text_with("code.spoken", &[("code", &groups.join(", "))])
     }
 

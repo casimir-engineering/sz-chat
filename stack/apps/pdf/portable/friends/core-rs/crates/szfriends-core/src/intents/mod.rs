@@ -252,11 +252,14 @@ pub enum Intent {
         conversation_id: String,
         delete_history: bool,
     },
+    /// `comparison_code`: the digits that were on the screen.
     MarkVerified {
         conversation_id: String,
+        comparison_code: Option<String>,
     },
     AcceptKeyChange {
         conversation_id: String,
+        comparison_code: Option<String>,
     },
     /// None clears the name: friends then see the Friends ID.
     SetName {
@@ -439,6 +442,15 @@ fn remove_friend(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
     Ok(Intent::RemoveFriend { conversation_id, delete_history })
 }
 
+/// The comparison code as the snapshot showed it, down to its digits; None from an app that does not say.
+fn shown_code(frame: &Value) -> Result<Option<String>> {
+    match frame.get("comparison_code") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => required(frame, "comparison_code", 100)
+            .map(|code| Some(code.chars().filter(char::is_ascii_digit).collect())),
+    }
+}
+
 /// An optional bool: absent or null is None; anything else but a bool is invalid_field.
 fn optional_bool(frame: &Value, key: &str) -> Result<Option<bool>> {
     match frame.get(key) {
@@ -496,8 +508,12 @@ pub fn parse(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
         "block" => conversation(|id| Intent::Block { conversation_id: id })?,
         "unblock" => conversation(|id| Intent::Unblock { conversation_id: id })?,
         "remove_friend" => remove_friend(frame, state)?,
-        "mark_verified" => conversation(|id| Intent::MarkVerified { conversation_id: id })?,
-        "accept_key_change" => conversation(|id| Intent::AcceptKeyChange { conversation_id: id })?,
+        "mark_verified" => {
+            Intent::MarkVerified { conversation_id: person(frame, state)?.0, comparison_code: shown_code(frame)? }
+        }
+        "accept_key_change" => {
+            Intent::AcceptKeyChange { conversation_id: person(frame, state)?.0, comparison_code: shown_code(frame)? }
+        }
         "cancel_transfer" => Intent::CancelTransfer { transfer_id: required(frame, "transfer_id", 64)? },
         "accept_offer" => Intent::AcceptOffer { transfer_id: required(frame, "transfer_id", 64)? },
         "decline_offer" => Intent::DeclineOffer { transfer_id: required(frame, "transfer_id", 64)? },

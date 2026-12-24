@@ -50,6 +50,9 @@ internal fun mediaName(item: JSONObject) = when (item.string("media")) {
     else -> if (isVoice(item)) "Voice message" else ""
 }
 
+/** A channel takes photos and no other files. */
+internal fun takesFiles(chat: String, files: List<File>) = !isChannelRef(chat) || files.all(::isPicture)
+
 // With the Android send.files capability drop_label is only offered for
 // accepted friends without a pending key change. A request or a link-only
 // contact must never appear as a forwarding target.
