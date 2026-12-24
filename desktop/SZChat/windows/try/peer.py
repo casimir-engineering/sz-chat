@@ -44,6 +44,10 @@ class Peer:
         while not address.exists():
             assert self.process.poll() is None and time.monotonic() < until, (name, "did not start", self.process.poll())
             time.sleep(0.05)
+        self.connect(address)
+        self.ask("activate")
+
+    def connect(self, address):
         self.loop = asyncio.ProactorEventLoop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         time.sleep(0.2)
@@ -58,7 +62,6 @@ class Peer:
                                      "transfers.progress", "calls.direct", "szchat.notifications", "notifications.focus"],
                        open_formats=["txt"], locale="en"))
         assert self.next(time.monotonic() + 15)["type"] == "welcome"
-        self.ask("activate")
 
     def send(self, payload):
         line = json.dumps(payload, separators=(",", ":")).encode() + b"\n"
