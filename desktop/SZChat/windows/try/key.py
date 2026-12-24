@@ -133,7 +133,16 @@ say("the code of the key she knows now:", len(first), "digits")
 bo = Peer(helper, work, "bo")
 changed = time.monotonic()
 bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Sent with the new key")
-find(text="This may not be Bo", seconds=180)
+# A message alone goes by the host. A call needs the two to connect, and only then does Ada see Bo's key.
+call = bo.ask("call_start", conversation_id=chat)["call_id"]
+until = time.monotonic() + 180
+while time.monotonic() < until and "This may not be Bo" not in screen.tree(400):
+    if bo.ask("call_poll")["state"] == "idle":
+        time.sleep(3)
+        call = bo.ask("call_start", conversation_id=chat)["call_id"]
+find(text="This may not be Bo", seconds=5)
+if bo.ask("call_poll")["state"] != "idle":
+    bo.ask("call_end", call_id=call)
 say("the warning came after", round(time.monotonic() - changed), "s")
 time.sleep(2)
 for line in words():
