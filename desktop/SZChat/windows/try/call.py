@@ -10,6 +10,7 @@ import secrets
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 import screen
@@ -32,25 +33,45 @@ bo = Peer(pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve
 box = bo.sub("list")
 chat = [r for r in bo.wait(box, lambda d: d.get("rows"))["rows"] if r.get("conversation_id")][0]["conversation_id"]
 bo.ask("call_poll")
-until = time.monotonic() + 60
-while True:
-    try:
-        call = bo.ask("call_start", conversation_id=chat)["call_id"]
+click(text="Bo Lindgren")
+find(text="Online", seconds=60)
+if not click("call", seconds=20):
+    print("no call button")
+time.sleep(2)
+shot("calling")
+until = time.monotonic() + 30
+while time.monotonic() < until:
+    state = bo.ask("call_poll")
+    if state["state"] != "idle":
         break
-    except AssertionError as error:
-        print("not yet:", error, flush=True)
-        assert time.monotonic() < until
-        time.sleep(3)
+    time.sleep(0.1)
+print("Ada calls:", {k: v for k, v in state.items() if k in ("state", "direction", "incoming")}, flush=True)
+if state["state"] != "idle":
+    bo.ask("call_end", call_id=state["call_id"])
+time.sleep(4)
+shot("ended")
+
+call = bo.ask("call_start", conversation_id=chat)["call_id"]
+
+
+def answer():
+    try:
+        button = find(text="Answer", seconds=30, kind="Button")
+        shot("ringing")
+        print(screen.tree(40))
+        button.click_input()
+        time.sleep(6)
+        shot("in-call")
+    except Exception as error:
+        print("answering FAILED", type(error).__name__, error, flush=True)
+
+
+threading.Thread(target=answer, daemon=True).start()
 answered, tick, heard, began, frames = False, 0, [], None, 0
 until = time.monotonic() + 60
 while time.monotonic() < until:
     state = bo.ask("call_poll", call_id=call, **({"audio": tone(440, tick), "video_encoders": [], "video_decoders": []} if answered else {}))
     tick += 1
-    if not answered and tick == 60:
-        shot("ringing")
-        if len(sys.argv) > 3:
-            print(screen.tree(60))
-        click(text="Answer", seconds=10)
     if state["state"] == "active" and not answered:
         answered, began = True, time.monotonic()
         print("answered", flush=True)
@@ -62,8 +83,7 @@ while time.monotonic() < until:
         break
     if began and time.monotonic() - began > 12:
         break
-    time.sleep(0.015)
-shot("in-call")
+    time.sleep(0.004)
 print("frames from Ada:", frames, "of about", int((time.monotonic() - (began or time.monotonic())) * 50))
 if heard:
     half = heard[len(heard) // 2:]

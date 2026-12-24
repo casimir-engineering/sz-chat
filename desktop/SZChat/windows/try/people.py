@@ -112,9 +112,10 @@ find(text="Accept", kind="Button", seconds=60)
 time.sleep(1)
 shot("offered")
 for name in ("Harbour.jpg", "清单 list.pdf"):
-    say("accept clicked at", click(text="Accept", kind="Button").element_info.rectangle)
+    click(text="Accept", kind="Button")
     time.sleep(1)
     shot("accepting")
+    [b for b in screen.window().descendants(control_type="Button") if b.element_info.name == "Accept"][0].click_input()
     time.sleep(7)
     say(name, "there:", (downloads / name).exists())
 until = time.monotonic() + 120

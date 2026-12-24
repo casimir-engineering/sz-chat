@@ -101,7 +101,7 @@ def _():
     click(text="周末 Weekend", seconds=60)
     time.sleep(2)
     shot("invited")
-    names = [w for w in screen.window().descendants(control_type="Button") if w.element_info.name in ("Accept", "Join")]
+    names = [w for w in screen.window().descendants(control_type="Button") if w.element_info.name == "Join group"]
     names[0].click_input()
     seen = bo.sub("group_conversation", group_id=group)
     bo.wait(seen, lambda d: d.get("can_send") and d.get("joined_count", 0) >= 2, 60)

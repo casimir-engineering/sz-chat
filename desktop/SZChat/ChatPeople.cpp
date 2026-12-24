@@ -253,7 +253,8 @@ void ChatWindow::State::renderGroup(QVBoxLayout *inside) {
 	subtitle->setText(headline);
 	if (state == u"active" && !conversation[u"messages"].toArray().isEmpty()) return;
 	const auto card = panel(u"card"_q);
-	card->setMaximumWidth(st::columnWidth);
+	// Fixed, or the card takes a narrow width and loses the last lines of its text.
+	card->setFixedWidth(std::min(st::columnWidth, history->viewport()->width() - 2 * st::margin));
 	const auto summary = new QVBoxLayout(card);
 	summary->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	summary->setSpacing(st::gap);

@@ -12,13 +12,12 @@ from screen import shot
 
 home = pathlib.Path(os.environ["LOCALAPPDATA"])
 setup = subprocess.Popen([str(pathlib.Path(sys.argv[1]).resolve())])
-for second in range(8):
+for second in range(3):
     time.sleep(1)
     for w in Desktop(backend="uia").windows():
         if "Setup" in w.window_text():
             w.set_focus()
             shot("setup")
-            print("installer says:", [c.element_info.name for c in w.descendants() if c.element_info.name][:12])
             break
 subprocess.run(["taskkill", "/f", "/t", "/pid", str(setup.pid)], capture_output=True)
 time.sleep(1)
