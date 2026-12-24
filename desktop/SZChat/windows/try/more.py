@@ -190,14 +190,53 @@ def _():
     return f"{len(icons)} icons, see the picture"
 
 
-@step("info of a person")
+def row(name):
+    box = [w for w in screen.window().descendants(control_type="Button") if w.element_info.name.startswith(name) and "info" not in w.element_info.name][0].element_info.rectangle
+    return box, (box.top + box.bottom) // 2
+
+
+@step("a friend's page")
 def _():
-    row = [w for w in screen.window().descendants(control_type="Button") if w.element_info.name.startswith("Bo Lindgren,")][0].element_info.rectangle
-    mouse.click("left", (row.left + 40, (row.top + row.bottom) // 2))
+    box, middle = row("Bo Lindgren,")
+    mouse.click("left", (box.left + 40, middle))
     time.sleep(1.5)
-    shot("person")
-    keyboard.send_keys("{ESC}")
-    return "see the picture"
+    shot("friend")
+    names = [b.element_info.name for b in find("friendInfo").descendants() if b.element_info.control_type in ("Button", "CheckBox") and b.element_info.name]
+    codes = [n for n in names if any(w in n for w in ("Verify", "Compare", "code"))]
+    if codes:
+        click(text=codes[0])
+        time.sleep(1.5)
+        shot("friend-code")
+    mouse.scroll(((box.right + 400), middle + 150), -20)
+    time.sleep(1)
+    shot("friend-below")
+    click("infoBack")
+    return names
+
+
+@step("archive and back")
+def _():
+    box, middle = row("Bo Lindgren,")
+    mouse.click("right", (box.left + 150, middle))
+    time.sleep(0.6)
+    shot("row-menu")
+    click(text="Archive", kind="MenuItem")
+    time.sleep(1)
+    line = find(text="Archived chats", kind="Button").element_info.name
+    shot("archived")
+    click(text="Archived chats", kind="Button")
+    time.sleep(1)
+    shot("in-archive")
+    box, middle = row("Bo Lindgren,")
+    mouse.click("right", (box.left + 150, middle))
+    time.sleep(0.6)
+    click(text="Unarchive", kind="MenuItem")
+    time.sleep(1)
+    if find_quietly("closeFolder"):
+        click("closeFolder")
+    time.sleep(1)
+    row("Bo Lindgren,")
+    return line
 
 
 @step("paste a picture")
