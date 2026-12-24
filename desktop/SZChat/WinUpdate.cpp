@@ -527,6 +527,7 @@ void StartMacUpdates(
 	const auto weak = QPointer<QPushButton>(button);
 	const auto check = QObject::tr("Check for updates");
 	button->setText(check);
+	button->setAccessibleName(check);
 	Instance->changed = [=](const QString &state, int value, const QString &notes) {
 		if (!weak) return;
 		const auto ready = state == u"ready";
@@ -549,6 +550,7 @@ void StartMacUpdates(
 		weak->setProperty("updateBuild", ready ? value : 0);
 		weak->setProperty("updateNotes", notes);
 		weak->setText(title);
+		weak->setAccessibleName(title);
 		weak->setToolTip(message.isEmpty() ? check : message);
 		weak->setEnabled(!busy);
 		if (ready || state == u"unfinished" || (!message.isEmpty() && weak->isVisible())) notify(message);
