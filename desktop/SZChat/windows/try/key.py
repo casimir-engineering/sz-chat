@@ -1,12 +1,15 @@
 """A friend's key changes: the warning, the new code, a wrong one, and the right one. Starts from the published version.
 
-key.py <published installer> <new installer> <helper> <folder>"""
+key.py <published installer> <new installer> <helper> <folder> [shown]
+
+With "shown", Ada's profile is put into the state it has once another key was noticed: only what follows is tried."""
 
 import os
 import pathlib
 import queue
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -21,6 +24,7 @@ from screen import click, find, shot
 old, new, helper, work = (pathlib.Path(a).resolve() for a in sys.argv[1:5])
 home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat"
 began = time.monotonic()
+shown_only = sys.argv[5:] == ["shown"]
 
 
 def say(*words):
@@ -74,7 +78,13 @@ def another_key_known():
     time.sleep(2)
     found = [p for root in ("LOCALAPPDATA", "APPDATA") for p in pathlib.Path(os.environ[root]).glob("SZChat/**/friends.sqlite")]
     base = sqlite3.connect(found[0])
-    print("friends changed:", base.execute("UPDATE friends SET static_pk = randomblob(32)").rowcount, flush=True)
+    print("friends changed:", base.execute("UPDATE friends SET pending_static_pk = CASE WHEN ? THEN static_pk END, "
+          "key_change_pending = ?, static_pk = randomblob(32)", (shown_only, shown_only)).rowcount, flush=True)
+    if shown_only:
+        base.execute("UPDATE friends SET verified = 0, verified_at = NULL, auto_accept = 0")
+        base.execute("CREATE TABLE IF NOT EXISTS friend_keys(conversation_id TEXT PRIMARY KEY NOT NULL REFERENCES "
+                     "friends(conversation_id) ON DELETE CASCADE, changed_at REAL NOT NULL, verified_static BLOB) WITHOUT ROWID")
+        base.execute("INSERT OR REPLACE INTO friend_keys SELECT conversation_id, ?, NULL FROM friends", (time.time(),))
     base.commit()
     base.execute("PRAGMA wal_checkpoint").fetchall()
     base.close()
@@ -128,21 +138,26 @@ another_key_known()
 start()
 time.sleep(4)
 page()
-first = digits(find("comparisonCode").element_info.name)
-say("the code of the key she knows now:", len(first), "digits")
 bo = Peer(helper, work, "bo")
 changed = time.monotonic()
-bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Sent with the new key")
-# A message alone goes by the host. A call needs the two to connect, and only then does Ada see Bo's key.
-call = bo.ask("call_start", conversation_id=chat)["call_id"]
-until = time.monotonic() + 180
-while time.monotonic() < until and "This may not be Bo" not in screen.tree(400):
-    if bo.ask("call_poll")["state"] == "idle":
-        time.sleep(3)
-        call = bo.ask("call_start", conversation_id=chat)["call_id"]
-find(text="This may not be Bo", seconds=5)
-if bo.ask("call_poll")["state"] != "idle":
-    bo.ask("call_end", call_id=call)
+if not shown_only:
+    first = digits(find("comparisonCode").element_info.name)
+    say("the code of the key she knows now:", len(first), "digits")
+    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Sent with the new key")
+    # A message alone goes by the host. A call needs the two to connect, and only then does Ada see Bo's key.
+    call = bo.ask("call_start", conversation_id=chat)["call_id"]
+    until = time.monotonic() + 150
+    while time.monotonic() < until and "This may not be Bo" not in screen.tree(400):
+        if bo.ask("call_poll")["state"] == "idle":
+            time.sleep(3)
+            call = bo.ask("call_start", conversation_id=chat)["call_id"]
+    if bo.ask("call_poll")["state"] != "idle":
+        bo.ask("call_end", call_id=call)
+    logs = {"ada": next(pathlib.Path(os.environ["LOCALAPPDATA"]).glob("SZChat/**/friends.sqlite")).parent, "bo": bo.state}
+    for who, folder in logs.items():
+        for log in folder.glob("helper.log*"):
+            shutil.copy(log, pathlib.Path("shots") / f"{who}-{log.name}.txt")
+find(text="This may not be Bo", seconds=30)
 say("the warning came after", round(time.monotonic() - changed), "s")
 time.sleep(2)
 for line in words():
@@ -150,7 +165,7 @@ for line in words():
 shot("changed")
 second = digits(find("comparisonCode").element_info.name)
 theirs = bo.sub("details", conversation_id=chat)
-say("new code:", len(second), "digits; another than before:", second != first,
+say("new code:", len(second), "digits; another than before:", second != first, "(expected: not)" if shown_only else "",
     "; the same with Bo:", second == shown(bo.wait(theirs, shown)))
 
 pipes = [p for root in ("LOCALAPPDATA", "APPDATA") for p in pathlib.Path(os.environ[root]).glob("SZChat/**/helper.pipe")]
@@ -162,6 +177,8 @@ now = ada.wait(state, shown)["verification"]["comparison_code"]
 wrong = now[:-1] + str((int(now[-1]) + 1) % 10)
 for what, fields in (("one digit wrong", {"comparison_code": wrong}), ("the old code", {"comparison_code": " ".join(re.findall(".{5}", first))}),
                      ("no code", {})):
+    if shown_only and what == "the old code":
+        continue
     for command in ("mark_verified", "accept_key_change")[:1 if not fields else 2]:
         try:
             ada.ask(command, conversation_id=person, **fields)
@@ -180,6 +197,8 @@ shot("compared")
 click("infoBack")
 time.sleep(1)
 screen.chat("Bo Lindgren")
+if shown_only:
+    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Sent with the new key")
 find(text="Sent with the new key", seconds=150)
 view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
 click("composer")
