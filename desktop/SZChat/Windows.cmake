@@ -26,10 +26,12 @@ FetchContent_Declare(zxing GIT_REPOSITORY https://github.com/zxing-cpp/zxing-cpp
     GIT_TAG 16f1d281f280700abb73ea14b16f6af197a98a09 GIT_SUBMODULES "" EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(zxing)
 
-target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinScan.cpp WinSecret.cpp)
+target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinScan.cpp WinSecret.cpp WinVoice.cpp)
 target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing
     user32 shell32 advapi32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
-    propsys mfuuid wmcodecdspuuid dmoguids strmiids)
+    propsys mfplat mfreadwrite mfuuid wmcodecdspuuid dmoguids strmiids delayimp)
+# Some editions of Windows don't have these two. The app still has to start there.
+target_link_options(SZChatWidgets PUBLIC /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 set_source_files_properties(ChatFeedback.cpp PROPERTIES COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD}")
 if(NOT SZCHAT_LOCAL_ONLY)
     target_sources(SZChatWidgets PRIVATE WinUpdate.cpp)
