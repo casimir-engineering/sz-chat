@@ -329,11 +329,7 @@ def _():
     screen.window().close()
     time.sleep(9)
     bo.ask("send_message", conversation_id=chat, client_token=token(), text="Tea or coffee?")
-    until = time.monotonic() + 20
-    toast = None
-    while time.monotonic() < until and not toast:
-        toast = next((w for w in Desktop(backend="uia").windows() if "Tea or coffee" in json.dumps([c.element_info.name for c in w.descendants()])
-                      and "SZ Chat" != w.window_text()), None)
+    toast = screen.toast("Tea or coffee")
     shot("toast")
     [w for w in toast.descendants(control_type="Edit")][0].click_input()
     screen.typed("Tea")

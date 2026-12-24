@@ -29,7 +29,8 @@ class Pipe(asyncio.Protocol):
 
 
 class Peer:
-    def __init__(self, helper, root, name):
+    def __init__(self, helper, root, name, more=()):
+        self.more = list(more)
         self.name, self.count, self.views, self.frames, self.alerts = name, 0, {}, queue.Queue(), []
         self.state = pathlib.Path(root) / name / "SZChat" / "Friends"
         self.state.mkdir(parents=True, exist_ok=True)
@@ -59,7 +60,7 @@ class Peer:
                                    toolkit="qt6", reveal_in="Files", pid=os.getpid()),
                        embedded_helper=None,
                        capabilities=["drop.files", "nearby.found", "nearby.requests", "files.private", "groups",
-                                     "transfers.progress", "calls.direct", "szchat.notifications", "notifications.focus"],
+                                     "transfers.progress", "calls.direct", "szchat.notifications", "notifications.focus"] + self.more,
                        open_formats=["txt"], locale="en"))
         assert self.next(time.monotonic() + 15)["type"] == "welcome"
 

@@ -3,6 +3,7 @@
 import base64
 import io
 import pathlib
+import subprocess
 import time
 
 from _ctypes import COMError
@@ -131,3 +132,26 @@ def shows(dot, ground, seconds=40):
         if time.monotonic() > until:
             return False
         time.sleep(1)
+
+
+def notices():
+    """The texts of the notifications that Windows keeps for SZ Chat."""
+    script = """[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Shenzhen.SZChat') | ForEach-Object { $_.Content.InnerText }"""
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True)
+    return done.stdout.split("\n")[:-1] or done.stderr[:300]
+
+
+def toast(text, seconds=25):
+    """The notification that says so, once it stands still."""
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        for w in Desktop(backend="uia").windows():
+            try:
+                if w.window_text() != "SZ Chat" and any(text in (c.element_info.name or "") for c in w.descendants()):
+                    time.sleep(1.5)
+                    return w
+            except COMError:
+                continue
+        time.sleep(0.3)
+    raise TimeoutError("no notification: " + text)

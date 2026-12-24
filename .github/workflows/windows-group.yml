@@ -7,23 +7,32 @@ permissions:
   contents: read
   actions: read
 jobs:
-  update:
+  channel:
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
+        run: git apply --check -R desktop/SZChat/windows/core-rs.patch 2>/dev/null || git apply desktop/SZChat/windows/core-rs.patch
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { workspaces: "desktop/SZChat/helper -> ../../out/win-helper" }
+      # A helper for a throwaway channel on this computer. It is never handed on.
+      - shell: pwsh
         run: |
-          gh run download 51675289365 -n helper -D out/helper
-          curl -fsSL -o out/45.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.26/SZChat-windows-x64.exe
-          echo "24e169f8c4df4a1f4bd48d76cbe7d33783f04a0ef27f4e60fd8b39ee60160095  out/45.exe" | sha256sum -c
-          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 cryptography==46.0.5
+          New-Item -ItemType Directory -Force desktop/out/win | Out-Null
+          $env:SZCHAT_FEEDBACK_KEY = python desktop/SZChat/windows/try/relay.py key "$env:RUNNER_TEMP/channel.key"
+          $env:SZCHAT_FEEDBACK_HOST = 'http://127.0.0.1:47312'
+          desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF 47 0.5.0
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download 51680612230 -n installer -D out/release
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/real.py out/45.exe out/helper/szchat-helper.exe out/p 46
+          python desktop/SZChat/windows/try/channel.py out/release/SZChat-windows-x64.exe desktop/out/win/szchat-helper.exe "$env:RUNNER_TEMP/channel.key" out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-update, path: shots, retention-days: 3 }
+        with: { name: shots-channel, path: shots, retention-days: 3 }

@@ -14,7 +14,7 @@ from pywinauto import keyboard
 
 import screen
 from peer import Peer
-from screen import click, find, shot
+from screen import click, find, notices, shot
 
 installer, helper, work = (pathlib.Path(a).resolve() for a in sys.argv[1:4])
 user32 = ctypes.windll.user32
@@ -30,14 +30,6 @@ def front():
     user32.GetWindowTextW(window, text, 200)
     desk = user32.OpenInputDesktop(0, False, 1)
     return f"window in front: {window} {text.value!r}, desktop open to programs: {bool(desk)}"
-
-
-def notices():
-    """The texts of the notifications that Windows keeps for SZ Chat."""
-    script = """[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Shenzhen.SZChat') | ForEach-Object { $_.Content.InnerText }"""
-    done = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True)
-    return done.stdout.split("\n")[:-1] or done.stderr[:300]
 
 
 print("installed", subprocess.run([str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode)
