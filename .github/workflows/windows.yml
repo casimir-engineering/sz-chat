@@ -1,0 +1,40 @@
+name: Windows
+on:
+  push:
+    branches: [windows-port]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  helper:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "desktop/SZChat/helper -> ../../out/win-helper" }
+      - name: Helper
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop/out/win | Out-Null
+          desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF 41 0.5.0
+      - uses: actions/upload-artifact@v4
+        with: { name: helper, path: desktop/out/win/szchat-helper.exe }
+  app:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: jurplel/install-qt-action@v4
+        with: { version: "6.8.3", arch: win64_msvc2022_64, cache: true }
+      - name: App
+        shell: pwsh
+        run: |
+          cmake -S desktop -B desktop/out/win -G Ninja -DSZCHAT_DESKTOP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build desktop/out/win --target SZChatWidgets SZChatTelegramUi -- -k 0

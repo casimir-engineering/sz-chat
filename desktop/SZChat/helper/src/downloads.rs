@@ -3,10 +3,22 @@
 
 use std::path::Path;
 
+#[cfg(not(windows))]
 use szfriends_core::paths::{downloads_dir, Platform};
 use szfriends_core::store::ReceivedDefaults;
 use szfriends_helper::state::StateDir;
 
+/// The Downloads folder as Windows knows it, wherever the person moved it.
+#[cfg(windows)]
+pub fn defaults(state: &StateDir) -> ReceivedDefaults {
+    let own = std::env::var("LOCALAPPDATA").is_ok_and(|home| Path::new(&home).is_absolute() && state.path.starts_with(home));
+    match szfriends_helper::state::platform_downloads() {
+        Some(folder) if own && cfg!(feature = "online") => published(folder),
+        _ => state.received_defaults(),
+    }
+}
+
+#[cfg(not(windows))]
 pub fn defaults(state: &StateDir) -> ReceivedDefaults {
     let env = |key: &str| std::env::var(key).ok();
     let own = env("HOME").is_some_and(|home| Path::new(&home).is_absolute() && state.path.starts_with(home));

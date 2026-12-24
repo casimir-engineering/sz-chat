@@ -58,6 +58,50 @@ pub fn process_image(pid: u32) -> Option<PathBuf> {
     (ok != 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length as usize])))
 }
 
+/// The process that started this one, while it still runs. Windows gives a number that is free to a new process, so
+/// one that started after this process is a stranger, not the parent.
+pub fn parent_process_id() -> Option<u32> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: plain call; INVALID_HANDLE_VALUE on failure.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let snapshot = Handle::new(snapshot)?;
+    // SAFETY: a plain structure for which all zeros is valid; dwSize is set before use.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let own = current_process_id();
+    // SAFETY: a live snapshot and an entry whose dwSize says how much may be written.
+    let mut more = unsafe { Process32FirstW(snapshot.raw(), &mut entry) } != 0;
+    while more {
+        if entry.th32ProcessID == own {
+            let parent = entry.th32ParentProcessID;
+            let older = parent != 0 && started(parent)? <= started(own)?;
+            return older.then_some(parent);
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.raw(), &mut entry) } != 0;
+    }
+    None
+}
+
+/// When process `pid` started, in the system's 100 ns ticks; `None` once it has ended.
+fn started(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let process = open_process(pid)?;
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: a live handle and four structures to write to.
+    let ok = unsafe { GetProcessTimes(process.raw(), &mut created, &mut ended, &mut kernel, &mut user) };
+    let ticks = |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    (ok != 0 && ticks(ended) == 0).then(|| ticks(created))
+}
+
 fn open_process(pid: u32) -> Option<Handle> {
     // SAFETY: plain call; a failure returns 0, which Handle::new refuses.
     Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })

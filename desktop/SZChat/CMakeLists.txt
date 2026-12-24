@@ -20,11 +20,22 @@ if(SZCHAT_LOCAL_ONLY)
 endif()
 
 include(Media.cmake)
+if(WIN32)
+    include(Windows.cmake)
+endif()
 
+if(WIN32)
+    add_custom_target(SZChatHelper
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/helper/build.ps1"
+            "${CMAKE_BINARY_DIR}" "${SZCHAT_LOCAL_ONLY}" "${SZCHAT_BUILD}" "${PROJECT_VERSION}"
+        BYPRODUCTS "${CMAKE_BINARY_DIR}/szchat-helper.exe"
+        VERBATIM USES_TERMINAL)
+else()
 add_custom_target(SZChatHelper
     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/helper/build.sh" "${CMAKE_BINARY_DIR}" "${SZCHAT_LOCAL_ONLY}" "${SZCHAT_BUILD}" "${PROJECT_VERSION}"
     BYPRODUCTS "${CMAKE_BINARY_DIR}/szchat-helper"
     VERBATIM USES_TERMINAL)
+endif()
 add_executable(SZChat MACOSX_BUNDLE main.cpp FriendsClient.cpp)
 include(Telegram.cmake)
 
@@ -69,6 +80,8 @@ if(APPLE)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${CMAKE_BINARY_DIR}/szchat-helper" "$<TARGET_FILE_DIR:SZChat>/szchat-helper"
         DEPENDS SZChat VERBATIM)
+elseif(WIN32)
+    szchat_windows_app(SZChat)
 else()
     set_target_properties(SZChat PROPERTIES OUTPUT_NAME "szchat")
 endif()

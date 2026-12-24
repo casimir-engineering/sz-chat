@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(all(target_os = "macos", any(feature = "online", feature = "device-qa")))]
+#[cfg(all(any(target_os = "macos", windows), any(feature = "online", feature = "device-qa")))]
 mod alerts;
 mod downloads;
 
@@ -80,9 +81,13 @@ fn main() -> ExitCode {
     name_device();
     let start = || {
         let path = state.path.join("keys");
+        #[cfg(not(windows))]
         let keys: KeyStores = Arc::new(move || Box::new(szfriends_identity::keystore::FileKeyStore::new(path.clone())));
+        // Protected by Windows for this person's account: the files open nowhere else.
+        #[cfg(windows)]
+        let keys: KeyStores = Arc::new(move || Box::new(szfriends_helper::windows::keystore::DpapiKeyStore::new(path.clone())));
         let service = Resettable::start(state.path.clone(), keys, downloads::defaults(&state));
-        #[cfg(all(target_os = "macos", any(feature = "online", feature = "device-qa")))]
+        #[cfg(all(any(target_os = "macos", windows), any(feature = "online", feature = "device-qa")))]
         let service = Arc::new(alerts::Desktop(service));
         service as Arc<dyn szfriends_helper::presentation::Presentation>
     };

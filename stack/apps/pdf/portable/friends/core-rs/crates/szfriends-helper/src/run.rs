@@ -54,7 +54,7 @@ pub fn serve(
 
 /// A dedicated child accepts only its spawning process, as identified by the kernel after the platform checks.
 /// It keeps OS notifications off even if an identity reset starts a new service.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn serve_private_child(
     state: &StateDir,
     presentation: impl FnOnce() -> Arc<dyn Presentation>,
@@ -78,6 +78,13 @@ pub fn serve_private_child(
         }
     }
 
+    // Windows keeps the number of a parent that has gone, so only one that is older than this process counts.
+    #[cfg(windows)]
+    fn parent_pid() -> Option<u32> {
+        szfriends_helper_sys::token::parent_process_id()
+    }
+
+    #[cfg(unix)]
     fn parent_pid() -> Option<u32> {
         rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get() as u32).filter(|pid| *pid > 1)
     }
