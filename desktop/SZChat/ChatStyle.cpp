@@ -107,6 +107,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QLabel[kind="title"] { font-size: $title; font-weight: 600; }
 		QLabel[kind="heading"] { font-size: $heading; font-weight: 650; }
 		QLabel[kind="name"] { font-weight: 600; }
+		QLabel[kind="code"] { font-family: "Menlo", "Consolas"; font-size: $title; font-weight: 500; }
 		QLabel[kind="meta"] { font-size: $small; color: $muted; }
 		QLabel[kind="section"] { font-size: $small; color: $ink; font-weight: 600; }
 		QPushButton { color: $ink; font-weight: 550; padding: $pad $gap;

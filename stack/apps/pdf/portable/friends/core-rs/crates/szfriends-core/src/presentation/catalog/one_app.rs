@@ -48,7 +48,6 @@ pub(super) const ONE_APP: &[(&str, &str)] = &[
     ("settings.notifications.note.ios.one_app", "Allow notifications to hear of new messages while {apps} is closed."),
     ("settings.notifications.background.note.one_app", "Messages and files still arrive while {apps} is closed. This uses more battery all day, because your device keeps looking for friends nearby and stays connected."),
     ("settings.notifications.mobile_data.note.one_app", "{apps} also sends and receives over mobile data, even on Wi-Fi."),
-    ("key_change.body.one_app", "This happens when {first} resets {apps} or starts over on a new computer or phone. If you’re not sure it’s really them, compare codes before you continue."),
     ("settings.nearby.note.identity.one_app", "Nearby starts once you reset {apps}."),
     ("settings.reset.action.one_app", "Reset {apps}…"),
     ("settings.reset.confirm.title.one_app", "Reset {apps}?"),

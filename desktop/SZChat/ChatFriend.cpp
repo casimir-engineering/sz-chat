@@ -29,6 +29,19 @@ void words(QVBoxLayout *box, const QString &text, const QString &kind) {
 	if (!text.isEmpty()) box->addWidget(ChatHide::personal(label(text, kind, true)));
 }
 
+// Two people read it to each other or hold two screens side by side: the same rows, with digits of equal width.
+void code(QVBoxLayout *box, const QString &digits, const QString &spoken) {
+	if (digits.isEmpty()) return;
+	const auto groups = digits.split(u' ', Qt::SkipEmptyParts);
+	const auto rows = groups.size() > 4;
+	const auto text = label(rows ? groups.mid(0, groups.size() / 2).join(u' ') + u'\n'
+		+ groups.mid(groups.size() / 2).join(u' ') : digits, rows ? u"code"_q : u"heading"_q);
+	text->setObjectName(u"comparisonCode"_q);
+	text->setContentsMargins(0, st::line, 0, st::inset);
+	text->setAccessibleName(spoken.isEmpty() ? digits : spoken);
+	box->addWidget(ChatHide::personal(text));
+}
+
 }
 
 // The page behind the picture of a friend: who they are, how safe the chat is, and what can be done about it. The
@@ -95,12 +108,14 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 }
 
 void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const QJsonObject &data) {
+	const auto checked = obj(data, "verification");
+	const auto digits = str(checked, "comparison_code");
 	const auto offer = [=, this](QVBoxLayout *under, const QJsonObject &action) {
 		static const auto known = QStringList{ u"mark_verified"_q, u"accept_key_change"_q, u"delete_history"_q,
 			u"remove_friend"_q, u"block"_q, u"unblock"_q };
 		const auto command = str(action, "action");
 		if (!known.contains(command)) return;
-		const auto choice = control(command, str(action, "label"), [=, this] { friendAction(ref, action); },
+		const auto choice = control(command, str(action, "label"), [=, this] { friendAction(ref, action, digits); },
 			str(action, "style") == u"primary");
 		under->addWidget(choice, 0, Qt::AlignLeft);
 		const auto note = str(action, "note");
@@ -115,7 +130,24 @@ void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const 
 		const auto alert = part(box, str(change, "title"));
 		words(alert, str(change, "title"), u"warning"_q);
 		words(alert, str(change, "body"), u"meta"_q);
-		for (const auto value : change[u"actions"_q].toArray()) offer(alert, value.toObject());
+	}
+	const auto verify = [=] {
+		if (checked.isEmpty()) return;
+		const auto line = part(box, str(checked, "label"));
+		words(line, str(checked, "label"), u"name"_q);
+		words(line, str(checked, "body"), u"meta"_q);
+		code(line, digits, str(checked, "comparison_code_accessibility_label"));
+		offer(line, obj(checked, "action"));
+	};
+	if (!change.isEmpty()) {
+		// Comparing comes before going on without it.
+		verify();
+		const auto line = part(box, str(change, "title"));
+		for (const auto value : change[u"actions"_q].toArray()) {
+			auto action = value.toObject();
+			if (!digits.isEmpty()) action.remove(u"style"_q);
+			offer(line, action);
+		}
 	}
 	const auto friendsId = str(data, "friends_id");
 	if (!friendsId.isEmpty()) {
@@ -136,14 +168,7 @@ void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const 
 		across->addWidget(copy);
 		line->addLayout(across);
 	}
-	const auto checked = obj(data, "verification");
-	if (!checked.isEmpty()) {
-		const auto line = part(box, str(checked, "label"));
-		words(line, str(checked, "label"), u"name"_q);
-		words(line, str(checked, "body"), u"meta"_q);
-		words(line, str(checked, "comparison_code"), u"heading"_q);
-		offer(line, obj(checked, "action"));
-	}
+	if (change.isEmpty()) verify();
 	const auto files = obj(data, "auto_accept");
 	if (flag(files, "available")) {
 		const auto line = part(box, str(files, "title"));
@@ -179,7 +204,7 @@ void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const 
 	}
 }
 
-void ChatWindow::State::friendAction(const QString &ref, const QJsonObject &action) {
+void ChatWindow::State::friendAction(const QString &ref, const QJsonObject &action, const QString &digits) {
 	const auto command = str(action, "action");
 	const auto ask = obj(action, "confirm");
 	const auto option = obj(ask, "option");
@@ -191,17 +216,13 @@ void ChatWindow::State::friendAction(const QString &ref, const QJsonObject &acti
 	} else if (command == u"block") {
 		auto note = str(action, "note");
 		if (note.isEmpty()) note = tr("They can’t reach you or send requests until you unblock them.");
-		const auto actions = info.data[u"actions"_q].toArray();
-		const auto friends = std::any_of(actions.begin(), actions.end(), [](const QJsonValue &value) {
-			return str(value.toObject(), "action") == u"remove_friend";
-		});
-		// Unblocking doesn’t bring a friend back.
-		if (friends) {
-			note += u"\n\n"_q + tr("This also ends your friendship. To chat again after you unblock, one of you sends a new friend request.");
-		}
 		if (!confirm(tr("Block %1?").arg(str(info.data, "title")), note, tr("Block"))) return;
 	} else if (command == u"accept_key_change") {
 		if (!confirm(str(action, "label") + u'?', str(obj(info.data, "key_change"), "body"), tr("Continue"))) return;
+	}
+	// What the person saw, so that nothing else can be trusted in its place.
+	if (!digits.isEmpty() && (command == u"mark_verified" || command == u"accept_key_change")) {
+		fields.insert(u"comparison_code"_q, digits);
 	}
 	// The question may have stood there for a while.
 	if (!online || info.ref != ref) return;

@@ -67,6 +67,9 @@ pub fn person_group_body(person: &SyncPerson, group: &str, full: bool) -> Vec<u8
             fields.set_u64(2, u64::from(person.verified));
             fields.set_date(3, person.verified_at);
             fields.set_string(4, person.comparison_code.as_deref());
+            // The key they are verified for, only once their key has changed: everyone else's body stays as older
+            // helpers write it.
+            fields.set_data(5, person.verified_key.as_deref().filter(|_| person.verified));
         }
         _ => {}
     }
@@ -121,8 +124,16 @@ pub fn apply_person_group(fields: &Fields, group: &str, person: &mut SyncPerson,
             person.callback_secret = callback.map(<[u8]>::to_vec);
         }
         GROUP_TRUST => {
-            person.verified = fields.u64(2) != 0;
-            person.verified_at = fields.date(3);
+            // Verified for the key this device uses too. An older helper names none, and it may have offered the old
+            // code after a change: that counts only while the key never changed here.
+            let key = fields.data(5);
+            let holds = match key {
+                Some(key) => !person.key_change_pending && person.static_key.as_deref() == Some(key),
+                None => !person.key_changed,
+            };
+            person.verified = holds && fields.u64(2) != 0;
+            person.verified_at = fields.date(3).filter(|_| person.verified);
+            person.verified_key = key.filter(|_| person.verified).map(<[u8]>::to_vec);
             person.comparison_code = fields.string(4);
         }
         _ => return false,

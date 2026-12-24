@@ -67,6 +67,9 @@ pub struct SyncPerson {
     pub verified: bool,
     pub verified_at: Option<f64>,
     pub comparison_code: Option<String>,
+    /// This device saw their key change (`store/trust.rs`): then the key they are verified for goes with it.
+    pub key_changed: bool,
+    pub verified_key: Option<Vec<u8>>,
     pub auto_accept: bool,
     pub key_change_pending: bool,
     pub presence_secret: Option<Vec<u8>>,
@@ -95,6 +98,8 @@ impl SyncPerson {
             verified: false,
             verified_at: None,
             comparison_code: None,
+            key_changed: false,
+            verified_key: None,
             auto_accept: false,
             key_change_pending: false,
             presence_secret: None,
@@ -127,6 +132,8 @@ fn person_from_row(row: &Row) -> rusqlite::Result<SyncPerson> {
         verified: row.get::<_, i64>(11)? != 0,
         verified_at: row.get(12)?,
         comparison_code: row.get(13)?,
+        key_changed: false,
+        verified_key: None,
         auto_accept: row.get::<_, i64>(14)? != 0,
         key_change_pending: row.get::<_, i64>(15)? != 0,
         presence_secret: row.get(16)?,
@@ -149,10 +156,17 @@ pub fn sync_people(conn: &Connection, clause: &str, bind: Option<&dyn rusqlite::
          ORDER BY last_interaction_at DESC, conversation_id"
     );
     let mut statement = conn.prepare(&sql)?;
-    let rows = match bind {
+    let mut rows = match bind {
         Some(bind) => statement.query_map([bind], person_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?,
         None => statement.query_map([], person_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?,
     };
+    let mut changed = super::trust::changed_people(conn)?;
+    for person in &mut rows {
+        if let Some(key) = changed.remove(&person.conversation_id) {
+            person.key_changed = true;
+            person.verified_key = key.filter(|_| person.verified);
+        }
+    }
     Ok(rows)
 }
 
@@ -249,6 +263,9 @@ pub fn sync_save_person(conn: &Connection, person: &mut SyncPerson) -> Result<()
             left_list_at
         ],
     )?;
+    if let Some(key) = p.verified_key.as_deref().filter(|_| p.verified) {
+        super::trust::verified_elsewhere(conn, &p.conversation_id, key)?;
+    }
     Ok(())
 }
 

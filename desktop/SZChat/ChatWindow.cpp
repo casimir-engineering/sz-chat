@@ -778,6 +778,8 @@ void ChatWindow::State::onReply(
 		auto message = str(error, "message");
 		if (str(error, "code") == u"group_needs_update") {
 			message = tr("Someone in this group needs to update SZ Chat first.");
+		} else if (str(error, "code") == u"stale" && str(obj(error, "details"), "field") == u"comparison_code") {
+			message = tr("The code has changed. Compare the new one.");
 		} else if (message.isEmpty() && str(error, "code") == u"not_allowed" && !obj(inbox, "removed").isEmpty()) {
 			message = tr("This Mac was removed from your profile.");
 		}

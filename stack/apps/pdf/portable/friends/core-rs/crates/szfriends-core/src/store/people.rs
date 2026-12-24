@@ -260,7 +260,9 @@ pub(super) fn save_person_in(conn: &Connection, person: &Person) -> Result<()> {
     if !is_valid_identifier(&person.conversation_id) {
         return Err(StoreError::Invalid("bad conversation id"));
     }
-    if let Some(stored) = person_where(conn, "conversation_id = ?1", &person.conversation_id)? {
+    let stored = person_where(conn, "conversation_id = ?1", &person.conversation_id)?;
+    let key_changes = person.key_change_pending && stored.as_ref().is_none_or(|p| !p.key_change_pending);
+    if let Some(stored) = stored {
         let kept = |old: Option<[u8; 32]>, new: Option<[u8; 32]>| old.is_none() || old == new;
         if !kept(stored.identity_key, person.identity_key) || !kept(stored.static_key, person.static_key) {
             return Err(StoreError::KeyChangeRefused);
@@ -313,6 +315,9 @@ pub(super) fn save_person_in(conn: &Connection, person: &Person) -> Result<()> {
             left_list_at
         ],
     )?;
+    if key_changes {
+        super::trust::changed_key(conn, &person.conversation_id)?;
+    }
     Ok(())
 }
 

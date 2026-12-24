@@ -198,7 +198,11 @@ impl State {
                 list
             }
             ViewKind::Nearby => builder.nearby(&self.nearby_facts(), &world.profile, &subscription.query, world.now),
-            ViewKind::Details => builder.details(person()?, elsewhere, world.now),
+            ViewKind::Details => {
+                let mut person = person()?.clone();
+                person.comparison_number = self.comparison_number_of(&person.conversation_id);
+                builder.details(&person, elsewhere, world.now)
+            }
             ViewKind::Profile => builder.profile(&world.profile, elsewhere),
             ViewKind::Settings => {
                 let mut data = builder.settings(&world.profile, &world.people);

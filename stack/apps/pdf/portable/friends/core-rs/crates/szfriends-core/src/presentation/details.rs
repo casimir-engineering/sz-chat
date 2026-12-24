@@ -12,32 +12,48 @@ use super::text::non_empty_trimmed;
 use super::SnapshotBuilder;
 
 impl SnapshotBuilder {
+    /// A friend's code is that of the keys in use, or of the new key while one waits (`key_change`): comparing it there
+    /// accepts it. A request keeps the six digits both sides agreed on for it; its card has them too.
     fn verification(&self, person: &PersonFacts, now: f64) -> Value {
         let s = &self.strings;
         let first = self.first_name_for_person(person);
-        if person.verified {
+        let who: Values = &[("first", &first)];
+        let view = |state: &str, label: String, body: Option<String>, code: Option<&str>, action: Value| {
+            json!({
+                "state": state,
+                "label": label,
+                "body": body,
+                "comparison_code": code.map(|c| s.grouped_comparison_code(c)),
+                "comparison_code_accessibility_label": code.map(|c| s.spoken_comparison_code(c)),
+                "action": action,
+            })
+        };
+        let friend = person.relation == Relation::Friend;
+        let number = person.comparison_number.as_deref().filter(|_| friend);
+        if person.verified && !person.key_change_pending {
             let label = match person.verified_at {
                 Some(at) => s.text_with("verification.verified_on", &[("day", &s.day_phrase(at, now))]),
                 None => s.text("verification.verified"),
             };
-            return json!({"state": "verified", "label": label, "body": null, "comparison_code": null, "action": null});
+            // Still there for the friend who compares later.
+            let body = number.map(|_| s.text_with("verification.body.verified", who));
+            return view("verified", label, body, number, Value::Null);
+        }
+        let label = s.text("verification.unverified");
+        if friend {
+            let action = number.map_or(Value::Null, |_| {
+                Value::Object(self.action("mark_verified", s.text("verification.codes_match"), "primary"))
+            });
+            let body = if number.is_some() { "verification.body.friend" } else { "verification.body.none" };
+            return view("unverified", label, Some(s.text_with(body, who)), number, action);
+        }
+        if !matches!(person.relation, Relation::IncomingRequest | Relation::OutgoingRequest) {
+            return view("unverified", label, None, None, Value::Null);
         }
         let live = matches!(self.shown_route(person), ShownRoute::Local | ShownRoute::Online);
         let code = person.comparison_code.as_deref().filter(|c| live && c.encode_utf16().count() == 6);
-        let action = match code {
-            Some(_) if person.relation == Relation::Friend => {
-                Value::Object(self.action("mark_verified", s.text("verification.codes_match"), "primary"))
-            }
-            _ => Value::Null,
-        };
         let body = if code.is_some() { "verification.body.compare" } else { "verification.body.later" };
-        json!({
-            "state": "unverified",
-            "label": s.text("verification.unverified"),
-            "body": s.text_with(body, &[("first", &first)]),
-            "comparison_code": code.map(|c| s.grouped_comparison_code(c)),
-            "action": action,
-        })
+        view("unverified", label, Some(s.text_with(body, who)), code, Value::Null)
     }
 
     /// Delete chat history… for one person, asking first: what goes, where the person stays, the files received, and,
@@ -109,12 +125,14 @@ impl SnapshotBuilder {
         } else {
             Value::Null
         };
+        // Without the new key's code there is nothing to compare: ask them.
+        let by = if friend && person.comparison_number.is_some() { "" } else { ".ask" };
         let key_change = if person.key_change_pending && !blocked {
             json!({
                 "title": s.text_with("key_change.title", who),
-                "body": s.text_with("key_change.body", who),
+                "body": s.text_with(&format!("key_change.body{by}"), who),
                 "actions": [
-                    self.action("accept_key_change", s.text("key_change.accept"), "primary"),
+                    self.action("accept_key_change", s.text(&format!("key_change.accept{by}")), "primary"),
                     self.block_action(&first, s.text_with("action.block", who)),
                 ],
             })
@@ -136,7 +154,8 @@ impl SnapshotBuilder {
                 actions.push(Value::Object(remove));
             }
             let mut block = self.block_action(&first, s.text_with("action.block", who));
-            block.insert("note".into(), json!(s.text_with("details.block_note", who)));
+            let note = if friend { "details.block_note.friend" } else { "details.block_note" };
+            block.insert("note".into(), json!(s.text_with(note, who)));
             actions.push(Value::Object(block));
         }
         let id = person.friends_id.as_deref().filter(|id| !id.is_empty());

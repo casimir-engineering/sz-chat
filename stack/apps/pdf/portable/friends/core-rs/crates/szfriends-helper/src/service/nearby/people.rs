@@ -278,24 +278,4 @@ impl State {
         }
         Ok(json!({}))
     }
-
-    pub(crate) fn mark_verified(&mut self, conversation_id: &str) -> Answer {
-        let person = self.person_for(conversation_id)?;
-        if person.relation != Relation::Friend {
-            return Err(IntentError::new("not_friends"));
-        }
-        let changed = self
-            .store
-            .connection()
-            .execute(
-                "UPDATE friends SET verified = 1, verified_at = ?1 WHERE conversation_id = ?2 AND verified = 0",
-                rusqlite::params![unix_now(), conversation_id],
-            )
-            .unwrap_or(0);
-        if changed > 0 {
-            let _ = self.store.record_event(conversation_id, event::VERIFIED);
-            self.changed();
-        }
-        Ok(json!({}))
-    }
 }
