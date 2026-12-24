@@ -145,7 +145,7 @@ and QR samples. It uses temporary files and leaves the camera closed.
 - Open Settings → Appearance. Day and Night override the system setting. Sunset uses the SZ Launcher sky model and city list, with a time-zone default and manual city picker. Sunset changes the wallpaper through dawn and dusk. Its light and dark threshold matches the launcher. It never reads launcher preferences or requests location. The toolbar toggle chooses Day or Night directly.
 - Adjust message text size, bubble corners and wallpaper pattern in the same screen. The sample uses the active wallpaper and bubble settings. The app retains Telegram easing, spring animations on replies and animated message placement.
 - Tap and hold a chat to pin, archive, mark unread locally or discard a draft. Tap and hold a message to reply, forward, copy or delete it on this phone, or choose **Select** to copy, forward or delete several. **Mute** a chat there or in its contact info, for all your devices. Swipe a bubble left to quote it. Quotes are plain text inside the encrypted message. The receiver cannot prove the quoted author or content. Forwarding requires an explicit destination and confirmation. A photo or video is sent with a small still picture, which the other side sees before the file arrives.
-- The microphone records an AAC voice attachment after a permission prompt. Stop, preview, attach and send separately. A recording stops if the app loses focus. Attachments stay in app-private storage. Physical microphone capture has not been tested.
+- Voice messages work as in Telegram: hold the microphone to record, let go to send, slide left to cancel, slide up to go on without holding. Pause shows the recording to play, trim, delete or continue. The permission is asked for at the first hold. A call, another app or a dark screen ends a recording and keeps it in the draft; it is never sent by itself. Files are AAC-LC in `Voice-….m4a`, 44.1 kHz mono, in app-private storage. The library and older apps know a voice message by that name. The drawings and measures come from Telegram's `ChatActivityEnterView`; `BlobDrawable` and `Stardust` are compiled from its source with two lines changed on the way (see `uiSources`).
 - The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. Opening Nearby can prompt for discovery access.
 
 ## Chat folders and Assistant
@@ -378,7 +378,7 @@ quoted, copied, forwarded and searched. `build.sh` turns the library's part on w
 Choose **New message** → **New group**. Enter a name and invite at least
 two friends. Search, select all matches, or use **Selected** to review your
 choices. Confirm the invitation list before sending. Groups support text up to
-4096 UTF-8 bytes per message. Up to build 42 each person needs their original
+4096 UTF-8 bytes per message. Up to build 43 each person needs their original
 device with no linked devices. From build 44 groups are on all devices of each
 member once every member's app supports it, and the creator can rename a group
 and give it a picture in **Group details**.

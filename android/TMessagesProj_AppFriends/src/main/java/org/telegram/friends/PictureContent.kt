@@ -61,7 +61,8 @@ internal fun isPhotoOrVideo(item: JSONObject) = item.string("media") in setOf("p
 
 /** The picture itself once it is on this phone. Before that, the small one that came with it. */
 internal fun messagePicture(item: JSONObject): MessagePicture? {
-    if (item.string("kind") != "transfer") return null
+    // A Mac sends a picture of a note along with a voice message.
+    if (item.string("kind") != "transfer" || isVoice(item)) return null
     return localPicture(item.optJSONObject("file")?.string("path").orEmpty())
         ?: item.optJSONObject("thumbnail")?.let { MessagePicture(it.string("path"), it.optInt("width"), it.optInt("height")) }
             ?.takeIf { it.path.isNotBlank() || it.width > 0 }

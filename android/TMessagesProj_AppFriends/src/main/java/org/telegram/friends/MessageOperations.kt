@@ -47,7 +47,7 @@ internal fun mediaName(item: JSONObject) = when (item.string("media")) {
     "photo" -> if (item.optBoolean("sticker")) "Sticker" else "Photo"
     "video" -> "Video"
     "voice" -> "Voice message"
-    else -> ""
+    else -> if (isVoice(item)) "Voice message" else ""
 }
 
 // With the Android send.files capability drop_label is only offered for

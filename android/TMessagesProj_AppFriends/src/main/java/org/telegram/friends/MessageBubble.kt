@@ -54,17 +54,13 @@ internal fun QuotedText(text: String, limit: Int = 4, sender: String = "", open:
     }
 }
 
-private fun lengthLabel(ms: Long) = String.format(java.util.Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60)
-
 @Composable
-private fun FileContent(item: JSONObject, pictured: Boolean) {
+private fun FileContent(item: JSONObject, pictured: Boolean, voice: Boolean) {
     // Under its picture, a photo that is here says nothing more.
     val name = mediaName(item)
     val here = item.string("state") in setOf("received", "delivered")
-    if (!pictured) Text(name.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, fontWeight = FontWeight.SemiBold,
+    if (!pictured && !voice) Text(name.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, fontWeight = FontWeight.SemiBold,
         fontSize = LocalAppearance.current.textSize.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-    if (item.string("media") == "voice" && item.optLong("duration_ms") > 0)
-        Text(lengthLabel(item.optLong("duration_ms")).asLabel(), fontSize = 13.sp)
     for (key in listOf("meta_label", "status_label")) {
         val line = item.string(key)
         if (line.isBlank() || key == "meta_label" && (pictured || name.isNotEmpty()) ||
@@ -72,7 +68,7 @@ private fun FileContent(item: JSONObject, pictured: Boolean) {
         Text(line, fontSize = 13.sp)
     }
     item.optJSONObject("progress")?.let { progress ->
-        if (progress.optBoolean("determinate")) {
+        if (!voice && progress.optBoolean("determinate")) {
             LinearProgressIndicator(progress = { progress.optDouble("fraction", 0.0).toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier.width(180.dp).padding(vertical = 6.dp), color = LocalContentColor.current)
         }
@@ -160,6 +156,7 @@ internal fun MessageBubble(
     val answered = quoted?.string("item_id").orEmpty()
     val pictured = picture != null && isPhotoOrVideo(item)
     val card = remember(item) { sharedCard(item) }
+    val voice = remember(item) { isVoice(item) }
     val sticker = picture != null && isSticker(item)
     val words = if (file) item.string("caption") else if (card != null) card.string("caption") else quote?.body ?: item.string("text")
     val translation = item.optJSONObject("translation")
@@ -205,8 +202,9 @@ internal fun MessageBubble(
                     if (file) {
                         if (sticker) StickerContent(picture!!) { menu = hasMenu }
                         else if (picture != null) PictureContent(item, picture, opening?.let { { onAction(it) } }) { menu = hasMenu }
+                        if (voice) VoiceContent(item, outgoing, opening?.takeIf { it.string("action") == "accept_offer" }?.let { { onAction(it) } })
                         // A sticker comes by itself and quickly, so nothing needs saying meanwhile.
-                        if (!sticker || item.optJSONObject("progress") == null) FileContent(item, pictured)
+                        if (!sticker || item.optJSONObject("progress") == null) FileContent(item, pictured, voice)
                         if (read.isNotBlank()) MessageWords(read, links, messageSize, outgoing) { menu = hasMenu }
                     } else {
                         if (read.isNotEmpty()) {
@@ -223,7 +221,7 @@ internal fun MessageBubble(
                     // Keep the main task visible. Destructive choices stay in
                     // the menu and go through the same confirmation logic.
                     val primary = actions.filter { canRunInline(it) &&
-                        !(pictured && it.string("action") in setOf("open", "open_file")) }
+                        !((pictured || voice) && it.string("action") in setOf("open", "open_file")) }
                     if (primary.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             primary.forEach { entry ->

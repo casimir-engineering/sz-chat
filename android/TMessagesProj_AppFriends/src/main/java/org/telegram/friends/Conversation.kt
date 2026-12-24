@@ -96,6 +96,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     val features = remember(data) { data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() }
     val showPerson = LocalShowPerson.current
     val tapCard = rememberCardTaps(id) { error = it }
+    VoiceStops(id)
     fun can(feature: String) = feature in features || !linked && feature == "quote"
     val chosen = remember(picked, data) { data?.entries("items").orEmpty().filter { it.string("item_id") in picked } }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
@@ -368,7 +369,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     if (paused) {
         val first = draft.pending.first()
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(first.body.ifBlank { first.files.firstOrNull()?.name ?: "Pending message" },
+            Text(first.body.ifBlank { first.files.firstOrNull()?.let(::fileLabel) ?: "Pending message" },
                 Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             TextButton(onClick = {
                 draft = draft.accepted(first).recover()
@@ -390,7 +391,9 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     }
     if (features != null && "mention" in features) MentionChoices(id, draft.body) { draft = draft.withBody(it) }
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
-    if (draft.files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val voice = rememberVoiceInput(id, draftState, group == null && (features == null || "voice" in features), enabled && !picking && reading == 0 && !paused,
+        report, ::submit)
+    if (draft.files.isNotEmpty() && !voice.holds) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         draft.files.forEach { file ->
             val shown = if (isPicture(file)) rememberPicture(file.path, 256) else null
             val remove = { draft = draft.withFiles(draft.files - file) }
@@ -400,11 +403,12 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
                 Image(shown, null, Modifier.size(52.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                 Text("×", Modifier.padding(horizontal = 12.dp), color = colors.onSecondaryContainer, fontSize = 22.sp)
             } else InputChip(selected = true, enabled = enabled, onClick = remove,
-                modifier = Modifier.padding(end = 6.dp).semantics { contentDescription = "Remove ${file.name}" },
-                label = { Text(file.name + "  ×") })
+                modifier = Modifier.padding(end = 6.dp).semantics { contentDescription = "Remove ${fileLabel(file)}" },
+                label = { Text(fileLabel(file) + "  ×") })
         }
     }
-    Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+    VoiceRow(voice) { Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).underVoice(voice), verticalAlignment = Alignment.CenterVertically) {
         if (group != null || !attaches) Spacer(Modifier.width(12.dp)) else TelegramButton(R.drawable.input_attach, "Attach files", colors.onSurfaceVariant,
             enabled && !picking) {
             if (!picking) {
@@ -423,11 +427,12 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
         MessageEditor(draftState, state.string("placeholder"), enabled, take = ::take) { editor = it }
-        if (draft.empty && group == null && (features == null || "voice" in features)) VoiceRecorder(enabled && !picking && !sending && !paused,
-            { file -> draft = draft.withFiles(listOf(file)) }, report)
-        else TelegramButton(R.drawable.msg_send, state.string("send_label").ifBlank { "Send" },
-            enabled = enabled && !picking && reading == 0 && !paused && !overLimit && !draft.empty, sendOnRelease = true, onClick = ::submit)
-    }
+        }
+        val sends = enabled && !picking && reading == 0 && !paused && !overLimit && !draft.empty && !voice.busy
+        VoiceOrSend(voice, draft.empty, sends) {
+            TelegramButton(R.drawable.send_plane_24, state.string("send_label").ifBlank { "Send" }, androidx.compose.ui.graphics.Color.White, sends, sendOnRelease = true, onClick = voice::sendDraft)
+        }
+    } }
 }
 
 private fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")

@@ -481,7 +481,7 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (draft != null && row.isNull("waiting")) Row {
                 Text("Draft  ", color = MaterialTheme.colorScheme.error, fontSize = 15.sp)
-                Text(draft.body.ifBlank { draft.files.firstOrNull()?.name ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" }, fontSize = 15.sp,
+                Text(draft.body.ifBlank { draft.files.firstOrNull()?.let(::fileLabel) ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" }, fontSize = 15.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else Text(row.string("subtitle"), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)

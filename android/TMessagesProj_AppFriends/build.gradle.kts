@@ -42,6 +42,15 @@ val uiSources by tasks.registering(Sync::class) {
         include("java/org/telegram/ui/Components/ScaleStateListAnimator.java")
         include("java/org/telegram/ui/Components/EditTextSuggestionsFix.java")
         include("java/org/telegram/ui/Components/CubicBezierInterpolator.java")
+        // The waves and the dust of a voice recording. They only ask Telegram's settings for the screen and for saving power.
+        filesMatching(listOf("**/BlobDrawable.java", "**/Stardust.java")) {
+            filter { line: String -> if (line.startsWith("import org.telegram.messenger.")) "" else line
+                .replace("LiteMode.FLAG_CALLS_ANIMATIONS", "-1").replace("liteFlag >= 0 && !LiteMode.isEnabled(liteFlag)", "false")
+                .replace("AndroidUtilities.dp(16)", "16 * density()").replace("AndroidUtilities.density", "density()")
+                .replace("public class Stardust {", "public class Stardust { private static float density() { return android.content.res.Resources.getSystem().getDisplayMetrics().density; }") }
+        }
+        include("java/org/telegram/ui/Components/BlobDrawable.java", "java/org/telegram/ui/Components/Stardust.java")
+        include("res/drawable/send_plane_24.xml", "res/drawable-*/lock_round_shadow.9.png")
         include("assets/day.attheme", "assets/night.attheme", "res/raw/default_pattern.svg")
         for (icon in listOf("msg_arrow_back", "msg_contacts", "msg_settings", "msg_edit", "msg_search", "msg_go_up", "msg_go_down",
                 "input_attach", "msg_send", "msg_addcontact", "ic_ab_other", "msg_reply_small", "input_reply", "msg_forward",
@@ -75,7 +84,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 42
+        versionCode = 43
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")

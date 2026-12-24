@@ -57,6 +57,8 @@ Android 31 and Mac 33 can send adaptive camera video on a direct Bluetooth conne
 
 On IP links, video can fall to 32 or 48 kbps, pause for speech and return to higher quality without another call. Each direction adapts separately. On Android, software AVC can reach 720p at 24 fps on capable devices. The [two-emulator check](android/TMessagesProj_AppFriends/tools/check-adaptation.py) exercises congestion and recovery with generated camera input. Physical Bluetooth results depend on the devices and radio conditions.
 
+On Android, hold the microphone to record a voice message and let go to send it. Slide left to cancel, or slide up to keep recording without holding. Pause to listen, trim, delete or continue. If a call comes in or you leave the app, the recording waits in the chat until you send or delete it.
+
 ## Chat folders
 
 Open **Folders** in Chats and select multiple conversations. A folder can contain private chats, groups and chats from connected apps, and can have its own picture. The same conversation can appear in several folders. Select **All chats** to clear the filter. Deleting a folder keeps its chats. From Android 41, Mac 42 and iPhone 28, folders are the same on all devices of your profile. The assistant’s undo history stays on this device.
