@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import secrets
+import sqlite3
 import subprocess
 import sys
 import time
@@ -43,8 +44,22 @@ def texts(data):
 bo = Peer(helper, work, "bo")
 bo.ask("set_name", name="Bo Lindgren")
 box = bo.sub("list")
-bo_id = bo.wait(box, lambda d: d.get("footer", {}).get("friends_id"))["footer"]["friends_id"]
-say("Bo is there")
+early = bo.wait(box, lambda d: d.get("footer", {}).get("friends_id"))["footer"]["friends_id"]
+
+
+def reserved(state):
+    base = sqlite3.connect(f"file:{(state / 'friends.sqlite').as_posix()}?mode=ro", uri=True)
+    try:
+        return (base.execute("SELECT friends_id FROM profile WHERE friends_id_state = 1").fetchone() or [None])[0]
+    finally:
+        base.close()
+
+
+until = time.monotonic() + 60
+while not (bo_id := reserved(bo.state)):
+    assert time.monotonic() < until, "the host never confirmed Bo's ID"
+    time.sleep(0.3)
+say("Bo is there; the host kept the ID first shown:", bo_id == early)
 
 sidebar = screen.tree()
 open("shots/tree.txt", "w", encoding="utf-8").write(sidebar)
