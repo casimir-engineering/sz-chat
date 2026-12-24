@@ -21,9 +21,9 @@ From the root of this desktop checkout run
 
 ## Folders and assistants
 
-Choose **Folders** to name a folder, tick direct chats or groups and save. A chat can appear in more than one folder. Deleting a folder preserves the conversations. Right-click a chat to add it to a folder or remove it.
+Choose **Folders** to name a folder, tick direct chats or groups and save. A chat in a folder no longer shows in the main list. It can be in more than one folder. Deleting a folder keeps its chats, and those in no other folder go back to the main list. Right-click a chat to add it to a folder or remove it.
 
-Chats and groups are in one list, the newest first. A folder is a row above it. Scan an app's QR code to connect it. It then has its own tab above the list with all its chats, and the tab goes when you unlink the app. Its chats can also go in any folder, where the app's icon marks them. They open in the same page as any chat, and searching the chats finds them too. A control for something the app can't do, such as reactions, is not there. Friend requests from a linked app are in **Add friends** with the others. Linked chats are never offered to an assistant.
+Chats and groups are in one list, the newest first. A folder is a row in it, with the newest message and the unread count of its chats, and moves with them. Scan an app's QR code to connect it. It then has its own tab above the list with all its chats, and the tab goes when you unlink the app. Its chats can also go in any folder, where the app's icon marks them. They open in the same page as any chat, and searching the chats finds them too. A control for something the app can't do, such as reactions, is not there. Friend requests from a linked app are in **Add friends** with the others. Linked chats are never offered to an assistant.
 
 ## Messages and files
 
@@ -80,6 +80,10 @@ Open **My profile → Settings → Mesh relay** to choose whether to forward SZ 
 Right-click a direct or group message and choose **Info** to see its recorded route and hop count. A forwarded group post shows the final link used by this device. Missing or invalid hop counts appear as **Unknown**. Debug mode starts off; node identities and addresses are not saved or shared by diagnostics.
 
 ## Search
+
+The creator of a group can change its name and picture: open the group, choose **Group details**, then **Rename group** or **Change picture**.
+
+Open your profile and choose **Translation** to read messages from others in your language. It is off at first. On macOS 26 and later, **This Mac** translates on the device and covers every chat; a language that isn't on the Mac yet has a line under the message to download it. With **OpenRouter** you choose the model and enter your own key, which stays in this Mac's keychain until you choose **Forget key**. Nothing is sent until you turn on **Translate this chat** from the translation button at the top of a chat. The line under a translated message shows the original again.
 
 Press Cmd+F in a direct chat or group to search local history. In Chats, press Cmd+K, type a query and press Return to search across chats. Use Return or the arrow keys to move between results. Escape closes the results. Choose **Return to latest** after opening an older message. Direct chat search also covers file names.
 

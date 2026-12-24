@@ -1,10 +1,14 @@
+#include "ChatPreview.h"
 #include "ChatWindowState.h"
 #include "MacUpdate.h"
 #ifdef Q_OS_WIN
 #include "WinApp.h"
 #endif
 
+#include <QtCore/QBuffer>
+#include <QtGui/QPainter>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QListWidget>
 
 using namespace ChatUi;
@@ -87,6 +91,9 @@ void ChatWindow::State::showProfile() {
 	meshButton = control(u"meshSettings"_q, tr("Settings"), [this] { meshSettings(); });
 	meshButton->hide();
 	links->addWidget(meshButton);
+	translationSettingsButton = control(u"translationSettings"_q, tr("Translation"), [this] { translationSettings(); });
+	translationSettingsButton->hide();
+	links->addWidget(translationSettingsButton);
 	info->addLayout(links);
 #ifdef Q_OS_WIN
 	const auto start = settingCheck(info, u"startWithWindows"_q, tr("Open SZ Chat when I sign in to Windows"), WinApp::startsAtSignIn());
@@ -125,13 +132,13 @@ bool eligible(const QJsonObject &row) {
 
 QString consent(bool direct, const QString &creator = {}) {
 	if (direct) {
-		return QObject::tr("Everyone must be friends and accept. The creator can then go offline. One original device per member.");
+		return QObject::tr("Everyone must be friends and accept. The creator can then go offline.");
 	}
 	const auto who = creator.isEmpty()
 		? QObject::tr("Your device forwards messages as friends join. Delivery pauses when you’re offline.")
 		: u"Only %1 needs to be your friend. Their device forwards messages as people join. Delivery pauses when they’re offline."_q.arg(creator);
 	return who + u'\n'
-		+ QObject::tr("Members see who wrote each message. No past messages are shared. One original device per member.");
+		+ QObject::tr("Members see who wrote each message. No past messages are shared.");
 }
 
 }
@@ -150,7 +157,7 @@ void ChatWindow::State::newGroup() {
 	const auto title = new QLineEdit();
 	title->setObjectName(u"groupName"_q);
 	title->setPlaceholderText(tr("Group name"));
-	title->setMaxLength(160);
+	title->setMaxLength(80);
 	box->addWidget(title);
 	const auto direct = new QCheckBox(tr("Direct group"));
 	direct->setChecked(!ownerGroups);
@@ -255,8 +262,8 @@ void ChatWindow::State::renderGroup(QVBoxLayout *inside) {
 		: state == u"waiting" ? tr("Waiting for the creator")
 		: state == u"declined" ? tr("Invitation declined") : tr("Group unavailable");
 	summary->addWidget(label(title, u"title"_q, true));
-	const auto explanation = str(conversation, "unavailable_reason") == u"group_single_device"
-		? tr("Each member must use their original device only.")
+	const auto explanation = str(conversation, "unavailable_reason") == u"group_needs_update"
+		? tr("Works again once everyone has updated SZ Chat.")
 		: consent(direct, owner ? QString() : str(conversation, "creator_name"));
 	summary->addWidget(label(explanation, u"meta"_q, true));
 	if (state == u"invited") {
@@ -284,6 +291,79 @@ void ChatWindow::State::renderGroup(QVBoxLayout *inside) {
 	inside->addWidget(row, 0, Qt::AlignVCenter);
 }
 
+// The name and picture, for who may change them.
+void ChatWindow::State::groupChanges(QDialog *popup, QVBoxLayout *box) {
+	const auto offered = conversation[u"features"].toArray();
+	const auto key = id;
+	const auto change = [=, this](const QString &field, const QJsonValue &value, std::function<void()> done) {
+		send(u"change_group"_q, {{ u"group_id"_q, key }, { field, value }}, [=, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject) {
+			if (ok && guard) done();
+		});
+	};
+	if (!changesGroups) return;
+	const auto row = new QHBoxLayout();
+	box->addLayout(row);
+	if (offered.contains(u"rename"_q)) {
+		const auto editing = new QWidget();
+		const auto line = new QHBoxLayout(editing);
+		line->setContentsMargins(0, 0, 0, 0);
+		const auto name = new QLineEdit();
+		name->setObjectName(u"newGroupName"_q);
+		name->setPlaceholderText(tr("Group name"));
+		name->setAccessibleName(tr("Group name"));
+		name->setMaxLength(80);
+		line->addWidget(name, 1);
+		const auto save = control(u"saveGroupName"_q, tr("Save"), [=, this] {
+			const auto said = name->text().trimmed();
+			if (said.isEmpty()) return;
+			if (said == title->text()) return editing->hide();
+			change(u"title"_q, said, [=] {
+				popup->setWindowTitle(said);
+				editing->hide();
+			});
+		}, true);
+		connect(name, &QLineEdit::textChanged, save, [=] { save->setEnabled(!name->text().trimmed().isEmpty()); });
+		connect(name, &QLineEdit::returnPressed, save, &QPushButton::click);
+		line->addWidget(save);
+		editing->hide();
+		box->addWidget(editing);
+		row->addWidget(control(u"renameGroup"_q, tr("Rename group"), [=, this] {
+			editing->setVisible(editing->isHidden());
+			name->setText(title->text());
+			name->selectAll();
+			name->setFocus();
+		}));
+	}
+	if (offered.contains(u"picture"_q)) {
+		const auto remove = button(tr("Remove picture"), u"removeGroupPicture"_q);
+		row->addWidget(control(u"groupPicture"_q, tr("Change picture"), [=, this] {
+			const auto file = QFileDialog::getOpenFileName(popup, tr("Change picture"), {},
+				tr("Pictures") + u" (*.png *.jpg *.jpeg *.heic *.webp)"_q);
+			if (file.isEmpty()) return;
+			// A photo from a camera is larger than a group’s picture may be. Both sides stay above what is shown.
+			auto photo = QByteArray();
+			auto buffer = QBuffer(&photo);
+			buffer.open(QBuffer::WriteOnly);
+			const auto picked = ChatPreview::chosen(file, 1024);
+			if (picked.isNull()) return notify(tr("Couldn’t open this picture. Choose another one."));
+			auto flat = QImage(picked.size(), QImage::Format_RGB32);
+			flat.fill(Qt::white);
+			QPainter(&flat).drawImage(flat.rect(), picked);
+			flat.save(&buffer, "JPG", 92);
+			change(u"picture"_q, QJsonObject{
+				{ u"kind"_q, u"image"_q },
+				{ u"data_base64"_q, QString::fromLatin1(photo.toBase64()) }
+			}, [=] { remove->show(); });
+		}));
+		connect(remove, &QPushButton::clicked, popup, [=] {
+			change(u"picture"_q, QJsonObject{ { u"kind"_q, u"none"_q } }, [=] { remove->hide(); });
+		});
+		row->addWidget(remove);
+		remove->setVisible(str(obj(conversation, "avatar"), "kind") == u"image");
+	}
+	row->addStretch();
+}
+
 void ChatWindow::State::groupInfo() {
 	if (linkedChat()) return chatMembers();
 	if (!grouped || dialog || conversation.isEmpty()) return;
@@ -298,6 +378,7 @@ void ChatWindow::State::groupInfo() {
 		&& !flag(conversation, "is_creator");
 	box->addWidget(label(guest ? tr("Only you and the creator are shown.")
 		: subtitle->text(), u"section"_q, true));
+	groupChanges(popup, box);
 	const auto roster = new QListWidget();
 	box->addWidget(roster, 1);
 	const auto profile = [this](QListWidgetItem *item) {

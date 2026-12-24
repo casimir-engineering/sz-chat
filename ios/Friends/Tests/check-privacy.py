@@ -99,7 +99,7 @@ assert "self.callID == callID" in Path("Sources/BroadcastHost.swift").read_text(
 assert "AES.GCM.seal" in Path("Sources/BroadcastWire.swift").read_text()
 assert "if !managed {" in Path("Sources/CallAudio.swift").read_text()
 assert "AVAudioApplication.requestRecordPermission" in calls
-assert "AVAudioApplication.requestRecordPermission" in Path("Sources/VoiceNote.swift").read_text()
+assert "AVAudioApplication.requestRecordPermission" in Path("Sources/VoiceInput.swift").read_text()
 assert "next.state != .active || next.allowed" in calls
 assert "authorized?.person == next.conversation, authorized?.id == next.id" in calls
 assert "AVAudioRecorder" not in Path("Sources/CallAudio.swift").read_text()

@@ -153,8 +153,10 @@ and QR samples. It uses temporary files and leaves the camera closed.
 Hold a conversation, tap more friends or groups, then choose **Add to folder**.
 **Settings → Chat folders** lets you rename, reorder and delete folders and give them
 a picture. With a helper that sends `folders_revision` they are the same on all of the
-person's devices. Deleting a folder keeps its chats. Folders are rows at the top of
-Chats, each with its unread count. Tap one to see its chats. A chat can appear in more than one.
+person's devices. Deleting a folder keeps its chats. A folder is a row in
+Chats with its newest message and its unread count, sorted by time like a chat. Tap it
+to see its chats. From build 44 a chat in a folder shows there only, and a search still
+finds it. A chat can be in more than one folder.
 
 Open **New message → Assistant** or select chats and tap **Ask Assistant**.
 Tap **Choose agent** to create, rename, switch or delete an agent. Each agent has

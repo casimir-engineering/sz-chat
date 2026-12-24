@@ -128,10 +128,11 @@ void ChatWindow::State::buildAddPage() {
 	adding.id->setObjectName(u"ownId"_q);
 	adding.id->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	mine->addWidget(adding.id, 1);
-	mine->addWidget(control(u"copyOwnId"_q, tr("Copy"), [this] {
+	adding.copy = control(u"copyOwnId"_q, tr("Copy"), [this] {
 		QApplication::clipboard()->setText(adding.id->text());
 		notify(tr("Friends ID copied"));
-	}));
+	});
+	mine->addWidget(adding.copy);
 	box->addLayout(mine);
 	adding.note = label({}, u"meta"_q, true);
 	adding.note->setObjectName(u"ownIdNote"_q);
@@ -166,7 +167,8 @@ void ChatWindow::State::addFriends(const QString &person) {
 	if (!adding.open) {
 		closeConversation();
 		adding.filter->clear();
-		showOwnId({ { u"friends_id"_q, account } });
+		showOwnId(idReady() ? QJsonObject{ { u"friends_id"_q, account } }
+			: QJsonObject{ { u"state"_q, u"setting_up"_q }, { u"note"_q, str(obj(inbox, "footer"), "id_label") } });
 		adding.open = true;
 		pages->setCurrentWidget(adding.page);
 		send(u"activate"_q, {});
@@ -181,7 +183,10 @@ void ChatWindow::State::addFriends(const QString &person) {
 }
 
 void ChatWindow::State::showOwnId(const QJsonObject &info) {
-	adding.id->setText(str(info, "friends_id"));
+	const auto ready = str(info, "state") != u"setting_up";
+	adding.id->setText(ready ? str(info, "friends_id") : QString());
+	adding.id->setVisible(ready);
+	adding.copy->setVisible(ready);
 	adding.note->setText(str(info, "note"));
 	adding.note->setVisible(!adding.note->text().isEmpty());
 }

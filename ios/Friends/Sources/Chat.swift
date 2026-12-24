@@ -60,7 +60,14 @@ struct Chat: View {
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     private var draft: Draft { core.local.drafts[id] ?? Draft() }
+
+    init(id: String, initialMessage: String? = nil) {
+        self.id = id
+        self.initialMessage = initialMessage
+        _voice = StateObject(wrappedValue:VoiceInput(id))
+    }
 
     private func revise(body: String? = nil, quote: String? = nil, of item: String? = nil) {
         let value = Draft(body: body ?? draft.body, quote: quote ?? draft.quote, quoteID: quote == nil ? draft.quoteID : item)
@@ -70,7 +77,7 @@ struct Chat: View {
     @State private var photos = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var pending: PendingBatch?
-    @State private var voice = false
+    @StateObject private var voice: VoiceInput
     @State private var importing = false
     @State private var pasted: [PastedPicture] = []
     @State private var sending = false
@@ -188,7 +195,6 @@ struct Chat: View {
             } else { PendingBatchSheet(batch:batch,conversation:id) }
         }
         .coveredSheet(item: $info) { MessageInfoSheet(request: $0) }
-        .coveredSheet(isPresented:$voice) { VoiceNote(conversation:id) }
         .coveredSheet(isPresented:$members) {
             if group == nil { ChatMembersSheet(id:id,members:roster,message:write) } else { GroupMembers(message:write) }
         }
@@ -239,7 +245,7 @@ struct Chat: View {
             if !chat.isEmpty && chat != id { core.alertDestination.send(chat) }
         }
         .onAppear { core.open(id, at: initialMessage, by: screen) }
-        .onDisappear { seen.reading = nil; core.close(id, by: screen) }
+        .onDisappear { seen.reading = nil; core.close(id, by: screen); voice.keep(); VoicePlayer.shared.stop() }
     }
 
     /// Messages counted as new while this chat is on screen, such as those written before a request was accepted.
@@ -551,7 +557,12 @@ struct Chat: View {
             entry(features)
         }
         .padding(8).background(.bar)
-        .onChange(of:core.folderAccount,initial:true) { _,account in pasted = PastedPicture.all(id,account:account) }
+        .onChange(of:core.folderAccount,initial:true) { _,account in
+            pasted = PastedPicture.all(id,account:account)
+            voice.load(account)
+        }
+        // One field, one thing at a time.
+        .onChange(of:editing != nil) { _,active in if active { voice.keep() } }
         .onChange(of:features.mention && MentionStrip.term(draft.body) != nil,initial:true) { _,naming in
             if naming { roster.load(id,core:core,all:true) }
         }
@@ -564,7 +575,8 @@ struct Chat: View {
     }
 
     private func entry(_ features: ChatFeatures) -> some View {
-        HStack(alignment: .bottom) {
+        let speaking = editing == nil && (voice.recording || features.voice && voice.stage == .kept)
+        return HStack(alignment: .bottom) {
             if features.attach && editing == nil {
                 if importing { ProgressView().padding(6) }
                 else {
@@ -576,18 +588,51 @@ struct Chat: View {
                         }
                         if features.file { Button { choosingFiles = true } label: { Label("Files", systemImage:"doc").shown() } }
                     } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
-                    .accessibilityLabel("Attach media or files")
+                    .accessibilityLabel("Attach media or files").opacity(speaking ? 0 : 1)
                 }
             }
             ChatMessageField(text: Binding(get: { editing?.text ?? draft.body }, set: {
                 if editing == nil { revise(body: $0) } else { editing?.text = $0 }
             }), focused: $focused, paste: features.photo && editing == nil ? paste : nil)
+                // It stays there with its keyboard while a voice message is recorded over it.
+                .opacity(speaking ? 0 : 1).accessibilityHidden(speaking)
             if editing != nil { editButton }
-            else if features.voice && draft.body.isEmpty && draft.quote.isEmpty && pasted.isEmpty {
-                Button { focused = false; voice = true } label: { Image(systemName:"mic.fill").shown().font(.title2).padding(6) }
-                    .accessibilityLabel("Record voice message")
+            else if speaking && !voice.recording {
+                SendButton { followingLatest = true; latestRequest += 1; voice.send() }.frame(width:40,height:40)
+            } else if voice.recording || features.voice && draft.body.isEmpty && draft.quote.isEmpty && pasted.isEmpty {
+                VoiceMicButton(voice:voice)
             } else { sendButton }
         }
+        .overlay(alignment:.bottom) { if speaking { VoiceRow(voice:voice,chat:id).padding(.trailing,48) } }
+        .overlay(alignment:.bottomTrailing) {
+            ZStack {
+                if voice.recording {
+                    VoiceKnob(voice:voice).transition(reduced ? .opacity : .scale(scale:0.2).combined(with:.opacity))
+                } else if speaking {
+                    Button { voice.goOn() } label: {
+                        Image(systemName:"mic.fill").shown().font(.system(size:18)).frame(width:40,height:40)
+                            .background(.regularMaterial,in:Circle()).overlay(Circle().stroke(.separator,lineWidth:0.5)).contentShape(Circle())
+                    }.buttonStyle(.plain).foregroundStyle(.tint).accessibilityLabel("Continue recording").offset(y:-56)
+                }
+            }.frame(width:40,height:40).allowsHitTesting(speaking)
+        }
+        .overlay(alignment:.topTrailing) {
+            if voice.hint {
+                Words("Hold to record audio").font(.subheadline).foregroundStyle(.white).fixedSize()
+                    .padding(.horizontal,12).padding(.vertical,8).background(.black.opacity(0.75),in:Capsule())
+                    .offset(y:-52).transition(.opacity).allowsHitTesting(false)
+            }
+        }
+        .animation(reduced ? nil : voice.recording ? .spring(response:0.5,dampingFraction:0.55) : .easeOut(duration:0.18),value:voice.stage)
+        .animation(.easeInOut(duration:0.2),value:voice.hint)
+        .alert(Text(verbatim:ScreenCover.own("Microphone is off")),isPresented:$voice.off) {
+            Button(words:"Open Settings") { if let settings = URL(string:UIApplication.openSettingsURLString) { openURL(settings) } }
+            Button(words:"Not now",role:.cancel) {}
+        } message: { Words("To record voice messages, allow the microphone for SZ Chat in Settings.") }
+        .alert(Text(verbatim:ScreenCover.own("Trim to selected range?")),isPresented:$voice.asksToCut) {
+            Button(words:"Record") { voice.cutAndGoOn() }
+            Button(words:"Cancel",role:.cancel) {}
+        } message: { Words("Audio outside that range will be discarded, and recording will start immediately.") }
         .disabled(!core.chat.object("composer").flag("enabled"))
         .onChange(of: core.notice) { _, value in if value != nil { sending = false } }
         .onChange(of: core.ready) { _, value in if !value { sending = false } }

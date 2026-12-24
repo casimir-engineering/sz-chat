@@ -638,7 +638,7 @@ void ChatWindow::State::submitAssistantPrompt() {
 		controls.append(QJsonObject{{u"id"_q, id}, {u"description"_q, description}});
 	};
 	registerControl(u"settings"_q, tr("Open the local profile and settings screen. Does not change a setting."));
-	registerControl(u"chats"_q, tr("Show all chats and groups in the local chat list."));
+	registerControl(u"chats"_q, tr("Show the main chat list. Chats in a folder show in their folder."));
 	registerControl(u"add_friends"_q, tr("Open the local Add friends screen. Does not send a request."));
 	registerControl(u"calls"_q, tr("Request a voice call to one selected direct chat. The app asks for confirmation before dialing."));
 	registerControl(u"search"_q, tr("Fill the local chat search field with your search terms; does not submit the search."));

@@ -1,4 +1,5 @@
 #include "FriendsClient.h"
+#include "ChatTranslator.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -131,7 +132,8 @@ bool ourChild(qintptr descriptor, qint64 pid) {
 QJsonObject hello(bool calls) {
 	auto caps = QJsonArray{ "drop.files", "list.menu", "nearby.found",
 		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups", "groups.search", "mesh.relay",
-		"feedback.v1", "chats.linked" };
+		"feedback.v1", "chats.linked", "translate.v1" };
+	if (ChatTranslator::offered()) caps.append("translate.device");
 #if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
 	caps.append("szchat.updates");
 	caps.append("szchat.notifications");

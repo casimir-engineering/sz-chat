@@ -1,5 +1,7 @@
 #include "ChatWindowState.h"
 
+#include <QtCore/QDateTime>
+#include <QtCore/QLocale>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QMenu>
@@ -22,13 +24,25 @@ QJsonArray array(const QStringList &items) {
 	for (const auto &item : items) result.append(item);
 	return result;
 }
+
+// As the other rows of the list say it. Groups come without a label.
+QString timeLabel(qint64 moment) {
+	const auto when = QDateTime::fromMSecsSinceEpoch(moment);
+	const auto days = when.date().daysTo(QDate::currentDate());
+	const auto english = QLocale::c();
+	return !days ? when.toString(u"HH:mm"_q)
+		: days == 1 ? QObject::tr("Yesterday")
+		: (days > 1 && days < 7) ? english.toString(when.date(), u"dddd"_q)
+		: english.toString(when.date(), u"d MMM"_q);
+}
 }
 
 void ChatWindow::State::loadFolders() {
 	if (!online || !supportsFolders) return;
 	const auto request = host->send(u"chat_folders"_q);
 	callbacks.insert(request, [this](bool ok, QJsonObject result) {
-		if (!ok) return;
+		foldersKnown = true;
+		if (!ok) return refreshList();
 		folderState = result;
 		folderRevision = result[u"revision"_q].toInt();
 		if (!currentFolder.isEmpty() && sourceApp().isEmpty() && folder(currentFolder).isEmpty()) currentFolder.clear();
@@ -43,10 +57,11 @@ QJsonObject ChatWindow::State::folder(const QString &id) const {
 	return {};
 }
 
-// All folders above the chats, or the way back out of the open one.
-void ChatWindow::State::renderFolders(const QString &query) {
+// The way back out of the open folder, or a row for each one. A row stands for the folder’s chats, which aren’t in the
+// main list themselves: the newest message among them, its time and what is unread.
+void ChatWindow::State::renderFolders(const QString &query, const std::function<void(QWidget*, qint64)> &place) {
 	if (!currentFolder.isEmpty()) {
-		const auto back = folderRow(u"closeFolder"_q, str(folder(currentFolder), "name"), 0, true, palette);
+		const auto back = folderRow(u"closeFolder"_q, str(folder(currentFolder), "name"), palette);
 		connect(back, &QAbstractButton::clicked, this, [this] { chooseFolder(); });
 		rows->addWidget(back);
 		return;
@@ -54,16 +69,31 @@ void ChatWindow::State::renderFolders(const QString &query) {
 	for (const auto value : folderState[u"folders"_q].toArray()) {
 		const auto data = value.toObject();
 		const auto key = str(data, "id");
-		const auto name = str(data, "name");
-		if (key.isEmpty() || !name.contains(query, Qt::CaseInsensitive)) continue;
-		auto unread = 0;
+		auto view = ChatRow{ .key = u"folder-"_q + key, .title = str(data, "name") };
+		if (key.isEmpty() || !view.title.contains(query, Qt::CaseInsensitive)) continue;
+		view.folder = view.quiet = true;
+		auto newest = qint64();
 		for (const auto &ref : chatIds(data)) {
 			const auto chat = row(ref);
-			if (!muted(ref)) unread += std::max(chat[u"unread_count"].toInt(), int(flag(chat, "unread")));
+			const auto isGroup = ref.startsWith(u"group:"_q);
+			if (chat.isEmpty() || (!isGroup && carrier(ref))) continue;
+			const auto unread = std::max(chat[u"unread_count"].toInt(), int(flag(chat, "unread")));
+			view.count += unread;
+			if (unread && !muted(ref)) view.quiet = false;
+			const auto moment = isGroup ? qint64(chat[u"updated_at"].toDouble() * 1000) : chat[u"timestamp_ms"].toInteger();
+			const auto text = str(chat, isGroup ? "preview" : "subtitle");
+			if (text.isEmpty() || moment <= newest) continue;
+			newest = moment;
+			// A friend’s own message already starts with their first name.
+			const auto title = str(chat, "title");
+			const auto said = text.left(std::max(text.indexOf(u": "_q), qsizetype()));
+			const auto named = !isGroup && !said.isEmpty() && (title == said || title.startsWith(said + u' '));
+			view.detail = named ? text : tr("%1: %2").arg(title, text);
+			view.time = isGroup ? timeLabel(moment) : str(chat, "time_label");
 		}
-		const auto line = folderRow(u"folder-"_q + key, name, unread, false, palette);
+		const auto line = rowButton(view, palette);
 		connect(line, &QAbstractButton::clicked, this, [=, this] { chooseFolder(key); });
-		rows->addWidget(line);
+		place(line, newest);
 	}
 }
 
@@ -203,6 +233,7 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 		item->setCheckState(Qt::Unchecked);
 	}
 	box->addWidget(chats, 1);
+	box->addWidget(label(tr("Chats in a folder no longer show in the main list."), u"meta"_q, true));
 	ListSearch::above(chats, box, tr("Find chats"));
 	const auto footer = new QHBoxLayout();
 	const auto undo = control(u"undoAssistantFolders"_q,
@@ -230,7 +261,7 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 	const auto remove = control(u"deleteFolder"_q, tr("Delete folder"), [=, this] {
 		const auto id = folder->currentData().toString();
 		if (id.isEmpty() || !confirm(tr("Delete this folder?"),
-			tr("Chats will stay in your list."), tr("Delete folder"))) return;
+			tr("Its chats stay. They show in the main list again, unless they’re in another folder."), tr("Delete folder"))) return;
 		const auto request = host->send(u"chat_folders_apply"_q, {
 			{ u"revision"_q, folderRevision }, { u"agent"_q, false },
 			{ u"actions"_q, QJsonArray{QJsonObject{{u"op"_q, u"delete"_q}, {u"folder_id"_q, id}}} }

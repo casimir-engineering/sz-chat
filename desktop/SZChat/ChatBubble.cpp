@@ -53,6 +53,12 @@ Quote quoted(const QJsonObject &item) {
 	return result;
 }
 
+QString translated(const QJsonObject &item) {
+	const auto state = obj(item, "translation");
+	if (str(state, "state") != u"ready") return {};
+	return quoted({ { u"text"_q, str(state, "text") } }).body;
+}
+
 QString filePath(const QJsonObject &item) {
 	const auto path = str(obj(item, "file"), "path");
 	if (!path.isEmpty()) return path;
@@ -469,6 +475,54 @@ QLabel *notice(const QString &text, int limit) {
 	return result;
 }
 
+namespace {
+
+// Below the words: where the translation comes from, or why there is none and what helps.
+void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &options, const QString &beside) {
+	const auto data = obj(item, "translation");
+	const auto state = str(data, "state");
+	const auto from = spokenLanguage(str(data, "from"));
+	auto text = QString();
+	auto command = QString();
+	if (state == u"ready") {
+		if (!beside.isEmpty()) {
+			// Something of the original is missing in it, so both are there to compare.
+			text = QObject::tr("Translated automatically from %1").arg(from);
+			column->addWidget(new MessageText(beside));
+		} else {
+			text = options.original ? QObject::tr("Show translation")
+				: QObject::tr("Translated automatically from %1 · Show original").arg(from);
+			command = u"switch_translation"_q;
+		}
+	} else if (state == u"failed") {
+		const auto reason = str(data, "reason");
+		if (reason == u"credit") {
+			text = QObject::tr("Your OpenRouter credit is used up");
+		} else if (reason == u"day") {
+			text = QObject::tr("No more translations today");
+		} else if (reason == u"month") {
+			text = QObject::tr("No more translations this month");
+		} else {
+			text = reason == u"key" && options.keyless ? QObject::tr("Add your OpenRouter key to translate · Settings")
+				: reason == u"key" ? QObject::tr("OpenRouter doesn’t accept your key · Settings")
+				: reason == u"language" ? QObject::tr("Not translated · Download %1").arg(from)
+				: QObject::tr("Not translated · Try again");
+			command = u"translate_again"_q;
+		}
+	}
+	if (text.isEmpty()) return;
+	const auto line = label(text, u"meta"_q, true);
+	line->setObjectName(u"translationLine"_q);
+	column->addWidget(line);
+	if (command.isEmpty()) return;
+	line->setFocusPolicy(Qt::TabFocus);
+	tappable(line, [] { return true; }, [=, action = options.action, guard = QPointer<QWidget>(line)] {
+		if (guard) action(command, {});
+	});
+}
+
+}
+
 QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto root = new MessageLine();
 	const auto line = new QHBoxLayout(root);
@@ -564,8 +618,12 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	}
 	const auto shared = obj(item, "card");
 	const auto words = shared.isEmpty() ? quote.body : str(shared, "caption");
-	const auto body = words.isEmpty() ? nullptr : new MessageText(words);
+	const auto meaning = translated(item);
+	const auto doubtful = flag(obj(item, "translation"), "uncertain");
+	const auto switched = !meaning.isEmpty() && !doubtful && !options.original;
+	const auto body = words.isEmpty() ? nullptr : new MessageText(switched ? meaning : words);
 	if (body) column->addWidget(body);
+	if (body && !options.picking) addTranslation(column, item, options, doubtful ? meaning : QString());
 	if (!shared.isEmpty()) {
 		column->addWidget(sharedCard(item, std::min(limit - 2 * st::radius, st::sideWidth), [=](QString command) { action(command, {}); }));
 	}
@@ -632,6 +690,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			})->setObjectName(u"copyLinkAction"_q);
 		}
 		if (text) add(QObject::tr("Copy"), u"copy"_q);
+		if (!meaning.isEmpty()) add(QObject::tr("Copy translation"), u"copy_translation"_q);
 		else if (image && !path.isEmpty()) add(QObject::tr("Copy picture"), u"copy"_q);
 		if (options.forward && (text || !path.isEmpty())) add(QObject::tr("Forward…"), u"forward"_q);
 		if (!path.isEmpty()) {

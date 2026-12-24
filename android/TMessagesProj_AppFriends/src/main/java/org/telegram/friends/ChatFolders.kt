@@ -91,7 +91,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
     var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it) }) }
     fun cancel() { if (initial != null) back() else edit = null }
     BackHandler(edit != null) { cancel() }
-    AnimatedContent(edit, label = "Folder editor") { editing ->
+    AnimatedContent(edit, transitionSpec = { screenChange(back = targetState == null) }, label = "Folder editor") { editing ->
         if (editing != null) EditFolder(store, editing, directory, plugins, shared, ::cancel) { saved ->
             if (initial != null) {
                 store.tab = saved?.id
@@ -256,11 +256,13 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
             else -> store.failure
         }
         error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+        Text("Chats in a folder no longer show in the main list.", Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Clearing the selection must not drop conversations that aren't listed now.
         val unseen = edit.selected.filterNotTo(linkedSetOf(), plugins::shows)
         ChatPicker(directory, chats, Modifier.weight(1f), !store.busy) { chats = it + unseen }
     }
-    if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = { Text("All chats will stay in your inbox.") },
+    if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = { Text("Its chats stay. They show in the main list again, unless they’re in another folder.") },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         confirmButton = { TextButton(enabled = !store.busy, onClick = {
             deleting = false

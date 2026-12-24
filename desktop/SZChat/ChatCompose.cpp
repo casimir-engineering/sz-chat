@@ -351,20 +351,38 @@ bool ChatWindow::State::addFiles(const QStringList &files) {
 // Without the last step it only says whether these can be sent in this chat.
 bool ChatWindow::State::takeFiles(const QMimeData *data, bool commit) {
 	const auto draft = drafts.value(draftKey);
-	if (!attach->isVisibleTo(writer) || !composerBar->isVisible() || draft.sending) return false;
+	if (!composerBar->isVisible() || draft.sending) return false;
+	const auto open = attach->isVisibleTo(writer);
 	const auto files = localFiles(data);
+	const auto refuse = [&] {
+		notify(!draft.editing.isEmpty() ? tr("You can’t add files while you edit a message.")
+			: !open ? tr("You can’t send pictures or files in this chat.")
+			: tr("You can only send pictures here, not other files."));
+		return true;
+	};
 	if (!files.isEmpty()) {
-		const auto fits = std::any_of(files.cbegin(), files.cend(), [&](const QString &path) {
-			return QFileInfo(path).isFile() && (can("file") || pictureFile(path));
+		const auto fits = std::count_if(files.cbegin(), files.cend(), [&](const QString &path) {
+			return open && QFileInfo(path).isFile() && (can("file") || pictureFile(path));
 		});
-		if (!commit) return fits;
-		return fits && addFiles(files);
+		if (!commit) return fits > 0;
+		const auto folders = std::any_of(files.cbegin(), files.cend(), [](const QString &path) { return QFileInfo(path).isDir(); });
+		if (!fits && open && folders) {
+			notify(tr("Folders can’t be sent. Compress the folder first."));
+			return true;
+		}
+		if (!fits) return refuse();
+		addFiles(files);
+		if (fits < files.size()) {
+			notify(folders ? tr("Folders can’t be sent. Compress them first.") : tr("You can only send pictures here. The other files were left out."));
+		}
+		return true;
 	}
 	// A picture copied in a browser may bring its address along. Words win over their picture.
 	const auto words = data->text().trimmed();
 	const auto address = data->urls().size() == 1 && data->urls().front() == QUrl(words);
 	if (!data->hasImage() || (!words.isEmpty() && !address)) return false;
-	if (!commit) return true;
+	if (!commit) return open;
+	if (!open) return refuse();
 	const auto path = keepPicture(qvariant_cast<QImage>(data->imageData()));
 	if (path.isEmpty()) {
 		notify(tr("Couldn’t add this picture."));

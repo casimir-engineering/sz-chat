@@ -345,6 +345,10 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	dial->hide();
 	connect(dial, &QPushButton::clicked, this, &State::beginCall);
 	top->addWidget(dial);
+	translateButton = iconButton(u"translate"_q, tr("Translation"), u"translate"_q);
+	translateButton->hide();
+	connect(translateButton, &QPushButton::clicked, this, &State::translationMenu);
+	top->addWidget(translateButton);
 	members = iconButton(u"members"_q, tr("Group details"), u"group"_q);
 	connect(members, &QPushButton::clicked, this, &State::groupInfo);
 	top->addWidget(members);
@@ -362,6 +366,10 @@ void ChatWindow::State::buildBody(QWidget *body) {
 		last = next;
 		if (follow) bar->setValue(next);
 	});
+	connect(bar, &QScrollBar::valueChanged, this, &State::watchVisible);
+	connect(qApp, &QGuiApplication::applicationStateChanged, this, &State::watchVisible);
+	translation.timer.setSingleShot(true);
+	connect(&translation.timer, &QTimer::timeout, this, &State::reportVisible);
 	messages->setContentsMargins(st::margin, st::inset, st::margin, st::inset);
 	messages->setSpacing(st::unit);
 	backdrop->addWidget(history);
@@ -457,6 +465,9 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	if (dialog && (keepDrafts || dialog != linking.sheet)) dialog->reject();
 	linking.busy = false;
 	callbacks.clear();
+	translation.quiet.clear();
+	translation.chat.clear();
+	translation.seen.clear();
 	requested.clear();
 	busy.clear();
 	applyMesh({});
@@ -514,6 +525,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 		plugin.awaited = {};
 	}
 	folderState = {};
+	foldersKnown = false;
 	folderRevision = 0;
 	currentFolder.clear();
 	if (appTabs) updateTabs();
@@ -548,6 +560,9 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	supportsFolders = capabilities.contains(u"chat.folders"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
+	changesGroups = capabilities.contains(u"groups.change"_q);
+	translation.supported = capabilities.contains(u"translate.v1"_q);
+	translationSettingsButton->setVisible(translation.supported);
 	online = true;
 	reconnect.stop();
 	connectedFor.start();
@@ -691,7 +706,8 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		const auto field = obj(data, "name");
 		if (!name->isModified()) name->setText(str(field, "value"));
 		const auto info = obj(data, "id");
-		identity->setText(tr("Friends ID · %1").arg(str(info, "friends_id")));
+		identity->setText(str(info, "state") == u"setting_up" ? str(obj(inbox, "footer"), "id_label")
+			: tr("Friends ID · %1").arg(str(info, "friends_id")));
 		idNote->setText(str(info, "note"));
 		profileAvatar->setPerson(obj(obj(data, "picture"), "avatar"), name->text());
 		renderDevices();
@@ -726,10 +742,11 @@ void ChatWindow::State::onReply(
 	if (!callbacks.contains(key) && key != listToken && key != nearbyToken
 		&& key != groupToken && key != adding.token && key != profileToken && key != settingsToken && key != linking.token && key != chatToken) return;
 	auto done = callbacks.take(key);
-	if (!ok) {
+	const auto quiet = translation.quiet.remove(key);
+	if (!ok && !quiet) {
 		auto message = str(error, "message");
-		if (str(error, "code") == u"group_single_device") {
-			message = tr("Each member must use their original device only.");
+		if (str(error, "code") == u"group_needs_update") {
+			message = tr("Someone in this group needs to update SZ Chat first.");
 		} else if (message.isEmpty() && str(error, "code") == u"not_allowed" && !obj(inbox, "removed").isEmpty()) {
 			message = tr("This Mac was removed from your profile.");
 		}

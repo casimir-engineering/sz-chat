@@ -368,6 +368,7 @@ struct ChatList: View {
                 }) { _ in
                     core.edit { $0.forget(entry.id) }
                     PastedPicture.forget(entry.id,account:core.folderAccount)
+                    VoiceTake.forget(entry.id,account:core.folderAccount)
                 }
             }
             Button("Cancel",role:.cancel) {}

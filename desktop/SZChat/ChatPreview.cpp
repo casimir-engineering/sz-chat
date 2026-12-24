@@ -83,7 +83,7 @@ QByteArray readPrivate(const QString &path, int limit) {
 	if (!saved) folders.removeLast();
 	// The files of a linked chat are one folder deeper, each in its own.
 	const auto own = !folders.isEmpty() && (folders[0] == "received" || folders[0] == "thumbnails");
-	const auto files = (folders.size() == 1 && (own || folders[0] == "Downloads" || folders[0] == "avatars"))
+	const auto files = (folders.size() == 1 && (own || folders[0] == "Downloads" || folders[0] == "avatars" || folders[0] == "pictures"))
 		|| (own && folders[1] == "linked" && folders.size() <= 3);
 	const auto feedback = folders.size() == 3 && folders[0] == "feedback" && folders[1] == "in";
 	if (!files && !feedback && !saved) {

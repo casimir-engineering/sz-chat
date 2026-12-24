@@ -66,4 +66,9 @@ start = code.index("public enum MessageBubbleImageNeighbors")
 end = code.index("func mediaBubbleCornerImage")
 renderer = code.index("public func messageBubbleImage", code.index("public func messageBubbleArguments"))
 stop = code.index("public enum MessageBubbleActionButtonPosition")
+blob = Path("../submodules/AudioBlob/Sources/BlobView.swift").read_text()
+shape = blob[blob.index("    func blob(pointsCount"):blob.index("    override func layout()",blob.index("    func blob(pointsCount"))]
+curve = blob[blob.index("private extension UIBezierPath"):]
+(out / "TelegramBlob.swift").write_text("import UIKit\n\nenum TelegramBlob {\n" + shape.replace("    func blob","    static func blob",1).rstrip()
+                                          + "\n}\n\n" + curve.replace("private extension","extension",1))
 (out / "TelegramBubble.swift").write_text("import UIKit\n" + code[start:end] + code[renderer:stop])

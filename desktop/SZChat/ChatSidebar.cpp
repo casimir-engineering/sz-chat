@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 using namespace ChatUi;
 
@@ -92,12 +93,27 @@ void ChatWindow::State::refreshList() {
 void ChatWindow::State::renderChats() {
 	const auto app = sourceApp();
 	const auto query = search->text().trimmed();
+	// Which chats the main list has isn’t known before the folders are.
+	if (supportsFolders && !foldersKnown && obj(inbox, "removed").isEmpty()) return;
+	struct Line {
+		qint64 moment = 0;
+		QWidget *tile = nullptr;
+		int pin = 0;
+	};
+	QList<Line> lines, folderLines;
+	const auto pins = kept.pins.size();
 	QSet<QString> folderMembers;
-	if (!currentFolder.isEmpty() && app.isEmpty()) {
-		for (const auto &member : folder(currentFolder)[u"chat_ids"_q].toArray()) folderMembers.insert(member.toString());
+	if (app.isEmpty()) {
+		const auto open = currentFolder.isEmpty() ? folderState[u"folders"_q].toArray() : QJsonArray{ folder(currentFolder) };
+		for (const auto value : open) {
+			for (const auto member : value[u"chat_ids"].toArray()) folderMembers.insert(member.toString());
+		}
+		renderFolders(query, [&](QWidget *tile, qint64 moment) { folderLines.append({ moment, tile, int(pins) }); });
 	}
-	if (app.isEmpty()) renderFolders(query);
 	auto count = 0;
+	if (!query.isEmpty()) {
+		for (const auto &line : std::exchange(folderLines, {})) rows->addWidget(line.tile);
+	}
 	if (currentFolder.isEmpty()) {
 		renderChannels(query);
 		for (const auto value : plugin.apps) {
@@ -116,13 +132,6 @@ void ChatWindow::State::renderChats() {
 		setIcon(find, u"search"_q, palette);
 		rows->addWidget(find);
 	}
-	struct Line {
-		qint64 moment = 0;
-		QWidget *tile = nullptr;
-		int pin = 0;
-	};
-	QList<Line> lines;
-	const auto pins = kept.pins.size();
 	// Newest first. The library sorts people already, so one without a time stays below the one before.
 	auto above = std::numeric_limits<qint64>::max();
 	const auto add = [&](QJsonObject summary, bool isGroup) {
@@ -139,7 +148,14 @@ void ChatWindow::State::renderChats() {
 		} else if (linked && query.isEmpty()) {
 			return; // They have their app’s tab. Searching finds them here too.
 		}
+		const auto when = summary.value(isGroup ? u"updated_at"_q : u"timestamp_ms"_q);
+		const auto moment = when.isDouble() || isGroup ? qint64(when.toDouble() * (isGroup ? 1000 : 1)) : above;
+		if (!isGroup) above = moment;
+		++count;
 		const auto invited = isGroup && str(summary, "state") == u"invited";
+		// A chat in a folder shows there. One that still waits for an answer shows here too.
+		if (app.isEmpty() && currentFolder.isEmpty() && query.isEmpty() && folderMembers.contains(ref)
+			&& !invited && !pending(summary)) return;
 		auto detail = str(summary, isGroup ? "preview" : "subtitle");
 		if (invited) detail = tr("Group invitation");
 		if (isGroup && detail.isEmpty()) {
@@ -174,16 +190,13 @@ void ChatWindow::State::renderChats() {
 				chatMenu(ref, tile->mapToGlobal(position));
 			});
 		}
-		const auto when = summary.value(isGroup ? u"updated_at"_q : u"timestamp_ms"_q);
-		const auto moment = when.isDouble() || isGroup ? qint64(when.toDouble() * (isGroup ? 1000 : 1)) : above;
-		if (!isGroup) above = moment;
 		lines.append({ moment, tile, pin < 0 ? int(pins) : int(pin) });
-		++count;
 	};
 	for (const auto value : groupList[u"groups"].toArray()) add(value.toObject(), true);
 	for (const auto value : inbox[u"rows"].toArray()) add(value.toObject(), false);
 	above = std::numeric_limits<qint64>::max();
 	for (const auto value : plugin.rows) add(value.toObject(), false);
+	lines += folderLines;
 	std::stable_sort(lines.begin(), lines.end(), [](const Line &a, const Line &b) {
 		return a.pin != b.pin ? a.pin < b.pin : a.moment > b.moment;
 	});

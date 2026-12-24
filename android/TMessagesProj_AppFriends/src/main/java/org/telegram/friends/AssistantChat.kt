@@ -252,7 +252,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
         confirmButton = { TextButton({ undo = false; commit(null, true) }) { Text("Undo all") } },
         dismissButton = { TextButton({ undo = false }) { Text("Cancel") } })
     BackHandler(context || busy || session.saving) { if (!busy && !session.saving) closePicker() }
-    AnimatedContent(context, label = "Assistant context") { choosing ->
+    AnimatedContent(context, transitionSpec = { screenChange(back = !targetState) }, label = "Assistant context") { choosing ->
         if (choosing && base != null) ContextPicker(session, profile, base, directory, ::closePicker)
         else Column(Modifier.fillMaxSize()) {
             Header(profile.name, status, { if (!busy) back() }) {
