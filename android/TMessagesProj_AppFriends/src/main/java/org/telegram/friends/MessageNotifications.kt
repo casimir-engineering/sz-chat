@@ -49,6 +49,8 @@ private const val CHANNEL = "szchat.messages"
 private const val REVISION = "szchat.revision"
 internal const val NOTICE_HISTORY = "szchat.history"
 private const val INPUT = "text"
+/** Notification.FLAG_LIFETIME_EXTENDED_BY_DIRECT_REPLY, which the SDK does not name. */
+private const val ANSWERED = 0x00010000
 private val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 private fun Context.notifier() = getSystemService(NotificationManager::class.java)
 private fun account() = FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id").orEmpty()
@@ -177,7 +179,7 @@ internal object MessageNotifications : NotificationPresenter {
             if (context.notifier().activeNotifications.none { it.id == CHILD && it.tag == tag }) return@launch
             if (shown.isEmpty()) {
                 revisions.retired(tag)
-                context.notifier().cancel(tag, CHILD)
+                cancelCard(context, tag)
                 updateGroup(context)
             } else if (Notifications.allowed(context)) runCatching { display(context, tag, shown, again = true) }.onFailure {
                 if (BuildConfig.DEBUG) android.util.Log.w("SZChat.Notices", "Unable to redraw notification")
@@ -185,12 +187,39 @@ internal object MessageNotifications : NotificationPresenter {
         }
     }
 
+    // Since Android 15 a card that was answered stays, whatever its app cancels, until the app has posted it once more.
+    @SuppressLint("MissingPermission")
+    private fun cancelCard(context: Context, tag: String, answer: String? = null): Job? {
+        val manager = context.notifier()
+        fun card() = manager.activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag }?.notification
+        val old = card()
+        if (Build.VERSION.SDK_INT < 35 || old == null || old.flags and ANSWERED == 0 || !Notifications.allowed(context)) {
+            manager.cancel(tag, CHILD)
+            return null
+        }
+        val again = Notification.Builder.recoverBuilder(context, old).setOnlyAlertOnce(true)
+            // While the person still looks at it, their answer stays under the message.
+            .apply { if (answer != null) setRemoteInputHistory(arrayOf(answer)) }.build()
+        // A message that came meanwhile has a card of its own.
+        fun shown() = card()?.extras?.getString(REVISION) == old.extras.getString(REVISION)
+        return tasks.launch {
+            repeat(4) {
+                if (!shown()) return@launch
+                manager.notify(tag, CHILD, again)
+                // Posting takes a moment, and Android names a card that only waits for it like one that is there.
+                delay(250)
+                if (!shown()) return@launch
+                manager.cancel(tag, CHILD)
+                delay(150)
+            }
+        }
+    }
+
     private fun remove(context: Context, tag: String) {
         pending.remove(tag)
         revisions.retired(tag)
-        val manager = context.notifier()
-        manager.cancel(tag, CHILD)
-        manager.cancel(tag, IncomingNotifications.MISSED_ID)
+        cancelCard(context, tag)
+        context.notifier().cancel(tag, IncomingNotifications.MISSED_ID)
         updateGroup(context)
     }
 
@@ -396,9 +425,11 @@ internal object MessageNotifications : NotificationPresenter {
             // Read the immutable displayed revision, never a newer group-list
             // snapshot or user-supplied extras from a mutable reply intent.
             val through = current()?.extras?.getString(NOTICE_HISTORY)?.let { groupNoticeHistory(id, "", it) }
+            var answer: String? = null
             if (reply) {
                 val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT)?.toString()
                 require(!text.isNullOrBlank())
+                answer = text
                 val draft = Draft(text, token = revision)
                 if (group) FriendsHost.call("send_group_message", groupMessage(id.removePrefix("group:"), draft))
                 else draft.send(id)
@@ -417,7 +448,7 @@ internal object MessageNotifications : NotificationPresenter {
                 NoticeCompletion.DismissCard -> {
                     // Preserve a later batch or a separate missed-call alert.
                     revisions.retired(tag)
-                    manager.cancel(tag, CHILD)
+                    cancelCard(context, tag, answer)?.join()
                     updateGroup(context)
                 }
                 NoticeCompletion.ReadGroup -> {
