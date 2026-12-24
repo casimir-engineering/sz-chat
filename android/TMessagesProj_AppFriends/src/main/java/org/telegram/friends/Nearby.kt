@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +37,7 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, openChat: (St
     val pending = remember { mutableStateMapOf<String, String>() }
     val cards = remember { mutableStateMapOf<String, JSONObject>() }
     var accepted by remember { mutableStateOf(emptySet<String>()) }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val people = remember(nearby, inbox, answered) { nearbyPeople(inbox, nearby, answered) }
     LaunchedEffect(people) {
@@ -54,6 +56,7 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, openChat: (St
         scope.launch {
             try {
                 feed.act(person, action, settings)
+                if (person != null && action in setOf("accept_request", "decline_request")) MessageNotifications.withdraw(context, person.id)
                 if (person != null && action == "accept_request") {
                     if (person.app != null) accepted += person.id else answered += person.id
                 }

@@ -205,6 +205,8 @@ internal object IncomingNotifications {
             .build())
     }
 
+    fun cancelMissed(context: Context, call: DirectCall) = manager(context).cancel(MessageNotifications.callTag(call), MISSED_ID)
+
     fun cancelStopped(context: Context) = manager(context).cancel(STOPPED_ID)
 
     @SuppressLint("MissingPermission")

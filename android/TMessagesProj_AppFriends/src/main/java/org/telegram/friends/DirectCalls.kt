@@ -221,6 +221,8 @@ internal class DirectCalls(
         if (call == null) { confirm = null; permission = null; error = null }
         if (call?.key != next.key) ringingSince = SystemClock.elapsedRealtime()
         call = next
+        // Talking to them, or calling them back, answers a call missed before.
+        if (next.phase != Phase.Incoming && before?.phase != next.phase) IncomingNotifications.cancelMissed(context, next)
         if (next.phase != Phase.Active) return
         if (startedAt == null) startedAt = SystemClock.elapsedRealtime()
         if (video == null || video?.conferenceMedia != next.conferenceMedia) {

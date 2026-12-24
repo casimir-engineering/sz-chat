@@ -121,6 +121,7 @@ internal fun ConversationDetails(
         scope.launch {
             try {
                 FriendsHost.call(kind, fields)
+                if (kind in setOf("accept_request", "decline_request", "block", "remove_friend")) MessageNotifications.withdraw(context, id)
                 onSuccess()
             } catch (failure: CancellationException) {
                 throw failure

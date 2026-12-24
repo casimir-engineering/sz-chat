@@ -127,13 +127,17 @@ internal object MessageNotifications : NotificationPresenter {
         }
     }
 
+    // The core can be ready one frame before the initial list.
+    private suspend fun knownAccount(): String {
+        if (account().isBlank()) withTimeoutOrNull(5_000) {
+            FriendsHost.list.first { !it?.optJSONObject("footer")?.string("friends_id").isNullOrBlank() }
+        }
+        return account()
+    }
+
     override fun post(context: Context, request: Request): Boolean {
         tasks.launch {
-            // The core can be ready one frame before the initial list.
-            if (account().isBlank()) withTimeoutOrNull(5_000) {
-                FriendsHost.list.first { !it?.optJSONObject("footer")?.string("friends_id").isNullOrBlank() }
-            }
-            val account = account()
+            val account = knownAccount()
             if (account.isBlank()) return@launch
             val tag = noticeTag(account, request.thread)
             if (!recent.remember(tag, request.key)) return@launch
@@ -154,7 +158,10 @@ internal object MessageNotifications : NotificationPresenter {
     }
 
     override fun withdraw(context: Context, thread: String) {
-        tasks.launch { remove(context, noticeTag(account(), thread)) }
+        tasks.launch {
+            val account = knownAccount()
+            if (account.isNotBlank()) remove(context, noticeTag(account, thread))
+        }
     }
 
     /** Some of a chat's messages were taken back. What still stands is drawn again, without a sound. */
