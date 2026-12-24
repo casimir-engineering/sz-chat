@@ -103,6 +103,7 @@ NSSet<UNNotificationCategory *> *categories() {
 	const auto temp = info.value("private").toBool() ? nullptr : std::make_shared<QTemporaryDir>();
 	if (temp && temp->isValid() && !info.value("title").toString().isEmpty()) {
 		ChatUi::Avatar avatar(info.value("avatar").toObject(), info.value("title").toString(), 96);
+		if (info.value("channel").toBool()) avatar.setApp(QStringLiteral("!channel"), info.value("title").toString(), true);
 		const auto path = temp->filePath("avatar.png");
 		if (avatar.grab().save(path, "PNG")) {
 			const auto photo = [UNNotificationAttachment attachmentWithIdentifier:@"userpic"

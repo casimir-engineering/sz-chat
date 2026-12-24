@@ -331,8 +331,14 @@ def _():
     bo.ask("send_message", conversation_id=chat, client_token=token(), text="Tea or coffee?")
     toast = screen.toast("Tea or coffee")
     shot("toast")
-    [w for w in toast.descendants(control_type="Edit")][0].click_input()
-    screen.typed("Tea")
+    field = toast.descendants(control_type="Edit")[0]
+    for _ in range(4):
+        field.click_input()
+        time.sleep(1)
+        screen.typed("Tea")
+        if "Tea" in (field.get_value() or ""):
+            break
+        shot("typed-nothing")
     [w for w in toast.descendants(control_type="Button") if w.element_info.name == "Send"][0].click_input()
     bo.wait(view, lambda d: any(i.get("text") == "Tea" or '"Tea"' in json.dumps(i) for i in d["items"]), 40)
     return "Bo got it"
