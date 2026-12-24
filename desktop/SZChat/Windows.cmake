@@ -2,7 +2,7 @@
 include(FetchContent)
 
 # Windows has a number of its own: it isn't released with every version for the Mac.
-set(SZCHAT_BUILD 44)
+set(SZCHAT_BUILD 45)
 
 # Used only to try out an update with a key and a server of one's own: never in a release.
 set(SZCHAT_TEST_BUILD "" CACHE STRING "Build number of a trial build")
@@ -26,10 +26,12 @@ FetchContent_Declare(zxing GIT_REPOSITORY https://github.com/zxing-cpp/zxing-cpp
     GIT_TAG 16f1d281f280700abb73ea14b16f6af197a98a09 GIT_SUBMODULES "" EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(zxing)
 
-target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinScan.cpp WinSecret.cpp)
+target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinScan.cpp WinScreen.cpp WinSecret.cpp WinVoice.cpp)
 target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing
-    user32 shell32 advapi32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
-    propsys mfuuid wmcodecdspuuid dmoguids strmiids)
+    user32 shell32 advapi32 wtsapi32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
+    propsys mfplat mfreadwrite mfuuid wmcodecdspuuid dmoguids strmiids delayimp)
+# Some editions of Windows don't have these two. The app still has to start there.
+target_link_options(SZChatWidgets PUBLIC /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 set_source_files_properties(ChatFeedback.cpp PROPERTIES COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD}")
 if(NOT SZCHAT_LOCAL_ONLY)
     target_sources(SZChatWidgets PRIVATE WinUpdate.cpp)

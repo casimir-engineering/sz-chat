@@ -1,20 +1,17 @@
 // Voice for calls on Windows. The helper codes and sends the sound; this file only takes it from the microphone and
 // plays it, 20 ms at a time: 48 kHz, one channel, 16 bits, as ios/Friends/Sources/VoiceFrames.swift does.
 #include "ChatMedia.h"
+#include "WinSound.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QJsonArray>
 #include <QtCore/QPointer>
 
-#include <windows.h>
-#include <audioclient.h>
 #include <dmo.h>
 #include <mfapi.h>
-#include <mmdeviceapi.h>
 #include <propsys.h>
 #include <uuids.h>
 #include <wmcodecdsp.h>
-#include <wrl/client.h>
 
 #include <array>
 #include <atomic>
@@ -35,45 +32,12 @@ constexpr auto kKept = 6; // Older sound is dropped when the connection cannot k
 constexpr auto kEchoRate = 16000;
 constexpr auto kStep = kRate / kEchoRate;
 
-struct Com {
-	Com() : ready(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {}
-	~Com() { if (ready) CoUninitialize(); }
-	const bool ready;
-};
+using WinSound::Com;
+using WinSound::format;
 
-WAVEFORMATEX format(int rate) {
-	auto result = WAVEFORMATEX();
-	result.wFormatTag = WAVE_FORMAT_PCM;
-	result.nChannels = 1;
-	result.nSamplesPerSec = DWORD(rate);
-	result.wBitsPerSample = 16;
-	result.nBlockAlign = 2;
-	result.nAvgBytesPerSec = DWORD(rate * 2);
-	return result;
-}
-
+// Windows lowers other sound during the call and uses the device's own echo and noise handling.
 HRESULT openDevice(EDataFlow flow, ComPtr<IAudioClient> &client) {
-	auto devices = ComPtr<IMMDeviceEnumerator>();
-	auto device = ComPtr<IMMDevice>();
-	auto result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices));
-	if (SUCCEEDED(result)) result = devices->GetDefaultAudioEndpoint(flow, eConsole, &device);
-	if (SUCCEEDED(result)) {
-		result = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-			reinterpret_cast<void**>(client.ReleaseAndGetAddressOf()));
-	}
-	if (FAILED(result)) return result;
-	// Windows lowers other sound during the call and uses the device's own echo and noise handling.
-	auto second = ComPtr<IAudioClient2>();
-	if (SUCCEEDED(client.As(&second))) {
-		auto wanted = AudioClientProperties();
-		wanted.cbSize = sizeof(wanted);
-		wanted.eCategory = AudioCategory_Communications;
-		second->SetClientProperties(&wanted);
-	}
-	const auto pcm = format(kRate);
-	return client->Initialize(AUDCLNT_SHAREMODE_SHARED,
-		AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-		400000, 0, &pcm, nullptr);
+	return WinSound::open(flow, kRate, 400000, AudioCategory_Communications, client);
 }
 
 // 16 kHz to 48 kHz. Each output sample is a windowed sinc over the eight input samples around it.

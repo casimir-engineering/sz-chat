@@ -6,7 +6,7 @@
 // Whether the person can see this computer’s screen: not while it is locked or dark. A window stays in front meanwhile.
 namespace ChatScreen {
 
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 [[nodiscard]] bool away();
 void watch(QObject *context, std::function<void()> changed);
 #else
