@@ -231,6 +231,7 @@ pub(crate) fn event(state: &mut State, event: OnlineEvent) {
         | OnlineEvent::HostList(_)
         | OnlineEvent::PreJoinReleased(_)
         | OnlineEvent::ReachChanged(_)
+        | OnlineEvent::KeyChanged { .. }
         | OnlineEvent::ById(_)
         | OnlineEvent::Join(_)
         | OnlineEvent::DirectTry { .. }

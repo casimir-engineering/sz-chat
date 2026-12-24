@@ -12,7 +12,7 @@
 //! `$SZFRIENDS_TEST_HOST_CA` naming the CA a `wss://` test host's certificate chains to, or, in a `netsim` test build
 //! with `$SZFRIENDS_TEST_REAL_HOST=1`, with the bundled list's real host for a device check over the Internet.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,7 +36,7 @@ mod cache;
 mod people;
 #[path = "online_release.rs"]
 mod release;
-use people::{friends, membership, Person};
+use people::{friends, in_review, membership, Person};
 
 use super::devices::REMOVED_BY_HOST;
 use super::nearby::{LinkMeta, Purpose};
@@ -58,6 +58,8 @@ pub const BLOCK_DIRECT_FILE: &str = "online-block-direct";
 #[derive(Debug, Default)]
 pub struct Directory {
     friends: HashMap<[u8; 32], OnlineFriend>,
+    /// Friends whose changed key waits for review.
+    in_review: HashSet<[u8; 32]>,
     routes: HashMap<[u8; 32], RouteMethod>,
     own_secret: Option<[u8; 32]>,
     membership: Option<Person>,
@@ -71,6 +73,10 @@ struct Shared(Arc<Mutex<Directory>>, Arc<Mutex<super::nearby::policy::PolicyView
 impl Friends for Shared {
     fn friend(&self, key: &[u8; 32]) -> Option<OnlineFriend> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).friends.get(key).cloned()
+    }
+
+    fn in_review(&self, key: &[u8; 32]) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).in_review.contains(key)
     }
 
     fn nearby_route(&self, key: &[u8; 32]) -> RouteMethod {
@@ -150,6 +156,7 @@ impl OnlineRoutes {
         };
         let list = cache::load(store.state_dir(), &pinned, list, test_host);
         let directory = Arc::new(Mutex::new(Directory {
+            in_review: in_review(store),
             friends: friends(store),
             routes: HashMap::new(),
             own_secret: store.ensure_own_presence_secret().ok(),
@@ -244,6 +251,7 @@ impl OnlineRoutes {
         {
             let mut directory = self.directory.lock().unwrap_or_else(|e| e.into_inner());
             directory.friends = friends(store);
+            directory.in_review = in_review(store);
             directory.friends.extend(own_devices.into_iter().map(|d| (d.identity_key, d)));
             directory.routes = routes;
             // A computer that joined a profile seals its records under the profile's secret from then on.
@@ -539,6 +547,30 @@ impl State {
         self.note_cannot_try(to_reach);
     }
 
+    /// A friend came over the Internet with another key, as `key_changed` (nearby/links.rs) sees it nearby: held for
+    /// review, never accepted silently.
+    fn online_key_changed(&mut self, friend: &[u8; 32], presented: &[u8; 32]) {
+        let person = self.store.person_with_identity_key(friend).ok().flatten();
+        // Another of their computers has its key in their chain: one that differs is refused, not reviewed.
+        let person = person.filter(|p| p.relation == Relation::Friend && p.identity_key.as_ref() == Some(friend));
+        let Some(person) = person.filter(|p| p.static_key.is_some() && p.static_key.as_ref() != Some(presented)) else {
+            return;
+        };
+        let conversation = &person.conversation_id;
+        if self.store.pending_static_key(conversation).ok().flatten().as_ref() == Some(presented) {
+            return;
+        }
+        if self.store.hold_pending_static_key(conversation, presented).is_err() {
+            return;
+        }
+        if !person.key_change_pending {
+            let _ = self.store.record_event(conversation, szfriends_core::store::requests::event::KEY_CHANGED);
+        }
+        crate::log!("online: a friend came with another key: held for review");
+        self.reach_online();
+        self.changed();
+    }
+
     /// Whether friends can be tried over the Internet now.
     pub(crate) fn tries_online(&self) -> bool {
         self.online.as_ref().is_some_and(|online| online.available) && !self.mobile_data_off()
@@ -715,6 +747,7 @@ impl State {
                 }
                 log!("online: an Add by ID request {}", if received { "reached its holder" } else { "found nobody" });
             }
+            OnlineEvent::KeyChanged { friend, static_key } => self.online_key_changed(&friend, &static_key),
             OnlineEvent::AttemptEnded { friend, entry } => {
                 self.trace_online_attempt(&friend, &entry);
                 // One that never carried a stream, unless a nearby session took its place.

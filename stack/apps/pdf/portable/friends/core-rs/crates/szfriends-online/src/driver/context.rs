@@ -42,6 +42,12 @@ pub trait Friends: Send {
     fn nearby_route(&self, identity_key: &[u8; 32]) -> RouteMethod;
     /// This device's presence secret, which its rendezvous record is sealed under.
     fn own_presence_secret(&self) -> Option<[u8; 32]>;
+    /// Whether this friend's changed key waits for the person's review: nobody dials them meanwhile, but the key they
+    /// come with now is still reported.
+    fn in_review(&self, identity_key: &[u8; 32]) -> bool {
+        let _ = identity_key;
+        false
+    }
     /// Someone answering an Add by ID of ours with its token (`-friendAnsweringWithIdentityKey:token:`): admitted only
     /// for an unexpired request of ours with a slot for this key. Their static key comes from their certificate.
     fn answering(&self, identity_key: &[u8; 32], token: &[u8]) -> Option<OnlineFriend> {

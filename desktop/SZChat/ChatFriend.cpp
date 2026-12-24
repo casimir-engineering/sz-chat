@@ -229,8 +229,6 @@ void ChatWindow::State::friendAction(const QString &ref, const QJsonObject &acti
 		auto note = str(action, "note");
 		if (note.isEmpty()) note = tr("They can’t reach you or send requests until you unblock them.");
 		if (!confirm(tr("Block %1?").arg(str(info.data, "title")), note, tr("Block"))) return;
-	} else if (command == u"accept_key_change") {
-		if (!confirm(str(action, "label") + u'?', str(obj(info.data, "key_change"), "body"), tr("Continue"))) return;
 	}
 	// What the person saw, so that nothing else can be trusted in its place.
 	if (!digits.isEmpty() && (command == u"mark_verified" || command == u"accept_key_change")) {

@@ -303,6 +303,7 @@ impl Driver {
             return;
         }
         let (mut admitted, mut callback): (Option<OnlineFriend>, bool) = (None, false);
+        let mut review = false;
         let friends = &self.friends;
         let mut policy = |key: Option<&[u8; 32]>, pattern: Pattern, token: Option<&[u8]>| {
             let key = key.filter(|_| pattern == Pattern::IK);
@@ -312,7 +313,8 @@ impl Driver {
                 admitted = key.zip(token).and_then(|(k, t)| friends.answering(k, t).filter(|f| f.identity_key == *k));
                 callback = admitted.is_some();
             }
-            admitted.is_some()
+            review = admitted.is_none() && key.is_some_and(|k| friends.in_review(k));
+            admitted.is_some() || review
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         let identity = self.context.identity.clone();
@@ -326,10 +328,17 @@ impl Driver {
         if let (true, Some(friend), Some(static_key)) = (callback, admitted.as_mut(), session.remote_static) {
             friend.static_key = static_key;
         }
+        let known = admitted.as_ref().map(|f| f.identity_key);
         let Some(friend) = admitted
             .filter(|f| session.remote_identity == Some(f.identity_key) && session.remote_static == Some(f.static_key))
         else {
             host.close(&sid);
+            // The handshake checked that this identity certified the key and that the caller holds it.
+            if let (Some(friend), Some(static_key)) = (session.remote_identity, session.remote_static) {
+                if review || known == Some(friend) {
+                    self.events.push(DriverEvent::KeyChanged { friend, static_key });
+                }
+            }
             return;
         };
         let key = friend.identity_key;

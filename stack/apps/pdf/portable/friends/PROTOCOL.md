@@ -760,9 +760,10 @@ A friend's details, opened from the conversation header: ID with Copy, verificat
 reached with now (ADR 0001 § Comparison number), so it needs no connection and both sides show the same; `null` when
 it cannot be worked out, and then there is no action either. An app sends it back with `mark_verified`. For a pending
 request it is the request's own six digits, while connected. `key_change` appears when the friend presented a new key,
-which is never accepted silently: `state` is `unverified` from that moment, nothing is sent to them, and
-`verification` already has the new key's code. Verifying again takes comparing again; continuing does not bring it
-back. `auto_accept.available` is false for blocked people. Delete
+nearby or over the internet, which is never accepted silently (every place a key arrives: ADR 0001): `state` is
+`unverified` from that moment, nothing is sent to them, and `verification` already has the new key's code. Verifying
+again takes comparing again; continuing does not bring it back, and its action carries a `confirm` that says what the
+person risks. `auto_accept.available` is false for blocked people. Delete
 chat history comes first in `actions`, for anyone whose details show: `delete_history` with the details'
 `conversation_id`, behind a `confirm` that says what goes (the messages and file history with that person, from this
 Mac, and anything still waiting to go to them) and what stays (the person as friend or blocked, their own copy, files

@@ -103,6 +103,11 @@ pub enum OnlineEvent {
         trying: bool,
         direct: bool,
     },
+    /// A friend came with another static key than the one we hold, certified by their identity key.
+    KeyChanged {
+        friend: [u8; 32],
+        static_key: [u8; 32],
+    },
     AttemptEnded {
         friend: [u8; 32],
         entry: crate::order::LogEntry,

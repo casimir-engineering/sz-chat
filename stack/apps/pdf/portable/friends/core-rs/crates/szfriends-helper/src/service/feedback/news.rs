@@ -74,8 +74,17 @@ impl State {
     pub(super) fn channels_news(&mut self) {
         for at in 0..self.feedback.channels.len() {
             let channel = &self.feedback.channels[at];
-            let Some(since) = channel.fresh_at.filter(|_| channel.list.is_none()) else { continue };
-            if self.channel_wanted(channel).is_some() || since.elapsed() < OWN_WORD && self.channel_unsure(channel) {
+            if channel.list.is_some() || !channel.recheck && channel.fresh_at.is_none() || self.channel_wanted(channel).is_some() {
+                continue;
+            }
+            if channel.recheck {
+                let id = channel.id.clone();
+                self.feedback.channels[at].recheck = false;
+                self.channel_news_checked(&id);
+            }
+            let channel = &self.feedback.channels[at];
+            let Some(since) = channel.fresh_at else { continue };
+            if since.elapsed() < OWN_WORD && self.channel_unsure(channel) {
                 continue;
             }
             self.channel_news(at);
@@ -147,8 +156,9 @@ impl State {
         Ok(news)
     }
 
-    /// Something in it was read or removed: what was told of an item that is gone goes too.
-    pub(super) fn channel_news_checked(&mut self, channel: &str) {
+    /// Something in it was read or removed: what was told of an item that is gone goes too. Only once all that a list
+    /// named is read: the old version of an edited message can be gone before the new one is here.
+    fn channel_news_checked(&mut self, channel: &str) {
         let conversation = chat_id(channel);
         let told: BTreeSet<String> = self.notify_told(&conversation);
         let sql = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=1 AND (id=?2 OR root=?2)";
