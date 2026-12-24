@@ -97,6 +97,8 @@ internal fun MessageBubble(
     onCard: ((CardTap) -> Unit)? = null,
     // More for its menu.
     extra: List<MenuChoice> = emptyList(),
+    // The private chat it is in, for the text of its voice messages.
+    chat: String = "",
     // Asks again for a translation that didn't work.
     onTranslate: (() -> Unit)? = null,
     // What else belongs to this message, above its time.
@@ -158,7 +160,7 @@ internal fun MessageBubble(
     val card = remember(item) { sharedCard(item) }
     val voice = remember(item) { isVoice(item) }
     val sticker = picture != null && isSticker(item)
-    val words = if (file) item.string("caption") else if (card != null) card.string("caption") else quote?.body ?: item.string("text")
+    val words = if (file) item.string("caption").ifEmpty { voiceWords(item) } else if (card != null) card.string("caption") else quote?.body ?: item.string("text")
     val translation = item.optJSONObject("translation")
     val inYours = remember(item) { translated(item) }
     val both = translation?.optBoolean("uncertain") == true
@@ -218,6 +220,7 @@ internal fun MessageBubble(
                         MessageWords(inYours, remember(inYours) { messageLinks(inYours) }, messageSize, outgoing) { menu = hasMenu }
                     }
                     if (translation != null) TranslationLine(translation, original, { original = !original }) { onTranslate?.invoke() }
+                    if (voice && chat.isNotEmpty()) VoiceLine(chat, item)
                     // Keep the main task visible. Destructive choices stay in
                     // the menu and go through the same confirmation logic.
                     val primary = actions.filter { canRunInline(it) &&

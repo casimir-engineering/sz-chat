@@ -285,6 +285,7 @@ Lowercase dotted strings. Unknown ones are ignored on both sides.
 | `conversation.preview` | The `conversation_preview` view is implemented (§ Views): a host can show a conversation the moment the person opens it, from a snapshot taken before, without marking anything read |
 | `notifications` | This helper posts system notifications (§ Notifications): `set_focus`, `set_notifications`, `allow_notifications`, the settings' `notifications` and the list's `notifications` banner. Without it those intents fail with `unknown_intent` |
 | `folders.share` | Shared folders (§ Shared folders): `set_shared_folders`, `list_shared_folders`, `browse_shared`, `stat_shared` and `copy_shared`. Without it they fail with `unknown_intent` and hosts offer no sharing |
+| `groups`, `groups.owner` | Groups with friends, described with their views and intents in `docs/groups.md`. In a group the person created, an entry of `members` may carry `needs_update: true`: that member cannot get the invitation before they update their app. Absent: not known, or not so. A host that does not know the field shows them as waiting |
 | `files.documents` | A file object may carry `document` (§ Intents, Documents): a document sent as its archive shows as the document on both sides, and arrives as the document's folder. Without it a host sends its documents' files as they are |
 
 An M1 helper announces `nearby.network`, `nearby.bluetooth`, `host.checkin`, `messages.status`, `messages.cancel` and

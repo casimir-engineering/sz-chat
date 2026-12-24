@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <queries>
         <package android:name="com.google.android.gms" />
+        <!-- The phone's own recognizer, for the text of voice messages. -->
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
         <!-- To name the program that a shared card would open, before it opens. -->
         <intent>
             <action android:name="android.intent.action.VIEW" />

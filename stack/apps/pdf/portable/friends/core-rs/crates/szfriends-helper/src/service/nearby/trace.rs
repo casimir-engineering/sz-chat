@@ -421,6 +421,7 @@ impl State {
         use szfriends_core::store::Relation;
         let mut asked = Vec::new();
         let mut not = Vec::new();
+        let groups = self.groups_to_tell();
         for person in self.store.people_by_latest_interaction().unwrap_or_default() {
             if person.relation != Relation::Friend {
                 continue;
@@ -429,7 +430,8 @@ impl State {
             let live = self.sessions.live_for(&person.conversation_id);
             let live_route = live.map(|id| self.sessions.map[&id].channel.initiator_route());
             let waiting = self.has_deliverable(&person)
-                || !self.store.unfinished_incoming_transfers(&person.conversation_id).unwrap_or_default().is_empty();
+                || !self.store.unfinished_incoming_transfers(&person.conversation_id).unwrap_or_default().is_empty()
+                || groups.is_some_and(|mine| !self.store.group_devices_told(&person.conversation_id, &mine));
             match live_route {
                 Some(route) if !is_better(RouteMethod::Internet, route) => not.push(format!("{c} (live on {route})")),
                 _ if !waiting => not.push(format!("{c} (nothing waiting)")),

@@ -90,7 +90,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 45
+        versionCode = 46
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")

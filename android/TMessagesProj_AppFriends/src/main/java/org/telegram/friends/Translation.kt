@@ -107,7 +107,7 @@ internal fun TranslateVisible(chat: String, list: LazyListState, items: List<JSO
                 snapshotFlow {
                     val keys = list.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
                     current.filter { it.string("item_id") in keys }
-                        .map { it.string("item_id") to it.string("text").ifEmpty { it.string("caption") } }
+                        .map { it.string("item_id") to it.string("text").ifEmpty { copyText(it) } }
                 }.distinctUntilChanged().collectLatest { shown ->
                     delay(200) // Not every message that only scrolls past.
                     if (shown.isNotEmpty()) Translation.visible(chat, shown.map { it.first })

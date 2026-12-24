@@ -90,7 +90,7 @@ object FriendsHost : SZFriends.Listener {
      */
     private fun capabilities(): List<String> {
         val guest = runCatching { SZFriends.role() == "guest" }.getOrDefault(false)
-        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1")
+        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1", "voice.text.v1")
         val locate = runCatching { com.shenzhen.friends.FriendsPlugin.showsFiles(app) }.getOrDefault(false)
         return CAPABILITIES.filter { !(guest && it == "background.reachable") } +
             listOfNotNull("files.locate".takeIf { locate }, "friends.guest".takeIf { guest })

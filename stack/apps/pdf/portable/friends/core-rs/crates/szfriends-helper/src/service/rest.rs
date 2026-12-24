@@ -217,6 +217,13 @@ impl State {
         false
     }
 
+    /// What this person's devices take in groups, while friends are to be asked for so that they hear it: after an update
+    /// two friends with nothing to send would not meet, and a group of theirs would stay as it was. Not at rest.
+    #[cfg(feature = "online")]
+    pub(crate) fn groups_to_tell(&self) -> Option<[u8; 8]> {
+        self.store.group_devices().filter(|_| !self.rest.on || self.awake_at_rest())
+    }
+
     /// Something waits that a connection open now can still bring over.
     fn rest_waits(&self) -> bool {
         self.sessions

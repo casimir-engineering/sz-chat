@@ -4,7 +4,9 @@
 //! alone. Nothing here is logged but the outcome of a call, and no other part of the service reads these tables: what
 //! strangers wrote never reaches the Assistant, agents, search or notifications.
 mod carry;
+mod change;
 mod channel;
+mod chat;
 mod done;
 mod post;
 mod reader;
@@ -25,6 +27,7 @@ use szfriends_online::b64;
 use szfriends_online::host::https::{Cancel, Http, Origin, Roots};
 
 pub(super) const CAPABILITY: &str = "feedback.v1";
+pub(super) use chat::{channel_of, CHATS};
 /// Test homes only: the relay (`http://127.0.0.1:<port>` too) and the channel's public key. A test home without them
 /// has no channel, so a test never writes to the real one.
 const ENV_TEST_HOST: &str = "SZFRIENDS_TEST_FEEDBACK_HOST";
@@ -140,6 +143,14 @@ pub(crate) struct Feedback {
     grant_at: Option<Instant>,
     /// The store as `carry.rs` last read it.
     carried: Option<u64>,
+    /// What was taken back or edited goes from the relay, one at a time.
+    drops: Option<Running>,
+    drops_at: Option<Instant>,
+    drops_fails: u32,
+    /// The relay answered, so `drops_at` stands.
+    drops_held: bool,
+    /// What was sent from chats lately, by the app's token for it.
+    pressed: std::collections::VecDeque<(String, Value)>,
 }
 
 const SCHEMA: &str = "
@@ -182,7 +193,20 @@ fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         tx.execute(sql, [done::SIGN, done::OPEN_AGAIN])?;
         tx.commit()?;
     }
-    Ok(())
+    // Then taking back and editing (`change.rs`): what an app from before could not read may have told of one.
+    let sql = "SELECT count(*) FROM pragma_table_info('feedback_items') WHERE name='place'";
+    if db.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE feedback_items ADD COLUMN place INTEGER; ALTER TABLE feedback_items ADD COLUMN root TEXT;
+            ALTER TABLE feedback_items ADD COLUMN since INTEGER; ALTER TABLE feedback_posts ADD COLUMN place INTEGER;
+            ALTER TABLE feedback_posts ADD COLUMN root TEXT; ALTER TABLE feedback_posts ADD COLUMN since INTEGER;
+            ALTER TABLE feedback_posts ADD COLUMN signed INTEGER NOT NULL DEFAULT 1;
+            UPDATE feedback_items SET state=0 WHERE state=2;",
+        )?;
+        tx.commit()?;
+    }
+    db.execute_batch(change::SCHEMA)
 }
 
 fn folder(store: &Store) -> PathBuf {
@@ -251,6 +275,7 @@ impl State {
         req: &Value,
         reply: Reply,
     ) -> Option<Reply> {
+        let reply = self.channel_call(connection, kind, req, reply)?;
         if !matches!(
             kind,
             "feedback_send"
@@ -326,7 +351,7 @@ impl State {
         }
         let now = Instant::now();
         let late = |run: &Option<Running>| run.as_ref().is_some_and(|r| r.until <= now);
-        for run in [&self.feedback.queue.run, &self.feedback.grant] {
+        for run in [&self.feedback.queue.run, &self.feedback.grant, &self.feedback.drops] {
             if late(run) {
                 run.as_ref().expect("late").cancel.cancel();
             }
@@ -337,6 +362,8 @@ impl State {
         self.feedback_pump();
         self.posts_pump();
         self.channels_pump();
+        self.drops_pump();
+        self.channels_shown();
         if self.feedback.stale {
             self.feedback_changed();
         }
@@ -350,6 +377,7 @@ impl State {
         }
         self.feedback_pump();
         self.posts_pump();
+        self.drops_hurry();
     }
 
     /// The network changed, the computer woke, or a push woke the phone: what waited for a connection tries now.

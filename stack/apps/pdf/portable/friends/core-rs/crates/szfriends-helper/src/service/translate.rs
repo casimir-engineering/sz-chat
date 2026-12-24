@@ -7,6 +7,7 @@
 mod ask;
 mod relay;
 mod text;
+pub(super) mod voice;
 
 use super::plugins::chats;
 use super::views::ViewKind;
@@ -184,6 +185,7 @@ fn exists(store: &Store, table: &str) -> bool {
 
 fn install(store: &Store) -> rusqlite::Result<()> {
     store.connection().execute_batch(SCHEMA)?;
+    store.connection().execute_batch(voice::SCHEMA)?;
     for (_, sql) in LATER.iter().filter(|(table, _)| exists(store, table)) {
         store.connection().execute_batch(sql)?;
     }
@@ -226,11 +228,16 @@ impl Settings {
     /// Whether the messages of `chat` are translated: with the device's own engine unless it was turned off there, with
     /// one the text leaves for only where it was turned on for that very engine.
     fn covers(&self, store: &Store, chat: &str) -> bool {
-        let Some(engine) = self.engine.filter(|_| self.on) else { return false };
+        let Some(engine) = self.engine.filter(|_| self.on && !channel(chat)) else { return false };
         let sql = "SELECT mode FROM translate_chats WHERE chat=?1 AND engine=?2";
         let mode = store.connection().query_row(sql, [chat, engine.name()], |r| r.get::<_, bool>(0));
         mode.optional().ok().flatten().unwrap_or(engine == Engine::Device)
     }
+}
+
+/// A channel is written for many, in the languages its owner chose.
+fn channel(chat: &str) -> bool {
+    chat.starts_with("channel:")
 }
 
 impl Translate {
@@ -269,7 +276,7 @@ fn words(row: &Value) -> Option<(&str, &str)> {
     let theirs = row["direction"] == "in" || row["outgoing"] == false;
     let text = match row["kind"].as_str()? {
         "message" if !row["card"].is_object() && !row["sticker"].is_object() => row["text"].as_str(),
-        "transfer" => row["caption"].as_str(),
+        "transfer" => row["caption"].as_str().filter(|c| !c.is_empty()).or_else(|| row["transcript"]["text"].as_str()),
         _ => None,
     };
     text.filter(|text| theirs && !text.trim().is_empty()).map(|text| (item, text))
@@ -286,7 +293,8 @@ fn stored(store: &Store, (chat, item): &Key, group: bool) -> Option<String> {
     let linked = chats::is_linked(chat);
     let body: String = c.query_row(sql, params![item, linked, chat], |r| r.get(0)).ok()?;
     if !linked {
-        return Some(body);
+        // What a voice message says can be taken away or made anew, while the message stays.
+        return Some(voice::kept(store, chat, item).map_or(body.clone(), |said| format!("{body}\0{said}")));
     }
     let sql = "SELECT i.body||char(0)||i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE m.item_id=?1";
     c.query_row(sql, [item], |r| r.get(0)).ok()
@@ -295,7 +303,7 @@ fn stored(store: &Store, (chat, item): &Key, group: bool) -> Option<String> {
 impl State {
     /// Adds to a chat's view whether it is translated and what there is of it.
     pub(super) fn translate_shown(&self, chat: &str, data: &mut Value) {
-        let Some(settings) = self.translate.settings.as_ref().filter(|s| s.on) else { return };
+        let Some(settings) = self.translate.settings.as_ref().filter(|s| s.on && !channel(chat)) else { return };
         let Some(engine) = settings.engine else { return };
         let on = settings.covers(&self.store, chat);
         data["translate"] = json!({"on": on, "engine": engine.name()});
@@ -339,18 +347,22 @@ impl State {
         req: &Value,
         reply: Reply,
     ) -> Option<Reply> {
-        if !kind.starts_with("translate_") {
+        let voice = kind == "voice_text";
+        if !voice && !kind.starts_with("translate_") {
             return Some(reply);
         }
         let client = connection.client();
-        let app =
-            client.as_ref().is_some_and(|c| super::mesh::chat_app(&c.app_id) && c.capabilities.contains(CAPABILITY));
+        let app = client.as_ref().is_some_and(|c| {
+            super::mesh::chat_app(&c.app_id)
+                && c.capabilities.contains(if voice { voice::CAPABILITY } else { CAPABILITY })
+        });
         if !app || self.removed_computer() || !self.translate.is_on() {
             reply.error("not_allowed", None, json!({}));
             return None;
         }
         let device = client.is_some_and(|c| c.capabilities.contains(DEVICE));
         let answer = match kind {
+            "voice_text" => self.voice_text(req),
             "translate_state" => Ok(self.translate_state(device)),
             "translate_set" => self.translate_set(req, device),
             "translate_chat" => self.translate_chat(req),

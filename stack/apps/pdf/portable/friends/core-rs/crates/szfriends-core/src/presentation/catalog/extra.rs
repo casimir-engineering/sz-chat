@@ -238,6 +238,7 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.recalled.out", "You deleted a message"),
     ("event.recalled.in", "{first} deleted a message"),
     ("event.recalled.out", "You deleted a message"),
+    ("linked.no_name", "No name"),
     ("linked.recall", "Delete for everyone"),
     ("recall.confirm.title", "Delete for everyone?"),
     ("recall.confirm.body", "It disappears from the chat for everyone."),

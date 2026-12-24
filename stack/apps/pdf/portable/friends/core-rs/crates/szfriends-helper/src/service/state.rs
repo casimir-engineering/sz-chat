@@ -42,12 +42,13 @@ impl State {
         #[cfg(feature = "translate")]
         if translate.is_on() {
             capabilities.push(translate::CAPABILITY.to_owned());
+            capabilities.push(translate::voice::CAPABILITY.to_owned());
         }
         #[cfg(feature = "feedback")]
         let feedback = feedback::Feedback::load(&store);
         #[cfg(feature = "feedback")]
         if feedback.is_on() {
-            capabilities.push(feedback::CAPABILITY.to_owned());
+            capabilities.extend([feedback::CAPABILITY, feedback::CHATS].map(str::to_owned));
         }
         let fast_transfers =
             fast_setting && !(test_home && std::env::var_os(ENV_TEST_FAST_TRANSFERS).is_some_and(|v| v == "0"));

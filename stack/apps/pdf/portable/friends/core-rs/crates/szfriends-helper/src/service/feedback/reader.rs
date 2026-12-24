@@ -5,7 +5,7 @@ use super::done::{self, VISIBLE};
 use super::seal::{Link, Reader};
 use super::*;
 use rusqlite::Connection as Db;
-use szfriends_core::store::Relation;
+use szfriends_core::store::{linked, Relation};
 use szfriends_online::host::https::{Answer as Http11, Call};
 use szfriends_online::host::list::HostList;
 
@@ -18,9 +18,25 @@ const GRANT_AGAIN: Duration = Duration::from_secs(3600);
 const CHANNELS_MAX: usize = 32;
 
 const PENDING: i64 = 0;
-const SHOWN: i64 = 1;
-/// Not for this key, damaged, or not an item: anyone can send bytes.
+pub(super) const SHOWN: i64 = 1;
+/// Not for this key, damaged, or not an item: anyone can send bytes. Or a post that only tells of a change.
 const UNREADABLE: i64 = 2;
+/// Its writer took it back: a line says so.
+pub(super) const TAKEN_BACK: i64 = 3;
+/// Not at the relay any more. An edit may still come for its place.
+pub(super) const GONE: i64 = 4;
+/// Another one stands in its place, or the person deleted it here.
+pub(super) const REPLACED: i64 = 5;
+
+/// Which items a page has.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Show {
+    Items,
+    /// What is not done yet.
+    Open,
+    /// Items, and the lines that say that one was taken back.
+    Chat,
+}
 
 pub(super) struct Listing {
     /// When it was asked for, in ms.
@@ -47,6 +63,8 @@ pub(super) struct Channel {
     pub skew: i64,
     pub list: Option<Listing>,
     swept: Option<Instant>,
+    /// The relay's number for what it removed so far; an older relay has none.
+    removed: Option<i64>,
     /// Asked once more though the app is not in front.
     pub once: bool,
     fails: u32,
@@ -70,11 +88,15 @@ impl Channel {
             skew: 0,
             list: None,
             swept: None,
+            removed: None,
             once: false,
             fails: 0,
             at: None,
             held: false,
         }
+    }
+    pub fn floor(&self) -> Option<i64> {
+        self.floor
     }
     pub fn end_if_late(&self, now: Instant) {
         for run in [&self.run, &self.posts.run].into_iter().flatten().filter(|r| r.until <= now) {
@@ -123,6 +145,10 @@ pub(super) struct Content {
     pub writer: Option<[u8; 32]>,
     /// It is a mark: the text is then only its words.
     pub mark: Option<done::Mark>,
+    /// The earlier versions it says it takes the place of.
+    pub replaces: Vec<String>,
+    /// It only tells that this item is gone, and whether for an edit.
+    pub gone: Option<(String, bool)>,
 }
 
 enum Done {
@@ -197,10 +223,16 @@ pub(super) fn unpack(
             "hidden":content["image"]["hidden"] == true});
         image = Some(name);
     }
-    if text.trim().is_empty() && image.is_none() {
+    let empty = text.trim().is_empty() && image.is_none();
+    let gone = writer.filter(|_| empty).and_then(|_| change::told_gone(&content));
+    if empty && gone.is_none() {
         return None;
     }
-    let mut read = Content { text, info, image, writer, mark: None };
+    let replaces = change::replaced(&content);
+    if writer.is_some() && !replaces.is_empty() {
+        info["edited"] = json!(true);
+    }
+    let mut read = Content { text, info, image, writer, mark: None, replaces, gone };
     if read.writer.is_some() {
         done::read(&mut read, &content["post"]["done"]);
     }
@@ -225,7 +257,7 @@ pub(super) fn pictures(store: &Store, channel: &str) -> PathBuf {
     folder(store).join("in").join(channel)
 }
 
-fn forget(store: &Store, channel: &str, n: i64) {
+pub(super) fn forget(store: &Store, channel: &str, n: i64) {
     let db = store.connection();
     let image = db.query_row("SELECT image FROM feedback_items WHERE channel=?1 AND n=?2", params![channel, n], |r| {
         r.get::<_, Option<String>>(0)
@@ -245,15 +277,16 @@ fn forget_item(store: &Store, channel: &str, id: &str) {
     post::forget(store, channel, id);
 }
 
-/// The items a list names, and the number to go on from.
-fn listed(body: &[u8]) -> Option<(Vec<(i64, String, i64)>, i64)> {
+/// The items a list names, the number to go on from, and the relay's for what it removed.
+type Listed = (Vec<(i64, String, i64)>, i64, Option<i64>);
+fn listed(body: &[u8]) -> Option<Listed> {
     let body: Value = serde_json::from_slice(body).ok()?;
     let mut items = vec![];
     for item in body["items"].as_array()?.iter().take(PAGE) {
         let id = item["id"].as_str().filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))?;
         items.push((item["n"].as_i64().filter(|n| *n > 0)?, id.to_owned(), item["received_at_ms"].as_i64()?));
     }
-    Some((items, body["next"].as_i64()?))
+    Some((items, body["next"].as_i64()?, body["removed"].as_i64()))
 }
 
 pub(super) fn count(db: &Db, sql: &str, args: impl rusqlite::Params) -> Result<i64> {
@@ -268,7 +301,7 @@ pub(super) fn channel_id(link: &Link) -> String {
 
 /// Whether the filter "Open" shows it. Without a mark: what people sent, and what a member wrote of their own accord,
 /// neither answers nor what agents tell. Whatever was `marked` and is not done any more.
-fn is_open(item: &Value, marked: bool) -> bool {
+pub(super) fn is_open(item: &Value, marked: bool) -> bool {
     let own_accord = item["quote"].is_null() && item["app"]["platform"] != "agent";
     item["mark"].is_null() && item["done"].is_null() && (marked || item["kind"] == "feedback" || own_accord)
 }
@@ -329,38 +362,58 @@ impl State {
     }
 
     pub(super) fn channels(&self) -> Answer {
-        let db = self.store.connection();
         let mut channels = vec![];
         for channel in &self.feedback.channels {
-            let (name, seen): (String, i64) = db
-                .query_row("SELECT name,seen FROM feedback_channels WHERE id=?1", [&channel.id], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .map_err(internal)?;
-            let mut unread = 0;
-            let mut read = db
-                .prepare(&format!(
-                    "SELECT writer,count(*),max(received) FROM feedback_items WHERE channel=?1 AND state=1 AND n>?2
-                    AND {VISIBLE} GROUP BY writer"
-                ))
-                .map_err(internal)?;
-            let mut writers = read.query(params![channel.id, seen]).map_err(internal)?;
-            while let Some(r) = writers.next().map_err(internal)? {
-                let writer: Option<[u8; 32]> = r.get(0).map_err(internal)?;
-                if !writer.is_some_and(|key| self.channel_mine(&key, r.get(2).unwrap_or(0))) {
-                    unread += r.get::<_, i64>(1).map_err(internal)?;
-                }
-            }
-            channels.push(json!({"id":channel.id,"name":name,"unread":unread,"latest":self.channel_latest(&channel.id)?,
-                "can_post":true,"can_mark":true,
-                "loading":channel.floor.is_none() || self.channel_loading(channel)?}));
+            let (name, seen) = self.channel_name(&channel.id)?;
+            channels.push(json!({"id":channel.id,"name":name,"unread":self.channel_unread(&channel.id, seen)?,
+                "latest":self.channel_latest(&channel.id)?,"can_post":true,"can_mark":true,
+                "loading":self.channel_loading(channel)?}));
         }
         Ok(json!({"channels":channels}))
     }
 
-    fn channel_loading(&self, channel: &Channel) -> Result<bool> {
+    /// Its name, and how far it was read.
+    pub(super) fn channel_name(&self, channel: &str) -> Result<(String, i64)> {
+        let sql = "SELECT name,seen FROM feedback_channels WHERE id=?1";
+        self.store.connection().query_row(sql, [channel], |r| Ok((r.get(0)?, r.get(1)?))).map_err(internal)
+    }
+
+    pub(super) fn channel_unread(&self, channel: &str, seen: i64) -> Result<i64> {
+        // A message with new words stands where it was, and does not count again.
+        let sql = format!(
+            "SELECT writer,CASE WHEN writer IS NULL THEN id END,count(*),max(received) FROM feedback_items
+            WHERE channel=?1 AND state=1 AND coalesce(place,n)>?2 AND {VISIBLE} GROUP BY 1,2"
+        );
+        let db = self.store.connection();
+        let mut read = db.prepare(&sql).map_err(internal)?;
+        let mut rows = read.query(params![channel, seen]).map_err(internal)?;
+        let mut unread = 0;
+        while let Some(r) = rows.next().map_err(internal)? {
+            let (writer, item): (Option<[u8; 32]>, Option<String>) = (r.get(0).map_err(internal)?, r.get(1).map_err(internal)?);
+            let mine = match (writer, item) {
+                (Some(key), _) => self.channel_mine(&key, r.get(3).unwrap_or(0)),
+                (None, Some(item)) => linked::is_own_feedback(db, &item),
+                _ => false,
+            };
+            if !mine {
+                unread += r.get::<_, i64>(2).map_err(internal)?;
+            }
+        }
+        Ok(unread)
+    }
+
+    pub(super) fn channel_loading(&self, channel: &Channel) -> Result<bool> {
+        let Some(floor) = channel.floor else { return Ok(true) };
         let sql = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=0 AND n>?2";
-        Ok(count(self.store.connection(), sql, params![channel.id, channel.floor.unwrap_or(0)])? > 0)
+        Ok(count(self.store.connection(), sql, params![channel.id, floor])? > 0)
+    }
+
+    /// Whether there are items below `place` that somebody could see, here or at the relay.
+    pub(super) fn channel_older(&self, channel: &str, place: i64) -> Result<bool> {
+        let sql = format!(
+            "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state IN(0,1) AND coalesce(place,n)<?2 AND {VISIBLE}"
+        );
+        Ok(count(self.store.connection(), &sql, params![channel, place])? > 0)
     }
 
     pub(super) fn channel_items(&mut self, req: &Value) -> Answer {
@@ -372,71 +425,64 @@ impl State {
         let limit = req["limit"].as_i64().unwrap_or(50).clamp(1, 100) as usize;
         let only_open = req["open"].as_bool().unwrap_or(false);
         let id = self.feedback.channels[at].id.clone();
-        let mut friends = self.store.people_by_latest_interaction().map_err(internal)?;
-        friends.retain(|p| p.relation == Relation::Friend && !p.key_change_pending);
-        let db = self.store.connection();
         let marks = self.channel_marks(&id)?;
-        let mut read = db
-            .prepare(&format!(
-                "SELECT id,received,text,info,image,n,done FROM feedback_items WHERE channel=?1 AND state=1 AND n<?2
-                AND {VISIBLE} ORDER BY n DESC"
-            ))
-            .map_err(internal)?;
-        let mut rows = read.query(params![id, before]).map_err(internal)?;
-        let mut items = vec![];
-        let mut oldest = before;
-        while items.len() < limit {
-            let Some(r) = rows.next().map_err(internal)? else { break };
-            let mut item = self.channel_entry(&id, &marks, r)?;
-            if only_open && !is_open(&item, marks.contains_key(item["id"].as_str().unwrap_or_default())) {
-                continue;
-            }
-            oldest = r.get(5).map_err(internal)?;
-            item["n"] = json!(oldest);
-            if let Some(writer) = item["reply_to"]["friends_id"].as_str() {
-                // A friend's ID may be only what their profile says: a confirmed one wins, and two claims open nothing.
-                let theirs: Vec<_> = friends.iter().filter(|p| p.friends_id.as_deref() == Some(writer)).collect();
-                let confirmed = theirs.iter().find(|p| p.friends_id_confirmed);
-                if let Some(friend) = confirmed.or(theirs.first().filter(|_| theirs.len() == 1)) {
-                    item["reply_to"]["conversation_id"] = json!(friend.conversation_id);
-                }
-            }
-            items.push(item);
-        }
-        drop(rows);
-        drop(read);
+        let show = if only_open { Show::Open } else { Show::Items };
+        let mut items = self.channel_page(&id, &marks, before, limit, show)?;
         let filled = items.len() == limit;
-        items.reverse();
+        let oldest = items.first().map_or(before, |(_, item)| item["n"].as_i64().unwrap_or(before));
         if before == i64::MAX && !only_open {
-            items.extend(self.channel_unsent(&id, &marks)?);
+            items.extend(self.channel_unsent(&id, &marks, show)?);
         }
+        let mut items: Vec<Value> = items.into_iter().map(|(_, item)| item).collect();
+        self.channel_contacts(&mut items)?;
+        let db = self.store.connection();
         // What lies further back is fetched as someone gets there.
         let floor = self.feedback.channels[at].floor;
         if only_open {
             // Nobody can scroll to what a filter has not found yet, so the past is fetched until the page is full.
             let deeper = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=0 AND n<=?2";
             let further = !filled && count(db, deeper, params![id, floor.unwrap_or(0)])? > 0;
-            let loading = floor.is_none() || self.channel_loading(&self.feedback.channels[at])?;
+            let loading = self.channel_loading(&self.feedback.channels[at])?;
             if let Some(floor) = floor.filter(|_| further && !loading) {
                 self.channel_deeper(at, floor)?;
             }
             return Ok(json!({"items":items,"more":filled,"loading":loading || further}));
         }
-        let older = format!("SELECT count(*) FROM feedback_items WHERE channel=?1 AND state<>2 AND n<?2 AND {VISIBLE}");
-        let more = count(db, &older, params![id, oldest])? > 0;
-        let reached =
-            format!("SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=1 AND n<?2 AND n>?3 AND {VISIBLE}");
+        let more = self.channel_older(&id, oldest)?;
+        let reached = format!(
+            "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=1 AND coalesce(place,n)<?2
+            AND coalesce(place,n)>?3 AND {VISIBLE}"
+        );
         if let Some(floor) = floor.filter(|f| *f > 0) {
             if more && count(db, &reached, params![id, oldest, floor])? == 0 {
                 self.channel_deeper(at, floor)?;
             }
         }
-        let loading = floor.is_none() || self.channel_loading(&self.feedback.channels[at])?;
+        let loading = self.channel_loading(&self.feedback.channels[at])?;
         Ok(json!({"items":items,"more":more,"loading":loading}))
     }
 
+    /// Adds the chat with those who said they can be answered and are friends.
+    pub(super) fn channel_contacts(&self, items: &mut [Value]) -> Result<()> {
+        if items.iter().all(|item| item["reply_to"].is_null()) {
+            return Ok(());
+        }
+        let mut friends = self.store.people_by_latest_interaction().map_err(internal)?;
+        friends.retain(|p| p.relation == Relation::Friend && !p.key_change_pending);
+        for item in items {
+            let Some(writer) = item["reply_to"]["friends_id"].as_str() else { continue };
+            // A friend's ID may be only what their profile says: a confirmed one wins, and two claims open nothing.
+            let theirs: Vec<_> = friends.iter().filter(|p| p.friends_id.as_deref() == Some(writer)).collect();
+            let confirmed = theirs.iter().find(|p| p.friends_id_confirmed);
+            if let Some(friend) = confirmed.or(theirs.first().filter(|_| theirs.len() == 1)) {
+                item["reply_to"]["conversation_id"] = json!(friend.conversation_id);
+            }
+        }
+        Ok(())
+    }
+
     /// Lowers the floor by a page.
-    fn channel_deeper(&mut self, at: usize, floor: i64) -> Result<()> {
+    pub(super) fn channel_deeper(&mut self, at: usize, floor: i64) -> Result<()> {
         let channel = &mut self.feedback.channels[at];
         let sql = "SELECT coalesce(min(n),1)-1 FROM (SELECT n FROM feedback_items WHERE channel=?1 AND n<=?2
             ORDER BY n DESC LIMIT ?3)";
@@ -471,9 +517,10 @@ impl State {
     pub(super) fn channel_delete(&mut self, req: &Value, reply: Reply) {
         let found = self.channel_at(req).and_then(|at| {
             let channel = &self.feedback.channels[at];
-            let item = req["item"].as_str().ok_or_else(|| field("item"))?.to_owned();
+            let item = req["item"].as_str().ok_or_else(|| field("item"))?;
+            let item = change::now_of(self.store.connection(), &channel.id, item)?;
             let sql = "SELECT (SELECT count(*) FROM feedback_items WHERE channel=?1 AND id=?2)
-                +(SELECT count(*) FROM feedback_posts WHERE channel=?1 AND id=?2 AND state=1)";
+                +(SELECT count(*) FROM feedback_posts WHERE channel=?1 AND id=?2 AND state IN(1,3))";
             if count(self.store.connection(), sql, params![channel.id, item])? == 0 {
                 return Err(error("not_found"));
             }
@@ -589,11 +636,13 @@ impl State {
         channel.run = Some(Running::new(serial, cancel.clone(), 180));
         channel.polling = matches!(job, Job::Wait(_));
         let (id, reader, mut skew, input) = (channel.id.clone(), channel.reader.clone(), channel.skew, self.input.clone());
+        // Answered at once when something was removed.
+        let removed = channel.removed.map(|n| format!("&removed={n}")).unwrap_or_default();
         let work = move || {
             let (path, wait, max) = match &job {
                 Job::List(after) => (format!("/v1/feedback?after={after}&limit={PAGE}"), 20, 256 * 1024),
                 Job::Get(_, id, _) => (format!("/v1/feedback/{id}"), 20, seal::ITEM_MAX),
-                Job::Wait(after) => (format!("/v1/feedback/wait?after={after}"), 65, 256 * 1024),
+                Job::Wait(after) => (format!("/v1/feedback/wait?after={after}{removed}"), 65, 256 * 1024),
             };
             let began = Instant::now();
             let done = ask(&mut http, &reader, &mut skew, "GET", &path, wait, max).map(|answer| match &job {
@@ -657,15 +706,24 @@ impl State {
             // The list was started again meanwhile.
             (_, Job::List(after)) if self.feedback.channels[at].list.as_ref().is_none_or(|l| l.after != after) => {}
             (Done::Answer(answer), Job::List(after) | Job::Wait(after)) => {
-                let Some((items, next)) = listed(&answer.body) else {
+                let Some((items, next, removed)) = listed(&answer.body) else {
                     return self.feedback.channels[at].failed(0, None);
                 };
-                if items.is_empty() && self.feedback.channels[at].list.is_none() && took < Duration::from_secs(5) {
+                let known = std::mem::replace(&mut self.feedback.channels[at].removed, removed);
+                let fewer = known.is_some() && removed.is_some() && known != removed;
+                if items.is_empty() && !fewer && self.feedback.channels[at].list.is_none() && took < Duration::from_secs(5) {
                     // An empty wait that did not wait: not asked again at once.
                     return self.feedback.channels[at].failed(0, None);
                 }
                 if self.channel_listed(at, after, items, next).is_err() {
                     self.feedback.channels[at].failed(0, None);
+                }
+                if fewer {
+                    // Everything is listed again, to see what is missing.
+                    let channel = &mut self.feedback.channels[at];
+                    channel.swept = None;
+                    channel.ask();
+                    channel.once = true;
                 }
             }
             _ => {}
@@ -683,7 +741,7 @@ impl State {
                 params![
                     channel.id,
                     id,
-                    SHOWN,
+                    if c.gone.is_some() { UNREADABLE } else { SHOWN },
                     c.text,
                     c.info.to_string(),
                     c.image,
@@ -700,6 +758,9 @@ impl State {
         if saved.is_err() {
             channel.failed(0, None);
             crate::log!("feedback: item {n} could not be kept");
+        } else if let Some(content) = &content {
+            let channel = self.feedback.channels[at].id.clone();
+            self.channel_changes(&channel, id, content);
         }
         self.feedback.stale = true;
     }
@@ -734,9 +795,10 @@ impl State {
             list.after = next;
             if !more {
                 if let Some((from, seen)) = &list.full {
-                    let mut read = tx.prepare("SELECT n FROM feedback_items WHERE channel=?1 AND n>?2").map_err(internal)?;
-                    let here = read.query_map(params![channel.id, from], |r| r.get::<_, i64>(0)).map_err(internal)?;
-                    gone = here.flatten().filter(|n| !seen.contains(n)).collect();
+                    let mut read = tx.prepare("SELECT n,id FROM feedback_items WHERE channel=?1 AND n>?2").map_err(internal)?;
+                    let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?));
+                    let here = read.query_map(params![channel.id, from], row).map_err(internal)?;
+                    gone = here.flatten().filter(|(n, _)| !seen.contains(n)).collect();
                 }
                 lost = post::sent_before(&tx, &channel.id, list.began).map_err(internal)?;
                 if floor.is_none() {
@@ -769,8 +831,8 @@ impl State {
             remove(&post::path(&self.store, id));
         }
         let id = self.feedback.channels[at].id.clone();
-        for n in gone {
-            forget(&self.store, &id, n);
+        for (n, item) in gone {
+            self.channel_lost(&id, &item, n);
         }
         for post in &lost {
             // Sent, and somebody deleted it before it was listed here.

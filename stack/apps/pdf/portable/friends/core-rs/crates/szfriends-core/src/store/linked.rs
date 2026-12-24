@@ -29,6 +29,18 @@ pub fn note_changes(conn: &Connection, device: &[u8; 32]) -> super::Result<bool>
     mark_read(conn, &changes_name(device), 1)
 }
 
+/// Feedback the person sent carries no name, so their devices tell each other which was theirs, the same way.
+fn feedback_name(item: &str) -> String {
+    let digest = szfriends_crypto::blake2b::<20>(None, &[b"feedback", item.as_bytes()]);
+    format!("{CHANGES}{}", hex::encode(digest))
+}
+pub fn is_own_feedback(conn: &Connection, item: &str) -> bool {
+    matches!(super::sync_log::state(conn, &feedback_name(item)), Ok(Value::Integer(1..)))
+}
+pub fn note_own_feedback(conn: &Connection, item: &str) -> super::Result<bool> {
+    mark_read(conn, &feedback_name(item), 1)
+}
+
 /// The same for a group's messages, which came later.
 const GROUP_CHANGES: &str = "lg/";
 pub fn takes_group_changes(conn: &Connection, device: &[u8; 32]) -> bool {

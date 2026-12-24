@@ -366,6 +366,31 @@ pub(super) fn able(c: &Connection, root: &Key) -> Result<bool> {
 pub(super) fn knows(c: &Connection, root: &Key) -> Result<bool> {
     marked(c, root)
 }
+/// The first library that takes people with several devices says this Android release in its STATUS.
+const TAKES_SEVERAL: u32 = 44;
+fn too_old(device: &Key) -> String {
+    format!("groups.old.{}", hex::encode(device))
+}
+fn said_too_old(c: &Connection, device: &Key) -> Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1)";
+    Ok(c.query_row(sql, [too_old(device)], |r| r.get(0))?)
+}
+/// Nothing of a group goes between the two before `root` updates: a device of theirs said that its app is too old. One that
+/// said nothing, or was never heard, does not count.
+pub(super) fn must_update(c: &Connection, me: &Key, root: &Key) -> Result<bool> {
+    if pair(c, me, root)? {
+        return Ok(false);
+    }
+    for device in devices_of(c, root)? {
+        if said_too_old(c, &device)? && !marked(c, &device)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+fn told_friend(conversation: &str) -> String {
+    format!("groups.told.{conversation}")
+}
 fn told(gid: &str) -> String {
     format!("groups.devices.{gid}")
 }
@@ -467,6 +492,21 @@ impl Store {
         let me = own(c).ok()?;
         (!removed(c).ok()? && able(c, &me).ok()?).then(|| devices_of(c, &me).ok().map(|all| digest(&all)))?
     }
+    /// Whether that friend was told `mine`, what [`Store::group_devices`] says now, in a session.
+    pub fn group_devices_told(&self, conversation: &str, mine: &[u8; 8]) -> bool {
+        let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)";
+        self.conn.query_row(sql, [told_friend(conversation), hex::encode(mine)], |r| r.get(0)).unwrap_or(false)
+    }
+    pub fn note_group_devices_told(&mut self, conversation: &str, mine: &[u8; 8]) -> Result<()> {
+        if self.group_devices_told(conversation, mine) {
+            return Ok(());
+        }
+        self.write(|c| {
+            let sql = "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)";
+            c.execute(sql, [told_friend(conversation), hex::encode(mine)])?;
+            Ok(())
+        })
+    }
     /// A friend said that of theirs. Whether it was news.
     pub fn friend_group_devices(&mut self, conversation: &str, theirs: [u8; 8]) -> Result<bool> {
         let c = &self.conn;
@@ -481,6 +521,15 @@ impl Store {
             }
             Ok(true)
         })
+    }
+    /// A friend's device said which release its app is of. Whether that was news to [`must_update`].
+    pub fn friend_release(&mut self, device: &[u8; 32], android: u32) -> Result<bool> {
+        let old = android < TAKES_SEVERAL;
+        if said_too_old(&self.conn, device)? == old {
+            return Ok(false);
+        }
+        let sql = if old { "INSERT INTO meta(key,value) VALUES(?1,1)" } else { "DELETE FROM meta WHERE key=?1" };
+        self.write(|c| Ok(c.execute(sql, [too_old(device)])? > 0))
     }
     /// The creator tells the members when it changed whether people take part with several devices, and `friend`, whose
     /// app was updated, in any case. Everybody in a group hears of a device this person added or removed, also asleep.

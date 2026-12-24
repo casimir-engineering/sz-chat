@@ -25,7 +25,7 @@ impl Grant {
         if g.chat_ids.len() > 2000
             || g.folder_ids.len() > 512
             || g.chat_ids.iter().chain(&g.folder_ids).any(|s| s.is_empty() || s.len() > 256 || unsafe_text(s, false))
-            || g.chat_ids.iter().any(|id| is_ref(id))
+            || g.chat_ids.iter().any(|id| not_for_agents(id))
         {
             return Err(invalid());
         }
@@ -197,10 +197,10 @@ impl Tickets {
         self.0.remove(&a.id).ok_or_else(conflict)
     }
     pub(super) fn prompt(&mut self, conn: &Connection, mut book: Book, kind: &str, req: &Value, current: &Value) -> Answer {
-        // A linked app's conversations do not exist for an agent, not even as
+        // A linked app's conversations and channels do not exist for an agent, not even as
         // a gap in a folder. The proposal is applied to the full folders.
         for folder in &mut book.folders {
-            folder.chat_ids.retain(|id| !is_ref(id));
+            folder.chat_ids.retain(|id| !not_for_agents(id));
         }
         let agents = load(conn)?;
         let a = &agents[lookup(&agents, req)?];

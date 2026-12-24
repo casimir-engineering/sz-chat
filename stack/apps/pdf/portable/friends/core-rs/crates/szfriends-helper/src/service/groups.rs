@@ -151,12 +151,15 @@ impl State {
     /// Who takes part in groups with several devices: what friends said, and what this person tells the others.
     pub(super) fn group_devices_pass(&mut self) {
         self.group_pictures_pass();
+        self.note_group_devices_told();
         let mut targets = Vec::new();
         let mut news = false;
         for (conversation, devices) in self.said_group_devices() {
             if self.store.friend_group_devices(&conversation, devices).unwrap_or(false) {
                 news = true;
                 targets.extend(self.store.tell_group_devices(Some(&conversation)).unwrap_or_default());
+                // What waited for that, such as an invitation, goes now and not only in their next session.
+                targets.push(conversation);
             }
         }
         targets.extend(self.store.tell_group_devices(None).unwrap_or_default());
