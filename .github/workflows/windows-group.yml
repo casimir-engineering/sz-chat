@@ -2,25 +2,23 @@ name: Windows, voice messages
 on:
   push:
     branches: [windows-port]
-    paths: ["desktop/SZChat/windows/try/calls.py", ".github/workflows/windows-group.yml"]
+    paths: ["desktop/SZChat/windows/try/voice.py", ".github/workflows/windows-group.yml"]
 permissions:
   contents: read
   actions: read
 jobs:
   voice:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51659698906 -n helper -D out/43
-          gh run download 51663827547 -n helper -D out/44
-          gh run download 51663827547 -n installer -D out/44
-          curl -fsSL -o out/43/SZChat-windows-x64.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.19/SZChat-windows-x64.exe
-          echo "ecc5abb441a772c3d490ce828614f25a0bc68748445793e5c579862d0dc7e2fa  out/43/SZChat-windows-x64.exe" | sha256sum -c
+          id=$(gh run list -w Windows -b windows-port -s success -L 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$id" -n helper -D out/helper
+          gh run download "$id" -n installer -D out/release
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 numpy==2.2.6 sounddevice==0.5.2 imageio-ffmpeg==0.6.0
       - name: A sound cable instead of loudspeaker and microphone
         uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
@@ -35,9 +33,7 @@ jobs:
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          $43 = '43', 'out/43/SZChat-windows-x64.exe', 'out/43/szchat-helper.exe'
-          $44 = '44', 'out/44/SZChat-windows-x64.exe', 'out/44/szchat-helper.exe'
-          python desktop/SZChat/windows/try/calls.py out/calls 3 @43 @44 @44 @43
+          python desktop/SZChat/windows/try/voice.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: shots, path: shots, retention-days: 3 }

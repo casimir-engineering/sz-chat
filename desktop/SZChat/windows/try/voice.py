@@ -122,6 +122,9 @@ def arrived():
     return [p for p in bo.state.rglob("*") if p.is_file() and p.name.lower().startswith("voice") and p.suffix == ".m4a" and p.stat().st_size]
 
 
+talk = bo.sub("conversation", conversation_id=chat)
+offers = lambda d: [i["transfer_id"] for i in d.get("items", []) for a in i.get("actions", []) if i.get("transfer_id") and a.get("action") == "accept_offer"]
+bo.ask("accept_offer", transfer_id=offers(bo.wait(talk, offers))[0])
 until = time.monotonic() + 60
 while not arrived() and time.monotonic() < until:
     time.sleep(0.5)
@@ -138,6 +141,7 @@ phone = work / "Voice-1.m4a"
 subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-i", tones(work / "c.wav", (600, 3), (1000, 3)), "-c:a", "aac", "-b:a", "64k", str(phone)], check=True)
 bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16), files=[{"path": str(phone), "display_name": phone.name}])
 find("voiceMessage", seconds=60)
+click(text="Accept", kind="Button")
 time.sleep(4)
 shot("received")
 for device in sounddevice.query_devices():
