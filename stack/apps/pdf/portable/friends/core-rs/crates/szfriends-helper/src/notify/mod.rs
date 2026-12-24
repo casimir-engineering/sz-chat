@@ -186,7 +186,7 @@ impl Response {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 static DESKTOP_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Dedicated desktop processes without OS notifications opt out before opening a store, including after resets.
