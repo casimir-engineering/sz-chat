@@ -1,40 +1,34 @@
 package org.telegram.friends
 
 import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /** For a control that reaches the right edge of the screen: the feedback button moves out of its way. */
 internal fun Modifier.keepClear(): Modifier = composed {
@@ -47,52 +41,30 @@ internal fun Modifier.keepClear(): Modifier = composed {
     }
 }
 
-/** The small button on the edge. It can be dragged up and down. */
+/** The small button on the edge, above everything the app shows. It can be dragged up and down. */
 @Composable
 internal fun FeedbackEdge(screen: String) {
-    val view = LocalView.current
-    val button = FeedbackButton.of(LocalContext.current)
-    if (!Feedback.available || !button.shown || inCall || Feedback.draft != null) return
+    val activity = LocalActivity.current ?: return
+    val button = FeedbackButton.of(activity)
     var area by remember { mutableStateOf(Rect.Zero) }
-    var dragged by remember { mutableStateOf<Float?>(null) }
-    val density = LocalDensity.current
-    val width = with(density) { 18.dp.toPx() }
-    val height = with(density) { 48.dp.toPx() }
-    Box(Modifier.fillMaxSize().onGloballyPositioned { area = it.boundsInWindow() }) {
-        val room = area.height - height
-        if (room <= 0f) return@Box
-        val controls = Feedback.taken.values.filter { (root, rect) ->
-            root === view.rootView && !rect.isEmpty && rect.right > area.right - width && rect.left < area.right
-        }.map { (_, rect) -> rect.top - area.top..rect.bottom - area.top }
-        val top = dragged?.coerceIn(0f, room) ?: freeSpot(button.place * room, height, 0f, area.height, controls) ?: return@Box
-        val currentTop by rememberUpdatedState(top)
-        val currentRoom by rememberUpdatedState(room)
-        Box(Modifier.align(Alignment.TopEnd).offset { IntOffset(0, top.roundToInt()) }.size(18.dp, 48.dp)
-            // Otherwise a drag that begins here could count as the system's back gesture.
-            .systemGestureExclusion()
-            .draggable(rememberDraggableState { change -> dragged = (dragged ?: currentTop) + change }, Orientation.Vertical,
-                onDragStarted = { dragged = currentTop },
-                onDragStopped = {
-                    dragged?.let { button.move(it / currentRoom) }
-                    dragged = null
-                })
-            .clickable(interactionSource = null, indication = null, onClickLabel = "Send feedback", role = Role.Button) {
-                Feedback.open(view, screen)
-            }
-            .drawWithContent { if (!FeedbackPicture.taking) drawContent() },
-            contentAlignment = Alignment.CenterEnd) {
-            Box(Modifier.size(14.dp, 44.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = .8f),
-                RoundedCornerShape(topStart = 7.dp, bottomStart = 7.dp)), Alignment.Center) {
-                Icon(painterResource(R.drawable.feedback), "Send feedback", Modifier.size(12.dp),
-                    tint = MaterialTheme.colorScheme.onPrimary)
-            }
-        }
-    }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { area = it.boundsInWindow() })
+    if (!Feedback.available || !button.shown || Feedback.draft != null || area.isEmpty) return
+    val window = remember(activity) { FeedbackWindow(activity, button) }
+    DisposableEffect(window) { onDispose(window::close) }
+    val colors = MaterialTheme.colorScheme
+    val controls = Feedback.taken.values.toList()
+    val place = button.place
+    SideEffect { window.show(screen, area, place, controls, colors.primary.copy(alpha = .8f).toArgb(), colors.onPrimary.toArgb()) }
 }
 
 @Composable
 internal fun FeedbackSheet() {
-    val draft = Feedback.draft ?: return
+    val activity = LocalActivity.current
+    // A screen that closes takes its form along. What was written stays.
+    DisposableEffect(activity) { onDispose {
+        if (activity?.isFinishing == true && Feedback.draft?.owner == activity.javaClass) Feedback.draft = null
+    } }
+    val draft = Feedback.draft?.takeIf { it.owner == activity?.javaClass } ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var include by remember(draft) { mutableStateOf(draft.picture != null) }

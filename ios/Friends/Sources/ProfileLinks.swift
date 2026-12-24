@@ -4,11 +4,15 @@ struct ProfileLinks: View {
     @EnvironmentObject private var core: Friends
     @State private var pending: String?
     @State private var owner = ""
+    @State private var query = ""
 
     var body: some View {
-        let downloads = core.profile.object("links").rows("downloads")
-        if !downloads.isEmpty {
+        let all = core.profile.object("links").rows("downloads")
+        let downloads = all.filter { PickMatch.matches(query,$0.text("file_name")) }
+        if !all.isEmpty {
             Section(words:"Download links") {
+                PickSearch(query:$query,count:all.count)
+                if downloads.isEmpty { NothingFound() }
                 ForEach(downloads.indices, id: \.self) { i in
                     let link = downloads[i]
                     HStack {

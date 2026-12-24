@@ -1,13 +1,16 @@
+#include "ChatCard.h"
 #include "ChatItems.h"
 #include "ChatPreview.h"
 #include "TelegramUi.h"
 
 #include <QtCore/QJsonArray>
+#include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QUrl>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QMovie>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QTextLayout>
@@ -63,7 +66,13 @@ QString filePath(const QJsonObject &item) {
 
 QString plainText(const QJsonObject &item) {
 	const auto body = quoted(item).body;
-	return body.isEmpty() ? str(obj(item, "file"), "name") : body;
+	if (!body.isEmpty()) return body;
+	const auto media = str(item, "media");
+	if (flag(item, "sticker")) return QObject::tr("Sticker");
+	if (media == u"photo") return QObject::tr("Photo");
+	if (media == u"video") return QObject::tr("Video");
+	if (media == u"voice") return QObject::tr("Voice message");
+	return str(obj(item, "file"), "name");
 }
 
 namespace {
@@ -255,7 +264,8 @@ private:
 
 class PictureBox final : public QAbstractButton, public ChatHide::Personal {
 public:
-	PictureBox(QPixmap picture, QSize size, const QString &name) : _picture(std::move(picture)) {
+	PictureBox(QPixmap picture, QSize size, const QString &name, bool clear)
+	: _picture(std::move(picture)), _clear(clear) {
 		setObjectName(u"messagePicture"_q);
 		setAccessibleName(name.isEmpty() ? QObject::tr("Picture") : QObject::tr("Picture %1").arg(name));
 		setFixedSize(size);
@@ -274,11 +284,61 @@ protected:
 		auto shape = QPainterPath();
 		shape.addRoundedRect(rect(), st::gap, st::gap);
 		p.setClipPath(shape);
+		// Dark parts of a transparent picture would vanish in the dark theme.
+		if (_clear && QColor(window()->property("surface").toString()).lightness() < 128) p.fillRect(rect(), QColor(0xCFD8E0));
 		p.drawPixmap(rect(), _picture);
 	}
 
 private:
 	QPixmap _picture;
+	bool _clear = false;
+
+};
+
+// Small, without a bubble, and moving if it can.
+class StickerBox final : public QWidget, public ChatHide::Personal {
+public:
+	StickerBox(QPixmap picture, QSize size, const QString &path) : _picture(std::move(picture)) {
+		setObjectName(u"messageSticker"_q);
+		setAccessibleName(QObject::tr("Sticker"));
+		setFixedSize(size);
+		_movie = TelegramUi::motionEnabled() ? ChatPreview::movie(path, size * qApp->devicePixelRatio(), this) : nullptr;
+		if (!_movie) return;
+		// The next picture waits until this one was painted, so nothing runs while nobody can see it.
+		QObject::connect(_movie, &QMovie::frameChanged, this, [this] {
+			_movie->setPaused(true);
+			update();
+		});
+		_movie->start();
+	}
+
+	QRegion personal() const override {
+		return rect();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		const auto frame = _movie ? _movie->currentPixmap() : QPixmap();
+		const auto &shown = frame.isNull() ? _picture : frame;
+		// Dark letters would vanish on the dark page. A light edge keeps them readable.
+		if (shown.hasAlphaChannel() && QColor(window()->property("surface").toString()).lightness() < 128) {
+			auto edge = shown;
+			auto tint = QPainter(&edge);
+			tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+			tint.fillRect(edge.rect(), QColor(0xCFD8E0));
+			tint.end();
+			for (const auto by : { QPoint(-1, -1), QPoint(0, -1), QPoint(1, -1), QPoint(-1, 0),
+				QPoint(1, 0), QPoint(-1, 1), QPoint(0, 1), QPoint(1, 1) }) p.drawPixmap(rect().translated(by), edge);
+		}
+		p.drawPixmap(rect(), shown);
+		if (_movie) _movie->setPaused(false);
+	}
+
+private:
+	QPixmap _picture;
+	QMovie *_movie = nullptr;
 
 };
 
@@ -309,6 +369,10 @@ private:
 // While choosing, a click anywhere on the line chooses the message.
 class MessageLine final : public QWidget {
 public:
+	MessageLine() {
+		ChatHide::plain(this);
+	}
+
 	std::function<void()> pick;
 
 protected:
@@ -336,10 +400,12 @@ public:
 	QSize sizeHint() const override {
 		auto width = std::max(st::button, least);
 		for (const auto child : findChildren<QWidget*>()) {
+			// A card has the least width it needs. Its longer texts wrap.
+			if (child->parentWidget()->objectName() == u"sharedCard") continue;
 			const auto text = qobject_cast<const QLabel*>(child);
 			if (!text) {
 				if (qobject_cast<const QAbstractButton*>(child)) width = std::max(width, child->sizeHint().width());
-				if (child->minimumWidth() == child->maximumWidth()) width = std::max(width, child->minimumWidth());
+				if (child->minimumWidth() == child->maximumWidth() || child->objectName() == u"sharedCard") width = std::max(width, child->minimumWidth());
 				continue;
 			}
 			const auto metrics = text->fontMetrics();
@@ -367,11 +433,13 @@ bool isPicture(const QJsonObject &item) {
 
 QWidget *picture(const QJsonObject &item, int limit) {
 	const auto ratio = qApp->devicePixelRatio();
-	const auto bound = QSize(std::min(limit - 2 * st::radius, st::sideMin), st::sideWidth);
+	const auto sticker = flag(item, "sticker");
+	const auto bound = sticker ? QSize(160, 160) : QSize(std::min(limit - 2 * st::radius, st::sideMin), st::sideWidth);
 	auto image = ChatPreview::thumbnail(filePath(item), bound * ratio);
 	const auto small = obj(item, "thumbnail");
 	const auto full = !image.isNull();
 	if (!full) image = ChatPreview::thumbnail(str(small, "path"), bound * ratio);
+	const auto clear = image.hasAlphaChannel();
 	if (image.isNull()) {
 		// Nothing is here yet. Keep the picture's place, so that the page doesn't move when it comes.
 		const auto coming = QSize(small[u"width"].toInt(), small[u"height"].toInt());
@@ -379,13 +447,16 @@ QWidget *picture(const QJsonObject &item, int limit) {
 		image = QPixmap(coming.scaled(bound * ratio, Qt::KeepAspectRatio).expandedTo({ 1, 1 }));
 		image.fill(QColor(128, 128, 128, 48));
 	}
+	if (sticker) {
+		return new StickerBox(image, image.size().scaled(bound, Qt::KeepAspectRatio).boundedTo(full ? image.size() : bound), filePath(item));
+	}
 	auto size = image.size() / ratio;
 	// Only the small copy is here. Show it as large as the picture will be.
 	if (!full) size = size.scaled(bound, Qt::KeepAspectRatio);
 	if (size.width() < st::avatar || size.height() < st::avatar) {
 		size = size.scaled(QSize(st::avatar, st::avatar), Qt::KeepAspectRatioByExpanding).boundedTo(bound);
 	}
-	return new PictureBox(image, size, str(obj(item, "file"), "name"));
+	return new PictureBox(image, size, str(obj(item, "file"), "name"), clear);
 }
 
 }
@@ -415,16 +486,29 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto limit = options.limit;
 	const auto file = kind == u"transfer";
 	const auto mine = str(item, "direction") == u"out";
-	const auto card = new BubbleCard(mine ? u"outgoing"_q : u"incoming"_q, limit);
+	const auto quote = quoted(item);
+	const auto path = filePath(item);
+	const auto image = file && isPicture(item) ? picture(item, limit) : nullptr;
+	const auto sticker = image && flag(item, "sticker");
+	// Words that belong to it need the bubble to be readable.
+	const auto bare = sticker && quote.text.isEmpty() && quote.sender.isEmpty() && quote.body.isEmpty() && !options.note;
+	const auto card = new BubbleCard(bare ? u"sticker"_q : mine ? u"outgoing"_q : u"incoming"_q, limit);
 	card->setAccessibleName(str(item, "accessibility_label"));
 	const auto column = new QVBoxLayout(card);
 	column->setContentsMargins(st::radius, st::gap, st::radius, st::gap);
 	column->setSpacing(st::unit);
 	const auto sender = str(item, "sender");
 	if (!mine && !sender.isEmpty()) {
-		column->addWidget(ChatHide::personal(label(sender, u"section"_q, true)));
+		const auto who = ChatHide::personal(bare ? notice(sender, limit) : label(sender, u"section"_q, true));
+		if (options.person) {
+			who->setObjectName(u"sender"_q);
+			who->setFocusPolicy(Qt::TabFocus);
+			tappable(who, [] { return true; }, [=, guard = QPointer<QWidget>(card)] {
+				if (guard) action(u"person"_q, {});
+			});
+		}
+		column->addWidget(who, 0, bare ? Qt::AlignLeft : Qt::Alignment());
 	}
-	const auto quote = quoted(item);
 	if (!quote.text.isEmpty() || !quote.sender.isEmpty()) {
 		const auto box = new QuoteBox(quote, !quote.item.isEmpty());
 		QObject::connect(box, &QAbstractButton::clicked, card, [=] {
@@ -432,11 +516,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		});
 		column->addWidget(box);
 	}
-	const auto path = filePath(item);
-	const auto image = file && isPicture(item) ? picture(item, limit) : nullptr;
 	if (image) {
-		column->addWidget(image);
-		QObject::connect(static_cast<QAbstractButton*>(image), &QAbstractButton::clicked, card,
+		column->addWidget(image, 0, sticker && mine ? Qt::AlignRight : Qt::Alignment());
+		if (!sticker) QObject::connect(static_cast<QAbstractButton*>(image), &QAbstractButton::clicked, card,
 			[=] { action(u"open_file"_q, {{ u"path"_q, path }}); });
 	} else if (file) {
 		const auto info = obj(item, "file");
@@ -445,7 +527,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		auto details = QStringList();
 		if (seconds > 0) details.append(u"%1:%2"_q.arg(seconds / 60).arg(seconds % 60, 2, 10, QChar(u'0')));
 		if (!str(item, "meta_label").isEmpty()) details.append(str(item, "meta_label"));
-		const auto name = media == u"voice" ? QObject::tr("Voice message") : str(info, "name");
+		const auto name = media == u"voice" ? QObject::tr("Voice message") : flag(item, "sticker") ? QObject::tr("Sticker") : str(info, "name");
 		const auto row = new QHBoxLayout();
 		row->setSpacing(st::gap);
 		const auto glyph = iconButton(u"openFile"_q, QObject::tr("Open"), isPicture(item) ? u"viewer"_q : u"file"_q);
@@ -480,9 +562,13 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			column->addWidget(bar);
 		}
 	}
-	const auto words = quote.body;
+	const auto shared = obj(item, "card");
+	const auto words = shared.isEmpty() ? quote.body : str(shared, "caption");
 	const auto body = words.isEmpty() ? nullptr : new MessageText(words);
 	if (body) column->addWidget(body);
+	if (!shared.isEmpty()) {
+		column->addWidget(sharedCard(item, std::min(limit - 2 * st::radius, st::sideWidth), [=](QString command) { action(command, {}); }));
+	}
 	const auto reactions = item[u"reactions"].toArray();
 	if (!reactions.isEmpty()) {
 		auto row = static_cast<QHBoxLayout*>(nullptr);
@@ -511,8 +597,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			card->least = std::max(card->least, used);
 		}
 	}
+	if (options.note) column->addWidget(options.note);
 	const auto offers = item[u"actions"].toArray();
-	const auto text = !words.isEmpty();
+	const auto text = !quote.body.isEmpty();
 	card->setContextMenuPolicy(options.picking ? Qt::NoContextMenu : Qt::CustomContextMenu);
 	QObject::connect(card, &QWidget::customContextMenuRequested, card, [=](QPoint pos) {
 		const auto menu = new QMenu(card);
@@ -523,6 +610,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			entry->setObjectName(command + u"Action"_q);
 		};
 		if (options.reply) add(QObject::tr("Reply"), u"reply"_q);
+		if (!options.mark.isEmpty()) {
+			add(options.mark == u"mark_open"_q ? QObject::tr("Mark as open") : QObject::tr("Mark as done…"), options.mark);
+		}
 		if (options.react) {
 			const auto choices = menu->addMenu(QObject::tr("React"));
 			choices->setObjectName(u"reactMenu"_q);
@@ -534,6 +624,11 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (!address.isEmpty()) {
 			menu->addAction(QObject::tr("Copy link"), card, [=] {
 				QApplication::clipboard()->setText(address.toString(QUrl::FullyEncoded));
+			})->setObjectName(u"copyLinkAction"_q);
+		}
+		if (const auto link = str(shared, "url"); !link.isEmpty() && address.isEmpty()) {
+			menu->addAction(QObject::tr("Copy link"), card, [=] {
+				QApplication::clipboard()->setText(link);
 			})->setObjectName(u"copyLinkAction"_q);
 		}
 		if (text) add(QObject::tr("Copy"), u"copy"_q);
@@ -567,16 +662,16 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto stamp = timeLabel(item);
 	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
 	if (!meta.isEmpty()) {
-		const auto footer = label(meta, u"meta"_q, true);
-		footer->setAlignment(Qt::AlignRight);
-		column->addWidget(footer);
+		const auto footer = bare ? notice(meta, limit) : label(meta, u"meta"_q, true);
+		if (!bare) footer->setAlignment(Qt::AlignRight);
+		column->addWidget(footer, 0, bare ? Qt::AlignRight : Qt::Alignment());
 	}
 	for (const auto value : offers) {
 		const auto offer = value.toObject();
 		const auto command = str(offer, "action");
 		if (command != u"accept_offer" && command != u"decline_offer"
 			&& command != u"retry_item" && command != u"cancel_transfer"
-			&& command != u"cancel_message") continue;
+			&& command != u"cancel_message" && command != u"fetch_from_device") continue;
 		const auto control = button(str(offer, "label"), command);
 		QObject::connect(control, &QPushButton::clicked, card,
 			[=] { action(command, offer); });

@@ -2,7 +2,7 @@ import XCTest
 
 final class AdHocUpdaterUITests: XCTestCase {
     @MainActor
-    func testUpdateInterceptsExpectedHttpsHandoff() throws {
+    func testUpdateInterceptsExpectedHandoff() throws {
         let app = XCUIApplication()
         app.launch()
 
@@ -25,9 +25,10 @@ final class AdHocUpdaterUITests: XCTestCase {
 
         let handoff = app.staticTexts.matching(identifier: "capturedHandoffURL").firstMatch
         XCTAssertTrue(handoff.waitForExistence(timeout: 8), "The openURL override should capture the installer URL")
-        let expected = "https://friends.meerkat.orgabots.com/sz-chat/ios/" +
-            String(repeating: "a", count: 64) + "/24/" + String(repeating: "b", count: 64) + "/index.html"
+        let manifest = "https://friends.meerkat.orgabots.com/sz-chat/ios/" +
+            String(repeating: "a", count: 64) + "/24/" + String(repeating: "b", count: 64) + "/manifest.plist"
+        let expected = "itms-services://?action=download-manifest&url=" + manifest.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
         XCTAssertEqual(handoff.label, expected)
-        XCTAssertEqual(URL(string: handoff.label)?.scheme, "https")
+        XCTAssertEqual(URL(string: handoff.label)?.scheme, "itms-services")
     }
 }

@@ -7,7 +7,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -53,8 +52,7 @@ internal fun GroupPicker(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val matches = remember(friends, filter) {
-        val needle = filter.trim()
-        if (needle.isEmpty()) friends else friends.filter { it.string("title").contains(needle, true) }
+        friends.filter { found(filter, it.string("title")) }
     }
     val visible = if (selectedOnly) remember(matches, selectionVersion) {
         matches.filter { it.string("conversation_id") in selected }
@@ -112,8 +110,7 @@ internal fun GroupPicker(
                 Surface {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(filter, { filter = it.take(120) }, Modifier.weight(1f), shape = CircleShape,
-                            placeholder = { Text("Search friends") }, singleLine = true, enabled = !busy)
+                        ListSearch(filter, friends.size, Modifier.weight(1f), "Search friends", !busy) { filter = it }
                         FilterChip(selectedOnly, { selectedOnly = !selectedOnly }, label = { Text("Selected") }, enabled = !busy)
                     }
                 }
@@ -136,8 +133,9 @@ internal fun GroupPicker(
                 if (friends.size < 2) Button(onClick = find, modifier = Modifier.padding(16.dp)) { Text("Add friends") }
             }
             if (visible.isEmpty()) item {
-                Text(if (selectedOnly && selected.isEmpty()) "No friends selected" else "No matching friends",
-                    Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (selectedOnly && selected.isEmpty()) Text("No friends selected", Modifier.padding(18.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else if (friends.isNotEmpty()) NothingFound(Modifier.padding(horizontal = 18.dp))
             }
             items(visible, key = { it.string("conversation_id") }) { row ->
                 val id = row.string("conversation_id")

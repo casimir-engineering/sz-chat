@@ -80,6 +80,7 @@ internal fun PublisherControls(video: CallVideo) {
 
 @Composable
 internal fun PublisherDialog(directory: VideoSources, focus: String, dismiss: () -> Unit, choose: (Publisher?) -> Unit) {
+    var query by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = dismiss,
         title = { Text("Choose video") }, text = {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
@@ -89,7 +90,10 @@ internal fun PublisherDialog(directory: VideoSources, focus: String, dismiss: ()
                         dismiss()
                     }
                 }
-                items(directory.available, key = { it.id }) { option ->
+                item { ListSearch(query, directory.available.size) { query = it } }
+                val shown = directory.available.filter { found(query, it.name) }
+                if (shown.isEmpty() && directory.available.isNotEmpty()) item { NothingFound() }
+                items(shown, key = { it.id }) { option ->
                     PublisherRow(option, focus == option.id) {
                         choose(option)
                         dismiss()

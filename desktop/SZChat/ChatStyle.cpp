@@ -7,6 +7,8 @@
 #include <QtCore/QPropertyAnimation>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QUuid>
+#include <QtGui/QKeyEvent>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QApplication>
@@ -114,7 +116,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QPushButton[kind="primary"] { padding: $pad $inset; }
 		QPushButton[kind="primary"]:hover, QPushButton[kind="send"]:hover { background: $pressed; }
 		QPushButton[kind="send"], QPushButton[kind="icon"] { padding: 0; border-radius: $round; }
-		QPushButton#assistant:checked { color: $contrast; background: $accent; }
+		QPushButton#assistant:checked, QPushButton#channelOpen:checked { color: $contrast; background: $accent; }
 		QComboBox#assistantAgentChooser { color: $text; font-weight: 600; border: none; background: $surface; padding: $gap; }
 		QTabBar#appTabs { background: transparent; }
 		QTabBar#appTabs::tab { color: $muted; font-size: $small; font-weight: 600; background: transparent; border: none;
@@ -295,7 +297,8 @@ QCheckBox *settingCheck(QVBoxLayout *box, QString key, QString title, bool check
 void setIcon(QPushButton *button, QString name, const Colors &c) {
 	button->setProperty("symbol", name);
 	const auto ink = button->objectName() == u"send"
-		? TelegramUi::contrastText(c.accent) : c.muted;
+		? TelegramUi::contrastText(c.accent)
+		: button->property("onCall").toBool() ? QColor(Qt::white) : c.muted;
 	button->setIcon(TelegramUi::icon(name, ink));
 }
 
@@ -400,6 +403,53 @@ void reveal(QWidget *view) {
 		if (view->graphicsEffect() == effect) view->setGraphicsEffect(nullptr);
 	}, Qt::QueuedConnection);
 	animation->start();
+}
+
+namespace {
+
+class Tap final : public QObject {
+public:
+	Tap(QWidget *view, std::function<bool()> can, std::function<void()> open)
+	: QObject(view), _view(view), _can(std::move(can)), _open(std::move(open)) {
+		view->installEventFilter(this);
+	}
+
+protected:
+	bool eventFilter(QObject *object, QEvent *event) override {
+		const auto type = event->type();
+		if (type == QEvent::Enter) {
+			if (_can()) _view->setCursor(Qt::PointingHandCursor);
+			else _view->unsetCursor();
+		} else if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease) {
+			const auto mouse = static_cast<QMouseEvent*>(event);
+			if (mouse->button() != Qt::LeftButton || !_can()) return false;
+			if (type == QEvent::MouseButtonRelease && _view->rect().contains(mouse->position().toPoint())) later();
+			return true;
+		} else if (type == QEvent::KeyPress) {
+			const auto key = static_cast<QKeyEvent*>(event)->key();
+			if ((key != Qt::Key_Return && key != Qt::Key_Enter && key != Qt::Key_Space) || !_can()) return false;
+			later();
+			return true;
+		}
+		return QObject::eventFilter(object, event);
+	}
+
+private:
+	// What opens may replace the very widget that was clicked.
+	void later() {
+		QMetaObject::invokeMethod(qApp, _open, Qt::QueuedConnection);
+	}
+
+	QWidget *_view = nullptr;
+	std::function<bool()> _can;
+	std::function<void()> _open;
+
+};
+
+}
+
+void tappable(QWidget *view, std::function<bool()> can, std::function<void()> open) {
+	new Tap(view, std::move(can), std::move(open));
 }
 
 Avatar::Avatar(const QJsonObject &data, const QString &name, int size) {

@@ -9,7 +9,7 @@ use super::engine::SyncEngine;
 use super::{person_key, read_key, Kind};
 use crate::store::sync_log::{self, Register};
 use crate::store::sync_records::{self, Picture};
-use crate::store::{sync_files, sync_history, Store};
+use crate::store::{carried, sync_files, sync_history, Store};
 
 impl SyncEngine {
     /// The register an event of these kinds writes, by this device's names.
@@ -106,6 +106,10 @@ impl SyncEngine {
             } else if kind == Kind::Read {
                 let conversation = key.strip_prefix("r/").unwrap_or_default().to_owned();
                 self.note_changed(Some(&conversation));
+            } else if let Some(name) = key.strip_prefix("s/").filter(|name| carried::is_name(name)) {
+                // Only the removed device ever said it. Else this one would tell it on as its own.
+                let _ = carried::from_sibling(&store.conn, name, b"");
+                self.note_changed(None);
             }
             return;
         }

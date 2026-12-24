@@ -50,6 +50,12 @@ internal fun deviceIntent(action: JSONObject, owner: String = ""): DeviceIntent?
             if (id.isEmpty() || id.length > 128) return null
             fields.put("friends_id", id)
         }
+        "copy_from_devices" -> {
+            val id = action.string("device_id")
+            if (id.isNotEmpty() && !deviceIdentifier.matches(id)) return null
+            if (id.isNotEmpty()) fields.put("device_id", id)
+            if (action.optBoolean("stop")) fields.put("stop", true)
+        }
         "cancel_join" -> Unit
         "reset_friends" -> {
             if (action.string("then") != "open_join" || action.optJSONObject("confirm") == null) return null
@@ -122,6 +128,7 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
         linking = false
     }
 
+    var query by remember { mutableStateOf("") }
     BackHandler(enabled = linking, onBack = ::closeJoin)
     Column(Modifier.fillMaxSize()) {
         Header(if (linking) join?.string("title").orEmpty().ifBlank { "Link a device" } else "Devices",
@@ -142,7 +149,11 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
                 }
                 if (devices != null) {
                     DeviceHeading(devices.string("title").ifBlank { "Your devices" })
-                    for (row in devices.entries("rows")) {
+                    val rows = devices.entries("rows")
+                    val shown = rows.filter { found(query, it.string("name"), it.string("title")) }
+                    ListSearch(query, rows.size) { query = it }
+                    if (shown.isEmpty() && rows.isNotEmpty()) NothingFound()
+                    for (row in shown) {
                         DeviceRow(row, ready && !busy,
                             rename = { renaming = row },
                             remove = {
@@ -154,6 +165,17 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
                                 }
                             })
                         HorizontalDivider()
+                    }
+                    devices.optJSONObject("files")?.let { files ->
+                        val action = files.optJSONObject("action")
+                        val intent = action?.let { deviceIntent(it) }?.takeIf { it.name == "copy_from_devices" }
+                        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                            Text(files.string("label"), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (intent != null) TextButton({ submit(intent) }, enabled = ready && !busy) { Text(action.string("label")) }
+                        }
+                    }
+                    devices.optJSONObject("only_here")?.string("label")?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     val username = account.orEmpty().removePrefix("@")
                     if (devices.optJSONObject("add") != null && username.isNotBlank()) {
@@ -197,7 +219,12 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
         val words = pending.words
         AlertDialog(onDismissRequest = { confirmation = null },
             title = { Text(words.string("title")) },
-            text = { Text(words.string("body")) },
+            text = { Column {
+                Text(words.string("body"))
+                val action = words.optJSONObject("files")?.optJSONObject("action")
+                val copy = action?.let { deviceIntent(it) }?.takeIf { it.name == "copy_from_devices" }
+                if (copy != null) TextButton({ confirmation = null; submit(copy) }, enabled = ready && !busy) { Text(action.string("label")) }
+            } },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text(words.string("cancel_label").ifBlank { "Cancel" }) } },
             confirmButton = {
                 TextButton(onClick = {

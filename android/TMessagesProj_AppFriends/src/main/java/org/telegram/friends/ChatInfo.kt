@@ -1,10 +1,10 @@
 package org.telegram.friends
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -63,11 +63,17 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
     val group = facts.optBoolean("group")
     val count = view?.optInt("member_count") ?: 0
     val listed = group && view?.optJSONArray("features")?.let { "members" in view!!.strings("features") } == true
+    val profile = rememberProfile(id, null, ready && (view != null || row != null) && !group)
+    val showPerson = LocalShowPerson.current
     val members = remember(id) { ChatMembers(id) }
     LaunchedEffect(members, listed) { if (listed && members.people.isEmpty()) members.load() }
     var filter by remember(id) { mutableStateOf("") }
     val people = remember(members.people, filter) {
-        members.people.filter { it.string("name").contains(filter.trim(), ignoreCase = true) }
+        members.people.filter { found(filter, if (it.optBoolean("self")) "You" else it.string("name").ifBlank { "Member" }) }
+    }
+    // Who searches should find everyone, not only those already shown.
+    LaunchedEffect(members, filter.isNotBlank()) {
+        while (filter.isNotBlank() && members.more && !members.failed) if (members.loading) kotlinx.coroutines.delay(100) else members.load()
     }
     val scope = rememberCoroutineScope()
     var busy by remember(id) { mutableStateOf(false) }
@@ -93,7 +99,9 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                     Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
                     val face = JSONObject().put("group", group).put("app", facts.optJSONObject("app"))
                         .put("avatar", header?.optJSONObject("avatar") ?: row?.optJSONObject("avatar") ?: initialsAvatar(title))
-                    ChatAvatar(face, 88.dp)
+                    // In a chat of two it is that person's profile.
+                    if (group) ChatAvatar(face, 88.dp)
+                    else PersonPicture(profile.facts?.optJSONObject("avatar") ?: face.optJSONObject("avatar"), title, 132.dp)
                     Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                     if (group && count > 0) Text(peopleLabel(count).asLabel(), color = colors.onSurfaceVariant, fontSize = 14.sp)
                     TextButton(onClick = back) { Text("Message") }
@@ -102,6 +110,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) {
                     error?.let { Text(it, Modifier.padding(horizontal = 8.dp), color = colors.error) }
+                    if (!group) PersonFacts(profile.facts)
                     ContactSection {
                         val muted = facts.optBoolean("muted")
                         Row(Modifier.fillMaxWidth().toggleable(muted, enabled = ready && !busy, role = Role.Switch) {
@@ -120,13 +129,16 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                 item {
                     Text("Members", Modifier.padding(start = 24.dp, top = 22.dp, bottom = 6.dp), color = colors.primary,
                         fontWeight = FontWeight.Medium)
-                    if (members.people.size > 12) OutlinedTextField(filter, { filter = it.take(120) },
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), shape = CircleShape,
-                        placeholder = { Text("Search members") }, singleLine = true)
+                    ListSearch(filter, members.people.size, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        "Search members") { filter = it }
+                    if (people.isEmpty() && members.people.isNotEmpty() && !members.loading && !members.more)
+                        NothingFound(Modifier.padding(horizontal = 24.dp))
                 }
                 items(people, key = { it.string("id") }) { person ->
                     val name = if (person.optBoolean("self")) "You" else person.string("name").ifBlank { "Member" }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Show profile") {
+                        showPerson(PersonRef(id, person.string("id"), name, person.optJSONObject("avatar")))
+                    }.padding(horizontal = 24.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         FriendsAvatar(person.optJSONObject("avatar") ?: remember(name) { initialsAvatar(name) }, 40.dp)
                         Text(name, Modifier.padding(start = 12.dp), fontWeight = FontWeight.Medium, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)

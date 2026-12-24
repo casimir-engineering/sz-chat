@@ -81,6 +81,8 @@ void ChatWindow::State::changeFolder(const QString &folder, const QString &chat,
 }
 
 void ChatWindow::State::folderMenu(QMenu *menu, const QString &chat) {
+	auto entries = QList<Choice>();
+	const auto many = folderState[u"folders"_q].toArray().size() > ListSearch::kShort;
 	const auto choices = new QMenu(tr("Folders"), menu);
 	for (const auto &value : folderState[u"folders"_q].toArray()) {
 		const auto folder = value.toObject();
@@ -91,10 +93,27 @@ void ChatWindow::State::folderMenu(QMenu *menu, const QString &chat) {
 			menu->addAction(tr("Remove from “%1”").arg(title), this,
 				[=, this] { changeFolder(key, chat, false); });
 		}
+		if (many) {
+			entries.append({ key, str(folder, "name"), true, member });
+			continue;
+		}
 		const auto choice = choices->addAction(title, this,
 			[=, this] { changeFolder(key, chat, !member); });
 		choice->setCheckable(true);
 		choice->setChecked(member);
+	}
+	if (many) {
+		choices->deleteLater();
+		entries.append({ .text = tr("New folder…"), .always = true });
+		menu->addAction(tr("Folders…"), this, [=, this, place = QCursor::pos()] {
+			pickFrom(w, place, st::sideMin, entries, [=, this](QString key) {
+				if (key.isEmpty()) return manageFolders(chat);
+				for (const auto &entry : entries) {
+					if (entry.id == key) changeFolder(key, chat, !entry.checked);
+				}
+			});
+		})->setObjectName(u"foldersAction"_q);
+		return;
 	}
 	if (!choices->isEmpty()) choices->addSeparator();
 	choices->addAction(tr("New folder…"), this, [=, this] { manageFolders(chat); });
@@ -113,7 +132,7 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
 	if (!plugin.apps.isEmpty()) {
-		const auto links = new QComboBox();
+		const auto links = new LongCombo();
 		links->setObjectName(u"pluginSettings"_q);
 		links->addItem(tr("Manage linked apps…"));
 		for (const auto value : plugin.apps) {
@@ -130,7 +149,7 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 		});
 		box->addWidget(links);
 	}
-	const auto folder = new QComboBox();
+	const auto folder = new LongCombo();
 	folder->setObjectName(u"folderChoice"_q);
 	folder->addItem(tr("New folder"), QString());
 	for (const auto &value : folderState[u"folders"_q].toArray()) {
@@ -143,10 +162,6 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 	name->setMaxLength(80);
 	name->setPlaceholderText(tr("Folder name"));
 	box->addWidget(name);
-	const auto filter = new QLineEdit();
-	filter->setPlaceholderText(tr("Find chats"));
-	filter->setClearButtonEnabled(true);
-	box->addWidget(filter);
 	const auto chats = new QListWidget();
 	chats->setObjectName(u"folderChats"_q);
 	chats->setUniformItemSizes(true);
@@ -188,6 +203,7 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 		item->setCheckState(Qt::Unchecked);
 	}
 	box->addWidget(chats, 1);
+	ListSearch::above(chats, box, tr("Find chats"));
 	const auto footer = new QHBoxLayout();
 	const auto undo = control(u"undoAssistantFolders"_q,
 		tr("Undo assistant changes (%1)").arg(folderState[u"undo_count"_q].toInt()),
@@ -297,12 +313,6 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 		remove->setEnabled(!existing.isEmpty());
 	};
 	connect(folder, &QComboBox::currentIndexChanged, popup, update);
-	connect(filter, &QLineEdit::textChanged, popup, [=](const QString &query) {
-		for (auto i = 0; i < chats->count(); ++i) {
-			const auto item = chats->item(i);
-			item->setHidden(!item->text().contains(query.trimmed(), Qt::CaseInsensitive));
-		}
-	});
 	update();
 	if (!chat.isEmpty()) name->setFocus();
 	popup->show();

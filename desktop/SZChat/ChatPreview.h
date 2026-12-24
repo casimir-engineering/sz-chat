@@ -4,11 +4,14 @@
 #include <QPixmap>
 #include <QString>
 
+class QMovie;
+class QObject;
 class QWidget;
 
 namespace ChatPreview {
 
-bool show(QWidget *parent, const QString &path);
+// Without a title it carries the file’s name. With one it is a picture, whatever its file is called.
+bool show(QWidget *parent, const QString &path, const QString &title = {});
 // A kind of picture that SZ Chat shows itself.
 bool isPicture(const QString &extension);
 QImage picture(const QString &path);
@@ -16,6 +19,8 @@ QImage picture(const QString &path);
 QImage chosen(const QString &path, int side);
 // Scaled to fit, or cut to fill, and remembered. Empty for anything but a picture we can show.
 QPixmap thumbnail(const QString &path, QSize box, bool fill = false);
+// Of a picture that moves, scaled to this size. Null for one that stands still, or that Qt can’t play.
+QMovie *movie(const QString &path, QSize size, QObject *parent);
 // With the Mac’s own app, for documents, sound and video.
 bool open(const QString &path);
 bool save(const QString &path, const QString &target);

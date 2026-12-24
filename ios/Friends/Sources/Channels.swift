@@ -10,6 +10,7 @@ struct FeedbackChannel: Identifiable, Hashable {
     let preview: String
     let timestamp: Int
     let canPost: Bool
+    let canMark: Bool
 
     init?(_ row: JSON) {
         guard !row.text("id").isEmpty, !row.text("name").isEmpty else { return nil }
@@ -21,6 +22,7 @@ struct FeedbackChannel: Identifiable, Hashable {
         let writer = author.isEmpty ? "" : author.flag("mine") ? "You: " : FeedbackChannel.name(author) + ": "
         preview = latest.isEmpty ? "" : writer + (latest.text("text").nonempty ?? (author.isEmpty ? "Screenshot" : "Photo"))
         canPost = row.flag("can_post")
+        canMark = row.flag("can_mark")
         timestamp = (latest["timestamp_ms"] as? NSNumber)?.intValue ?? 0
     }
 }
@@ -59,7 +61,19 @@ struct FeedbackItem: Identifiable, Equatable {
         let quoteText: String
     }
 
+    /// Somebody took care of it.
+    struct Done: Equatable {
+        /// Such as the version it’s in. May be empty.
+        let text: String
+        let name: String
+        let time: String
+        let sending: Bool
+    }
+
     let id: String
+    /// Says that another item is done, or open again.
+    let mark: Bool
+    let done: Done?
     /// Not yet for what is still on its way out.
     let n: Int?
     let post: Post?
@@ -83,6 +97,12 @@ struct FeedbackItem: Identifiable, Equatable {
         } else { post = nil }
         guard !row.text("id").isEmpty, n != nil || post?.mine == true else { return nil }
         id = row.text("id")
+        mark = row.flag("mark")
+        let marked = row.object("done")
+        let when = (marked["timestamp_ms"] as? NSNumber)?.intValue ?? 0
+        done = marked.isEmpty ? nil
+            : Done(text:marked.text("text"),name:marked.object("author").flag("mine") ? "You" : FeedbackChannel.name(marked.object("author")),
+                   time:when > 0 ? ChatTime.day(when) + " " + ChatTime.clock(when) : "",sending:marked.flag("sending"))
         size = CGSize(width:(row.object("image")["width"] as? NSNumber)?.intValue ?? 0,
                       height:(row.object("image")["height"] as? NSNumber)?.intValue ?? 0)
         text = row.text("text")
@@ -230,6 +250,17 @@ struct ChannelView: View {
     @State private var chat: String?
     /// The next change shows what was just written.
     @State private var posted = false
+    /// Shows only what nobody has marked as done.
+    @State private var onlyOpen = false
+    /// Answers to an earlier question don’t count after the list was changed.
+    @State private var turn = 0
+    @State private var refreshing = false
+    @State private var again = false
+    @State private var marking: FeedbackItem?
+    @State private var asked: FeedbackItem?
+    @State private var words = ""
+    /// What couldn’t be saved is still there the next time.
+    @State private var unsaved = ""
 
     private var channel: FeedbackChannel? { core.channels.first { $0.id == id } }
 
@@ -259,14 +290,27 @@ struct ChannelView: View {
                 if failed {
                     ContentUnavailableView {
                         Label("Couldn’t load feedback",systemImage:"exclamationmark.bubble").shown()
-                    } actions: { Button(words:"Try again") { load() } }
+                    } actions: { Button(words:"Try again") { refresh() } }
                 } else if loading || more { ProgressView() }
+                else if onlyOpen { ContentUnavailableView("Nothing open",systemImage:"checkmark.circle").shown() }
                 else { ContentUnavailableView(channel?.canPost == true ? "Nothing here yet" : "No feedback yet",systemImage:"exclamationmark.bubble").shown() }
             }
         }
         .safeAreaInset(edge:.bottom) {
             if channel?.canPost == true {
-                ChannelField(id:id,quoted:{ quoted in items.first { $0.id == quoted } },answer:answer) { posted = true; load() }
+                ChannelField(id:id,quoted:{ quoted in items.first { $0.id == quoted } },answer:answer) {
+                    posted = true
+                    // An answer isn’t among the open ones.
+                    if onlyOpen { onlyOpen = false } else { refresh() }
+                }
+            }
+        }
+        .safeAreaInset(edge:.top) {
+            if channel?.canMark == true || onlyOpen {
+                Picker("Show",selection:$onlyOpen) {
+                    Text("All").tag(false)
+                    Text("Open").tag(true)
+                }.pickerStyle(.segmented).padding(.horizontal,12).padding(.vertical,6).background(.bar)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -286,6 +330,7 @@ struct ChannelView: View {
             Button("Delete",role:.destructive) { delete(item) }
             Button("Cancel",role:.cancel) {}
         } message: { item in Text(item.unsent ? "It hasn’t been sent to anyone." : "It’s deleted for everyone in this channel.") }
+        .modifier(MarkDialogs(marking:$marking,asked:$asked,words:$words) { mark($0,done:true) })
         .alert("Remove \(channel?.name ?? "") from your chats?",isPresented:$leaving) {
             Button("Remove",role:.destructive) {
                 core.call("channel_remove",["channel_id":id]) { _ in
@@ -297,23 +342,33 @@ struct ChannelView: View {
             Button("Cancel",role:.cancel) {}
         } message: { Text("To read it again, scan its QR code.") }
         .onChange(of:core.feedbackRevision,initial:true) { _,_ in
-            load()
+            refresh()
             if earlier, let first = items.first(where:{ $0.n != nil })?.n { load(before:first) }
         }
+        .onChange(of:onlyOpen) { _,_ in
+            turn += 1
+            (items,more,loading,asking,earlier,failed,refreshing,again) = ([],false,true,false,false,false,false,false)
+            refresh()
+        }
         .onChange(of:phase) { _,_ in markRead() }
-        .onChange(of:core.ready) { _,ready in if !ready { items = [] } }
+        .onChange(of:core.ready) { _,ready in
+            guard !ready else { return }
+            turn += 1
+            (items,asking,refreshing,again) = ([],false,false,false)
+        }
     }
 
     @ViewBuilder private func row(_ item: FeedbackItem, show: @escaping (String) -> Void) -> some View {
         if let post = item.post {
-            VStack(alignment:.trailing,spacing:4) {
+            VStack(alignment:post.mine ? .trailing : .leading,spacing:4) {
                 MessageBubble(item:item.message(post),
                               openQuote:items.contains { $0.id == post.quoted } ? { show($0) } : nil)
                 if item.unsent && post.state == "failed" {
                     Button(words:"Try again") { retry(item) }.buttonStyle(.bordered)
                 }
-            }
-        } else { ChannelItem(item:item) { answer(item.sender) } }
+                if let done = item.done { DoneLabel(done:done) { asked = item }.padding(.horizontal,17) }
+            }.frame(maxWidth:.infinity,alignment:post.mine ? .trailing : .leading)
+        } else { ChannelItem(item:item,write:{ answer(item.sender) }) { asked = item } }
     }
 
     @ViewBuilder private func menu(_ item: FeedbackItem) -> some View {
@@ -323,6 +378,13 @@ struct ChannelView: View {
                 core.edit { $0.update(Draft(body:old.body,quote:Draft.excerpt(item.title),quoteID:item.id,
                                           feedback:item.post == nil ? item.sender : nil),in:FeedbackChannel.draft(id)) }
             } label: { Label("Reply",systemImage:"arrowshape.turn.up.left").shown() }
+        }
+        if channel?.canMark == true && !item.mark && item.n != nil {
+            if item.done == nil {
+                Button { words = unsaved; marking = item } label: { Label("Mark as done",systemImage:"checkmark.circle").shown() }
+            } else {
+                Button { mark(item,done:false) } label: { Label("Mark as open",systemImage:"arrow.uturn.backward").shown() }
+            }
         }
         if !item.text.isEmpty {
             Button { MessageClipboard.copy([["kind":"message","text":item.text]]) } label: { Label("Copy",systemImage:"doc.on.doc").shown() }
@@ -336,45 +398,89 @@ struct ChannelView: View {
 
     private func retry(_ item: FeedbackItem) {
         core.call("channel_retry",["channel_id":id,"item":item.id],showResultMessage:false,failure:{ error in
-            if error.text("code") == "not_found" { load(); return }
+            if error.text("code") == "not_found" { refresh(); return }
             core.notice = "Couldn’t send it. Check your connection and try again."
-        }) { _ in load() }
+        }) { _ in refresh() }
     }
 
-    private func load(before: Int = 0) {
-        if before > 0 { guard !asking else { return }; asking = true }
-        core.call("channel_items",["channel_id":id,"before":before,"limit":50],showResultMessage:false,failure:{ _ in
-            asking = false
-            loading = false
-            failed = true
+    private func mark(_ item: FeedbackItem, done: Bool) {
+        let text = MarkDialogs.short(words.split(whereSeparator:\.isNewline).joined(separator:" ").trimmingCharacters(in:.whitespaces))
+        var fields: JSON = ["channel_id":id,"item":item.id,"done":done]
+        if done && !text.isEmpty { fields["text"] = text }
+        core.call("channel_done",fields,showResultMessage:false,failure:{ error in
+            if done { unsaved = text }
+            switch error.text("code") {
+            case "not_found": refresh()
+            case "busy": core.notice = "Many messages are still waiting to be sent. Try again in a few minutes."
+            default: core.notice = done ? "Couldn’t mark it as done. Try again." : "Couldn’t mark it as open. Try again."
+            }
+        }) { _ in
+            if done { unsaved = "" }
+            refresh()
+        }
+    }
+
+    private func ask(_ before: Int, _ limit: Int, _ done: @escaping (JSON, [FeedbackItem]) -> Void) {
+        let now = turn
+        var fields: JSON = ["channel_id":id,"before":before,"limit":limit]
+        if onlyOpen { fields["open"] = true }
+        core.call("channel_items",fields,showResultMessage:false,failure:{ _ in
+            guard now == turn else { return }
+            (asking,refreshing,again,loading,failed) = (false,false,false,false,true)
         }) { result in
-            let page = result.rows("items").compactMap(FeedbackItem.init)
-            asking = false
+            guard now == turn else { return }
             failed = false
             loading = result.flag("loading")
-            if before > 0 {
-                items = page.filter { $0.n != nil } + items.filter { ($0.n ?? .max) >= before }
-                more = result.flag("more")
-                earlier = page.isEmpty && more
-            } else {
-                // Older ones stay as loaded; from the first of this page on, it is what there is.
-                let older = page.first?.n.map { first in items.filter { ($0.n ?? .max) < first } } ?? []
-                items = older + page
-                if older.isEmpty { more = result.flag("more") }
-                markRead()
+            done(result,result.rows("items").compactMap(FeedbackItem.init))
+        }
+    }
+
+    private func load(before: Int) {
+        guard !asking else { return }
+        asking = true
+        ask(before,50) { result,page in
+            asking = false
+            items = page.filter { $0.n != nil } + items.filter { ($0.n ?? .max) >= before }
+            more = result.flag("more")
+            earlier = page.isEmpty && more
+        }
+    }
+
+    /// All that is shown, again: an older item can have been marked or deleted meanwhile.
+    private func refresh() {
+        guard !refreshing else { again = true; return }
+        refreshing = true
+        refresh(before:0,to:items.first { $0.n != nil }?.n ?? .max,newer:[])
+    }
+
+    private func refresh(before: Int, to oldest: Int, newer: [FeedbackItem]) {
+        ask(before,before > 0 ? 100 : 50) { result,page in
+            let known = page + newer
+            let first = page.first { $0.n != nil }?.n
+            if result.flag("more"), let first, first > oldest {
+                refresh(before:first,to:oldest,newer:known)
+                return
             }
+            // What was fetched from before that in the meantime stays.
+            let edge = page.isEmpty && result.flag("more") ? before : min(oldest,first ?? oldest)
+            let older = items.filter { ($0.n ?? .max) < edge }
+            items = older + known
+            if older.isEmpty { more = result.flag("more") }
+            refreshing = false
+            markRead()
+            if again { again = false; refresh() }
         }
     }
 
     private func markRead() {
-        guard phase == .active, let last = items.last(where:{ $0.n != nil })?.n, channel?.unread ?? 0 > 0 else { return }
+        guard phase == .active, !onlyOpen, let last = items.last(where:{ $0.n != nil })?.n, channel?.unread ?? 0 > 0 else { return }
         core.call("channel_read",["channel_id":id,"n":last],showResultMessage:false,failure:{ _ in },done:nil)
     }
 
     private func delete(_ item: FeedbackItem) {
         core.call(item.unsent ? "channel_discard" : "channel_delete",["channel_id":id,"item":item.id],showResultMessage:false,failure:{ error in
             // It went out meanwhile, or is gone already.
-            if error.text("code") == "not_found" { load(); return }
+            if error.text("code") == "not_found" { refresh(); return }
             core.notice = "Couldn’t delete it. Check your connection and try again."
         }) { _ in items.removeAll { $0.id == item.id } }
     }
@@ -479,9 +585,60 @@ private struct ChannelField: View {
     }
 }
 
+/// Asks for a few words when something is marked as done, and tells who did it.
+private struct MarkDialogs: ViewModifier {
+    @Binding var marking: FeedbackItem?
+    @Binding var asked: FeedbackItem?
+    @Binding var words: String
+    let mark: (FeedbackItem) -> Void
+
+    private static let longest = 200
+    static func short(_ text: String) -> String {
+        var short = text
+        while short.unicodeScalars.count > longest { short.removeLast() }
+        return short
+    }
+
+    private static func facts(_ done: FeedbackItem.Done) -> String {
+        [done.name,done.time,done.sending ? "Not sent yet" : ""].filter { !$0.isEmpty }.joined(separator:"\n")
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Mark as done",isPresented:Binding(get:{ marking != nil },set:{ if !$0 { marking = nil } }),presenting:marking) { item in
+                TextField("In Android 40",text:$words)
+                Button("Mark as done") { mark(item) }
+                Button("Cancel",role:.cancel) {}
+            } message: { _ in Text("You can add a few words, for example which version it’s in. Everyone in this channel sees them.") }
+            .onChange(of:words) { _,now in
+                let short = Self.short(now)
+                if short != now { words = short }
+            }
+            .alert("Marked as done",isPresented:Binding(get:{ asked != nil },set:{ if !$0 { asked = nil } }),presenting:asked) { _ in
+                Button("OK",role:.cancel) {}
+            } message: { item in Text(verbatim:item.done.map(Self.facts) ?? "") }
+    }
+}
+
+private struct DoneLabel: View {
+    let done: FeedbackItem.Done
+    let show: () -> Void
+
+    var body: some View {
+        Button(action:show) {
+            HStack(alignment:.firstTextBaseline,spacing:5) {
+                Text("✅").shown().accessibilityHidden(true)
+                if done.text.isEmpty { Words("Done") } else { Text(verbatim:done.text).multilineTextAlignment(.leading) }
+                if done.sending { Words("Sending…").foregroundStyle(.secondary) }
+            }.font(.footnote).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint("Shows who marked it as done, and when")
+    }
+}
+
 private struct ChannelItem: View {
     let item: FeedbackItem
     let write: () -> Void
+    let showDone: () -> Void
     @State private var picture: UIImage?
 
     var body: some View {
@@ -507,6 +664,7 @@ private struct ChannelItem: View {
                 Spacer()
                 Text(verbatim:item.time).shown().font(.caption2).foregroundStyle(.secondary)
             }
+            if let done = item.done { DoneLabel(done:done,show:showDone) }
         }
         .padding(12).background(Color(uiColor:.systemBackground),in:RoundedRectangle(cornerRadius:16))
         .task(id:item.image) {

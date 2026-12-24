@@ -47,9 +47,7 @@ struct ForwardSheet: View {
     }
 
     private var chats: [JSON] {
-        (core.groupRows + core.personRows + core.linkedRows).filter {
-            accepts($0) && (query.isEmpty || $0.text("title").localizedCaseInsensitiveContains(query))
-        }.sorted { ($0["timestamp_ms"] as? NSNumber)?.intValue ?? 0 > ($1["timestamp_ms"] as? NSNumber)?.intValue ?? 0 }
+        (core.groupRows + core.personRows + core.linkedRows).filter(accepts).sorted { ($0["timestamp_ms"] as? NSNumber)?.intValue ?? 0 > ($1["timestamp_ms"] as? NSNumber)?.intValue ?? 0 }
     }
 
     private func confirm(_ recipient: JSON) {
@@ -68,8 +66,10 @@ struct ForwardSheet: View {
             List {
                 Section(words:"Message") { Text(verbatim: batch.summary).lineLimit(4) }
                 Section(words:"Chats") {
-                    let rows = chats
-                    if rows.isEmpty { Words("No matching chats").foregroundStyle(.secondary) }
+                    let all = chats
+                    let rows = all.filter { PickMatch.matches(query,$0.text("title")) }
+                    PickSearch(query:$query,count:all.count,prompt:"Search chats")
+                    if all.isEmpty { Words("No chats to forward to").foregroundStyle(.secondary) } else if rows.isEmpty { NothingFound() }
                     ForEach(rows.indices, id: \.self) { index in
                         let row = rows[index]
                         Button { target = row } label: {
@@ -83,8 +83,6 @@ struct ForwardSheet: View {
                     }
                 }
             }
-            .searchable(text: $query, prompt: "Search chats")
-            .autocorrectionDisabled()
             .screen("Forward message")
             .toolbar { Button(words:"Cancel") { dismiss() } }
             .alert(batch.parts.count > 1 ? "Forward these messages?" : "Forward this message?",

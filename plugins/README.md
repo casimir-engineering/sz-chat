@@ -52,7 +52,7 @@ from connector import Connector, Media, Member
 c = Connector.open('~/.sz-demo')
 
 c.thread('room-7', title='Support', group=True, can_reply=True, features=('photo', 'quote', 'react'))
-c.members('room-7', [Member('ada', 'Ada', picture='/pictures/ada.jpg'), Member('sam', 'Sam', me=True)])
+c.members('room-7', [Member('ada', 'Ada', picture='/pictures/ada.jpg', username='ada_l', chat='dm-ada'), Member('sam', 'Sam', me=True)])
 c.publish('room-7', 'msg-1', thread='Support', sender='Ada', sender_id='ada', group=True, can_reply=True,
           text='Hello', message_timestamp_ms=1798100000000)
 c.publish('room-7', 'msg-2', thread='Support', sender='Ada', sender_id='ada', group=True, can_reply=True,
@@ -77,24 +77,46 @@ c.serve(handle)
 
 | Call | Use it for |
 |---|---|
-| `thread` | a chat, with or without messages, and every change of its title, `picture`, `can_reply` or `features` |
-| `members` | the complete list; whoever is missing has left. Or only changes: `complete=False, left=['ada']` |
+| `thread` | a chat, with or without messages, and every change of its title, `picture`, `can_reply` or `features`. In a chat of two also the other person’s `username` and `phone` |
+| `members` | the complete list; whoever is missing has left. Or only changes: `complete=False, left=['ada']`. A `Member` can have `username` and `phone`, to be copied from their profile, and `chat`, the ID of your chat of two with them |
 | `publish` | a message. `media=`, `quote='msg-1'`, `mentions=['sam']`, `mentions_me=True` for @all, `notice=True` for a line such as “Ada joined” |
 | `publish(..., from_me=True)` | what the person wrote in the other app |
 | `publish(..., history=True)` | older messages you import: not unread, no notification |
+| `publish(..., card=Card('Title', url='https://…'))` | a link, article, mini app, place or contact that someone shared, see below |
 | `publish(..., update=True)` | new text, or a photo that arrived later. What you leave out stays. `edited=True` when a person changed it |
 | `recall`, `reactions` | a message taken back, with `history=True` if that was before the import; all reactions to a message, as `{'👍': ['ada']}` |
 | `request` | someone who asks to become a contact, and later what became of it |
-| `icon` | the app’s icon |
+| `icon` | the app’s icon, and `scheme='…'` if you have links that open the app |
 
 `features` is what the person can do in that chat besides text: `photo`, `file`, `voice`, `quote`, `mention`, `react`, `recall`, `edit`, `read`. List only what `handle` does.
 
 **Photos and files.** Publish a small preview and `ref`, your own note of where the original is. The original stays where it is until someone opens it: then you get `fetch` with your `ref`, and `give` a path, bytes or an open file. A path that leads through a link, or out of `root`, is refused. `Media.of(path)` makes the preview with Pillow if it is installed, or on a Mac. A picture that cannot be made small is left out. A preview has up to 12 KB, a chat or member picture 64 KB, the icon 16 KB, a file 2 GB.
 
-**What you get back.** `a.kind` is `message`, `react`, `recall`, `edit`, `read`, `fetch`, `accept` or `decline`. `a.message_id` is the message it is about, for a `message` the one it quotes.
+**Stickers and animated pictures.** `Media.of('/pictures/wave.gif', sticker=True)`. They show small and without a bubble, and GIF and animated WebP play. Those up to 2 MB are fetched as soon as they come on screen: `give` the file as the app has it, not converted.
 
+**Links, mini apps, places, contacts.** `Card(title, kind, description=, site=, url=, open=, picture=)`, with `kind` one of `link`, `app`, `place`, `contact`, `record` (a saved piece of a chat) and `other`.
+
+```python
+from connector import Card
+c.icon('/pictures/icon.png', scheme='demoapp')
+c.publish('room-7', 'msg-3', thread='Support', sender='Ada', group=True,
+          card=Card('How to tidy a desk', description='Ten small steps.', site='Desk News',
+                    url='https://news.example.com/desk', picture='/pictures/desk.jpg'))
+```
+
+- Give `text` only if the person wrote something with it; give it again in an update. Without it, apps that know no cards show the title and the address, with the picture. `older='🧧 Red packet'` puts other words in place of the title there; apps that know cards never show them.
+- `site` is the name of the site. If there is none, give your app’s word for the kind, such as “Mini app”.
+- `url` is a public `https` address. Any other one, such as `http`, is shown as text above the card. The person sees the server’s name, so give the real address, not one of your own.
+- `open` is for what has no web address: a link that opens it in the app, beginning with the `scheme` you gave with `icon`. The person sees “Open in” and the app’s name. If a link can only start the app, give just `demoapp://`: then it says “Open” and the app’s name. Don’t give `open` together with `resolve`. Schemes of the system, such as `tel`, are refused.
+- `picture` is made small like any preview. Texts that are too long are cut.
+- You learn the address or the picture later: publish the same message with `update=True` and the card. What you leave out stays, but for `text` and `resolve`: give those again. A photo you sent before, with words, can become a card this way; nobody is notified.
+- You only know the address by looking for it: `resolve=True`. When the person wants it you get `resolve` with `a.message_id`. Publish the update and return `c.finish(a)`. If you just return, the person is told that the link is not available; an exception means that they can try again. They wait up to two minutes, and a second tap in that time asks you nothing.
+
+**What you get back.** `a.kind` is `message`, `react`, `recall`, `edit`, `read`, `fetch`, `resolve`, `accept` or `decline`. `a.message_id` is the message it is about, for a `message` the one it quotes.
+
+- `read` comes each time the person opens the chat, also when nothing was unread. Handle it as often as it comes.
 - Actions of one chat come in order, one at a time. Other chats go on meanwhile.
-- Returning without `finish` means sent. An exception means failed. Use `'submitted'` if the app took the message without confirming it, `'expired'` if the chat is gone, and `c.later(a)` to get the action again within 90 seconds.
+- Returning without `finish` means sent, for `fetch` and `resolve` not available. An exception means failed. Use `'submitted'` if the app took the message without confirming it, `'expired'` if the chat is gone, and `c.later(a)` to get the action again within 90 seconds.
 - Pass the app’s ID of what you sent as `message_id`. When you publish that message later, it does not show twice.
 - Actions wait up to 24 hours for a connector that is not running. If it stopped before `finish`, the action comes again as soon as it is back, with `a.again`: check whether it went out before you send it.
 - Check that you may write to the chat, and never pick a chat by its title.
@@ -118,8 +140,18 @@ The source and bridge host can read the content. The sender’s local profile al
 
 For JSON lines via `bridge.py post`, supply `source`, `event_id`, `thread_id`, `thread`, `sender`, `text` and `timestamp_ms`. The first three are ASCII identifiers up to 128 characters starting with a letter or digit, followed by letters, digits, underscores, dots or hyphens. Raw event IDs must be unique within each conversation. Thread titles and senders allow 120 characters each, text 3,000. Optional fields are `app_name` (80 characters), `can_reply` (boolean), `message_timestamp_ms` (positive UTC epoch milliseconds) and those in [PROTOCOL.md](PROTOCOL.md). The transport timestamp must be within the past seven days or at most five minutes ahead. Original message times can be older. Future times are limited to five minutes ahead of the receiver clock.
 
-HTTP 204 on an event means durable queue admission or a duplicate. `run.py` keeps sealed events for devices that connect later. `bridge.py serve` passes on text and conversations only; photos show as `[Photo]`. The receiver clears the sealed payload after local Friends outbox acceptance and keeps a keyed receipt for eight days. Unsent events stay queued. Limits of `bridge.py serve` are 4,096 pending events and 100,000 total pending events plus receipts. HTTP 503 signals temporary backpressure. Use `bridge.py pending` with the same source, state and key to count pending events.
+HTTP 204 on an event means durable queue admission or a duplicate. `run.py` keeps sealed events for devices that connect later. `bridge.py serve` passes on text and conversations only; photos show as `Photo`. The receiver clears the sealed payload after local Friends outbox acceptance and keeps a keyed receipt for eight days. Unsent events stay queued. Limits of `bridge.py serve` are 4,096 pending events and 100,000 total pending events plus receipts. HTTP 503 signals temporary backpressure. Use `bridge.py pending` with the same source, state and key to count pending events.
 
 ## Offline verification
 
 Run `python3 -B -m unittest test_bridge test_source_api` from `plugins`. With isolated desktop QA binaries, run `python3 -B test_pipeline.py --bin "$QA_BIN"` for a local Friends round trip. Run `python3 -B test_archive.py --bin "$QA_BIN"` for an API import across multiple pages, including search and a simulated upstream receipt. The optional `--android` test requires the [dedicated synthetic AVD and fixture APKs](android-source/README.md#synthetic-verification). No personal account or live OpenRouter request is needed.
+
+## Going back to an earlier bridge
+
+An earlier bridge cannot read messages that this one stored with cards, usernames or stickers. Stop `run.py` and your connector, then:
+
+```sh
+python3 -B go_back.py --base ~/.sz-example
+```
+
+It takes out what the earlier bridge does not know and keeps the words and pictures. A copy of the queue stays beside it. Then start the earlier `run.py`.

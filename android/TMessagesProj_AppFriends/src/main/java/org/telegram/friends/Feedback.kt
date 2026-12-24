@@ -1,5 +1,6 @@
 package org.telegram.friends
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -8,6 +9,7 @@ import android.graphics.Picture
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,32 +40,44 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
         var hiding = false
             private set
 
-        // The window draws itself here, nothing reads the screen.
-        fun take(root: View): FeedbackPicture? {
-            if (root.width <= 0 || root.height <= 0 || taking) return null
+        // The windows draw themselves here, nothing reads the screen. [windows] begins with the one of the screen.
+        fun take(windows: List<View>): FeedbackPicture? {
+            val screen = windows.firstOrNull() ?: return null
+            if (screen.width <= 0 || screen.height <= 0 || taking) return null
             taking = true
             return try {
                 // First the open one: it brings the layers up to date, so that none is recorded with covers in it.
-                val open = draw(root) {}
+                val open = draw(windows) { _, _ -> }
                 hiding = true
-                FeedbackPicture(draw(root) { coverUnknown(root, it) }, open)
+                FeedbackPicture(draw(windows, ::coverUnknown), open)
             } catch (_: Exception) {
                 null
             } finally {
                 hiding = false
                 taking = false
-                refresh(root)
+                windows.forEach(::refresh)
             }
         }
 
-        private fun draw(root: View, finish: (Canvas) -> Unit): Bitmap {
+        private fun draw(windows: List<View>, finish: (View, Canvas) -> Unit): Bitmap {
+            val screen = windows.first()
+            val origin = IntArray(2).also(screen::getLocationOnScreen)
             // Not a bitmap's own canvas, which can't draw the pictures that live in graphics memory.
             val picture = Picture()
-            val canvas = picture.beginRecording(root.width, root.height)
-            root.draw(canvas)
-            finish(canvas)
+            val canvas = picture.beginRecording(screen.width, screen.height)
+            for (window in windows) {
+                val params = window.layoutParams as? WindowManager.LayoutParams
+                if (window !== screen && params != null && params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0)
+                    canvas.drawColor(android.graphics.Color.argb((params.dimAmount * 255).toInt().coerceIn(0, 255), 0, 0, 0))
+                val at = IntArray(2).also(window::getLocationOnScreen)
+                canvas.save()
+                canvas.translate((at[0] - origin[0]).toFloat(), (at[1] - origin[1]).toFloat())
+                window.draw(canvas)
+                finish(window, canvas)
+                canvas.restore()
+            }
             picture.endRecording()
-            return Bitmap.createBitmap(picture, root.width, root.height, Bitmap.Config.ARGB_8888)
+            return Bitmap.createBitmap(picture, screen.width, screen.height, Bitmap.Config.ARGB_8888)
         }
 
         // A text that went around the components of FeedbackCover is covered as a whole.
@@ -77,7 +91,10 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
                     canvas.drawRect(area.left, area.top, area.right, area.bottom, paint)
                 } else node.children.forEach(::visit)
             }
-            each(view) { if (it is RootForTest) visit(it.semanticsOwner.unmergedRootSemanticsNode) }
+            var known = false
+            each(view) { if (it is RootForTest) { known = true; visit(it.semanticsOwner.unmergedRootSemanticsNode) } }
+            // A window that isn't made of our components: nothing is known about what it shows.
+            if (!known) canvas.drawRect(0f, 0f, view.width.toFloat(), view.height.toFloat(), paint)
         }
 
         private fun refresh(root: View) = each(root) { it.invalidate() }
@@ -90,7 +107,7 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
 }
 
 /** One feedback being written. */
-internal class FeedbackDraft(val picture: FeedbackPicture?, val screen: String)
+internal class FeedbackDraft(val picture: FeedbackPicture?, val screen: String, val owner: Class<*>)
 
 internal object Feedback {
     /** The library can take feedback. */
@@ -101,8 +118,29 @@ internal object Feedback {
     // Where controls reach the edge of a window. The feedback button keeps out of there.
     val taken = mutableStateMapOf<Any, Pair<View, Rect>>()
 
-    fun open(view: View, screen: String) {
-        if (draft == null) draft = FeedbackDraft(FeedbackPicture.take(view.rootView), screen)
+    fun open(activity: Activity, screen: String) {
+        if (draft != null) return
+        val windows = shownWindows(activity)
+        draft = FeedbackDraft(FeedbackPicture.take(windows), screen + layer(windows), activity.javaClass)
+    }
+
+    /** What is open above the screen, in the app's own words. */
+    private fun layer(windows: List<View>): String {
+        // During a call its own window lies above the screen.
+        if (windows.size <= if (inCall) 2 else 1) return ""
+        val top = windows.last()
+        val type = (top.layoutParams as? WindowManager.LayoutParams)?.type ?: 0
+        if (type in WindowManager.LayoutParams.FIRST_SUB_WINDOW..WindowManager.LayoutParams.LAST_SUB_WINDOW) return " · menu"
+        val title = firstText(top)?.takeIf { it.length <= 60 && isLabel(it) } ?: "dialog"
+        return " · $title"
+    }
+
+    private fun firstText(view: View): String? {
+        fun find(node: SemanticsNode): String? = node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text
+            ?: node.children.firstNotNullOfOrNull(::find)
+        if (view is RootForTest) return find(view.semanticsOwner.unmergedRootSemanticsNode)
+        if (view is ViewGroup) for (i in 0 until view.childCount) firstText(view.getChildAt(i))?.let { return it }
+        return null
     }
 
     /** Null [picture]: without one. */

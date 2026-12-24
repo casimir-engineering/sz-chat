@@ -12,12 +12,19 @@ use crate::store::quotes::own_words;
 /// [`ItemFacts::event_kind`] of a line about a conversation that says its own text ("Mei added Leo").
 pub const NOTICE: &str = "linked_notice";
 
+/// What a photo, video, voice message or sticker without words is called.
+pub fn linked_kind(kind: &str) -> Option<String> {
+    super::catalog::english().get(format!("linked.said.{kind}").as_str()).map(|said| (*said).to_owned())
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LinkedApp {
     pub id: String,
     pub name: String,
     pub source: String,
     pub icon: Option<String>,
+    /// How links into the app begin, or empty.
+    pub scheme: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -130,6 +137,17 @@ impl SnapshotBuilder {
         self.avatar_for_picture(&picture(path), id, name)
     }
 
+    /// A friend, or someone met, as [`Self::linked_avatar`] and the name in the lists show them.
+    pub fn person_card(&self, person: &PersonFacts) -> Value {
+        json!({"name": self.title_for_person(person), "self": false, "avatar": self.avatar_for_person(person)})
+    }
+    pub fn own_card(&self, profile: &super::facts::ProfileFacts) -> Value {
+        let name = profile.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        let shown = name.map_or_else(|| self.strings.display_id(Some(&profile.friends_id)), str::to_owned);
+        let avatar = self.avatar_for_picture(&profile.picture, &profile.friends_id, name.unwrap_or(&profile.friends_id));
+        json!({"name": shown, "self": true, "avatar": avatar})
+    }
+
     pub fn linked_recalled(&self, own: bool, first: &str) -> String {
         match own {
             true => self.strings.text("linked.recalled.out"),
@@ -181,12 +199,32 @@ impl SnapshotBuilder {
         self.strings.text("linked.edit")
     }
 
+    /// The words that go with a shared link: `open`, `open.failed`, `get`, and what became of asking the app for one.
+    pub fn linked_card(&self, what: &str, app: &str) -> String {
+        self.strings.text_with(&format!("linked.card.{what}"), &[("app", app)])
+    }
+    fn card_said(&self, card: &Value) -> String {
+        let title = card["title"].as_str().unwrap_or("");
+        match card["kind"].as_str() {
+            Some(kind @ ("link" | "place" | "contact")) => {
+                self.strings.text_with(&format!("linked.said.card.{kind}"), &[("title", title)])
+            }
+            _ => title.to_owned(),
+        }
+    }
+
     /// What an item says in a line: its words without what it answers, or what kind of file it is.
     pub fn linked_said(&self, item: &LinkedItem) -> String {
         let text = item.facts.text.clone().unwrap_or_default();
+        if let Some(card) = item.more.get("card") {
+            return card["caption"].as_str().map_or_else(|| self.card_said(card), str::to_owned);
+        }
         if item.facts.kind == ItemKind::Transfer {
             if let Some(caption) = item.more.get("caption").and_then(Value::as_str) {
                 return caption.to_owned();
+            }
+            if item.more.contains_key("sticker") {
+                return self.strings.text("linked.said.sticker");
             }
             return match item.more.get("media").and_then(Value::as_str) {
                 Some(kind @ ("photo" | "video" | "voice")) => self.strings.text(&format!("linked.said.{kind}")),
@@ -339,6 +377,16 @@ impl SnapshotBuilder {
             }
             for (name, value) in &item.more {
                 entry[name.as_str()] = value.clone();
+            }
+            let card = item.more.get("card");
+            if card.is_some() || item.more.contains_key("sticker") {
+                let said = match card.filter(|card| card["caption"].is_string()) {
+                    Some(card) => format!("{}, {}", self.linked_said(item), self.card_said(card)),
+                    None => self.linked_said(item),
+                };
+                let own = item.facts.outgoing;
+                entry["accessibility_label"] =
+                    if own { json!(said) } else { json!(format!("{}: {said}", from(&item.facts).name.as_deref().unwrap_or(""))) };
             }
             if let Some(actions) = entry["actions"].as_array_mut() {
                 actions.extend(

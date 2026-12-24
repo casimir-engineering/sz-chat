@@ -1,5 +1,6 @@
 #include "ChatCallPanel.h"
 
+#include "ChatFind.h"
 #include "ChatItems.h"
 #include "ChatGallery.h"
 #include "ChatGalleryTile.h"
@@ -564,26 +565,23 @@ void ChatCallPanel::updateTime() {
 
 void ChatCallPanel::chooseSource() {
 	if (!active() || !focusSource || !_sources->isVisible()) return;
-	const auto menu = new QMenu(this);
-	menu->setObjectName(u"callSourceMenu"_q);
-	menu->setAttribute(Qt::WA_DeleteOnClose);
 	const auto sources = _call[u"video_sources"].toArray();
 	const auto callId = str(_call, "call_id");
 	const auto choice = flag(_call, "video_grid") ? ChatGallery::Grid : str(_call, "video_focus");
-	const auto add = [&](QString id, QString label) {
-		auto text = menu->fontMetrics().elidedText(label, Qt::ElideRight, st::sideWidth);
-		const auto item = menu->addAction(text.replace(u"&"_q, u"&&"_q), this, [=, this] {
-			if (!active() || !focusSource || !_sources->isVisible() || str(_call, "call_id") != callId
-				|| _call[u"video_sources"].toArray() != sources || choice == id) return;
-			if (!ChatGallery::supported(_call) && (_wantView || flag(_call, "viewing"))) request(Action::Hide);
-			focusSource(id);
-		});
-		item->setData(id);
-		item->setCheckable(true);
-		item->setChecked(id == choice);
+	const auto choose = [=, this](const QString &id) {
+		if (!active() || !focusSource || !_sources->isVisible() || str(_call, "call_id") != callId
+			|| _call[u"video_sources"].toArray() != sources || choice == id) return;
+		if (!ChatGallery::supported(_call) && (_wantView || flag(_call, "viewing"))) request(Action::Hide);
+		focusSource(id);
 	};
-	add({}, tr("Automatic"));
-	if (ChatGallery::supported(_call)) add(ChatGallery::Grid, tr("Grid"));
+	auto entries = QList<Choice>();
+	auto people = 0;
+	const auto add = [&](QString id, QString label, bool always = false) {
+		entries.append({ id, label, true, id == choice, always });
+		people += always ? 0 : 1;
+	};
+	add({}, tr("Automatic"), true);
+	if (ChatGallery::supported(_call)) add(ChatGallery::Grid, tr("Grid"), true);
 	for (const auto value : sources) {
 		const auto entry = value.toObject();
 		const auto id = str(entry, "id");
@@ -591,6 +589,21 @@ void ChatCallPanel::chooseSource() {
 		if (!id.isEmpty() && (kind == u"camera" || kind == u"screen")) {
 			add(id, sourceLabel(str(entry, "name"), kind));
 		}
+	}
+	if (people > ListSearch::kShort) {
+		const auto list = pickFrom(this, _sources->mapToGlobal(QPoint()), st::sideWidth, entries, choose);
+		list->move(list->x(), std::max(0, _sources->mapToGlobal(QPoint()).y() - list->height()));
+		return;
+	}
+	const auto menu = new QMenu(this);
+	menu->setObjectName(u"callSourceMenu"_q);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	for (const auto &entry : entries) {
+		auto text = menu->fontMetrics().elidedText(entry.text, Qt::ElideRight, st::sideWidth);
+		const auto item = menu->addAction(text.replace(u"&"_q, u"&&"_q), this, [=] { choose(entry.id); });
+		item->setData(entry.id);
+		item->setCheckable(true);
+		item->setChecked(entry.checked);
 	}
 	menu->popup(_sources->mapToGlobal(QPoint(0, -menu->sizeHint().height())));
 }

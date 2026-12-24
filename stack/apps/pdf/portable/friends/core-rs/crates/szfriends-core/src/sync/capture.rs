@@ -14,7 +14,7 @@ use super::engine::SyncEngine;
 use super::files::holds_transfer;
 use super::{person_key, read_key, ref_for_person, Kind, BODY_MAX, PERSON_GROUPS, SETTING_DEVICES, SETTING_PRESENCE};
 use super::{GROUP_RELATION, SETTING_RENEWED, STATE_RENEWED, TAG_APP, TAG_CONVERSATION, TAG_RELEASED};
-use crate::store::changes;
+use crate::store::{carried, changes};
 use crate::store::devices;
 use crate::store::linked;
 use crate::store::sync_files::{self, SyncFile};
@@ -172,6 +172,20 @@ impl SyncEngine {
         for (name, at) in linked::shared_marks(conn) {
             let mut fields = Fields::new();
             fields.set_data(2, Some(&linked::mark_bytes(at)));
+            let key = format!("s/{name}");
+            if same_value(sync_log::register(conn, &key).ok().flatten().as_ref(), &fields.encode()) {
+                continue;
+            }
+            let mut event = pending(Kind::Setting, "", &name, fields.encode());
+            event.register = Some((key, fields.encode()));
+            list.push(event);
+        }
+        for (name, value) in [carried::FOLDERS, carried::CHANNELS]
+            .into_iter()
+            .flat_map(|prefix| carried::all(conn, prefix, false).unwrap_or_default())
+        {
+            let mut fields = Fields::new();
+            fields.set_data(2, Some(&value));
             let key = format!("s/{name}");
             if same_value(sync_log::register(conn, &key).ok().flatten().as_ref(), &fields.encode()) {
                 continue;

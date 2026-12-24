@@ -46,7 +46,7 @@ struct VideoStage: View {
                     Image(decorative:picture, scale:1).resizable().scaledToFit()
                         .accessibilityLabel(video.remote == .screen ? "Shared screen" : "Incoming camera")
                 } else {
-                    Label("Waiting for video…", systemImage:"video").foregroundStyle(.white)
+                    Label("Waiting for video…", systemImage:"video").shown().foregroundStyle(.white)
                 }
             }
             if let camera = video.camera, !video.viewing || (!clean && !video.gallery.supported) {
@@ -61,7 +61,7 @@ struct VideoStage: View {
         .overlay(alignment:.topTrailing) {
             if !clean && video.viewing && !video.gallery.supported {
                 Button { video.hide() } label: {
-                    Label("Hide video", systemImage:"eye.slash").padding(9).background(.black.opacity(0.7), in:Capsule())
+                    Label("Hide video", systemImage:"eye.slash").shown().padding(9).background(.black.opacity(0.7), in:Capsule())
                 }
                 .font(.caption.bold()).padding(8)
             }
@@ -76,6 +76,7 @@ struct VideoControls: View {
     let conference: Bool
     @AppStorage("screenTextPriority") private var textPriority = true
     @State private var confirmScreen = false
+    @State private var picking = false
     @State private var confirmCamera = false
 
     var body: some View {
@@ -83,56 +84,61 @@ struct VideoControls: View {
             if video.canViewGroup && !video.viewing {
                 VStack(spacing:4) {
                     Button { video.viewGroup() } label: {
-                        Label("View group video",systemImage:"square.grid.2x2.fill")
+                        Label("View group video",systemImage:"square.grid.2x2.fill").shown()
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(video.asking)
-                    Text("Includes new cameras and shared screens in this call.")
+                    Text("Includes new cameras and shared screens in this call.").shown()
                         .font(.caption).foregroundStyle(.white.opacity(0.85))
                 }
             }
             if !video.gallery.supported && video.selection.multiple && !video.selection.choices.isEmpty {
                 Menu {
                     Button { video.focus("") } label: {
-                        Label("Automatic",systemImage:video.selection.focus.isEmpty ? "checkmark" : "arrow.triangle.2.circlepath")
+                        Label("Automatic",systemImage:video.selection.focus.isEmpty ? "checkmark" : "arrow.triangle.2.circlepath").shown()
                     }
-                    ForEach(video.selection.choices) { item in
+                    if PickSearch.needed(video.selection.choices.count) {
+                        Button { picking = true } label: { Label("Choose video…",systemImage:video.selection.focus.isEmpty ? "person.2" : "checkmark").shown() }
+                    } else { ForEach(video.selection.choices) { item in
                         Button { video.focus(item.id) } label: {
                             Label(item.label,systemImage:video.selection.focus == item.id
                                   ? "checkmark" : item.kind == .screen ? "rectangle.on.rectangle" : "video.fill")
                         }
-                    }
+                    } }
                 } label: {
                     HStack(spacing:6) {
-                        Image(systemName:"person.2.fill")
+                        Image(systemName:"person.2.fill").shown()
                         Text(verbatim:video.selection.current?.label ?? "Choose video").lineLimit(1)
-                        Image(systemName:"chevron.up.chevron.down").font(.caption)
+                        Image(systemName:"chevron.up.chevron.down").shown().font(.caption)
                     }
                 }
                 .accessibilityHint("Choose whose video to view")
+                .coveredSheet(isPresented:$picking) {
+                    VideoPicker(sources:video.selection.choices,chosen:video.selection.focus) { video.focus($0.id) }
+                }
             }
             if let source = video.selection.current, !video.gallery.supported && video.receivesVideo && !video.viewing {
                 Button { video.view(source) } label: {
                     Label(source.kind == .screen ? "View shared screen" : "View camera",
-                          systemImage:source.kind == .screen ? "rectangle.on.rectangle" : "video.fill")
+                          systemImage:source.kind == .screen ? "rectangle.on.rectangle" : "video.fill").shown()
                 }
                 .accessibilityHint(Text(verbatim:source.label))
                 .buttonStyle(.borderedProminent)
                 .disabled(video.asking)
             }
             if video.paused && video.local == .camera {
-                Label("Video paused · Voice continues",systemImage:"wifi.exclamationmark")
+                Label("Video paused · Voice continues",systemImage:"wifi.exclamationmark").shown()
                     .font(.footnote).accessibilityAddTraits(.updatesFrequently)
             }
             if let problem = video.problem { Text(problem).font(.footnote).multilineTextAlignment(.center) }
             if canPublish {
                 HStack(spacing:12) {
                     if video.local == .camera {
-                        Button { video.stop() } label: { Label("Stop video", systemImage:"video.slash.fill") }.tint(.red)
-                        Button { video.flip() } label: { Label("Flip", systemImage:"camera.rotate.fill") }
+                        Button { video.stop() } label: { Label("Stop video", systemImage:"video.slash.fill").shown() }.tint(.red)
+                        Button { video.flip() } label: { Label("Flip", systemImage:"camera.rotate.fill").shown() }
                     } else {
-                        Button { confirmCamera = true } label: { Label("Camera", systemImage:"video.fill") }
-                        Button { confirmScreen = true } label: { Label("Share screen", systemImage:"rectangle.on.rectangle") }
+                        Button { confirmCamera = true } label: { Label("Camera", systemImage:"video.fill").shown() }
+                        Button { confirmScreen = true } label: { Label("Share screen", systemImage:"rectangle.on.rectangle").shown() }
                     }
                 }
                 .font(.subheadline.weight(.medium))
@@ -173,13 +179,13 @@ struct ScreenBar: View {
         HStack(spacing:6) {
             Button { phone.video.stop() } label: {
                 VStack(spacing:1) {
-                    Label(video.entireScreen ? "Stop broadcast" : "Stop sharing", systemImage:"stop.circle.fill").font(.subheadline.bold())
-                    if video.paused { Text("Sharing paused").font(.caption2) }
+                    Label(video.entireScreen ? "Stop broadcast" : "Stop sharing", systemImage:"stop.circle.fill").shown().font(.subheadline.bold())
+                    if video.paused { Text("Sharing paused").shown().font(.caption2) }
                 }
             }
             .lineLimit(1).minimumScaleFactor(0.75)
             Toggle(isOn:$textPriority) {
-                Text("Text priority").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                Text("Text priority").shown().font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75)
                     .padding(.horizontal,7).frame(height:34)
                     .foregroundStyle(textPriority ? Color(uiColor:UIColor(rgb:0x941327)) : .white)
                     .background(textPriority ? Color.white : Color.white.opacity(0.14), in:Capsule())
@@ -189,10 +195,10 @@ struct ScreenBar: View {
             .accessibilityHint("Keep text clearer when bandwidth is low")
             .onChange(of:textPriority) { _, enabled in video.setTextPriority(enabled) }
             Button { phone.mute() } label: {
-                Image(systemName:phone.muted ? "mic.slash.fill" : "mic.fill").frame(width:36,height:40)
+                Image(systemName:phone.muted ? "mic.slash.fill" : "mic.fill").shown().frame(width:36,height:40)
             }.accessibilityLabel(phone.muted ? "Unmute" : "Mute")
             Button { phone.end() } label: {
-                Image(systemName:"phone.down.fill").frame(width:36,height:40)
+                Image(systemName:"phone.down.fill").shown().frame(width:36,height:40)
             }.accessibilityLabel(phone.current.conference ? "Leave call" : "End call")
         }
         .foregroundStyle(.white)

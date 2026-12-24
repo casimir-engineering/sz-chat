@@ -188,7 +188,6 @@ internal fun FriendsScanner(onCancel: () -> Unit, anyCode: Boolean = false, onTe
             }
             Spacer(Modifier.height(12.dp))
         }
-            FeedbackEdge("Scanner")
         }
     }
 }

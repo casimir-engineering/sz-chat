@@ -1,6 +1,7 @@
 //! Reading channels whose reader key is here, from a scanned link or from the owner's grant. One call at a time per
 //! channel, on a thread of its own: the list, then the items it named (newest first), then, only while the app is in
 //! front, a long poll. Out of front a channel is asked once at each wake-up the phone or computer has anyway.
+use super::done::{self, VISIBLE};
 use super::seal::{Link, Reader};
 use super::*;
 use rusqlite::Connection as Db;
@@ -120,6 +121,8 @@ pub(super) struct Content {
     pub image: Option<String>,
     /// The device that wrote it, for a post.
     pub writer: Option<[u8; 32]>,
+    /// It is a mark: the text is then only its words.
+    pub mark: Option<done::Mark>,
 }
 
 enum Done {
@@ -197,7 +200,11 @@ pub(super) fn unpack(
     if text.trim().is_empty() && image.is_none() {
         return None;
     }
-    Some(Content { text, info, image, writer })
+    let mut read = Content { text, info, image, writer, mark: None };
+    if read.writer.is_some() {
+        done::read(&mut read, &content["post"]["done"]);
+    }
+    Some(read)
 }
 
 pub(super) fn load(store: &Store) -> Option<Vec<Channel>> {
@@ -253,6 +260,19 @@ pub(super) fn count(db: &Db, sql: &str, args: impl rusqlite::Params) -> Result<i
     db.query_row(sql, args, |r| r.get(0)).map_err(internal)
 }
 
+pub(super) fn channel_id(link: &Link) -> String {
+    use sha2::{Digest, Sha256};
+    let public = Reader::new(zeroize::Zeroizing::new(*link.key)).channel();
+    hex(&Sha256::digest([link.host.as_bytes(), b"\n", &public].concat())[..16])
+}
+
+/// Whether the filter "Open" shows it. Without a mark: what people sent, and what a member wrote of their own accord,
+/// neither answers nor what agents tell. Whatever was `marked` and is not done any more.
+fn is_open(item: &Value, marked: bool) -> bool {
+    let own_accord = item["quote"].is_null() && item["app"]["platform"] != "agent";
+    item["mark"].is_null() && item["done"].is_null() && (marked || item["kind"] == "feedback" || own_accord)
+}
+
 impl State {
     /// `channel_id`: a frame's `id` is the request's own.
     pub(super) fn channel_at(&self, req: &Value) -> Result<usize> {
@@ -268,11 +288,10 @@ impl State {
         Ok(answer)
     }
 
-    fn channel_take(&mut self, link: Link) -> Answer {
-        use sha2::{Digest, Sha256};
+    pub(super) fn channel_take(&mut self, link: Link) -> Answer {
+        let id = channel_id(&link);
         let reader = Reader::new(link.key);
         let public = reader.channel();
-        let id = hex(&Sha256::digest([link.host.as_bytes(), b"\n", &public].concat())[..16]);
         if !self.feedback.channels.iter().any(|c| c.id == id) {
             if self.feedback.channels.len() >= CHANNELS_MAX {
                 return Err(error("busy"));
@@ -300,6 +319,7 @@ impl State {
         sealed.iter().for_each(|post| remove(&post::path(&self.store, post)));
         let channel = self.feedback.channels.remove(at);
         let _ = std::fs::remove_dir_all(pictures(&self.store, &id));
+        super::carry::gone(&self.store, &id);
         if self.feedback.config.as_ref().is_some_and(|c| c.key == channel.reader.channel()) {
             // The owner's grant does not bring it back; the link does.
             set_meta(&self.store, "left", 1)?;
@@ -319,10 +339,10 @@ impl State {
                 .map_err(internal)?;
             let mut unread = 0;
             let mut read = db
-                .prepare(
+                .prepare(&format!(
                     "SELECT writer,count(*),max(received) FROM feedback_items WHERE channel=?1 AND state=1 AND n>?2
-                    GROUP BY writer",
-                )
+                    AND {VISIBLE} GROUP BY writer"
+                ))
                 .map_err(internal)?;
             let mut writers = read.query(params![channel.id, seen]).map_err(internal)?;
             while let Some(r) = writers.next().map_err(internal)? {
@@ -332,7 +352,7 @@ impl State {
                 }
             }
             channels.push(json!({"id":channel.id,"name":name,"unread":unread,"latest":self.channel_latest(&channel.id)?,
-                "can_post":true,
+                "can_post":true,"can_mark":true,
                 "loading":channel.floor.is_none() || self.channel_loading(channel)?}));
         }
         Ok(json!({"channels":channels}))
@@ -349,22 +369,28 @@ impl State {
             Value::Null => i64::MAX,
             n => n.as_i64().filter(|n| *n >= 0).map(|n| if n == 0 { i64::MAX } else { n }).ok_or_else(|| field("before"))?,
         };
-        let limit = req["limit"].as_i64().unwrap_or(50).clamp(1, 100);
+        let limit = req["limit"].as_i64().unwrap_or(50).clamp(1, 100) as usize;
+        let only_open = req["open"].as_bool().unwrap_or(false);
         let id = self.feedback.channels[at].id.clone();
         let mut friends = self.store.people_by_latest_interaction().map_err(internal)?;
         friends.retain(|p| p.relation == Relation::Friend && !p.key_change_pending);
         let db = self.store.connection();
+        let marks = self.channel_marks(&id)?;
         let mut read = db
-            .prepare(
-                "SELECT id,received,text,info,image,n FROM feedback_items WHERE channel=?1 AND state=1 AND n<?2
-                ORDER BY n DESC LIMIT ?3",
-            )
+            .prepare(&format!(
+                "SELECT id,received,text,info,image,n,done FROM feedback_items WHERE channel=?1 AND state=1 AND n<?2
+                AND {VISIBLE} ORDER BY n DESC"
+            ))
             .map_err(internal)?;
-        let mut rows = read.query(params![id, before, limit]).map_err(internal)?;
+        let mut rows = read.query(params![id, before]).map_err(internal)?;
         let mut items = vec![];
         let mut oldest = before;
-        while let Some(r) = rows.next().map_err(internal)? {
-            let mut item = self.channel_entry(&id, r)?;
+        while items.len() < limit {
+            let Some(r) = rows.next().map_err(internal)? else { break };
+            let mut item = self.channel_entry(&id, &marks, r)?;
+            if only_open && !is_open(&item, marks.contains_key(item["id"].as_str().unwrap_or_default())) {
+                continue;
+            }
             oldest = r.get(5).map_err(internal)?;
             item["n"] = json!(oldest);
             if let Some(writer) = item["reply_to"]["friends_id"].as_str() {
@@ -379,17 +405,29 @@ impl State {
         }
         drop(rows);
         drop(read);
+        let filled = items.len() == limit;
         items.reverse();
-        if before == i64::MAX {
-            items.extend(self.channel_unsent(&id)?);
+        if before == i64::MAX && !only_open {
+            items.extend(self.channel_unsent(&id, &marks)?);
         }
         // What lies further back is fetched as someone gets there.
         let floor = self.feedback.channels[at].floor;
-        let older = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state<>2 AND n<?2";
-        let more = count(db, older, params![id, oldest])? > 0;
-        let reached = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=1 AND n<?2 AND n>?3";
+        if only_open {
+            // Nobody can scroll to what a filter has not found yet, so the past is fetched until the page is full.
+            let deeper = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=0 AND n<=?2";
+            let further = !filled && count(db, deeper, params![id, floor.unwrap_or(0)])? > 0;
+            let loading = floor.is_none() || self.channel_loading(&self.feedback.channels[at])?;
+            if let Some(floor) = floor.filter(|_| further && !loading) {
+                self.channel_deeper(at, floor)?;
+            }
+            return Ok(json!({"items":items,"more":filled,"loading":loading || further}));
+        }
+        let older = format!("SELECT count(*) FROM feedback_items WHERE channel=?1 AND state<>2 AND n<?2 AND {VISIBLE}");
+        let more = count(db, &older, params![id, oldest])? > 0;
+        let reached =
+            format!("SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=1 AND n<?2 AND n>?3 AND {VISIBLE}");
         if let Some(floor) = floor.filter(|f| *f > 0) {
-            if more && count(db, reached, params![id, oldest, floor])? == 0 {
+            if more && count(db, &reached, params![id, oldest, floor])? == 0 {
                 self.channel_deeper(at, floor)?;
             }
         }
@@ -640,8 +678,19 @@ impl State {
         let db = self.store.connection();
         let saved = match &content {
             Some(c) => db.execute(
-                "UPDATE feedback_items SET state=?3,text=?4,info=?5,image=?6,writer=?7 WHERE channel=?1 AND id=?2",
-                params![channel.id, id, SHOWN, c.text, c.info.to_string(), c.image, c.writer],
+                "UPDATE feedback_items SET state=?3,text=?4,info=?5,image=?6,writer=?7,done=?8,about=?9
+                WHERE channel=?1 AND id=?2",
+                params![
+                    channel.id,
+                    id,
+                    SHOWN,
+                    c.text,
+                    c.info.to_string(),
+                    c.image,
+                    c.writer,
+                    c.mark.as_ref().map(|m| m.done),
+                    c.mark.as_ref().map(|m| &m.about)
+                ],
             ),
             None => db.execute(
                 "UPDATE feedback_items SET state=?3 WHERE channel=?1 AND id=?2",
@@ -695,7 +744,7 @@ impl State {
                     let sql = "SELECT coalesce(min(n),1)-1 FROM (SELECT n FROM feedback_items WHERE channel=?1
                         ORDER BY n DESC LIMIT ?2)";
                     let first = count(&tx, sql, params![channel.id, RECENT])?;
-                    tx.execute("UPDATE feedback_channels SET floor=?2,seen=?3 WHERE id=?1", params![channel.id, first, newest])
+                    tx.execute("UPDATE feedback_channels SET floor=?2,seen=CASE WHEN seen>0 THEN seen ELSE ?3 END WHERE id=?1", params![channel.id, first, newest])
                         .map_err(internal)?;
                     floor = Some(first);
                 }

@@ -65,6 +65,9 @@ mod online;
 mod online;
 mod own_lanes;
 mod path_meter;
+#[cfg_attr(not(feature = "feedback"), allow(dead_code))]
+#[path = "feedback/picture.rs"]
+mod picture_facts;
 mod pictures;
 mod probe;
 pub(crate) mod pulls;
@@ -451,6 +454,7 @@ pub use test_routes::{ENV_TEST_ROUTE_BUFFERS, ENV_TEST_ROUTE_DELAYS, ENV_TEST_RO
 
 pub(crate) struct State {
     assistant_tickets: folders::agents::Tickets,
+    carry: folders::carry::Carry,
     connects: plugins::Connects,
     #[cfg(feature = "feedback")]
     feedback: feedback::Feedback,
@@ -670,6 +674,9 @@ fn run(mut state: State, inbox: Receiver<Input>) {
         }
         state.look_at_shown_files();
         plugins::pass(&mut state);
+        folders::carry::pass(&mut state);
+        #[cfg(feature = "feedback")]
+        state.channels_carried();
         state.notify_pass(state.dirty);
         if state.dirty {
             state.thumbnails_pass();

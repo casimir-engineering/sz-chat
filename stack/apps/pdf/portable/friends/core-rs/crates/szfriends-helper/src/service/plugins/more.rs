@@ -19,10 +19,16 @@ pub(super) const NEWER: &[&str] = &[
     "\"kind\":\"action\"",
     "\"kind\":\"hello\"",
 ];
+/// What the version after that one did.
+pub(super) const NEWEST: &[&str] = &["\"username\":", "\"phone\":", "\"chat\":", "\"sticker\":true"];
+/// And the one after that.
+pub(super) const CARDS: &[&str] = &["\"card\":{", "\"scheme\":"];
 const FEATURES: [&str; 9] = ["photo", "file", "voice", "quote", "mention", "react", "recall", "edit", "read"];
 /// Base64 of 12 KiB, and of 16 KiB.
-const PREVIEW: usize = 16_400;
+pub(super) const PREVIEW: usize = 16_400;
 const ICON: usize = 21_900;
+const USERNAME: usize = 64;
+const PHONE: usize = 32;
 
 pub(super) fn picture_id(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
@@ -30,7 +36,7 @@ pub(super) fn picture_id(v: &Value) -> Option<&str> {
 fn time(v: &Value, key: &str) -> Option<i64> {
     v[key].as_i64().filter(|t| *t > 0 && *t <= now() + 300_000)
 }
-fn line(v: &Value, key: &str, most: usize) -> Option<String> {
+pub(super) fn line(v: &Value, key: &str, most: usize) -> Option<String> {
     v[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| {
         s.chars()
             .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c })
@@ -60,6 +66,9 @@ fn media(v: &Value) -> Option<Value> {
     if v["caption"] == false {
         out["caption"] = json!(false);
     }
+    if v["sticker"] == true && kind == "photo" {
+        out["sticker"] = json!(true);
+    }
     Some(out)
 }
 
@@ -77,12 +86,31 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
         if let Some(n) = v["member_count"].as_u64() {
             out["member_count"] = json!(n);
         }
+        for (key, most) in [("username", USERNAME), ("phone", PHONE)] {
+            if let Some(text) = line(&v["person"], key, most) {
+                out["person"][key] = json!(text);
+            }
+        }
     }
     if matches!(kind, EVENT | REPLY) {
         if let Ok(id) = ident(v, "sender_id") {
             out["sender_id"] = json!(id);
         }
-        if let Some(media) = media(&v["media"]) {
+        let media = media(&v["media"]);
+        if let Some(mut card) = card::take(&v["card"]) {
+            // The photo beside it is its picture, sent so for apps that know no cards.
+            if let Some(photo) = media.filter(|m| m["kind"] == "photo") {
+                for key in ["id", "preview", "has_preview"] {
+                    if !photo[key].is_null() {
+                        card[key] = photo[key].clone();
+                    }
+                }
+                if photo["preview"].is_null() {
+                    card["has_preview"] = json!(true);
+                }
+            }
+            out["card"] = card;
+        } else if let Some(media) = media {
             out["media"] = media;
         }
         if v["quote"].is_object() {
@@ -147,10 +175,24 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             for m in v["members"].as_array().into_iter().flatten().take(200) {
                 let (Ok(id), Some(name)) = (ident(m, "id"), line(m, "name", 120)) else { continue };
                 c.execute(
-                    "INSERT INTO szp_members(app,thread,member,name,picture,me,gone,ts) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                    "INSERT INTO szp_members(app,thread,member,name,picture,me,gone,ts,username,phone,chat)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
                     ON CONFLICT DO UPDATE SET name=excluded.name,picture=excluded.picture,me=excluded.me,
-                    gone=excluded.gone,ts=excluded.ts WHERE excluded.ts>=ts",
-                    params![app, thread, id, name, picture_id(&m["picture"]).unwrap_or(""), m["me"] == true, m["left"] == true, ts],
+                    gone=excluded.gone,ts=excluded.ts,username=excluded.username,phone=excluded.phone,chat=excluded.chat
+                    WHERE excluded.ts>=ts",
+                    params![
+                        app,
+                        thread,
+                        id,
+                        name,
+                        picture_id(&m["picture"]).unwrap_or(""),
+                        m["me"] == true,
+                        m["left"] == true,
+                        ts,
+                        line(m, "username", USERNAME).unwrap_or_default(),
+                        line(m, "phone", PHONE).unwrap_or_default(),
+                        ident(m, "chat").unwrap_or("")
+                    ],
                 )
                 .map_err(internal)?;
             }
@@ -177,8 +219,11 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         "app" if !outgoing => {
             let icon = v["icon"].as_str().filter(|d| !d.is_empty() && d.len() <= ICON);
             if let (Some(icon), Some(ts)) = (icon, ts) {
-                c.execute("UPDATE szp_apps SET icon=?2,icon_ts=?3 WHERE app=?1 AND icon_ts<?3", params![app, icon, ts])
-                    .map_err(internal)?;
+                c.execute(
+                    "UPDATE szp_apps SET icon=?2,scheme=?4,icon_ts=?3 WHERE app=?1 AND icon_ts<=?3",
+                    params![app, icon, ts, card::scheme(&v["scheme"]).unwrap_or("")],
+                )
+                .map_err(internal)?;
             }
         }
         "request" if !outgoing && !event.is_empty() => {
@@ -199,7 +244,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         }
         "action" => {
             let action = v["action"].as_str().unwrap_or("");
-            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch"].contains(&action);
+            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve"].contains(&action);
             let (true, Ok(reply), Some(ts)) = (known, token(v, "reply_id"), ts) else { return Ok(true) };
             let mut data = json!({});
             for key in ["emoji", "on", "text", "target_reply_id", "media_id", "part"] {

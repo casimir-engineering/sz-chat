@@ -106,6 +106,8 @@ impl State {
     pub fn tick(&mut self) {
         self.calls_tick();
         self.retry_messages();
+        #[cfg(feature = "online")]
+        self.late_messages();
         self.nearby_tick();
         self.rest_tick();
         #[cfg(feature = "online")]

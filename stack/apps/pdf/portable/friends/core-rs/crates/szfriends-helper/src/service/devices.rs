@@ -16,6 +16,7 @@ use szfriends_core::presentation::{
     DeviceFacts, DevicesFacts, JoinRequestFacts, JoiningFacts, JoiningState, PersonFacts,
 };
 use szfriends_core::store::devices;
+use szfriends_core::store::sync_files;
 use szfriends_core::store::sync_history;
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::unix_now;
@@ -262,6 +263,8 @@ impl State {
             vpn: None,
             moving: Default::default(),
             live_routes: Vec::new(),
+            sends_more: false,
+            undelivered: 0,
         };
         let mut others = Vec::new();
         for record in &records {
@@ -298,6 +301,8 @@ impl State {
                 found_methods: self.found_methods_of(&format!("dev-{}", hex(&d.device_key))),
                 moving: Self::view_moving(&view.moving),
                 live_routes: Self::view_live(&view.live),
+                sends_more: self.device_sends_more(&d.device_key),
+                undelivered: sync_files::undelivered_from(conn, &d.device_key).unwrap_or(0),
                 carried: view.carried.into_iter().map(super::nearby::view_route).collect(),
                 vpn: view.vpn,
             }
@@ -305,7 +310,7 @@ impl State {
         let removed = self.removed_computer();
         // Files another of our computers holds: its bytes are there, its name says where (device_files.rs).
         let names: BTreeMap<[u8; 32], String> = records.iter().map(|d| (d.device_key, d.name.clone())).collect();
-        let files = self.device_file_facts(&names);
+        let (files, only_here) = self.device_file_facts(&names, &records, now);
         let you = people.iter().find(|p| p.conversation_id == YOU).cloned();
         let join_offered = !removed && self.join_available();
         let friends_id: Option<String> =
@@ -321,6 +326,7 @@ impl State {
             you: you.filter(|you| computers.len() >= 2 || you.last_preview_item_id.is_some()),
             computers,
             files,
+            only_here,
             you_items_everywhere: self.you_items_everywhere(),
             you_items_listed: self.you_items_listed(),
             you_copying: self.you_copying(),

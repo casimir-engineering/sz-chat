@@ -1,4 +1,5 @@
 #include "ChatWindowState.h"
+#include "ChatModels.h"
 
 #include <QtGui/QClipboard>
 #include <QtWidgets/QApplication>
@@ -90,7 +91,7 @@ void ChatWindow::State::buildAssistantPage() {
 	});
 	top->addWidget(back);
 
-	assistantAgentChooser = new QComboBox();
+	assistantAgentChooser = new LongCombo();
 	assistantAgentChooser->setObjectName(u"assistantAgentChooser"_q);
 	assistantAgentChooser->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 	assistantAgentChooser->setMinimumContentsLength(10);
@@ -308,7 +309,15 @@ void ChatWindow::State::assistantSettings() {
 	const auto model = new QLineEdit(assistantModel);
 	model->setObjectName(u"assistantModel"_q);
 	model->setMaxLength(128);
-	form->addRow(tr("Model"), model);
+	const auto models = new QHBoxLayout();
+	models->setContentsMargins(0, 0, 0, 0);
+	models->addWidget(model, 1);
+	models->addWidget(control(u"chooseModel"_q, tr("Choose a model"), [=, this] {
+		chooseModel(popup, model->text().trimmed(), [guard = QPointer<QLineEdit>(model)](QString id) {
+			if (guard) guard->setText(id);
+		});
+	}));
+	form->addRow(tr("Model"), models);
 	const auto key = new QLineEdit();
 	key->setObjectName(u"assistantKey"_q);
 	key->setEchoMode(QLineEdit::Password);
@@ -338,7 +347,7 @@ void ChatWindow::State::assistantSettings() {
 	access->setUniformItemSizes(true);
 	auto selectedChats = QSet<QString>();
 	for (const auto &value : grant[u"chat_ids"_q].toArray()) selectedChats.insert(value.toString());
-	access->addItem(tr("Chats"));
+	listCaption(access, tr("Chats"));
 	const auto addChat = [&](QString id, QString display) {
 		const auto item = new QListWidgetItem(display, access);
 		item->setData(Qt::UserRole, id);
@@ -359,7 +368,7 @@ void ChatWindow::State::assistantSettings() {
 	}
 	auto selectedFolders = QSet<QString>();
 	for (const auto &value : grant[u"folder_ids"_q].toArray()) selectedFolders.insert(value.toString());
-	access->addItem(tr("Folders"));
+	listCaption(access, tr("Folders"));
 	for (const auto &value : folderState[u"folders"_q].toArray()) {
 		const auto row = value.toObject();
 		const auto id = str(row, "id");
@@ -370,6 +379,7 @@ void ChatWindow::State::assistantSettings() {
 		item->setCheckState(selectedFolders.contains(id) ? Qt::Checked : Qt::Unchecked);
 	}
 	box->addWidget(access, 1);
+	ListSearch::above(access, box);
 	connect(all, &QCheckBox::toggled, popup, [=](bool checked) {
 		access->setEnabled(!checked);
 		titles->setEnabled(true);
@@ -422,9 +432,8 @@ void ChatWindow::State::assistantSettings() {
 	bottom->addWidget(control(u"assistantSettingsSave"_q, tr("Save agent"), [=, this] {
 		const auto newName = name->text().trimmed();
 		const auto candidate = model->text().trimmed();
-		if (newName.isEmpty() || newName.toUcs4().size() > 48 || candidate.isEmpty() || candidate.toLatin1().size() > 128
-			|| candidate.contains(QRegularExpression(u"[^a-zA-Z0-9._/-]"_q))) {
-			notify(tr("Enter a name and a valid model slug."));
+		if (newName.isEmpty() || newName.toUcs4().size() > 48 || !modelName(candidate)) {
+			notify(tr("Enter a name, and a model such as openai/gpt-4.1-mini."));
 			return;
 		}
 		auto chats = QJsonArray();
@@ -533,7 +542,7 @@ void ChatWindow::State::assistantContext() {
 	for (const auto &value : assistantOnce[u"chat_ids"_q].toArray()) chosenChats.insert(value.toString());
 	auto chosenFolders = QSet<QString>();
 	for (const auto &value : assistantOnce[u"folder_ids"_q].toArray()) chosenFolders.insert(value.toString());
-	list->addItem(tr("Chats"));
+	listCaption(list, tr("Chats"));
 	const auto addChat = [&](QString id, QString title) {
 		const auto item = new QListWidgetItem(title, list);
 		item->setData(Qt::UserRole, id);
@@ -552,7 +561,7 @@ void ChatWindow::State::assistantContext() {
 		if (!id.isEmpty() && str(row, "state") != u"invited" && str(row, "state") != u"declined")
 			addChat(u"group:"_q + id, tr("Group · %1").arg(str(row, "title")));
 	}
-	list->addItem(tr("Folders"));
+	listCaption(list, tr("Folders"));
 	for (const auto &value : folderState[u"folders"_q].toArray()) {
 		const auto row = value.toObject();
 		const auto id = str(row, "id");
@@ -563,6 +572,7 @@ void ChatWindow::State::assistantContext() {
 		item->setCheckState(chosenFolders.contains(id) ? Qt::Checked : Qt::Unchecked);
 	}
 	box->addWidget(list, 1);
+	ListSearch::above(list, box);
 	connect(all, &QCheckBox::toggled, popup, [list](bool checked) { list->setEnabled(!checked); });
 	const auto bottom = new QHBoxLayout();
 	bottom->addStretch();

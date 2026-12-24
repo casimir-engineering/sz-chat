@@ -334,6 +334,7 @@ composer on the reply already shows the sent message. Field types are in § Sche
 | `revoke_device` | `device_id` | Remove another computer from this profile, after the action's confirmation (§ Devices) |
 | `rename_device` | `name` | The name this computer has in Your computers on every computer of the profile (§ Devices) |
 | `fetch_from_device` | `transfer_id` | Copy here a file another of the person's computers holds (Download here, § Devices) |
+| `copy_from_devices` | `device_id`?, `stop`? | Copy here every file that is only on the person's other computers, or only on that one; `stop: true` ends it (§ Devices) |
 | `fetch_from_friend` | `transfer_id` | Get a file a friend sent again, from that friend, when none of the person's computers has it anymore (Get again, § Getting a file again; helper capability `files.again`) |
 | `boost_transfer` | `transfer_id` | Go faster on a transfer's Wi-Fi Direct question (§ Fast transfers; client capability `transfers.boost`). `stale` once the question is gone |
 | `skip_boost` | `transfer_id` | Not now on that question: it goes, and is never asked again for that transfer. `stale` once the question is gone |
@@ -1268,19 +1269,19 @@ this computer shows."), and `friends_id` is that ID, ASCII, for a view that offe
 | Field of `type.device_row` | Type | What the view does with it |
 |---|---|---|
 | `device_id` | string | Opaque id (§ Framing), stable for the computer; sent back in `revoke_device` |
-| `name` | string | The computer's name, as it named itself: "Raph’s Mac mini" |
+| `name` | string | The computer's name, as it named itself: "Sam’s Mac mini" |
 | `system` | string | Its system: "macOS 26.1", "Linux"; a phone's says what it is, "Android phone", "iPhone or iPad" (as in the join rows' subtitles), and the heading is then "Your computers and phones" |
 | `last_connected` | string | "This computer" on this computer's row; "Now" while connected; "5 min ago" within the hour; then the list's time words ("14:32", "Yesterday", "3 Oct"); "Not connected to this computer yet" for one this computer has never reached |
 | `detail` | string | The line under the name: `system` and `last_connected` joined, "macOS 15.7 · Now" |
 | `this_computer` | bool | The row of the computer showing it |
 | `state` | enum | `connected` (this computer, or a session with it is live), `not_connected`, `never_connected`; views may draw a dot by it |
 | `route` | route, optional | How another computer is connected now (§ Shared objects, Route): the live session's route, as a friend's conversation header shows it ("Nearby, on your network"), so views draw its icon and `label` with the row; kind `none` on this computer's row and on one not connected. Older helpers send none. It carries `carried` and `vpn` as a friend's does (§ Shared objects, Route, carried and VPN), drawn on the row's right |
-| `accessibility_label` | string | The row read aloud: "Raph’s Mac mini, macOS 15.7, connected now" |
+| `accessibility_label` | string | The row read aloud: "Sam’s Mac mini, macOS 15.7, connected now" |
 | `rename` | object or null | This computer's row only: a field (`label` "Rename", `placeholder`, `button_label`, `max_bytes` 64) that sends `rename_device` |
 | `remove` | action or null | `revoke_device` with its `device_id` and `confirm`; null on this computer's row, which leaves the profile only through Reset Friends |
 
 **Removing a computer.** The view asks with the action's `confirm` first and sends `revoke_device` with `device_id`
-only on its confirm button. The confirmation says what happens: "Remove Raph’s Mac mini?", "Raph’s Mac mini stops
+only on its confirm button. The confirmation says what happens: "Remove Sam’s Mac mini?", "Sam’s Mac mini stops
 getting your messages and files. Your friends stop accepting messages from it as soon as one of your computers
 connects to them. Chats already on it stay there. To use Friends on it again, start over there, then add it to your
 profile again.", button "Remove". The reply comes once the removal is stored here, and the row is gone from the next
@@ -1313,7 +1314,7 @@ files" while it is empty, a `route`, and `drop_label` "Send to all your computer
 profile has two or more computers, or once You holds anything. Its `route` is the worst route among the person's other
 computers connected now, in the route order (§ Shared objects, Route order: a computer through the relay makes it the
 relay, then Bluetooth, Internet, direct Wi-Fi, the network), drawn like a friend's, with that computer's `carried` and `vpn`; its `label`, the tooltip, names
-each connected computer and its route, one per line in Your computers' order ("Raph’s Mac mini · Nearby, on your
+each connected computer and its route, one per line in Your computers' order ("Sam’s Mac mini · Nearby, on your
 network", "Raph’s iPhone · Online, through the Friends relay"), and `accessibility_label` ends with the same read
 aloud. While none is connected the route is kind `offline`, the crossed-out icon, and its `label` says why: "No other
 computers yet" while the profile has only this computer, otherwise "Your other computers aren’t connected right now"
@@ -1345,7 +1346,7 @@ is in the history here at once, and waits on the computer that has it, whatever 
 ([ADR 0023](docs/adr/0023-download-here.md)). Its transfer item has `state` `on_device`, `status_label` "On Raph’s Mac
 mini" and the action `fetch_from_device` ("Download here", primary), sent with the item's `transfer_id`
 (`fixtures/snapshots/devices-conversation-mei-files.json`). After Download here, `state` is `fetching`:
-with `progress` and "Copying from Raph’s Mac mini · 25%" while it copies, together with `route`, the route of the
+with `progress` and "Copying from Sam’s Mac mini · 25%" while it copies, together with `route`, the route of the
 session it comes by (§ Shared objects Route; views draw it as the conversation header's, its icon and "Nearby, on
 your network"), and through the relay a `route_note` with the time it takes ("Through the Friends relay, about 3 min"),
 or `progress` null and "Copies when Studio
@@ -1356,6 +1357,24 @@ file's bytes (the person moved or deleted it there, or a file it sent is gone fr
 that holds it on every computer, so no computer offers Download here from it. Errors of `fetch_from_device`: `not_found`
 ("This file isn’t on your other computers anymore."), `not_allowed` when it is already here, `disk_full`. A file moved
 or deleted here is fetched the same way (§ Getting a file again).
+
+A computer not connected for 14 days may be erased or gone, so its files are not offered any more: the item says "On
+Sam’s Mac mini, last connected 3 Dec" without an action, and a friend's file offers Get again from that friend. It
+all comes back when that computer connects.
+
+**Everything here with one tap.** `devices.files` (object or null, absent on older helpers) is there while files that
+were never here are only on the other computers: draw `label` ("12 files (340 MB) are only on your other devices") and
+the button of its `action`, `copy_from_devices` ("Copy all here"), under the rows. While they copy, newest first,
+`copying` is true, the label counts what is left and the same button is "Stop": send `stop: true` as the action has it.
+A Download here pressed meanwhile goes first. These copies stay in the app's own folder, not in the folder for received
+files. Errors: `disk_full` when they do not all fit, `not_allowed` on a removed computer. `devices.only_here` (object or
+null) counts the files no other computer has, for a person about to erase or give away this one: draw its `label`.
+
+**What would be lost with a computer.** The body of `remove.confirm` begins with it: files that are only there, files
+sent from it that friends have not downloaded yet, messages still arriving, or when it was last connected. Views that
+draw only the body need no change. `remove.confirm.files` (object or null) has the files that are only there: `count`,
+`size_bytes`, up to three `names`, `copying`, and `action`, `copy_from_devices` with that `device_id` ("Copy files
+first"; null while they are copying): draw it as a further button, which sends the action and closes the question.
 
 **Deleting history on several computers.** `delete_history` deletes on every computer of the profile (ADR 0014,
 tombstones), so while the profile has two or more computers the words say so: Settings' `history.note` "Stored on all
@@ -1387,7 +1406,7 @@ published file is no longer where it was saved (an edited file still there is he
 where its bytes still are. The same holds for a file another computer received whose bytes no computer of the profile
 holds anymore. In order:
 
-1. Another of the person's computers holds it: `on_device`, "On Raph’s Mac mini" with Download here
+1. Another of the person's computers holds it: `on_device`, "On Sam’s Mac mini" with Download here
    (`fetch_from_device`), exactly as a file that was never here (§ Devices). Download here copies it into the folder
    received files go to; as every file, it never copies by itself.
 2. A friend sent it and none of the person's computers holds it: `state` `missing`, `status_label` "Moved or
@@ -1505,7 +1524,7 @@ the badge counts each one (both ways of waiting count: for the person's Approve,
 |---|---|---|
 | `join_id` | string | Opaque; sent back in `approve_join` and `deny_join` |
 | `state` | enum | `waiting` (Approve and Deny) or `approved` (the code shows) |
-| `title` | string | "Raph’s MacBook Air wants to join your profile"; approved: "Type this code on Raph’s Mac mini" |
+| `title` | string | "Sam’s MacBook Air wants to join your profile"; approved: "Type this code on Sam’s Mac mini" |
 | `subtitle` | string | "macOS 26.1 · Approve only if you’re setting up that computer now"; approved: "macOS 15.7 · Waiting for the code" |
 | `code` | string or null | Approved: the code in two groups, "4831 2207", drawn large and selectable |
 | `code_accessibility_label` | string or null | The code digit by digit, "4 8 3 1, 2 2 0 7" |
@@ -2027,7 +2046,7 @@ state: enum(carrying,idle)   # carrying: file bytes or their acknowledgements cr
 ```
 
 ```schema type.action
-action: enum(accept_request,decline_request,cancel_request,block,unblock,remove_friend,send_request,add_from_mention,accept_offer,decline_offer,cancel_transfer,cancel_message,retry_item,mark_verified,accept_key_change,dismiss_banner,start_visibility,stop_visibility,activate,reset_friends,delete_history,open_file,show_file,open_settings,add_from_link,receive_link,reset_friend_link,revoke_link,revoke_device,fetch_from_device,fetch_from_friend,boost_transfer,skip_boost,join_profile,cancel_join,approve_join,deny_join,choose_received_folder,open_join,allow_notifications,locate_file)
+action: enum(accept_request,decline_request,cancel_request,block,unblock,remove_friend,send_request,add_from_mention,accept_offer,decline_offer,cancel_transfer,cancel_message,retry_item,mark_verified,accept_key_change,dismiss_banner,start_visibility,stop_visibility,activate,reset_friends,delete_history,open_file,show_file,open_settings,add_from_link,receive_link,reset_friend_link,revoke_link,revoke_device,fetch_from_device,copy_from_devices,fetch_from_friend,boost_transfer,skip_boost,join_profile,cancel_join,approve_join,deny_join,choose_received_folder,open_join,allow_notifications,locate_file)
 label: string
 style: enum(primary,secondary,link,destructive)
 note?: string|null
@@ -2044,6 +2063,8 @@ name: string when action=add_from_mention
 payload: string when action=add_from_link,receive_link   # the link's payload, sent as it is (§ Links)
 link_id: string when action=revoke_link
 device_id: string when action=revoke_device     # § Devices
+device_id?: string           # also with copy_from_devices
+stop?: bool                  # copy_from_devices only
 join_id: string when action=approve_join,deny_join   # § Joining
 ```
 
@@ -2478,11 +2499,21 @@ data.devices.title: string        # "Your computers"
 data.devices.add: @device_add|null   # how to add another computer or phone; null on a removed computer
 data.devices.rows: array          # this computer first, then the others by when they joined
 data.devices.rows[]: @device_row
+data.devices.files?: object|null       # files only on the other computers
+data.devices.files.count: integer
+data.devices.files.size_bytes: integer
+data.devices.files.copying: bool
+data.devices.files.label: string
+data.devices.files.action: @action     # copy_from_devices, with stop while they copy
+data.devices.only_here?: object|null   # files no other computer has
+data.devices.only_here.count: integer
+data.devices.only_here.size_bytes: integer
+data.devices.only_here.label: string
 ```
 
 ```schema type.device_row
 device_id: string
-name: string                 # "Raph’s Mac mini"
+name: string                 # "Sam’s Mac mini"
 system: string               # "macOS 26.1", "Linux"
 last_connected: string       # "This computer", "Now", "5 min ago", "Yesterday", "3 Oct", or never
 detail: string               # system and last_connected as one line: "macOS 15.7 · Now"
@@ -2861,6 +2892,11 @@ name: string                 # this computer's new name
 
 ```schema intent.fetch_from_device
 transfer_id: string
+```
+
+```schema intent.copy_from_devices
+device_id?: string           # only what no other computer has but this one
+stop?: bool
 ```
 
 ```schema intent.fetch_from_friend

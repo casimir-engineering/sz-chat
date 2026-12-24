@@ -9,7 +9,9 @@
 #include <QMouseEvent>
 #include <QMimeData>
 #include <QMenu>
+#include <QMovie>
 #include <QNativeGestureEvent>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QShortcut>
@@ -168,8 +170,11 @@ QImage native(const QByteArray &bytes, int side, bool checked = false) {
 	CGColorSpaceRelease(space);
 	if (canvas) CGContextDrawImage(canvas, CGRectMake(0, 0, result.width(), result.height()), image);
 	CGContextRelease(canvas);
+	const auto alpha = CGImageGetAlphaInfo(image);
+	const auto clear = alpha != kCGImageAlphaNone && alpha != kCGImageAlphaNoneSkipFirst && alpha != kCGImageAlphaNoneSkipLast;
 	CGImageRelease(image);
-	return canvas ? result : QImage();
+	if (!canvas) return {};
+	return clear ? result : result.convertToFormat(QImage::Format_RGB32);
 }
 
 // WebP, and HEIC as phones make it. Qt has no reader for these in the app.
@@ -185,14 +190,15 @@ QImage decode(QByteArray &bytes) {
 	if (nativeOnly(bytes)) return native(bytes, 1600, true);
 #endif
 	const auto png = bytes.startsWith("\x89PNG\r\n\x1a\n");
-	if (!png && !bytes.startsWith("\xff\xd8\xff")) {
+	const auto gif = bytes.startsWith("GIF8");
+	if (!png && !gif && !bytes.startsWith("\xff\xd8\xff")) {
 		return {};
 	}
 	auto buffer = QBuffer(&bytes);
 	if (!buffer.open(QIODevice::ReadOnly)) {
 		return {};
 	}
-	auto reader = QImageReader(&buffer, png ? "png" : "jpeg");
+	auto reader = QImageReader(&buffer, png ? "png" : gif ? "gif" : "jpeg");
 	reader.setAutoDetectImageFormat(false);
 	reader.setDecideFormatFromContent(false);
 	reader.setAutoTransform(true);
@@ -220,6 +226,16 @@ public:
 			}
 		});
 		setScene(new QGraphicsScene(this));
+		if (image.hasAlphaChannel()) {
+			// Dark parts of a transparent picture would vanish on the dark page, white ones on a white ground.
+			auto squares = QPixmap(16, 16);
+			squares.fill(Qt::white);
+			auto p = QPainter(&squares);
+			p.fillRect(0, 0, 8, 8, QColor("#d9dfe5"));
+			p.fillRect(8, 8, 8, 8, QColor("#d9dfe5"));
+			p.end();
+			scene()->addRect(QRectF(image.rect()), Qt::NoPen, squares);
+		}
 		scene()->addPixmap(QPixmap::fromImage(image));
 		setFrameStyle(QFrame::NoFrame);
 		setBackgroundBrush(QColor("#101419"));
@@ -486,6 +502,30 @@ QPixmap thumbnail(const QString &path, QSize box, bool fill) {
 	return result;
 }
 
+QMovie *movie(const QString &path, QSize size, QObject *parent) {
+	const auto bytes = readPrivate(path, kImageBytes);
+	const auto format = bytes.startsWith("GIF8") ? QByteArray("gif")
+		: bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP" ? QByteArray("webp") : QByteArray();
+	if (format.isEmpty() || !QImageReader::supportedImageFormats().contains(format)) return nullptr;
+	const auto result = new QMovie(parent);
+	const auto buffer = new QBuffer(result);
+	buffer->setData(bytes);
+	buffer->open(QIODevice::ReadOnly);
+	{
+		auto reader = QImageReader(buffer, format);
+		const auto full = reader.size();
+		if (!fits(full) || full.width() > 2048 || full.height() > 2048 || reader.imageCount() < 2) {
+			delete result;
+			return nullptr;
+		}
+	}
+	buffer->seek(0);
+	result->setDevice(buffer);
+	result->setFormat(format);
+	result->setScaledSize(size);
+	return result;
+}
+
 bool open(const QString &path) {
 	static const auto known = QStringList{ "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "pages",
 		"numbers", "key", "md", "gif", "heic", "heif", "webp", "tif", "tiff", "bmp", "png", "jpg", "jpeg", "txt", "mp4", "mov", "m4v",
@@ -522,10 +562,10 @@ bool share(QWidget *, const QString &path) {
 }
 #endif
 
-bool show(QWidget *parent, const QString &path) {
+bool show(QWidget *parent, const QString &path, const QString &title) {
 	const auto extension = QFileInfo(path).suffix().toLower();
-	const auto text = (extension == "txt");
-	if (!text && !extension.isEmpty() && !isPicture(extension)) {
+	const auto text = title.isEmpty() && (extension == "txt");
+	if (title.isEmpty() && !text && !extension.isEmpty() && !isPicture(extension)) {
 		return false;
 	}
 	auto bytes = readPrivate(path, text ? kTextBytes : kImageBytes);
@@ -539,7 +579,7 @@ bool show(QWidget *parent, const QString &path) {
 	auto *dialog = new QDialog(parent);
 	dialog->setAttribute(Qt::WA_DeleteOnClose);
 	dialog->setObjectName("filePreview");
-	dialog->setWindowTitle(QFileInfo(path).fileName());
+	dialog->setWindowTitle(title.isEmpty() ? QFileInfo(path).fileName() : title);
 	dialog->setContextMenuPolicy(Qt::PreventContextMenu);
 	auto *layout = new QVBoxLayout(dialog);
 	if (text) {

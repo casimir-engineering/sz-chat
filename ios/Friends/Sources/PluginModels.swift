@@ -10,6 +10,8 @@ struct LinkedApp: Identifiable, Equatable {
     let unread: Int
     let count: Int
     let icon: String
+    /// The icon is one the person chose.
+    let ownIcon: Bool
 
     init?(_ row: JSON) {
         id = row.text("app_id")
@@ -21,6 +23,7 @@ struct LinkedApp: Identifiable, Equatable {
         unread = max(0,row["unread"] as? Int ?? 0)
         count = max(0,row["thread_count"] as? Int ?? 0)
         icon = row.text("icon")
+        ownIcon = row.flag("own_icon")
     }
 
     static func directory(_ reply: JSON) -> [LinkedApp]? {

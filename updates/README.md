@@ -28,7 +28,7 @@ Clients independently verify the signed metadata, package size, SHA-256 and plat
 
 Keep the P-256 release private PEM on the offline signing machine. Use Python 3.9 or later and OpenSSL or LibreSSL. To export the release public PEM, use `openssl pkey -in "$RELEASE_KEY" -pubout -out "$RELEASE_PUBLIC_KEY"`. Compare the output of `openssl pkey -pubin -in "$RELEASE_PUBLIC_KEY" -outform DER | openssl base64 -A` with the Android pin in [build.gradle.kts](../android/TMessagesProj_AppFriends/build.gradle.kts) and the macOS pin in [MacUpdateFeed.swift](../desktop/SZChat/MacUpdateFeed.swift). The platform signing identities are independent of the manifest key.
 
-Choose a higher build number for each changed platform and update `SZCHAT_RELEASE` in the Friends helper. After building the signed preview APK and signed Mac bundle, run the release preflight and packager from the workspace root. The Android SDK build tools and their Java runtime must be available.
+Choose a higher build number for each changed platform when work on a version starts. In the same step, raise `SZCHAT_RELEASE` (Android build, Mac build) in `szfriends-helper/src/service/routes/status.rs` of the Friends helper. The release preflight refuses apps whose helper names other builds, and raising it at the end means building the helper into every app again. After building the signed preview APK and signed Mac bundle, run the release preflight and packager from the workspace root. The Android SDK build tools and their Java runtime must be available.
 
 ```sh
 python3 -B updates/prepare-release.py --key "$RELEASE_KEY" --stage "$RELEASE_STAGE"

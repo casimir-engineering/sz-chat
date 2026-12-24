@@ -8,18 +8,19 @@ enum ChatPictures {
     private static let folders = ["pictures", "avatars", "thumbnails", "received"]
 
     /// Those of linked chats have no extension, so what the file holds decides whether it is a picture.
-    static func image(_ path: String) -> UIImage? {
+    static func image(_ path: String, side: Int = 320) -> UIImage? {
         guard !path.isEmpty else { return nil }
-        if let image = images.object(forKey:path as NSString) { return image }
+        let key = "\(side) \(path)" as NSString
+        if let image = images.object(forKey:key) { return image }
         let file = URL(fileURLWithPath:path), real = file.resolvingSymlinksInPath().path
         guard folders.contains(where:{ real.hasPrefix(PrivateMedia.root.appendingPathComponent($0).resolvingSymlinksInPath().path + "/") }),
               let facts = try? file.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),
               facts.isRegularFile == true, facts.isSymbolicLink != true, let size = facts.fileSize, size > 0, size <= 8 * 1024 * 1024,
               let source = CGImageSourceCreateWithURL(file as CFURL,nil),
               let small = CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
-                  kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:320] as CFDictionary) else { return nil }
+                  kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side] as CFDictionary) else { return nil }
         let image = UIImage(cgImage:small)
-        images.setObject(image,forKey:path as NSString)
+        images.setObject(image,forKey:key)
         return image
     }
 }
@@ -36,7 +37,7 @@ struct Avatar: View {
         let color = UInt32(avatar.text("color").dropFirst(), radix: 16) ?? 0x3498db
         ZStack {
             Circle().fill(Color(uiColor: UIColor(rgb: color)).gradient)
-            if avatar.text("kind") == "image", let image = ChatPictures.image(avatar.text("path")) {
+            if avatar.text("kind") == "image", let image = ChatPictures.image(avatar.text("path"),side:size > 100 ? 640 : 320) {
                 Image(uiImage:image).resizable().scaledToFill().clipShape(Circle())
             } else if GroupChat.rawID(row.text("conversation_id")) != nil || row.flag("group") {
                 Image(systemName:"person.3.fill").shown().font(.system(size:size * 0.42))

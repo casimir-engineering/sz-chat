@@ -29,6 +29,7 @@ from store import Store
 LIFETIME = 600000          # a code
 PAIR_WAIT = 60             # seconds for the pair message after we accepted a request
 DEVICES_MAX, CODES_MAX = 5, 10
+RELAY_WAIT = 12            # a helper that has just started finds its relay in this time
 STRANGERS_MAX = 10         # requests answered in an hour while no code is shown
 BATCH = 64
 BYTES = 262144             # in one step to a device
@@ -274,6 +275,9 @@ class Hub:
         reserved = profile.get('state') in ('reserved', 'changed') or self.ipc.mode != 'online'
         if not profile.get('friends_id') or not (reserved or found.get('direct')):
             raise Refusal(503, 'not_ready')
+        if (self.ipc.mode == 'online' and found.get('endpoint') and not found.get('relay')
+                and time.monotonic() - self.ipc.opened < RELAY_WAIT):
+            raise Refusal(503, 'not_ready')  # it knows its relay soon: without one, only the same network can answer
         key = self.read("SELECT value FROM meta WHERE key='identity_pk'")[0][0]
         fields = dict(v=1, id=profile['friends_id'], source=self.store.source, name=self.about['name'],
                       code=secrets.token_hex(16), key=base64.urlsafe_b64encode(bytes.fromhex(key)).decode().rstrip('='))

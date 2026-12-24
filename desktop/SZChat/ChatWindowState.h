@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ChatWindow.h"
+#include "ChatFind.h"
 #include "ChatItems.h"
 #include "ChatMesh.h"
 #include "FriendsClient.h"
@@ -196,6 +197,10 @@ private:
 	void openFile(const QString &path);
 	void saveFile(const QJsonObject &item);
 	void chatMembers();
+	// The member who wrote this, as the library names them.
+	QString senderKey(const QJsonObject &item) const;
+	// Without a member: the other person in a chat of two.
+	void showPerson(const QString &member = {});
 	void loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done);
 	void suggestMembers();
@@ -233,6 +238,8 @@ private:
 	QPushButton *feedbackButton();
 	void showFeedbackButtons();
 	void addFeedbackButton(QDialog *popup);
+	void setupFeedback();
+	void chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done);
 	void giveFeedback();
 	void feedbackSettings(QVBoxLayout *box, QDialog *popup);
 	QString screenName() const;
@@ -240,6 +247,7 @@ private:
 		bool supported = true; // Until the helper says otherwise, so that the first screen has the button.
 		QPointer<QDialog> sheet;
 		QList<QPointer<QPushButton>> buttons;
+		bool held = false; // Out of the way of a call.
 	} feedback;
 	void setupChannels();
 	void refreshChannels();
@@ -253,6 +261,11 @@ private:
 	static QString answerTitle(const QJsonObject &person);
 	void channelAnswer(const QJsonObject &person);
 	void deleteFromChannel(const QString &item, const QString &title);
+	[[nodiscard]] QString channelMark(const QJsonObject &item) const;
+	void markInChannel(const QJsonObject &item);
+	void sendMark(const QString &item, bool done, const QString &text);
+	void showOpenOnly(bool on);
+	void cardAction(const QJsonObject &item, const QString &command);
 	void leaveChannel();
 	void sendPost();
 	static QString storedPicture(const QImage &image);
@@ -262,7 +275,8 @@ private:
 		QString id, request;
 		qint64 revision = -1;
 		bool more = false, loading = false, deeper = false, watched = false;
-		bool writable = false, follow = false;
+		bool writable = false, follow = false, open = false;
+		QPushButton *filter = nullptr;
 		QTimer refresh;
 		QWidget *page = nullptr;
 		QLabel *title = nullptr;
@@ -325,6 +339,8 @@ private:
 		QJsonObject drawnPage, drawnJoin;
 		QString armed, name, error;
 		bool renaming = false, busy = false, named = false;
+		int copying = 0; // How many devices there were when files were last seen on their way here.
+		bool copied = false;
 		bool resume = false; // Go on to joining once the new, empty profile is there.
 	} linking;
 	void loadFolders();
@@ -369,6 +385,8 @@ private:
 	QPushButton *control(QString name, QString text,
 		std::function<void()> clicked, bool primary = false);
 	bool confirm(QString title, QString body, QString action);
+	// With a third way out. True if that one was chosen.
+	bool confirm(QString title, QString body, QString action, const QString &other, bool *instead);
 	QScrollArea *scroll(QString name, QVBoxLayout **layout);
 
 	ChatWindow *w;
@@ -403,7 +421,7 @@ private:
 	QLabel *addCount = nullptr;
 	QPushButton *folderButton = nullptr;
 	QPushButton *assistantButton = nullptr;
-	QComboBox *assistantAgentChooser = nullptr;
+	ChatUi::LongCombo *assistantAgentChooser = nullptr;
 	QTabBar *appTabs = nullptr;
 	QJsonObject drawnList; // What the list shows, to leave it alone when nothing changed.
 	QLineEdit *search = nullptr;
@@ -479,6 +497,7 @@ private:
 	QJsonObject assistantAgentData;
 	QJsonObject assistantOnce;
 	QNetworkAccessManager *assistantNetwork = nullptr;
+	QJsonArray assistantModels; // Kept until the app closes.
 	QWidget *assistantPage = nullptr;
 	QVBoxLayout *assistantMessages = nullptr;
 	QScrollArea *assistantHistoryView = nullptr;

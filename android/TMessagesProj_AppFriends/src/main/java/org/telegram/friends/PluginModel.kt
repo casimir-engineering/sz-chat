@@ -29,12 +29,14 @@ internal data class PluginApp(
     val unread: Int,
     val threadCount: Int,
     val icon: String = "",
+    // The person chose it.
+    val ownIcon: Boolean = false,
 ) {
     companion object {
         fun decode(row: JSONObject) = PluginApp(
             row.getString("app_id"), row.getString("peer_id"), row.getString("source"),
             row.getString("name"), row.optBoolean("linked"), row.optInt("unread").coerceAtLeast(0),
-            row.optInt("thread_count").coerceAtLeast(0), row.string("icon"),
+            row.optInt("thread_count").coerceAtLeast(0), row.string("icon"), row.optBoolean("own_icon"),
         )
     }
 }
@@ -99,6 +101,12 @@ internal class PluginStore(private val dispatch: suspend (String, JSONObject) ->
             failure = e.message ?: "Couldn’t update this app folder."
             throw e
         }
+    }
+
+    /** For this person only. Null [picture]: the app's own again. */
+    suspend fun setPicture(app: PluginApp, picture: JSONObject?) {
+        request("set_folder_picture", JSONObject().put("app_id", app.id).put("picture", picture ?: JSONObject().put("kind", "none")))
+        load()
     }
 
     /** False for a conversation whose app is unlinked. It stays in its folders, out of sight. */

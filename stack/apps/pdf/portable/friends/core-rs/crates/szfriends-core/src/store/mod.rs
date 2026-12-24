@@ -11,6 +11,7 @@ pub mod attestation;
 mod batch;
 mod block_index;
 mod blocks;
+pub mod carried;
 pub mod changes;
 pub mod destination;
 pub mod devices;
@@ -22,6 +23,7 @@ pub mod links;
 pub mod media;
 mod memo;
 mod migrate;
+mod moved;
 mod outbox;
 mod people;
 pub mod quotes;
@@ -213,6 +215,7 @@ impl Store {
             return Err(StoreError::OpenFailed("the store could not switch to WAL".into()));
         }
         let schema_version = migrate::migrate(&conn, &db_path, &migrations)?;
+        moved::follow(&conn, &state_dir)?;
         let search_uses_index = search::prepare(&conn, !options.disable_trigram)?;
         // An entry caught mid-send after a crash is sent again under the same id; the recipient deduplicates.
         conn.execute(

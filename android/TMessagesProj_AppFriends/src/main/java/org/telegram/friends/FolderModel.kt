@@ -35,7 +35,7 @@ internal fun newestFirst(rows: List<JSONObject>, pins: List<String>): List<JSONO
     return pinned + others.sortedByDescending { it.optLong("timestamp_ms") }
 }
 
-internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>)
+internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>, val picture: String = "")
 internal data class Folders(val revision: Long, val items: List<ChatFolder>, val canUndo: Boolean) {
     fun named(id: String?) = items.find { it.id == id }
     fun request(actions: List<JSONObject>, agent: Boolean) = JSONObject()
@@ -44,7 +44,8 @@ internal data class Folders(val revision: Long, val items: List<ChatFolder>, val
     companion object {
         fun read(data: JSONObject): Folders {
             val items = data.entries("folders").map {
-                ChatFolder(it.getString("id"), it.getString("name"), it.strings("chat_ids").toSet())
+                ChatFolder(it.getString("id"), it.getString("name"), it.strings("chat_ids").toSet(),
+                    it.optJSONObject("avatar")?.takeIf { face -> face.string("kind") == "image" }?.string("path").orEmpty())
             }
             return Folders(data.getLong("revision"), items, data.getBoolean("can_undo"))
         }
@@ -138,6 +139,12 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
     suspend fun load() = request("chat_folders", JSONObject())
     suspend fun apply(base: Folders, actions: List<JSONObject>): Boolean =
         request("chat_folders_apply", base.request(actions, agent = false))
+    /** Null [picture] takes it away. */
+    suspend fun setPicture(folder: String, picture: JSONObject?) {
+        dispatch("set_folder_picture", JSONObject().put("folder_id", folder).put("picture", picture ?: JSONObject().put("kind", "none")))
+        while (busy) kotlinx.coroutines.delay(100)
+        load()
+    }
     suspend fun approve(plan: Proposal) = request("chat_folders_apply", plan.approval())
     suspend fun undo(base: Folders) =
         request("chat_folders_undo", JSONObject().put("revision", base.revision))

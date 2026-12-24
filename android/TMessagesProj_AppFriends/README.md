@@ -145,14 +145,16 @@ and QR samples. It uses temporary files and leaves the camera closed.
 ## Chat folders and Assistant
 
 Hold a conversation, tap more friends or groups, then choose **Add to folder**.
-**Settings → Chat folders** lets you rename, reorder and delete folders on this
-device. Deleting a folder keeps its chats. Folders are rows at the top of
+**Settings → Chat folders** lets you rename, reorder and delete folders and give them
+a picture. With a helper that sends `folders_revision` they are the same on all of the
+person's devices. Deleting a folder keeps its chats. Folders are rows at the top of
 Chats, each with its unread count. Tap one to see its chats. A chat can appear in more than one.
 
 Open **New message → Assistant** or select chats and tap **Ask Assistant**.
 Tap **Choose agent** to create, rename, switch or delete an agent. Each agent has
 a model and separate access on this device. The initial model is
-`openai/gpt-4.1-mini`. Open **Assistant settings** to enter your OpenRouter key.
+`openai/gpt-4.1-mini`. **Choose a model** loads OpenRouter's public list with prices,
+without the key and with nothing about the person. A name can also be typed. Open **Assistant settings** to enter your OpenRouter key.
 The app keeps the key and transcript in memory. Switching, editing or deleting
 the active agent, changing saved access or leaving the account clears both.
 Entering a key does not send anything.
@@ -186,6 +188,21 @@ Undo cannot recall requests or reverse actions you performed yourself.
 Use **Search chats** in the inbox or **Search messages** inside a conversation. Direct and group results can jump to an older page. Use the arrows to move between matches and **Newest messages** to return to the latest page.
 
 Hold a message and select **Info** to see the route and a known hop count. A forwarded post shows only its **Final link**.
+
+Lists to pick from have a search field from six entries on (`ListSearch.kt`). It ignores
+capitals and accents.
+
+## People, shared links and stickers
+
+Tap a member, a sender's name in a group or the title of a private chat to see that person's
+picture, name and, where known, Friends ID, username and phone number, each with **Copy**.
+
+A link, place or mini app shared in a linked chat is drawn as a card (`SharedCard.kt`). Nothing in
+a card opens without a tap and nothing is loaded from its address. The server is always shown, and
+only its beginning is ever cut. Addresses open in the browser. Before a card opens another app for
+the first time, SZ Chat asks and names the app that Android found.
+
+Stickers are drawn without a bubble and move while they are on screen.
 
 ## Mesh relay
 
@@ -357,7 +374,7 @@ bytes per message.
   Chat starts as soon as the first invitee joins. The creator’s device
   distributes messages to joined members. Messages queue while the creator is
   offline. New members receive no earlier history.
-- The creator can browse members in pages of 500 and search the loaded pages.
+- The creator can browse members in pages of 500. A search loads the rest.
   Guests see only themselves and the creator in group details. Members see
   who wrote each message. For other guests the chat shows the signed profile
   name and a short group-specific label. **Accepted by creator** acknowledges
@@ -374,6 +391,13 @@ others in the channel: text, one photo, and a quote of any item (swipe it, or pr
 Your own messages show **Sending…**, **Sent** or **Not sent**, with **Try again**. Drafts are kept.
 Somebody who sent feedback isn't in the channel and doesn't see answers to it. Where they left
 their contact, the item opens a direct chat with them.
+
+Everybody in the channel can mark an item as done, with a few words such as a version, or as open
+again. **Open** beside the channel's name shows only what isn't done.
+
+The feedback button has a window of its own (`FeedbackWindow.kt`), so that it is also there over
+menus, dialogs and calls. The picture shows all windows, with names and messages covered. Closing
+the form returns to the menu or dialog as it was.
 
 ## Verification
 

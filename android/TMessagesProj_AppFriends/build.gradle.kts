@@ -52,7 +52,7 @@ val uiSources by tasks.registering(Sync::class) {
                 "msg_calls", "msg_endcall", "msg_voice_muted", "msg_voice_unmuted",
                 "msg_call_speaker", "msg_call_earpiece", "msg_gallery", "msg_location", "msg_groups", "msg_groups_create",
                 "msg_addphoto", "msg_link", "msg_qrcode", "msg_notifications", "msg_newphone", "msg_filled_storageusage", "msg_info",
-                "msg_folders", "msg_addfolder", "msg_removefolder", "msg_bot", "msg_check_s", "chats_undo", "msg_copy", "msg_select")) {
+                "msg_folders", "msg_addfolder", "msg_removefolder", "msg_bot", "msg_check_s", "chats_undo", "msg_copy", "msg_select", "msg_openin", "msg_saved")) {
             include("res/drawable-*/$icon.webp")
         }
     }
@@ -75,7 +75,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 40
+        versionCode = 41
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")

@@ -151,10 +151,6 @@ void ChatWindow::State::newGroup() {
 	box->addWidget(direct);
 	const auto explanation = label({}, u"meta"_q, true);
 	box->addWidget(explanation);
-	const auto filter = new QLineEdit();
-	filter->setPlaceholderText(tr("Search friends"));
-	filter->setClearButtonEnabled(true);
-	box->addWidget(filter);
 	const auto contacts = new QListWidget();
 	contacts->setUniformItemSizes(true);
 	contacts->setSelectionMode(QAbstractItemView::NoSelection);
@@ -166,6 +162,7 @@ void ChatWindow::State::newGroup() {
 		item->setCheckState(Qt::Unchecked);
 	}
 	box->addWidget(contacts, 1);
+	ListSearch::above(contacts, box, tr("Search friends"));
 	const auto bottom = new QHBoxLayout();
 	const auto count = label({}, u"meta"_q);
 	bottom->addWidget(count, 1);
@@ -194,12 +191,6 @@ void ChatWindow::State::newGroup() {
 	connect(direct, &QCheckBox::toggled, popup, update);
 	connect(contacts, &QListWidget::itemChanged, popup, update);
 	connect(title, &QLineEdit::textChanged, popup, update);
-	connect(filter, &QLineEdit::textChanged, popup, [=](const QString &query) {
-		for (auto i = 0; i < contacts->count(); ++i) {
-			const auto item = contacts->item(i);
-			item->setHidden(!item->text().contains(query.trimmed(), Qt::CaseInsensitive));
-		}
-	});
 	connect(create, &QPushButton::clicked, popup, [=, this] {
 		if (!online || dialog != popup) return;
 		const auto ids = selected();
@@ -295,6 +286,12 @@ void ChatWindow::State::groupInfo() {
 		: subtitle->text(), u"section"_q, true));
 	const auto roster = new QListWidget();
 	box->addWidget(roster, 1);
+	const auto profile = [this](QListWidgetItem *item) {
+		const auto member = item->data(Qt::UserRole).toString();
+		if (!member.isEmpty()) showPerson(member);
+	};
+	connect(roster, &QListWidget::itemClicked, popup, profile);
+	connect(roster, &QListWidget::itemActivated, popup, profile);
 	const auto more = button(tr("Load more"), u"group_members"_q);
 	box->addWidget(more);
 	const auto append = [=](const QJsonObject &page) {
@@ -304,11 +301,17 @@ void ChatWindow::State::groupInfo() {
 			const auto role = flag(member, "creator") ? tr("Creator")
 				: flag(member, "declined") ? tr("Declined")
 				: flag(member, "joined") ? tr("Joined") : tr("Invited");
-			roster->addItem(str(member, "name") + u" · "_q + role);
+			const auto item = new QListWidgetItem(str(member, "name") + u" · "_q + role, roster);
+			if (!flag(member, "self")) item->setData(Qt::UserRole, str(member, "conversation_id"));
 		}
 		more->setVisible(!guest && flag(page, "has_more_members"));
 	};
 	append(conversation);
+	const auto search = ListSearch::above(roster, box, tr("Find members"));
+	if (!guest) search->expect(conversation[u"member_count"].toInt());
+	search->loadMore = [=] {
+		if (!more->isHidden() && more->isEnabled()) more->click();
+	};
 	const auto key = id;
 	connect(more, &QPushButton::clicked, popup, [=, this] {
 		const auto offset = roster->count();
@@ -318,7 +321,9 @@ void ChatWindow::State::groupInfo() {
 			[=](bool ok, QJsonObject page) {
 				if (!guard) return;
 				more->setEnabled(true);
-				if (ok && page[u"member_offset"].toInt(-1) == offset) append(page);
+				if (!ok || page[u"member_offset"].toInt(-1) != offset) return;
+				append(page);
+				search->refresh();
 			});
 	});
 	popup->show();

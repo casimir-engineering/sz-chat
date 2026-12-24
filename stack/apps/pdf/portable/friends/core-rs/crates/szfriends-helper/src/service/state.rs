@@ -21,6 +21,7 @@ impl State {
         );
         #[cfg(not(feature = "online"))]
         let online = online::OnlineRoutes::from_environment(&identity, &mut store, input.clone());
+        let _ = szfriends_core::store::carried::prepare(store.connection());
         let devices = devices::DeviceArea::new(&identity, store.state_dir().join("received"));
         let responses = std::sync::Mutex::new(input.clone());
         let responder: crate::notify::Responder = Arc::new(move |response| {
@@ -93,6 +94,7 @@ impl State {
         }
         Self {
             assistant_tickets: Default::default(),
+            carry: Default::default(),
             connects: plugins::Connects::load(&store),
             #[cfg(feature = "feedback")]
             feedback,

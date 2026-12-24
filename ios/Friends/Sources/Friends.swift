@@ -44,6 +44,7 @@ final class Friends: ObservableObject {
     @Published var supportsFeedback = false
     @Published var channels = [FeedbackChannel]()
     @Published var feedbackRevision: Int?
+    private var foldersRevision: Int?
     /// A szchat:// link from another app. It is asked about like a scanned code.
     @Published var openedLink: OpenedLink?
     @Published var openedTarget: ScanTarget?
@@ -391,6 +392,7 @@ final class Friends: ObservableObject {
             supportsFeedback = false
             channels = []
             feedbackRevision = nil
+            foldersRevision = nil
             resetApps()
             supportsFolders = false
             reconcileRelay()
@@ -437,6 +439,11 @@ final class Friends: ObservableObject {
                     pluginsRevision = revision
                     if connections.contains(where:\.pending) { refreshConnections() }
                     refreshApps()
+                }
+                let folders = data["folders_revision"] as? Int
+                if folders != foldersRevision {
+                    foldersRevision = folders
+                    if folders != nil { refreshFolders() }
                 }
                 if let revision = data["feedback_revision"] as? Int, revision != feedbackRevision {
                     feedbackRevision = revision

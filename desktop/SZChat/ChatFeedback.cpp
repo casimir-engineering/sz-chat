@@ -2,7 +2,6 @@
 #include "ChatCallPanel.h"
 
 #include <QtCore/QBuffer>
-#include <QtCore/QChildEvent>
 #include <QtCore/QLocale>
 #include <QtCore/QSettings>
 #include <QtCore/QTemporaryFile>
@@ -10,8 +9,9 @@
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QFileDialog>
-#include <QtWidgets/QMessageBox>
+#include <QtWidgets/QMenu>
 
 #ifdef Q_OS_MACOS
 #include <CoreFoundation/CoreFoundation.h>
@@ -37,6 +37,45 @@ protected:
 	void paintEvent(QPaintEvent *event) override {
 		if (!ChatHide::taking()) QPushButton::paintEvent(event);
 	}
+
+};
+
+// Feedback works wherever the person is, also while a menu or a dialog has the mouse and the keyboard.
+class Everywhere final : public QObject {
+public:
+	Everywhere(QObject *parent, QWidget *window) : QObject(parent), _window(window) {
+		qApp->installEventFilter(this);
+	}
+	std::function<void(QDialog*)> shown;
+	std::function<bool(QPoint)> pressed; // Says whether the feedback button is there.
+	std::function<bool()> asked;
+
+private:
+	bool eventFilter(QObject *object, QEvent *event) override {
+		if (event->type() == QEvent::Show) {
+			const auto popup = qobject_cast<QDialog*>(object);
+			for (auto up = popup ? popup->parentWidget() : nullptr; up; up = up->parentWidget()) {
+				if (up == _window) shown(popup);
+			}
+		} else if (event->type() == QEvent::MouseButtonPress && object->isWidgetType()) {
+			const auto popup = QApplication::activePopupWidget();
+			const auto place = static_cast<QMouseEvent*>(event)->globalPosition().toPoint();
+			if (popup && !inside(place) && pressed(place)) return true;
+		} else if (event->type() == QEvent::KeyPress && object->isWidgetType()) {
+			const auto key = static_cast<QKeyEvent*>(event);
+			if (key->key() == Qt::Key_F && key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)
+				&& !key->isAutoRepeat()) return asked();
+		}
+		return false;
+	}
+	static bool inside(QPoint place) {
+		for (const auto top : QApplication::topLevelWidgets()) {
+			if (top->isVisible() && top->windowType() == Qt::Popup && top->geometry().contains(place)) return true;
+		}
+		return false;
+	}
+
+	QWidget *_window = nullptr;
 
 };
 
@@ -67,6 +106,36 @@ void addDevice(QJsonObject &fields) {
 #endif
 }
 
+// Nothing can be typed while a menu is open. This hides what is open and says how to bring it back.
+std::function<void()> putAway() {
+	struct Open {
+		QPointer<QWidget> view;
+		QPoint place;
+	};
+	auto menus = QList<Open>();
+	while (const auto top = QApplication::activePopupWidget()) {
+		menus.prepend({ top, top->pos() });
+		top->hide();
+		if (top->isVisible() || menus.size() > 8) break;
+	}
+	return [menus] {
+		auto last = static_cast<QMenu*>(nullptr);
+		for (const auto &[view, place] : menus) {
+			if (!view || (!last && view->parentWidget() && !view->parentWidget()->isVisible())) return;
+			if (const auto menu = qobject_cast<QMenu*>(view.data())) {
+				menu->popup(place);
+				if (last) last->setActiveAction(menu->menuAction());
+				last = menu;
+			} else if (const auto choice = qobject_cast<QComboBox*>(view->parentWidget());
+					choice && view->objectName() != u"longMenu"_q) {
+				choice->showPopup();
+			} else {
+				view->show();
+			}
+		}
+	};
+}
+
 QPixmap preview(const QImage &image, QSize limit, qreal ratio) {
 	const auto size = image.deviceIndependentSize().toSize().scaled(limit, Qt::KeepAspectRatio);
 	auto result = QPixmap(size * ratio);
@@ -90,7 +159,7 @@ QPushButton *ChatWindow::State::feedbackButton() {
 	result->setObjectName(u"feedback"_q);
 	result->setProperty("kind", u"icon"_q);
 	result->setAccessibleName(tr("Send feedback"));
-	result->setToolTip(tr("Send feedback"));
+	result->setToolTip(tr("Send feedback (%1)").arg(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F).toString(QKeySequence::NativeText)));
 	result->setFixedSize(st::button, st::button);
 	result->setIconSize({ st::icon, st::icon });
 	setIcon(result, u"feedback"_q, palette);
@@ -106,7 +175,6 @@ void ChatWindow::State::showFeedbackButtons() {
 	for (const auto &button : std::as_const(feedback.buttons)) button->setVisible(shown);
 }
 
-// A dialog covers the window and its button, so it has one beside its own buttons. Alone it would only float there.
 // The helper takes the file from here and deletes it.
 QString ChatWindow::State::storedPicture(const QImage &image) {
 	const auto bytes = encoded(image);
@@ -117,11 +185,6 @@ QString ChatWindow::State::storedPicture(const QImage &image) {
 }
 
 bool ChatWindow::State::eventFilter(QObject *object, QEvent *event) {
-	if (object == w && event->type() == QEvent::ChildPolished) {
-		const auto popup = qobject_cast<QDialog*>(static_cast<QChildEvent*>(event)->child());
-		if (popup && popup != feedback.sheet && !qobject_cast<QMessageBox*>(popup)
-			&& !qobject_cast<QFileDialog*>(popup)) addFeedbackButton(popup);
-	}
 	if ((object == thread || object == channel.page) && (event->type() == QEvent::DragEnter || event->type() == QEvent::Drop)) {
 		const auto drop = static_cast<QDropEvent*>(event);
 		const auto taken = takeFiles(drop->mimeData(), event->type() == QEvent::Drop);
@@ -143,23 +206,59 @@ bool ChatWindow::State::eventFilter(QObject *object, QEvent *event) {
 	return QObject::eventFilter(object, event);
 }
 
+// A dialog covers the window and its button, so it has one beside its own buttons. Alone it would only float there.
 void ChatWindow::State::addFeedbackButton(QDialog *popup) {
-	const auto box = qobject_cast<QVBoxLayout*>(popup->layout());
-	if (!box || !box->count()) return;
-	const auto last = box->itemAt(box->count() - 1);
-	auto row = qobject_cast<QHBoxLayout*>(last->layout());
-	if (!row) {
-		const auto done = qobject_cast<QPushButton*>(last->widget());
-		if (!done) return;
-		row = new QHBoxLayout();
-		delete box->takeAt(box->count() - 1);
-		box->addLayout(row);
-		row->addStretch();
-		row->addWidget(done);
-	}
+	if (popup == feedback.sheet || qobject_cast<QFileDialog*>(popup) || popup->findChild<QPushButton*>(u"feedback"_q)) return;
 	const auto button = feedbackButton();
+	const auto wanted = !button->isHidden();
+	const auto box = qobject_cast<QVBoxLayout*>(popup->layout());
+	auto row = static_cast<QBoxLayout*>(nullptr);
+	if (const auto choices = popup->findChild<QDialogButtonBox*>()) {
+		row = qobject_cast<QBoxLayout*>(choices->layout());
+	} else if (box && box->count()) {
+		const auto last = box->itemAt(box->count() - 1);
+		row = qobject_cast<QHBoxLayout*>(last->layout());
+		if (!row && last->widget()) row = qobject_cast<QHBoxLayout*>(last->widget()->layout());
+		if (const auto done = qobject_cast<QPushButton*>(last->widget())) {
+			const auto beside = new QHBoxLayout();
+			delete box->takeAt(box->count() - 1);
+			box->addLayout(beside);
+			beside->addStretch();
+			beside->addWidget(done);
+			row = beside;
+		}
+	}
+	const auto fixed = popup->minimumHeight() == popup->maximumHeight();
+	if (!row) {
+		if (!box) return button->deleteLater();
+		row = new QHBoxLayout();
+		row->addStretch();
+		box->addLayout(row);
+	}
 	row->insertWidget(0, button);
-	button->setVisible(!button->isHidden());
+	button->setVisible(wanted);
+	popup->layout()->activate();
+	if (fixed && box) popup->setFixedHeight(box->totalHeightForWidth(popup->width()));
+}
+
+void ChatWindow::State::setupFeedback() {
+	const auto everywhere = new Everywhere(this, w);
+	everywhere->shown = [this](QDialog *popup) { addFeedbackButton(popup); };
+	everywhere->asked = [this] {
+		if (!feedback.supported || (feedback.sheet && !feedback.held)) return false;
+		giveFeedback();
+		return true;
+	};
+	everywhere->pressed = [this](QPoint place) {
+		const auto front = QApplication::activeModalWidget();
+		for (const auto &button : std::as_const(feedback.buttons)) {
+			if (!button || !button->isVisible() || button->window() != (front ? front : w)
+				|| !button->rect().contains(button->mapFromGlobal(place))) continue;
+			giveFeedback();
+			return true;
+		}
+		return false;
+	};
 }
 
 QString ChatWindow::State::screenName() const {
@@ -172,20 +271,28 @@ QString ChatWindow::State::screenName() const {
 	else if (pages->currentWidget() == assistantPage) result = u"Assistant"_q;
 	else if (pages->currentWidget() == adding.page) result = u"Add friends"_q;
 	else result = u"Chats"_q;
-	// A preview has a file’s name as its title.
-	if (dialog && dialog->isVisible() && ChatHide::own(dialog->windowTitle())) {
-		result += u" · "_q + dialog->windowTitle();
+	// A preview has a file’s name as its title, and a question has none.
+	const auto front = QApplication::activeModalWidget();
+	if (front && !front->windowTitle().isEmpty() && ChatHide::own(front->windowTitle())) {
+		result += u" · "_q + front->windowTitle();
 	}
+	if (QApplication::activePopupWidget()) result += u" · menu"_q;
 	return result;
 }
 
 void ChatWindow::State::giveFeedback() {
-	if (feedback.sheet) return;
+	if (feedback.sheet) {
+		// A call put the form aside. It comes back with its text.
+		if (std::exchange(feedback.held, false)) feedback.sheet->show();
+		return;
+	}
 	const auto picture = ChatHide::take(w);
 	const auto screen = screenName();
 	const auto parent = QApplication::activeModalWidget();
+	const auto reopen = putAway();
 	const auto popup = new QDialog(parent ? parent : w);
 	feedback.sheet = popup;
+	connect(popup, &QDialog::finished, w, [reopen] { QTimer::singleShot(0, qApp, reopen); });
 	popup->setObjectName(u"feedbackSheet"_q);
 	popup->setAttribute(Qt::WA_DeleteOnClose);
 	popup->setWindowTitle(tr("Send feedback"));

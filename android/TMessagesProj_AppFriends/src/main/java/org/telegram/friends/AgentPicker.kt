@@ -25,6 +25,8 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
     val dialogTitle = if (editing) if (original == null) "New agent" else "Edit agent" else "Agents"
     var name by remember(editing) { mutableStateOf(original?.name.orEmpty()) }
     var model by remember(editing) { mutableStateOf(original?.model ?: DEFAULT_MODEL) }
+    var choosing by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
     val valid = validGroupTitle(name) && name.trim().let { it.codePointCount(0, it.length) <= 48 } &&
         validModel(model) && session.agents.none { it.id != original?.id && it.name.equals(name.trim(), true) }
     AlertDialog(onDismissRequest = { if (!session.saving) close() }, title = { Text(dialogTitle) },
@@ -37,9 +39,13 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(model, { model = it.take(128) }, label = { Text("Model") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, isError = !validModel(model))
+                TextButton({ choosing = true }) { Text("Choose a model") }
                 if (original == null) Text("Starts with no access.", Modifier.padding(top = 8.dp), fontSize = 14.sp)
             } else LazyColumn {
-                items(session.agents, key = { it.id }) { agent ->
+                item { ListSearch(query, session.agents.size, Modifier.padding(top = 8.dp)) { query = it } }
+                val shown = session.agents.filter { found(query, it.name, it.model) }
+                if (shown.isEmpty() && session.agents.isNotEmpty()) item { NothingFound() }
+                items(shown, key = { it.id }) { agent ->
                     Row(Modifier.fillMaxWidth().clickable(enabled = !session.saving) { session.choose(agent); close() }
                         .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -65,6 +71,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
         }, dismissButton = {
             TextButton({ if (editing) editing = false else close() }, enabled = !session.saving) { Text("Cancel") }
         })
+    if (choosing) ModelPicker(model, { choosing = false }) { model = it; choosing = false }
     deleting?.let { agent ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${agent.name}?") },
             text = { Text("Revoke all access and remove this agent. Previous changes remain available to Undo.") },
@@ -95,6 +102,7 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
     val access = if (permanent) saved else once
     var history by remember { mutableStateOf(session.history) }
     var confirm by remember { mutableStateOf<Access?>(null) }
+    var query by remember { mutableStateOf("") }
     var tab by remember { mutableIntStateOf(if (access.all) 2 else 0) }
     fun change(next: Access) { if (permanent) saved = next else once = next }
     val count = remember(access, directory, base) { access.scope(base, directory.keys).size }
@@ -156,7 +164,10 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
                     Text(if (base.items.isEmpty()) "No folders yet." else "Access follows each folder as its chats change.",
                         Modifier.padding(16.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
                 }
-                items(base.items, key = { it.id }) { folder ->
+                item { ListSearch(query, base.items.size, Modifier.padding(horizontal = 16.dp)) { query = it } }
+                val shown = base.items.filter { found(query, it.name) }
+                if (shown.isEmpty() && base.items.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 16.dp)) }
+                items(shown, key = { it.id }) { folder ->
                     Choice(folder.name, folder.id in access.folders) { change(access.copy(folders = access.folders.toggleChat(folder.id))) }
                 }
             }

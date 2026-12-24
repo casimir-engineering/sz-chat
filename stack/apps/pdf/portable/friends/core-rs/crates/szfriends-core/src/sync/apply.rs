@@ -20,7 +20,7 @@ use super::{
 use crate::store::devices::{self, ChainMerge};
 use crate::store::sync_log::{self, Register, Vector, YOU};
 use crate::store::sync_records::{self, Picture, SyncPerson};
-use crate::store::{changes, linked, sync_files, sync_history, Store, StoreError};
+use crate::store::{carried, changes, linked, sync_files, sync_history, Store, StoreError};
 
 const FILE_KIND: i64 = Kind::File as i64;
 const OUTBOX_KIND: i64 = Kind::Outbox as i64;
@@ -144,8 +144,18 @@ impl SyncEngine {
         if !is_later(event.lamport, &event.author, held.as_ref()) {
             return Applied::Done;
         }
-        let Some(value) = fields.data(2).filter(|v| v.len() == 32) else { return Applied::Done };
         let conn = &store.conn;
+        if carried::is_name(&event.subject) {
+            return match carried::from_sibling(conn, &event.subject, fields.data(2).unwrap_or_default()) {
+                Ok(true) => {
+                    self.note_changed(None);
+                    self.set_register(store, &key, event, fields.encode())
+                }
+                Ok(false) => Applied::Done,
+                Err(_) => Applied::Failed,
+            };
+        }
+        let Some(value) = fields.data(2).filter(|v| v.len() == 32) else { return Applied::Done };
         match event.subject.as_str() {
             SETTING_PRESENCE => {
                 // Another device's draw beat the one this device told friends: they hear the winner from here too.

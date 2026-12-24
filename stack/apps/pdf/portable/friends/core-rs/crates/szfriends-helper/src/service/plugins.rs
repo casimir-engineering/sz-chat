@@ -2,10 +2,12 @@
 //! source. Local labels are never used as routing keys. The projection is
 //! derived from the direct history and follows deletion of those messages.
 mod address;
+mod card;
 pub(super) mod chats;
 mod connect;
 mod media;
 mod more;
+mod person;
 
 use super::{hex, intents::Answer, State};
 pub(super) use connect::{pass, put_away, resume, silent, Connects};
@@ -147,6 +149,15 @@ CREATE TABLE szp_media(app TEXT NOT NULL REFERENCES szp_apps(app) ON DELETE CASC
  transfer TEXT NOT NULL DEFAULT '',ts INTEGER NOT NULL,PRIMARY KEY(app,media,part));
 CREATE INDEX szp_media_reply ON szp_media(reply);";
 
+// Version 4: how else the app knows a member, and the chat of two with them (`person.rs`); stickers.
+const PEOPLE: &str = "
+ALTER TABLE szp_members ADD COLUMN username TEXT NOT NULL DEFAULT '';
+ALTER TABLE szp_members ADD COLUMN phone TEXT NOT NULL DEFAULT '';
+ALTER TABLE szp_members ADD COLUMN chat TEXT NOT NULL DEFAULT '';";
+
+// Version 5: cards (`card.rs`), and the scheme of the links into an app.
+const CARDS: &str = "ALTER TABLE szp_apps ADD COLUMN scheme TEXT NOT NULL DEFAULT '';";
+
 /// A number that rises with every change to what the plugin calls answer.
 fn revision_schema() -> String {
     String::from("CREATE TABLE szp_rev(n INTEGER NOT NULL);INSERT INTO szp_rev VALUES(1);")
@@ -206,6 +217,18 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         let tables = ["szp_chats", "szp_members", "szp_reactions", "szp_requests", "szp_actions", "szp_media"];
         tx.execute_batch(&(CHATS.to_owned() + &counted(&tables))).map_err(internal)?;
         let again = linked::carries(more::NEWER);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_members' AND instr(sql,'username')>0", [])? {
+        tx.execute_batch(PEOPLE).map_err(internal)?;
+        let again = linked::carries(more::NEWEST);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_apps' AND instr(sql,'scheme')>0", [])? {
+        tx.execute_batch(CARDS).map_err(internal)?;
+        let again = linked::carries(more::CARDS);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
@@ -381,7 +404,7 @@ impl<'a> Item<'a> {
             search,seen,mine,grp,rev,twin,extra)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
             ON CONFLICT DO UPDATE SET mine=excluded.mine,grp=excluded.grp,twin=excluded.twin,extra=excluded.extra,
-            seen=max(seen,excluded.seen) WHERE seq=excluded.seq",
+            seen=max(seen,excluded.seen) WHERE seq=excluded.seq AND rev<=excluded.rev",
             params![
                 seq,
                 app,
@@ -443,7 +466,7 @@ impl<'a> Item<'a> {
                 .map_err(internal)?;
                 c.execute(
                     "UPDATE szp_items SET body=?4,search=?5,rev=?6,extra=?7 WHERE app=?1 AND thread=?2 AND kind=1
-                    AND outgoing=1 AND twin=?3 AND rev<?6",
+                    AND outgoing=1 AND twin=?3 AND (rev<?6 OR (rev=?6 AND ?6>0))",
                     params![app, self.thread, self.event, self.body, search, self.rev, self.extra],
                 )
                 .map_err(internal)?;
@@ -458,7 +481,7 @@ impl<'a> Item<'a> {
         let changed = c
             .execute(
                 "UPDATE szp_items SET title=?5,sender=?6,body=?7,search=?8,rev=?9,extra=?10,seen=max(seen,?11) WHERE app=?1 AND thread=?2
-                AND kind=0 AND outgoing=?3 AND event=?4 AND rev<?9",
+                AND kind=0 AND outgoing=?3 AND event=?4 AND rev<=?9",
                 params![
                     app,
                     self.thread,
@@ -525,9 +548,11 @@ fn apps(state: &State) -> Answer {
     let mut apps = vec![];
     while let Some(r) = rows.next().map_err(internal)? {
         let app: String = r.get(0).map_err(internal)?;
-        let icon = chats::icon(state, &app, r.get(7).map_err(internal)?, r.get(8).map_err(internal)?);
+        let own = super::folders::carry::app_picture(state.store.connection(), &app);
+        let own_icon = own.is_some();
+        let icon = own.or(chats::icon(state, &app, r.get(7).map_err(internal)?, r.get(8).map_err(internal)?));
         apps.push(
-            json!({"icon":icon,"app_id":app,"peer_id":r.get::<_,String>(1).map_err(internal)?,
+            json!({"icon":icon,"own_icon":own_icon,"app_id":app,"peer_id":r.get::<_,String>(1).map_err(internal)?,
          "source":r.get::<_,String>(2).map_err(internal)?,"name":r.get::<_,String>(3).map_err(internal)?,
          "linked":r.get::<_,bool>(4).map_err(internal)?,"unread":r.get::<_,i64>(5).map_err(internal)?,
          "thread_count":r.get::<_,i64>(6).map_err(internal)?}),

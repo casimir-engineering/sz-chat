@@ -81,6 +81,54 @@ pub(super) const DEVICES: &[(&str, &str)] = &[
          there, then add it to your profile again.",
     ),
     ("devices.remove.confirm.button", "Remove"),
+    // Before the question's own words: what would be lost with it.
+    (
+        "devices.remove.files.one",
+        "1 file ({size}) is only on {device}. Once it is removed, you can’t get that file here anymore. Copy it \
+         first if you want to keep it.",
+    ),
+    (
+        "devices.remove.files.other",
+        "{count} files ({size}) are only on {device}. Once it is removed, you can’t get them here anymore. Copy them \
+         first if you want to keep them.",
+    ),
+    ("devices.remove.files.copying.one", "1 file ({size}) is still being copied from {device}. Wait until it is here."),
+    (
+        "devices.remove.files.copying.other",
+        "{count} files ({size}) are still being copied from {device}. Wait until they are here.",
+    ),
+    ("devices.remove.files.copy", "Copy files first"),
+    (
+        "devices.remove.undelivered.one",
+        "1 file you sent from {device} hasn’t been downloaded by your friend yet. Once it is removed they can’t get \
+         that file, so send it again from here.",
+    ),
+    (
+        "devices.remove.undelivered.other",
+        "{count} files you sent from {device} haven’t been downloaded by your friends yet. Once it is removed they \
+         can’t get them, so send them again from here.",
+    ),
+    ("devices.remove.arriving", "Messages from {device} are still arriving here. Wait a moment before you remove it."),
+    ("devices.remove.since", "Last connected: {last}. Anything added on {device} since then isn’t here."),
+    ("devices.remove.never", "{device} hasn’t connected here yet, so nothing that is only on it is here."),
+    // Under the list of the person's devices: files that are only on the others.
+    ("devices.files.elsewhere.one", "1 file ({size}) is only on your other devices"),
+    ("devices.files.elsewhere.other", "{count} files ({size}) are only on your other devices"),
+    ("devices.files.copying.one", "Copying 1 file ({size}) here"),
+    ("devices.files.copying.other", "Copying {count} files ({size}) here"),
+    ("devices.files.waiting.one", "1 file ({size}) is copied when the device it is on is online with {apps} open"),
+    (
+        "devices.files.waiting.other",
+        "{count} files ({size}) are copied when the devices they are on are online with {apps} open",
+    ),
+    ("devices.files.copy", "Copy all here"),
+    ("devices.files.stop", "Stop"),
+    ("devices.files.only_here.one", "1 file ({size}) is only on this device. To keep it, choose Copy all here on another device before you erase this one."),
+    (
+        "devices.files.only_here.other",
+        "{count} files ({size}) are only on this device. To keep them, choose Copy all here on another device before you erase this \
+         one.",
+    ),
     // The list on a computer another of the person's computers removed. It answers what happened and what they
     // can still do; the chats stay readable, so the rows stay.
     ("device_removed.title", "This computer was removed from your profile"),
@@ -181,6 +229,7 @@ pub(super) const DEVICES: &[(&str, &str)] = &[
     // A file another of the person's computers holds and this one does not have yet: listed here, and copied only
     // when the person presses Download here. {device} is that computer's name.
     ("transfer.status.on_device", "On {device}"),
+    ("transfer.status.on_device.away", "On {device}, last connected {last}"),
     ("transfer.action.fetch", "Download here"),
     ("transfer.status.fetching", "Copying from {device} · {percent}%"),
     ("transfer.status.fetch_waiting", "Copies when {device} is nearby with {apps} open"),

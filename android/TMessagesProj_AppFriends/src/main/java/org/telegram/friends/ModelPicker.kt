@@ -1,0 +1,168 @@
+package org.telegram.friends
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+
+internal data class ModelOption(val id: String, val name: String, val maker: String, val price: String) {
+    val detail get() = listOf(maker, price).filter(String::isNotEmpty).joinToString(" · ")
+}
+
+/** OpenRouter's public list of models. Kept until the app closes. */
+internal object Models {
+    var list by mutableStateOf<List<ModelOption>?>(null)
+        private set
+
+    // What a request of the Assistant asks for: a text reply in a given form, from a provider that keeps nothing.
+    private const val ADDRESS = "https://openrouter.ai/api/v1/models?output_modalities=text" +
+        "&supported_parameters=structured_outputs&endpoints=/api/v1/chat/completions&zdr=true"
+
+    suspend fun load() {
+        if (list == null) list = read(fetch()).also { check(it.isNotEmpty()) }
+    }
+
+    // Without the key, and with nothing about the person or the phone.
+    private suspend fun fetch(): JSONObject = withContext(Dispatchers.IO) {
+        val connection = URL(ADDRESS).openConnection() as HttpsURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 20_000
+            // Android's own would name the phone's model.
+            connection.setRequestProperty("User-Agent", "SZ Chat")
+            check(connection.responseCode == 200)
+            val answer = ByteArrayOutputStream()
+            connection.inputStream.use {
+                val buffer = ByteArray(16384)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = it.read(buffer)
+                    if (count < 0) break
+                    check(count + answer.size() <= 8_388_608)
+                    answer.write(buffer, 0, count)
+                }
+            }
+            JSONObject(answer.toString("UTF-8"))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    internal fun read(answer: JSONObject): List<ModelOption> {
+        val rows = answer.entries("data").filter {
+            validModel(it.string("id")) && it.optJSONObject("architecture")?.strings("output_modalities") == listOf("text")
+        }
+        fun maker(row: JSONObject) = row.string("name").substringBefore(": ", "").trim()
+        // A few names don't say who made the model. Another model from the same place does.
+        val makers = rows.filter { maker(it).isNotEmpty() }.associate { it.string("id").substringBefore('/') to maker(it) }
+        return rows.map { row ->
+            val id = row.string("id")
+            val name = row.string("name").trim()
+            ModelOption(id, name.substringAfter(": ").trim().ifEmpty { id },
+                maker(row).ifEmpty { makers[id.substringBefore('/')].orEmpty() }, price(row.optJSONObject("pricing")))
+        }.distinctBy { it.id }.sortedWith(compareBy({ plain(it.maker.ifEmpty { it.name }) }, { plain(it.name) }))
+    }
+
+    /** The list gives dollars for one token. A missing or negative price is unknown. */
+    internal fun price(pricing: JSONObject?): String {
+        fun million(key: String) = pricing?.string(key)?.toBigDecimalOrNull()?.takeIf { it.signum() >= 0 }?.movePointRight(6)
+        val read = million("prompt") ?: return ""
+        val write = million("completion") ?: return ""
+        val each = pricing?.string("request")?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+        val words = if (read.signum() == 0 && write.signum() == 0) if (each == null) "Free" else ""
+            else "${dollars(read)} to read, ${dollars(write)} to write"
+        return listOfNotNull(words.ifEmpty { null }, each?.let { "${dollars(it)} per request" }).joinToString(", ")
+    }
+
+    private fun dollars(value: BigDecimal): String {
+        val short = if (value.signum() > 0 && value < BigDecimal("0.01")) value.round(MathContext(1, RoundingMode.HALF_UP))
+            else value.setScale(2, RoundingMode.HALF_UP)
+        val plain = short.stripTrailingZeros()
+        return "$" + (if (plain.scale() == 1) plain.setScale(2) else if (plain.scale() < 0) plain.setScale(0) else plain).toPlainString()
+    }
+}
+
+@Composable
+internal fun ModelPicker(current: String, close: () -> Unit, choose: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+    var query by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+    suspend fun load() {
+        failed = false
+        try { Models.load() }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { failed = true }
+    }
+    LaunchedEffect(Unit) { load() }
+    val all = Models.list
+    // The chosen one is on top, also when it was typed and isn't in the list.
+    val rows = remember(all, current) {
+        val chosen = all?.firstOrNull { it.id == current } ?: ModelOption(current, current, "", "").takeIf { validModel(current) }
+        listOfNotNull(chosen) + all.orEmpty().filter { it.id != chosen?.id }
+    }
+    val shown = remember(rows, query) { rows.filter { found(query, it.name, it.maker, it.id) } }
+    AlertDialog(onDismissRequest = close, title = { Text("Choose a model") }, text = {
+        Column {
+            when {
+                failed -> Column {
+                    Text("Couldn’t load the models. You can still type a name.",
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error)
+                    TextButton({ scope.launch { load() } }) { Text("Retry") }
+                }
+                all == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(24.dp))
+                else -> {
+                    ListSearch(query, rows.size) { query = it }
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        if (query.isEmpty()) item {
+                            Text("Prices are for a million tokens, about 750,000 words. Long requests can cost more.",
+                                Modifier.padding(vertical = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
+                        }
+                        if (shown.isEmpty()) item { NothingFound() }
+                        items(shown, key = { it.id }) { model ->
+                            val chosen = model.id == current
+                            val listed = model.maker.isNotEmpty() || model.price.isNotEmpty()
+                            Row(Modifier.fillMaxWidth().selectable(chosen, role = Role.RadioButton) { choose(model.id) }
+                                .heightIn(min = 52.dp).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (listed) model.name.asLabel() else model.name, fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium, color = if (chosen) colors.primary else colors.onSurface)
+                                    if (model.detail.isNotEmpty()) Text(model.detail.asLabel(), fontSize = 13.sp, lineHeight = 17.sp,
+                                        color = colors.onSurfaceVariant)
+                                }
+                                if (chosen) Icon(painterResource(R.drawable.input_done), "Chosen", tint = colors.primary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(close) { Text("Cancel") } })
+}

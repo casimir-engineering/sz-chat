@@ -34,8 +34,9 @@ for swift in Path("Sources").glob("*.swift"):
         for api in ("URLSession", "UIApplication", "FileManager", "UserDefaults", "print("):
             assert api not in code, api
     if swift.name == "MessageMenu.swift":
-        # Copy in a message's menu: the picture, or the words. Nothing reads the clipboard.
-        for write in ("UIPasteboard.general.image = image", "UIPasteboard.general.string = messages.map("):
+        # Copy in a message's menu: the picture, or the words; Copy in a profile. Nothing reads the clipboard.
+        for write in ("UIPasteboard.general.image = image", "UIPasteboard.general.string = messages.map(",
+                      "UIPasteboard.general.string = text"):
             assert code.count(write) == 1
             code = code.replace(write, "")
     # Sharing is only by the Share button of a photo or file.

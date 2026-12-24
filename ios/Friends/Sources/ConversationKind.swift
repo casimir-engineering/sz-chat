@@ -30,6 +30,8 @@ struct ChatFeatures: Equatable {
     /// Messages have a route and hops only between Friends.
     let info: Bool
     let contact: Bool
+    /// The title of a chat of two opens the other person's profile.
+    let person: Bool
     let deleteMessage: Bool
     var attach: Bool { photo || file }
 
@@ -46,6 +48,7 @@ struct ChatFeatures: Equatable {
         react = offered.contains("react")
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")
+        person = linked && !chat.flag("group")
         deleteMessage = linked || (contact && chat.object("request").isEmpty)
     }
 }

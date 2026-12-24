@@ -122,6 +122,18 @@ impl State {
                 Err(e) => reply.error(e.code, None, json!({})),
             };
         }
+        if kind == "set_folder_picture" {
+            if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
+                return reply.error("not_allowed", None, json!({}));
+            }
+            return match super::folders::carry::set_picture(self, frame) {
+                Ok(done) => reply.ok(done),
+                Err(e) => {
+                    let message = error_message(&e, &Strings::new(audience));
+                    reply.error(e.code, message.as_deref(), Value::Object(e.details))
+                }
+            };
+        }
         if matches!(kind.as_str(), "chat_folders" | "chat_folders_apply" | "chat_folders_undo" | "assistant_prepare" | "assistant_plan" | "assistant_agents" | "assistant_agent_save" | "assistant_agent_delete") {
             if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
                 return reply.error("not_allowed", None, json!({}));
@@ -269,6 +281,9 @@ impl State {
             Intent::RenameDevice { name } => self.device_intent(|s| s.rename_device(&name)),
             Intent::FetchFromDevice { transfer_id } => {
                 self.device_intent(|s| s.fetch_from_device(&transfer_id)).map_err(|e| worded(e, "fetch"))
+            }
+            Intent::CopyFromDevices { device_id, stop } => {
+                self.device_intent(|s| s.copy_from_devices(device_id.as_deref(), stop)).map_err(|e| worded(e, "device"))
             }
             Intent::FetchFromFriend { transfer_id } => {
                 self.device_intent(|s| s.fetch_from_friend(&transfer_id)).map_err(|e| worded(e, "again"))

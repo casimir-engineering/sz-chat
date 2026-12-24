@@ -55,6 +55,13 @@ impl Store {
         }
     }
 
+    /// The app's own folder for received files, whatever the person chose.
+    pub(crate) fn own_places(&self) -> Places {
+        let own = self.state_dir().join("received");
+        let _ = crate::store::transfer_files::ensure_private_directory(&own);
+        Places { chosen: Some(own.clone()), defaults: ReceivedDefaults::default(), own }
+    }
+
     pub(crate) fn places(&self) -> Places {
         Places {
             chosen: self.chosen_received_folder(),

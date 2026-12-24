@@ -89,6 +89,8 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     // The chat says what can be done in it. Writing, files and quotes always work in the person's own chats.
     val linked = isAppRef(id)
     val features = remember(data) { data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() }
+    val showPerson = LocalShowPerson.current
+    val tapCard = rememberCardTaps(id) { error = it }
     fun can(feature: String) = feature in features || !linked && feature == "quote"
     val chosen = remember(picked, data) { data?.entries("items").orEmpty().filter { it.string("item_id") in picked } }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
@@ -195,6 +197,10 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
                                 onQuote = { anchor = it },
+                                onSender = item.string("sender_id").takeIf { linked && it.isNotBlank() }?.let { member ->
+                                    ({ showPerson(PersonRef(id, member, item.string("sender"), item.optJSONObject("sender_avatar"))) })
+                                },
+                                onCard = if (data == null) null else ({ tapCard(item, it) }),
                                 onReact = if (!can("react") || data == null) null else { emoji ->
                                     run("react", JSONObject().put("item_id", item.string("item_id")).put("emoji", emoji), "Couldn’t react. Try again.")
                                 },
@@ -397,7 +403,7 @@ private fun MentionChoices(id: String, body: String, choose: (String) -> Unit) {
     val members = remember(id) { ChatMembers(id) }
     LaunchedEffect(members) { while (members.more && !members.failed) members.load() }
     val matches = remember(members.people, typed) {
-        members.people.filter { !it.optBoolean("self") && it.string("name").contains(typed, ignoreCase = true) }.take(30)
+        members.people.filter { !it.optBoolean("self") && found(typed, it.string("name")) }.take(30)
     }
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
         items(matches, key = { it.string("id") }) { person ->

@@ -44,7 +44,7 @@ internal fun replyExcerpt(item: JSONObject): String {
 
 /** What a message without words is called. Blank for a file, which has its own name. */
 internal fun mediaName(item: JSONObject) = when (item.string("media")) {
-    "photo" -> "Photo"
+    "photo" -> if (item.optBoolean("sticker")) "Sticker" else "Photo"
     "video" -> "Video"
     "voice" -> "Voice message"
     else -> ""
@@ -56,7 +56,7 @@ internal fun mediaName(item: JSONObject) = when (item.string("media")) {
 internal fun forwardRecipients(list: JSONObject?, sourceId: String, query: String = "", file: Boolean = false) =
     dialogs(list, null).filter {
         it.string("conversation_id") != sourceId && it.string("kind") != "you" &&
-            it.string("title").isNotBlank() && it.string("title").contains(query.trim(), ignoreCase = true) &&
+            it.string("title").isNotBlank() && found(query, it.string("title")) &&
             !it.optBoolean("blocked") && (it.string("drop_label").isNotBlank() || !file && it.optBoolean("can_send"))
     }
 

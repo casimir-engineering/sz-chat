@@ -6,13 +6,15 @@ struct FeedbackDraft: Identifiable {
     let screen: String
     let open: UIImage
     let hidden: UIImage
+    /// Asked for during a call, so the form lies over it. A call that comes later shows over the form.
+    let overCall: Bool
 }
 
 /// Takes the picture of the screen, with or without what people wrote, and holds the button's window.
 final class Feedback: ObservableObject {
     static let shared = Feedback()
     @Published private(set) var hiding = false
-    @Published var draft: FeedbackDraft?
+    @Published var draft: FeedbackDraft? { didSet { place() } }
     @Published private(set) var covered = false
     private var window: FeedbackWindow?
     private var busy = false
@@ -21,61 +23,71 @@ final class Feedback: ObservableObject {
         guard window == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .first(where:{ $0.activationState != .unattached }) else { return }
         let window = FeedbackWindow(windowScene:scene)
-        // Above the app, below a call.
-        window.windowLevel = .normal + 0.5
         window.backgroundColor = .clear
         window.rootViewController = UIHostingController(rootView:FeedbackLayer().environmentObject(Friends.shared)
             .modifier(AppearanceModifier()))
         window.rootViewController?.view.backgroundColor = .clear
-        window.isHidden = false
         self.window = window
+        place()
+        window.isHidden = false
+    }
+
+    /// The button is above everything, also a call. What it opens leaves room for a call that comes in.
+    func place() {
+        let under = draft.map { !$0.overCall } ?? (Friends.shared.openedLink != nil)
+        window?.windowLevel = .normal + (under ? 0.5 : 1.5)
     }
 
     func active(_ value: Bool) { covered = !value }
 
-    private var main: UIWindow? {
-        window?.windowScene?.windows.first { $0.windowLevel == .normal && $0.rootViewController != nil && !$0.isHidden }
+    /// The app and, over it, a call.
+    private var windows: [UIWindow] {
+        (window?.windowScene?.windows ?? []).filter {
+            ($0.windowLevel == .normal || $0 is CallWindow) && $0.rootViewController != nil && !$0.isHidden
+        }.sorted { $0.windowLevel < $1.windowLevel }
     }
 
     func take() {
-        guard !busy, draft == nil, let window, let main else { return }
+        let windows = windows
+        guard !busy, draft == nil, let window, !windows.isEmpty else { return }
         busy = true
-        let open = Self.draw(main,covers:[])
+        let open = Self.draw(windows,covers:[])
         // The covered screen is drawn behind this still picture, so nothing flickers.
-        let still = main.snapshotView(afterScreenUpdates:false)
-        if let still { window.insertSubview(still,at:0) }
+        let still = windows.compactMap { $0.snapshotView(afterScreenUpdates:false) }
+        for (index,view) in still.enumerated() { window.insertSubview(view,at:index) }
         hiding = true
         Task { @MainActor in
             var reading = ScreenCover.Reading()
             for _ in 0..<8 {
                 try? await Task.sleep(for:.milliseconds(80))
-                reading = ScreenCover.read(main)
+                reading = ScreenCover.read(windows)
                 if reading.ready { break }
             }
-            let hidden = Self.draw(main,covers:reading.covers)
+            let hidden = Self.draw(windows,covers:reading.covers)
             hiding = false
             takeKeyboard()
-            draft = FeedbackDraft(screen:reading.screen,open:open,hidden:hidden)
+            draft = FeedbackDraft(screen:reading.screen,open:open,hidden:hidden,overCall:windows.contains { $0 is CallWindow })
             try? await Task.sleep(for:.milliseconds(120))
-            still?.removeFromSuperview()
+            still.forEach { $0.removeFromSuperview() }
             busy = false
         }
     }
 
     /// What is typed next belongs to the sheet, never to the chat behind it.
     func takeKeyboard() {
-        main?.endEditing(true)
+        windows.forEach { $0.endEditing(true) }
         window?.makeKey()
     }
 
-    func closed() { main?.makeKey() }
+    func closed() { windows.last?.makeKey() }
 
-    private static func draw(_ window: UIWindow, covers: [CGRect]) -> UIImage {
+    private static func draw(_ windows: [UIWindow], covers: [CGRect]) -> UIImage {
+        let window = windows[0]
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(window.screen.scale,2)
         format.opaque = true
         return UIGraphicsImageRenderer(bounds:window.bounds,format:format).image { _ in
-            window.drawHierarchy(in:window.bounds,afterScreenUpdates:true)
+            for layer in windows { layer.drawHierarchy(in:window.bounds,afterScreenUpdates:true) }
             UIColor.systemGray3.resolvedColor(with:window.traitCollection).setFill()
             for cover in covers { UIBezierPath(roundedRect:cover.insetBy(dx:-1,dy:-1),cornerRadius:5).fill() }
         }
@@ -153,7 +165,10 @@ private struct FeedbackLayer: View {
             let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .zero
             withAnimation(.easeOut(duration:0.25)) { keyboard = max(0,UIScreen.main.bounds.height - frame.minY) }
         }
-        .onChange(of:core.openedLink) { _,link in if link != nil { feedback.takeKeyboard() } }
+        .onChange(of:core.openedLink) { _,link in
+            feedback.place()
+            if link != nil { feedback.takeKeyboard() }
+        }
         .sheet(item:sheet,onDismiss:feedback.closed) {
             switch $0 {
             case .feedback(let draft): FeedbackSheet(draft:draft)

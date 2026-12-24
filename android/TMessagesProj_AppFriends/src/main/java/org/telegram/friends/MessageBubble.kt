@@ -96,6 +96,11 @@ internal fun MessageBubble(
     onSelect: (() -> Unit)? = null,
     // Whether it is chosen, while messages are being chosen.
     selected: Boolean? = null,
+    // Shows who wrote it.
+    onSender: (() -> Unit)? = null,
+    onCard: ((CardTap) -> Unit)? = null,
+    // More for its menu.
+    extra: List<MenuChoice> = emptyList(),
     // What else belongs to this message, above its time.
     footer: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -124,7 +129,7 @@ internal fun MessageBubble(
     val forwardAction: (() -> Unit)? = forward?.let { { onForward(it) } }
     val actions = item.entries("actions")
     val choices = supportedActions(item).size + transferOptions(item).size
-    val hasMenu = copyText(item).isNotBlank() || onDelete != null || onReact != null || onInfo != null || replyAction != null || forwardAction != null || choices > 0
+    val hasMenu = extra.isNotEmpty() || copyText(item).isNotBlank() || onDelete != null || onReact != null || onInfo != null || replyAction != null || forwardAction != null || choices > 0
     var menu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val currentReply by rememberUpdatedState(replyAction)
@@ -152,7 +157,9 @@ internal fun MessageBubble(
     val quoted = item.optJSONObject("quote")
     val answered = quoted?.string("item_id").orEmpty()
     val pictured = picture != null && isPhotoOrVideo(item)
-    val words = if (file) item.string("caption") else quote?.body ?: item.string("text")
+    val card = remember(item) { sharedCard(item) }
+    val sticker = picture != null && isSticker(item)
+    val words = if (file) item.string("caption") else if (card != null) card.string("caption") else quote?.body ?: item.string("text")
     val links = remember(words) { messageLinks(words) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val opening = actions.firstOrNull { canRunInline(it) && it.string("action") in setOf("open", "open_file", "accept_offer") }
@@ -166,7 +173,7 @@ internal fun MessageBubble(
         }
         Box(Modifier.graphicsLayer { translationX = -offset }) {
             Surface(shape = bubbleShape(outgoing),
-                color = if (outgoing) colors.primaryContainer else colors.surfaceVariant,
+                color = if (sticker) androidx.compose.ui.graphics.Color.Transparent else if (outgoing) colors.primaryContainer else colors.surfaceVariant,
                 contentColor = if (outgoing) colors.onPrimaryContainer else colors.onSurface) {
                 Column(Modifier.widthIn(max = 310.dp)
                     .semantics {
@@ -181,21 +188,25 @@ internal fun MessageBubble(
                         onClick = { menu = true })
                     .padding(horizontal = 12.dp, vertical = 7.dp)) {
                     item.string("sender").takeIf { it.isNotBlank() }?.let { name ->
-                        Text(name, fontWeight = FontWeight.SemiBold, color = colors.primary, fontSize = 14.sp,
+                        Text(name, if (onSender == null) Modifier else Modifier.clickable(onClickLabel = "Show profile", onClick = onSender),
+                            fontWeight = FontWeight.SemiBold, color = colors.primary, fontSize = 14.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (quoted != null || quote != null) QuotedText(
                         quoted?.string("text").orEmpty().ifBlank { quote?.quote.orEmpty() }, sender = quoted?.string("sender").orEmpty(),
                         open = if (answered.isEmpty() || onQuote == null) null else ({ onQuote(answered) }))
                     if (file) {
-                        if (picture != null) PictureContent(item, picture, opening?.let { { onAction(it) } }) { menu = hasMenu }
-                        FileContent(item, pictured)
+                        if (sticker) StickerContent(picture!!) { menu = hasMenu }
+                        else if (picture != null) PictureContent(item, picture, opening?.let { { onAction(it) } }) { menu = hasMenu }
+                        // A sticker comes by itself and quickly, so nothing needs saying meanwhile.
+                        if (!sticker || item.optJSONObject("progress") == null) FileContent(item, pictured)
                         if (words.isNotBlank()) MessageWords(words, links, messageSize, outgoing) { menu = hasMenu }
                     } else {
                         if (words.isNotEmpty()) {
                             if (quoted != null || quote != null) Spacer(Modifier.height(5.dp))
                             MessageWords(words, links, messageSize, outgoing) { menu = hasMenu }
                         }
+                        if (card != null) SharedCard(item, card, onCard) { menu = hasMenu }
                     }
                     // Keep the main task visible. Destructive choices stay in
                     // the menu and go through the same confirmation logic.
@@ -226,7 +237,8 @@ internal fun MessageBubble(
                         }
                     }
                     footer?.invoke(this)
-                    Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.align(Alignment.End).then(if (sticker) Modifier.background(colors.surface.copy(alpha = .7f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 1.dp) else Modifier), verticalAlignment = Alignment.CenterVertically) {
                         if (detail.isNotBlank()) Text(detail, Modifier.weight(1f, fill = false), fontSize = 12.sp,
                             color = LocalContentColor.current.copy(alpha = .82f))
                         // What every sent message can do needs no sign. A long press shows it.
@@ -238,7 +250,7 @@ internal fun MessageBubble(
                     }
                 }
             }
-            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect)
+            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect, extra)
         }
         // Over everything, so that no link or picture opens meanwhile.
         if (selected != null) Box(Modifier.matchParentSize().semantics { contentDescription = excerpt }.toggleable(selected) { onSelect?.invoke() })

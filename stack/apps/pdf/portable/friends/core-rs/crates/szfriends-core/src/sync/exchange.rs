@@ -200,6 +200,13 @@ impl SyncExchange {
         engine.offered_vector(store).iter().all(|(author, seq)| vector_covers(peer, author, *seq))
     }
 
+    /// The peer holds something that is not here yet, or has not said what it holds.
+    pub fn peer_has_more(&self, engine: &SyncEngine, store: &Store) -> bool {
+        let Some(peer) = &self.peer_vector else { return true };
+        let here = engine.vector(store);
+        peer.iter().any(|(author, seq)| !vector_covers(&here, author, *seq))
+    }
+
     pub fn hello_received(&self) -> bool {
         self.hello_received
     }

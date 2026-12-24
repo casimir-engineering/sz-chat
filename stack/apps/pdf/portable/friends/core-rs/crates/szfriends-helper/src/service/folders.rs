@@ -2,6 +2,7 @@
 //! involved, including when constructing an OpenRouter request.
 pub(super) mod agents;
 mod assistant;
+pub(super) mod carry;
 mod settings;
 
 use super::intents::Answer;
@@ -38,6 +39,9 @@ struct Book {
     undo_count: u64,
     #[serde(default)]
     originals: std::collections::BTreeMap<String, (Value, Value)>,
+    /// Chats of a folder that another of the person's devices has and this one does not have yet (`carry.rs`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    waiting: std::collections::BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -313,7 +317,7 @@ impl Book {
             let hidden = hidden_refs(conn, &folder.chat_ids)?;
             folder.chat_ids.retain(|id| !hidden.contains(id));
         }
-        Ok(json!({"revision":self.revision,"folders":folders,"can_undo":self.manual.is_some(),"undo_count":self.undo_count}))
+        Ok(json!({"revision":self.revision,"folders":carry::with_pictures(conn, &folders)?,"can_undo":self.manual.is_some(),"undo_count":self.undo_count}))
     }
     fn apply(&mut self, conn: &Connection, actions: &[Action], agent: bool, current: &Value) -> Result<Value> {
         if actions.is_empty() || actions.len() > 512 {
@@ -356,6 +360,7 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
         None => Book::default(),
     };
     settings::forget_removed(&mut book);
+    let before: Vec<String> = book.folders.iter().map(|f| f.id.clone()).collect();
     if kind == "chat_folders" {
         return book.snapshot(&tx);
     }
@@ -392,8 +397,12 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
         return Err(invalid());
     }
     tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", [KEY, &data]).map_err(internal)?;
+    carry::export(&tx, &book, &before, true)?;
     tx.commit().map_err(internal)?;
     state.assistant_tickets = Default::default();
     settings::refresh(state, next, &patch);
+    state.carry.revision += 1;
+    state.changed();
+    state.schedule_sync_capture();
     book.snapshot(state.store.connection())
 }

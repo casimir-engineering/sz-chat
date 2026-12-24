@@ -178,7 +178,7 @@ internal fun ConversationDetails(
             Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FriendsAvatar(data?.optJSONObject("avatar") ?: row?.optJSONObject("avatar") ?: initialsAvatar(title), 88.dp)
+                PersonPicture(data?.optJSONObject("avatar") ?: row?.optJSONObject("avatar"), title, 132.dp)
                 Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                 route?.let {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -386,6 +386,7 @@ internal fun SharedFilesScreen(
             error = failure.message ?: "Couldn’t read the shared files."
         }
     }
+    var query by remember { mutableStateOf("") }
     selected?.let { recipient ->
         AlertDialog(onDismissRequest = { if (!sending) selected = null },
             title = { Text("Send to ${recipient.string("title")}?") },
@@ -429,8 +430,11 @@ internal fun SharedFilesScreen(
                         it.string("drop_label").isNotBlank() && !it.optBoolean("blocked")
                     }
                     if (recipients.isEmpty()) Text("No conversations can receive these files.")
-                    else ContactSection {
-                        recipients.forEach { row ->
+                    else ListSearch(query, recipients.size, hint = "Search chats") { query = it }
+                    val shown = recipients.filter { found(query, it.string("title")) }
+                    if (shown.isEmpty() && recipients.isNotEmpty()) NothingFound()
+                    else if (shown.isNotEmpty()) ContactSection {
+                        shown.forEach { row ->
                             ContactRow(row.string("title"), enabled = !sending, onClick = { selected = row })
                         }
                     }

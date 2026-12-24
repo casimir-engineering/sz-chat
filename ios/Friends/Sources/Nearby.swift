@@ -111,15 +111,13 @@ struct AddFriend: View {
                     }
                 }
             }
-            if people.count + directory.pending.count + directory.accepted.count > 7 || !query.isEmpty {
-                TextField("Search people", text: $query).autocorrectionDisabled()
-            }
+            PickSearch(query:$query,count:people.count + directory.pending.count + directory.accepted.count,prompt:"Search people")
             if !requests.isEmpty { Section(words:"Requests") { entries(requests) } }
             if !accepted.isEmpty { Section(words:"New friends") { entries(accepted) } }
             if !discovered.isEmpty {
                 Section(words:"People nearby") { entries(discovered) }
             } else if !filter.isEmpty && requests.isEmpty && accepted.isEmpty {
-                Words("No matches").foregroundStyle(.secondary)
+                NothingFound()
             } else if directory.pending.isEmpty && directory.accepted.isEmpty && !data.object("empty").text("title").isEmpty {
                 Text(data.object("empty").text("title")).foregroundStyle(.secondary)
             }
@@ -161,7 +159,7 @@ struct AddFriend: View {
 
     private func visible(_ entries: [NearbyEntry], matching query: String) -> [NearbyEntry] {
         guard !query.isEmpty else { return entries }
-        return entries.filter { $0.row.text("title").localizedCaseInsensitiveContains(query) }
+        return entries.filter { PickMatch.matches(query,$0.row.text("title")) }
     }
 
     private func entries(_ entries: [NearbyEntry]) -> some View {

@@ -284,15 +284,14 @@ internal fun CityScreen(back: () -> Unit) {
     val style = LocalAppearance.current
     var query by remember { mutableStateOf("") }
     val matches = remember(query) {
-        Sky.cities.filter { it.name.contains(query.trim(), true) || it.nameZh.contains(query.trim(), true) ||
-            it.zoneId.contains(query.trim(), true) }
+        Sky.cities.filter { found(query, it.name, it.nameZh, it.zoneId) }
     }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         Header("Sunset city", back = back)
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(12.dp),
-            singleLine = true, placeholder = { Text("Search cities") }, shape = CircleShape)
+        ListSearch(query, Sky.cities.size, Modifier.padding(12.dp), "Search cities") { query = it }
         LazyColumn {
             item { CityRow("Phone time zone · ${style.local.name}", style.selected == null) { style.choose(null); back() } }
+            if (matches.isEmpty()) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
             items(matches) { city ->
                 CityRow(city.name, style.selected == city) { style.choose(city); back() }
             }

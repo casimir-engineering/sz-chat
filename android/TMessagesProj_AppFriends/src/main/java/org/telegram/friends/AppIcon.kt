@@ -1,11 +1,12 @@
 package org.telegram.friends
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +35,32 @@ internal fun AppIcon(source: String, name: String, size: Dp, modifier: Modifier 
         val letter = with(LocalDensity.current) { (size * .56f).toSp() }
         Text(name.trim().ifEmpty { source }.takeCodePoints(1).uppercase(),
             style = TextStyle(color = Color.White, fontSize = letter, lineHeight = letter, fontWeight = FontWeight.SemiBold))
+    }
+}
+
+/** A folder's own picture, or the sign for one. */
+@Composable
+internal fun FolderPicture(path: String, size: Dp) {
+    val picture = rememberPicture(path)
+    if (picture != null) Image(picture, null, Modifier.size(size).clip(CircleShape), androidx.compose.ui.layout.ContentScale.Crop)
+    else Box(Modifier.size(size).background(MaterialTheme.colorScheme.primary.copy(alpha = .14f), CircleShape), Alignment.Center) {
+        Icon(painterResource(R.drawable.msg_folders), null, Modifier.size(size * .52f), tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
+/** A picture that can be changed: a tap offers what can be done with it. */
+@Composable
+internal fun ChangeablePicture(own: Boolean, original: String, enabled: Boolean, choose: () -> Unit, remove: () -> Unit, picture: @Composable () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Box(Modifier.clip(CircleShape).clickable(enabled, "Change picture", androidx.compose.ui.semantics.Role.Button) { if (own) menu = true else choose() }) { picture() }
+        Box(Modifier.align(Alignment.BottomEnd).size(18.dp).background(MaterialTheme.colorScheme.primary, CircleShape), Alignment.Center) {
+            Icon(painterResource(R.drawable.msg_addphoto), null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onPrimary)
+        }
+        androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
+            androidx.compose.material3.DropdownMenuItem({ Text("Choose photo") }, { menu = false; choose() })
+            androidx.compose.material3.DropdownMenuItem({ Text(original) }, { menu = false; remove() })
+        }
     }
 }
 

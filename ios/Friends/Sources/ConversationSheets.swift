@@ -40,8 +40,7 @@ struct ConversationDetails: View {
                     let avatar = details.object("avatar").isEmpty ? row.object("avatar") : details.object("avatar")
                     let route = details.object("route").isEmpty ? row.object("route") : details.object("route")
                     VStack(spacing: 10) {
-                        Avatar(row: ["conversation_id": id, "avatar": avatar])
-                            .scaleEffect(1.35).frame(width: 72, height: 72)
+                        PersonPicture(avatar: avatar)
                         Text(verbatim: title).font(.title2.bold()).multilineTextAlignment(.center)
                         if !route.text("label").isEmpty {
                             HStack(spacing: 5) {
@@ -75,7 +74,7 @@ struct ConversationDetails: View {
                 let handle = details.text("friends_id")
                 if !handle.isEmpty {
                     Section(words:"Friends ID") {
-                        Text(verbatim: handle.hasPrefix("@") ? handle : "@" + handle)
+                        CopyRow(value: handle.hasPrefix("@") ? handle : "@" + handle)
                         if details.flag("id_confirmed") && !details.text("id_confirmed_label").isEmpty {
                             note(details.text("id_confirmed_label"))
                         }

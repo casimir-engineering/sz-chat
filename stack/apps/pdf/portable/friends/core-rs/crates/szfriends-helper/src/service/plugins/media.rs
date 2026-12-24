@@ -12,6 +12,10 @@ use szfriends_core::store::TransferState;
 const AT_ONCE: i64 = 12;
 /// New photos and voice notes up to this size come by themselves.
 const BY_ITSELF: u64 = 10_000_000;
+/// Stickers up to this size also from before the app was linked.
+const STICKER: u64 = 2_000_000;
+/// A preview is small: nobody asked for a larger file.
+const PREVIEW: u64 = 256 * 1024;
 /// An answer that did not come in this long is asked for again when wanted.
 const PATIENCE: i64 = 24 * 3600 * 1000;
 
@@ -25,13 +29,13 @@ pub(in crate::service) struct Want {
     pub event: String,
 }
 
-struct Held {
-    state: String,
+pub(super) struct Held {
+    pub(super) state: String,
     path: String,
     transfer: String,
     ts: i64,
 }
-fn held(c: &Connection, app: &str, media: &str, part: &str) -> Option<Held> {
+pub(super) fn held(c: &Connection, app: &str, media: &str, part: &str) -> Option<Held> {
     c.query_row(
         "SELECT state,path,transfer,ts FROM szp_media WHERE app=?1 AND media=?2 AND part=?3",
         [app, media, part],
@@ -41,7 +45,7 @@ fn held(c: &Connection, app: &str, media: &str, part: &str) -> Option<Held> {
     .ok()
     .flatten()
 }
-fn here(held: &Option<Held>) -> Option<String> {
+pub(super) fn here(held: &Option<Held>) -> Option<String> {
     held.as_ref().filter(|h| h.state == "done" && Path::new(&h.path).is_file()).map(|h| h.path.clone())
 }
 
@@ -65,6 +69,13 @@ pub(super) fn inline(state: &State, name: &str, data: &str) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// Deletes what [`inline`] made of a picture.
+pub(super) fn forget_inline(state: &State, name: &str) {
+    for ext in ["jpg", "png", "webp"] {
+        let _ = std::fs::remove_file(state.store.state_dir().join("thumbnails").join(format!("linked-{name}.{ext}")));
+    }
+}
+
 /// A chat's or a member's picture; asked for the first time it is shown.
 pub(super) fn picture(state: &State, app: &str, id: &str) -> Option<String> {
     if id.is_empty() {
@@ -78,7 +89,7 @@ pub(super) fn picture(state: &State, app: &str, id: &str) -> Option<String> {
     found
 }
 
-fn want(state: &State, app: &str, media: &str, part: &'static str, thread: &str, event: &str, held: &Option<Held>) {
+pub(super) fn want(state: &State, app: &str, media: &str, part: &'static str, thread: &str, event: &str, held: &Option<Held>) {
     let asked = held.as_ref().is_some_and(|h| match h.state.as_str() {
         "gone" => true,
         "wanted" | "failed" | "expired" => now() - h.ts < PATIENCE,
@@ -155,13 +166,16 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         let size = path.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
         facts.file_size = size.unwrap_or(0);
     }
+    // Its original comes at once: no need for a preview besides.
+    let sticker = media["sticker"] == true && !reply && look != Look::Row && facts.file_size <= STICKER;
+    let coming = sticker && matches!(facts.transfer_state, Some(Shown::WaitingForYou | Shown::Receiving | Shown::Received));
     if facts.thumbnail_path.is_none() {
         let preview = match media["preview"].as_str() {
             Some(data) => inline(state, id, data),
             None if media["has_preview"] == true => {
                 let small = held(c, &app.facts.id, id, "preview");
                 let found = here(&small);
-                if found.is_none() && look != Look::Row {
+                if found.is_none() && look != Look::Row && !coming {
                     want(state, &app.facts.id, id, "preview", thread, event, &small);
                 }
                 found
@@ -182,7 +196,7 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         }
     }
     let small = matches!(media["kind"].as_str(), Some("photo" | "voice")) && facts.file_size <= BY_ITSELF;
-    if !reply && small && look == Look::New && facts.transfer_state == Some(Shown::WaitingForYou) {
+    if !reply && (sticker || small && look == Look::New) && facts.transfer_state == Some(Shown::WaitingForYou) {
         want(state, &app.facts.id, id, "original", thread, event, &found);
     }
 }
@@ -196,6 +210,13 @@ pub(super) fn sides(path: &str) -> Option<(u32, u32)> {
     let four = |at: usize| Some(two(at)? << 16 | two(at + 2)?);
     if bytes.starts_with(b"\x89PNG") {
         return Some((four(16)?, four(20)?)).filter(|(w, h)| *w > 0 && *h > 0);
+    }
+    if bytes.starts_with(b"GIF8") {
+        let side = |at: usize| Some(u32::from(*bytes.get(at)?) | u32::from(*bytes.get(at + 1)?) << 8);
+        return Some((side(6)?, side(8)?)).filter(|(w, h)| *w > 0 && *h > 0);
+    }
+    if bytes.starts_with(b"RIFF") {
+        return crate::service::picture_facts::read(&bytes).map(|p| (p.width, p.height));
     }
     if !bytes.starts_with(b"\xff\xd8") {
         return None;
@@ -281,6 +302,7 @@ fn take(state: &mut State, app: &str, media: &str, part: &str, transfer: &str) {
         Some((TransferState::Receiving, _)) => {
             state.store.set_publish_folder(transfer, folder(state, part, media));
         }
+        _ if part == "preview" && row.as_ref().is_some_and(|t| t.size > PREVIEW) => set(state, "failed", ""),
         _ => {
             // Offered to this device, to another one of the person's, or not yet anywhere.
             state.store.set_publish_folder(transfer, folder(state, part, media));

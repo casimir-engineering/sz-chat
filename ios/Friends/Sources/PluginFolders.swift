@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 extension Friends {
@@ -112,19 +113,24 @@ extension Friends {
 struct PluginSettings: View {
     @EnvironmentObject var core: Friends
     @State private var pending: LinkedApp?
+    @State private var query = ""
 
     var body: some View {
+        let shown = core.apps.filter { PickMatch.matches(query,$0.name,core.carrierName($0) ?? "") }
         Section(words:"Linked apps") {
+            PickSearch(query:$query,count:core.apps.count)
+            if shown.isEmpty && !query.isEmpty { NothingFound() }
             if core.appsFailed {
                 Button(words:"Reload apps") { core.refreshApps(now:true) }
             } else if core.apps.isEmpty {
                 Text(core.supportsLinkedChats ? "To add an app, scan the QR code it shows." :
                         "Apps appear here when a friend shares an app conversation.").foregroundStyle(.secondary)
             }
-            ForEach(core.apps) { app in
+            ForEach(shown) { app in
+                HStack(spacing:12) {
+                AppPicture(app:app)
                 Button { pending = app } label: {
                     HStack(spacing:12) {
-                        AppIcon(name:app.name,size:32,icon:app.icon)
                         VStack(alignment:.leading,spacing:3) {
                             Text(verbatim:app.name).foregroundStyle(.primary)
                             if let friend = core.carrierName(app) {
@@ -136,6 +142,7 @@ struct PluginSettings: View {
                             .foregroundStyle(app.linked ? Color.red : Color.accentColor)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                }
             }
         }.disabled(core.linking)
             .alert(pending?.linked == true ? "Unlink app?" : "Link app?",
@@ -147,6 +154,42 @@ struct PluginSettings: View {
                     "Its conversations will appear in SZ Chat, in their own tab."
                 Text(verbatim:app.linked ? detail : core.carrierName(app).map { "\(detail)\nFrom \($0)" } ?? detail)
             }
+    }
+}
+
+/// The app’s picture. It is its own button when it can be changed.
+private struct AppPicture: View {
+    @EnvironmentObject var core: Friends
+    let app: LinkedApp
+    @State private var choosing = false
+    @State private var picked: PhotosPickerItem?
+
+    private func paint(_ photo: ProfilePhoto?) {
+        core.setPicture(photo,of:["app_id":app.id]) { if !$0 { core.notice = "Couldn’t change the picture. Try again." } }
+    }
+
+    var body: some View {
+        if core.sharesFolders {
+            Menu {
+                Button { choosing = true } label: { Label("Choose picture",systemImage:"photo").shown() }
+                if app.ownIcon {
+                    Button { paint(nil) } label: { Label("Use the app’s own picture",systemImage:"arrow.uturn.backward").shown() }
+                }
+            } label: {
+                AppIcon(name:app.name,size:32,icon:app.icon).overlay(alignment:.bottomTrailing) {
+                    Image(systemName:"pencil.circle.fill").shown().font(.system(size:14)).symbolRenderingMode(.palette)
+                        .foregroundStyle(.white,Color.accentColor).offset(x:4,y:3)
+                }
+            }.accessibilityLabel("Change picture of \(app.name)")
+                .photosPicker(isPresented:$choosing,selection:$picked,matching:.images)
+                .task(id:picked) {
+                    guard let item = picked else { return }
+                    let photo = await item.portrait()
+                    guard !Task.isCancelled else { return }
+                    picked = nil
+                    if let photo { paint(photo) } else { core.notice = "Couldn’t open that picture. Choose another one." }
+                }
+        } else { AppIcon(name:app.name,size:32,icon:app.icon) }
     }
 }
 

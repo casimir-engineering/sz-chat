@@ -173,6 +173,14 @@ pub fn sync_files(conn: &Connection) -> Result<Vec<SyncFile>> {
     sync_files_where(conn, "ORDER BY transfer_id", &[])
 }
 
+/// How many files `device` sent to friends who have not taken them yet: the first to tell of a file sent it.
+pub fn undelivered_from(conn: &Connection, device: &[u8; 32]) -> Result<i64> {
+    let sql = "SELECT count(*) FROM sync_files f WHERE f.outgoing=1 AND f.state IN (0,1,3) AND f.conversation_id<>?2
+        AND (SELECT e.author FROM sync_events e WHERE e.kind=?3 AND e.subject=f.transfer_id ORDER BY e.lamport LIMIT 1)=?1";
+    let kind = crate::sync::Kind::File as i64;
+    Ok(conn.query_row(sql, params![device, crate::store::sync_log::YOU, kind], |r| r.get(0))?)
+}
+
 pub fn save_sync_file(conn: &Connection, file: &SyncFile) -> Result<()> {
     if !is_valid_identifier(&file.transfer_id)
         || !is_valid_identifier(&file.conversation_id)

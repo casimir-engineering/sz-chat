@@ -35,7 +35,7 @@ pub(super) struct App {
     pub peer: String,
 }
 
-fn unknown() -> IntentError {
+pub(super) fn unknown() -> IntentError {
     IntentError::field("not_found", "conversation_id")
 }
 fn unavailable() -> IntentError {
@@ -53,20 +53,21 @@ fn linked_apps(state: &State, only: Option<&str>) -> Result<Vec<App>> {
     let c = state.store.connection();
     let mut q = c
         .prepare(&format!(
-            "SELECT a.app,a.name,a.source,a.icon,a.icon_ts,a.peer FROM szp_apps a
+            "SELECT a.app,a.name,a.source,a.icon,a.icon_ts,a.peer,a.scheme FROM szp_apps a
             JOIN friends f ON f.conversation_id=a.peer WHERE a.linked=1 AND (?1 IS NULL OR a.app=?1) AND {USABLE}"
         ))
         .map_err(internal)?;
     let rows = q
         .query_map([only], |r| {
-            let facts = LinkedApp { id: r.get(0)?, name: r.get(1)?, source: r.get(2)?, icon: r.get(3)? };
+            let facts = LinkedApp { id: r.get(0)?, name: r.get(1)?, source: r.get(2)?, icon: r.get(3)?, scheme: r.get(6)? };
             Ok((App { facts, peer: r.get(5)? }, r.get::<_, i64>(4)?))
         })
         .map_err(internal)?;
     let mut apps = vec![];
     for row in rows {
         let (mut app, at) = row.map_err(internal)?;
-        app.facts.icon = icon(state, &app.facts.id, app.facts.icon.take(), at);
+        let own = crate::service::folders::carry::app_picture(c, &app.facts.id);
+        app.facts.icon = own.or(icon(state, &app.facts.id, app.facts.icon.take(), at));
         apps.push(app);
     }
     Ok(apps)
@@ -79,14 +80,14 @@ fn find(state: &State, id: &str) -> Result<(App, String)> {
     Ok((app, thread.to_owned()))
 }
 
-struct Reader<'c> {
+pub(super) struct Reader<'c> {
     threads: Threads<'c>,
     extra: Statement<'c>,
     mentioned: Statement<'c>,
     newest: Statement<'c>,
 }
 impl<'c> Reader<'c> {
-    fn new(c: &'c Connection) -> Result<Self> {
+    pub(super) fn new(c: &'c Connection) -> Result<Self> {
         let prepare = |sql| c.prepare(sql).map_err(internal);
         Ok(Self {
             threads: Threads::new(c)?,
@@ -104,7 +105,7 @@ impl<'c> Reader<'c> {
         })
     }
 
-    fn chat(&mut self, state: &State, app: &App, thread: &str) -> Result<Option<(LinkedChat, Head)>> {
+    pub(super) fn chat(&mut self, state: &State, app: &App, thread: &str) -> Result<Option<(LinkedChat, Head)>> {
         let id = app.facts.id.as_str();
         let Some(head) = self.threads.head(id, thread)? else { return Ok(None) };
         let record: Option<(String, bool)> =
@@ -183,6 +184,10 @@ impl Row {
             &self.event
         }
     }
+    /// What it says, for a line that quotes it.
+    fn words(&self) -> String {
+        card::words(&self.extra, &self.body)
+    }
     fn own(&self) -> bool {
         self.outgoing || self.mine
     }
@@ -201,11 +206,14 @@ pub(in crate::service) fn split_quote(text: &str) -> Option<(String, &str)> {
 fn message_of(state: &State, app: &str, thread: &str, event: &str) -> Option<(String, String, String, bool)> {
     let c = state.store.connection();
     c.query_row(
-        "SELECT m.item_id,i.sender,i.body,i.outgoing OR i.mine FROM szp_items i JOIN messages m ON m.seq=i.seq
+        "SELECT m.item_id,i.sender,i.body,i.outgoing OR i.mine,i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq
         WHERE i.app=?1 AND i.thread=?2 AND ((i.kind=0 AND i.outgoing=0 AND i.event=?3)
         OR (i.kind=1 AND i.outgoing=1 AND (i.twin=?3 OR i.event=?3))) LIMIT 1",
         [app, thread, event],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| {
+            let extra: Value = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+            Ok((r.get(0)?, r.get(1)?, card::words(&extra, &r.get::<_, String>(2)?), r.get(3)?))
+        },
     )
     .optional()
     .ok()
@@ -222,7 +230,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     facts.mailbox_label = None;
     facts.via_assistant = false;
     facts.conversation_id = Some(chat.id.clone());
-    facts.text = Some(row.body.clone());
+    facts.text = Some(card::unmarked(&row.body));
     let mut more = serde_json::Map::new();
     let mut actions = vec![];
     let title = &chat.title;
@@ -264,6 +272,9 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             facts.failure_reason = None;
         }
         more.insert("media".into(), file["kind"].clone());
+        if file["sticker"] == true {
+            more.insert("sticker".into(), json!(true));
+        }
         more.insert("duration_ms".into(), file["duration_ms"].clone());
         let caption = if file["caption"] == false { "" } else { row.body.as_str() };
         more.insert("caption".into(), if caption.is_empty() { Value::Null } else { json!(caption) });
@@ -273,10 +284,11 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         let here = Some(quote["event_id"].as_str().unwrap_or(""))
             .filter(|event| !event.is_empty())
             .and_then(|event| message_of(state, &app.facts.id, thread, event));
-        let mut text = quote["text"].as_str().unwrap_or("").to_owned();
+        let said = quote["text"].as_str().unwrap_or("");
+        let mut text = card::unmarked(said);
         let mut sender = quote["sender"].as_str().unwrap_or("").to_owned();
         if let Some((_, who, body, _)) = &here {
-            if text.is_empty() {
+            if text.is_empty() || text != said {
                 text = quoted(split_quote(body).map_or(body.as_str(), |(_, body)| body));
             }
             if sender.is_empty() {
@@ -285,13 +297,21 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
         }
         if !text.is_empty() {
             if facts.kind == ItemKind::Message {
-                facts.text = Some(format!("> {}\n\n{}", quoted(&text), row.body));
+                facts.text = Some(format!("> {}\n\n{}", quoted(&text), card::unmarked(&row.body)));
             }
             let id = here.map(|(id, ..)| id);
             more.insert("quote".into(), json!({"text":text,"sender":sender,"item_id":id}));
         }
     }
     let name = if row.name().is_empty() { row.event.as_str() } else { row.name() };
+    let card = extra["card"].is_object();
+    if card {
+        let (shown, ask) = card::show(state, builder, app, thread, name, extra, &row.body, look);
+        more.insert("card".into(), shown);
+        if ask {
+            actions.push(("resolve_card", builder.linked_card("get", &app.facts.name)));
+        }
+    }
     let reactions = reactions(state, &app.facts.id, thread, name);
     if !reactions.is_empty() {
         more.insert("reactions".into(), json!(reactions));
@@ -307,7 +327,7 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     if there && can("recall") {
         actions.push(("recall_message", builder.linked_recall_label()));
     }
-    if there && can("edit") && !file.is_object() {
+    if there && can("edit") && !file.is_object() && !card {
         actions.push(("edit_message", builder.linked_edit_label()));
     }
     let sender_id = extra["sender_id"].as_str().unwrap_or("").to_owned();
@@ -603,7 +623,7 @@ pub(super) fn act(state: &mut State, app: &str, thread: &str, event: &str, actio
 }
 
 /// The newest here is read, on all of the person's devices.
-fn read(state: &mut State, app: &App, thread: &str) -> Result<()> {
+fn read(state: &mut State, app: &App, thread: &str, opened: bool) -> Result<()> {
     let c = state.store.connection();
     let id = &app.facts.id;
     let newest: i64 = c
@@ -612,6 +632,9 @@ fn read(state: &mut State, app: &App, thread: &str) -> Result<()> {
         })
         .map_err(internal)?;
     if newest == 0 {
+        if opened {
+            tell_read(state, id, thread)?;
+        }
         state.notify_read(&format!("{REF}{id}:{thread}"));
         return Ok(());
     }
@@ -620,6 +643,15 @@ fn read(state: &mut State, app: &App, thread: &str) -> Result<()> {
         let _ = linked::mark_read(state.store.connection(), &mark, newest);
     }
     settle_carrier(state, &app.peer)?;
+    tell_read(state, id, thread)?;
+    state.notify_read(&format!("{REF}{id}:{thread}"));
+    state.changed();
+    Ok(())
+}
+
+/// Tells the app that the person is at the newest message here. Also when all was read before: the app may have more
+/// to give for a chat that is looked at, such as pictures it did not have yet.
+fn tell_read(state: &mut State, id: &str, thread: &str) -> Result<()> {
     let reads: bool = exists(
         state.store.connection(),
         "SELECT 1 FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0 AND instr(extra,'\"read\"')>0",
@@ -641,8 +673,6 @@ fn read(state: &mut State, app: &App, thread: &str) -> Result<()> {
             act(state, id, thread, &event, "read", json!({}), &media::new_id())?;
         }
     }
-    state.notify_read(&format!("{REF}{id}:{thread}"));
-    state.changed();
     Ok(())
 }
 
@@ -695,7 +725,7 @@ pub(super) fn settle_reads(state: &mut State) -> Result<()> {
         }
     }
     for (app, thread) in looked {
-        read(state, &app, &thread)?;
+        read(state, &app, &thread, false)?;
     }
     Ok(())
 }
@@ -856,10 +886,10 @@ fn send_file(state: &mut State, app: &App, thread: &str, chat: &LinkedChat, head
         (media["width"], media["height"]) = (json!(width), json!(height));
     }
     let text = match kind {
-        "photo" => "[Photo]".to_owned(),
-        "voice" => "[Voice]".to_owned(),
-        "video" => "[Video]".to_owned(),
-        _ => format!("[File] {shown}"),
+        "photo" => "Photo".to_owned(),
+        "voice" => "Voice message".to_owned(),
+        "video" => "Video".to_owned(),
+        _ => shown.clone(),
     };
     send(state, app, thread, head, reply, Outgoing { text, media: Some(media), again, ..Outgoing::default() })
 }
@@ -880,13 +910,14 @@ fn with_quote(state: &State, app: &App, thread: &str, chat: &LinkedChat, text: S
                 ))
                 .and_then(|mut q| q.query_map([&app.facts.id, thread], row)?.collect())
                 .unwrap_or_default();
-            found.into_iter().find(|r| quoted(&r.body).starts_with(start.trim_end_matches('…')))
+            let start = start.trim_end_matches('…');
+            found.into_iter().find(|r| [r.body.as_str(), &r.words()].iter().any(|said| quoted(said).starts_with(start)))
         }
         (None, None) => None,
     };
     let Some(row) = row else { return plain(text) };
     let body = split.map_or_else(|| text.clone(), |(_, body)| body);
-    let said = quoted(&row.body);
+    let said = quoted(&row.words());
     if !chat.features.iter().any(|f| f == "quote") || row.name().is_empty() {
         let inline = if body.len() == text.len() { format!("> {said}\n\n{body}") } else { text };
         return plain(inline);
@@ -905,7 +936,11 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
         "accept_offer" | "cancel_transfer" => req["transfer_id"].as_str(),
         _ => None,
     };
-    let new = ["conversation_members", "react", "recall_message", "edit_message", "delete_message_here", "set_muted", "mark_read"];
+    let new = ["conversation_members", "react", "recall_message", "edit_message", "delete_message_here", "set_muted", "mark_read", "resolve_card"];
+    if kind == "person" && !is_linked(id) {
+        let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
+        return Some(if shown { person::of_ours(state, client, id, req) } else { Err(IntentError::new("not_allowed")) });
+    }
     if !is_linked(id) && by_item.is_none() {
         return new.contains(&kind).then(|| on_person(state, kind, id, req));
     }
@@ -1140,7 +1175,7 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
     let message = req["message_id"].as_str().or_else(|| req["params"]["message_id"].as_str()).map(str::to_owned);
     match kind {
         "open_conversation" => {
-            read(state, &app, &thread)?;
+            read(state, &app, &thread, true)?;
             state.notify_remember(client);
             state.changed();
             open(state, client, id, message, ViewKind::Conversation)
@@ -1154,11 +1189,11 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             open(state, client, id, message, view)
         }
         "set_focus" => {
-            read(state, &app, &thread)?;
+            read(state, &app, &thread, false)?;
             focus(state, client, id)
         }
         "mark_read" => {
-            read(state, &app, &thread)?;
+            read(state, &app, &thread, false)?;
             Ok(json!({}))
         }
         "set_muted" => {
@@ -1209,7 +1244,7 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
                 };
             }
             // Who writes has read what is above.
-            read(state, &app, &thread)?;
+            read(state, &app, &thread, false)?;
             state.changed();
             if kind == "send_files" {
                 return Ok(json!({"transfer_ids":sent}));
@@ -1243,6 +1278,7 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
                 .collect();
             Ok(json!({"members":members,"more":more}))
         }
+        "person" => person::of_app(state, client, &app, &thread, &chat, req),
         "react" => {
             can("react")?;
             let row = item_in(state, req, &app, &thread)?;
@@ -1250,6 +1286,14 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             let emoji = emoji.ok_or_else(|| IntentError::field("invalid_field", "emoji"))?;
             let more = json!({"emoji":emoji,"on":!emoji.is_empty()});
             on_message(state, &app, &thread, &row, "react", more)
+        }
+        "resolve_card" => {
+            let row = item_in(state, req, &app, &thread)?;
+            let name = if row.name().is_empty() { row.event.as_str() } else { row.name() };
+            if !card::ask(state, &app, &thread, name, &row.extra)? {
+                return Ok(json!({}));
+            }
+            on_message(state, &app, &thread, &row, "resolve", json!({}))
         }
         "recall_message" => {
             can("recall")?;
@@ -1290,7 +1334,7 @@ fn on_message(state: &mut State, app: &App, thread: &str, row: &Row, action: &st
     Ok(json!({}))
 }
 
-fn builder_for(state: &State, client: u64) -> SnapshotBuilder {
+pub(super) fn builder_for(state: &State, client: u64) -> SnapshotBuilder {
     let audience = state.clients.get(&client).map(|c| c.audience.clone()).unwrap_or_default();
     SnapshotBuilder::new(audience, szfriends_core::presentation::AnimalSet::bundled().cloned())
 }
@@ -1333,7 +1377,8 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>) -> Answ
                 || (data["kind"] == "event" && about("event_id"))
                 || (matches!(data["kind"].as_str(), Some("reply" | "result")) && about("reply_id"));
             if is_it {
-                files.extend(data["media"]["id"].as_str().map(str::to_owned));
+                files.extend(more::picture_id(&data["media"]["id"]).map(str::to_owned));
+                files.extend(more::picture_id(&data["card"]["id"]).map(str::to_owned));
                 items.push(item);
             }
         }
@@ -1347,6 +1392,8 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>) -> Answ
             media::forget(state, Path::new(&path));
             items.extend(Some(transfer).filter(|t| !t.is_empty()));
         }
+        media::forget_inline(state, file);
+        media::forget_inline(state, &card::picture_name(id, file));
         // One sent from here is named by its transfer.
         items.push(file.clone());
         c.execute("DELETE FROM szp_media WHERE app=?1 AND media=?2", [id, file]).map_err(internal)?;
@@ -1358,7 +1405,7 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>) -> Answ
         )
         .map_err(internal)?;
         c.execute("DELETE FROM szp_reactions WHERE app=?1 AND thread=?2", [id, thread]).map_err(internal)?;
-        read(state, app, thread)?;
+        read(state, app, thread, false)?;
     }
     let peer = app.peer.clone();
     forget_items(state, &peer, items)?;
@@ -1387,7 +1434,7 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
     };
     let c = state.store.connection();
     for (index, app) in apps.iter().enumerate() {
-        let mut sql = "SELECT i.ts,i.seq,i.thread,m.item_id,i.sender,i.body,i.outgoing OR i.mine FROM szp_items i
+        let mut sql = "SELECT i.ts,i.seq,i.thread,m.item_id,i.sender,i.body,i.outgoing OR i.mine,i.extra FROM szp_items i
             JOIN messages m ON m.seq=i.seq WHERE i.app=? AND i.kind=i.outgoing
             AND NOT EXISTS(SELECT 1 FROM szp_chats h WHERE h.app=i.app AND h.thread=i.thread AND h.hidden=1)"
             .to_owned();
@@ -1397,17 +1444,29 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
             binds.push(thread.to_owned());
         }
         for word in &words {
-            sql += " AND instr(lower(i.body),?)>0";
+            // A card's title is looked at below: this SQLite reads no JSON.
+            sql += " AND (instr(lower(i.body),?)>0 OR instr(i.extra,'\"card\":{')>0)";
             binds.push((*word).to_owned());
         }
-        sql += &format!(" ORDER BY i.ts DESC,i.seq DESC LIMIT {}", offset + limit + 1);
+        sql += " ORDER BY i.ts DESC,i.seq DESC";
         let mut q = c.prepare(&sql).map_err(internal)?;
         let rows = q
             .query_map(rusqlite::params_from_iter(binds), |r| {
-                Ok((r.get(0)?, r.get(1)?, index, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                let extra: Value = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default();
+                let body: String = r.get(5)?;
+                let said = card::words(&extra, &body);
+                let has = |text: &str| words.iter().all(|word| text.to_lowercase().contains(word));
+                let said = match extra["card"]["title"].as_str() {
+                    Some(_) if has(&said) => Some(said),
+                    Some(title) if has(title) || has(&body) => Some(title.to_owned()),
+                    Some(_) => None,
+                    None => Some(said),
+                };
+                let Some(said) = said else { return Ok(None) };
+                Ok(Some((r.get(0)?, r.get(1)?, index, r.get(2)?, r.get(3)?, r.get(4)?, said, r.get(6)?)))
             })
             .map_err(internal)?;
-        for row in rows {
+        for row in rows.filter_map(rusqlite::Result::transpose).take(offset + limit + 1) {
             found.push(row.map_err(internal)?);
         }
     }
@@ -1547,7 +1606,7 @@ pub(in crate::service) fn answer(state: &mut State, id: &str, text: &str) -> Ans
     }
     let out = Outgoing { text: text.to_owned(), ..Outgoing::default() };
     let message = send(state, &app, &thread, &head, &media::new_id(), out)?;
-    read(state, &app, &thread)?;
+    read(state, &app, &thread, false)?;
     state.changed();
     Ok(json!({"message_id":message,"transfer_ids":[]}))
 }

@@ -19,8 +19,8 @@ MARKER = ".friends-sink-profile"
 APP_ID = "app.shenzhen.szchat"
 MAX_LINE = 65536
 FLAGS = ("can_reply", "from_me", "history", "group", "update")
-RICH = ("origin", "sender_id", "media", "quote", "mentions", "mentions_me", "notice", "edited", "recalled",
-        "features", "picture", "member_count")
+RICH = ("origin", "sender_id", "media", "card", "quote", "mentions", "mentions_me", "notice", "edited", "recalled",
+        "features", "picture", "member_count", "person")
 MAX_MESSAGE = 32768
 RECHECK_SECONDS = 60
 START_SECONDS = 45
@@ -134,6 +134,7 @@ class FriendsIpc:
                                         env=env, close_fds=True)
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.socket.settimeout(10)
+        self.opened = time.monotonic()
         self.buffer = bytearray()
         self.counter = self.received = 0
         self.checked: dict[str, float] = {}
@@ -342,10 +343,11 @@ def full_event(event: dict[str, Any]) -> dict[str, Any]:
     if event.get("kind", "thread") != "thread":
         return event
     clean = {**validate_event(plain(event)), **{key: event[key] for key in RICH if key in event and key != "origin"}}
-    shorter = [lambda: clean["media"].pop("preview", None) and clean["media"].update(has_preview=True),
+    shown = "media" if "media" in clean else "card"
+    shorter = [lambda: clean[shown].pop("preview", None) and clean[shown].update(has_preview=True),
                lambda: clean.pop("mentions", None), lambda: clean.get("quote", {}).pop("text", None)]
-    if "media" in clean:
-        clean["media"] = dict(clean["media"])
+    if shown in clean:
+        clean[shown] = dict(clean[shown])
     else:
         shorter.pop(0)
     while shorter and len(readable_message(clean).encode()) > MAX_MESSAGE:
