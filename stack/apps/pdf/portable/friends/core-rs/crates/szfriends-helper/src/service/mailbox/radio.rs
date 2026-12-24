@@ -1,7 +1,7 @@
 //! Small, unreliable packet links. A driver receives sealed packets only. The application chooses the paired
 //! conversation locally, validates device membership and owns the durable outbox and inbox.
 //! See portable/friends/docs/sealed-radio.md. This version accepts text messages only.
-use super::{content, crypto, key, roster};
+use super::{content, crypto, key, keys, roster};
 use crate::service::facts::item_row;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -164,18 +164,19 @@ pub fn send_message(
     if item.cancelled || item.kind != ItemKind::Message as i64 || item.direction != Direction::Outgoing as i64 {
         return Err(Error::NotPending);
     }
-    let recipient = store
+    let person = store
         .person_with_conversation(conv)
         .map_err(|_| Error::Storage)?
-        .and_then(|p| p.identity_key)
+        .filter(|p| p.identity_key.is_some())
         .ok_or(Error::Unauthorized)?;
+    let recipient = person.identity_key.ok_or(Error::Unauthorized)?;
     let mut expected = roster(store, &recipient).ok_or(Error::Unauthorized)?;
     if expected.is_empty()
         || expected.len() > crypto::MAX_DEVICES
         || expected.len() != certificates.len()
         || certificates
             .iter()
-            .any(|(device, cert)| !expected.remove(device) || !crypto::verify_certificate(device, cert))
+            .any(|(device, cert)| !expected.remove(device) || !keys::is_theirs(store, &person, device, cert))
     {
         return Err(Error::Unauthorized);
     }
@@ -189,6 +190,7 @@ pub fn send_message(
     }
     let temp = tempfile::tempdir_in(store.state_dir()).map_err(|_| Error::Storage)?;
     let path = temp.path().join("sealed");
+    let frame = keys::sign(identity, &recipient, frame).ok_or(Error::Malformed)?;
     let source = content::Source { frame, file: None };
     let metadata = source.seal(identity, &recipient, certificates.clone(), &path).ok_or(Error::Storage)?;
     let bytes = fs::read(&path).map_err(|_| Error::Storage)?;
@@ -303,15 +305,22 @@ impl Receiver {
         let mut file = tempfile::tempfile_in(dir).map_err(|_| Error::Storage)?;
         file.write_all(&envelope).map_err(|_| Error::Storage)?;
         // Try only the locally authorized signing devices of the expected friend. No transmitted identity hint.
-        let mut content = devices
+        let (device, mut content) = devices
             .iter()
             .find_map(|device| {
                 file.rewind().ok()?;
-                content::Content::open(identity, &root, device, &id, File::try_clone(&file).ok()?, dir)
+                let input = File::try_clone(&file).ok()?;
+                content::Content::open(identity, &root, device, &id, input, dir).map(|content| (*device, content))
             })
             .ok_or(Error::Unauthorized)?;
         if content.frame.frame_type != FrameType::Message || content.frame.get(tag::GROUP).is_some() || !content.eof() {
             return Err(Error::Malformed);
+        }
+        if !matches!(
+            keys::sender(store, &person, &device, &root, &content.raw, &mut content.frame),
+            keys::Sender::Known
+        ) {
+            return Err(Error::Unauthorized);
         }
         let frame = content.frame;
         let item = Item {

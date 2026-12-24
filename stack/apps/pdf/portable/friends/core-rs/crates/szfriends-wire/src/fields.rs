@@ -77,6 +77,22 @@ pub fn append(output: &mut Vec<u8>, fields: &Fields, rules: &[FieldRule]) -> Res
     Ok(())
 }
 
+/// An encoded frame without the field `field_tag`: every other byte as it came, also of fields this version does not
+/// know, for what a signature inside the frame covers. `None` when the fields do not add up.
+pub fn without(frame: &[u8], field_tag: u8) -> Option<Vec<u8>> {
+    let mut kept = frame.get(..1)?.to_vec();
+    let mut rest = &frame[1..];
+    while !rest.is_empty() {
+        let length = usize::from(u16::from_be_bytes([*rest.get(1)?, *rest.get(2)?]));
+        let field = rest.get(..3 + length)?;
+        if field[0] != field_tag {
+            kept.extend_from_slice(field);
+        }
+        rest = &rest[field.len()..];
+    }
+    Some(kept)
+}
+
 /// The big-endian bytes of `value` at `tag`'s integer width.
 pub fn integer(value: u64, field_tag: u8) -> Result<Vec<u8>, WireError> {
     let width = tag::integer_width(field_tag);

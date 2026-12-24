@@ -248,6 +248,12 @@ pub mod tag {
     // previously emitted group ingress data. Never reuse it.
     /// MESSAGE: what it changes about an earlier one (`store/changes.rs`). Only to a peer that set capability bit 22.
     pub const CHANGE: u8 = 62;
+    /// MESSAGE and OFFER in a sealed item (ADR 0001, Where a peer's key arrives): the sending device's static key, its
+    /// certificate, and that key's signature over the frame without this field. An older helper skips it.
+    pub const SENDER_KEY: u8 = 63;
+    /// The sending device's own mailbox key, hashed. PROFILE: over a live session, whose static key is proven; it also
+    /// says that this device's sealed items carry SENDER_KEY. MESSAGE and OFFER in a sealed item: SENDER_KEY signs it.
+    pub const MAILBOX_KEY: u8 = 64;
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {

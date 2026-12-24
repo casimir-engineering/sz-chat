@@ -86,6 +86,19 @@ fn certified_key(device: &[u8; 32], cert: &[u8]) -> Result<Public, Error> {
     Public::from_bytes(&msg[CERTIFICATE.len()..]).map_err(|_| Error::Invalid)
 }
 
+/// What a certificate's mailbox key is compared by. It does not say who signed the certificate.
+pub fn key_hash(cert: &[u8]) -> Option<[u8; 32]> {
+    if cert.len() != CERTIFICATE_LEN || !cert.starts_with(CERTIFICATE) {
+        return None;
+    }
+    Some(Sha256::digest(&cert[CERTIFICATE.len()..CERTIFICATE_LEN - SIGNATURE]).into())
+}
+
+/// [`key_hash`] of this device's own mailbox key.
+pub fn own_key_hash(identity: &Identity) -> [u8; 32] {
+    Sha256::digest(keypair(identity).1.to_bytes()).into()
+}
+
 pub fn verify_certificate(device: &[u8; 32], cert: &[u8]) -> bool {
     certified_key(device, cert).is_ok()
 }

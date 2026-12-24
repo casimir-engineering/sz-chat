@@ -586,6 +586,8 @@ impl State {
         }
         let mut frame = Frame::new(FrameType::Profile);
         frame.fields = self.profile_fields();
+        #[cfg(feature = "online")]
+        frame.fields.insert(tag::MAILBOX_KEY, self.own_mailbox_key().to_vec());
         if self.send_on(id, &frame) {
             if let Some(s) = self.sessions.map.get_mut(&id) {
                 s.profile_sent = true;

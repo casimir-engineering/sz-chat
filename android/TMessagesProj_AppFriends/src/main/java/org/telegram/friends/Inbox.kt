@@ -17,6 +17,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -91,10 +93,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
     // The folders come a moment after the chats. Until then the list doesn't show chats that are about to leave it.
-    val settling = base == null && store.failure == null && store.account.isNotBlank() && app == null && search == null && !archive &&
+    val waiting = base == null && store.failure == null && store.account.isNotBlank() && search == null && !archive &&
         "chat.folders" in FriendsHost.helperCapabilities()
-    val rows = remember(combined, search, index, archive, folder, base, settling, app?.id) {
-        if (settling) return@remember emptyList()
+    val lists = remember(combined, search, index, archive, folder, base, waiting) { HashMap<String?, List<JSONObject>>() }
+    /** The chats of Chats, or of a linked app: while one tab follows the other, both are on screen. */
+    fun rowsOf(app: PluginApp?) = lists.getOrPut(app?.id) {
+        if (waiting && app == null) return@getOrPut emptyList()
         val sorted = if (search != null || archive) emptySet() else base?.items.orEmpty().flatMapTo(mutableSetOf()) { it.chats }
         val chats = index.rows(combined, search, archive).filter { row ->
             val ref = row.string("conversation_id")
@@ -108,13 +112,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
         }
         if (chats.none { isLinkedRef(it.string("conversation_id")) }) chats else newestFirst(chats, index.pins)
     }
-    val folderRows = remember(base, combined, index, app?.id, folder, search, archive) {
-        if (base == null || app != null || folder != null || search != null || archive) emptyList()
-        else index.rows(combined, null, false).let { chats -> base.items.map { folderRow(it, chats, index) } }
-    }
-    val listed = remember(rows, folderRows) { if (folderRows.isEmpty()) rows else newestFirst(rows + folderRows, index.pins) }
-    // Older chats of the apps, which the library has not listed yet.
-    val older = data?.optBoolean("more_linked") == true && !archive && (app != null || search != null)
+    val rows = rowsOf(app)
     var loadingOlder by remember { mutableStateOf(false) }
     val places = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var picked by remember(store) { mutableStateOf(emptySet<String>()) }
@@ -191,6 +189,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
             }, confirmButton = { TextButton(onClick = { selected = null }) { Text("Close") } })
     }
     val matches = history.hits
+    val tabs = if (over == null) listOf(null) + linkedApps else listOf(null)
+    val tab = tabs.indexOfFirst { it?.id == app?.id }
+    val pager = tabPages(tab, tabs.map { it?.id }) { place ->
+        // A folder that is open, or just opens, has no tabs beside it.
+        if (active && over == null && place in tabs.indices) store.tab = tabs[place]?.let { appTab(it.id) }
+    }
     val alert = data?.optJSONObject("removed") ?: data?.optJSONObject("banner")
     val count = data?.optJSONArray("join_requests")?.length() ?: 0
     Box(Modifier.fillMaxSize()) {
@@ -240,7 +244,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
             }
             if (search == null && !archive && folder == null && localIds.isEmpty()) {
                 if (linkedApps.isNotEmpty()) {
-                    val tab = if (app == null) 0 else 1 + linkedApps.indexOf(app)
                     PrimaryScrollableTabRow(tab, Modifier.keepClear(), edgePadding = 4.dp, containerColor = MaterialTheme.colorScheme.surface) {
                         Tab(tab == 0, { store.tab = null }, text = { Text("Chats") }, selectedContentColor = nearbyInk())
                         linkedApps.forEach { item ->
@@ -282,6 +285,18 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     if (search == null && !archive && localIds.isEmpty() && combined?.entries("rows").orEmpty().any {
                             it.string("drop_label").isNotBlank() && it.string("kind") != "you" }) SleepOffer()
                     library.warning?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
+                    HorizontalPager(pager, Modifier.weight(1f), key = { tabs.getOrNull(it)?.id ?: "chats:$it" },
+                        userScrollEnabled = tabs.size > 1 && search == null && localIds.isEmpty()) { place -> Column(Modifier.fillMaxSize()) {
+                    val app = tabs.getOrNull(place)
+                    val rows = rowsOf(app)
+                    val folderRows = remember(base, combined, index, app?.id, folder, search, archive) {
+                        if (base == null || app != null || folder != null || search != null || archive) emptyList()
+                        else index.rows(combined, null, false).let { chats -> base.items.map { folderRow(it, chats, index) } }
+                    }
+                    val listed = remember(rows, folderRows) { if (folderRows.isEmpty()) rows else newestFirst(rows + folderRows, index.pins) }
+                    val settling = waiting && app == null
+                    // Older chats of the apps, which the library has not listed yet.
+                    val older = data?.optBoolean("more_linked") == true && !archive && (app != null || search != null)
                     if (search == null && !archive && hidden.isNotEmpty() && folder == null && app == null && localIds.isEmpty()) {
                         Row(Modifier.fillMaxWidth().clickable { store.archive = true }.padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically) {
@@ -383,6 +398,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                         }
                         if (history.page.more || history.failed) item { MoreSearchResults(history) }
                     } }
+                    } }
                 }
             }
         }
@@ -403,6 +419,27 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
             }
         }
     }
+}
+
+/** The tabs as pages side by side: a tap on a tab moves there, and a swipe moves with the finger. */
+@Composable
+private fun tabPages(tab: Int, tabs: List<String?>, swiped: (Int) -> Unit): PagerState {
+    val count by rememberUpdatedState(tabs.size)
+    val choose by rememberUpdatedState(swiped)
+    val pager = remember { PagerState(tab) { count } }
+    val before = remember { arrayOf(tabs) }
+    // An app that came or went is no way to another tab. Before the pages are laid out, so that no other shows in between.
+    SideEffect {
+        if (before[0] != tabs) pager.requestScrollToPage(tab)
+        before[0] = tabs
+    }
+    LaunchedEffect(pager, tab) {
+        if (pager.targetPage != tab) pager.animateScrollToPage(tab, animationSpec = tween(TAB_MS, easing = ease))
+    }
+    LaunchedEffect(pager) {
+        snapshotFlow { if (pager.isScrollInProgress) pager.targetPage else null }.collect { it?.let(choose) }
+    }
+    return pager
 }
 
 /** A list of chats, which move up as messages come. At its top it stays there and shows them. Further down the person

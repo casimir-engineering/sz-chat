@@ -104,6 +104,11 @@ impl Driver {
         }
     }
 
+    /// Openings already answered are remembered in `file` over a restart.
+    pub fn remember_openings(&mut self, file: std::path::PathBuf) {
+        self.replay = ReplayCache::kept(REPLAY_CAPACITY, file);
+    }
+
     /// What happened since the last call.
     pub fn take_events(&mut self) -> Vec<DriverEvent> {
         std::mem::take(&mut self.events)

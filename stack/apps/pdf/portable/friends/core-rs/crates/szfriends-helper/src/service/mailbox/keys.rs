@@ -1,0 +1,133 @@
+//! Whether a sealed item comes from the friend we know (ADR 0001, Where a peer's key arrives). The envelope is signed by
+//! the sending device's identity key alone. What it carries is signed by the connection key too, the one the person
+//! compared, and names the device's own mailbox key, so the host cannot hand out another one unnoticed.
+use super::*;
+use szfriends_core::store::mailbox_keys::MailboxKey;
+use szfriends_core::wire::{fields, tag, Frame};
+use szfriends_identity::identity::{identity_key_from_certificate, verify_static, MAILBOX_SENDER_DOMAIN};
+use szfriends_identity::Identity;
+
+/// How far two clocks may differ before an unsigned message counts as written after the device began to sign.
+const CLOCKS: f64 = 600.0;
+
+/// The frame of a sealed item for the mailbox `to`, signed by our connection key.
+pub(super) fn sign(identity: &Identity, to: &Key, frame: Frame) -> Option<Frame> {
+    let frame = frame.with(tag::MAILBOX_KEY, crypto::own_key_hash(identity));
+    let covered = [to.as_slice(), &frame.encode().ok()?].concat();
+    let signature = identity.sign_static(&covered, MAILBOX_SENDER_DOMAIN);
+    Some(frame.with(
+        tag::SENDER_KEY,
+        [&identity.static_public_key()[..], &identity.static_certificate(), &signature].concat(),
+    ))
+}
+
+/// Which connection key signed the frame, when that device's identity certified the key.
+fn signer(raw: &[u8], frame: &Frame, device: &Key, to: &Key) -> Option<Key> {
+    let field = frame.get(tag::SENDER_KEY)?;
+    let static_key: Key = field[..32].try_into().ok()?;
+    let covered = [to.as_slice(), &fields::without(raw, tag::SENDER_KEY)?].concat();
+    (identity_key_from_certificate(&field[32..128], &static_key) == Some(*device)
+        && verify_static(&field[128..], &covered, MAILBOX_SENDER_DOMAIN, &static_key))
+    .then_some(static_key)
+}
+
+pub(super) enum Sender {
+    /// The connection key we know signed it, or a version that signs nothing yet sent it.
+    Known,
+    /// The device signed it with another connection key.
+    Changed(Key),
+    /// A device that signs its items did not sign this one. `late`: it was written after the device began to.
+    Unsigned { late: bool },
+}
+
+/// The connection key we know a friend's device by.
+fn known(store: &Store, person: &Person, device: &Key) -> Option<Key> {
+    if person.identity_key.as_ref() == Some(device) {
+        return person.static_key;
+    }
+    devices::static_key_for_device(store.connection(), device, &person.identity_key?).ok()?
+}
+
+/// Reads who sent `frame`, whose bytes are `raw`, and takes these fields off it: the rest is as on a live session.
+pub(super) fn sender(
+    store: &mut Store,
+    person: &Person,
+    device: &Key,
+    to: &Key,
+    raw: &[u8],
+    frame: &mut Frame,
+) -> Sender {
+    let signer = signer(raw, frame, device, to);
+    let present = frame.fields.remove(&tag::SENDER_KEY).is_some();
+    let mailbox: Option<Key> = frame.fields.remove(&tag::MAILBOX_KEY).and_then(|k| k.try_into().ok());
+    let known = known(store, person, device);
+    let sent = frame.integer(tag::SENT_AT).map(|ms| ms as f64 / 1000.0);
+    if let Some(key) = signer {
+        // Kept for the other key as well: it counts from the moment the person accepts it.
+        announced(store, device, &key, mailbox, true);
+        return if known.is_none_or(|known| known == key) { Sender::Known } else { Sender::Changed(key) };
+    }
+    let since = known.and_then(|key| store.mailbox_key(device, &key).ok()).and_then(|k| k.signs_since);
+    match since {
+        None if !present => Sender::Known,
+        since => Sender::Unsigned { late: sent.zip(since).is_some_and(|(sent, since)| sent > since + CLOCKS) },
+    }
+}
+
+/// The device with the connection key `static_key` proved it, and said what its mailbox key is and whether it signs.
+fn announced(store: &mut Store, device: &Key, static_key: &Key, mailbox: Option<Key>, signs: bool) {
+    let Ok(was) = store.mailbox_key(device, static_key) else { return };
+    let signs_since = signs.then(|| was.signs_since.unwrap_or_else(unix_now));
+    let now = MailboxKey { mailbox: mailbox.or(was.mailbox), signs_since };
+    let _ = store.set_mailbox_key(device, static_key, now);
+}
+
+/// Whether to seal for a device with the certificate that was handed out for it: the first one, or the one its own
+/// connection key named since.
+pub(super) fn is_theirs(store: &mut Store, person: &Person, device: &Key, cert: &[u8]) -> bool {
+    let Some(hash) = crypto::key_hash(cert).filter(|_| crypto::verify_certificate(device, cert)) else {
+        return false;
+    };
+    let Some(static_key) = known(store, person, device) else { return true };
+    let Ok(was) = store.mailbox_key(device, &static_key) else { return false };
+    if was.mailbox.is_some_and(|mailbox| mailbox != hash) {
+        crate::log!("mailbox: another mailbox key was handed out for a friend's device: nothing sealed for it");
+        return false;
+    }
+    let _ = store.set_mailbox_key(device, &static_key, MailboxKey { mailbox: Some(hash), ..was });
+    true
+}
+
+impl State {
+    /// Our own mailbox key, for a live session's PROFILE.
+    pub(in crate::service) fn own_mailbox_key(&self) -> Key {
+        crypto::own_key_hash(&self.identity)
+    }
+
+    /// A live session's PROFILE came, with the mailbox key its device names, or none from a version that signs nothing.
+    pub(in crate::service) fn mailbox_key_announced(&mut self, session: u64, mailbox: Option<&[u8]>) {
+        let Some(channel) = self.sessions.map.get(&session).map(|s| &s.channel) else { return };
+        let (Some(device), Some(static_key)) = (channel.remote_identity().copied(), channel.remote_static().copied())
+        else {
+            return;
+        };
+        let mailbox = mailbox.and_then(|k| k.try_into().ok());
+        announced(&mut self.store, &device, &static_key, mailbox, mailbox.is_some());
+    }
+
+    /// The person continues without another key to compare: what this friend's first device sends unsigned is taken
+    /// again, as from an older version.
+    pub(in crate::service) fn take_unsigned(&mut self, person: &Person) {
+        if let (Some(device), Some(static_key)) = (person.identity_key, person.static_key) {
+            announced(&mut self.store, &device, &static_key, None, false);
+        }
+    }
+}
+
+impl Mailbox {
+    /// What waited for the person's answer is opened at the next look.
+    pub(in crate::service) fn look_again(&mut self) {
+        self.paused.clear();
+        self.prompt(0.0);
+    }
+}

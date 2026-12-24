@@ -120,6 +120,8 @@ impl State {
             // The store made the compared key the one IK dials: dial with it now, and what waited goes.
             self.schedule_reconsider();
             self.deliver_to(conversation_id);
+            #[cfg(feature = "online")]
+            self.mailbox.look_again();
         }
         self.changed();
         Ok(json!({}))
@@ -141,6 +143,8 @@ impl State {
             Ok(()) => {}
             Err(StoreError::Stale) => {
                 self.store.clear_key_review(conversation_id).map_err(|e| IntentError::new(protocol_code(&e)))?;
+                #[cfg(feature = "online")]
+                self.take_unsigned(&person);
             }
             Err(error) => return Err(IntentError::new(protocol_code(&error))),
         }
@@ -148,6 +152,8 @@ impl State {
         // The store made the reviewed key the one IK dials: dial with it now, and what waited goes.
         self.schedule_reconsider();
         self.deliver_to(conversation_id);
+        #[cfg(feature = "online")]
+        self.mailbox.look_again();
         self.changed();
         Ok(json!({}))
     }

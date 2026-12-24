@@ -549,7 +549,7 @@ impl State {
 
     /// A friend came over the Internet with another key, as `key_changed` (nearby/links.rs) sees it nearby: held for
     /// review, never accepted silently.
-    fn online_key_changed(&mut self, friend: &[u8; 32], presented: &[u8; 32]) {
+    pub(in crate::service) fn online_key_changed(&mut self, friend: &[u8; 32], presented: &[u8; 32]) {
         let person = self.store.person_with_identity_key(friend).ok().flatten();
         // Another of their computers has its key in their chain: one that differs is refused, not reviewed.
         let person = person.filter(|p| p.relation == Relation::Friend && p.identity_key.as_ref() == Some(friend));
@@ -568,6 +568,18 @@ impl State {
         }
         crate::log!("online: a friend came with another key: held for review");
         self.reach_online();
+        self.changed();
+    }
+
+    /// A sealed item in a friend's name without the signature their device gives all of its items: held for review like
+    /// a changed key, only that there is no other key to compare.
+    pub(in crate::service) fn hold_unsigned(&mut self, person: &szfriends_core::store::Person) {
+        if person.key_change_pending || self.store.hold_for_review(&person.conversation_id).is_err() {
+            return;
+        }
+        let event = szfriends_core::store::requests::event::KEY_CHANGED;
+        let _ = self.store.record_event(&person.conversation_id, event);
+        crate::log!("mailbox: an item in a friend's name is not signed by their key: held for review");
         self.changed();
     }
 

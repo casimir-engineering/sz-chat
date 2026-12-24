@@ -336,6 +336,9 @@ impl World {
         let mut driver = Driver::new(config.identity.clone(), transport, config.loopback_only, config.friends, sink);
         driver.context.direct_blocked = config.direct_blocked;
         driver.context.quic = QuicSide { enabled: config.quic.enabled && cfg!(feature = "quic"), ..config.quic };
+        if let Some(log) = &config.technique_log {
+            driver.remember_openings(log.with_file_name("online-openings"));
+        }
         let rest = config.technique_log.as_ref().map(|log| log.with_file_name("online-rest.json"));
         driver.context.log_path = config.technique_log;
         let host_inbox = Mutex::new(inbox.clone());

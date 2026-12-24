@@ -20,6 +20,7 @@ mod friend_links;
 pub mod groups;
 pub mod linked;
 pub mod links;
+pub mod mailbox_keys;
 pub mod media;
 mod memo;
 mod migrate;

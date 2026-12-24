@@ -476,14 +476,14 @@ impl Route {
             return None;
         }
         if let Role::Source { entry, root, device: wanted } = &self.kind {
-            if device != *wanted
-                || s.sessions.live_for(&entry.conversation_id).is_some()
-                || !crypto::verify_certificate(&device, cert)
-            {
+            if device != *wanted || s.sessions.live_for(&entry.conversation_id).is_some() {
                 return None;
             }
             active(s, entry, *root, device)?;
             let person = s.store.person_with_identity_key(root).ok()??;
+            if !keys::is_theirs(&mut s.store, &person, &device, cert) {
+                return None;
+            }
             let frame = if entry.kind == OutboxKind::Group {
                 s.store.group_frame(entry).ok()?
             } else {
@@ -497,6 +497,7 @@ impl Route {
             } else {
                 None
             };
+            let frame = keys::sign(&s.identity, root, frame)?;
             let (seal, bytes) = content::Source { frame, file }.seal_small(&s.identity, root, device, cert)?;
             if bytes.len() > self.media + OVERHEAD {
                 return None;
@@ -618,6 +619,18 @@ impl Route {
         input.write_all(&body.bytes).ok()?;
         input.rewind().ok()?;
         let mut item = content::Content::open(&s.identity, &own(s)?, &source, &body.seal, input, dir)?;
+        let me = own(s)?;
+        match keys::sender(&mut s.store, &person, &source, &me, &item.raw, &mut item.frame) {
+            keys::Sender::Known => {}
+            keys::Sender::Changed(key) => {
+                if person.identity_key == Some(source) {
+                    s.online_key_changed(&source, &key);
+                }
+                return None;
+            }
+            // No receipt: it comes again another way.
+            keys::Sender::Unsigned { .. } => return None,
+        }
         let wire = hex::encode(item.frame.get(tag::ID)?);
         let typ = item.frame.frame_type;
         let saved = match typ {
