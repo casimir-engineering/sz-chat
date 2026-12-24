@@ -9,10 +9,6 @@ import sys
 import time
 import winreg
 
-import win32api
-import win32gui
-import win32process
-
 import qrcode
 from PIL import Image
 from pywinauto import Desktop, keyboard, mouse
@@ -328,34 +324,6 @@ def _():
     return "see the picture"
 
 
-def state_of_typing(field):
-    front = win32gui.GetForegroundWindow()
-    owner = win32process.GetWindowThreadProcessId(front)[1]
-    name = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {owner}).Name"], capture_output=True, text=True).stdout.strip()
-    held = [k for k in (0x10, 0x11, 0x12, 0x5B, 0x5C) if win32api.GetAsyncKeyState(k) & 0x8000]
-    print("  in front:", name, win32gui.GetClassName(front), repr(win32gui.GetWindowText(front)), "; field has the keyboard:",
-          field.has_keyboard_focus(), "; keys held:", held, "; field:", repr(field.get_value()), flush=True)
-
-
-def other_program():
-    """The same with a notification of PowerShell's own: does its field take what is typed?"""
-    script = """[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] | Out-Null
-$x = New-Object Windows.Data.Xml.Dom.XmlDocument
-$x.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Another program</text><text>Milk or sugar?</text></binding></visual><actions><input id="t" type="text" placeHolderContent="Reply"/><action content="Send" arguments="x" hint-inputId="t"/></actions><audio silent="true"/></toast>')
-$id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show((New-Object Windows.UI.Notifications.ToastNotification $x))"""
-    subprocess.run(["powershell", "-NoProfile", "-Command", script])
-    field = screen.toast("Milk or sugar").descendants(control_type="Edit")[0]
-    field.click_input()
-    time.sleep(1)
-    screen.typed("Milk")
-    time.sleep(0.5)
-    shot("another-program")
-    state_of_typing(field)
-    print("  another program's field took it:", "Milk" in (field.get_value() or ""), flush=True)
-
-
 @step("reply from a notification")
 def _():
     screen.window().close()
@@ -371,11 +339,6 @@ def _():
         if "Tea" in (field.get_value() or ""):
             break
         shot("typed-nothing")
-        state_of_typing(field)
-    else:
-        toast.descendants(control_type="Button")[-1].click_input()
-        time.sleep(2)
-        other_program()
     [w for w in toast.descendants(control_type="Button") if w.element_info.name == "Send"][0].click_input()
     bo.wait(view, lambda d: any(i.get("text") == "Tea" or '"Tea"' in json.dumps(i) for i in d["items"]), 40)
     return "Bo got it"

@@ -2,7 +2,7 @@ name: Windows, tried out
 on:
   push:
     branches: [windows-port]
-    paths: ["desktop/SZChat/windows/try/**", "!desktop/SZChat/windows/try/group.py", "!desktop/SZChat/windows/try/voice.py", "!desktop/SZChat/windows/try/calls.py", "!desktop/SZChat/windows/try/lock.py", "!desktop/SZChat/windows/try/key.py", "!desktop/SZChat/windows/try/channel.py", "!desktop/SZChat/windows/try/relay.py", "!desktop/SZChat/windows/try/newkey.py", "!desktop/SZChat/windows/try/ends.py", ".github/workflows/windows-try.yml"]
+    paths: ["desktop/SZChat/windows/try/**", "!desktop/SZChat/windows/try/group.py", "!desktop/SZChat/windows/try/voice.py", "!desktop/SZChat/windows/try/calls.py", "!desktop/SZChat/windows/try/lock.py", "!desktop/SZChat/windows/try/key.py", "!desktop/SZChat/windows/try/channel.py", "!desktop/SZChat/windows/try/relay.py", "!desktop/SZChat/windows/try/newkey.py", "!desktop/SZChat/windows/try/ends.py", "!desktop/SZChat/windows/try/toast.py", ".github/workflows/windows-try.yml"]
 permissions:
   contents: read
   actions: read
@@ -40,8 +40,8 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          Invoke-WebRequest https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.29/SZChat-windows-x64.exe -OutFile out/published.exe
-          if ((Get-FileHash out/published.exe).Hash -ne 'a6bfa419494a568d0803ccdb5493e10a5da9f84a84414be5f0441a8398850354') { Write-Error 'Not the published 46' }
+          Invoke-WebRequest https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.34/SZChat-windows-x64.exe -OutFile out/published.exe
+          if ((Get-FileHash out/published.exe).Hash -ne '193729dc377a7ef5fe8e19221b4027a4ef9f1011d931b2977ebd10cefde6b966') { Write-Error 'Not the published 47' }
           python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
           python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
           python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
