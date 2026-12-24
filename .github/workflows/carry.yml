@@ -1,0 +1,27 @@
+name: Carry unchanged files into a release
+run-name: ${{ inputs.to }}
+on:
+  workflow_dispatch:
+    inputs:
+      to: {description: Draft release, required: true}
+      from: {description: Release that has the files, required: true}
+      files: {description: "Names, separated by spaces", required: true}
+permissions:
+  contents: write
+jobs:
+  carry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TO: ${{ inputs.to }}
+      FROM: ${{ inputs.from }}
+      FILES: ${{ inputs.files }}
+    steps:
+      - run: |
+          mkdir files && cd files
+          for name in $FILES; do gh release download "$FROM" --pattern "$name" & done
+          wait
+          test "$(ls | wc -w)" -eq "$(echo $FILES | wc -w)"
+          gh release upload "$TO" *
