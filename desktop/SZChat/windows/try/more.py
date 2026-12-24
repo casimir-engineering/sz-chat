@@ -96,13 +96,19 @@ def _():
     time.sleep(6)
     both = [chat, third(bo.wait(box, third, 60))[0]]
     group = bo.ask("create_group", distribution="owner", title="周末 Weekend", conversation_ids=both, client_token=token())["group_id"]
-    screen.chat("周末 Weekend")
+    seen = bo.sub("group_conversation", group_id=group)
+    bo.wait(seen, lambda d: d)
+    try:
+        screen.chat("周末 Weekend")
+    except TimeoutError:
+        print("Bo's group:", json.dumps(bo.views[seen], ensure_ascii=False)[:1500])
+        print(screen.tree(90))
+        raise
     time.sleep(2)
     shot("invited")
     time.sleep(1)
     names = [w for w in screen.window().descendants(control_type="Button") if w.element_info.name == "Join group"]
     names[0].click_input()
-    seen = bo.sub("group_conversation", group_id=group)
     bo.wait(seen, lambda d: d.get("can_send") and d.get("joined_count", 0) >= 2, 60)
     bo.ask("send_group_message", group_id=group, text="Who is in?", client_token=token())
     find(text="Who is in?", seconds=60)

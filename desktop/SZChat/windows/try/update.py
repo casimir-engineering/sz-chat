@@ -46,6 +46,12 @@ def until(words, seconds):
 
 
 print("before", version())
+screen.window().set_focus()
+click("menu")
+click("appUpdate")
+print("the real feed, which has no Windows version yet:", until(["Retry", "Restart", "Up to date"], 90))
+shot("real-feed")
+click("closeProfile")
 began = time.monotonic()
 code = subprocess.run([str(trial / old / "SZChat-windows-x64.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/LOG=shots/setup-over.txt"]).returncode
 print("installed over the running app:", code, round(time.monotonic() - began, 1), "s", version(), flush=True)
