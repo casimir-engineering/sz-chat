@@ -7,12 +7,11 @@ import pathlib
 import queue
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import time
 
-import win32crypt
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from pywinauto import keyboard, mouse
 
 import screen
@@ -68,18 +67,17 @@ class Guest(Peer):
         self.connect(address)
 
 
-def certified_new_key(state):
-    """The same identity with another connection key, as after a reinstalled or a copied device."""
-    file = state / "keys" / "identity.dpapi"
-    bound = b"Shenzhen Friends key store 1\0identity"
-    about, item = win32crypt.CryptUnprotectData(file.read_bytes(), bound, None, None, 1)
-    assert len(item) == 133 and item[:5] == b"SZFI\x01"
-    raw = bytearray(secrets.token_bytes(32))
-    raw[0] &= 248
-    raw[31] = raw[31] & 127 | 64
-    public = X25519PrivateKey.from_private_bytes(bytes(raw)).public_key().public_bytes_raw()
-    item = item[:37] + bytes(raw) + item[69:101] + public
-    file.write_bytes(win32crypt.CryptProtectData(item, about, bound, None, None, 1))
+def another_key_known():
+    """Ada knows another key for Bo than the real one: Bo's own then arrives as a changed one. Her program is stopped."""
+    for name in ("SZ Chat.exe", "szchat-helper.exe"):
+        subprocess.run(["taskkill", "/F", "/IM", name], capture_output=True)
+    time.sleep(2)
+    found = [p for root in ("LOCALAPPDATA", "APPDATA") for p in pathlib.Path(os.environ[root]).glob("SZChat/**/friends.sqlite")]
+    base = sqlite3.connect(found[0])
+    print("friends changed:", base.execute("UPDATE friends SET static_pk = randomblob(32)").rowcount, flush=True)
+    base.commit()
+    base.execute("PRAGMA wal_checkpoint").fetchall()
+    base.close()
 
 
 print("installed", subprocess.run([str(old), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode, version(), flush=True)
@@ -126,8 +124,12 @@ say("after The codes match:", [w for w in words() if "erified" in w])
 shot("verified")
 
 bo.stop()
-time.sleep(1)
-certified_new_key(bo.state)
+another_key_known()
+start()
+time.sleep(4)
+page()
+first = digits(find("comparisonCode").element_info.name)
+say("the code of the key she knows now:", len(first), "digits")
 bo = Peer(helper, work, "bo")
 changed = time.monotonic()
 bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Sent with the new key")

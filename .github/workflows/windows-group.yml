@@ -20,7 +20,7 @@ jobs:
           gh run download 51675289365 -n installer -D out/release
           curl -fsSL -o out/45.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.26/SZChat-windows-x64.exe
           echo "24e169f8c4df4a1f4bd48d76cbe7d33783f04a0ef27f4e60fd8b39ee60160095  out/45.exe" | sha256sum -c
-          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 cryptography==46.0.5
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
       - name: A sound cable instead of loudspeaker and microphone
         uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
       - shell: pwsh
