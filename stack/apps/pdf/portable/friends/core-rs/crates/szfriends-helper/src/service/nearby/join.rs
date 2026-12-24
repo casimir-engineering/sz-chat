@@ -256,18 +256,21 @@ impl State {
             }
             _ => None,
         };
-        self.join_close_after(id, BY_ID_REPLY_LINGER_SECONDS);
         self.changed();
         if !stored {
             log!("could not store the chain for a joining computer");
         }
-        let Some((welcome, request)) = welcome else { return };
+        let Some((welcome, request)) = welcome else {
+            return self.join_close_after(id, BY_ID_REPLY_LINGER_SECONDS);
+        };
         // Advertised for the new computer before it hears it joined: its first read of us nearby then finds the tag
         // our devices know each other by, so the sync starts on whatever route that read came over.
         self.own_devices_changed();
         for part in welcome.parts {
             self.join_send(id, part);
         }
+        // Counted from the last part: the work above can take longer than the linger on a busy device.
+        self.join_close_after(id, BY_ID_REPLY_LINGER_SECONDS);
         self.devices.approver.finish(&request);
         log!("a new computer joined this profile");
     }

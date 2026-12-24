@@ -118,7 +118,7 @@ impl Strings {
         if ["already_friends", "blocked", "not_friends", "mention_mismatch"].contains(&code) && has("name") {
             key.push_str(".name");
         }
-        if ["file_missing", "folder_not_supported", "source_changed"].contains(&code) && has("file") {
+        if ["file_missing", "not_a_file", "folder_not_supported", "source_changed"].contains(&code) && has("file") {
             key.push_str(".file");
         }
         if !self.has(&key) {

@@ -4,6 +4,7 @@ use super::*;
 use crate::service::facts::item_row;
 use szfriends_core::intents::Intent;
 use std::path::{Path, PathBuf};
+use szfriends_core::presentation::facts::failure;
 use szfriends_core::presentation::{ItemFacts, ItemKind, TransferState as Shown};
 use szfriends_core::store::TransferState;
 
@@ -126,7 +127,10 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
             Some(h) if matches!(h.state.as_str(), "failed" | "expired") => Shown::Failed,
             _ => Shown::WaitingForYou,
         });
-        facts.failure_reason = found.as_ref().filter(|h| h.state == "gone").map(|_| "gone".to_owned());
+        // An own file from another of the person's devices is downloaded too: it was sent, whatever happens here.
+        let gone = found.as_ref().is_some_and(|h| h.state == "gone");
+        facts.failure_reason = (facts.transfer_state == Some(Shown::Failed))
+            .then(|| if gone { failure::GONE } else { failure::NOT_FETCHED }.to_owned());
         if facts.transfer_state == Some(Shown::Receiving) {
             let coming = found.as_ref().and_then(|h| item_row(&state.store, &app.peer, &h.transfer));
             if let Some(t) = coming.map(|row| state.item_facts(row)) {

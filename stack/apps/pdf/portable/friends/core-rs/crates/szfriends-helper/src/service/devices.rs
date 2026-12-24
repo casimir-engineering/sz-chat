@@ -65,7 +65,7 @@ pub fn local_device_system() -> String {
 }
 
 /// How long a typed code waits for the approving computer to answer before the view says it was not reached.
-pub const JOIN_CODE_WINDOW: f64 = 10.0;
+pub const JOIN_CODE_WINDOW: f64 = 30.0;
 
 /// What the service keeps of devices and joining between inputs.
 pub struct DeviceArea {

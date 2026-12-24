@@ -257,6 +257,8 @@ pub(super) const ERRORS: &[(&str, &str)] = &[
     ("error.not_friends.name", "You’re not friends with {name} anymore. Add them again to send messages."),
     ("error.file_missing", "A file can’t be found or opened. Nothing was sent."),
     ("error.file_missing.file", "{file} can’t be found or opened. Nothing was sent."),
+    ("error.not_a_file", "A file can’t be opened, so it wasn’t sent."),
+    ("error.not_a_file.file", "{file} can’t be opened, so it wasn’t sent."),
     ("error.folder_not_supported", "Folders can’t be sent yet."),
     ("error.folder_not_supported.file", "Folders can’t be sent yet."),
     ("error.too_many_files", "Too many files at once. Nothing was sent."),

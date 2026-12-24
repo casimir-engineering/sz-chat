@@ -6,7 +6,7 @@ use crate::nearby::quic::PeerAddr;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use szfriends_core::presentation::mentions::{key_from_string, key_string};
-use szfriends_core::store::{Relation, Store};
+use szfriends_core::store::{OutboxEvent, OutboxKind, Relation, Store};
 use szfriends_core::sync::read_marker;
 use szfriends_identity::friends_id::WordList;
 
@@ -217,6 +217,27 @@ fn withdraw(state: &mut State, old: &Connect) {
     }
 }
 
+/// The same source with a new Friends ID: the code just read has the current one, so a request to the old one ends.
+fn renamed(state: &mut State, peer: &str, friends_id: &str) -> Result<()> {
+    let Some(mut person) = state.store.person_with_conversation(peer).ok().flatten() else { return Ok(()) };
+    let asked = person.relation == Relation::OutgoingRequest;
+    if person.friends_id.as_deref() == Some(friends_id) || !(asked || person.relation == Relation::Removed) {
+        return Ok(());
+    }
+    if asked {
+        // Not `cancel_request`: its notice could reach the source after the new request.
+        state.store.delete_id_request(peer).map_err(internal)?;
+        for entry in state.store.pending_outbox(peer).unwrap_or_default() {
+            if entry.kind == OutboxKind::Request {
+                let _ = state.store.apply_outbox_event(&entry.entry_id, OutboxEvent::Refused);
+            }
+        }
+        person.relation = Relation::Removed;
+    }
+    person.friends_id = Some(friends_id.to_owned());
+    state.store.save_person(&person).map_err(internal)
+}
+
 pub(super) fn start(state: &mut State, req: &Value, strings: &Strings) -> Answer {
     let source = ident(req, "source")?.to_owned();
     let name = field(req, "name", 80)?.trim().to_owned();
@@ -241,6 +262,7 @@ pub(super) fn start(state: &mut State, req: &Value, strings: &Strings) -> Answer
         if known.relation == Relation::Friend {
             state.remove_friend(&known.conversation_id, false)?;
         }
+        renamed(state, &known.conversation_id, &friends_id)?;
     }
     let answer = state.add_from_mention(&friends_id, key, &name, strings, None)?;
     let peer = answer["conversation_id"].as_str().unwrap_or_default().to_owned();

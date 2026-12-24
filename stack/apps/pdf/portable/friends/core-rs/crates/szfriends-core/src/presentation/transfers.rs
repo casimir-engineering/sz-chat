@@ -29,6 +29,11 @@ fn non_empty(text: Option<&str>) -> Option<&str> {
     text.filter(|t| !t.is_empty())
 }
 
+/// It is a download that failed, not something the person tried to send.
+fn not_downloaded(item: &ItemFacts) -> bool {
+    matches!(item.failure_reason.as_deref(), Some(failure::GONE | failure::NOT_FETCHED))
+}
+
 impl SnapshotBuilder {
     /// Open (for a format this app opens; `*` among the formats is every one, a phone app that opens any file with the
     /// app the phone has for it), Locate on a phone that shows files (`files.locate`) and Show in Finder (a phone's
@@ -133,8 +138,8 @@ impl SnapshotBuilder {
             TransferState::WaitingForYou if person.linked => {
                 actions.push(Value::Object(self.action("accept_offer", s.text("linked.transfer.get"), "primary")));
             }
-            TransferState::Failed if person.linked && !item.outgoing => {
-                if item.failure_reason.as_deref() != Some("gone") {
+            TransferState::Failed if person.linked && not_downloaded(item) => {
+                if item.failure_reason.as_deref() != Some(failure::GONE) {
                     actions.push(Value::Object(self.action("accept_offer", s.text("action.try_again"), "link")));
                 }
             }
@@ -291,11 +296,11 @@ impl SnapshotBuilder {
                 TransferState::WaitingForYou => String::new(),
                 TransferState::Queued | TransferState::Offered => s.text("message.status.sending"),
                 TransferState::Delivered => s.text("linked.status.delivered"),
-                TransferState::Failed if item.outgoing => s.text("linked.status.failed"),
-                TransferState::Failed if item.failure_reason.as_deref() == Some("gone") => {
+                TransferState::Failed if item.failure_reason.as_deref() == Some(failure::GONE) => {
                     s.text("linked.transfer.gone")
                 }
-                TransferState::Failed => s.text("linked.transfer.failed"),
+                TransferState::Failed if not_downloaded(item) => s.text("linked.transfer.failed"),
+                TransferState::Failed => s.text("linked.status.failed"),
                 _ => s.text_with(&status_key, &values),
             },
             _ => s.text_with(&status_key, &values),
@@ -323,6 +328,7 @@ impl SnapshotBuilder {
         // A linked app's file was sent already, and an own one is downloaded like anybody's.
         let there = matches!(state, TransferState::WaitingForYou | TransferState::Receiving | TransferState::Received);
         let spoken = match (person.linked && there, item.outgoing) {
+            _ if person.linked && not_downloaded(item) => format!("{name}, {kind_label}. {status_spoken}."),
             (true, true) => format!("{name}, {kind_label}"),
             (true, false) => format!("{sender}: {name}, {kind_label}"),
             _ => s.text_with(&spoken_key, &said),

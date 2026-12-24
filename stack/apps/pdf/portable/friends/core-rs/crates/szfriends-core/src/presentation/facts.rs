@@ -178,6 +178,9 @@ pub mod failure {
     pub const NOT_DELIVERED_30_DAYS: &str = "not_delivered_30_days";
     pub const REFUSED: &str = "refused";
     pub const SOURCE_MISSING: &str = "source_missing";
+    /// A linked app's file that did not download here, and one its app no longer has.
+    pub const NOT_FETCHED: &str = "not_fetched";
+    pub const GONE: &str = "gone";
     pub const DIGEST_MISMATCH: &str = "digest_mismatch";
 }
 
