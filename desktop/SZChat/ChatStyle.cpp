@@ -53,8 +53,8 @@ QString route(const QJsonObject &data) {
 	const auto found = str(obj(data, "found"), "label");
 	if (!moving.isEmpty()) return moving;
 	if (!label.isEmpty()) return label;
-	if (!found.isEmpty()) return found;
-	return str(data, "subtitle");
+	// Nothing is known until the first try to reach them has ended.
+	return found;
 }
 
 Colors colors(bool dark) {

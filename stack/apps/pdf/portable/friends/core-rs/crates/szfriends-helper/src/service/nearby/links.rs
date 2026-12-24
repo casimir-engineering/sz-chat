@@ -547,6 +547,7 @@ impl State {
         let Some(conversation) = session.conversation.clone() else { return };
         self.nearby.failures.remove(&conversation);
         self.nearby.retry_after.remove(&conversation);
+        self.nearby.not_reached.remove(&conversation);
         self.form_group(id);
         self.send_profile(id);
         self.store_comparison_code(id);

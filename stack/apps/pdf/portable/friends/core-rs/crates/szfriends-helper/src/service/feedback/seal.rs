@@ -125,6 +125,10 @@ impl Reader {
     pub fn channel(&self) -> Key {
         x25519_public(&self.key)
     }
+    /// Proves to the host that `device` reads the channel.
+    pub fn wake_proof(&self, device: &[u8; 32]) -> String {
+        b64::encode_url(&self.proof.sign(hex::encode(device).as_bytes(), "SZFriends feedback wake v1\n"))
+    }
     pub fn authorization(&self, method: &str, path: &str, ms: i64) -> String {
         let signature = self.proof.sign(format!("{method}\n{path}\n{ms}").as_bytes(), "SZFriends feedback call v1\n");
         format!("SZFeedback {ms}.{}", b64::encode_url(&signature))

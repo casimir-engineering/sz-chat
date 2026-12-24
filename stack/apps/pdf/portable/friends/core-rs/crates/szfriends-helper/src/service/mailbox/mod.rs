@@ -3,6 +3,8 @@
 pub(super) mod address;
 mod content;
 mod quiet;
+#[cfg(feature = "feedback")]
+mod channels;
 pub(super) mod mesh;
 pub mod radio;
 mod receive;
@@ -75,6 +77,9 @@ pub(super) struct Mailbox {
     soon: f64,
     /// The store's version when the muted chats were last looked at.
     quiet_seen: Option<u64>,
+    /// The host wakes for what is new in the channels this device reads (channels.rs).
+    #[cfg(feature = "feedback")]
+    wake_channel: bool,
     /// When the last list was asked for, and when the last one was that named nothing for this device.
     listed: Option<std::time::Instant>,
     empty: Option<std::time::Instant>,
@@ -164,6 +169,8 @@ impl Mailbox {
                 *self = Self { generation: r["generation"].as_u64(), wake: r["wake"] == true,
                     wake_own: r["wake"] == true && r["wake_own"] == true,
                     wake_alert: r["wake"] == true && r["wake_alert"] == true,
+                    #[cfg(feature = "feedback")]
+                    wake_channel: r["wake"] == true && r["wake_channel"] == true,
                     rest: r["rest"] == true,
                     wake_key: r["wake_key"].as_str().map(str::to_owned), dir,
                     waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused), soon: self.soon,
@@ -372,6 +379,8 @@ impl Mailbox {
     }
     fn refresh(&mut self, state: &mut State, now: f64) {
         self.tell_quiet(state);
+        #[cfg(feature = "feedback")]
+        self.tell_channels(state);
         let Ok(people) = state.store.people_by_latest_interaction() else {
             return;
         };
@@ -403,6 +412,8 @@ impl Mailbox {
             self.wake_pending=false;
             if op == "mailbox_wake_register" {
                 self.forget_quiet();
+                #[cfg(feature = "feedback")]
+                self.forget_channels();
             }
             if let Some((_,_,_,reply))=state.wakes.registration.take() {
                 if r["ok"]==true {reply.ok(json!({}));}
@@ -434,6 +445,8 @@ impl Mailbox {
                 }
             }
             "mailbox_wake_quiet" => self.quiet_told(&req),
+            #[cfg(feature = "feedback")]
+            "mailbox_wake_channel" => self.channels_told(&req),
             "mailbox_list" => {
                 if req["after"].is_null() && r["next"].is_null() && r["items"].as_array().is_some_and(Vec::is_empty) {
                     self.empty = self.listed;

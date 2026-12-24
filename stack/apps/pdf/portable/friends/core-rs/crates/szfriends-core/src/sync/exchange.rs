@@ -207,6 +207,12 @@ impl SyncExchange {
         peer.iter().any(|(author, seq)| !vector_covers(&here, author, *seq))
     }
 
+    /// Something of what this device holds has yet to go to the peer, or the peer has yet to confirm it. What came from
+    /// the peer itself does not count: its last HELLO or ACK may be from before that.
+    pub fn peer_lacks(&self, engine: &SyncEngine, store: &Store) -> bool {
+        self.outstanding > 0 || !engine.events_missing_from(store, &self.sent, 1).is_empty()
+    }
+
     pub fn hello_received(&self) -> bool {
         self.hello_received
     }

@@ -23,8 +23,9 @@ use szfriends_core::session::{ChannelIdentity, HandshakeOptions, SecureChannel};
 use szfriends_core::store::{devices, unix_now, IdRequest, Relation, Store};
 use szfriends_core::wire::{Pattern, RouteMethod};
 use szfriends_online::byid::{IdEvent, OPENS_PER_HOUR, OPEN_WINDOW_SECONDS};
-use szfriends_online::driver::{Friends, OnlineFriend};
+use szfriends_online::driver::{Friends, OnlineFriend, ATTEMPT_LIMIT};
 use szfriends_online::host::list::{bundled, pinned_keys, HostList};
+use szfriends_online::order::EndReason;
 use szfriends_online::{Online, OnlineConfig, OnlineEvent};
 
 #[path = "online_attestation.rs"]
@@ -508,7 +509,9 @@ impl State {
                     || groups.is_some_and(|mine| !self.store.group_devices_told(&p.conversation_id, &mine))
             });
         let mut watched: Vec<[u8; 32]> = Vec::new();
+        let mut to_reach: Vec<String> = Vec::new();
         for person in waiting {
+            to_reach.push(person.conversation_id.clone());
             let first = wanted.len();
             wanted.extend(person.identity_key);
             // Each of their other computers too: whichever one is online answers (nearby/friend_devices.rs).
@@ -533,6 +536,31 @@ impl State {
         }
         self.offer_id_requests(None);
         self.trace_online_wanted();
+        self.note_cannot_try(to_reach);
+    }
+
+    /// Whether friends can be tried over the Internet now.
+    pub(crate) fn tries_online(&self) -> bool {
+        self.online.as_ref().is_some_and(|online| online.available) && !self.mobile_data_off()
+    }
+
+    /// Without a connection of our own nobody is tried: that counts as a failed try at
+    /// the first look (`timers.rs`, every 30 s at the latest) after as long as one takes.
+    fn note_cannot_try(&mut self, to_reach: Vec<String>) {
+        if self.tries_online() {
+            return self.nearby.cannot_try.clear();
+        }
+        let now = unix_now();
+        self.nearby.cannot_try.retain(|conversation, _| to_reach.contains(conversation));
+        for conversation in to_reach {
+            if self.nearby.not_reached.contains(&conversation) || self.sessions.live_for(&conversation).is_some() {
+                continue;
+            }
+            let since = *self.nearby.cannot_try.entry(conversation.clone()).or_insert(now);
+            if now - since >= ATTEMPT_LIMIT {
+                self.note_not_reached(&conversation);
+            }
+        }
     }
 
     /// Whether the person looks at the chat of this friend, who is away: an app said that its window in front shows it
@@ -687,7 +715,15 @@ impl State {
                 }
                 log!("online: an Add by ID request {}", if received { "reached its holder" } else { "found nobody" });
             }
-            OnlineEvent::AttemptEnded { friend, entry } => self.trace_online_attempt(&friend, &entry),
+            OnlineEvent::AttemptEnded { friend, entry } => {
+                self.trace_online_attempt(&friend, &entry);
+                // One that never carried a stream, unless a nearby session took its place.
+                let failed = entry.seconds_to_first_stream < 0.0 && entry.end_reason != EndReason::Superseded;
+                let person = self.store.person_with_identity_key(&friend).ok().flatten().filter(|_| failed);
+                if let Some(person) = person {
+                    self.note_not_reached(&person.conversation_id);
+                }
+            }
             OnlineEvent::ReachChanged(_) | OnlineEvent::Link(_) => {}
         }
     }

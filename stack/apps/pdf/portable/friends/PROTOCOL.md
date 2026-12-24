@@ -561,7 +561,7 @@ acceptance). There is no separate inbox; requests and offers are rows.
   route icon and emphasise the subtitle. `subtitle` says what is waiting ("Wants to be friends", "Answered your
   request for tulip‑canyon" for an Add by ID answer no host confirmed, "Sent you Site photos.pdf") or shows the
   latest message or file, never an event: "You: Sent the drawings", "Mei: Can you check pages 3–5?", a file as
-  "You: 📎 report.pdf", several sent together (a minute apart at most) as "Mei: 3 files", and "No messages yet" when
+  "You: 📎 report.pdf", a voice message ("Voice-…m4a") as "You: Voice message", several sent together (a minute apart at most) as "Mei: 3 files", and "No messages yet" when
   there is none. Only a status saying it did not arrive shows, and leads ("Not sent · You: hello"), so truncating a
   narrow row never cuts it; the route icon already says whether the friend is reachable. Views truncate at the end
   and draw the line of a row with `unread` in the text colour (or heavier) rather than the secondary one.
@@ -948,8 +948,14 @@ The new computer's side of joining a person's existing profile, with the helper 
     waiting as soon as it can.", and things waiting to go keep their status; it stays through the retries that follow,
     so the words do not change with each one, until a session opens, something new is queued for them, their
     conversation is opened or the network changes;
-  - otherwise kind `offline` reads "Not connected right now", and waiting words say "online or nearby" ("Sends when
-    Mei is online or nearby", the composer's note and `queued_note`);
+  - while no session is up and nobody tried to reach the friend yet (since the helper started, or since their last
+    session ended), nothing is known, so nothing is said: kind `none` with `label` `null`, in the list, the header
+    (whose `subtitle` is `null` too) and Details alike. Friends are only tried when something waits for them or their
+    conversation is open, never all of them at the start. Without a connection of the person's own, a friend to reach
+    counts as tried after about half a minute. People who are never tried (removed, or with a new key to
+    review) have no line either;
+  - once a try failed and until a session opens, kind `offline` reads "Not connected right now". In both cases waiting
+    words say "online or nearby" ("Sends when Mei is online or nearby", the composer's note and `queued_note`);
   - while kind is `connecting`, a queued message's `status` is `connecting` ("Connecting to Mei…") and a queued file's
     `status_label` says the same; both keep Cancel;
   - a transfer through the relay carries `route_note` with an estimate that never assumes more than the relay's cap,

@@ -41,7 +41,7 @@ impl SnapshotBuilder {
         // The waiting offer's own file, not the newest item: an older offer may still wait under newer ones.
         let one_file = person.waiting_offer_name.as_deref().filter(|n| person.offers_waiting == 1 && !n.is_empty());
         if let Some(name) = one_file {
-            return (s.text_with("list.subtitle.offer", &[("file", name)]), "offer");
+            return (s.text_with("list.subtitle.offer", &[("file", &self.said_file(name))]), "offer");
         }
         (s.text_count("list.subtitle.offers", person.offers_waiting, &[]), "offer")
     }

@@ -87,6 +87,10 @@ impl State {
         {
             facts.route_kind = RouteKind::None; // a request by ID that never connected: no route icon
         }
+        // "Not connected right now" once a try to reach them failed, and nothing about it before.
+        if !(person.relation == Relation::Friend && self.nearby.not_reached.contains(&person.conversation_id)) {
+            facts.online_reach = szfriends_core::presentation::OnlineReach::Untried;
+        }
         facts.muted = super::plugins::chats::person_muted(self, person);
         facts.changes = person.relation == Relation::Friend
             && person.identity_key.is_some_and(|root| changes::taken_by(conn, &root));

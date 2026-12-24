@@ -606,6 +606,17 @@ impl State {
         let delay = backoff(*count);
         self.nearby.retry_after.insert(conversation.to_owned(), now + delay);
         self.schedule_reconsider_after(delay);
+        // A nearby dial that failed says nothing yet while the Internet is still tried.
+        if live_at.is_none() && !self.tries_online() {
+            self.note_not_reached(conversation);
+        }
+    }
+
+    /// A try to reach this friend failed: from now until a session their line says that they are not connected.
+    pub(crate) fn note_not_reached(&mut self, conversation: &str) {
+        if self.sessions.live_for(conversation).is_none() && self.nearby.not_reached.insert(conversation.to_owned()) {
+            self.changed();
+        }
     }
 
     /// A friend whose helper keeps one session per person (before ADR 0016) let one with another of our devices win

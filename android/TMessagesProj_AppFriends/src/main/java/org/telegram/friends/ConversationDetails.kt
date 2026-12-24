@@ -14,7 +14,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -22,10 +25,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.plugin.FriendsHost
+import app.shenzhen.friends.plugin.FriendsException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -61,13 +66,19 @@ private suspend fun watchDetails(id: String, onDetails: (JSONObject) -> Unit) {
     }
 }
 
-internal fun contactActionFields(id: String, action: JSONObject, deleteHistory: Boolean): JSONObject? {
+private val codeIntents = setOf("mark_verified", "accept_key_change")
+
+/** What was tapped, and the comparison code that was on the screen then. */
+private class ContactChoice(val action: JSONObject, val code: String)
+
+internal fun contactActionFields(id: String, action: JSONObject, deleteHistory: Boolean, code: String = ""): JSONObject? {
     val kind = action.string("action")
     if (id.isBlank() || kind !in contactIntents) return null
     return JSONObject().put("conversation_id", id).apply {
         if (kind == "remove_friend" && deleteHistory &&
             action.optJSONObject("confirm")?.optJSONObject("option")?.string("field") == "delete_history"
         ) put("delete_history", true)
+        if (kind in codeIntents && code.isNotBlank()) put("comparison_code", code)
     }
 }
 
@@ -86,7 +97,7 @@ internal fun ConversationDetails(
     val scope = rememberCoroutineScope()
     var details by remember(id, ready) { mutableStateOf<JSONObject?>(null) }
     var error by remember(id) { mutableStateOf<String?>(null) }
-    var pending by remember(id) { mutableStateOf<JSONObject?>(null) }
+    var pending by remember(id) { mutableStateOf<ContactChoice?>(null) }
     var busy by remember(id) { mutableStateOf(false) }
     var retry by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(id, ready, retry) {
@@ -106,6 +117,20 @@ internal fun ConversationDetails(
     val route = connection(data?.optJSONObject("route") ?: row?.optJSONObject("route"), row?.optJSONObject("found"))
     val verification = data?.optJSONObject("verification")
     val keyChange = data?.optJSONObject("key_change")
+    // Two people may be comparing a code when another one takes its place. A tap meant for the
+    // old code must not confirm the new one, so its button waits a moment, and the page says why.
+    val code = verification?.string("comparison_code").orEmpty()
+    var settledCode by remember(id) { mutableStateOf("") }
+    var codeChanged by remember(id) { mutableStateOf(false) }
+    val codeSettled = code == settledCode
+    LaunchedEffect(id, code) {
+        if (code.isBlank() || code == settledCode) return@LaunchedEffect
+        if (settledCode.isNotBlank()) {
+            codeChanged = true
+            delay(2_000)
+        }
+        settledCode = code
+    }
     val automatic = data?.optJSONObject("auto_accept")
     val received = data?.optJSONObject("received")
     val requestActions = request?.entries("actions").orEmpty()
@@ -126,14 +151,15 @@ internal fun ConversationDetails(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                error = failure.message ?: "Couldn’t perform that action."
+                if (kind in codeIntents && (failure as? FriendsException)?.code == "stale") codeChanged = true
+                else error = failure.message ?: "Couldn’t perform that action."
             } finally {
                 busy = false
             }
         }
     }
 
-    fun runAction(action: JSONObject, deleteHistory: Boolean = false) {
+    fun runAction(action: JSONObject, shown: String, deleteHistory: Boolean = false) {
         val kind = action.string("action")
         if (kind == "show_file") {
             val path = action.string("path")
@@ -141,7 +167,7 @@ internal fun ConversationDetails(
             else error = "This file is no longer available."
             return
         }
-        val fields = contactActionFields(id, action, deleteHistory) ?: return
+        val fields = contactActionFields(id, action, deleteHistory, shown) ?: return
         val current = details
         val offered = requestActions + current?.entries("actions").orEmpty() +
             current?.optJSONObject("key_change")?.entries("actions").orEmpty() +
@@ -158,22 +184,32 @@ internal fun ConversationDetails(
         }
     }
 
-    fun choose(action: JSONObject) {
+    fun choose(action: JSONObject, shown: String = "") {
         if (!ready || busy) return
         if (action.optJSONObject("confirm") != null || action.optJSONObject("arm") != null ||
             action.string("action") == "accept_key_change"
-        ) pending = action
-        else runAction(action)
+        ) pending = ContactChoice(action, shown)
+        else runAction(action, shown)
     }
 
-    pending?.let { action ->
-        ContactConfirmation(action, title, { pending = null }) { deleteHistory ->
+    pending?.let { choice ->
+        ContactConfirmation(choice.action, title, { pending = null }) { deleteHistory ->
             pending = null
-            runAction(action, deleteHistory)
+            runAction(choice.action, choice.code, deleteHistory)
         }
     }
 
     val colors = MaterialTheme.colorScheme
+    val codeInWarning = keyChange != null && code.isNotBlank()
+    val codeAndAnswer: @Composable (JSONObject) -> Unit = { item ->
+        if (code.isNotBlank()) ComparisonCode(code, item.string("comparison_code_accessibility_label"))
+        if (codeInWarning) ContactNotes("", "", item.string("body"))
+        if (codeChanged && item.string("state") != "verified") Text("The code has changed. Compare it again.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 13.sp, color = colors.error)
+        val answer = item.optJSONObject("action")
+        if (answer != null) ContactAction(answer, ready && !busy && (codeSettled || answer.string("action") !in codeIntents)) { choose(answer, code) }
+        else if (code.isNotBlank()) Spacer(Modifier.height(12.dp))
+    }
     Column(Modifier.fillMaxSize()) {
         Header("Contact info", back = back)
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
@@ -202,6 +238,16 @@ internal fun ConversationDetails(
                     if (error != null) TextButton(onClick = { error = null; retry++ }) { Text("Try again") }
                     else if (ready) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else Text("Connecting…", color = colors.onSurfaceVariant, modifier = Modifier.padding(8.dp))
+                }
+                // First on the page, with the code before the answers: nobody should have to look for it.
+                keyChange?.let { alert ->
+                    ContactSection {
+                        ContactRow(alert.string("title"), alert.string("body"), tint = colors.error)
+                        if (codeInWarning) verification?.let { item ->
+                            codeAndAnswer(item)
+                        }
+                        alert.entries("actions").forEach { ContactAction(it, ready && !busy) { choose(it, code) } }
+                    }
                 }
                 data?.let { snapshot ->
                     val friendsId = snapshot.string("friends_id")
@@ -234,17 +280,10 @@ internal fun ConversationDetails(
                         requestActions.forEach { ContactAction(it, ready && !busy) { choose(it) } }
                     }
                 }
-                keyChange?.let { alert ->
-                    ContactSection {
-                        ContactRow(alert.string("title"), alert.string("body"), tint = colors.error)
-                        alert.entries("actions").forEach { ContactAction(it, ready && !busy) { choose(it) } }
-                    }
-                }
-                verification?.let { item ->
+                if (!codeInWarning) verification?.let { item ->
                     ContactSection {
                         ContactRow(item.string("label"), item.string("body"))
-                        ContactNotes("", item.string("comparison_code"), "")
-                        item.optJSONObject("action")?.let { ContactAction(it, ready && !busy) { choose(it) } }
+                        codeAndAnswer(item)
                     }
                 }
                 if (automatic?.optBoolean("available") == true) ContactSection {
@@ -290,7 +329,7 @@ private fun ContactConfirmation(action: JSONObject, title: String, cancel: () ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(info?.string("body").orEmpty().ifBlank { action.string("note") }.ifBlank {
                     if (arm != null) "Block messages and calls from $title?"
-                    else "Accept the new identity key for $title?"
+                    else "If somebody else is pretending to be $title, they will get what you write here."
                 })
                 if (option != null) Row(Modifier.fillMaxWidth().toggleable(deleteHistory, role = Role.Checkbox,
                     onValueChange = { deleteHistory = it }), verticalAlignment = Alignment.CenterVertically) {
@@ -345,6 +384,21 @@ private fun ContactAction(action: JSONObject, enabled: Boolean, run: () -> Unit)
     ContactRow(action.string("label"), action.string("note"),
         tint = if (action.string("style") == "destructive") colors.error else colors.primary,
         enabled = enabled, onClick = run)
+}
+
+/** Two rows of four groups; rows of two where the person's text is large. */
+@Composable
+private fun ComparisonCode(code: String, spoken: String) {
+    val groups = code.split(' ')
+    val row = if (groups.size < 8) groups.size else if (LocalDensity.current.fontScale > 1.3f) 2 else 4
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        .clearAndSetSemantics { contentDescription = spoken.ifBlank { code } },
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        groups.chunked(row).forEach {
+            Text(it.joinToString(" "), fontFamily = FontFamily.Monospace, fontSize = if (groups.size < 8) 22.sp else 19.sp,
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
 }
 
 @Composable

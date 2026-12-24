@@ -8,6 +8,7 @@
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QScrollArea>
+#include <QtWidgets/QScrollBar>
 
 using namespace ChatUi;
 
@@ -58,6 +59,9 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 	page->setSpacing(st::margin);
 	scroll->setWidget(content);
 	box->addWidget(scroll, 1);
+	const auto doubts = new QVBoxLayout();
+	doubts->setSpacing(st::margin);
+	page->addLayout(doubts);
 
 	const auto known = row(ref);
 	const auto name = [this] { return str(info.data, "title"); };
@@ -76,6 +80,9 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 	page->addWidget(heading);
 	const auto way = label(route(known), u"meta"_q, true);
 	way->setAlignment(Qt::AlignCenter);
+	// It can come later, and what is below it must not move under the pointer then.
+	way->ensurePolished();
+	way->setMinimumHeight(way->fontMetrics().height());
 	page->addWidget(way);
 	const auto choices = new QHBoxLayout();
 	choices->setSpacing(st::gap);
@@ -100,14 +107,19 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 		told.remove(u"route"_q);
 		// Their connection comes and goes. The rest stays in place meanwhile, with what was reached by keyboard.
 		if (*shown == told) return;
+		const auto doubted = !obj(*shown, "key_change").isEmpty();
 		*shown = told;
+		clear(doubts);
 		clear(facts);
-		friendFacts(facts, ref, data);
+		friendFacts(doubts, facts, ref, data);
+		if (!doubted && !obj(data, "key_change").isEmpty()) scroll->verticalScrollBar()->setValue(0);
 	};
 	info.token = host->subscribe(u"details"_q, {{ u"conversation_id"_q, ref }});
 }
 
-void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const QJsonObject &data) {
+// Whether it is really them comes first on the page, with the code that settles it.
+void ChatWindow::State::friendFacts(
+		QVBoxLayout *doubts, QVBoxLayout *box, const QString &ref, const QJsonObject &data) {
 	const auto checked = obj(data, "verification");
 	const auto digits = str(checked, "comparison_code");
 	const auto offer = [=, this](QVBoxLayout *under, const QJsonObject &action) {
@@ -127,13 +139,13 @@ void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const 
 	};
 	const auto change = obj(data, "key_change");
 	if (!change.isEmpty()) {
-		const auto alert = part(box, str(change, "title"));
+		const auto alert = part(doubts, str(change, "title"));
 		words(alert, str(change, "title"), u"warning"_q);
 		words(alert, str(change, "body"), u"meta"_q);
 	}
-	const auto verify = [=] {
+	const auto verify = [=](QVBoxLayout *place) {
 		if (checked.isEmpty()) return;
-		const auto line = part(box, str(checked, "label"));
+		const auto line = part(place, str(checked, "label"));
 		words(line, str(checked, "label"), u"name"_q);
 		words(line, str(checked, "body"), u"meta"_q);
 		code(line, digits, str(checked, "comparison_code_accessibility_label"));
@@ -141,8 +153,8 @@ void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const 
 	};
 	if (!change.isEmpty()) {
 		// Comparing comes before going on without it.
-		verify();
-		const auto line = part(box, str(change, "title"));
+		verify(doubts);
+		const auto line = part(doubts, str(change, "title"));
 		for (const auto value : change[u"actions"_q].toArray()) {
 			auto action = value.toObject();
 			if (!digits.isEmpty()) action.remove(u"style"_q);
@@ -168,7 +180,7 @@ void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const 
 		across->addWidget(copy);
 		line->addLayout(across);
 	}
-	if (change.isEmpty()) verify();
+	if (change.isEmpty()) verify(box);
 	const auto files = obj(data, "auto_accept");
 	if (flag(files, "available")) {
 		const auto line = part(box, str(files, "title"));

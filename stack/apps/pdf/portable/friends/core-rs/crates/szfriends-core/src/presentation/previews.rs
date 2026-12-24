@@ -28,6 +28,14 @@ fn retry_can_work(failure_reason: Option<&str>) -> bool {
     !matches!(failure_reason, Some(failure::REFUSED | failure::SOURCE_MISSING | failure::SENDER_REMOVED))
 }
 
+/// A voice message travels as an ordinary file named by the app that recorded it ("Voice-1766600000000.m4a", perhaps
+/// numbered since by a system that saved it twice); the apps show it as a voice message by the same rule.
+fn is_voice_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let middle = name.strip_prefix("voice").and_then(|rest| rest.strip_suffix(".m4a"));
+    middle.is_some_and(|m| m.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '_' | ' ' | '(' | ')')))
+}
+
 impl SnapshotBuilder {
     /// `key` with the failure's own words when the catalog has them, otherwise `key` itself. A refusal toward someone
     /// removed or blocked gets words about what the person did.
@@ -65,6 +73,15 @@ impl SnapshotBuilder {
         }
         let (start, end) = composed_range16(&collapsed, 0, PREVIEW_LENGTH);
         format!("{}…", from_utf16(&units[start..end]))
+    }
+
+    /// A file inside a sentence: its name, or "a voice message".
+    pub(crate) fn said_file(&self, name: &str) -> String {
+        if is_voice_file(name) {
+            self.strings.text("file.voice")
+        } else {
+            name.to_owned()
+        }
     }
 
     /// Only kinds with a catalog entry are shown.
@@ -151,7 +168,11 @@ impl SnapshotBuilder {
             (text.clone(), text)
         } else {
             let name = link_file.clone().or_else(|| item.file_name.clone()).unwrap_or_default();
-            (s.text_with("preview.file", &[("file", &name)]), name)
+            if is_voice_file(&name) {
+                (s.text("linked.said.voice"), self.said_file(&name))
+            } else {
+                (s.text_with("preview.file", &[("file", &name)]), name)
+            }
         };
         let status = if link_file.is_some() { None } else { self.status_key(item).filter(|s| *s != "waiting") };
         let explains_route = status == Some("queued");

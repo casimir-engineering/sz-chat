@@ -154,6 +154,7 @@ impl State {
             self.mailbox.prompt(0.0);
             self.reach_siblings();
             self.reach_online();
+            self.channels_woken();
             self.mailbox_step(None);
         } else if let Some(request) = registration(frame) {
             if self.wakes.registration.is_some() || self.mailbox.wake_pending {
@@ -207,16 +208,9 @@ impl State {
             || self.mailbox.outgoing.is_some()
             || self.mailbox.preparing.is_some()
             || self.mailbox.incoming.is_some()
-            || self.devices.links.keys().any(|device| self.device_catches_up(device))
+            || self.channels_fetching()
+            || self.devices.links.keys().any(|d| self.device_sends_more(d) || self.device_lacks_more(d))
             || self.has_new_device()
-    }
-
-    fn device_catches_up(&self, device: &Key) -> bool {
-        let engine = &self.devices.engine;
-        self.device_sends_more(device)
-            || engine
-                .vector_held_by(&self.store, device)
-                .is_some_and(|held| !engine.events_missing_from(&self.store, &held, 1).is_empty())
     }
 
     fn has_new_device(&self) -> bool {
@@ -298,7 +292,7 @@ impl State {
         let newest = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
         (
             newest("SELECT coalesce(max(seq),0) FROM messages"),
-            newest("SELECT coalesce(max(seq),0) FROM group_history") + changes::cursor(conn),
+            newest("SELECT coalesce(max(seq),0) FROM group_history") + changes::cursor(conn) + self.channels_told(),
             newest("SELECT coalesce(CAST(max(request_at) AS INTEGER),0) FROM friends WHERE relation=0"),
         )
     }
@@ -331,7 +325,8 @@ impl State {
                 Some(at) => at.elapsed() >= SETTLED,
                 None => others.is_empty() || refresh.start.elapsed() >= ALONE,
             };
-            let checked = self.mailbox.read_to_end(refresh.start) && synced && refresh.since.elapsed() >= SETTLED;
+            let fetching = self.channels_fetching();
+            let checked = self.mailbox.read_to_end(refresh.start) && synced && !fetching && refresh.since.elapsed() >= SETTLED;
             if !checked {
                 self.mailbox.list_again();
             }
@@ -339,7 +334,7 @@ impl State {
             let empty = refresh.checked.is_some_and(|at| at.elapsed() >= EMPTY) && !self.wake_expects_more();
             if !self.clients.contains_key(&refresh.client) || self.removed_computer() {
                 refresh.reply.error("not_allowed", None, json!({}));
-            } else if changed && refresh.since.elapsed() >= SETTLED
+            } else if changed && !fetching && refresh.since.elapsed() >= SETTLED
                 || empty
                 || refresh.start.elapsed() >= Duration::from_secs(13)
             {
@@ -393,6 +388,17 @@ impl State {
             }
         });
         true
+    }
+}
+
+#[cfg(not(feature = "feedback"))]
+impl State {
+    fn channels_woken(&mut self) {}
+    fn channels_fetching(&self) -> bool {
+        false
+    }
+    fn channels_told(&self) -> i64 {
+        0
     }
 }
 

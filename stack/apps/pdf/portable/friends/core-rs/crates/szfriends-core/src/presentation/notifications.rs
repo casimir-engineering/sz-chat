@@ -123,10 +123,10 @@ impl SnapshotBuilder {
         let name = self.title_for_person(person);
         let base = if received { "notify.file.received" } else { "notify.file.offer" };
         let count = names.len().max(1) as i64;
-        let body = match names.first() {
-            Some(file) if preview && count == 1 => s.text_with(base, &[("name", &name), ("file", file)]),
+        let body = match names.first().map(|file| self.said_file(file)) {
+            Some(file) if preview && count == 1 => s.text_with(base, &[("name", &name), ("file", &file)]),
             Some(file) if preview => {
-                s.text_count(&format!("{base}.more"), count - 1, &[("name", &name), ("file", file)])
+                s.text_count(&format!("{base}.more"), count - 1, &[("name", &name), ("file", &file)])
             }
             _ => s.text_count(&format!("{base}.hidden"), count, &[("name", &name)]),
         };

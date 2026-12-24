@@ -239,6 +239,7 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("event.recalled.in", "{first} deleted a message"),
     ("event.recalled.out", "You deleted a message"),
     ("linked.no_name", "No name"),
+    ("linked.feedback", "Feedback"),
     ("linked.recall", "Delete for everyone"),
     ("recall.confirm.title", "Delete for everyone?"),
     ("recall.confirm.body", "It disappears from the chat for everyone."),
@@ -249,6 +250,8 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.said.sticker", "Sticker"),
     ("linked.said.video", "Video"),
     ("linked.said.voice", "Voice message"),
+    // In place of a voice message's file name: "Sent you a voice message".
+    ("file.voice", "a voice message"),
     // In the chat list, in a notification and read aloud.
     ("linked.said.card.link", "Link: {title}"),
     ("linked.said.card.place", "Place: {title}"),

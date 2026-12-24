@@ -49,6 +49,10 @@ impl OnlineRoutes {
 impl State {
     pub(crate) fn reach_online(&mut self) {}
 
+    pub(crate) fn tries_online(&self) -> bool {
+        false
+    }
+
     /// Nobody wakes this device from the Internet.
     pub(crate) fn expects_caller(&self, _person: &szfriends_core::store::Person) -> bool {
         false

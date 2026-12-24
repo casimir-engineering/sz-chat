@@ -8,6 +8,7 @@ mod change;
 mod channel;
 mod chat;
 mod done;
+mod news;
 mod post;
 mod reader;
 pub(super) mod seal;
@@ -141,6 +142,12 @@ pub(crate) struct Feedback {
     watching: HashSet<u64>,
     grant: Option<Running>,
     grant_at: Option<Instant>,
+    /// A push woke this phone: it looks, and sleeps again once it did.
+    woken: Option<Instant>,
+    /// How often a channel had news to tell since the start, and when last.
+    told: (i64, Option<Instant>),
+    /// The person's app shows channels as chats.
+    opens: bool,
     /// The store as `carry.rs` last read it.
     carried: Option<u64>,
     /// What was taken back or edited goes from the relay, one at a time.
@@ -237,6 +244,7 @@ impl Feedback {
                 revision: now_ms(),
                 queue: send::Queue::load(store)?,
                 channels: reader::load(store)?,
+                opens: meta(store, "opens") == Some(1),
                 ..Self::default()
             })
         };
