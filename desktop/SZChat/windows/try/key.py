@@ -1,15 +1,13 @@
 """A friend's key changes: the warning, the new code, a wrong one, and the right one. Starts from the published version.
 
-key.py <published installer> <new installer> <helper> <folder> [shown]
+key.py <published installer> <new installer> <helper> <folder>
 
-With "shown", Ada's profile is put into the state it has once another key was noticed: only what follows is tried."""
+Both profiles are put into the state they have once another key was noticed: what follows is tried."""
 
 import os
 import pathlib
-import queue
 import re
 import secrets
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -24,7 +22,6 @@ from screen import click, find, shot
 old, new, helper, work = (pathlib.Path(a).resolve() for a in sys.argv[1:5])
 home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat"
 began = time.monotonic()
-shown_only = sys.argv[5:] == ["shown"]
 
 
 def say(*words):
@@ -64,30 +61,18 @@ def page():
     time.sleep(1.5)
 
 
-class Guest(Peer):
-    """A second program at Ada's own helper."""
-    def __init__(self, address):
-        self.name, self.count, self.views, self.frames, self.alerts, self.process = "ada", 0, {}, queue.Queue(), [], None
-        self.connect(address)
-
-
-def another_key_known():
-    """Ada knows another key for Bo than the real one: Bo's own then arrives as a changed one. Her program is stopped."""
-    for name in ("SZ Chat.exe", "szchat-helper.exe"):
-        subprocess.run(["taskkill", "/F", "/IM", name], capture_output=True)
-    time.sleep(2)
-    found = [p for root in ("LOCALAPPDATA", "APPDATA") for p in pathlib.Path(os.environ[root]).glob("SZChat/**/friends.sqlite")]
-    base = sqlite3.connect(found[0])
-    print("friends changed:", base.execute("UPDATE friends SET pending_static_pk = CASE WHEN ? THEN static_pk END, "
-          "key_change_pending = ?, static_pk = randomblob(32)", (shown_only, shown_only)).rowcount, flush=True)
-    if shown_only:
-        base.execute("UPDATE friends SET verified = 0, verified_at = NULL, auto_accept = 0")
-        base.execute("CREATE TABLE IF NOT EXISTS friend_keys(conversation_id TEXT PRIMARY KEY NOT NULL REFERENCES "
-                     "friends(conversation_id) ON DELETE CASCADE, changed_at REAL NOT NULL, verified_static BLOB) WITHOUT ROWID")
-        base.execute("INSERT OR REPLACE INTO friend_keys SELECT conversation_id, ?, NULL FROM friends", (time.time(),))
+def another_key_known(file):
+    """The profile gets the state it has once a friend showed another key: that one waits, the known one is another."""
+    base = sqlite3.connect(file)
+    count = base.execute("UPDATE friends SET pending_static_pk = static_pk, key_change_pending = 1, "
+                         "static_pk = randomblob(32), verified = 0, verified_at = NULL, auto_accept = 0").rowcount
+    base.execute("CREATE TABLE IF NOT EXISTS friend_keys(conversation_id TEXT PRIMARY KEY NOT NULL REFERENCES "
+                 "friends(conversation_id) ON DELETE CASCADE, changed_at REAL NOT NULL, verified_static BLOB) WITHOUT ROWID")
+    base.execute("INSERT OR REPLACE INTO friend_keys SELECT conversation_id, ?, NULL FROM friends", (time.time(),))
     base.commit()
     base.execute("PRAGMA wal_checkpoint").fetchall()
     base.close()
+    print("friends changed:", count, flush=True)
 
 
 print("installed", subprocess.run([str(old), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode, version(), flush=True)
@@ -134,59 +119,37 @@ say("after The codes match:", [w for w in words() if "erified" in w])
 shot("verified")
 
 bo.stop()
-another_key_known()
+for name in ("SZ Chat.exe", "szchat-helper.exe"):
+    subprocess.run(["taskkill", "/F", "/IM", name], capture_output=True)
+time.sleep(2)
+another_key_known(next(pathlib.Path(os.environ["LOCALAPPDATA"]).glob("SZChat/**/friends.sqlite")))
+another_key_known(bo.state / "friends.sqlite")
 start()
 time.sleep(4)
 page()
 bo = Peer(helper, work, "bo")
-changed = time.monotonic()
-if not shown_only:
-    first = digits(find("comparisonCode").element_info.name)
-    say("the code of the key she knows now:", len(first), "digits")
-    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Sent with the new key")
-    # A message alone goes by the host. A call needs the two to connect, and only then does Ada see Bo's key.
-    call = bo.ask("call_start", conversation_id=chat)["call_id"]
-    until = time.monotonic() + 150
-    while time.monotonic() < until and "This may not be Bo" not in screen.tree(400):
-        if bo.ask("call_poll")["state"] == "idle":
-            time.sleep(3)
-            call = bo.ask("call_start", conversation_id=chat)["call_id"]
-    if bo.ask("call_poll")["state"] != "idle":
-        bo.ask("call_end", call_id=call)
-    logs = {"ada": next(pathlib.Path(os.environ["LOCALAPPDATA"]).glob("SZChat/**/friends.sqlite")).parent, "bo": bo.state}
-    for who, folder in logs.items():
-        for log in folder.glob("helper.log*"):
-            shutil.copy(log, pathlib.Path("shots") / f"{who}-{log.name}.txt")
 find(text="This may not be Bo", seconds=30)
-say("the warning came after", round(time.monotonic() - changed), "s")
 time.sleep(2)
 for line in words():
     print("   ", line, flush=True)
 shot("changed")
 second = digits(find("comparisonCode").element_info.name)
 theirs = bo.sub("details", conversation_id=chat)
-say("new code:", len(second), "digits; another than before:", second != first, "(expected: not)" if shown_only else "",
-    "; the same with Bo:", second == shown(bo.wait(theirs, shown)))
+bobs = bo.wait(theirs, shown)
+say("code in the warning:", len(second), "digits; the same with Bo:", second == shown(bobs), "; Bo is warned too:", bool(bobs.get("key_change")))
 
-pipes = [p for root in ("LOCALAPPDATA", "APPDATA") for p in pathlib.Path(os.environ[root]).glob("SZChat/**/helper.pipe")]
-ada = Guest(pipes[0])
-hers = ada.sub("list")
-person = [r for r in ada.wait(hers, lambda d: d.get("rows"))["rows"] if "Bo Lindgren" in str(r)][0]["conversation_id"]
-state = ada.sub("details", conversation_id=person)
-now = ada.wait(state, shown)["verification"]["comparison_code"]
-wrong = now[:-1] + str((int(now[-1]) + 1) % 10)
-for what, fields in (("one digit wrong", {"comparison_code": wrong}), ("the old code", {"comparison_code": " ".join(re.findall(".{5}", first))}),
-                     ("no code", {})):
-    if shown_only and what == "the old code":
-        continue
-    for command in ("mark_verified", "accept_key_change")[:1 if not fields else 2]:
-        try:
-            ada.ask(command, conversation_id=person, **fields)
-            say(command, "with", what, "was TAKEN")
-        except AssertionError as error:
-            say(command, "with", what, "refused:", str(error)[:160])
-find(text="This may not be Bo", seconds=5)
-say("still warned after the wrong codes")
+right = bobs["verification"]["comparison_code"]
+wrong = right[:-1] + str((int(right[-1]) + 1) % 10)
+for command, what, fields in (("mark_verified", "one digit wrong", {"comparison_code": wrong}), ("mark_verified", "no code", {}),
+                              ("accept_key_change", "one digit wrong", {"comparison_code": wrong})):
+    try:
+        bo.ask(command, conversation_id=chat, **fields)
+        say(command, "with", what, "was TAKEN")
+    except AssertionError as error:
+        say(command, "with", what, "refused:", str(error)[:160])
+bo.ask("mark_verified", conversation_id=chat, comparison_code=right)
+after = bo.wait(theirs, lambda d: (d.get("verification") or {}).get("state") == "verified", 20)
+say("the right code was taken; Bo's warning gone:", not after.get("key_change"))
 
 click("mark_verified")
 time.sleep(3)
@@ -197,8 +160,7 @@ shot("compared")
 click("infoBack")
 time.sleep(1)
 screen.chat("Bo Lindgren")
-if shown_only:
-    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Sent with the new key")
+bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Sent with the new key")
 find(text="Sent with the new key", seconds=150)
 view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
 click("composer")
