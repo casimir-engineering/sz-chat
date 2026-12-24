@@ -24,7 +24,7 @@ import urllib.request
 import ios_adhoc as ios
 import mirror
 from package_release import verify as verify_public
-from protocol import EXTENSIONS, MAX_MANIFEST
+from protocol import EXTENSIONS, MAX_MANIFEST, OPTIONAL
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "casimir-engineering/sz-chat"
@@ -73,12 +73,15 @@ def publish(stage, made, tag, notes):
     ios.require(not old or made["build"] > old["build"], "GitHub already has this iPhone build or a newer one")
     with tempfile.TemporaryDirectory() as tmp:
         carried = Path(tmp)
-        for platform, suffix in EXTENSIONS.items():
-            for name in (f"SZChat-{platform}.json", f"SZChat-{platform}.{suffix}"):
+        present = {a["name"] for a in json.loads(gh("release", "view", "--json", "assets"))["assets"]}
+        platforms = [p for p in EXTENSIONS if p not in OPTIONAL or f"SZChat-{p}.json" in present]
+        for platform in platforms:
+            for name in (f"SZChat-{platform}.json", f"SZChat-{platform}.{EXTENSIONS[platform]}"):
                 gh("release", "download", "--pattern", name, "--dir", carried)
-        builds = [verify_public(carried, mirror.KEY, platform)["build"] for platform in EXTENSIONS]
+        builds = {platform: verify_public(carried, mirror.KEY, platform)["build"] for platform in platforms}
+        windows = f", Windows {builds['windows-x64']}" if "windows-x64" in builds else ""
         files = sorted(carried.iterdir()) + [stage / ios.MANIFEST, stage / ios.ASSET]
-        title = f"SZ Chat {'.'.join(made['version'].split('.')[:2])} preview · Android {builds[0]}, Mac {builds[1]} and iPhone {made['build']}"
+        title = f"SZ Chat {'.'.join(made['version'].split('.')[:2])} preview · Android {builds['android-arm64']}, Mac {builds['macos-arm64']}{windows} and iPhone {made['build']}"
         gh("release", "create", tag, *files, "--draft", "--title", title, "--notes-file", notes, "--target", "main")
         there = {a["name"]: a["digest"] for a in json.loads(gh("release", "view", tag, "--json", "assets"))["assets"]}
         here = {f.name: "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest() for f in files}

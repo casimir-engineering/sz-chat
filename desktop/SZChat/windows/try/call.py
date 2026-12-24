@@ -33,7 +33,7 @@ bo = Peer(pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve
 box = bo.sub("list")
 chat = [r for r in bo.wait(box, lambda d: d.get("rows"))["rows"] if r.get("conversation_id")][0]["conversation_id"]
 bo.ask("call_poll")
-click(text="Bo Lindgren")
+screen.chat("Bo Lindgren")
 find(text="Online", seconds=60)
 if not click("call", seconds=20):
     print("no call button")

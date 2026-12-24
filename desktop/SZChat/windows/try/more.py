@@ -45,7 +45,7 @@ def data(text):
 box = bo.sub("list")
 chat = [r for r in bo.wait(box, lambda d: d.get("rows"))["rows"] if r.get("conversation_id") and r["conversation_id"] != "you"][0]["conversation_id"]
 view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
-click(text="Bo Lindgren")
+screen.chat("Bo Lindgren")
 time.sleep(5)
 
 
@@ -89,14 +89,14 @@ def _():
     cy = Peer(pathlib.Path(sys.argv[1]).resolve(), work, "cy")
     cy.ask("set_name", name="Cy")
     friends = cy.sub("list")
-    bo.ask("add_by_id", friends_id=cy.friends_id())
+    cy.ask("add_by_id", friends_id=bo.friends_id())
     asking = lambda d: [r for r in d.get("rows", []) + d.get("requests", []) for a in r.get("actions", []) if a.get("action") == "accept_request"]
-    cy.ask("accept_request", conversation_id=asking(cy.wait(friends, asking, 60))[0]["conversation_id"])
+    bo.ask("accept_request", conversation_id=asking(bo.wait(box, asking, 90))[0]["conversation_id"])
     third = lambda d: [r["conversation_id"] for r in d.get("rows", []) if '"Cy"' in json.dumps(r) and not r.get("actions")]
     time.sleep(6)
     both = [chat, third(bo.wait(box, third, 60))[0]]
     group = bo.ask("create_group", distribution="owner", title="周末 Weekend", conversation_ids=both, client_token=token())["group_id"]
-    click(text="周末 Weekend", seconds=60)
+    screen.chat("周末 Weekend")
     time.sleep(2)
     shot("invited")
     time.sleep(1)
@@ -176,7 +176,7 @@ def _():
     subprocess.Popen([app], env=dict(os.environ, QT_SCALE_FACTOR="1.5"))
     time.sleep(6)
     shot("scaled")
-    click(text="Bo Lindgren")
+    screen.chat("Bo Lindgren")
     time.sleep(1)
     shot("scaled-chat")
     subprocess.run([app, "--quit"], timeout=20)

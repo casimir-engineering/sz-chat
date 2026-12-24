@@ -21,7 +21,7 @@ Append the appropriate path to either root. The build directory comes from the s
 | Mac ARM64 | `latest/SZChat-macos-arm64.json` | `builds/32/SZChat-macos-arm64.zip` |
 | Windows x64 | `latest/SZChat-windows-x64.json` | `builds/41/SZChat-windows-x64.exe` |
 
-Run `python3 -B updates/mirror.py "$MIRROR_ROOT"` under an unprivileged account to pull public GitHub assets. The mirror needs only the public key in [release-public.pem](release-public.pem). Keep the release signing key off the hosts. Serve the manifest and package paths over HTTPS with byte-range support. The mirror verifies every platform before switching its `latest` symlink. A platform that has never been released is left out. It rejects older builds and changes to a published build’s digest, and retains the last three packages per platform.
+Run `python3 -B updates/mirror.py "$MIRROR_ROOT"` under an unprivileged account to pull public GitHub assets. The mirror needs only the public key in [release-public.pem](release-public.pem). Keep the release signing key off the hosts. Serve the manifest and package paths over HTTPS with byte-range support. The mirror verifies every platform before switching its `latest` symlink. If a release has no Windows files, the last ones stay and the other platforms go on. It rejects older builds and changes to a published build’s digest, and retains the last three packages per platform.
 
 Clients independently verify the signed metadata, package size, SHA-256 and platform signing identity. A resumed download must match the complete signed file even if its bytes came from multiple sources. These are caches of public releases. They do not carry call media or hold private message data as part of the update flow.
 
@@ -37,7 +37,15 @@ python3 -B updates/prepare-release.py --key "$RELEASE_KEY" --stage "$RELEASE_STA
 
 The default inputs are `android/TMessagesProj_AppFriends/build/outputs/apk/preview/SZMessenger-preview.apk` and `desktop/out/szchat/SZ Chat.app`. The script checks both actual build numbers against the source versions and Friends release hint, checks the embedded update pins against the supplied key, and compares the installers' signing identities, including the Mac helper, with the previous release. Its default reference installers are in `dist/0.5/`. Override them with `--previous-apk` and `--previous-mac` when using a different release. Pass `--previous-assets` to enforce monotonic builds against the previous signed manifests. Before it zips the Mac app, the script sends it to Apple to be notarized, waits for the answer, staples the ticket to the app and checks that Gatekeeper accepts it. This needs a network connection and a `notarytool` keychain profile, `shenzhenpdf-notary` unless `NOTARY_PROFILE` names another. If Apple refuses the app, the script shows Apple's log and stops before anything is signed or staged. The app in `desktop/out/szchat` is stapled in place.
 
-The Windows installer comes from the [Windows workflow](../.github/workflows/windows.yml), which runs on GitHub because the app needs Microsoft's compiler. Pass it with `--windows SZChat-windows-x64.exe` and, if wanted, `--windows-notes`. Its version and build are read from the installer. Clients look for updates in the newest release only, so every release needs the two Windows files. Without `--windows`, the script takes them from `--previous-assets`. The installer has no Authenticode signature yet.
+The Windows installer comes from the [Windows workflow](../.github/workflows/windows.yml), which runs on GitHub because the app needs Microsoft's compiler. Once the sources are on `main`, build it there and fetch it:
+
+```sh
+gh workflow run windows.yml -R casimir-engineering/sz-chat --ref main
+gh run watch -R casimir-engineering/sz-chat "$RUN"
+gh run download -R casimir-engineering/sz-chat "$RUN" -n installer -D "$WINDOWS_DIRECTORY"
+```
+
+Pass it with `--windows "$WINDOWS_DIRECTORY/SZChat-windows-x64.exe"` and, if wanted, `--windows-notes`. Its version and build are read from the installer. Clients look for updates in the newest release only, so every release needs the two Windows files. Without `--windows`, the script takes them from `--previous-assets`. The installer has no Authenticode signature yet.
 
 Run `python3 -B updates/prepare-release.py --check` to check the built apps without a signing key or staging directory. It sends nothing to Apple.
 

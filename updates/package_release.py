@@ -10,7 +10,7 @@ import stat
 import subprocess
 import tempfile
 
-from protocol import CHUNK, EXTENSIONS, MAX_ARTIFACT, MAX_MANIFEST, artifact_name, encode, unpack, validate
+from protocol import CHUNK, EXTENSIONS, MAX_ARTIFACT, MAX_MANIFEST, OPTIONAL, artifact_name, encode, unpack, validate
 
 
 def openssl(*args, data=None):
@@ -152,7 +152,8 @@ def main():
             ):
                 parser.error("--verify needs --public-key and can optionally select --platform")
             check_public_key(args.public_key)
-            for platform in (args.platform,) if args.platform else EXTENSIONS:
+            there = [p for p in EXTENSIONS if p not in OPTIONAL or files(args.stage, p)[0].exists()]
+            for platform in (args.platform,) if args.platform else there:
                 release = verify(args.stage, args.public_key, platform)
                 print(f"Verified {platform} build {release['build']}")
             return

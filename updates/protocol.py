@@ -6,6 +6,7 @@ import json
 import re
 
 EXTENSIONS = {"android-arm64": "apk", "macos-arm64": "zip", "windows-x64": "exe"}
+OPTIONAL = {"windows-x64"}  # a release may come without it
 ASSETS = {
     f"SZChat-{platform}.{suffix}": platform
     for platform, extension in EXTENSIONS.items()

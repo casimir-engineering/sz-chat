@@ -1,6 +1,7 @@
 """Another person or device on the same computer: a helper of its own, with a throwaway profile, driven directly."""
 
 import asyncio
+import atexit
 import json
 import os
 import pathlib
@@ -38,6 +39,7 @@ class Peer:
         address.unlink(missing_ok=True)
         self.process = subprocess.Popen([str(helper)], env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        atexit.register(self.process.kill)
         until = time.monotonic() + 30
         while not address.exists():
             assert self.process.poll() is None and time.monotonic() < until, (name, "did not start", self.process.poll())
@@ -104,7 +106,7 @@ class Peer:
         while time.monotonic() < until:
             base = sqlite3.connect(f"file:{(self.state / 'friends.sqlite').as_posix()}?mode=ro", uri=True)
             try:
-                if found := base.execute("SELECT friends_id FROM profile WHERE friends_id_state = 1").fetchone():
+                if found := base.execute("SELECT friends_id FROM profile WHERE friends_id_state > 0").fetchone():
                     return found[0]
             finally:
                 base.close()

@@ -148,7 +148,7 @@ def handle(action):
 
 
 threading.Thread(target=app.serve, args=(handle,), daemon=True).start()
-click(text="Weekend 周末", seconds=60)
+screen.chat("Weekend 周末")
 find(text="Harbour walk", seconds=60)
 time.sleep(5)
 shot("linked")

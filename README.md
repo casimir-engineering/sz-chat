@@ -6,7 +6,40 @@
 
 - Android 10 or newer on ARM64 needs `SZChat-android-arm64.apk`. Open it and confirm Android’s installation prompt. This preview retains its local preview signing identity.
 - Apple Silicon with macOS 26 or newer needs `SZChat-macos-arm64.zip`. Extract the archive and move SZ Chat to Applications. The app is signed with Developer ID and notarized by Apple.
-- Windows 10 (version 1809 or newer) or Windows 11 needs `SZChat-windows-x64.exe`. Open it to install SZ Chat for your own account. No administrator is needed. Windows doesn’t know this app yet and may show **Windows protected your PC**. If you downloaded the file from this page, choose **More info**, then **Run anyway**.
+- Windows 10 or 11 on a 64-bit PC needs `SZChat-windows-x64.exe`. See [Windows](#windows).
+
+## Windows
+
+You need Windows 11, or Windows 10 version 1809 or newer, on a 64-bit PC with an Intel or AMD processor. PCs with an ARM processor haven’t been tried.
+
+**Install**
+
+1. Download `SZChat-windows-x64.exe` from the [latest release](https://github.com/casimir-engineering/sz-chat/releases/latest).
+2. Check that it is the published file. Open PowerShell and enter:
+
+   ~~~powershell
+   Get-FileHash "$HOME\Downloads\SZChat-windows-x64.exe"
+   ~~~
+
+   The result must be the SHA-256 that the release page shows beside the file. Capital and small letters don’t matter. If it differs, delete the file and don’t open it.
+3. Open the file. This preview’s installer has no publisher certificate, so Windows can’t say who made it and may show **Windows protected your PC**. If the SHA-256 was the same, choose **More info**, then **Run anyway**. Your browser may ask about the download for the same reason.
+4. Choose **Install**. SZ Chat is installed for your Windows account. You don’t need an administrator.
+
+If Windows offers no **Run anyway**, this preview can’t be installed on that PC.
+
+If Windows asks whether SZ Chat may use the network, allow **private networks**. Devices in the same network then connect directly. Without it, your chats still work over the internet.
+
+**Update**
+
+Open **My profile → Check for updates**. When the update is downloaded, choose **Restart to update**. SZ Chat closes, installs it and opens again. Your chats and unsent text stay.
+
+**Uninstall**
+
+Open Windows **Settings → Apps**, find SZ Chat and choose **Uninstall**. Your profile and chats stay on the PC and are there again if you install SZ Chat later. To delete them too, delete the folder `%LOCALAPPDATA%\SZChat` afterwards. If this PC is your only device, that can’t be undone.
+
+**Not on Windows yet**
+
+Video and screen sharing in calls, Bluetooth connections, **Text & QR** in photos and scanning with the camera. To use a QR code, choose or paste a picture of it. A link in a card that belongs to another app can’t be opened.
 
 ## iPhone builds
 

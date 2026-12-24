@@ -67,5 +67,20 @@ def click(name=None, text=None, seconds=20, kind=None, button="left"):
     return item
 
 
+def chat(name, seconds=60):
+    """Opens a chat from the list. An open chat has the same name above it, farther right."""
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        edge = window().element_info.rectangle.left
+        rows = [w for w in window().descendants() if name in (w.element_info.name or "") and w.is_visible()]
+        rows = [r.element_info.rectangle for r in rows if 0 < r.element_info.rectangle.left - edge < 200]
+        if rows:
+            mouse.click("left", (rows[0].left + 20, (rows[0].top + rows[0].bottom) // 2))
+            time.sleep(1)
+            return
+        time.sleep(0.3)
+    raise TimeoutError(name)
+
+
 def typed(text):
     keyboard.send_keys(text, with_spaces=True, pause=0.02)
