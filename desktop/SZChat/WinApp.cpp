@@ -12,10 +12,12 @@
 #include <QtCore/QTimer>
 #include <QtGui/QCloseEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QScreen>
 #include <QtNetwork/QLocalServer>
 #include <QtNetwork/QLocalSocket>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QSystemTrayIcon>
 
 #include <windows.h>
@@ -92,6 +94,10 @@ private:
 	}
 
 };
+
+QString startCommand() {
+	return u"\"%1\" --quiet"_q.arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()));
+}
 
 QIcon trayIcon(bool unread) {
 	const auto base = QIcon(u":/szchat/launcher.svg"_q);
@@ -206,11 +212,15 @@ void setStartsAtSignIn(bool enabled) {
 		run.remove(kEntry);
 		return;
 	}
-	run.setValue(kEntry, u"\"%1\" --quiet"_q.arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath())));
+	run.setValue(kEntry, startCommand());
 	QSettings(kApproved, QSettings::NativeFormat).remove(kEntry);
 }
 
 void install(ChatWindow *window) {
+	// The program may be in another place than when the person asked for this.
+	if (auto run = QSettings(kRun, QSettings::NativeFormat); run.contains(kEntry) && run.value(kEntry) != startCommand()) {
+		run.setValue(kEntry, startCommand());
+	}
 	if (Server) {
 		QObject::connect(Server, &QLocalServer::newConnection, window, [window] {
 			while (const auto socket = Server->nextPendingConnection()) {
@@ -224,6 +234,13 @@ void install(ChatWindow *window) {
 			}
 		});
 	}
+	// On a small screen the window would reach under the taskbar, and the message field with it.
+	const auto free = window->screen()->availableGeometry();
+	const auto title = window->style()->pixelMetric(QStyle::PM_TitleBarHeight) + 8;
+	const auto room = free.size() - QSize(16, title);
+	window->setMinimumSize(window->minimumSize().boundedTo(room));
+	window->resize(window->size().boundedTo(room));
+	window->move(free.x() + (free.width() - window->width()) / 2 - 8, free.y() + (free.height() - title - window->height()) / 2);
 	const auto menu = new QMenu(window);
 	menu->addAction(QObject::tr("Open SZ Chat"), window, &ChatWindow::reopen);
 	menu->addSeparator();

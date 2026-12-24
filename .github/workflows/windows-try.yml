@@ -32,6 +32,8 @@ jobs:
           $env:PYTHONIOENCODING = 'utf-8'
           python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
           python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python desktop/SZChat/windows/try/feedback.py
+          python desktop/SZChat/windows/try/update.py out/trial
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: shots, path: shots, retention-days: 3 }

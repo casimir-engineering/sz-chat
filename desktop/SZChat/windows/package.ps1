@@ -5,7 +5,7 @@ $files = Join-Path $Built 'package'
 if (Test-Path $files) { Remove-Item $files -Recurse -Force }
 New-Item -ItemType Directory -Force $files, $Output | Out-Null
 Copy-Item (Join-Path $Built 'SZ Chat.exe'), (Join-Path $Built 'szchat-helper.exe') $files
-windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime `
+windeployqt --release --no-translations --no-system-d3d-compiler --no-system-dxc-compiler --no-opengl-sw --no-compiler-runtime `
     --skip-plugin-types generic,networkinformation (Join-Path $files 'SZ Chat.exe')
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $runtime = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64') -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
