@@ -43,10 +43,13 @@ screen.window()
 dora = Peer(helper, work, "dora")
 dora.ask("set_name", name="Dora Quist")
 box = dora.sub("list")
+time.sleep(15)
 click("addFriends", seconds=60)
 click("friendsId")
 paste(dora.friends_id())
 keyboard.send_keys("{ENTER}")
+time.sleep(2)
+shot("over-asked")
 asking = lambda d: [r for r in d.get("rows", []) + d.get("requests", []) for a in r.get("actions", []) if a.get("action") == "accept_request"]
 chat = asking(dora.wait(box, asking, 120))[0]["conversation_id"]
 dora.ask("accept_request", conversation_id=chat)

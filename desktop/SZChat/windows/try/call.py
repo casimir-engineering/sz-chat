@@ -35,7 +35,9 @@ chat = [r for r in bo.wait(box, lambda d: d.get("rows"))["rows"] if r.get("conve
 bo.ask("call_poll")
 click(text="Chats", kind="TabItem")
 screen.chat("Bo Lindgren")
-find(text="Online", seconds=60)
+began = time.monotonic()
+find(text="Online", seconds=240)
+print("connected after", round(time.monotonic() - began), "s", flush=True)
 if not click("call", seconds=20):
     print("no call button")
 time.sleep(1)

@@ -16,6 +16,7 @@
 #include <QtNetwork/QLocalServer>
 #include <QtNetwork/QLocalSocket>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QDialog>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QSystemTrayIcon>
@@ -92,6 +93,29 @@ private:
 			settings.setValue(u"window/closed"_q, true);
 			WinAlerts::note(QObject::tr("SZ Chat is still open"),
 				QObject::tr("You keep getting messages. To quit, right-click the SZ Chat icon next to the clock."));
+		});
+		return false;
+	}
+
+};
+
+// A dialog that grows, or belongs to a window near the edge, would end under the taskbar with its buttons.
+class Fitting final : public QObject {
+public:
+	using QObject::QObject;
+
+private:
+	bool eventFilter(QObject *object, QEvent *event) override {
+		if (event->type() != QEvent::Show && event->type() != QEvent::Resize) return false;
+		const auto dialog = qobject_cast<QDialog*>(object);
+		if (!dialog || !dialog->isWindow()) return false;
+		QTimer::singleShot(0, dialog, [dialog] {
+			if (!dialog->isVisible() || dialog->isMaximized() || dialog->isFullScreen()) return;
+			const auto free = dialog->screen()->availableGeometry();
+			const auto now = dialog->frameGeometry();
+			const auto to = QPoint(std::max(free.left(), std::min(now.left(), free.right() + 1 - now.width())),
+				std::max(free.top(), std::min(now.top(), free.bottom() + 1 - now.height())));
+			if (to != now.topLeft()) dialog->move(to);
 		});
 		return false;
 	}
@@ -257,6 +281,7 @@ void install(ChatWindow *window) {
 	Tray->show();
 	qApp->setQuitOnLastWindowClosed(false);
 	window->installEventFilter(new Closing(window));
+	qApp->installEventFilter(new Fitting(window));
 	WinAlerts::install({
 		[weak = QPointer<ChatWindow>(window)](QString token, QString action, QString text) {
 			if (!weak) return;

@@ -186,7 +186,8 @@ def _():
     shot("translation-on")
     click("translateKey")
     screen.typed("not-a-real-key")
-    model = find("translateModel").element_info.name
+    click("translateModel")
+    screen.typed("openai/gpt-4.1-mini")
     click("saveTranslation")
     time.sleep(1)
     shot("translation-asked")

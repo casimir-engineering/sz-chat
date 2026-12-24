@@ -7,10 +7,12 @@
 #include <QtCore/QLocale>
 #include <QtCore/QSignalBlocker>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QScreen>
 #include <QtNetwork/QNetworkReply>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QScrollArea>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QWidgetAction>
 
@@ -318,7 +320,16 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 	box->addWidget(label(tr("Messages in other languages appear in yours. You can always see the original."), u"meta"_q, true));
 
 	const auto more = new QWidget();
+#ifdef Q_OS_WIN
+	// A small notebook’s screen is lower than all of this.
+	const auto scroll = new QScrollArea();
+	scroll->setWidgetResizable(true);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	scroll->setWidget(more);
+	box->addWidget(scroll, 1);
+#else
 	box->addWidget(more, 1);
+#endif
 	const auto rest = new QVBoxLayout(more);
 	rest->setContentsMargins(0, st::gap, 0, 0);
 	rest->setSpacing(st::gap);
@@ -420,6 +431,11 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 			never->item(i)->setHidden(never->item(i)->data(Qt::UserRole).toString().section(u'-', 0, 0)
 				== to->currentData().toString().section(u'-', 0, 0));
 		}
+#ifdef Q_OS_WIN
+		const auto whole = rest->totalHeightForWidth(popup->width() - 2 * st::margin - st::gap);
+		scroll->setFixedHeight(std::min(whole, w->screen()->availableGeometry().height() - 4 * st::header));
+		scroll->setVisible(on->isChecked());
+#endif
 		popup->layout()->activate();
 		popup->adjustSize();
 	};
