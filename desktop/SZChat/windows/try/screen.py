@@ -77,7 +77,7 @@ def chat(name, seconds=60):
         rows = [w for w in window().descendants() if name in (w.element_info.name or "") and w.is_visible()]
         rows = [r.element_info.rectangle for r in rows if 0 < r.element_info.rectangle.left - edge < 200]
         if rows:
-            mouse.click("left", (rows[0].left + 20, (rows[0].top + rows[0].bottom) // 2))
+            mouse.click("left", (rows[0].left + 100, (rows[0].top + rows[0].bottom) // 2))
             time.sleep(1)
             return
         time.sleep(0.3)
