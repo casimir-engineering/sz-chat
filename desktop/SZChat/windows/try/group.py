@@ -38,7 +38,7 @@ def offered(data, command):
 def person(name):
     p = Peer(helper, work, name.lower())
     p.ask("set_name", name=name)
-    p.box = p.sub("list")
+    p.box, p.groups = p.sub("list"), p.sub("groups")
     return p
 
 
@@ -58,7 +58,7 @@ for name in ("Ada", "Bo", "Cy"):
 ada, bo, cy = people.values()
 if second != "none":
     laptop = Peer(helper, work, "laptop")
-    laptop.box, join = laptop.sub("list"), laptop.sub("join")
+    laptop.box, laptop.groups, join = laptop.sub("list"), laptop.sub("groups"), laptop.sub("join")
     laptop.ask("join_profile", friends_id=ada.friends_id())
     asked = offered(ada.wait(ada.box, lambda d: offered(d, "approve_join"), 90), "approve_join")[0]["join_id"]
     ada.ask("approve_join", join_id=asked)
@@ -86,19 +86,30 @@ there, watched = {}, {"Ada": ada, "Cy": cy, **({"laptop": laptop} if second == "
 
 def look():
     for name, p in watched.items():
-        if name not in there and TITLE in json.dumps(p.views.get(p.box, {})):
+        found = [g for g in p.views.get(p.groups, {}).get("groups", []) if g.get("title") == TITLE]
+        if name not in there and found:
             there[name] = round(time.monotonic() - made, 1)
-            say(name, "has the invitation")
+            say(name, "has the group:", {k: found[0].get(k) for k in ("state", "can_send", "unavailable_reason", "member_count")})
     return len(there) == len(watched)
 
 
 pump([*watched.values(), bo], 90, look)
 if "Ada" not in there and second == "off":
     laptop = Peer(helper, work, "laptop")
-    laptop.box = laptop.sub("list")
+    laptop.box, laptop.groups = laptop.sub("list"), laptop.sub("groups")
     watched["laptop"] = laptop
     say("the laptop is on again")
     pump([*watched.values(), bo], 60, look)
 print("RESULT second device", second, "seconds until the invitation:", there or "never", flush=True)
+if second == "none" and "Ada" in there:
+    ada.ask("accept_group", group_id=group)
+    joined = pump([ada, bo, cy], 60, lambda: bo.views.get(seen, {}).get("can_send"))
+    room = ada.sub("group_conversation", group_id=group)
+    bo.ask("send_group_message", group_id=group, text="Who is in?", client_token=secrets.token_hex(16))
+    got = pump([ada, bo], 60, lambda: "Who is in?" in json.dumps(ada.views.get(room, {})) and ada.views[room].get("can_send"))
+    ada.ask("send_group_message", group_id=group, text="Me", client_token=secrets.token_hex(16))
+    back = pump([ada, bo], 60, lambda: any(m.get("text") == "Me" for m in bo.views[seen].get("messages", [])))
+    print("RESULT joined", joined, "Bo to Ada", got, "Ada to Bo", back)
+pump([bo], 1)
 state = bo.views.get(seen, {})
-print("Bo's group:", state.get("state"), [(m.get("name"), m.get("joined")) for m in state.get("members", [])])
+print("Bo's group:", state.get("state"), state.get("unavailable_reason"), [(m.get("name"), m.get("joined")) for m in state.get("members", [])])

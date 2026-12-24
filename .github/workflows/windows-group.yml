@@ -33,4 +33,4 @@ jobs:
           exit $failed
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: "logs-${{ matrix.helper.build }}-${{ matrix.second }}", path: out/logs, retention-days: 3 }
+        with: { name: "logs-${{ matrix.helper.build }}-${{ matrix.second }}", path: out/logs, if-no-files-found: warn, retention-days: 3 }
