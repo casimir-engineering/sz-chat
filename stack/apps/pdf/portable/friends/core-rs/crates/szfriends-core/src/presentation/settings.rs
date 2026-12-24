@@ -157,7 +157,10 @@ impl SnapshotBuilder {
             },
             "id": {
                 "label": s.text("profile.id.label"),
-                "note": s.text("settings.id.note"),
+                "note": match self.id_setting_up(profile) {
+                    true => self.setting_up_note(profile),
+                    false => s.text("settings.id.note"),
+                },
                 "friends_id": profile.friends_id,
                 "copy_label": s.text("static.copy"),
             },

@@ -25,7 +25,7 @@ impl State {
         if let Some(at) = flush {
             wait = wait.min(at.saturating_duration_since(Instant::now()));
         }
-        let devices = [self.devices.capture_at, self.devices.code_deadline.map(|(_, at)| at), self.devices.refresh_at];
+        let devices = [self.devices.capture_at, self.devices.groups_at, self.devices.code_deadline.map(|(_, at)| at), self.devices.refresh_at];
         if let Some(at) = devices.into_iter().flatten().min_by(f64::total_cmp) {
             wait = wait.min(Duration::from_secs_f64((at - unix_now()).max(0.0)));
         }
@@ -59,7 +59,7 @@ impl State {
         if self.finishing_due().is_some_and(|at| at <= instant) {
             due.push("finishing".to_owned());
         }
-        let devices = [self.devices.capture_at, self.devices.code_deadline.map(|(_, at)| at), self.devices.refresh_at];
+        let devices = [self.devices.capture_at, self.devices.groups_at, self.devices.code_deadline.map(|(_, at)| at), self.devices.refresh_at];
         if devices.into_iter().flatten().any(|at| at <= unix) {
             due.push("own devices".to_owned());
         }
@@ -97,7 +97,7 @@ impl State {
     /// Whether a time the periodic work keeps (nearby's, joining's, our devices' sync) has come.
     pub fn tick_due(&self) -> bool {
         let now = unix_now();
-        let devices = [self.devices.capture_at, self.devices.code_deadline.map(|(_, at)| at), self.devices.refresh_at];
+        let devices = [self.devices.capture_at, self.devices.groups_at, self.devices.code_deadline.map(|(_, at)| at), self.devices.refresh_at];
         devices.into_iter().flatten().chain(self.nearby_wakeup()).any(|at| at <= now)
     }
 

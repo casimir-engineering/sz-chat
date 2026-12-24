@@ -191,6 +191,9 @@ struct MessageBubble: View {
     var openSender: (() -> Void)?
     /// Asks for the address of something shared.
     var resolveCard: (() -> Void)?
+    /// The person switched this message back to how it was written.
+    var original = false
+    var translation: ((TranslationLine.Tap) -> Void)?
     @State private var preview = false
     private var outgoing: Bool { item.text("direction") == "out" }
 
@@ -235,7 +238,16 @@ struct MessageBubble: View {
                     if let card = SharedCard(item) {
                         if !card.caption.isEmpty { Text(MessageLinks.text(card.caption)) }
                         MessageCard(card:card,resolve:resolveCard)
-                    } else if !message.body.isEmpty { Text(MessageLinks.text(message.body)) }
+                    } else if !message.body.isEmpty {
+                        let translated = Translation.words(item)
+                        let both = item.object("translation").flag("uncertain")
+                        if translated == nil || original || both { Text(MessageLinks.text(message.body)) }
+                        if let translated, both || !original {
+                            if both { Divider() }
+                            Text(MessageLinks.text(translated))
+                        }
+                        TranslationLine(translation:item.object("translation"),original:original) { translation?($0) }
+                    }
                     if !item.rows("actions").isEmpty {
                         Actions(item: item, key: message.isFile ? "transfer_id" : "item_id")
                     }

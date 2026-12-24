@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -219,8 +220,14 @@ private struct FeedbackSheet: View {
     @State private var sending = false
     @State private var sent = false
     @State private var failed = false
+    /// The person's own screenshot. Nothing can be hidden in it.
+    @State private var own: UIImage?
+    @State private var picking = false
+    @State private var picked: PhotosPickerItem?
+    @State private var unreadable = false
 
-    private var image: UIImage? { picture ? (hide ? draft.hidden : draft.open) : nil }
+    private var hidden: Bool { hide && own == nil }
+    private var image: UIImage? { picture ? own ?? (hide ? draft.hidden : draft.open) : nil }
     private var words: String { text.trimmingCharacters(in:.whitespacesAndNewlines) }
 
     var body: some View {
@@ -233,8 +240,12 @@ private struct FeedbackSheet: View {
                                 .navigationTitle("Screenshot").navigationBarTitleDisplayMode(.inline)
                         } label: {
                             Image(uiImage:image).resizable().scaledToFit().frame(maxWidth:.infinity).frame(height:260)
-                                .accessibilityLabel(hide ? "Screenshot with messages and names hidden" : "Screenshot")
+                                .accessibilityLabel(hidden ? "Screenshot with messages and names hidden" : "Screenshot")
                         }
+                        if own == nil { Button("Use a screenshot instead") { picking = true } }
+                        else { Button("Use the picture of this screen") { own = nil } }
+                    } footer: {
+                        if own != nil { Text("Names can’t be hidden in your own screenshot. We can read everything in it.") }
                     }
                 }
                 Section {
@@ -245,13 +256,25 @@ private struct FeedbackSheet: View {
                 } footer: { Text("The people who make SZ Chat get this with your iPhone model, language, iOS and SZ Chat versions, and the name of this screen.") }
                 Section {
                     Toggle("Include screenshot",isOn:$picture)
-                    if picture { Toggle("Hide messages and names",isOn:$hide) }
+                    if picture && own == nil { Toggle("Hide messages and names",isOn:$hide) }
                 }
                 Section {
                     Toggle("You can answer me",isOn:$contact)
                 } footer: { if contact { Text("Your name and Friends ID are sent too.") } }
             }
             .disabled(sending)
+            .photosPicker(isPresented:$picking,selection:$picked,matching:.images,preferredItemEncoding:.current)
+            .task(id:picked) {
+                guard let picked else { return }
+                let file = try? await picked.loadTransferable(type:ImportedMedia.self)
+                let made = await Task.detached(priority:.userInitiated) {
+                    file.flatMap { SmallPicture.whole($0.pending.url) }
+                }.value
+                guard !Task.isCancelled else { return }
+                self.picked = nil
+                if let made { own = made } else { unreadable = true }
+            }
+            .alert("This photo couldn’t be opened. Try another one.",isPresented:$unreadable) { Button("OK") {} }
             .alert("Couldn’t send your feedback",isPresented:$failed) { Button("OK") {} } message: { Text("Try again.") }
             .navigationTitle("Send feedback").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -268,13 +291,13 @@ private struct FeedbackSheet: View {
             }
         }
         .overlay { if feedback.covered { Color(uiColor:.systemBackground).ignoresSafeArea() } }
-        .interactiveDismissDisabled(!words.isEmpty)
+        .interactiveDismissDisabled(!words.isEmpty || own != nil)
     }
 
     private func send() {
         sending = true
         var fields: JSON = ["text":words, "screen":draft.screen.isEmpty ? "Other" : draft.screen,
-                            "language":Locale.preferredLanguages.first ?? "en", "hidden":image != nil && hide, "contact":contact,
+                            "language":Locale.preferredLanguages.first ?? "en", "hidden":image != nil && hidden, "contact":contact,
                             "build":Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "",
                             "system":"\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)", "device":Feedback.device]
         var file: URL?

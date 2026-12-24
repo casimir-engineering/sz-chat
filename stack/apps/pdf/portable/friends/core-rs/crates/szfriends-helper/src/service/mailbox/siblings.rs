@@ -14,6 +14,11 @@ const UNREAD: Duration = Duration::from_secs(20);
 /// A host out of reach for longer: the message is no news any more.
 const KEEP: Duration = Duration::from_secs(60);
 const SCAN: i64 = 500;
+const GROUP: &str = "group:";
+
+fn newest_group_post(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row("SELECT coalesce(max(seq),0) FROM group_history", [], |r| r.get(0)).unwrap_or(0)
+}
 
 struct Arrived {
     at: Instant,
@@ -29,6 +34,8 @@ struct Arrived {
 pub(in crate::service) struct Siblings {
     /// The last row of `messages` looked at, and the store's version then.
     seen: Option<(i64, u64)>,
+    /// The last row of `group_history` looked at.
+    group: i64,
     waiting: VecDeque<Arrived>,
     asked: Option<Instant>,
     /// Asked for once, silently.
@@ -67,12 +74,14 @@ impl Siblings {
         let Some((last, scanned)) = self.seen else {
             let last = conn.query_row("SELECT coalesce(max(seq),0) FROM messages", [], |r| r.get(0)).unwrap_or(0);
             self.seen = Some((last, version));
+            self.group = newest_group_post(conn);
             return;
         };
         if scanned == version {
             return;
         }
         self.scan_requests(conn);
+        self.scan_groups(state);
         let me = state.devices.engine.device_key().to_vec();
         let found = conn
             .prepare(
@@ -105,6 +114,28 @@ impl Siblings {
             let read = "UPDATE friends SET unread_count=0 WHERE conversation_id=?1 AND unread_count>0";
             if state.store.connection().execute(read, [&chat]).is_ok_and(|n| n > 0) {
                 state.changed();
+            }
+        }
+    }
+
+    /// The same for groups' messages.
+    fn scan_groups(&mut self, state: &State) {
+        let conn = state.store.connection();
+        let last = std::mem::replace(&mut self.group, newest_group_post(conn));
+        if last == self.group {
+            return;
+        }
+        let me = state.devices.engine.device_key();
+        let live = "SELECT seq,gid FROM group_history h WHERE seq>?1 AND NOT EXISTS(SELECT 1 FROM delivery_summary d
+            WHERE d.thread='g:'||h.gid AND d.item='h'||h.seq AND d.route='mailbox') ORDER BY seq LIMIT ?2";
+        let live = conn.prepare(live).and_then(|mut q| {
+            q.query_map([last, SCAN], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(i64, String)>>>()
+        });
+        for (seq, gid) in live.unwrap_or_default() {
+            let Some((item, false)) = state.store.group_post_event(seq, &me) else { continue };
+            if state.store.group_post_waits(seq) {
+                let conversation = format!("{GROUP}{gid}");
+                self.waiting.push_back(Arrived { at: Instant::now(), seq, conversation, item, reached: HashSet::new() });
             }
         }
     }
@@ -195,8 +226,11 @@ impl Siblings {
 
 /// The devices that did not say they hold the message.
 fn lacking(state: &State, arrived: &Arrived, held: &[(&Key, Option<szfriends_core::store::sync_log::Vector>)]) -> Vec<Key> {
-    let origins = sync_history::origins_of_item(state.store.connection(), &arrived.item, &arrived.conversation)
-        .unwrap_or_default();
+    let origins = if arrived.conversation.starts_with(GROUP) {
+        state.store.group_post_origins(&arrived.item)
+    } else {
+        sync_history::origins_of_item(state.store.connection(), &arrived.item, &arrived.conversation).unwrap_or_default()
+    };
     held.iter()
         .filter(|(_, v)| !v.as_ref().is_some_and(|v| origins.iter().any(|(a, seq)| vector_covers(v, a, *seq))))
         .map(|(device, _)| **device)
@@ -206,6 +240,9 @@ fn lacking(state: &State, arrived: &Arrived, held: &[(&Key, Option<szfriends_cor
 /// The person read it on this device, has its chat in front of them, or muted it.
 fn read_here(state: &State, arrived: &Arrived) -> bool {
     let conn = state.store.connection();
+    if arrived.conversation.starts_with(GROUP) {
+        return !state.store.group_post_waits(arrived.seq) || state.notify_focused(&arrived.conversation);
+    }
     if let Some(settled) = crate::service::plugins::chats::is_settled(state, arrived.seq) {
         return settled;
     }

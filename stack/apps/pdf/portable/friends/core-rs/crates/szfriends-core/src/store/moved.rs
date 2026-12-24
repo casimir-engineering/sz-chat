@@ -31,6 +31,17 @@ fn id_at(text: &str, from: usize) -> Option<usize> {
     }
 }
 
+/// `text` with the folder of `place` in every path of the app's data folder.
+pub fn brought_along(mut text: String, place: &Path) -> String {
+    let Some(here) = place.to_str().and_then(|p| id_at(p, 0).map(|at| &p[at..at + ID])) else { return text };
+    let mut from = 0;
+    while let Some(at) = id_at(&text, from) {
+        text.replace_range(at..at + ID, here);
+        from = at + ID;
+    }
+    text
+}
+
 pub(super) fn follow(conn: &Connection, state_dir: &Path) -> Result<()> {
     let Some(here) = state_dir.to_str().and_then(|dir| id_at(dir, 0).map(|at| dir[at..at + ID].to_owned())) else {
         return Ok(());
@@ -58,11 +69,7 @@ pub(super) fn follow(conn: &Connection, state_dir: &Path) -> Result<()> {
         .query_map([FOLDER], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (key, value) in kept {
-        let (mut new, mut from) = (value.clone(), 0);
-        while let Some(at) = id_at(&new, from) {
-            new.replace_range(at..at + ID, &here);
-            from = at + ID;
-        }
+        let new = brought_along(value.clone(), state_dir);
         if new != value {
             tx.execute("UPDATE meta SET value=?2 WHERE key=?1", [key, new])?;
         }

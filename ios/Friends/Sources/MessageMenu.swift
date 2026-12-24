@@ -6,9 +6,10 @@ struct MessageMenu: View {
     let item: JSON
     let features: ChatFeatures
     let canWrite: Bool
+    let translating: Bool
     let act: (Action) -> Void
 
-    enum Action { case info, reply, forward, copy, copyLink(String), select, save, react(String), edit, recall, delete }
+    enum Action { case info, reply, forward, copy, copyTranslation(String), translate, copyLink(String), select, save, react(String), edit, recall, delete }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -34,6 +35,8 @@ struct MessageMenu: View {
             if canWrite && features.quote && !message.title.isEmpty { button("Reply","arrowshape.turn.up.left",.reply) }
             if ForwardBatch([item]) != nil { button("Forward","arrowshape.turn.up.right",.forward) }
             if !message.body.isEmpty || message.picture != nil { button("Copy","doc.on.doc",.copy) }
+            if let words = Translation.words(item) { button("Copy translation","character.bubble",.copyTranslation(words)) }
+            if translating && Translation.onRequest(item) { button("Translate","character.bubble",.translate) }
             if SharedCard(item)?.url != nil { button("Copy link","link",.copyLink(item.object("card").text("url"))) }
             if let path = message.path, PrivateMedia.directory(of:path) != nil {
                 if ["photo","video"].contains(message.media) { button("Save to Photos","square.and.arrow.down",.save) }
@@ -115,16 +118,21 @@ struct ChatMembersSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var query = ""
+    private var listed: Bool { ChatFeatures(core.chat,id:id).members }
 
     var body: some View {
         NavigationStack {
             List {
                 let people = members.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
                 let total = core.chat["member_count"] as? Int ?? 0
-                Section(core.chat.object("header").text("title")) {
-                    if total > 0 { Text(verbatim:"\(total.formatted()) members") }
-                }
-                Section("Members") {
+                if listed {
+                    Section(core.chat.object("header").text("title")) {
+                        if total > 0 { Text(verbatim:"\(total.formatted()) members") }
+                    }
+                } else { GroupFace(id:id,total:total) }
+                TranslateChat(id:id)
+                if !listed { MuteChat(id:id) }
+                if listed { Section("Members") {
                     PickSearch(query:$query,count:max(total,members.people.count))
                     if people.isEmpty && !query.isEmpty && !members.loading && !members.more { NothingFound() }
                     ForEach(people.indices,id:\.self) { index in
@@ -142,16 +150,61 @@ struct ChatMembersSheet: View {
                     if members.loading { ProgressView().frame(maxWidth:.infinity) }
                     else if members.failed { Button(words:"Try again") { members.load(id,core:core) } }
                     else if members.more { Button(words:"Load more people") { members.load(id,core:core) } }
-                }
+                } }
             }
-            .onAppear { if !members.loaded { members.load(id,core:core) } }
+            .onAppear { if listed && !members.loaded { members.load(id,core:core) } }
             .onChange(of:query) { _,_ in members.load(id,core:core,all:true) }
-            .screen("Group members",title:ScreenCover.own("Members"))
+            .screen(listed ? "Group members" : "Group info",title:listed ? ScreenCover.own("Members") : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(words:"Done") { dismiss() } }
         }
         .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
         .onChange(of:core.ready) { _, ready in if !ready { dismiss() } }
+    }
+}
+
+private struct GroupFace: View {
+    let id: String
+    let total: Int
+    @EnvironmentObject private var core: Friends
+
+    var body: some View {
+        let header = core.chat.object("header")
+        let avatar = [header.object("avatar"),
+                      core.list.rows("rows").first { $0.text("conversation_id") == id }?.object("avatar") ?? [:]].first { !$0.isEmpty }
+        Section {
+            VStack(spacing:10) {
+                PersonPicture(avatar:avatar ?? [:])
+                Text(verbatim:header.text("title")).font(.title2.bold()).multilineTextAlignment(.center)
+                if total > 0 { Text(verbatim:"\(total.formatted()) members").foregroundStyle(.secondary) }
+            }.frame(maxWidth:.infinity).padding(.vertical,8)
+        }
+    }
+}
+
+private struct MuteChat: View {
+    let id: String
+    @EnvironmentObject private var core: Friends
+    @State private var wanted: Bool?
+    @State private var failed = false
+
+    var body: some View {
+        let muted = core.chat.flag("muted")
+        Section {
+            Toggle(words:"Mute notifications",isOn:Binding(get:{ wanted ?? muted },set:change)).disabled(wanted != nil)
+                .onChange(of:muted) { _,_ in wanted = nil }
+        } footer: {
+            if failed { Words("Couldn’t change this. Try again.").foregroundStyle(.red) }
+        }
+    }
+
+    private func change(_ value: Bool) {
+        wanted = value
+        failed = false
+        core.call("set_muted",["conversation_id":id,"muted":value],showResultMessage:false,failure:{ _ in
+            wanted = nil
+            failed = true
+        }) { _ in if core.chat.flag("muted") == value { wanted = nil } }
     }
 }
 

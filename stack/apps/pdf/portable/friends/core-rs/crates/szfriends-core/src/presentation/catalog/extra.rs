@@ -187,6 +187,16 @@ pub(super) const JOIN: &[(&str, &str)] = &[
          received stay where they were saved. AI chat answers that quoted your conversations stay in Chats until you \
          delete them there.",
     ),
+    // Added to it when this profile is in groups. {groups} is their titles.
+    (
+        "join.offer.confirm.groups",
+        "You’ll no longer be in the groups you joined here. To join them with your existing profile, ask for a new \
+         invitation.",
+    ),
+    ("join.offer.confirm.groups.made.one", "The group you created, {groups}, ends for everyone in it."),
+    ("join.offer.confirm.groups.made.many", "The groups you created, {groups}, end for everyone in them."),
+    ("join.offer.confirm.groups.two", "{first} and {last}"),
+    ("join.offer.confirm.groups.more", "{first} and {count} more"),
     ("join.offer.confirm.button", "Delete and Continue"),
     // A phone or tablet (`files.share`) says "this device" where a computer says "this computer". Only the portable
     // core serves one.

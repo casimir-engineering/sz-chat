@@ -1,5 +1,6 @@
 //! Store and forward over the existing authenticated host connection.
 //! The live outbox stays authoritative. Reservation is not delivery.
+pub(super) mod address;
 mod content;
 mod quiet;
 pub(super) mod mesh;
@@ -115,7 +116,7 @@ const LIVE_ONLY: [&str; 9] = [
 
 /// The entries of a conversation the host may keep, newest first.
 fn for_mailbox(conn: &rusqlite::Connection, conversation: &str, through: f64) -> rusqlite::Result<Vec<String>> {
-    let live_only = szfriends_core::store::linked::carries(&LIVE_ONLY);
+    let live_only = szfriends_core::store::linked::says_sql(&LIVE_ONLY);
     conn.prepare(&format!(
         "SELECT o.entry_id FROM outbox o LEFT JOIN messages m
            ON o.kind=1 AND m.conversation_id=o.conversation_id AND m.item_id=o.item_id

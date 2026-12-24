@@ -77,7 +77,7 @@ struct LinkedDevices: View {
             }
             Section {
                 NavigationLink { Join() } label: { Label("Link a device", systemImage: "plus.circle").shown() }
-                if !identity.isEmpty {
+                if !core.ownID.isEmpty {
                     NavigationLink { MyFriendsQR() } label: { Label("My QR code", systemImage: "qrcode").shown() }
                 }
             } footer: {

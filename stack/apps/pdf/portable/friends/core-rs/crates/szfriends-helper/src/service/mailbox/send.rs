@@ -6,6 +6,8 @@ use szfriends_identity::Identity;
 
 pub(super) struct Upload {
     root: Key,
+    /// Whose mailbox takes it (address.rs); `root` for nearly everyone.
+    to: Key,
     pub(super) entry: OutboxEntry,
     pub(super) path: PathBuf,
     pub(super) begin: Value,
@@ -27,7 +29,7 @@ impl Upload {
             return None;
         }
         let p = state.store.person_with_conversation(&current.conversation_id).ok()??;
-        if !trusted(&p) || p.identity_key != Some(self.root) {
+        if !trusted(&p) || p.identity_key != Some(self.root) || address::of(&state.store, &p) != Some(self.to) {
             return None;
         }
         // Re-check local revocations after background encryption and on resume.
@@ -66,10 +68,10 @@ impl Upload {
     }
 }
 
-/// A member's device that would not know a change never gets one. Members have one device each.
+/// A member's device that would not know a change never gets one.
 pub(super) fn takes_group_event(store: &szfriends_core::store::Store, entry: &OutboxEntry, root: &Key) -> bool {
     !szfriends_core::store::groups::changes::is_change(entry.payload.as_deref())
-        || szfriends_core::store::linked::takes_group_changes(store.connection(), root)
+        || store.takes_group_changes(root)
 }
 
 impl Mailbox {
@@ -79,13 +81,18 @@ impl Mailbox {
         }
         let token = hex::encode(hex::decode(&entry.entry_id).ok()?);
         let path = self.dir.join(format!("out-{token}.bin"));
-        let mut upload = Upload { root, entry, path, begin: Value::Null };
+        let person = state.store.person_with_conversation(&entry.conversation_id).ok()??;
+        let to = address::of(&state.store, &person)?;
+        let mut upload = Upload { root, to, entry, path, begin: Value::Null };
         upload.active(state)?;
         let req = if let Ok(bytes) = fs::read(upload.path.with_extension("json")) {
             let begin: Value = serde_json::from_slice(&bytes).ok()?;
-            if key(&begin["recipient"])? != root || begin["type"] != "mailbox_begin" {
+            let recipient = key(&begin["recipient"])?;
+            if begin["type"] != "mailbox_begin" {
                 return None;
             }
+            // Begun for an address that is no longer theirs: `active` says so, and it is sealed again.
+            upload.to = recipient;
             upload.begin = begin.clone();
             if upload.active(state).is_none() {
                 upload.clear();
@@ -94,7 +101,7 @@ impl Mailbox {
             begin
         } else {
             // `partial`: a device that never gave a key does not keep the others from getting it (it syncs later).
-            json!({"type":"mailbox_keys","recipient":hex::encode(root),"partial":true})
+            json!({"type":"mailbox_keys","recipient":hex::encode(to),"partial":true})
         };
         self.outgoing = Some(upload);
         Some(req)
@@ -103,7 +110,7 @@ impl Mailbox {
     pub(super) fn prepare(&mut self, state: &mut State, reply: &Value) -> Option<()> {
         let up = self.outgoing.as_ref()?;
         up.active(state)?;
-        let root = up.root;
+        let (root, to) = (up.root, up.to);
         let mut expected = roster(&state.store, &root)?;
         // Only a newer host lets some of the devices be left out: those without a key, or that we do not know yet.
         let some = reply["partial"] == true;
@@ -154,7 +161,7 @@ impl Mailbox {
         std::thread::Builder::new()
             .name("friends-seal".into())
             .spawn(move || {
-                let result = source.seal(&sender, &root, keys, &path).map(|mut begin| {
+                let result = source.seal(&sender, &to, keys, &path).map(|mut begin| {
                     if some {
                         begin["partial"] = true.into();
                     }
@@ -181,7 +188,9 @@ impl Mailbox {
         }
         match error {
             "declined" => {
-                let _ = state.store.apply_outbox_event(&up.entry.entry_id, OutboxEvent::Refused);
+                if !state.group_refused(&up.entry.entry_id) {
+                    let _ = state.store.apply_outbox_event(&up.entry.entry_id, OutboxEvent::Refused);
+                }
                 up.clear();
                 state.changed();
             }
@@ -251,7 +260,7 @@ impl Mailbox {
         file.read_exact(&mut bytes).ok()?;
         let mut put = json!({"type":"mailbox_put","recipient":begin["recipient"],"id":begin["id"],"offset":offset,"data":STANDARD.encode(bytes)});
         // An older host leaves the mark alone.
-        if let Some(mark) = state.news_mark(entry, &up.root, &begin["id"]) {
+        if let Some(mark) = state.news_mark(entry, &up.to, &begin["id"]) {
             put["alert"] = mark.into();
         }
         self.front(put);

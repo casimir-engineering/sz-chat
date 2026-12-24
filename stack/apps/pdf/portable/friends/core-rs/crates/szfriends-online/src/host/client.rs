@@ -76,6 +76,8 @@ pub struct HostClient {
     pub(super) reserves: u32,
     /// When the ID the host would not reserve is asked for again.
     pub(super) reserve_at: f64,
+    /// Tries for an ID in a row that got none, across connections: each waits longer than the one before.
+    pub(super) reserve_waits: u32,
     /// Who this computer checks in for (reservation.rs); its records are filed under `person_key`.
     pub membership: Option<Membership>,
     pub(super) person_key: [u8; 32],
@@ -103,7 +105,7 @@ impl std::fmt::Debug for HostClient {
     }
 }
 
-fn jitter() -> f64 {
+pub(super) fn jitter() -> f64 {
     let mut bytes = [0u8; 4];
     szfriends_crypto::random_bytes(&mut bytes);
     f64::from(u32::from_be_bytes(bytes)) / 4_294_967_296.0
@@ -150,6 +152,7 @@ impl HostClient {
             collisions: 0,
             reserves: 0,
             reserve_at: f64::INFINITY,
+            reserve_waits: 0,
             membership: None,
             person_key,
             checked_in_for: None,

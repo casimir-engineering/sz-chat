@@ -191,11 +191,11 @@ group["messages"] = [
 let groupItems = GroupChat.snapshot(group)!.rows("items")
 precondition(groupItems[0].text("item_id") != groupItems[1].text("item_id"))
 group["state"] = "unavailable"
-group["unavailable_reason"] = "group_single_device"
+group["unavailable_reason"] = "group_needs_update"
 let unavailable = GroupChat.snapshot(group)!
 precondition(!unavailable.object("composer").flag("enabled"))
-precondition(unavailable.text("group_notice") == GroupChat.originalDeviceOnly)
-precondition(GroupChat.row(group)!.text("subtitle") == GroupChat.originalDeviceOnly)
+precondition(unavailable.text("group_notice") == GroupChat.pause("group_needs_update"))
+precondition(GroupChat.row(group)!.text("subtitle") == GroupChat.pause("group_needs_update"))
 precondition(GroupChat.reason("not_found") == nil)
 print("Group membership, identity and composer tests passed")
 

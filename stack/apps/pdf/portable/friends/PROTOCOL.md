@@ -359,7 +359,7 @@ composer on the reply already shows the sent message. Field types are in § Sche
 | `dismiss_banner` | `kind` | The person read the list's one-time notice (`id_changed`); it does not come back |
 | `start_visibility` | — | Visible to people nearby for 5 minutes; result `deadline`. Repeating does not extend a running deadline |
 | `stop_visibility` | — | Stop being visible now |
-| `search_messages` | `query`, `conversation_id?`, `limit?` | Local search of messages and transfer records: conversation search, and Cmd+K without `conversation_id`. No network |
+| `search_messages` | `query`, `conversation_id?`, `limit?`, `offset?` | Local search of messages and transfer records: conversation search, and Cmd+K without `conversation_id`. No network |
 | `assistant_open_scope` | `scope` | Open scoped chat access for one assistant request: `scope.kind` `conversations` with `scope.conversation_ids`, or `all` |
 | `assistant_search` | `scope_id`, `query`, `limit?` | Search within the scope; bounded excerpts |
 | `assistant_read` | `scope_id`, `message_id`, `before?`, `after?` | Messages around one message within the scope |
@@ -621,7 +621,8 @@ acceptance). There is no separate inbox; requests and offers are rows.
 - `footer` is the name friends see (`name` `null` until chosen, then `name_placeholder` shows), the ID line with
   Copy, and Add by ID, which opens the profile view. Copy copies `friends_id`, never `id_label`. `id_note` is
   `null`: a note while the ID was unreserved raised a question it could not answer, and a changed ID is the
-  `id_changed` banner.
+  `id_changed` banner. `id_ready` is `false` while a new profile's ID is not confirmed (§ `profile`, `setting_up`):
+  `id_label` then says so ("Setting up your ID…") without an ID, and there is nothing to copy. Absent means `true`.
 
 ### `nearby`
 
@@ -769,6 +770,10 @@ list row; views show the label under the ID line.
 The page behind Add by ID: the name field, the picture (the animal set and **Use your own picture…**), the
 Friends ID with Copy, its reservation state written for the person (`id.note`, `null` while unreserved: nothing
 needs saying until something happens to the ID), and the field to add someone by ID.
+In an app of its own `id.state` is `setting_up` from a new profile's first start until a Friends host has confirmed
+its ID, offline too: the host may give it another one. Views show `id.note` in place of the ID, and no Copy, no QR and
+nothing else that hands the ID out. `friends_id` stays filled for clients that keep things by it, here and in the
+footer; `links` is absent and `devices.add` `null` meanwhile. An ID from before this state existed never has it.
 `picture.animal_set` and `picture.selected_index` tell the view which bundled set to offer and which animal is
 selected; the view draws the set from its own copy. `id.qr_label` and `id.qr_payload` are `null` in M1, and views
 show no QR and no QR button while they are: nothing on a Mac or a phone can open the code yet, so it would invite
@@ -2088,6 +2093,7 @@ name: string|null
 name_placeholder: string
 id_label: string
 id_note: string|null         # null (older helpers sent a note while the ID was unreserved)
+id_ready?: bool              # false while a new profile's ID is being set up: never show or copy friends_id then
 friends_id: string
 add_label: string
 ```
@@ -2470,7 +2476,7 @@ data.picture.animal_set: integer
 data.picture.selected_index: integer|null
 data.id.label: string
 data.id.friends_id: string
-data.id.state: enum(unreserved,reserved,changed,unavailable)
+data.id.state: enum(unreserved,waiting,setting_up,reserved,changed,unavailable)
 data.id.note: string|null         # null while unreserved
 data.id.copy_label: string
 data.id.qr_label: string|null     # null in M1: nothing reads the QR yet
@@ -2824,6 +2830,7 @@ type: enum(stop_visibility)
 query: string
 conversation_id?: string|null
 limit?: integer
+offset?: integer
 ```
 
 ```schema intent.assistant_open_scope
@@ -3016,6 +3023,7 @@ result.deadline: string
 ```
 
 ```schema result.search_messages
+result.next_offset?: integer         # with include_groups, while more is true: the offset of the next page (a page may hold fewer than limit)
 result.results: array
 result.results[].conversation_id: string
 result.results[].message_id: string

@@ -37,12 +37,27 @@ pub enum AnswerAttestation {
     Refused,
 }
 
+/// How long a request stays on the air after a second answer to it was turned away.
+const HELD_ANSWER_ADVERTISED: f64 = 30.0;
+
 impl State {
-    /// The callback secrets to advertise now: requests nobody answered yet, each with today's secret and when it
+    /// A second key answered a request: it is turned away until we know whose it is, and finds us by the request's tags
+    /// a little longer.
+    pub(super) fn hold_answer(&mut self, token: &[u8], now: f64) {
+        let Ok(token) = <[u8; 16]>::try_from(token) else { return };
+        self.nearby.held_answers.retain(|_, until| *until > now);
+        self.nearby.held_answers.insert(token, now + HELD_ANSWER_ADVERTISED);
+        self.refresh_advertisement();
+    }
+
+    /// The callback secrets to advertise now: requests nobody answered yet and those of a held answer, each with today's secret and when it
     /// last went out. Only in memory: after a restart nothing is advertised until the next broadcast.
     pub(crate) fn advertised_callbacks(&self, now: f64) -> Vec<PendingCallback> {
         let mut callbacks = Vec::new();
-        for request in self.store.pending_id_requests(now) {
+        let held = self.nearby.held_answers.iter().filter(|(_, until)| **until > now);
+        let held = held.filter_map(|(token, _)| self.store.id_request_with_token(token, now));
+        let held: Vec<_> = held.filter(|r| r.answered_at.is_some()).collect();
+        for request in self.store.pending_id_requests(now).into_iter().chain(held) {
             let day = callback_day(request.created_at, now);
             let day_start = (request.created_at + day as f64 * CALLBACK_DAY_SECONDS).min(now);
             // A broadcast on an earlier day carried an earlier secret: today's tags wait for today's first one.
@@ -75,13 +90,28 @@ impl State {
         Some(self.with_invite_proof(frame, &request.conversation_id, h))
     }
 
+    fn chain_for_request(&self) -> Option<Vec<u8>> {
+        #[cfg(feature = "online")]
+        return self.chain_for_request_by_id();
+        #[cfg(not(feature = "online"))]
+        None
+    }
+
     /// The requester's NN session went live: the request goes, its callback tags go on the air for hours.
     pub(crate) fn send_request_by_id(&mut self, id: u64) {
         let Some(session) = self.sessions.map.get(&id) else { return };
         let (Some(token), Some(h)) = (session.meta.request_token, session.channel.handshake_hash().copied()) else {
             return self.close(id, CloseReason::Normal);
         };
-        let sent = self.request_by_id_frame(&token, &h).is_some_and(|frame| self.send_on(id, &frame));
+        // To the address in a connect code, as over the host: whose device asks, or they would keep this one as the
+        // person. Whoever else is nearby is not told what devices we have.
+        let named = session.meta.iroh_peer.is_some_and(|peer| self.is_known_source(&peer, &token));
+        let chain = if named { self.chain_for_request() } else { None };
+        let frame = self.request_by_id_frame(&token, &h).map(|frame| match chain {
+            Some(chain) => frame.with(tag::CHAIN, chain),
+            None => frame,
+        });
+        let sent = frame.is_some_and(|frame| self.send_on(id, &frame));
         if !sent {
             return self.close(id, CloseReason::Normal);
         }
@@ -171,7 +201,11 @@ impl State {
             }
             return;
         }
-        let mutual = existing.as_ref().is_some_and(|p| p.relation == Relation::OutgoingRequest);
+        let outgoing = existing.as_ref().filter(|p| p.relation == Relation::OutgoingRequest);
+        let mutual = outgoing.is_some_and(|p| self.asked_this_key(p, &key, now));
+        let unsure = outgoing.is_some() && !mutual;
+        // The ID we asked for: we can't say it is theirs.
+        let asked_for = outgoing.filter(|_| unsure).and_then(|p| self.id_asked_for(p, now));
         // Made through our friend link: accepted at once, as a request we had sent them would make it.
         let invited = !mutual && self.request_uses_live_invite(frame, h);
         let asked_before = existing.as_ref().is_some_and(|p| p.relation == Relation::IncomingRequest);
@@ -187,7 +221,9 @@ impl State {
         person.callback_token = token;
         person.callback_secret = callback;
         person.relation = if mutual || invited { Relation::Friend } else { Relation::IncomingRequest };
-        if !mutual && !asked_before {
+        if unsure {
+            person.unconfirmed_answer_id = asked_for;
+        } else if !mutual && !asked_before {
             person.comparison_code = None;
         }
         person.request_at = Some(now);
@@ -248,6 +284,24 @@ impl State {
         self.people_changed();
     }
 
+    /// Whether the request we sent this person asked for this very key: over their public entry, bound to the key, or
+    /// by an ID the host says is theirs. Else anyone nearby who heard an Add by ID may have answered it, and their own
+    /// request is one to accept, never a second yes (ADR 0004 Review amendments, 11).
+    pub(super) fn asked_this_key(&self, person: &Person, key: &[u8; 32], now: f64) -> bool {
+        let bound = || {
+            let request = self.store.id_request_of(&person.conversation_id, now);
+            request.is_some_and(|r| {
+                r.request_token == super::super::friend_links::mention_request_token(&r.callback_secret, key)
+            })
+        };
+        person.identity_key.as_ref() == Some(key)
+            && (person.request_found_nearby || person.friends_id_confirmed || bound())
+    }
+
+    pub(super) fn id_asked_for(&self, person: &Person, now: f64) -> Option<String> {
+        self.store.id_request_of(&person.conversation_id, now).map(|r| r.target_friends_id)
+    }
+
     /// The IK callback after Add by ID presenting our token: which conversation it belongs to, decided and recorded
     /// by the store in one transaction. An answer is confirmed when the request named its key (a mention or a friend
     /// link) or when it shows the host's attestation for the ID we asked for.
@@ -279,9 +333,14 @@ impl State {
                 return None;
             }
         };
+        let row = self.store.person_with_conversation(&conversation).ok().flatten();
+        let own_key = row.is_some_and(|p| p.identity_key == Some(key));
         if let AnswerAttestation::Attested { friends_id, encoded, day } = &said {
-            if let Err(error) = self.store.confirm_friends_id(&conversation, friends_id, encoded, day) {
-                crate::log!("could not record a confirmed Friends ID: {error}");
+            // The word names this key: one of a person's other devices says nothing about their ID.
+            if own_key {
+                if let Err(error) = self.store.confirm_friends_id(&conversation, friends_id, encoded, day) {
+                    crate::log!("could not record a confirmed Friends ID: {error}");
+                }
             }
         } else if !key_known {
             // A new key's row carries the ID we typed: our guess at who would answer, not theirs. Unconfirmed, it

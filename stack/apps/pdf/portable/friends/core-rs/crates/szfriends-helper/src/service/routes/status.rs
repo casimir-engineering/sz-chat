@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [41, 42];
+const SZCHAT_RELEASE: [u32; 2] = [44, 43];
 
 impl State {
     /// The STATUS each session brought since the last pass; the newest by `seq` is kept per session.
@@ -57,7 +57,18 @@ impl State {
         }
         if arrived {
             self.routes.events += 1;
+            self.schedule_group_devices(); // who takes part in groups with several devices (groups.rs)
         }
+    }
+
+    /// What friends said of their devices and groups in this session.
+    pub(in crate::service) fn said_group_devices(&self) -> Vec<(String, [u8; 8])> {
+        let said = |(id, status): (&u64, &Status)| {
+            let session = self.sessions.map.get(id)?;
+            let device = session.channel.remote_identity()?;
+            Some((session.conversation.clone()?, status.group_devices?)).filter(|_| !self.is_own_device(device))
+        };
+        self.routes.received.iter().filter_map(said).collect()
     }
 
     /// Friends protocol 3: the iroh endpoint a device said it has, in a session that authenticated it, goes to the
@@ -140,6 +151,7 @@ impl State {
         let remote = session.channel.remote_identity().copied();
         let own = remote.is_some_and(|r| self.is_own_device(&r));
         let mut status = self.routes.local.clone();
+        status.group_devices = self.routes.group_devices.1.filter(|_| !own);
         if self.clients.values().any(|c| c.audience.has("szchat.updates")) {
             status.szchat_release = Some(SZCHAT_RELEASE);
         }
@@ -220,6 +232,9 @@ impl State {
             return;
         }
         self.routes.status_checked_at = Some(now);
+        if self.routes.group_devices.0 != self.store.version() {
+            self.routes.group_devices = (self.store.version(), self.store.group_devices());
+        }
         for &id in &ids {
             let Some(mut status) = self.status_for(id) else {
                 // Nothing to say on it now: no change waits either, or its time, once past, would hold the loop awake.

@@ -39,6 +39,11 @@ for swift in Path("Sources").glob("*.swift"):
                       "UIPasteboard.general.string = text"):
             assert code.count(write) == 1
             code = code.replace(write, "")
+    if swift.name == "PastedPictures.swift":
+        # Whether there is a picture to paste, for the text menu. What is in it comes from the system after Paste.
+        look = "UIPasteboard.general.hasImages"
+        assert code.count(look) == 1
+        code = code.replace(look, "")
     # Sharing is only by the Share button of a photo or file.
     if swift.name not in ("Media.swift", "MessageMenu.swift"):
         assert "ShareLink(" not in code, swift

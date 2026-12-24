@@ -34,6 +34,8 @@ mod direct_wifi;
 mod facts;
 #[cfg(feature = "feedback")]
 mod feedback;
+#[cfg(feature = "translate")]
+mod translate;
 mod friend_links;
 mod calls;
 mod groups;
@@ -132,6 +134,7 @@ const CAPABILITIES: &[&str] = &[
     "calls.group.media",
     "groups",
     "groups.owner",
+    "groups.change",
     "groups.search",
     "mesh.relay",
     "chat.folders",
@@ -381,10 +384,10 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 impl Presentation for Service {
     fn welcome(&self, client: &ClientInfo) -> Value {
         let strings = Strings::new(audience(client, &self.capabilities));
-        #[cfg(feature = "feedback")]
         if !mesh::chat_app(&client.app_id) {
-            // Another app this phone's Friends serves never hears of it.
-            let others: Vec<&String> = self.capabilities.iter().filter(|c| *c != feedback::CAPABILITY).collect();
+            // Another app this phone's Friends serves never hears of these.
+            let own = ["feedback.v1", "translate.v1"];
+            let others: Vec<&String> = self.capabilities.iter().filter(|c| !own.contains(&c.as_str())).collect();
             return json!({"capabilities": others, "strings": strings.static_strings()});
         }
         json!({"capabilities": self.capabilities, "strings": strings.static_strings()})
@@ -458,6 +461,8 @@ pub(crate) struct State {
     connects: plugins::Connects,
     #[cfg(feature = "feedback")]
     feedback: feedback::Feedback,
+    #[cfg(feature = "translate")]
+    translate: translate::Translate,
     mesh: mesh::Relay,
     pub identity: Identity,
     pub store: Store,

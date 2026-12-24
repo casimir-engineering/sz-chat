@@ -112,9 +112,9 @@ fn an_answer_from_a_second_computer_moves_to_the_person_once_its_chain_names_it(
 }
 
 #[test]
-fn linking_a_group_member_freezes_only_groups_and_preserves_history() {
+fn a_member_whose_devices_do_not_all_take_groups_freezes_only_those() {
     use serde_json::json;
-    use szfriends_core::store::{groups::SINGLE_DEVICE, OutboxEvent};
+    use szfriends_core::store::{groups::NEEDS_UPDATE, OutboxEvent};
     use szfriends_core::wire::{tag, Frame, FrameType};
 
     let (chain, mac, laptop) = mei_chain();
@@ -145,24 +145,24 @@ fn linking_a_group_member_freezes_only_groups_and_preserves_history() {
     assert!(store.group_frame(&queued).is_ok());
 
     devices::merge_friend_chain(store.connection(), chain.encoded(), &mac.public_key()).unwrap();
-    let blocked = StoreError::Invalid(SINGLE_DEVICE);
-    assert!(matches!(store.create_group("Team", &people, "create-group-002"), Err(StoreError::Invalid(SINGLE_DEVICE))));
+    assert!(matches!(store.create_group("Team", &people, "create-group-002"), Err(StoreError::Invalid(NEEDS_UPDATE))));
     assert!(matches!(
         store.send_group_message(&gid, "no", "message-group-02"),
-        Err(StoreError::Invalid(SINGLE_DEVICE))
+        Err(StoreError::Invalid(NEEDS_UPDATE))
     ));
-    assert_eq!(store.receive_group(&mei, &laptop.public_key(), &event(2, "text")), Err(blocked));
-    assert!(store.receive_group(&bo, &bob.public_key(), &event(3, "text")).is_err());
+    // What somebody still sends is not lost.
+    store.receive_group(&mei, &laptop.public_key(), &event(2, "text")).unwrap();
+    store.receive_group(&bo, &bob.public_key(), &event(3, "text")).unwrap();
     assert!(store.group_frame(&queued).is_err());
     assert!(store.mark_mailbox_write(&queued.entry_id, true).is_err());
     let view = store.group_view(&gid, 50).unwrap();
     assert_eq!(view["state"], "unavailable");
-    assert_eq!(view["unavailable_reason"], SINGLE_DEVICE);
+    assert_eq!(view["unavailable_reason"], NEEDS_UPDATE);
     assert_eq!(view["can_send"], false);
-    assert_eq!(view["messages"].as_array().unwrap().len(), 1);
-    assert_eq!(view["messages"][0]["text"], "preserve");
-    assert_eq!(view["messages"][0]["state"], "queued");
-    assert_eq!(store.groups_view().unwrap()["groups"][0]["unavailable_reason"], SINGLE_DEVICE);
+    assert_eq!(view["messages"].as_array().unwrap().len(), 3);
+    let own = view["messages"].as_array().unwrap().iter().find(|m| m["text"] == "preserve").unwrap();
+    assert_eq!(own["state"], "queued");
+    assert_eq!(store.groups_view().unwrap()["groups"][0]["unavailable_reason"], NEEDS_UPDATE);
     // The restriction must never change ordinary one-to-one authorization.
     assert_eq!(store.person_with_identity_key(&laptop.public_key()).unwrap().unwrap().conversation_id, mei);
 
@@ -174,17 +174,17 @@ fn linking_a_group_member_freezes_only_groups_and_preserves_history() {
     friend(db, &bob);
     db.receive_group(&from, &ann.public_key(), &invitation).unwrap();
     devices::adopt_own_chain(db.connection(), &chain, &mac.public_key()).unwrap();
-    assert!(matches!(db.answer_group(&gid, true), Err(StoreError::Invalid(SINGLE_DEVICE))));
+    assert!(matches!(db.answer_group(&gid, true), Err(StoreError::Invalid(NEEDS_UPDATE))));
     assert!(db.pending_outbox(&from).unwrap().is_empty());
-    assert!(db.receive_group(&from, &ann.public_key(), &invitation).is_err());
+    db.receive_group(&from, &ann.public_key(), &invitation).unwrap();
 
-    // A linked secondary cannot create, even when every remote member is single-device.
+    // Nor can a device whose siblings do not all take groups create one.
     let mut secondary = Home::new("group-secondary");
     let db = secondary.store();
     db.record_identity(&laptop.public_key()).unwrap();
     devices::adopt_own_chain(db.connection(), &chain, &laptop.public_key()).unwrap();
     let friends = [friend(db, &ann).conversation_id, friend(db, &bob).conversation_id];
-    assert!(matches!(db.create_group("Team", &friends, "create-group-003"), Err(StoreError::Invalid(SINGLE_DEVICE))));
+    assert!(matches!(db.create_group("Team", &friends, "create-group-003"), Err(StoreError::Invalid(NEEDS_UPDATE))));
     assert_eq!(db.groups_view().unwrap()["groups"], json!([]));
 
     // Once just the original device remains, the original membership is valid again.

@@ -627,8 +627,9 @@ impl Route {
                     let targets =
                         s.store.receive_group_with_targets(&person.conversation_id, &source, &item.frame).ok()?;
                     s.record_group_path(before, Some(trace), &source);
-                    s.group_changed(targets);
+                    s.group_changed(targets.clone());
                     s.withdraw_group_notice(&item.frame);
+                    s.group_event_taken(&item.frame, &targets);
                     s.notify_new_group_post(before);
                 } else if receive::message(&mut s.store, &person, &item.frame, wire.clone())? {
                     s.record_path(&person.conversation_id, &wire, trace);

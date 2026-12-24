@@ -87,8 +87,13 @@ pub struct DevicesFacts {
     pub join_offered: bool,
     /// Joining is offered after Reset Friends: no other computer, but people in Friends it would lose.
     pub join_replaces: bool,
+    /// The groups this profile joined, and those it created, which end for everybody without it: their titles.
+    pub groups_joined: Vec<String>,
+    pub groups_made: Vec<String>,
     /// This profile's Friends ID: what another computer types to join it, and the ID joining here would replace.
     pub friends_id: Option<String>,
+    /// No host has confirmed that ID yet, and the profile is new (`IdState::SettingUp`).
+    pub id_setting_up: bool,
     /// The You conversation while its row shows, and its newest item.
     pub you: Option<PersonFacts>,
     pub you_preview: Option<ItemFacts>,

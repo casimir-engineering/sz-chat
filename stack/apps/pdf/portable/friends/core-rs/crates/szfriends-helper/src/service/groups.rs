@@ -2,12 +2,13 @@
 //! per-friend outbox. Large distributions materialize that outbox a page at a time.
 use super::{intents::Answer, Input, State};
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use szfriends_core::{
     intents::IntentError,
     store::changes::What,
-    store::{OutboxEvent, OutboxKind, StoreError},
+    store::groups::{LATER, NEEDS_UPDATE},
+    store::{OutboxEvent, OutboxKind, OutboxState, StoreError},
     wire::{tag, Frame, FrameType, Pattern},
 };
 
@@ -15,9 +16,7 @@ fn error(e: StoreError) -> IntentError {
     IntentError::new(match e {
         StoreError::NotFound => "not_found",
         StoreError::Stale => "stale",
-        StoreError::Invalid(szfriends_core::store::groups::SINGLE_DEVICE) => {
-            szfriends_core::store::groups::SINGLE_DEVICE
-        }
+        StoreError::Invalid(NEEDS_UPDATE) => NEEDS_UPDATE,
         StoreError::Invalid(_) | StoreError::Constraint | StoreError::IdentityMismatch => "not_allowed",
         _ => "internal",
     })
@@ -34,7 +33,17 @@ pub(super) struct Delivery {
     needs_refresh: bool,
     needs_discovery: bool,
     refreshed: Option<Instant>,
+    /// Refused by a member's device, by outbox entry: when it goes again, and how often it was refused.
+    later: HashMap<String, (Instant, u32)>,
+    /// The next of those to look at.
+    later_due: Option<Instant>,
 }
+
+/// It may only have come before they heard of a device or a member: soon again, then less and less often.
+const AGAIN: Duration = Duration::from_secs(20);
+const AGAIN_SLOWEST: u32 = 8;
+/// Some three days of refusals.
+const AGAIN_MOST: u32 = 60;
 
 pub(super) fn owner_frame(frame: &Frame) -> bool {
     frame
@@ -88,13 +97,120 @@ impl State {
     }
 
     pub(super) fn group_wakeup(&self) -> Option<Duration> {
-        self.group_delivery.distribution_due.map(|at| at.saturating_duration_since(Instant::now()))
+        let due = [self.group_delivery.distribution_due, self.group_delivery.later_due].into_iter().flatten().min();
+        due.map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Refused entries whose time came go to whoever is connected; the others go when they connect.
+    fn send_refused_again(&mut self) {
+        let now = Instant::now();
+        if self.group_delivery.later_due.is_none_or(|due| due > now) {
+            return;
+        }
+        let later = std::mem::take(&mut self.group_delivery.later);
+        let mut links = HashSet::new();
+        for (id, (at, times)) in later {
+            let waits = self.store.outbox_entry(&id).ok().flatten().filter(|e| e.state == OutboxState::Queued);
+            let Some(entry) = waits else { continue };
+            links.extend(self.sessions.live_for(&entry.conversation_id).filter(|_| at <= now));
+            self.group_delivery.later.insert(id, (at, times));
+        }
+        self.group_delivery.later_due = self.group_delivery.later.values().map(|l| l.0).filter(|at| *at > now).min();
+        links.into_iter().for_each(|id| self.queue_group_link(id));
+    }
+    pub(super) fn group_waits(&self, entry: &str) -> bool {
+        self.group_delivery.later.get(entry).is_some_and(|(at, _)| *at > Instant::now())
+    }
+    /// A member's device said no to `entry`. False: it has none to send again.
+    pub(super) fn group_refused(&mut self, entry: &str) -> bool {
+        let times = self.group_delivery.later.remove(entry).map_or(0, |(_, times)| times + 1);
+        if times > AGAIN_MOST {
+            let _ = self.store.apply_outbox_event(entry, OutboxEvent::Refused);
+            self.changed();
+            return true;
+        }
+        let Ok(Some(again)) = self.store.group_event_again(entry) else { return false };
+        let at = Instant::now() + AGAIN * (1 << times.min(AGAIN_SLOWEST));
+        self.group_delivery.later.insert(again, (at, times));
+        self.group_delivery.later_due = Some(self.group_delivery.later_due.map_or(at, |due| due.min(at)));
+        self.changed();
+        true
+    }
+    /// Somebody's devices, or what they take, changed: what was refused before that goes at once, to `one` or to all.
+    fn group_refusals_over(&mut self, one: Option<&str>) {
+        let now = Instant::now();
+        let to = |id: &str| self.store.outbox_entry(id).ok().flatten().map(|e| e.conversation_id);
+        let which: Vec<String> =
+            self.group_delivery.later.keys().filter(|id| one.is_none() || to(id).as_deref() == one).cloned().collect();
+        for id in which {
+            self.group_delivery.later.insert(id, (now, 0));
+            self.group_delivery.later_due = Some(now);
+        }
+    }
+
+    /// Who takes part in groups with several devices: what friends said, and what this person tells the others.
+    pub(super) fn group_devices_pass(&mut self) {
+        self.group_pictures_pass();
+        let mut targets = Vec::new();
+        let mut news = false;
+        for (conversation, devices) in self.said_group_devices() {
+            if self.store.friend_group_devices(&conversation, devices).unwrap_or(false) {
+                news = true;
+                targets.extend(self.store.tell_group_devices(Some(&conversation)).unwrap_or_default());
+            }
+        }
+        targets.extend(self.store.tell_group_devices(None).unwrap_or_default());
+        if news {
+            targets.extend(self.store.tell_group_changes().unwrap_or_default());
+        }
+        if news || !targets.is_empty() {
+            self.group_refusals_over(None);
+            self.group_changed(targets);
+        }
+    }
+    /// The creator of a group changes its title or picture.
+    pub(super) fn set_group(&mut self, gid: &str, title: Option<String>, picture: Option<Value>) -> Answer {
+        let picture = match picture {
+            None => None,
+            Some(choice) => {
+                let read = |path: String| std::fs::read(path).map_err(|_| IntentError::new("internal"));
+                Some(self.chosen_photo(&choice)?.and_then(|p| p.path).map(read).transpose()?)
+            }
+        };
+        let picture = picture.as_ref().map(|p| p.as_deref());
+        let targets = self.store.change_group(gid, title.as_deref(), picture).map_err(error)?;
+        self.pump_sync();
+        self.group_changed(targets);
+        Ok(json!({}))
+    }
+    /// Pictures of groups that came: shown once drawn anew here.
+    pub(super) fn group_pictures_pass(&mut self) {
+        for new in self.store.new_group_pictures().unwrap_or_default() {
+            let read = |p: szfriends_core::store::sync_records::Picture| std::fs::read(p.path?).ok();
+            let jpeg = if new.jpeg.is_empty() { Some(vec![]) } else { self.photo_received(&new.jpeg).and_then(read) };
+            let _ = self.store.keep_group_picture(&new, jpeg.as_deref());
+            self.changed();
+        }
+    }
+    /// A friend's devices changed, as they said in a group event.
+    /// `changed`: whose list is another now.
+    pub(super) fn group_event_taken(&mut self, frame: &Frame, changed: &[String]) {
+        let event = frame.get(tag::GROUP).and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+        match event.as_ref().and_then(|event| event[1].as_str()) {
+            Some("chain") if !changed.is_empty() => {
+                self.people_changed();
+                changed.iter().for_each(|one| self.group_refusals_over(Some(one)));
+            }
+            Some("picture") => self.group_pictures_pass(),
+            _ => {}
+        }
     }
 
     /// One SQLite page per deadline, even under continuous IPC or link traffic.
     /// A restart only needs to re-arm this timer. The checkpoint itself is durable.
     pub(super) fn pump_groups_if_due(&mut self) {
-        if self.group_wakeup() != Some(Duration::ZERO) {
+        self.send_refused_again();
+        if self.group_delivery.distribution_due.is_none_or(|at| at > Instant::now()) {
             return;
         }
         self.group_delivery.distribution_due = None;
@@ -235,12 +351,16 @@ impl State {
                 } else {
                     self.send_ack(id, wire);
                 }
-                self.group_changed(targets);
+                self.group_changed(targets.clone());
                 self.withdraw_group_notice(frame);
+                self.group_event_taken(frame, &targets);
                 if let Some(seq) = cursor {
                     self.notify_new_group_post(seq);
                 }
             }
+            // On its way from another of the person's devices. An earlier app would give up after a refusal: without
+            // an answer it sends again in the next session.
+            Err(StoreError::Invalid(LATER)) if !self.store.sends_groups_again(conversation) => {}
             Err(StoreError::Invalid(_)) => {
                 // Generic refusal without disclosing which identity failed a membership check.
                 self.send_on(id, &Frame::new(FrameType::Ack).with(tag::ID, wire).with(tag::GROUP, [0]));
@@ -301,12 +421,13 @@ impl State {
         if entry.kind != OutboxKind::Group || entry.conversation_id != conversation {
             return;
         }
-        if self.store.apply_outbox_event_from(&token, OutboxEvent::Refused, conversation).is_ok() {
-            s.expecting.remove(wire);
-            s.receipts.remove(wire);
-            s.in_flight.remove(&token);
-            self.deliver_more(id);
+        s.expecting.remove(wire);
+        s.receipts.remove(wire);
+        s.in_flight.remove(&token);
+        if !self.group_refused(&token) {
+            let _ = self.store.apply_outbox_event_from(&token, OutboxEvent::Refused, conversation);
             self.changed();
         }
+        self.deliver_more(id);
     }
 }

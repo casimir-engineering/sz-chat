@@ -109,6 +109,8 @@ pub struct Nearby {
     pub by_id_senders: HashMap<[u8; 32], f64>,
     /// When REQUEST_BY_ID last went to a device, by token: its callback tags are on the air for hours after.
     pub callback_broadcasts: HashMap<[u8; 16], f64>,
+    /// Requests by ID whose second answer was turned away for now, by token: advertised until then (by_id.rs).
+    pub held_answers: HashMap<[u8; 16], f64>,
     /// Staggered dials not started yet (due, plan), and dials waiting for their stream.
     pub staged: Vec<(f64, DialPlan)>,
     pub dials: HashMap<u64, DialPlan>,
@@ -160,6 +162,7 @@ impl Nearby {
             trace: trace::Trace::default(),
             by_id_senders: HashMap::new(),
             callback_broadcasts: HashMap::new(),
+            held_answers: HashMap::new(),
             staged: Vec::new(),
             held_logged: HashSet::new(),
             dials: HashMap::new(),
@@ -455,7 +458,9 @@ impl State {
         // Our other devices find this one by a tag only they can match; it takes the first callback slot.
         let mut callbacks: Vec<Tag> = self.own_device_tag(now).into_iter().collect();
         callbacks.extend(szfriends_core::nearby::callbacks::tags_to_advertise(&pending, now));
-        self.nearby.callback_refresh_at = szfriends_core::nearby::callbacks::next_change(&pending, now);
+        let held = self.nearby.held_answers.values().copied().filter(|until| *until > now);
+        let next = szfriends_core::nearby::callbacks::next_change(&pending, now);
+        self.nearby.callback_refresh_at = held.chain(next).min_by(f64::total_cmp);
         let rotation = tag.map_or_else(|| window(now).to_be_bytes().to_vec(), |t| t.to_vec());
         let slots = self.nearby.slots.slots(&callbacks, &rotation);
         let public = self.nearby.visibility.is_visible(Instant::now()) && self.nearby.listening();
@@ -488,6 +493,7 @@ impl State {
     /// Relations, secrets or Add by ID requests changed: tags, advertisement, sessions, dials and whom online may
     /// reach follow.
     pub fn people_changed(&mut self) {
+        crate::service::mailbox::address::forget_left(&self.store);
         self.rebuild_matcher();
         self.refresh_advertisement();
         self.close_links_people_left();

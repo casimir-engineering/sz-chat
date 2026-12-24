@@ -179,7 +179,13 @@ pub fn merge_friend_chain(conn: &Connection, data: &[u8], root: &[u8; 32]) -> Re
         return Ok(ChainMerge::Unchanged);
     }
     let chain = DeviceChain::decode(data, Some(root)).map_err(chain_error)?;
-    merge_into(conn, &chain, "WHERE root_pk = ?1", Some(root), false)
+    atomically(conn, |conn| {
+        let merged = merge_into(conn, &chain, "WHERE root_pk = ?1", Some(root), false)?;
+        if merged == ChainMerge::Changed {
+            super::groups::own::friend_chain(conn, root)?;
+        }
+        Ok(merged)
+    })
 }
 
 /// Our Add by ID answered by a device other than its person's first: the row the answer made names that device until
@@ -205,7 +211,8 @@ pub fn rekey_conversation(conn: &Connection, conversation: &str, device: &[u8; 3
             "UPDATE friends SET identity_pk = ?1, static_pk = ?2 WHERE conversation_id = ?3",
             params![root.to_vec(), first.to_vec(), conversation],
         )?;
-        merge_into(conn, chain, "WHERE root_pk = ?1", Some(&root), false).map(|_| ())
+        merge_into(conn, chain, "WHERE root_pk = ?1", Some(&root), false)?;
+        super::groups::own::friend_chain(conn, &root)
     })
 }
 

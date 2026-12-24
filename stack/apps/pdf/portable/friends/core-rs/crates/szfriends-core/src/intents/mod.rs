@@ -123,6 +123,12 @@ pub enum Intent {
         group_id: String,
         accept: bool,
     },
+    /// What its creator changes about a group; `picture` as `set_picture` takes it, or `{"kind":"none"}`.
+    ChangeGroup {
+        group_id: String,
+        title: Option<String>,
+        picture: Option<Value>,
+    },
     SendGroupMessage {
         group_id: String,
         text: String,
@@ -528,7 +534,7 @@ pub fn parse(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
         "stop_visibility" => Intent::StopVisibility,
         "subscribe" | "unsubscribe" | "set_filter" | "open_conversation" | "load_earlier" | "search_messages"
         | "delete_history" | "reset_friends" => content::parse_reading(kind, frame, state)?,
-        "create_group" | "accept_group" | "decline_group" | "send_group_message" | "group_members" => {
+        "create_group" | "accept_group" | "decline_group" | "send_group_message" | "change_group" | "group_members" => {
             content::parse_group(kind, frame)?
         }
         "send_message" | "send_files" => content::parse_sending(kind, frame, state)?,

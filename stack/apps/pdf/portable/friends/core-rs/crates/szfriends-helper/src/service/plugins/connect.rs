@@ -6,7 +6,7 @@ use crate::nearby::quic::PeerAddr;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use szfriends_core::presentation::mentions::{key_from_string, key_string};
-use szfriends_core::store::{OutboxEvent, OutboxKind, Relation, Store};
+use szfriends_core::store::{sync_history, OutboxEvent, OutboxKind, Relation, Store};
 use szfriends_core::sync::read_marker;
 use szfriends_identity::friends_id::WordList;
 
@@ -195,15 +195,30 @@ fn read_elsewhere(c: &Connection) -> Result<()> {
         .map_err(internal)?;
     for peer in peers {
         let Some((at, item)) = read_marker(c, &peer) else { continue };
-        c.execute(
-            "UPDATE szp_items SET seen=1 WHERE seen=0 AND app IN(SELECT app FROM szp_apps WHERE peer=?1)
-            AND EXISTS(SELECT 1 FROM messages m WHERE m.seq=szp_items.seq
-            AND (m.received_at<?2 OR (m.received_at=?2 AND m.item_id<=?3)))",
-            params![peer, at, item],
-        )
-        .map_err(internal)?;
+        read_until(c, &peer, at, &item)?;
     }
     Ok(())
+}
+
+fn read_until(c: &Connection, peer: &str, at: f64, item: &str) -> Result<()> {
+    c.execute(
+        "UPDATE szp_items SET seen=1 WHERE seen=0 AND app IN(SELECT app FROM szp_apps WHERE peer=?1)
+        AND EXISTS(SELECT 1 FROM messages m WHERE m.seq=szp_items.seq
+        AND (m.received_at<?2 OR (m.received_at=?2 AND m.item_id<=?3)))",
+        params![peer, at, item],
+    )
+    .map(drop)
+    .map_err(internal)
+}
+
+/// What the person read in the contact's own chat, before its app was linked, is read in the app's chats as well: the
+/// person's other devices hear of it as read, and must not take marks away later.
+pub(super) fn read_before(c: &Connection, peer: &str) -> Result<()> {
+    let unread: i64 = c
+        .query_row("SELECT unread_count FROM friends WHERE conversation_id=?1", [peer], |r| r.get(0))
+        .map_err(internal)?;
+    let read = sync_history::incoming_item(c, peer, unread.max(0) as u64).map_err(internal)?;
+    read.map_or(Ok(()), |item| read_until(c, peer, item.received_at, &item.item_id))
 }
 
 /// The conversation with the source, once it is a friend.

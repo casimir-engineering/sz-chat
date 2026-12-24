@@ -114,16 +114,80 @@ const RECORDS: [&str; 9] = [
 /// Whether a message never counts as unread and never notifies: imports, the person's own messages from the other
 /// app, corrections, conversation records and reply results.
 pub fn is_quiet(body: &str) -> bool {
-    body.find(MARKER).is_some_and(|at| QUIET.iter().any(|field| body[at..].contains(field)))
+    says(body, &QUIET)
 }
 
 /// Whether a sleeping device is worth waking for it: a message, or someone who asks to become a contact.
 pub fn is_news(body: &str) -> bool {
-    let asks = |at: usize| ["\"kind\":\"request\"", "\"state\":\"waiting\""].iter().all(|f| body[at..].contains(f));
-    !is_quiet(body) || body.find(MARKER).is_some_and(asks)
+    !is_quiet(body) || (says(body, &["\"kind\":\"request\""]) && says(body, &["\"state\":\"waiting\""]))
 }
 
-/// SQL over `messages.body`: the text after the marker holds one of `fields`.
+/// Whether the line that ends `body` is an app's and has one of `fields` itself: what a card in it or the words of a
+/// person say doesn't count.
+fn says(body: &str, fields: &[&str]) -> bool {
+    let Some(own) = body.rfind(MARKER).and_then(|at| own_fields(body[at + MARKER.len() - 1..].trim_end())) else {
+        return false;
+    };
+    let written = |(key, value): &(&str, &str)| {
+        fields.iter().any(|f| f.strip_prefix(key).and_then(|rest| rest.strip_prefix(':')) == Some(value))
+    };
+    own.iter().any(|(key, _)| *key == "\"source\"") && own.iter().any(written)
+}
+
+/// The fields of the JSON object `raw` as they are written, without those inside them. `None` when it isn't one object.
+fn own_fields(raw: &str) -> Option<Vec<(&str, &str)>> {
+    let (mut own, mut key, mut start, mut depth) = (Vec::new(), None, 0, 0usize);
+    let (mut quoted, mut escaped) = (false, false);
+    for (at, byte) in raw.bytes().enumerate() {
+        if quoted {
+            (quoted, escaped) = (escaped || byte != b'"', !escaped && byte == b'\\');
+            continue;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth == 1 {
+                    start = at + 1;
+                }
+            }
+            b':' if depth == 1 && key.is_none() => {
+                key = Some(raw[start..at].trim());
+                start = at + 1;
+            }
+            b',' | b'}' if depth == 1 => {
+                if let Some(key) = key.take() {
+                    own.push((key, raw[start..at].trim()));
+                }
+                start = at + 1;
+                if byte == b'}' {
+                    return (start == raw.len()).then_some(own);
+                }
+            }
+            b'}' | b']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Lets SQL ask what [`says`] does: `linked_says(body, 'field field')`.
+pub(super) fn teach(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("linked_says", 2, flags, |ctx| {
+        let (body, fields) = (ctx.get_raw(0).as_str_or_null()?, ctx.get_raw(1).as_str()?);
+        Ok(body.is_some_and(|body| says(body, &fields.split(' ').collect::<Vec<_>>())))
+    })
+}
+
+/// [`says`] as SQL over `messages.body`.
+pub fn says_sql(fields: &[&str]) -> String {
+    format!("(instr(coalesce(body,''),char(10)||'SZP2 {{')>0 AND linked_says(body,'{}'))", fields.join(" "))
+}
+
+/// SQL over `messages.body`: the text after the marker holds one of `fields` somewhere. For reading again what may
+/// matter; [`says_sql`] decides what a message is.
 pub fn carries(fields: &[&str]) -> String {
     let marker = "instr(coalesce(body,''),char(10)||'SZP2 {')";
     let any: Vec<String> = fields.iter().map(|f| format!("instr(substr(body,{marker}),'{f}')>0")).collect();
@@ -132,7 +196,7 @@ pub fn carries(fields: &[&str]) -> String {
 
 /// [`is_quiet`] as SQL over `messages.body`.
 pub fn quiet_sql() -> String {
-    carries(&QUIET)
+    says_sql(&QUIET)
 }
 
 /// SQL over a row of `messages`: never a bubble or a preview. The source reads what it sends and receives while
@@ -140,9 +204,9 @@ pub fn quiet_sql() -> String {
 pub fn hidden_sql() -> String {
     format!(
         "({} OR (direction=1 AND {}) OR (direction=0 AND {}))",
-        carries(&RECORDS),
-        carries(&["\"kind\":\"pair\""]),
-        carries(&["\"kind\":\"refused\""])
+        says_sql(&RECORDS),
+        says_sql(&["\"kind\":\"pair\""]),
+        says_sql(&["\"kind\":\"refused\""])
     )
 }
 

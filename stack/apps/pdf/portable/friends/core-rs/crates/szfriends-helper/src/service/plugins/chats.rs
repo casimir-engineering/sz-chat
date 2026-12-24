@@ -276,7 +276,9 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
             more.insert("sticker".into(), json!(true));
         }
         more.insert("duration_ms".into(), file["duration_ms"].clone());
-        let caption = if file["caption"] == false { "" } else { row.body.as_str() };
+        // An update in words alone leaves out that they are only the name of its kind; a sticker's are never a caption.
+        let named = file["caption"] == false || file["sticker"] == true && row.body.trim() == "Sticker";
+        let caption = if named { "" } else { row.body.as_str() };
         more.insert("caption".into(), if caption.is_empty() { Value::Null } else { json!(caption) });
     }
     if extra["quote"].is_object() {
@@ -1413,6 +1415,11 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>) -> Answ
     Ok(json!({}))
 }
 
+/// Whether chats of a linked app are here to search.
+pub(in crate::service) fn any_linked(state: &State) -> bool {
+    linked_apps(state, None).is_ok_and(|apps| !apps.is_empty())
+}
+
 /// Messages of the linked apps that match, newest first: in one chat, in one app, or in all.
 pub(in crate::service) fn search_all(state: &mut State, client: u64, req: &Value) -> Answer {
     sync(state.store.connection())?;
@@ -1525,7 +1532,13 @@ pub(in crate::service) fn taken_back(state: &State, peer: &str, body: &str) -> O
         return None;
     }
     let (app, thread) = (app_id(peer, v["source"].as_str()?), v["thread_id"].as_str()?);
-    let (item, ..) = message_of(state, &app, thread, v["event_id"].as_str()?)?;
+    let event = v["event_id"].as_str()?;
+    let removed = || -> Option<String> {
+        let sql = "SELECT m.item_id FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE i.app=?1 AND i.thread=?2 AND i.event=?3
+            AND i.outgoing=0 AND i.kind=?4";
+        state.store.connection().query_row(sql, params![app, thread, event, GONE], |r| r.get(0)).ok()
+    };
+    let item = message_of(state, &app, thread, event).map(|(item, ..)| item).or_else(removed)?;
     Some((format!("{REF}{app}:{thread}"), item))
 }
 

@@ -5,9 +5,12 @@ extension Friends {
     func refreshFolders() {
         let account = folderAccount
         guard ready, supportsFolders, !account.isEmpty else { return }
-        call("chat_folders", [:], showResultMessage:false, failure:{ _ in }) { response in
-            guard self.folderAccount == account, let book = FolderBook(response),
-                  book.revision >= self.folderBook?.revision ?? 0 else { return }
+        call("chat_folders", [:], showResultMessage:false, failure:{ _ in
+            if self.folderAccount == account { self.foldersFailed = true }
+        }) { response in
+            guard self.folderAccount == account else { return }
+            guard let book = FolderBook(response) else { self.foldersFailed = true; return }
+            guard book.revision >= self.folderBook?.revision ?? 0 else { return }
             self.folderBook = book
         }
     }
@@ -108,27 +111,57 @@ struct AppTabs: View {
     }
 }
 
-/// The person's own folders, above the chats.
-struct FolderRows: View {
-    @EnvironmentObject private var core: Friends
-    let query: String
-    let rows: [JSON]
-    var body: some View {
-        let folders = (core.folderBook?.folders ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-        ForEach(folders) { folder in
-            NavigationLink(value:ChatDestination(folder:folder.id)) {
-                HStack(spacing:12) {
-                    FolderIcon(folder:folder,size:52)
-                    Text(verbatim:folder.name).font(.headline).lineLimit(1)
-                    Spacer()
-                    UnreadBadge(count:unread(folder))
-                }
-            }.listRowBackground(Color.clear)
-        }
+/// A folder in the main list stands for its chats, which show nowhere else in it.
+struct FolderRow: View {
+    let folder: ChatFolder
+    /// Those that aren’t archived.
+    let chats: [JSON]
+
+    static func time(_ row: JSON) -> Int { (row["timestamp_ms"] as? NSNumber)?.intValue ?? 0 }
+    static func newest(_ chats: [JSON]) -> JSON? {
+        chats.max { time($0) < time($1) }.flatMap { time($0) > 0 ? $0 : nil }
     }
-    private func unread(_ folder: ChatFolder) -> Int {
-        rows.filter { folder.ids.contains($0.text("conversation_id")) && !$0.flag("muted") }
-            .reduce(0) { $0 + (($1["unread_count"] as? Int) ?? ($1.flag("unread") ? 1 : 0)) }
+    /// The chat’s name and its newest message, which may name the same person already.
+    private static func preview(_ row: JSON) -> Text {
+        let title = row.text("title"), text = row.text("subtitle")
+        if text.hasPrefix(title + " ") { return Text(verbatim:text).foregroundStyle(.secondary) }
+        var said = text
+        if let end = text.range(of:": "), end.lowerBound > text.startIndex {
+            let name = text[..<end.lowerBound]
+            if title == name || title.hasPrefix(name + " ") { said = String(text[end.upperBound...]) }
+        }
+        return Text(verbatim:title).foregroundStyle(.primary) + Text(verbatim:": " + said).foregroundStyle(.secondary)
+    }
+    private static func unread(_ chats: [JSON]) -> Int {
+        chats.reduce(0) { $0 + (($1["unread_count"] as? Int).flatMap { $0 > 0 ? $0 : nil } ?? ($1.flag("unread") ? 1 : 0)) }
+    }
+
+    var body: some View {
+        let newest = Self.newest(chats)
+        let unread = Self.unread(chats.filter { !$0.flag("muted") })
+        NavigationLink(value:ChatDestination(folder:folder.id)) {
+            HStack(spacing:12) {
+                FolderIcon(folder:folder,size:52)
+                VStack(alignment:.leading,spacing:4) {
+                    HStack {
+                        Text(verbatim:folder.name).font(.headline).lineLimit(1)
+                        Spacer()
+                        Text(verbatim:newest?.text("time_label") ?? "").shown().font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        if let newest {
+                            Self.preview(newest)
+                                .font(.subheadline).lineLimit(2)
+                        }
+                        Spacer()
+                        if chats.contains(where:{ $0.flag("mentioned") }) {
+                            Image(systemName:"at").shown().font(.subheadline.bold()).foregroundStyle(.tint).accessibilityLabel("You were mentioned")
+                        }
+                        UnreadBadge(count:unread > 0 ? unread : Self.unread(chats),quiet:unread == 0)
+                    }
+                }
+            }
+        }.listRowBackground(Color.clear)
     }
 }
 
@@ -197,7 +230,11 @@ struct FolderManager: View {
                 core.updateFolders(book, actions:[["op":"delete","folder_id":folder.id]]) { problem = $0 }
             }
             Button("Cancel",role:.cancel) {}
-        } message: { _ in Text("Your chats will stay in place.") }
+        } message: { folder in
+            // An app’s chats were never in the main list.
+            Text(folder.ids.allSatisfy(LinkedChat.isRef) ? "Its chats stay."
+                : "Its chats stay. They show in the main list again, unless they’re in another folder.")
+        }
     }
 }
 
@@ -230,6 +267,7 @@ struct MoreChats: View {
 struct ChatSelectionRows: View {
     let choices: [ChatChoice]
     @Binding var selected: Set<String>
+    var note: StaticString?
     @EnvironmentObject private var core: Friends
     @State private var query = ""
     var body: some View {
@@ -259,6 +297,7 @@ struct ChatSelectionRows: View {
             }
             if matches.isEmpty && !query.isEmpty { NothingFound() }
         } header: { Text("Chats · \(selected.filter(core.shows).count) selected") }
+        footer: { if let note { Words(note) } }
     }
 }
 
@@ -370,7 +409,8 @@ struct FolderEditor: View {
                     else if !name.isEmpty && ChatFolder.title(name) == nil { Words("Use 1–80 characters.").foregroundStyle(.red) }
                     if let problem { Text(problem).foregroundStyle(.red) }
                 }
-                ChatSelectionRows(choices:core.choices + core.linkedChoices,selected:$selected)
+                ChatSelectionRows(choices:core.choices + core.linkedChoices,selected:$selected,
+                                  note:"Chats in a folder no longer show in the main list.")
                 if core.moreChats { MoreChats() }
             }
             .screen("Edit folder",title:ScreenCover.own(edit.folder == nil ? "New folder" : "Edit folder"))

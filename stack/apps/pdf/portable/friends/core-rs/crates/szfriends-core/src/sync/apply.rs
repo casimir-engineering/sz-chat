@@ -15,9 +15,11 @@ use super::codec::{decode_vector, vector_covers, Event, Fields};
 use super::engine::{SyncEngine, Tombstone};
 use super::{
     is_later, person_key, read_key, Kind, GROUP_RELATION, PERSON_GROUPS, SETTING_DEVICES, SETTING_PRESENCE,
-    SETTING_RENEWED, STATE_PRESENCE_DRAWN, STATE_PRESENCE_RETELL, STATE_RENEWED, TAG_APP, TAG_CONVERSATION, TAG_RELEASED,
+    SETTING_RENEWED, STATE_PRESENCE_DRAWN, STATE_PRESENCE_RETELL, STATE_RENEWED, TAG_APP, TAG_CONVERSATION,
+    TAG_RELEASED,
 };
 use crate::store::devices::{self, ChainMerge};
+use crate::store::groups::own;
 use crate::store::sync_log::{self, Register, Vector, YOU};
 use crate::store::sync_records::{self, Picture, SyncPerson};
 use crate::store::{carried, changes, linked, sync_files, sync_history, Store, StoreError};
@@ -126,6 +128,30 @@ impl SyncEngine {
     }
 
     fn apply_setting(&mut self, store: &Store, event: &Event, fields: &Fields) -> Applied {
+        if event.subject.starts_with(own::PREFIX) {
+            match own::is_void(&store.conn, &event.author) {
+                Ok(false) => {}
+                // It counts once the person adds that device again.
+                Ok(true) => return Applied::Wait,
+                Err(_) => return Applied::Failed,
+            }
+            let value = fields.data(2).unwrap_or_default();
+            let mut known = false;
+            let taken = sync_log::atomically(&store.conn, |conn| {
+                known = own::from_sibling(conn, &event.subject, value)?;
+                Ok(())
+            });
+            if taken.is_ok() && known {
+                self.note_changed(None);
+            }
+            return if taken.is_err() {
+                Applied::Failed
+            } else if known {
+                Applied::Done
+            } else {
+                Applied::Wait
+            };
+        }
         if event.subject.starts_with(changes::SHARED) {
             // The newest by its own time wins, whatever order the events come in.
             return match changes::from_sibling(&store.conn, &event.subject, fields.data(2).unwrap_or_default()) {

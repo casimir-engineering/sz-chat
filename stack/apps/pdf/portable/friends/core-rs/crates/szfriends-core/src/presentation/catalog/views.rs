@@ -40,6 +40,7 @@ pub(super) const TRANSFERS_AND_CONVERSATIONS: &[(&str, &str)] = &[
     ("transfer.status.failed.out.refused.blocked", "Not sent because you blocked {first}"),
     // The version bound when it was sent is gone; sending the file again sends what is there now.
     ("transfer.status.failed.out.source_missing", "Not sent because this version of the file is no longer available"),
+    ("transfer.status.failed.out.sender_removed", "{first} may not have this file. Send it again to be sure."),
     ("transfer.status.failed.out.digest_mismatch", "Arrived damaged for {first}, so it wasn’t saved"),
     ("transfer.status.failed.in.digest_mismatch", "Arrived damaged, so it wasn’t saved"),
     ("transfer.progress.sending", "Sending, {percent} percent"),

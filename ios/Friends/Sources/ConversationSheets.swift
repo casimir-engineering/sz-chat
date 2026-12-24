@@ -71,6 +71,7 @@ struct ConversationDetails: View {
                     Section { ProgressView("Loading contact info") }
                 }
 
+                TranslateChat(id:id)
                 let handle = details.text("friends_id")
                 if !handle.isEmpty {
                     Section(words:"Friends ID") {

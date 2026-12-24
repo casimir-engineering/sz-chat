@@ -180,12 +180,22 @@ impl State {
         }
     }
 
+    pub(crate) fn schedule_group_devices(&mut self) {
+        self.devices.groups_at.get_or_insert_with(|| unix_now() + CAPTURE_DELAY);
+    }
+
     pub(crate) fn sync_tick(&mut self, now: f64) {
+        if self.devices.groups_at.is_some_and(|at| at <= now) {
+            self.devices.groups_at = None;
+            self.group_devices_pass();
+        }
         if self.devices.capture_at.is_none_or(|at| at > now) {
             return;
         }
         self.devices.capture_at = None;
         self.notice_own_devices_change();
+        self.devices.groups_at = None;
+        self.group_devices_pass();
         if !self.devices.exchanges.is_empty() && self.devices.engine.capture_local_changes(&self.store) > 0 {
             self.pump_sync();
         }

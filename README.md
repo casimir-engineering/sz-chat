@@ -61,7 +61,7 @@ On Android, hold the microphone to record a voice message and let go to send it.
 
 ## Chat folders
 
-Open **Folders** in Chats and select multiple conversations. A folder can contain private chats, groups and chats from connected apps, and can have its own picture. The same conversation can appear in several folders. Select **All chats** to clear the filter. Deleting a folder keeps its chats. From Android 41, Mac 42 and iPhone 28, folders are the same on all devices of your profile. The assistant’s undo history stays on this device.
+Open **Folders** in Chats and select multiple conversations. A folder can contain private chats, groups and chats from connected apps, and can have its own picture. The same conversation can appear in several folders. From Mac 43 and iPhone 29, a chat in a folder shows only in its folders, no longer in the main list too. The folder’s row shows its newest message and how many are unread, and search still finds every chat. Take a chat out of its last folder, or delete the folder, and it is back in the main list. From Android 41, Mac 42 and iPhone 28, folders are the same on all devices of your profile. The assistant’s undo history stays on this device.
 
 ## Assistant
 
@@ -99,9 +99,17 @@ A code works once, for 10 minutes. One scan covers every device that uses the sa
 
 An [authorized adapter](plugins/README.md#build-an-api-adapter) can import available history with original message times using `message_timestamp_ms`. The separate [Android notification listener](plugins/android-source/README.md) runs on a dedicated unlocked emulator. It can optionally import recent messages from active notifications within the past 24 hours. Previews can be missing or shortened. Replies require a separate opt-in and a matching live Android Reply action. The source and bridge host can read the content.
 
+## Groups
+
+From Android 44, Mac 43 and iPhone 29, a group works on all devices of your profile, and whoever made it can change its name and picture. This needs every member to have updated. In a group with an older version, the app tells you.
+
+## Translation
+
+From Android 44, Mac 43 and iPhone 29, SZ Chat can translate messages. Turn it on in **Settings → Translation**, where you also choose how it is done and see what leaves your device. Translating on the iPhone itself needs iOS 26.
+
 ## Paste pictures
 
-On Android, copy a picture and choose **Paste** in the message field, or insert one from your keyboard. It waits above the field until you send it. This works in every chat that takes photos, but not yet in groups you create in SZ Chat.
+On Android and, from build 29, iPhone, copy a picture and choose **Paste** in the message field, or insert one from your keyboard. It waits above the field until you send it. This works in every chat that takes photos, but not yet in groups you create in SZ Chat.
 
 Your keyboard may learn from what you type. If you don’t want that on Android, turn on **Settings → Privacy → Keyboard doesn’t learn from what I type**. Some keyboards then don’t offer voice typing.
 

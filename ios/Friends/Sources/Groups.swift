@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 private final class InviteSearch: ObservableObject {
@@ -101,7 +102,6 @@ struct NewGroup: View {
                 } footer: {
                     VStack(alignment:.leading,spacing:5) {
                         Text(directMode ? GroupChat.directNote : "Choose at least two friends. " + GroupChat.ownerNote)
-                        Text(GroupChat.originalDeviceOnly)
                         if directMode && selected.count > 7 {
                             Text("Remove \(selected.count - 7) people or turn off Direct group.").foregroundStyle(.red)
                         }
@@ -221,8 +221,8 @@ struct GroupMembers: View {
         NavigationStack {
             List {
                 let members = roster.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
-                Section(core.chat.object("header").text("title")) {
-                    Text(verbatim:core.chat.text("audience_label"))
+                Section {
+                    GroupIdentity()
                     if guest {
                         Words("Only you and the creator appear here. Other members can see who wrote each message.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -231,6 +231,7 @@ struct GroupMembers: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                TranslateChat(id:core.chat.text("conversation_id"))
                 Section(guest ? "Creator and you" : "Members") {
                     PickSearch(query:$query,count:roster.people.count)
                     if members.isEmpty && !query.isEmpty { NothingFound() }
@@ -278,6 +279,76 @@ struct GroupMembers: View {
     }
 }
 
+/// A group’s picture and name. Its creator changes them here.
+private struct GroupIdentity: View {
+    @EnvironmentObject private var core: Friends
+    @State private var picked: PhotosPickerItem?
+    @State private var naming = false
+    @State private var name = ""
+    /// The name typed is kept when it couldn’t be saved.
+    @State private var unsaved = false
+    @State private var busy = false
+    @State private var problem: String?
+
+    private func change(_ fields: JSON, failed: String, done: @escaping (Bool) -> Void = { _ in }) {
+        guard !busy, let group = GroupChat.rawID(core.chat.text("conversation_id")) else { return }
+        busy = true
+        core.call("change_group",fields.merging(["group_id":group]) { a,_ in a },showResultMessage:false,failure:{ error in
+            busy = false
+            problem = GroupChat.reason(error.text("code")) ?? failed
+            done(false)
+        }) { _ in busy = false; done(true) }
+    }
+
+    private func paint(_ photo: ProfilePhoto?) {
+        change(["picture":Friends.choice(photo)],failed:"Couldn’t change the picture. Try again.")
+    }
+
+    var body: some View {
+        let chat = core.chat
+        let title = chat.object("header").text("title")
+        let features = core.changesGroups ? chat["features"] as? [String] ?? [] : []
+        let pictured = !chat.object("avatar").isEmpty
+        VStack(spacing:10) {
+            Avatar(row:["conversation_id":chat.text("conversation_id"),"avatar":chat.object("avatar")],size:96)
+            Text(verbatim:title).font(.title2.bold()).multilineTextAlignment(.center)
+            Text(verbatim:chat.text("audience_label")).foregroundStyle(.secondary)
+            if features.contains("rename") {
+                Button(words:"Rename group") {
+                    if !unsaved { name = title }
+                    naming = true
+                }
+            }
+            if features.contains("picture") {
+                HStack(spacing:20) {
+                    PhotosPicker(selection:$picked,matching:.images) { Words(pictured ? "Change picture" : "Choose picture") }
+                    if pictured { Button(words:"Remove picture") { paint(nil) } }
+                }
+            }
+        }
+        .buttonStyle(.borderless).disabled(busy).frame(maxWidth:.infinity).padding(.vertical,8)
+        .task(id:picked) {
+            guard let item = picked else { return }
+            let photo = await item.portrait()
+            guard !Task.isCancelled else { return }
+            picked = nil
+            if let photo { paint(photo) } else { problem = "Couldn’t open that picture. Choose another one." }
+        }
+        .alert("Rename group",isPresented:$naming) {
+            TextField("Group name",text:$name)
+            Button("Cancel",role:.cancel) { unsaved = false }
+            Button("Save") {
+                unsaved = true
+                change(["title":name.trimmingCharacters(in:.whitespacesAndNewlines)],failed:"Couldn’t rename the group. Try again.") { unsaved = !$0 }
+            }.disabled(!GroupChat.valid(name,count:2,direct:false))
+        } message: { Text("Everyone in the group sees this name.") }
+        .onChange(of:name) { _,text in if text.unicodeScalars.count > 80 { name = String(String.UnicodeScalarView(text.unicodeScalars.prefix(80))) } }
+        .alert("Group",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
+            Button("OK") { problem = nil }
+        } message: { Text(problem ?? "") }
+    }
+}
+
 struct GroupInvitation: View {
     @EnvironmentObject private var core: Friends
     let id: String
@@ -291,12 +362,10 @@ struct GroupInvitation: View {
             if core.chat.text("distribution") == "owner" {
                 Text(verbatim:core.chat.text("audience_label")).font(.subheadline.bold())
                 Text(GroupChat.guestNote).font(.callout)
-                Text(GroupChat.originalDeviceOnly).font(.footnote).foregroundStyle(.secondary)
                 Button(words:"Group details") { members = true }
             } else {
                 Words("Everyone must accept before chatting. After setup you can chat directly without the creator online.")
                     .font(.callout)
-                Text(GroupChat.originalDeviceOnly).font(.footnote).foregroundStyle(.secondary)
                 Button(words:"Review members") { members = true }
             }
             HStack {

@@ -80,6 +80,8 @@ pub struct NotifyArea {
     /// The conversation each connection's focused window shows.
     focus: HashMap<u64, String>,
     last_seq: i64,
+    /// The newest row of `group_history` looked at.
+    last_group: i64,
     /// The store's version when its new items were last looked at: nothing new can be there while it stays.
     scanned: Option<u64>,
     relations: HashMap<String, Relation>,
@@ -111,6 +113,7 @@ impl NotifyArea {
             test_home,
             focus: HashMap::new(),
             last_seq,
+            last_group: newest_group_post(store),
             scanned: None,
             relations: relations(store),
             join_ids: HashSet::new(),
@@ -163,6 +166,11 @@ impl NotifyArea {
     }
 }
 
+fn newest_group_post(store: &Store) -> i64 {
+    let newest = "SELECT coalesce(max(seq),0) FROM group_history";
+    store.connection().query_row(newest, [], |r| r.get(0)).unwrap_or(0) // no table: nobody made a group yet
+}
+
 fn relations(store: &Store) -> HashMap<String, Relation> {
     store
         .people_by_latest_interaction()
@@ -207,20 +215,65 @@ impl State {
     pub(super) fn notify_new_group_post(&mut self, cursor: i64) {
         // A frame commits at most one post. Owner-routed posts carry their
         // author's signed alias, which need not be a local contact.
-        let row = self.store.connection().query_row(
-            &format!("SELECT h.gid,t.title,h.mid,h.body,h.sent,coalesce({},p.alias,'Member'),h.seq
+        self.notify.last_group = newest_group_post(&self.store);
+        self.notify_group_posts("h.seq>?1", cursor, 0.0, 1);
+    }
+
+    /// Posts of groups that came from another of the person's devices: that one may be the only one they reached.
+    fn notify_synced_group_posts(&mut self, now: f64) {
+        let last = std::mem::replace(&mut self.notify.last_group, newest_group_post(&self.store));
+        if last < self.notify.last_group && self.notify.may_post() {
+            let since = (now - SYNC_FRESH_SECONDS).max(self.joined_at());
+            self.notify_group_posts("h.seq>?1 AND h.sent>=?2", last, since, 20);
+        }
+        // Read on another device, up to the last, or taken back.
+        let row = |p: &Posted| -> Option<i64> {
+            p.request.key.strip_prefix(&p.request.thread)?.split(':').nth(1)?.parse().ok()
+        };
+        let standing = self.notify.posted.iter().filter(|p| p.standing && p.request.kind == "group");
+        let rows: Vec<(&Posted, i64)> = standing.filter_map(|p| Some((p, row(p)?))).collect();
+        let waits: HashSet<&str> = rows
+            .iter()
+            .filter(|(_, row)| self.store.group_post_waits(*row))
+            .map(|(p, _)| p.request.thread.as_str())
+            .collect();
+        let over = |p: &Posted, row: i64| {
+            !waits.contains(p.request.thread.as_str()) || self.store.group_post_gone(row)
+        };
+        let gone: Vec<(String, String)> = rows
+            .iter()
+            .filter(|(p, row)| over(p, *row))
+            .map(|(p, _)| (p.request.thread.clone(), p.request.key.clone()))
+            .collect();
+        for (thread, key) in gone {
+            self.notify_gone(&thread, &key);
+        }
+    }
+
+    fn notify_group_posts(&mut self, which: &str, after: i64, since: f64, most: i64) {
+        let sql = format!("SELECT h.gid,t.title,h.mid,h.body,h.sent,coalesce({},p.alias,'Member'),h.seq
              FROM group_history h JOIN group_threads t ON t.gid=h.gid
              LEFT JOIN group_posts p ON p.gid=h.gid AND p.mid=h.mid AND p.sender=h.sender
              LEFT JOIN group_members m ON m.gid=h.gid AND m.root=h.sender
              LEFT JOIN friends f ON f.conversation_id=m.conv AND f.identity_pk=h.sender
-             WHERE h.seq>?1 AND h.token IS NULL AND h.body NOT IN('',char(0)) ORDER BY h.seq DESC LIMIT 1", szfriends_core::store::groups::friend_name()),
-            [cursor],
-            |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?,
-                    r.get::<_,f64>(4)?, r.get::<_,String>(5)?, r.get::<_,i64>(6)?)),
-        );
-        let Ok((id, title, mid, text, sent, sender, seq)) = row else { return };
+             WHERE {which} AND ?2=?2 AND h.token IS NULL AND h.body NOT IN('',char(0)) ORDER BY h.seq DESC LIMIT ?3",
+             szfriends_core::store::groups::friend_name());
+        type Post = (String, String, String, String, f64, String, i64);
+        let rows = self.store.connection().prepare(&sql).and_then(|mut q| {
+            q.query_map(rusqlite::params![after, since, most], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            })?
+            .collect::<rusqlite::Result<Vec<Post>>>()
+        });
+        for post in rows.unwrap_or_default().into_iter().rev() {
+            self.notify_group_post(post);
+        }
+    }
+
+    fn notify_group_post(&mut self, post: (String, String, String, String, f64, String, i64)) {
+        let (id, title, mid, text, sent, sender, seq) = post;
         let thread = format!("group:{id}");
-        if self.notify_focused(&thread) || !self.notify.may_post() {
+        if self.notify_focused(&thread) || !self.notify.may_post() || !self.store.group_post_waits(seq) {
             return;
         }
         let body = if self.notify.prefs.preview {
@@ -244,6 +297,9 @@ impl State {
         if fresh {
             self.notify_check_awaiting(now);
             self.notify.scanned = Some(self.store.version());
+        }
+        if fresh {
+            self.notify_synced_group_posts(now);
         }
         if dirty || items {
             self.notify_linked_requests();

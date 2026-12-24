@@ -41,6 +41,7 @@ struct PersonProfile: View {
                     }
                 }.frame(maxWidth:.infinity).padding(.vertical,8)
             }
+            if person.member.isEmpty { TranslateChat(id:person.conversation) }
             let username = facts.text("username"), phone = facts.text("phone")
             if !(username + phone + friendsID).isEmpty {
                 Section {

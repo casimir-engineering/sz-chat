@@ -101,7 +101,21 @@ impl SyncEngine {
         if !removed {
             return Applied::Done;
         }
-        if self.drop_events_of_device(store, &subject, accepted) {
+        // Whom it let in when it was removed already was never one of ours: in groups its word goes too.
+        let own = self.own_devices(store);
+        let mut never = own.iter().filter(|d| d.state == DeviceState::Void);
+        if self.drop_events_of_device(store, &subject, accepted)
+            && never.all(|d| {
+                self.drop_group_words(store, &d.device_key, 0)
+                    && sync_log::unapply(
+                        &store.conn,
+                        &d.device_key,
+                        Kind::Setting as i64,
+                        crate::store::groups::own::PREFIX,
+                    )
+                    .is_ok()
+            })
+        {
             Applied::Done
         } else {
             Applied::Failed

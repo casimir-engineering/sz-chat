@@ -11,12 +11,12 @@ private final class RouterDelegate: NSObject, URLSessionTaskDelegate, @unchecked
 
 enum AssistantNetwork {
     enum Failure: Error {
-        case invalidKey, refused, invalidReply, offline
+        case invalidKey, forbidden, credit, busy(Int?), refused, invalidReply, offline
 
         var text: String {
             switch self {
             case .invalidKey: return "Check your OpenRouter key."
-            case .refused: return "OpenRouter couldn’t run this model with the required privacy settings. Check your model and credits."
+            case .refused, .forbidden, .credit, .busy: return "OpenRouter couldn’t run this model with the required privacy settings. Check your model and credits."
             case .invalidReply: return "The reply was incomplete or invalid. Nothing changed."
             case .offline: return "Couldn’t reach OpenRouter. Check your connection."
             }
@@ -75,7 +75,13 @@ enum AssistantNetwork {
         defer { session.invalidateAndCancel() }
         let (bytes,response) = try await session.bytes(for:request)
         guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.refused }
-        if http.statusCode == 401 { throw Failure.invalidKey }
+        switch http.statusCode {
+        case 401: throw Failure.invalidKey
+        case 402: throw Failure.credit
+        case 403: throw Failure.forbidden
+        case 429: throw Failure.busy(http.value(forHTTPHeaderField:"Retry-After").flatMap(Int.init))
+        default: break
+        }
         guard http.statusCode == 200, http.expectedContentLength <= 1048576 else { throw Failure.refused }
         var data = Data()
         for try await byte in bytes {

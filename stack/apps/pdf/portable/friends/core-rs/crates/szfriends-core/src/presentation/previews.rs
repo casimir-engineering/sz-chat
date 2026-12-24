@@ -14,7 +14,7 @@ use crate::store::quotes::own_words;
 const PREVIEW_LENGTH: usize = 120;
 
 /// The statuses a list row shows: the item did not arrive. Those still under way say nothing there.
-const SHOWN_STATUSES: [&str; 5] = ["failed", "didnt_arrive", "declined_by_them", "declined_by_you", "cancelled"];
+const SHOWN_STATUSES: [&str; 6] = ["failed", "unsure", "didnt_arrive", "declined_by_them", "declined_by_you", "cancelled"];
 
 /// A list row's subtitle, its spoken form, and whether it already says the friend is not reachable (a queued item).
 pub(crate) struct Preview {
@@ -25,7 +25,7 @@ pub(crate) struct Preview {
 
 /// Failures that trying again cannot change: the other Mac turned the item down, or the file to send is gone.
 fn retry_can_work(failure_reason: Option<&str>) -> bool {
-    !matches!(failure_reason, Some(failure::REFUSED | failure::SOURCE_MISSING))
+    !matches!(failure_reason, Some(failure::REFUSED | failure::SOURCE_MISSING | failure::SENDER_REMOVED))
 }
 
 impl SnapshotBuilder {
@@ -107,6 +107,8 @@ impl SnapshotBuilder {
             TransferState::Declined if item.outgoing => "declined_by_them",
             TransferState::Declined => "declined_by_you",
             TransferState::Cancelled => "cancelled",
+            // Whether the removed device still delivered it, nobody can say.
+            TransferState::Failed if item.failure_reason.as_deref() == Some(failure::SENDER_REMOVED) => "unsure",
             TransferState::Failed if item.outgoing => "failed",
             TransferState::Failed => "didnt_arrive",
             TransferState::Received if item.accepted_automatically => "auto",

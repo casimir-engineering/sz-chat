@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::codec::Event;
+use super::codec::{Event, Fields};
 use super::engine::SyncEngine;
 use super::{person_key, read_key, Kind};
+use crate::store::groups::own;
 use crate::store::sync_log::{self, Register};
 use crate::store::sync_records::{self, Picture};
 use crate::store::{carried, sync_files, sync_history, Store};
@@ -32,6 +33,20 @@ impl SyncEngine {
         }
     }
 
+    /// What the device told of groups beyond that point counts for nothing.
+    pub(super) fn drop_group_words(&mut self, store: &Store, device: &[u8; 32], covered: u64) -> bool {
+        let late = sync_log::events_of_author_after(&store.conn, device, covered).unwrap_or_default();
+        let words = late.iter().filter_map(Event::from_log);
+        let words = words.filter(|event| event.kind == Kind::Setting && event.subject.starts_with(own::PREFIX));
+        let words: Vec<_> = words
+            .map(|event| {
+                let value = event.body.as_deref().and_then(Fields::decode);
+                (event.subject, value.and_then(|f| f.data(2).map(<[u8]>::to_vec)).unwrap_or_default())
+            })
+            .collect();
+        words.is_empty() || own::forget_late(&store.conn, device, covered, &words).is_ok()
+    }
+
     pub(super) fn drop_events_of_device(&mut self, store: &Store, device: &[u8; 32], covered: u64) -> bool {
         let conn = &store.conn;
         let late = sync_log::events_of_author_after(conn, device, covered).unwrap_or_default();
@@ -52,6 +67,9 @@ impl SyncEngine {
             if current.is_some_and(|c| c.author == device.as_slice() && c.lamport == event.lamport) {
                 written.insert(key, event.kind);
             }
+        }
+        if !self.drop_group_words(store, device, covered) {
+            return false;
         }
         let touched = sync_history::purge_events_of_author(
             conn,

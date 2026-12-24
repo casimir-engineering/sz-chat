@@ -107,6 +107,8 @@ pub struct OnlineRoutes {
     pub(crate) list: HostList,
 }
 
+const HAS_ID: &str = "SELECT friends_id IS NOT NULL FROM profile WHERE id = 1";
+
 impl OnlineRoutes {
     /// Online: the bundled list in a person's own home; in a test home, only a test list of loopback hosts.
     pub fn from_environment(
@@ -166,7 +168,11 @@ impl OnlineRoutes {
                 roots: host_roots.clone(),
                 loopback: test_host,
             });
-        // The ID this profile shows is the one asked for first; a collision draws another.
+        // The ID this profile shows is the one asked for first; a collision draws another. A new profile's is drawn
+        // here, before anything asked to show it: the host was else asked for one while the profile showed another.
+        if !store.connection().query_row(HAS_ID, [], |r| r.get(0)).unwrap_or(false) {
+            super::facts::draw_friends_id(store);
+        }
         let shown: Option<String> = store
             .connection()
             .query_row("SELECT friends_id FROM profile WHERE id = 1", [], |r| r.get(0))
@@ -575,7 +581,7 @@ impl State {
     /// On a computer other than its profile's first, the chain an Add by ID request carries: every computer of a
     /// profile listens online under the profile's first key, so the holder needs the chain to call this one back.
     /// None on a first computer, or when the chain would not fit the host's setup payload beside the request.
-    fn chain_for_request_by_id(&self) -> Option<Vec<u8>> {
+    pub(super) fn chain_for_request_by_id(&self) -> Option<Vec<u8>> {
         /// The host forwards setup payloads of up to 4,096 bytes; the request and the session's overhead take the rest.
         const CHAIN_IN_REQUEST_MAX: usize = 3_200;
         let me = self.identity.public_key();

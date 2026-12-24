@@ -4,7 +4,7 @@
 use serde_json::{json, Map, Value};
 
 use super::avatar::{initials, placeholder_color, protocol_fields, Picture};
-use super::facts::{PersonFacts, ProfileFacts, Relation, RouteKind, RouteMethod};
+use super::facts::{IdState, PersonFacts, ProfileFacts, Relation, RouteKind, RouteMethod};
 use super::strings::Values;
 use super::text::{contains_folded, is_space, non_empty_trimmed, trim};
 use super::SnapshotBuilder;
@@ -149,15 +149,30 @@ impl SnapshotBuilder {
         json!({"badge_count": count.max(0), "badge_label": badge, "accessibility_label": label})
     }
 
+    /// A new profile's ID that no host has confirmed yet, in an app of its own: views say so instead of showing it.
+    pub(crate) fn id_setting_up(&self, profile: &ProfileFacts) -> bool {
+        profile.friends_id_state == IdState::SettingUp && self.audience().one_app
+    }
+
+    pub(crate) fn setting_up_note(&self, profile: &ProfileFacts) -> String {
+        self.strings.text(if profile.id_waits { "id.setting_up.waits" } else { "id.setting_up" })
+    }
+
     pub(crate) fn footer(&self, profile: &ProfileFacts) -> Value {
         let name = non_empty_trimmed(profile.name.as_deref());
         let display = name.unwrap_or(&profile.friends_id);
         let id = self.strings.display_id(Some(&profile.friends_id));
+        let setting_up = self.id_setting_up(profile);
+        let id_label = match setting_up {
+            true => self.strings.text("id.setting_up.label"),
+            false => self.strings.text_with("id.label", &[("id", &id)]),
+        };
         json!({
             "avatar": self.avatar_for_picture(&profile.picture, &profile.friends_id, display),
             "name": name,
             "name_placeholder": self.strings.text("footer.name_placeholder"),
-            "id_label": self.strings.text_with("id.label", &[("id", &id)]),
+            "id_label": id_label,
+            "id_ready": !setting_up,
             // Nothing while the ID is unreserved: the note raised a question it could not answer. A changed ID is
             // the list's banner; the field stays for views that read it.
             "id_note": Value::Null,
