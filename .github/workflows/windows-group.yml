@@ -28,7 +28,7 @@ jobs:
           desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF 47 0.5.0
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download 51680612230 -n installer -D out/release
+        run: gh run download 51683312674 -n installer -D out/release
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
