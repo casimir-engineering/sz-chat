@@ -5,6 +5,7 @@
 #include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QStyleOption>
 
 namespace ChatUi {
@@ -245,11 +246,21 @@ public:
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		setFixedHeight(st::row);
 		setFocusPolicy(Qt::StrongFocus);
-		if (_row.folder) return;
 		const auto avatar = new Avatar(_row.avatar, _row.title, st::avatar);
+		if (_row.folder) avatar->setIcon(u"folder"_q, _c.accent, TelegramUi::contrastText(_c.accent));
 		if (!_row.source.isEmpty()) avatar->setApp(_row.source, _row.app, _row.appOnly);
+		const auto place = QPoint(st::inset, (st::row - st::avatar) / 2);
+		if (_row.face) {
+			const auto button = new PictureButton(avatar, _row.title + u", "_q + _row.about);
+			button->setObjectName(u"info-"_q + _row.key);
+			button->setParent(this);
+			button->move(place);
+			// What opens may replace this row.
+			connect(button, &QAbstractButton::clicked, qApp, _row.face, Qt::QueuedConnection);
+			return;
+		}
 		avatar->setParent(this);
-		avatar->move(st::inset, (st::row - st::avatar) / 2);
+		avatar->move(place);
 		avatar->setAttribute(Qt::WA_TransparentForMouseEvents);
 	}
 
@@ -267,15 +278,6 @@ protected:
 		const auto fg = _row.selected ? QColor(Qt::white) : _c.text;
 		const auto muted = _row.selected ? fg : _c.muted;
 		p.fillRect(rect(), bg);
-		if (_row.folder) {
-			const auto disc = QRect(st::inset, (st::row - st::avatar) / 2, st::avatar, st::avatar);
-			p.setPen(Qt::NoPen);
-			p.setBrush(_c.accent);
-			p.drawEllipse(disc);
-			auto icon = QRect(0, 0, st::icon, st::icon);
-			icon.moveCenter(disc.center());
-			TelegramUi::icon(u"folder"_q, TelegramUi::contrastText(_c.accent)).paint(&p, icon);
-		}
 		auto left = st::inset + st::avatar + st::gap + st::unit;
 		auto right = width() - st::inset;
 		const auto text = [&](QString value, QColor ink, int x, int y,

@@ -239,8 +239,10 @@ impl State {
         }
         #[cfg(feature = "translate")]
         if let Some(chat) = subscription.conversation_id.as_deref().filter(|_| {
-            matches!(subscription.view, ViewKind::Conversation | ViewKind::GroupConversation)
-                && client.is_chat_app()
+            matches!(
+                subscription.view,
+                ViewKind::Conversation | ViewKind::ConversationPreview | ViewKind::GroupConversation
+            ) && client.is_chat_app()
         }) {
             if client.audience.has(super::translate::voice::CAPABILITY) {
                 self.voice_shown(chat, &mut data);

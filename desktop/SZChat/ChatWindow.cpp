@@ -54,7 +54,6 @@ void ChatWindow::changeEvent(QEvent *event) {
 	if (_state && (event->type() == QEvent::ActivationChange || event->type() == QEvent::WindowStateChange)) {
 		_state->focusAlerts();
 		_state->watchChannels();
-		_state->markChannelRead();
 	}
 }
 
@@ -97,7 +96,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	buildAssistantPage();
 	buildAddPage();
 	setupPlugins();
-	setupChannels();
+	buildInfo();
 	buildMessageSearch();
 	const auto callFeedback = feedbackButton();
 	callFeedback->setProperty("onCall", true);
@@ -157,7 +156,8 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 				call->showControls();
 				return;
 			}
-			if (mentions.box->isVisible()) mentions.box->hide();
+			if (pages->currentWidget() == info.page) closeInfo();
+			else if (mentions.box->isVisible()) mentions.box->hide();
 			else if (!picked.keys.isEmpty()) stopPicking();
 			else if (sidebar->currentIndex()) closeSearch(true);
 			else if (extraBar->isVisible()) stopExtras();
@@ -332,12 +332,18 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	info->addWidget(title);
 	info->addWidget(subtitle);
 	top->addLayout(info, 1);
-	const auto two = [this] {
-		return !grouped && !conversation.isEmpty() && !flag(conversation, "group") && obj(conversation, "request").isEmpty();
+	const auto known = [this] {
+		return !conversation.isEmpty() && (grouped ? can("members") : obj(conversation, "request").isEmpty());
 	};
 	for (const auto view : std::initializer_list<QWidget*>{ avatar, title }) {
-		tappable(view, two, [this] { showPerson(); });
+		tappable(view, known, [this] { openInfo(openRef()); });
 	}
+	channel.filter = button(tr("Open"), u"channelOpen"_q);
+	channel.filter->setCheckable(true);
+	channel.filter->setToolTip(tr("Show only what isn’t done yet"));
+	channel.filter->hide();
+	connect(channel.filter, &QPushButton::clicked, this, &State::showOpenOnly);
+	top->addWidget(channel.filter);
 	findButton = iconButton(u"findMessages"_q, tr("Search this chat"), u"search"_q);
 	connect(findButton, &QPushButton::clicked, this, [this] { findMessages(); });
 	top->addWidget(findButton);
@@ -350,7 +356,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	connect(translateButton, &QPushButton::clicked, this, &State::translationMenu);
 	top->addWidget(translateButton);
 	members = iconButton(u"members"_q, tr("Group details"), u"group"_q);
-	connect(members, &QPushButton::clicked, this, &State::groupInfo);
+	connect(members, &QPushButton::clicked, this, [this] { openInfo(openRef()); });
 	top->addWidget(members);
 	const auto close = iconButton(u"close"_q, tr("Close chat"), u"close"_q);
 	connect(close, &QPushButton::clicked, this, &State::closeConversation);
@@ -412,7 +418,6 @@ void ChatWindow::State::theme() {
 	applyTheme(w, palette);
 	welcomePage->setTheme(palette);
 	wall->setTheme(palette);
-	channel.wall->setTheme(palette);
 	if (sidebar->currentIndex()) showMatches();
 	refreshList();
 }
@@ -462,10 +467,12 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	deferredAlertThread.clear();
 	endCall();
 	// Joining gives this Mac another account. Its page stays to say so.
-	if (dialog && (keepDrafts || dialog != linking.sheet)) dialog->reject();
+	if (dialog && (keepDrafts || dialog != linking.sheet)) dialog->done(QDialog::Rejected);
 	linking.busy = false;
 	callbacks.clear();
 	translation.quiet.clear();
+	voiceText.stages.clear();
+	voiceText.fetching.clear();
 	translation.chat.clear();
 	translation.seen.clear();
 	requested.clear();
@@ -505,9 +512,6 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	pendingAssistantActions = {};
 	pendingAssistantControls = {};
 	if (assistantMessages) clear(assistantMessages);
-	channel.refresh.stop();
-	channel.list = {};
-	channel.revision = -1;
 	plugin.refresh.stop();
 	plugin.appsRequest.clear();
 	plugin.connectionsRequest.clear();
@@ -563,6 +567,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	changesGroups = capabilities.contains(u"groups.change"_q);
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	translationSettingsButton->setVisible(translation.supported);
+	voiceText.supported = capabilities.contains(u"voice.text.v1"_q);
 	online = true;
 	reconnect.stop();
 	connectedFor.start();
@@ -598,6 +603,7 @@ void ChatWindow::State::onDisconnect(const QString &reason) {
 	nearbyToken.clear();
 	adding.token.clear();
 	profileToken.clear();
+	info.token.clear();
 	settingsToken.clear();
 	linking.token.clear();
 	linking.join = linking.offer = {};
@@ -640,25 +646,27 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 					loadAssistantAgents();
 				}
 				watchChannels();
-				channel.refresh.start(0);
 			}
 		}
+		const auto listed = [this](const QString &ref) { return ref.startsWith(u"channel:"_q) && !contact(ref).isEmpty(); };
+		const auto shown = listed(id);
+		const auto described = listed(info.ref);
 		auto people = QJsonArray();
 		plugin.rows = {};
 		for (const auto value : data[u"rows"].toArray()) {
-			(value[u"conversation_id"].toString().startsWith(u"app:"_q) ? plugin.rows : people).append(value);
+			(linkedRef(value[u"conversation_id"].toString()) ? plugin.rows : people).append(value);
 		}
 		data[u"rows"_q] = people;
 		plugin.more = flag(data, "more_linked");
 		inbox = data;
+		// The person left the channel, here or on another device.
+		if (described && !listed(info.ref)) closeInfo();
+		if (shown && !listed(id)) closeConversation();
 		const auto revision = data.value(u"plugins_revision"_q).toInteger(-1);
 		// A Mac removed from the profile may only read the chats it has.
 		if (plugin.enabled && obj(data, "removed").isEmpty() && !plugin.refresh.isActive()
 			&& (revision < 0 || revision != plugin.revision)) plugin.refresh.start(100);
 		plugin.revision = revision;
-		const auto feedbackRevision = data.value(u"feedback_revision"_q).toInteger(-1);
-		if (feedbackRevision != channel.revision) channel.refresh.start(100);
-		channel.revision = feedbackRevision;
 		// Pictures and counts of a linked app arrive in many small steps. Draw only what changed.
 		auto drawn = data;
 		drawn.remove(u"plugins_revision"_q);
@@ -711,6 +719,8 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		idNote->setText(str(info, "note"));
 		profileAvatar->setPerson(obj(obj(data, "picture"), "avatar"), name->text());
 		renderDevices();
+	} else if (key == info.token && view == u"group_conversation") {
+		if (info.update) info.update(data);
 	} else if (key == chatToken || key == jump.token) {
 		const auto room = key == jump.token ? jump.group : grouped;
 		const auto chat = key == jump.token ? jump.chat : id;

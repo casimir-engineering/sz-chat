@@ -1,14 +1,10 @@
-#include "ChatPreview.h"
 #include "ChatWindowState.h"
 #include "MacUpdate.h"
 #ifdef Q_OS_WIN
 #include "WinApp.h"
 #endif
 
-#include <QtCore/QBuffer>
-#include <QtGui/QPainter>
 #include <QtWidgets/QCheckBox>
-#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QListWidget>
 
 using namespace ChatUi;
@@ -240,15 +236,18 @@ void ChatWindow::State::newGroup() {
 	popup->show();
 }
 
+QString ChatWindow::State::groupHeadline(const QJsonObject &group) {
+	const auto count = group[u"member_count"].toInt();
+	return flag(group, "is_creator") && str(group, "distribution") == u"owner"
+		? tr("%1 of %2 joined").arg(group[u"joined_count"].toInt()).arg(count)
+		: tr("%1 members").arg(count);
+}
+
 void ChatWindow::State::renderGroup(QVBoxLayout *inside) {
 	const auto state = str(conversation, "state");
 	const auto owner = flag(conversation, "is_creator");
 	const auto direct = str(conversation, "distribution") != u"owner";
-	const auto count = conversation[u"member_count"].toInt();
-	const auto headline = owner && !direct
-		? tr("%1 of %2 joined").arg(conversation[u"joined_count"].toInt()).arg(count)
-		: tr("%1 members").arg(count);
-	subtitle->setText(headline);
+	subtitle->setText(groupHeadline(conversation));
 	if (state == u"active" && !conversation[u"messages"].toArray().isEmpty()) return;
 	const auto card = panel(u"card"_q);
 	card->setMaximumWidth(st::columnWidth);
@@ -289,143 +288,4 @@ void ChatWindow::State::renderGroup(QVBoxLayout *inside) {
 	middle->addWidget(card, 1000);
 	middle->addStretch(1);
 	inside->addWidget(row, 0, Qt::AlignVCenter);
-}
-
-// The name and picture, for who may change them.
-void ChatWindow::State::groupChanges(QDialog *popup, QVBoxLayout *box) {
-	const auto offered = conversation[u"features"].toArray();
-	const auto key = id;
-	const auto change = [=, this](const QString &field, const QJsonValue &value, std::function<void()> done) {
-		send(u"change_group"_q, {{ u"group_id"_q, key }, { field, value }}, [=, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject) {
-			if (ok && guard) done();
-		});
-	};
-	if (!changesGroups) return;
-	const auto row = new QHBoxLayout();
-	box->addLayout(row);
-	if (offered.contains(u"rename"_q)) {
-		const auto editing = new QWidget();
-		const auto line = new QHBoxLayout(editing);
-		line->setContentsMargins(0, 0, 0, 0);
-		const auto name = new QLineEdit();
-		name->setObjectName(u"newGroupName"_q);
-		name->setPlaceholderText(tr("Group name"));
-		name->setAccessibleName(tr("Group name"));
-		name->setMaxLength(80);
-		line->addWidget(name, 1);
-		const auto save = control(u"saveGroupName"_q, tr("Save"), [=, this] {
-			const auto said = name->text().trimmed();
-			if (said.isEmpty()) return;
-			if (said == title->text()) return editing->hide();
-			change(u"title"_q, said, [=] {
-				popup->setWindowTitle(said);
-				editing->hide();
-			});
-		}, true);
-		connect(name, &QLineEdit::textChanged, save, [=] { save->setEnabled(!name->text().trimmed().isEmpty()); });
-		connect(name, &QLineEdit::returnPressed, save, &QPushButton::click);
-		line->addWidget(save);
-		editing->hide();
-		box->addWidget(editing);
-		row->addWidget(control(u"renameGroup"_q, tr("Rename group"), [=, this] {
-			editing->setVisible(editing->isHidden());
-			name->setText(title->text());
-			name->selectAll();
-			name->setFocus();
-		}));
-	}
-	if (offered.contains(u"picture"_q)) {
-		const auto remove = button(tr("Remove picture"), u"removeGroupPicture"_q);
-		row->addWidget(control(u"groupPicture"_q, tr("Change picture"), [=, this] {
-			const auto file = QFileDialog::getOpenFileName(popup, tr("Change picture"), {},
-				tr("Pictures") + u" (*.png *.jpg *.jpeg *.heic *.webp)"_q);
-			if (file.isEmpty()) return;
-			// A photo from a camera is larger than a group’s picture may be. Both sides stay above what is shown.
-			auto photo = QByteArray();
-			auto buffer = QBuffer(&photo);
-			buffer.open(QBuffer::WriteOnly);
-			auto picked = ChatPreview::chosen(file, 1024);
-			if (picked.isNull()) return notify(tr("Couldn’t open this picture. Choose another one."));
-#ifdef Q_OS_WIN
-			// The library cuts pictures to size on a Mac. Here it takes them in their final size only.
-			constexpr auto side = 256;
-			picked = picked.scaled(side, side, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-			picked = picked.copy((picked.width() - side) / 2, (picked.height() - side) / 2, side, side);
-#endif
-			auto flat = QImage(picked.size(), QImage::Format_RGB32);
-			flat.fill(Qt::white);
-			QPainter(&flat).drawImage(flat.rect(), picked);
-			flat.save(&buffer, "JPG", 92);
-			change(u"picture"_q, QJsonObject{
-				{ u"kind"_q, u"image"_q },
-				{ u"data_base64"_q, QString::fromLatin1(photo.toBase64()) }
-			}, [=] { remove->show(); });
-		}));
-		connect(remove, &QPushButton::clicked, popup, [=] {
-			change(u"picture"_q, QJsonObject{ { u"kind"_q, u"none"_q } }, [=] { remove->hide(); });
-		});
-		row->addWidget(remove);
-		remove->setVisible(str(obj(conversation, "avatar"), "kind") == u"image");
-	}
-	row->addStretch();
-}
-
-void ChatWindow::State::groupInfo() {
-	if (linkedChat()) return chatMembers();
-	if (!grouped || dialog || conversation.isEmpty()) return;
-	const auto popup = new QDialog(w);
-	dialog = popup;
-	popup->setWindowTitle(title->text());
-	popup->setAttribute(Qt::WA_DeleteOnClose);
-	popup->setWindowModality(Qt::WindowModal);
-	popup->resize(st::columnWidth, st::dialogHeight);
-	const auto box = new QVBoxLayout(popup);
-	const auto guest = str(conversation, "distribution") == u"owner"
-		&& !flag(conversation, "is_creator");
-	box->addWidget(label(guest ? tr("Only you and the creator are shown.")
-		: subtitle->text(), u"section"_q, true));
-	groupChanges(popup, box);
-	const auto roster = new QListWidget();
-	box->addWidget(roster, 1);
-	const auto profile = [this](QListWidgetItem *item) {
-		const auto member = item->data(Qt::UserRole).toString();
-		if (!member.isEmpty()) showPerson(member);
-	};
-	connect(roster, &QListWidget::itemClicked, popup, profile);
-	connect(roster, &QListWidget::itemActivated, popup, profile);
-	const auto more = button(tr("Load more"), u"group_members"_q);
-	box->addWidget(more);
-	const auto append = [=](const QJsonObject &page) {
-		for (const auto value : page[u"members"].toArray()) {
-			const auto member = value.toObject();
-			if (guest && !flag(member, "creator") && !flag(member, "self")) continue;
-			const auto role = flag(member, "creator") ? tr("Creator")
-				: flag(member, "declined") ? tr("Declined")
-				: flag(member, "joined") ? tr("Joined") : tr("Invited");
-			const auto item = new QListWidgetItem(str(member, "name") + u" · "_q + role, roster);
-			if (!flag(member, "self")) item->setData(Qt::UserRole, str(member, "conversation_id"));
-		}
-		more->setVisible(!guest && flag(page, "has_more_members"));
-	};
-	append(conversation);
-	const auto search = ListSearch::above(roster, box, tr("Find members"));
-	if (!guest) search->expect(conversation[u"member_count"].toInt());
-	search->loadMore = [=] {
-		if (!more->isHidden() && more->isEnabled()) more->click();
-	};
-	const auto key = id;
-	connect(more, &QPushButton::clicked, popup, [=, this] {
-		const auto offset = roster->count();
-		const auto guard = QPointer<QDialog>(popup);
-		more->setEnabled(false);
-		send(u"group_members"_q, {{ u"group_id"_q, key }, { u"offset"_q, offset }},
-			[=](bool ok, QJsonObject page) {
-				if (!guard) return;
-				more->setEnabled(true);
-				if (!ok || page[u"member_offset"].toInt(-1) != offset) return;
-				append(page);
-				search->refresh();
-			});
-	});
-	popup->show();
 }

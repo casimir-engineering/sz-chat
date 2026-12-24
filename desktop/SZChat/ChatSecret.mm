@@ -60,6 +60,10 @@ Result result(OSStatus status) {
 
 }
 
+bool kept() {
+	return true;
+}
+
 Result read(const QString &owner, QString *secret) {
 	const auto silence = Silence();
 	const auto query = item(owner);

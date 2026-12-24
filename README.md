@@ -61,7 +61,7 @@ On Android and, from build 30, iPhone, hold the microphone to record a voice mes
 
 From Mac 44, click the microphone to record a voice message and the arrow to send it. Pause to listen, trim, delete or continue. If a call comes in or you leave the chat, the recording waits there until you send or delete it.
 
-From Android 46, tap **Show text** under a voice message to read it. The first time, your phone may ask for the microphone and download the language. Words and numbers can come out wrong, especially in Chinese.
+From Android 46 and Mac 45, choose **Show text** under a voice message to read it. The Mac needs macOS 26. The first time, your phone may ask for the microphone and download the language. Words and numbers can come out wrong, especially in Chinese.
 
 ## Chat folders
 
@@ -107,7 +107,7 @@ An [authorized adapter](plugins/README.md#build-an-api-adapter) can import avail
 
 From Android 44, Mac 43, Windows 43 and iPhone 29, a group works on all devices of your profile, and whoever made it can change its name and picture. This needs every member to have updated. In a group with an older version, the app tells you.
 
-From Android 45, tap a picture in the chat list to open the page of that person, group, folder or channel. A folder or a group you created can have an icon, a photo or a picture made with your own OpenRouter key.
+From Android 45 and Mac 45, tap or click a picture in the chat list to open the page of that person, group, folder or channel. A folder or a group you created can have an icon, a photo or a picture made with your own OpenRouter key.
 
 ## Translation
 

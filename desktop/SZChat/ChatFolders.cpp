@@ -1,3 +1,4 @@
+#include "ChatPictures.h"
 #include "ChatWindowState.h"
 
 #include <QtCore/QDateTime>
@@ -10,6 +11,9 @@
 using namespace ChatUi;
 
 namespace {
+
+constexpr auto kPicture = 64;
+
 QStringList chatIds(const QJsonObject &folder) {
 	QStringList result;
 	for (const auto &value : folder[u"chat_ids"_q].toArray()) {
@@ -37,17 +41,29 @@ QString timeLabel(qint64 moment) {
 }
 }
 
-void ChatWindow::State::loadFolders() {
+void ChatWindow::State::loadFolders(std::function<void()> then) {
 	if (!online || !supportsFolders) return;
 	const auto request = host->send(u"chat_folders"_q);
-	callbacks.insert(request, [this](bool ok, QJsonObject result) {
+	callbacks.insert(request, [=, this](bool ok, QJsonObject result) {
 		foldersKnown = true;
-		if (!ok) return refreshList();
+		if (!ok) {
+			refreshList();
+			if (then) then();
+			return;
+		}
 		folderState = result;
 		folderRevision = result[u"revision"_q].toInt();
 		if (!currentFolder.isEmpty() && sourceApp().isEmpty() && folder(currentFolder).isEmpty()) currentFolder.clear();
 		refreshList();
+		if (then) then();
 	});
+}
+
+Avatar *ChatWindow::State::folderPicture(const QString &id, int size) const {
+	const auto data = folder(id);
+	const auto result = new Avatar(obj(data, "avatar"), str(data, "name"), size);
+	result->setIcon(u"folder"_q, palette.accent, TelegramUi::contrastText(palette.accent));
+	return result;
 }
 
 QJsonObject ChatWindow::State::folder(const QString &id) const {
@@ -72,6 +88,9 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 		auto view = ChatRow{ .key = u"folder-"_q + key, .title = str(data, "name") };
 		if (key.isEmpty() || !view.title.contains(query, Qt::CaseInsensitive)) continue;
 		view.folder = view.quiet = true;
+		view.avatar = obj(data, "avatar");
+		view.about = tr("folder settings");
+		view.face = [=, this] { openInfo(u"folder:"_q + key); };
 		auto newest = qint64();
 		for (const auto &ref : chatIds(data)) {
 			const auto chat = row(ref);
@@ -150,18 +169,19 @@ void ChatWindow::State::folderMenu(QMenu *menu, const QString &chat) {
 	menu->addMenu(choices);
 }
 
-void ChatWindow::State::manageFolders(const QString &chat) {
-	if (!online || !supportsFolders || dialog) return;
+void ChatWindow::State::manageFolders(const QString &chat, const QString &only) {
+	if (!online || !supportsFolders || dialog || (!only.isEmpty() && folder(only).isEmpty())) return;
 	const auto popup = new QDialog(w);
 	dialog = popup;
 	popup->setAttribute(Qt::WA_DeleteOnClose);
-	popup->setWindowTitle(tr("Chat folders"));
+	popup->setObjectName(u"foldersDialog"_q);
+	popup->setWindowTitle(only.isEmpty() ? tr("Chat folders") : tr("Folder settings"));
 	popup->setWindowModality(Qt::WindowModal);
 	popup->resize(st::columnWidth + st::sideMin, st::dialogHeight + st::header);
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
-	if (!plugin.apps.isEmpty()) {
+	if (only.isEmpty() && !plugin.apps.isEmpty()) {
 		const auto links = new LongCombo();
 		links->setObjectName(u"pluginSettings"_q);
 		links->addItem(tr("Manage linked apps…"));
@@ -187,11 +207,23 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 		folder->addItem(str(item, "name"), str(item, "id"));
 	}
 	box->addWidget(folder);
+	if (!only.isEmpty()) {
+		folder->setCurrentIndex(folder->findData(only));
+		folder->hide();
+	}
+	const auto top = new QHBoxLayout();
+	top->setSpacing(st::inset);
+	const auto picture = new Avatar({}, {}, kPicture);
+	const auto change = new PictureButton(picture, tr("Change picture"));
+	change->setObjectName(u"folderPicture"_q);
+	change->setChange(true, palette);
+	top->addWidget(change);
 	const auto name = new QLineEdit();
 	name->setObjectName(u"folderName"_q);
 	name->setMaxLength(80);
 	name->setPlaceholderText(tr("Folder name"));
-	box->addWidget(name);
+	top->addWidget(name, 1);
+	box->addLayout(top);
 	const auto chats = new QListWidget();
 	chats->setObjectName(u"folderChats"_q);
 	chats->setUniformItemSizes(true);
@@ -225,9 +257,11 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 		const auto row = value.toObject();
 		const auto app = obj(row, "app");
 		const auto name = str(row, "title");
-		const auto item = new QListWidgetItem(appIcon(str(app, "source"), str(app, "name")),
-			flag(row, "group") ? tr("Group · %1").arg(name) : name, chats);
-		item->setData(Qt::UserRole, str(row, "conversation_id"));
+		const auto ref = str(row, "conversation_id");
+		const auto isChannel = ref.startsWith(u"channel:"_q);
+		const auto item = new QListWidgetItem(appIcon(isChannel ? u"!channel"_q : str(app, "source"), str(app, "name")),
+			!isChannel && flag(row, "group") ? tr("Group · %1").arg(name) : name, chats);
+		item->setData(Qt::UserRole, ref);
 		item->setToolTip(str(app, "name").toHtmlEscaped());
 		item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
 		item->setCheckState(Qt::Unchecked);
@@ -257,6 +291,8 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 			});
 		});
 	undo->setEnabled(folderState[u"can_undo"_q].toBool());
+	undo->setVisible(only.isEmpty());
+	if (!only.isEmpty()) footer->addStretch(1);
 	footer->addWidget(undo, 1);
 	const auto remove = control(u"deleteFolder"_q, tr("Delete folder"), [=, this] {
 		const auto id = folder->currentData().toString();
@@ -266,12 +302,12 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 			{ u"revision"_q, folderRevision }, { u"agent"_q, false },
 			{ u"actions"_q, QJsonArray{QJsonObject{{u"op"_q, u"delete"_q}, {u"folder_id"_q, id}}} }
 		});
-		callbacks.insert(request, [this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject result) {
+		callbacks.insert(request, [=, this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject result) {
 			if (!guard) return;
 			if (!ok) { notify(tr("Your folder changed. Refresh and try again.")); return; }
 			folderState = result;
 			folderRevision = result[u"revision"_q].toInt();
-			currentFolder.clear();
+			if (only.isEmpty() || currentFolder == only) currentFolder.clear();
 			guard->accept();
 			loadFolders();
 		});
@@ -320,20 +356,45 @@ void ChatWindow::State::manageFolders(const QString &chat) {
 		const auto request = host->send(u"chat_folders_apply"_q, {
 			{ u"revision"_q, folderRevision }, { u"agent"_q, false }, { u"actions"_q, actions }
 		});
-		callbacks.insert(request, [this, guard = QPointer<QDialog>(popup), id](bool ok, QJsonObject result) {
+		callbacks.insert(request, [=, this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject result) {
 			if (!guard) return;
 			if (!ok) { notify(tr("Your folder changed. Refresh and try again.")); return; }
 			folderState = result;
 			folderRevision = result[u"revision"_q].toInt();
-			if (!id.isEmpty()) currentFolder = id;
+			if (!id.isEmpty() && only.isEmpty()) currentFolder = id;
 			guard->accept();
 			loadFolders();
 		});
 	}, true);
 	footer->addWidget(save);
 	box->addLayout(footer);
-	const auto update = [=, this] {
+	const auto drawPicture = [=, this] {
 		const auto existing = selectedFolder();
+		change->setVisible(!existing.isEmpty());
+		picture->setPerson(obj(existing, "avatar"), str(existing, "name"));
+		picture->setIcon(u"folder"_q, palette.accent, TelegramUi::contrastText(palette.accent));
+	};
+	connect(change, &QAbstractButton::clicked, popup, [=, this] {
+		const auto now = selectedFolder();
+		const auto id = str(now, "id");
+		changePicture(popup, {
+			.name = str(now, "name"),
+			.own = !obj(now, "avatar").isEmpty(),
+			.face = [=, this](int size) { return folderPicture(id, size); },
+			.set = [=, this, guard = QPointer<QDialog>(popup)](const QJsonObject &value, std::function<void(bool)> done) {
+				askQuietly(u"set_folder_picture"_q, {{ u"folder_id"_q, id }, { u"picture"_q, value }}, [=, this](bool ok, QJsonObject) {
+					if (!ok) return done(false);
+					loadFolders([=] {
+						if (guard) drawPicture();
+						done(true);
+					});
+				});
+			},
+		});
+	});
+	const auto update = [=] {
+		const auto existing = selectedFolder();
+		drawPicture();
 		name->setText(str(existing, "name"));
 		const auto list = members();
 		const auto selected = QSet<QString>(list.cbegin(), list.cend());

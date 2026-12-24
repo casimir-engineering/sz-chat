@@ -283,7 +283,7 @@ void ChatWindow::State::readAlert(const Alert &alert) {
 		send(u"mark_group_read"_q, fields);
 		return;
 	}
-	if (target.startsWith(u"app:")) {
+	if (linkedRef(target)) {
 		send(u"mark_read"_q, {{ u"conversation_id"_q, target }});
 		return;
 	}

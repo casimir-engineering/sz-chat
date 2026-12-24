@@ -17,6 +17,8 @@ bool isPicture(const QString &extension);
 QImage picture(const QString &path);
 // A picture the person chose to send, from anywhere, at most this wide or high.
 QImage chosen(const QString &path, int side);
+// A picture that a model sent. The same limits as for one from another person.
+QImage received(QByteArray bytes);
 // Scaled to fit, or cut to fill, and remembered. Empty for anything but a picture we can show.
 QPixmap thumbnail(const QString &path, QSize box, bool fill = false);
 // Of a picture that moves, scaled to this size. Null for one that stands still, or that Qt can’t play.

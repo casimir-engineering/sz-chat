@@ -54,6 +54,10 @@ Quote quoted(const QJsonObject &item) {
 	return result;
 }
 
+QString voiceWords(const QJsonObject &item) {
+	return str(obj(item, "transcript"), "text");
+}
+
 QString translated(const QJsonObject &item) {
 	const auto state = obj(item, "translation");
 	if (str(state, "state") != u"ready") return {};
@@ -522,6 +526,49 @@ void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &
 	});
 }
 
+// Under a voice message: shows its text, or how that is going, and what to know about it.
+void addVoiceLine(QVBoxLayout *column, const Bubble &options, bool there) {
+	const auto stage = options.hearing;
+	auto text = QString();
+	auto offers = QList<std::pair<QString, QString>>();
+	if (stage == u"writing") {
+		text = QObject::tr("Writing the text…");
+	} else if (stage == u"getting") {
+		text = QObject::tr("Getting the language…");
+		offers = { { QObject::tr("Cancel"), u"voice_stop"_q } };
+	} else if (stage == u"nothing") {
+		text = QObject::tr("No words found");
+		offers = { { QObject::tr("Other language"), u"voice_language"_q } };
+	} else if (stage == u"failed") {
+		text = QObject::tr("Couldn’t write the text");
+		offers = { { QObject::tr("Try again"), u"voice_write"_q } };
+	} else if (stage == u"language") {
+		text = QObject::tr("Language not downloaded");
+		offers = { { QObject::tr("Try again"), u"voice_language"_q } };
+	} else if (there) {
+		text = QObject::tr("Written automatically, may contain mistakes");
+		offers = { { QObject::tr("Hide text"), u"voice_hide"_q }, { QObject::tr("Other language"), u"voice_language"_q } };
+	} else {
+		offers = { { QObject::tr("Show text"), u"voice_write"_q } };
+	}
+	if (!text.isEmpty()) column->addWidget(label(text, u"meta"_q, true));
+	if (offers.isEmpty()) return;
+	const auto row = new QHBoxLayout();
+	row->setSpacing(st::gap);
+	for (const auto &[title, command] : offers) {
+		const auto line = label(title, u"tap"_q);
+		line->setCursor(Qt::PointingHandCursor);
+		line->setObjectName(command);
+		line->setFocusPolicy(Qt::TabFocus);
+		tappable(line, [] { return true; }, [=, command = command, action = options.action, guard = QPointer<QWidget>(line)] {
+			if (guard) action(command, {});
+		});
+		row->addWidget(line);
+	}
+	row->addStretch();
+	column->addLayout(row);
+}
+
 }
 
 QWidget *bubble(const QJsonObject &item, const Bubble &options) {
@@ -620,13 +667,16 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		}
 	}
 	const auto shared = obj(item, "card");
-	const auto words = shared.isEmpty() ? quote.body : str(shared, "caption");
+	const auto voice = file && ChatVoice::available() && (str(item, "media") == u"voice" || voiceName(str(obj(item, "file"), "name")));
+	const auto said = voice && quote.body.isEmpty() ? voiceWords(item) : QString();
+	const auto words = !shared.isEmpty() ? str(shared, "caption") : said.isEmpty() ? quote.body : said;
 	const auto meaning = translated(item);
 	const auto doubtful = flag(obj(item, "translation"), "uncertain");
 	const auto switched = !meaning.isEmpty() && !doubtful && !options.original;
 	const auto body = words.isEmpty() ? nullptr : new MessageText(switched ? meaning : words);
 	if (body) column->addWidget(body);
 	if (body && !options.picking) addTranslation(column, item, options, doubtful ? meaning : QString());
+	if (voice && options.hears && !options.picking && !path.isEmpty() && quote.body.isEmpty()) addVoiceLine(column, options, !said.isEmpty());
 	if (!shared.isEmpty()) {
 		column->addWidget(sharedCard(item, std::min(limit - 2 * st::radius, st::sideWidth), [=](QString command) { action(command, {}); }));
 	}
@@ -693,6 +743,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			})->setObjectName(u"copyLinkAction"_q);
 		}
 		if (text) add(QObject::tr("Copy"), u"copy"_q);
+		if (!said.isEmpty()) add(QObject::tr("Copy text"), u"copy_voice_text"_q);
 		if (!meaning.isEmpty()) add(QObject::tr("Copy translation"), u"copy_translation"_q);
 		else if (image && !path.isEmpty()) add(QObject::tr("Copy picture"), u"copy"_q);
 		if (options.forward && (text || !path.isEmpty())) add(QObject::tr("Forward…"), u"forward"_q);

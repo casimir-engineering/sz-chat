@@ -182,12 +182,17 @@ void ChatWindow::State::showMatches() {
 		const auto chat = str(hit, "conversation_id");
 		const auto chosen = chat == (grouped ? u"group:"_q + id : id) && highlighted == target;
 		if (finder.global && room) excerpt.prepend(sender + u" · "_q);
-		const auto tile = rowButton({
+		auto view = ChatRow{
 			u"match-"_q + target,
 			finder.global ? str(hit, "conversation_title") : sender,
 			excerpt, str(hit, "time_label"),
 			obj(hit, "avatar"), {}, false, chosen, finder.global && room,
-		}, palette);
+		};
+		if (finder.global) {
+			view.about = room ? tr("group info") : tr("contact info");
+			view.face = [=, this] { openInfo(chat); };
+		}
+		const auto tile = rowButton(view, palette);
 		connect(tile, &QAbstractButton::clicked, this, [=, this] {
 			if (tile->isVisible()) jumpToMessage(hit);
 		});
@@ -251,6 +256,8 @@ void ChatWindow::State::replaceHistory(QString key, QJsonObject data) {
 		}
 		chatToken = jump.token;
 		highlighted = jump.message;
+		channel.open = false;
+		channel.filter->setChecked(false);
 		jump = {};
 		if (sidebar->currentIndex()) showMatches();
 	}

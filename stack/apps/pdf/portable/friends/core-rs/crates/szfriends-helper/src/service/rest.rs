@@ -269,6 +269,17 @@ impl State {
             || !self.store.unfinished_incoming_transfers(&person.conversation_id).unwrap_or_default().is_empty()
     }
 
+    /// The app stops running now, until something wakes it: what the clock would do in a minute happens at once.
+    pub(super) fn rest_now(&mut self) {
+        let now = Instant::now();
+        self.rest.since.get_or_insert(now);
+        self.rest.on = true;
+        self.tell_host_rest();
+        self.let_links_go();
+        self.rest.awake = None;
+        self.rest.busy = now.checked_sub(IDLE);
+    }
+
     fn let_links_go(&mut self) {
         let going = self.sessions.map.iter().filter(|(_, s)| can_rest(s));
         let (ids, peers): (Vec<u64>, Vec<_>) = going.map(|(id, s)| (*id, s.channel.remote_identity().copied())).unzip();

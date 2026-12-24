@@ -4,6 +4,7 @@
 #include "ChatWindow.h"
 #include "ChatFind.h"
 #include "ChatItems.h"
+#include "ChatPictures.h"
 #include "ChatMesh.h"
 #include "FriendsClient.h"
 #include "TelegramUi.h"
@@ -12,6 +13,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
+#include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QComboBox>
@@ -36,7 +38,6 @@ public:
 	void endCall();
 	void focusAlerts();
 	void watchChannels();
-	void markChannelRead();
 	void handleAlert(QString token, QString action, QString text);
 
 protected:
@@ -172,12 +173,13 @@ private:
 	void loadKept();
 	void saveKept();
 	bool muted(const QString &ref) const;
+	void setMuted(const QString &ref, bool on);
 	QJsonObject row(const QString &ref) const;
 	void chatMenu(const QString &ref, QPoint position);
 	void deleteChat(const QString &ref);
 	// What can be done in the open chat.
 	bool can(const char *feature) const;
-	bool linkedChat() const { return id.startsWith(u"app:"_q); }
+	bool linkedChat() const { return linkedRef(id); }
 	QString openRef() const { return (grouped ? u"group:"_q : QString()) + id; }
 	QString itemKey(const QJsonObject &item) const;
 	QJsonObject itemWith(const QString &key) const;
@@ -198,11 +200,11 @@ private:
 	void react(const QJsonObject &item, const QString &emoji);
 	void openFile(const QString &path);
 	void saveFile(const QJsonObject &item);
-	void chatMembers();
+	void chatMembers(QVBoxLayout *box, const QString &chat, QLabel *count);
 	// The member who wrote this, as the library names them.
 	QString senderKey(const QJsonObject &item) const;
 	// Without a member: the other person in a chat of two.
-	void showPerson(const QString &member = {});
+	void showPerson(const QString &member = {}, const QString &chat = {});
 	void loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done);
 	void suggestMembers();
@@ -251,7 +253,12 @@ private:
 	void showFeedbackButtons();
 	void addFeedbackButton(QDialog *popup);
 	void setupFeedback();
-	void chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done);
+	// Without the models that make pictures: those that write.
+	void chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done, ChatUi::PictureModels *pictures = nullptr);
+	void changePicture(QWidget *over, ChatUi::PictureChange change);
+	void askKey(QWidget *over, std::function<void(QString)> done);
+	bool keepKey(const QString &key);
+	ChatUi::PictureModels *pictureModels = nullptr;
 	void giveFeedback();
 	void feedbackSettings(QVBoxLayout *box, QDialog *popup);
 	QString screenName() const;
@@ -261,43 +268,30 @@ private:
 		QList<QPointer<QPushButton>> buttons;
 		bool held = false; // Out of the way of a call.
 	} feedback;
-	void setupChannels();
-	void refreshChannels();
-	void renderChannels(const QString &query);
-	void openChannel(const QString &key, const QString &name);
-	void channelPage(bool older);
-	void showChannel(const QJsonArray &items, bool more);
+	// To the library a channel is a chat like those of a linked app.
+	static bool linkedRef(const QString &ref) { return ref.startsWith(u"app:"_q) || ref.startsWith(u"channel:"_q); }
+	bool channelChat() const { return id.startsWith(u"channel:"_q); }
 	QJsonObject channelRow() const;
-	QWidget *channelPost(const QJsonObject &item, int limit);
-	QWidget *channelFeedback(const QJsonObject &item, int width);
 	static QString answerTitle(const QJsonObject &person);
 	void channelAnswer(const QJsonObject &person);
-	void deleteFromChannel(const QString &item, const QString &title);
 	[[nodiscard]] QString channelMark(const QJsonObject &item) const;
+	QWidget *channelNote(const QJsonObject &item);
 	void markInChannel(const QJsonObject &item);
 	void sendMark(const QString &item, bool done, const QString &text);
 	void showOpenOnly(bool on);
+	using PictureFolder = std::shared_ptr<QTemporaryDir>;
+	void channelPictures(const QStringList &paths, std::function<void(QJsonArray, PictureFolder)> done,
+		QJsonArray ready = {}, PictureFolder folder = {});
 	void cardAction(const QJsonObject &item, const QString &command);
-	void leaveChannel();
-	void sendPost();
-	static QString storedPicture(const QImage &image);
+	static bool storePicture(const QImage &image, const QString &path);
 	void addChannel(const QString &link, const QString &name);
+	void removeChannel(const QString &ref);
 	struct {
-		QJsonArray list, items;
-		QString id, request;
-		qint64 revision = -1;
-		bool more = false, loading = false, deeper = false, watched = false;
-		bool writable = false, follow = false, open = false;
+		bool watched = false;
+		bool open = false; // Shows only what isn’t done.
 		QPushButton *filter = nullptr;
-		QTimer refresh;
-		QWidget *page = nullptr;
-		QLabel *title = nullptr;
-		ChatUi::Wallpaper *wall = nullptr;
-		QScrollArea *history = nullptr;
-		QVBoxLayout *rows = nullptr, *layout = nullptr;
 	} channel;
-	QWidget *writer = nullptr; // The message field with all that belongs to it. An open channel borrows it.
-	QVBoxLayout *writerHome = nullptr;
+	QWidget *writer = nullptr; // The message field with all that belongs to it.
 	QPushButton *scanButton();
 	void scanCode(QByteArray picture = {});
 	void useCodes(const QStringList &codes);
@@ -326,7 +320,6 @@ private:
 		QTimer refresh, poll;
 	} plugin;
 	void newGroup();
-	void groupChanges(QDialog *popup, QVBoxLayout *box);
 	// What others wrote, in the person’s language.
 	struct Translation {
 		bool supported = false;
@@ -339,6 +332,21 @@ private:
 		QTimer timer;
 		QNetworkAccessManager *network = nullptr;
 	} translation;
+	// What voice messages say. How it is going, by message; a finished text comes with the message.
+	struct {
+		bool supported = false;
+		QHash<QString, QString> stages; // “writing”, “getting”, “nothing”, “failed” or “language”.
+		QHash<QString, QString> fetching;
+	} voiceText;
+	struct VoicePlace {
+		QString chat, key, path;
+	};
+	void voiceTextAction(const QJsonObject &item, const QString &command);
+	void chooseVoiceLanguage(const VoicePlace &place, const QStringList &installed, const QStringList &supported);
+	void fetchVoiceLanguage(const VoicePlace &place, const QString &language);
+	void writeVoiceText(const VoicePlace &place, const QString &language);
+	void keepVoiceText(const VoicePlace &place, const QString &text, const QString &language);
+	void showVoiceStage(const QString &key, const QString &stage);
 	QPushButton *translateButton = nullptr;
 	QPushButton *translationSettingsButton = nullptr;
 	[[nodiscard]] QString translationKey();
@@ -354,7 +362,25 @@ private:
 	void translationSettings();
 	void editTranslation(const QJsonObject &now);
 	void saveTranslation(const QJsonObject &fields);
-	void groupInfo();
+	[[nodiscard]] static QString groupHeadline(const QJsonObject &group);
+	void buildInfo();
+	void openInfo(const QString &ref);
+	void closeInfo();
+	void openChat(const QString &ref);
+	void groupInfo(QVBoxLayout *box, const QString &ref);
+	void addMute(QHBoxLayout *choices);
+	void channelInfo(QVBoxLayout *box, const QString &ref);
+	std::function<void(QJsonObject)> groupMembers(QVBoxLayout *box, const QString &key);
+	struct {
+		QWidget *page = nullptr;
+		QLabel *title = nullptr;
+		QVBoxLayout *box = nullptr;
+		QPointer<QWidget> from;
+		QPointer<QPushButton> mute;
+		QString ref, token;
+		QJsonObject data;
+		std::function<void(const QJsonObject &)> update;
+	} info;
 	void renderGroup(QVBoxLayout *inside);
 	void profile();
 	void showProfile();
@@ -383,8 +409,10 @@ private:
 		bool copied = false;
 		bool resume = false; // Go on to joining once the new, empty profile is there.
 	} linking;
-	void loadFolders();
-	void manageFolders(const QString &chat = {});
+	void loadFolders(std::function<void()> then = {});
+	// With a folder: its own settings, without the others.
+	void manageFolders(const QString &chat = {}, const QString &only = {});
+	ChatUi::Avatar *folderPicture(const QString &folder, int size) const;
 	void assistant();
 	void buildAssistantPage();
 	void assistantSettings();

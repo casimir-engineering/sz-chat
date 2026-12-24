@@ -18,17 +18,14 @@ using namespace ChatUi;
 
 namespace {
 
+constexpr auto kChannelText = 8000; // Characters.
+
 QStringList localFiles(const QMimeData *data) {
 	auto result = QStringList();
 	for (const auto &url : data->urls()) {
 		if (url.isLocalFile()) result.append(url.toLocalFile());
 	}
 	return result;
-}
-
-bool pictureFile(const QString &path) {
-	static const auto known = QStringList{ u"png"_q, u"jpg"_q, u"jpeg"_q, u"heic"_q, u"webp"_q, u"gif"_q };
-	return known.contains(QFileInfo(path).suffix().toLower());
 }
 
 // A pasted picture or a voice message has no file yet. It stays until it has surely been sent.
@@ -67,9 +64,13 @@ void forgetOldFiles() {
 
 }
 
+bool ChatUi::pictureFile(const QString &path) {
+	static const auto known = QStringList{ u"png"_q, u"jpg"_q, u"jpeg"_q, u"heic"_q, u"webp"_q, u"gif"_q };
+	return known.contains(QFileInfo(path).suffix().toLower());
+}
+
 void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	forgetOldFiles();
-	writerHome = chat;
 	writer = panel();
 	const auto written = new QVBoxLayout(writer);
 	written->setContentsMargins(0, 0, 0, 0);
@@ -208,7 +209,7 @@ void ChatWindow::State::refreshExtras() {
 void ChatWindow::State::refreshComposer() {
 	if (!draftAccount.isEmpty()) draftTimer.start();
 	const auto entry = obj(conversation, "composer");
-	const auto allowed = online && !draftKey.isEmpty() && (!channel.id.isEmpty() ? flag(channelRow(), "can_post") : grouped
+	const auto allowed = online && !draftKey.isEmpty() && (grouped
 		? flag(conversation, "can_send") && str(conversation, "state") == u"active"
 		: flag(entry, "visible") && flag(entry, "enabled") && obj(conversation, "request").isEmpty());
 	const auto recording = !voice.chat.isEmpty();
@@ -243,8 +244,7 @@ void ChatWindow::State::refreshComposer() {
 	composer->setPlaceholderText(prompt.isEmpty() ? tr("Write a message…") : prompt);
 	composer->setEnabled(allowed && !draft.sending);
 	attach->setVisible((can("file") || can("photo")) && !editing);
-	const auto only = !channel.id.isEmpty() ? tr("Attach a picture")
-		: can("photo") && !can("file") ? tr("Attach pictures") : tr("Attach files");
+	const auto only = can("photo") && !can("file") ? tr("Attach pictures") : tr("Attach files");
 	attach->setToolTip(only);
 	attach->setAccessibleName(only);
 	attach->setEnabled(allowed && !draft.sending);
@@ -262,13 +262,6 @@ void ChatWindow::State::attachFiles() {
 	if (!attach->isVisible() || !composerBar->isVisible()) return;
 	const auto active = chatToken;
 	const auto pictures = !can("file");
-	if (!channel.id.isEmpty()) {
-		const auto key = draftKey;
-		const auto file = QFileDialog::getOpenFileName(w, tr("Attach a picture"), {},
-			tr("Pictures") + u" (*.png *.jpg *.jpeg *.heic *.webp *.gif)"_q);
-		if (key == draftKey && !file.isEmpty() && composerBar->isVisible()) addFiles({ file });
-		return;
-	}
 	const auto files = QFileDialog::getOpenFileNames(w, pictures ? tr("Attach pictures") : tr("Attach files"), {},
 		pictures ? tr("Pictures") + u" (*.png *.jpg *.jpeg *.heic *.webp *.gif)"_q : QString());
 	if (active != chatToken || files.isEmpty() || !composerBar->isVisible()) return;
@@ -288,8 +281,6 @@ bool ChatWindow::State::addFiles(const QStringList &files) {
 		notify(tr("Select up to 100 files at once."));
 		return true;
 	}
-	// A channel takes one picture at a time. A new one replaces it.
-	if (!channel.id.isEmpty() && next.size() > 1) next = { next.last() };
 	if (next == draft.paths) return false;
 	draft.paths = next;
 	draft.nonce.clear();
@@ -348,13 +339,14 @@ void ChatWindow::State::startReply(const QJsonObject &item) {
 	const auto excerpt = plainText(item).toStdU32String();
 	const auto mine = str(item, "direction") == u"out";
 	auto sender = mine ? tr("You") : str(item, "sender");
-	if (sender.isEmpty()) sender = title->text();
+	const auto from = obj(item, "feedback");
+	if (sender.isEmpty()) sender = from.isEmpty() ? title->text() : tr("Feedback");
 	auto &next = drafts[draftKey];
 	next.quote = QJsonObject{ { u"item_id"_q, itemKey(item) }, { u"sender"_q, sender },
 		{ u"text"_q, QString::fromUcs4(excerpt.data(), std::min(size_t(240), excerpt.size())) } };
-	if (str(item, "channel_kind") == u"feedback") {
+	if (!from.isEmpty()) {
 		next.quote.insert(u"feedback"_q, true);
-		next.quote.insert(u"person"_q, obj(item, "reply_to"));
+		next.quote.insert(u"person"_q, obj(from, "contact"));
 	}
 	next.nonce.clear();
 	refreshComposer();
@@ -387,7 +379,6 @@ void ChatWindow::State::stopExtras() {
 
 void ChatWindow::State::sendDraft() {
 	if (!sendButton->isEnabled() || !(composerBar->isVisible() || voice.kept->isVisible()) || !online) return;
-	if (!channel.id.isEmpty()) return sendPost();
 	const auto key = draftKey;
 	auto &draft = drafts[key];
 	const auto linked = linkedChat();
@@ -399,7 +390,7 @@ void ChatWindow::State::sendDraft() {
 	}
 	const auto limit = grouped ? 4096
 		: obj(conversation, "composer")[u"max_text_bytes"].toInt(32768);
-	if (body.toUtf8().size() > limit) {
+	if (body.toUtf8().size() > limit || (channelChat() && body.trimmed().toUcs4().size() > kChannelText)) {
 		notify(tr("This message is too long. Shorten it or send it in parts."));
 		return;
 	}
@@ -444,7 +435,7 @@ void ChatWindow::State::sendDraft() {
 	const auto sent = draft.text;
 	mentions.box->hide();
 	refreshComposer();
-	send(command, args, [=, this](bool ok, QJsonObject) {
+	const auto finish = [=, this](bool ok) {
 		if (!drafts.contains(key)) return;
 		auto &current = drafts[key];
 		current.sending = false;
@@ -475,6 +466,18 @@ void ChatWindow::State::sendDraft() {
 			composer->setFocus();
 		}
 		refreshList();
+		if (ok && editing.isEmpty() && draftKey == key) showOpenOnly(false); // What was just written isn’t in there.
+	};
+	const auto slot = args.contains(u"attachments"_q) ? u"attachments"_q : u"files"_q;
+	if (!channelChat() || !args.contains(slot)) return void(send(command, args, [=](bool ok, QJsonObject) { finish(ok); }));
+	channelPictures(draft.paths, [=, this](QJsonArray ready, PictureFolder folder) {
+		if (ready.isEmpty()) return finish(false);
+		auto fields = args;
+		fields.insert(slot, ready);
+		send(command, fields, [=](bool ok, QJsonObject) {
+			(void)folder;
+			finish(ok);
+		});
 	});
 }
 

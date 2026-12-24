@@ -15,6 +15,8 @@ pub(in crate::service) struct Wakes {
     pub(super) siblings: siblings::Siblings,
     /// Since when another of the person's devices is linked with this one.
     beside: Option<Instant>,
+    /// When the app last said that it stops running until a push (`push_rest`).
+    slept: Option<f64>,
 }
 
 struct Refresh {
@@ -43,6 +45,13 @@ const EMPTY: Duration = Duration::from_secs(3);
 const ASKED: f64 = 7.0 * 86_400.0;
 
 const CALLER_WAIT: Duration = Duration::from_secs(30);
+
+/// Android freezes an app this soon after its work ended. The host connection from before is not worth asking.
+const FROZEN: f64 = 8.0;
+/// What waits for somebody who can't be reached keeps the app running this long.
+const WAITS: f64 = 86_400.0;
+/// A device of the person's own that was just added gets the history from the others.
+const NEW_DEVICE: f64 = 1800.0;
 
 fn uuid(s: &Value) -> bool {
     s.as_str().is_some_and(|s| {
@@ -127,7 +136,11 @@ impl State {
         if frame["type"] == "push_key" {
             return reply.ok(json!({"key":self.mailbox.wake_key}));
         }
+        if frame["type"] == "push_rest" {
+            return self.push_rest(frame, reply);
+        }
         if frame["type"] == "push_refresh" && uuid(&frame["event"]) {
+            self.woke_from_rest();
             let from = key(&frame["from"]);
             self.expect_call(from);
             // Whoever wrote may be on this very network: their known addresses, without the LAN's discovery, which only a
@@ -151,6 +164,83 @@ impl State {
         } else {
             reply.error("invalid_field", None, json!({}))
         }
+    }
+
+    /// The app asks whether it may stop running until a push starts it again. `rest`: if so, connections go now, so that
+    /// whoever writes next uses the mailbox at once. `ask`: the host sends this device a push, to see that one arrives.
+    fn push_rest(&mut self, frame: &Value, reply: Reply) {
+        let moving = self.rest_moves();
+        let waiting = self.rest_leaves_waiting();
+        let mut asked = false;
+        if frame["ask"] == true && self.mailbox.wake_own && !self.mobile_data_off() {
+            if let (Some(generation), Some(online)) = (self.mailbox.generation, self.online.as_ref()) {
+                let request = json!({"type":"mailbox_wake_own","devices":[hex::encode(self.devices.engine.device_key())]});
+                online.online.links(move |_, host| host.send_wake(generation, request));
+                asked = true;
+            }
+        }
+        let rests = frame["rest"] == true && !moving && !waiting && self.phone_in_background();
+        if rests {
+            self.wakes.slept = Some(unix_now());
+            self.rest_now();
+        }
+        reply.ok(json!({"moving":moving,"waiting":waiting,"asked":asked,"rests":rests}));
+    }
+
+    /// The host connection died while the app stood still, and nothing says so: a new one at once, instead of finding
+    /// that out first.
+    fn woke_from_rest(&mut self) {
+        let Some(slept) = self.wakes.slept.take() else { return };
+        if (unix_now() - slept).abs() >= FROZEN {
+            if let Some(online) = &self.online {
+                online.online.links(|_, host| host.woke());
+            }
+        }
+    }
+
+    /// Something is on its way that ends if the app stops: a file, a call, a copy to or from another device of theirs.
+    fn rest_moves(&self) -> bool {
+        self.sessions.moving()
+            || self.pulls.current.is_some()
+            || self.boost.active()
+            || self.calls.using_media()
+            || self.mailbox.outgoing.is_some()
+            || self.mailbox.preparing.is_some()
+            || self.mailbox.incoming.is_some()
+            || self.devices.links.keys().any(|device| self.device_catches_up(device))
+            || self.has_new_device()
+    }
+
+    fn device_catches_up(&self, device: &Key) -> bool {
+        let engine = &self.devices.engine;
+        self.device_sends_more(device)
+            || engine
+                .vector_held_by(&self.store, device)
+                .is_some_and(|held| !engine.events_missing_from(&self.store, &held, 1).is_empty())
+    }
+
+    fn has_new_device(&self) -> bool {
+        let Some(root) = self.devices.engine.root_key(&self.store) else { return false };
+        let devices = devices::devices_of_root(self.store.connection(), &root).unwrap_or_default();
+        devices.len() > 1 && devices.iter().any(|d| d.revoked_at.is_none() && (unix_now() - d.added_at).abs() < NEW_DEVICE)
+    }
+
+    /// Something of today is neither delivered nor with the host: only this app running can still bring it over.
+    fn rest_leaves_waiting(&self) -> bool {
+        let now = unix_now();
+        self.store.people_by_latest_interaction().unwrap_or_default().iter().filter(|p| trusted(p)).any(|person| {
+            let conversation = &person.conversation_id;
+            let Ok(pending) = self.store.pending_outbox(conversation) else { return false };
+            let mut pending = pending.iter().filter(|e| now - e.created_at < WAITS).peekable();
+            if pending.peek().is_none() {
+                return false;
+            }
+            let mail = for_mailbox(self.store.connection(), conversation, now).unwrap_or_default();
+            pending.any(|e| match e.kind {
+                OutboxKind::Answer => true,
+                _ => mail.contains(&e.entry_id) && !self.mailbox.rechecks.contains_key(&e.entry_id),
+            })
+        })
     }
 
     pub(in crate::service) fn expects_caller(&self, person: &Person) -> bool {

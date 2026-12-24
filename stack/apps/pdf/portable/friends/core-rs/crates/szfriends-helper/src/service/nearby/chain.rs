@@ -17,7 +17,9 @@ use szfriends_core::wire::{tag, CloseReason, Frame, FrameType, Pattern};
 
 use crate::log;
 use crate::service::devices::{local_device_name, local_device_system};
-use crate::service::{mailbox::address, State};
+#[cfg(feature = "online")]
+use crate::service::mailbox::address;
+use crate::service::State;
 
 impl State {
     fn carries_chains(&self, id: u64) -> bool {
@@ -116,8 +118,9 @@ impl State {
         // we know, so the list, which starts from another, says no more than whose mailbox reaches it, and is no reason
         // to close.
         if root == device && person.relation == Relation::Friend {
-            if let Some(theirs) = self.verified_first_contact_chain(id, &data) {
-                if address::learn(&self.store, &person, &theirs) {
+            if let Some(_theirs) = self.verified_first_contact_chain(id, &data) {
+                #[cfg(feature = "online")]
+                if address::learn(&self.store, &person, &_theirs) {
                     self.mailbox.prompt(0.0);
                 }
                 return;

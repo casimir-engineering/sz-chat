@@ -48,6 +48,12 @@ foreach(pair
     list(GET item 1 path)
     szchat_resource("${_td_resources}/icons/${path}@3x.png" "${name}.png")
 endforeach()
+# The icons that a folder or a group can have as its picture: those of the Android app, as white on black.
+file(GLOB _pictures CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/pictures/*.png")
+foreach(file ${_pictures})
+    get_filename_component(name "${file}" NAME_WE)
+    szchat_resource("${file}" "picture-${name}.png")
+endforeach()
 
 function(szchat_telegram target)
     target_link_libraries(${target} PRIVATE SZChatTelegramUi)

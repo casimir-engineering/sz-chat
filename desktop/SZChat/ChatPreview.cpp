@@ -476,6 +476,10 @@ QImage picture(const QString &path) {
 	return bytes.isEmpty() ? QImage() : decode(bytes);
 }
 
+QImage received(QByteArray bytes) {
+	return bytes.isEmpty() ? QImage() : decode(bytes);
+}
+
 QImage chosen(const QString &path, int side) {
 #ifdef Q_OS_MACOS
 	// Knows every kind of picture that a Mac or a phone makes, HEIC and WebP included.

@@ -49,7 +49,7 @@ The speech bubble beside the appearance button, in the message search, in a call
 
 With **Hide messages and names** on, `ChatHide.cpp` paints over everything except the app’s own texts, times and counts. A text stays visible only if it came out of `tr()` word for word, and a view only if its type is listed there, so a new view is hidden until someone lists it. Views that paint names or messages themselves implement `ChatHide::Personal`.
 
-Whoever has the reader code of a feedback channel can scan it to read the channel in the chat list and to write in it. An open channel borrows the message field of the chats, with one picture at a time and without voice messages. Where the reader code allows it, right-click a report to mark it as done, with a note if you like. **Open** hides the reports that are done. The contract is `../feedback/PROTOCOL.md`.
+Whoever has the reader code of a feedback channel can scan it to have the channel among the chats. It works like any other chat (mute, folders, search, edit, delete for everyone) with text and pictures. Below feedback stands where it came from. Where the reader code allows it, right-click a message to mark it as done, with a note if you like. **Open** in the header hides what is done. The contract is `../feedback/PROTOCOL.md`.
 
 ## Mac updates
 
@@ -81,7 +81,9 @@ Right-click a direct or group message and choose **Info** to see its recorded ro
 
 ## Search
 
-The creator of a group can change its name and picture: open the group, choose **Group details**, then **Rename group** or **Change picture**.
+Click the picture of a chat in the list to see who it is: a person's profile, a group with its members, a folder's settings or a channel. A click on the rest of the row opens the chat.
+
+The creator of a group can change its name and picture: open the group, choose **Group details**, then **Rename group** or click the picture. Everyone can do the same with their own folders. A picture is a photo, one of 48 icons in eight colors, or one that a model makes from a description. The last needs an OpenRouter key, the same as for translations. Only the description is sent, one request for each click, and OpenRouter is asked to use companies that keep nothing. The icon or photo goes out as an ordinary picture of 256 by 256 pixels.
 
 Open your profile and choose **Translation** to read messages from others in your language. It is off at first. On macOS 26 and later, **This Mac** translates on the device and covers every chat; a language that isn't on the Mac yet has a line under the message to download it. With **OpenRouter** you choose the model and enter your own key, which stays in this Mac's keychain until you choose **Forget key**. Nothing is sent until you turn on **Translate this chat** from the translation button at the top of a chat. The line under a translated message shows the original again.
 

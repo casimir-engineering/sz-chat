@@ -6,6 +6,7 @@
 #include <QtCore/QJsonObject>
 #include <QtGui/QIcon>
 #include <QtGui/QImage>
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 
@@ -55,6 +56,9 @@ public:
 	void setPerson(const QJsonObject &data, const QString &name);
 	// A small app icon in the corner, or the app icon alone.
 	void setApp(const QString &source, const QString &name, bool alone = false);
+	// What isn’t a person has an icon in place of initials, until it has a picture.
+	void setIcon(const QString &icon, QColor color, QColor ink);
+	void setPicture(const QImage &picture);
 	QRegion personal() const override;
 
 protected:
@@ -66,6 +70,26 @@ private:
 	QImage _picture;
 	QString _source, _app;
 	bool _alone = false;
+	QString _icon;
+	QColor _ink;
+
+};
+
+// A picture that opens something. It says so with a sign in its corner where the picture itself can be changed.
+class PictureButton final : public QAbstractButton {
+public:
+	PictureButton(Avatar *picture, const QString &label);
+	void setChange(bool can, const Colors &c);
+
+protected:
+	void paintEvent(QPaintEvent *) override {}
+	void focusInEvent(QFocusEvent *event) override;
+	void focusOutEvent(QFocusEvent *event) override;
+
+private:
+	QWidget *_over = nullptr;
+	bool _change = false;
+	Colors _c;
 
 };
 

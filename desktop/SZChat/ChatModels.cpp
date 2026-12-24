@@ -1,8 +1,8 @@
 #include "ChatModels.h"
+#include "ChatPictureModels.h"
 #include "ChatWindowState.h"
 
 #include <QtCore/QJsonDocument>
-#include <QtCore/QLocale>
 #include <QtCore/QRegularExpression>
 #include <QtGui/QPainter>
 #include <QtNetwork/QNetworkReply>
@@ -37,41 +37,19 @@ QString price(const QJsonValue &value) {
 	return u"$"_q + text;
 }
 
-struct Model {
-	QString id, name, maker, cost;
-};
+QString cost(const QJsonObject &entry) {
+	const auto costs = obj(entry, "pricing");
+	const auto in = price(costs[u"prompt"_q]), out = price(costs[u"completion"_q]);
+	return in == u"$0"_q && out == u"$0"_q ? QObject::tr("Free")
+		: in.isEmpty() || out.isEmpty() ? QString() : QObject::tr("%1 to read, %2 to write").arg(in, out);
+}
 
 QList<Model> read(const QJsonArray &data) {
-	auto result = QList<Model>();
-	auto makers = QHash<QString, QString>();
+	auto writing = QJsonArray();
 	for (const auto &value : data) {
-		const auto entry = value.toObject();
-		if (obj(entry, "architecture")[u"output_modalities"_q].toArray() != QJsonArray{ u"text"_q }) continue;
-		auto model = Model{ .id = str(entry, "id"), .name = str(entry, "name").simplified() };
-		if (!modelName(model.id)) continue;
-		const auto gap = model.name.indexOf(u": "_q);
-		if (gap > 0) {
-			model.maker = model.name.left(gap);
-			model.name = model.name.mid(gap + 2);
-			makers.insert(model.id.section(u'/', 0, 0), model.maker);
-		}
-		if (model.name.isEmpty()) model.name = model.id;
-		const auto costs = obj(entry, "pricing");
-		const auto in = price(costs[u"prompt"_q]), out = price(costs[u"completion"_q]);
-		if (in == u"$0"_q && out == u"$0"_q) model.cost = QObject::tr("Free");
-		else if (!in.isEmpty() && !out.isEmpty()) model.cost = QObject::tr("%1 to read, %2 to write").arg(in, out);
-		result.append(model);
+		if (obj(value.toObject(), "architecture")[u"output_modalities"_q].toArray() == QJsonArray{ u"text"_q }) writing.append(value);
 	}
-	for (auto &model : result) {
-		if (model.maker.isEmpty()) model.maker = makers.value(model.id.section(u'/', 0, 0));
-	}
-	std::sort(result.begin(), result.end(), [](const Model &a, const Model &b) {
-		const auto maker = QString::localeAwareCompare(a.maker, b.maker);
-		// Those without a maker come last.
-		if (a.maker.isEmpty() != b.maker.isEmpty()) return b.maker.isEmpty();
-		return maker ? maker < 0 : QString::localeAwareCompare(a.name, b.name) < 0;
-	});
-	return result;
+	return readModels(writing, cost);
 }
 
 class Rows final : public QStyledItemDelegate {
@@ -118,8 +96,54 @@ bool ChatUi::modelName(const QString &text) {
 	return text.size() <= 128 && known.match(text).hasMatch();
 }
 
+QString ChatUi::Model::detail() const {
+	auto parts = QStringList{ maker, cost };
+	parts.removeAll(QString());
+	return parts.join(u" · "_q);
+}
+
+QList<Model> ChatUi::readModels(const QJsonArray &entries, const std::function<QString(const QJsonObject &)> &cost) {
+	auto result = QList<Model>();
+	auto makers = QHash<QString, QString>();
+	for (const auto &value : entries) {
+		const auto entry = value.toObject();
+		auto model = Model{ .id = str(entry, "id"), .name = str(entry, "name").simplified(), .cost = cost(entry) };
+		if (!modelName(model.id)) continue;
+		const auto gap = model.name.indexOf(u": "_q);
+		if (gap > 0) {
+			model.maker = model.name.left(gap);
+			model.name = model.name.mid(gap + 2);
+			makers.insert(model.id.section(u'/', 0, 0), model.maker);
+		}
+		if (model.name.isEmpty()) model.name = model.id;
+		result.append(model);
+	}
+	for (auto &model : result) {
+		if (model.maker.isEmpty()) model.maker = makers.value(model.id.section(u'/', 0, 0));
+	}
+	std::sort(result.begin(), result.end(), [](const Model &a, const Model &b) {
+		const auto maker = QString::localeAwareCompare(a.maker, b.maker);
+		// Those without a maker come last.
+		if (a.maker.isEmpty() != b.maker.isEmpty()) return b.maker.isEmpty();
+		return maker ? maker < 0 : QString::localeAwareCompare(a.name, b.name) < 0;
+	});
+	return result;
+}
+
+QNetworkRequest ChatUi::plainRequest(const QString &address) {
+	auto http = QNetworkRequest(QUrl(address));
+	http.setTransferTimeout(60000);
+	http.setHeader(QNetworkRequest::UserAgentHeader, u"SZ Chat"_q);
+	http.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+	http.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+	http.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+	http.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+	http.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+	return http;
+}
+
 // Loaded only when someone opens it, without the key and with nothing about the person.
-void ChatWindow::State::chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done) {
+void ChatWindow::State::chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done, PictureModels *pictures) {
 	const auto popup = new QDialog(over);
 	popup->setObjectName(u"modelDialog"_q);
 	popup->setAttribute(Qt::WA_DeleteOnClose);
@@ -148,21 +172,20 @@ void ChatWindow::State::chooseModel(QWidget *over, const QString &now, std::func
 	foot->addWidget(control(u"cancelModel"_q, tr("Cancel"), [popup] { popup->reject(); }));
 	box->addLayout(foot);
 	const auto fill = [=, this] {
-		state->setText(tr("Prices are for a million tokens, about 750,000 words. Long requests can cost more."));
+		state->setText(pictures ? tr("Where no price is shown, it depends on the picture. You see what each one cost.")
+			: tr("Prices are for a million tokens, about 750,000 words. Long requests can cost more."));
 		again->hide();
 		const auto add = [=](const Model &model, bool current) {
 			const auto item = new QListWidgetItem(model.name);
 			item->setData(Qt::UserRole, model.id);
 			item->setData(kNow, current);
-			auto parts = QStringList{ model.maker, model.cost };
-			parts.removeAll(QString());
-			item->setData(kDetail, parts.join(u" · "_q));
+			item->setData(kDetail, model.detail());
 			setSearchWords(item, model.maker + u' ' + model.id);
 			if (current) list->insertItem(0, item);
 			else list->addItem(item);
 		};
 		auto found = now.isEmpty();
-		for (const auto &model : read(assistantModels)) {
+		for (const auto &model : pictures ? pictures->list() : read(assistantModels)) {
 			add(model, model.id == now);
 			found |= model.id == now;
 		}
@@ -171,17 +194,11 @@ void ChatWindow::State::chooseModel(QWidget *over, const QString &now, std::func
 		if (search->isVisible()) search->setFocus();
 	};
 	const auto load = [=, this] {
+		if (pictures) return pictures->load();
 		if (!assistantModels.isEmpty()) return fill();
 		again->hide();
 		state->setText(tr("Loading…"));
-		auto http = QNetworkRequest(QUrl(QString::fromLatin1(kModels)));
-		http.setTransferTimeout(60000);
-		http.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-		http.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-		http.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-		http.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
-		http.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
-		const auto reply = assistantNetwork->get(http);
+		const auto reply = assistantNetwork->get(plainRequest(QString::fromLatin1(kModels)));
 		connect(popup, &QObject::destroyed, reply, &QNetworkReply::abort);
 		connect(reply, &QNetworkReply::readyRead, reply, [reply] {
 			if (reply->bytesAvailable() > kLargest) reply->abort();
@@ -209,6 +226,21 @@ void ChatWindow::State::chooseModel(QWidget *over, const QString &now, std::func
 	};
 	connect(list, &QListWidget::itemClicked, popup, take);
 	connect(list, &QListWidget::itemActivated, popup, take);
+	if (pictures) connect(pictures, &PictureModels::changed, popup, [=] {
+		if (pictures->list().isEmpty()) {
+			state->setText(pictures->loading() ? tr("Loading…") : tr("Couldn’t load the models."));
+			again->setVisible(!pictures->loading());
+			return;
+		}
+		if (!list->count()) return fill();
+		// Prices come one by one. Nothing moves for them.
+		for (const auto &model : pictures->list()) {
+			for (auto i = 0; i < list->count(); ++i) {
+				if (list->item(i)->data(Qt::UserRole) == model.id) list->item(i)->setData(kDetail, model.detail());
+			}
+		}
+	});
 	popup->show();
+	if (pictures && !pictures->list().isEmpty()) fill();
 	load();
 }

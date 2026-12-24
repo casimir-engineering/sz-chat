@@ -21,6 +21,10 @@ using namespace ChatUi;
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
 namespace ChatSecret {
 
+bool kept() {
+	return false;
+}
+
 Result read(const QString &, QString *) {
 	return Result::Closed;
 }
@@ -58,6 +62,10 @@ namespace {
 
 constexpr auto kSeen = 40; // The most messages the library takes at once.
 constexpr auto kReply = 1024 * 1024;
+
+bool plainKey(const QString &key) {
+	return !key.isEmpty() && std::all_of(key.begin(), key.end(), [](QChar c) { return c.unicode() > 32 && c.unicode() < 127; });
+}
 
 QString languageName(const QString &code) {
 	static const auto names = QHash<QString, const char*>{
@@ -111,6 +119,10 @@ QString spokenLanguage(const QString &code) {
 	return code.startsWith(u"zh") ? QObject::tr("Chinese") : languageName(code);
 }
 
+QString fullLanguage(const QString &code) {
+	return languageName(code);
+}
+
 }
 
 QString ChatWindow::State::translationKey() {
@@ -122,6 +134,18 @@ QString ChatWindow::State::translationKey() {
 	// A closed store may be open the next time.
 	if (!translation.passing) translation.owner = account;
 	return translation.key;
+}
+
+bool ChatWindow::State::keepKey(const QString &key) {
+	if (!plainKey(key)) {
+		notify(tr("Check your OpenRouter key."));
+		return false;
+	}
+	translation.passing = ChatSecret::write(account, key) != ChatSecret::Result::Done;
+	translation.key = key;
+	translation.owner = account;
+	if (translation.passing && ChatSecret::kept()) notify(tr("Couldn’t save your key. It works until you quit SZ Chat."));
+	return true;
 }
 
 void ChatWindow::State::forgetTranslationKey(const QString &owner) {
@@ -205,7 +229,7 @@ void ChatWindow::State::reportVisible() {
 			if (key.isEmpty() || !QRect(line->mapTo(view, QPoint()), line->size()).intersects(view->rect())) continue;
 			const auto item = itemWith(key);
 			keys.append(key);
-			seen.append(key + u'\n' + quoted(item).body);
+			seen.append(key + u'\n' + quoted(item).body + voiceWords(item));
 		}
 	}
 	const auto chat = here ? id : QString();
@@ -473,8 +497,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 			const auto chosen = model->text().trimmed();
 			if (!modelName(chosen)) return notify(tr("Choose a model first."));
 			const auto entered = key->text().trimmed();
-			const auto wrong = std::any_of(entered.begin(), entered.end(), [](QChar c) { return c.unicode() < 33 || c.unicode() > 126; });
-			if ((entered.isEmpty() && translationKey().isEmpty()) || wrong) return notify(tr("Check your OpenRouter key."));
+			if (entered.isEmpty() ? translationKey().isEmpty() : !plainKey(entered)) return notify(tr("Check your OpenRouter key."));
 			fields.insert(u"model"_q, chosen);
 			if (engine != str(now, "engine") || chosen != str(now, "model")) {
 				title = tr("Send messages to OpenRouter?");
@@ -490,12 +513,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 			if (!confirm(title, body, yes) || !online || dialog != popup) return;
 			fields.insert(u"agreed"_q, true);
 		}
-		if (const auto entered = key->text().trimmed(); engine == u"openrouter" && !entered.isEmpty()) {
-			translation.passing = ChatSecret::write(account, entered) != ChatSecret::Result::Done;
-			translation.key = entered;
-			translation.owner = account;
-			if (translation.passing) notify(tr("Couldn’t save your key on this Mac. Translation works until you quit SZ Chat."));
-		}
+		if (const auto entered = key->text().trimmed(); engine == u"openrouter" && !entered.isEmpty()) keepKey(entered);
 		saveTranslation(fields);
 	});
 	update();
