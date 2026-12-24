@@ -44,6 +44,8 @@ pub const BACKOFF_STEPS: [f64; 5] = [60.0, 120.0, 300.0, 600.0, 1800.0];
 /// An attempt with no stream gives up this long after it started, or this long after it asked for the relay if later.
 pub const ATTEMPT_LIMIT: f64 = 20.0;
 pub const RELAY_LIMIT: f64 = 10.0;
+/// How long a call looks for a connection (`calls/connect.rs`).
+const CALL_SEARCH: f64 = 30.0;
 /// Connection numbers are one byte in the signalling.
 pub const CONNECTIONS_MAX: usize = 250;
 /// How often the selected pair under an open stream is read again.
@@ -62,6 +64,8 @@ pub struct Driver {
     backoff_nearby: HashMap<[u8; 32], RouteMethod>,
     /// Friends whose backoff is for nobody answering (presence, which the planner leaves alone), not for no path.
     backoff_nobody: std::collections::HashSet<[u8; 32]>,
+    /// Friends whose connections are without iroh until then: a call looks for a data channel.
+    without_iroh: HashMap<[u8; 32], f64>,
     /// What [`DriverEvent::DirectTry`] last said per friend.
     direct_trying: HashMap<[u8; 32], bool>,
     replay: ReplayCache,
@@ -92,6 +96,7 @@ impl Driver {
             backoff_step: HashMap::new(),
             backoff_nearby: HashMap::new(),
             backoff_nobody: Default::default(),
+            without_iroh: HashMap::new(),
             direct_trying: HashMap::new(),
             replay: ReplayCache::new(REPLAY_CAPACITY),
             stopped: false,
@@ -179,8 +184,11 @@ impl Driver {
         }
     }
 
-    fn start(&mut self, attempt: Attempt, host: &mut dyn SignalHost) {
+    fn start(&mut self, mut attempt: Attempt, host: &mut dyn SignalHost) {
         let (id, peer) = (attempt.id, attempt.peer());
+        let now = self.context.now();
+        self.without_iroh.retain(|_, until| *until > now);
+        attempt.without_iroh = self.without_iroh.contains_key(&peer);
         self.attempts.insert(id, attempt);
         self.context.measure_nat_class();
         self.events.push(DriverEvent::ReachChanged(peer));
@@ -204,6 +212,31 @@ impl Driver {
         if !attempt_worth_starting(self.other_route(key, None)) {
             return;
         }
+        let id = self.next_attempt;
+        self.next_attempt += 1;
+        self.start(Attempt::offerer(id, friend), host);
+    }
+
+    /// A data channel in place of whatever connects us, for a call with an app that takes none on iroh.
+    pub fn reach_for_call(&mut self, key: &[u8; 32], host: &mut dyn SignalHost) {
+        self.without_iroh.insert(*key, self.context.now() + CALL_SEARCH);
+        self.start_over(key, host);
+    }
+
+    /// It did not come: any connection again, unless one is there.
+    pub fn reach_after_call(&mut self, key: &[u8; 32], host: &mut dyn SignalHost) {
+        if self.without_iroh.remove(key).is_some() && !self.attempts.values().any(|a| a.peer() == *key && a.connected()) {
+            self.start_over(key, host);
+        }
+    }
+
+    fn start_over(&mut self, key: &[u8; 32], host: &mut dyn SignalHost) {
+        let Some(friend) = self.friends.friend(key).filter(|f| f.identity_key == *key && !self.stopped) else { return };
+        let ours: Vec<u64> = self.attempts.values().filter(|a| a.peer() == *key).map(|a| a.id).collect();
+        for id in ours {
+            self.with_attempt(id, host, |a, ctx| a.close(ctx));
+        }
+        self.end_backoff(key);
         let id = self.next_attempt;
         self.next_attempt += 1;
         self.start(Attempt::offerer(id, friend), host);

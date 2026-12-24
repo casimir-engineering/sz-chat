@@ -15,6 +15,11 @@ for source in sorted(plugin.glob("*.swift")):
     if source.name == "NetworkDiscovery.swift":
         assert "DirectTCPPath" in code and "connection.currentPath?.remoteEndpoint" in code
         assert "directTcp: path.tcp" in code and "directTcp: path?.tcp" in code
+    elif source.name == "DirectWifi.swift":
+        # The library rests more while the app isn't in front, and must know it.
+        said = '"lowPower": ProcessInfo.processInfo.isLowPowerModeEnabled,'
+        assert code.count(said) == 1 and '"background"' not in code
+        code = code.replace(said, said + ' "background": AppPlace.background,')
     elif source.name == "Notifications.swift":
         # Replace the plugin's preview and deep-link behavior only in this native client.
         start = code.index("    let info = response.notification.request.content.userInfo")

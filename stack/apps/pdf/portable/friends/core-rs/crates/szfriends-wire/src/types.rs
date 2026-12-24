@@ -289,6 +289,8 @@ pub enum CloseReason {
     LaneRefused = 6,
     /// A device dialing again and again beside a live session with it (ADR 0001 § Session race).
     RepeatedDial = 7,
+    /// A phone app in the background lets an idle session go; only to a peer with CAPABILITY_RESTS.
+    Resting = 8,
 }
 
 impl CloseReason {
@@ -303,6 +305,7 @@ impl CloseReason {
             5 => Some(Self::CodeMismatch),
             6 => Some(Self::LaneRefused),
             7 => Some(Self::RepeatedDial),
+            8 => Some(Self::Resting),
             _ => None,
         }
     }

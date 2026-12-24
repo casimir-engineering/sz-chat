@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use super::facts::{PersonFacts, ProfileFacts};
 use super::text::{composed_range16, from_utf16, utf16};
 use super::SnapshotBuilder;
+use crate::store::quotes::own_words;
 
 /// Longer message text is cut: a banner shows a few lines, and a lock screen fewer.
 const BODY_LENGTH: usize = 400;
@@ -162,7 +163,7 @@ impl SnapshotBuilder {
 
     /// A message's words as a banner shows them: mentions as the names they show under, cut when long.
     fn notification_text(&self, text: &str) -> String {
-        let plain = self.plain_text_of(text, self.mention_directory.as_ref());
+        let plain = self.plain_text_of(own_words(text), self.mention_directory.as_ref());
         let trimmed = plain.trim();
         let units = utf16(trimmed);
         if units.len() <= BODY_LENGTH {

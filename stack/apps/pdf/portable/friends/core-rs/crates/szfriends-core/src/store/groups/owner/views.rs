@@ -9,25 +9,21 @@ pub(in crate::store::groups) fn summary(c: &Connection, gid: &str) -> Result<Val
         [gid],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let preview = c
-        .query_row("SELECT body FROM group_history WHERE gid=?1 AND body!='' ORDER BY seq DESC LIMIT 1", [gid], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()?
-        .unwrap_or_default()
-        .chars()
-        .take(140)
-        .collect::<String>();
+    let (preview, gone) = changes::preview(c, gid)?;
     let name = if t.owner() {
         "You".to_owned()
     } else {
-        c.query_row("SELECT name FROM friends WHERE identity_pk=?1", [t.creator], |r| r.get::<_, Option<String>>(0))
+        let name = format!("SELECT {} FROM friends f WHERE f.identity_pk=?1", friend_name());
+        c.query_row(&name, [t.creator], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten()
             .unwrap_or_else(|| "Creator".into())
     };
     let mut data = json!({"group_id":gid,"latest_history_id":latest_history_id(c,gid)?,"unread_count":super::super::unread(c,gid)?,"title":title,"state":state,"can_send":state=="active",
         "member_count":count,"preview":preview,"updated_at":updated,"distribution":"owner","is_creator":t.owner(),"creator_name":name});
+    if let Some(sender) = gone {
+        data["gone_by"] = json!(author_name(c, gid, &t.me, &sender)?);
+    }
     if t.owner() {
         data["joined_count"] = json!(delivery::joined(c, gid)? + 1);
     }
@@ -36,12 +32,31 @@ pub(in crate::store::groups) fn summary(c: &Connection, gid: &str) -> Result<Val
     }
     Ok(data)
 }
+/// Who a line is from, as the view names them; empty for the person.
+fn author_name(c: &Connection, gid: &str, me: &Key, sender: &Key) -> Result<String> {
+    if sender == me {
+        return Ok(String::new());
+    }
+    let name = format!(
+        "SELECT {} FROM group_members m JOIN friends f ON m.conv=f.conversation_id AND f.identity_pk=m.root
+        WHERE m.gid=?1 AND m.root=?2",
+        friend_name()
+    );
+    let name: Option<Option<String>> = c.query_row(&name, params![gid, sender], |r| r.get(0)).optional()?;
+    if let Some(name) = name {
+        return Ok(name.unwrap_or_else(|| "Friend".into()));
+    }
+    let alias = "SELECT alias FROM group_posts WHERE gid=?1 AND sender=?2 LIMIT 1";
+    let alias: Option<String> = c.query_row(alias, params![gid, sender], |r| r.get(0)).optional()?;
+    Ok(super::super::guest_name(gid, sender, alias.as_deref().unwrap_or("Member")).0)
+}
 fn page(c: &Connection, gid: &str, offset: usize) -> Result<Value> {
     let t = Thread::load(c, gid)?;
-    let mut q = c.prepare(
-        "SELECT m.root,m.conv,m.answer,f.name FROM group_members m LEFT JOIN friends f
+    let mut q = c.prepare(&format!(
+        "SELECT m.root,m.conv,m.answer,{} FROM group_members m LEFT JOIN friends f
         ON m.conv=f.conversation_id AND m.root=f.identity_pk WHERE m.gid=?1 ORDER BY m.root LIMIT 501 OFFSET ?2",
-    )?;
+        friend_name()
+    ))?;
     let mut members = Vec::new();
     for row in q.query_map(params![gid, i64::try_from(offset).map_err(|_| INVALID)?], |r| {
         let key: Key = r.get(0)?;
@@ -70,13 +85,14 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, of
     for k in ["members", "member_offset", "has_more_members"] {
         data[k] = members[k].clone();
     }
-    let mut q = c.prepare(
-        "SELECT h.mid,h.sender,h.body,h.sent,p.wire,p.targets,p.alias,m.conv,f.name,h.seq
+    let mut q = c.prepare(&format!(
+        "SELECT h.mid,h.sender,h.body,h.sent,p.wire,p.targets,p.alias,m.conv,{},h.seq
         FROM group_history h JOIN group_posts p USING(gid,sender,mid)
         LEFT JOIN group_members m ON h.gid=m.gid AND h.sender=m.root
         LEFT JOIN friends f ON m.conv=f.conversation_id AND f.identity_pk=m.root
         WHERE h.gid=?1 AND h.body!='' ORDER BY h.seq DESC LIMIT ?2 OFFSET ?3",
-    )?;
+        friend_name()
+    ))?;
     let mut cursor = q.query(params![gid, limit as i64 + 1, offset as i64])?;
     let mut receipts = c.prepare(
         "SELECT count(*),coalesce(sum(state=?3),0),coalesce(sum(state=?4),0) FROM outbox WHERE item_id=?1 AND kind=?2",
@@ -117,10 +133,12 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, of
         } else {
             super::super::guest_name(gid, &author, &r.get::<_,String>(6)?)
         };
-        messages
-            .push(json!({"message_id":wire,"history_id":format!("h{}",r.get::<_,i64>(9)?),"sender":name,"sender_conversation_id":conv,"text":r.get::<_,String>(2)?,
-            "sent_at":r.get::<_,f64>(3)?,"outgoing":outgoing,"state":state}));
+        let mut message = json!({"message_id":wire,"history_id":format!("h{}",r.get::<_,i64>(9)?),"sender":name,"sender_conversation_id":conv,"text":r.get::<_,String>(2)?,
+            "sent_at":r.get::<_,f64>(3)?,"outgoing":outgoing,"state":state});
+        changes::describe(c, gid, &t.me, &author, &r.get::<_, String>(0)?, &mut message)?;
+        messages.push(message);
     }
+    data["changes"] = json!(data["state"] == "active" && changes::offered(c, gid)?);
     data["has_earlier"] = json!(messages.len() > limit);
     data["has_later"] = json!(offset > 0);
     messages.truncate(limit);

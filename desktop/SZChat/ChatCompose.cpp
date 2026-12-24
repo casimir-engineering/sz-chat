@@ -8,7 +8,6 @@
 #include <QtCore/QMimeData>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QUrl>
-#include <QtGui/QImageReader>
 #include <QtGui/QTextCursor>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QListWidget>
@@ -66,6 +65,12 @@ void forgetOldFiles() {
 
 void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	forgetOldFiles();
+	writerHome = chat;
+	writer = panel();
+	const auto written = new QVBoxLayout(writer);
+	written->setContentsMargins(0, 0, 0, 0);
+	written->setSpacing(0);
+	chat->addWidget(writer);
 	extraBar = panel();
 	extraBar->setObjectName(u"extraBar"_q);
 	const auto extra = new QHBoxLayout(extraBar);
@@ -76,11 +81,17 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	extraText = ChatHide::personal(new Elided({}, u"meta"_q));
 	words->addWidget(extraTitle);
 	words->addWidget(extraText);
+	extraNote = label({}, u"meta"_q, true);
+	words->addWidget(extraNote);
 	extra->addLayout(words, 1);
+	extraChat = ChatHide::personal(control(u"answerDirectly"_q, {}, [this] {
+		channelAnswer(obj(drafts.value(draftKey).quote, "person"));
+	}));
+	extra->addWidget(extraChat);
 	const auto drop = iconButton(u"stopExtras"_q, tr("Cancel"), u"close"_q);
 	connect(drop, &QPushButton::clicked, this, &State::stopExtras);
 	extra->addWidget(drop);
-	chat->addWidget(extraBar);
+	written->addWidget(extraBar);
 	extraBar->hide();
 
 	attachmentBar = panel();
@@ -99,7 +110,7 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 		refreshComposer();
 	});
 	files->addWidget(clearFiles);
-	chat->addWidget(attachmentBar);
+	written->addWidget(attachmentBar);
 
 	mentions.box = new QListWidget();
 	mentions.box->setObjectName(u"mentions"_q);
@@ -107,7 +118,7 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	mentions.box->setFocusPolicy(Qt::NoFocus);
 	mentions.box->hide();
 	connect(mentions.box, &QListWidget::itemClicked, this, &State::takeSuggestion);
-	chat->addWidget(mentions.box);
+	written->addWidget(mentions.box);
 
 	composerBar = panel(u"composerBar"_q);
 	const auto inputs = new QHBoxLayout(composerBar);
@@ -137,7 +148,7 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 		refreshComposer();
 		suggestMembers();
 	});
-	chat->addWidget(composerBar);
+	written->addWidget(composerBar);
 
 	voice.bar = panel(u"composerBar"_q);
 	const auto recording = new QHBoxLayout(voice.bar);
@@ -184,7 +195,7 @@ void ChatWindow::State::showDraft(const QString &key) {
 void ChatWindow::State::refreshExtras() {
 	const auto draft = drafts.value(draftKey);
 	const auto editing = !draft.editing.isEmpty();
-	extraBar->setVisible(composerBar->isVisibleTo(thread) && (editing || !draft.quote.isEmpty()));
+	extraBar->setVisible(composerBar->isVisibleTo(writer) && (editing || !draft.quote.isEmpty()));
 	extraBar->setEnabled(!draft.sending);
 	if (editing) {
 		extraTitle->setText(tr("Edit message"));
@@ -195,12 +206,19 @@ void ChatWindow::State::refreshExtras() {
 		extraText->setText(str(draft.quote, "text"));
 	}
 	extraText->setVisible(!extraText->text().isEmpty());
+	// Who sent feedback is not in the channel and never sees an answer there.
+	const auto outside = !editing && flag(draft.quote, "feedback");
+	extraNote->setVisible(outside);
+	if (outside) extraNote->setText(tr("The person who sent this feedback can’t see your answer."));
+	const auto person = outside ? obj(draft.quote, "person") : QJsonObject();
+	extraChat->setVisible(!person.isEmpty());
+	if (!person.isEmpty()) extraChat->setText(answerTitle(person));
 }
 
 void ChatWindow::State::refreshComposer() {
 	if (!draftAccount.isEmpty()) draftTimer.start();
 	const auto entry = obj(conversation, "composer");
-	const auto allowed = online && !draftKey.isEmpty() && (grouped
+	const auto allowed = online && !draftKey.isEmpty() && (!channel.id.isEmpty() ? flag(channelRow(), "can_post") : grouped
 		? flag(conversation, "can_send") && str(conversation, "state") == u"active"
 		: flag(entry, "visible") && flag(entry, "enabled") && obj(conversation, "request").isEmpty());
 	const auto recording = !voice.chat.isEmpty();
@@ -217,13 +235,7 @@ void ChatWindow::State::refreshComposer() {
 		for (const auto &path : draft.paths) {
 			if (attachmentPictures->count() == 4) break;
 			if (!pictureFile(path)) continue;
-			auto reader = QImageReader(path);
-			reader.setAutoTransform(true);
-			const auto side = int(st::avatar * w->devicePixelRatioF());
-			const auto size = reader.size();
-			if (size.isEmpty()) continue;
-			reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio));
-			auto picture = QPixmap::fromImage(reader.read());
+			auto picture = QPixmap::fromImage(ChatPreview::chosen(path, int(st::avatar * w->devicePixelRatioF())));
 			if (picture.isNull()) continue;
 			picture.setDevicePixelRatio(w->devicePixelRatioF());
 			const auto view = new QLabel();
@@ -238,7 +250,8 @@ void ChatWindow::State::refreshComposer() {
 	composer->setPlaceholderText(prompt.isEmpty() ? tr("Write a message…") : prompt);
 	composer->setEnabled(allowed && !draft.sending);
 	attach->setVisible((can("file") || can("photo")) && !editing);
-	const auto only = can("photo") && !can("file") ? tr("Attach pictures") : tr("Attach files");
+	const auto only = !channel.id.isEmpty() ? tr("Attach a picture")
+		: can("photo") && !can("file") ? tr("Attach pictures") : tr("Attach files");
 	attach->setToolTip(only);
 	attach->setAccessibleName(only);
 	attach->setEnabled(allowed && !draft.sending);
@@ -299,6 +312,13 @@ void ChatWindow::State::attachFiles() {
 	if (!attach->isVisible() || !composerBar->isVisible()) return;
 	const auto active = chatToken;
 	const auto pictures = !can("file");
+	if (!channel.id.isEmpty()) {
+		const auto key = draftKey;
+		const auto file = QFileDialog::getOpenFileName(w, tr("Attach a picture"), {},
+			tr("Pictures") + u" (*.png *.jpg *.jpeg *.heic *.webp *.gif)"_q);
+		if (key == draftKey && !file.isEmpty() && composerBar->isVisible()) addFiles({ file });
+		return;
+	}
 	const auto files = QFileDialog::getOpenFileNames(w, pictures ? tr("Attach pictures") : tr("Attach files"), {},
 		pictures ? tr("Pictures") + u" (*.png *.jpg *.jpeg *.heic *.webp *.gif)"_q : QString());
 	if (active != chatToken || files.isEmpty() || !composerBar->isVisible()) return;
@@ -318,6 +338,8 @@ bool ChatWindow::State::addFiles(const QStringList &files) {
 		notify(tr("Select up to 100 files at once."));
 		return true;
 	}
+	// A channel takes one picture at a time. A new one replaces it.
+	if (!channel.id.isEmpty() && next.size() > 1) next = { next.last() };
 	if (next == draft.paths) return false;
 	draft.paths = next;
 	draft.nonce.clear();
@@ -329,7 +351,7 @@ bool ChatWindow::State::addFiles(const QStringList &files) {
 // Without the last step it only says whether these can be sent in this chat.
 bool ChatWindow::State::takeFiles(const QMimeData *data, bool commit) {
 	const auto draft = drafts.value(draftKey);
-	if (!attach->isVisibleTo(thread) || !composerBar->isVisible() || draft.sending) return false;
+	if (!attach->isVisibleTo(writer) || !composerBar->isVisible() || draft.sending) return false;
 	const auto files = localFiles(data);
 	if (!files.isEmpty()) {
 		const auto fits = std::any_of(files.cbegin(), files.cend(), [&](const QString &path) {
@@ -362,6 +384,10 @@ void ChatWindow::State::startReply(const QJsonObject &item) {
 	auto &next = drafts[draftKey];
 	next.quote = QJsonObject{ { u"item_id"_q, itemKey(item) }, { u"sender"_q, sender },
 		{ u"text"_q, QString::fromUcs4(excerpt.data(), std::min(size_t(240), excerpt.size())) } };
+	if (str(item, "channel_kind") == u"feedback") {
+		next.quote.insert(u"feedback"_q, true);
+		next.quote.insert(u"person"_q, obj(item, "reply_to"));
+	}
 	next.nonce.clear();
 	refreshComposer();
 	composer->setFocus();
@@ -393,6 +419,7 @@ void ChatWindow::State::stopExtras() {
 
 void ChatWindow::State::sendDraft() {
 	if (!sendButton->isEnabled() || !composerBar->isVisible() || !online) return;
+	if (!channel.id.isEmpty()) return sendPost();
 	const auto key = draftKey;
 	auto &draft = drafts[key];
 	const auto linked = linkedChat();
@@ -420,10 +447,7 @@ void ChatWindow::State::sendDraft() {
 	if (!editing.isEmpty()) {
 		command = u"edit_message"_q;
 		args.insert(u"item_id"_q, editing);
-		// What it answers stands in front of the text here too, and stays.
-		const auto before = linked ? QString() : str(itemWith(editing), "text");
-		const auto words = quoted(itemWith(editing)).body;
-		args.insert(u"text"_q, (before.endsWith(words) ? before.chopped(words.size()) : QString()) + draft.text);
+		args.insert(u"text"_q, draft.text);
 	} else {
 		args.insert(u"client_token"_q, nonce);
 		const auto quote = linked ? str(draft.quote, "item_id") : QString();

@@ -219,7 +219,7 @@ fn search_page(
             let key = binds.len();
             sql.push_str(&format!(
                 "SELECT 'group:'||h.gid AS cid, 'h'||h.seq AS mid, 0, h.sent AS sent, h.sender=?{key},
-                 h.body, instr(idx.folded,?1)>0 AS exact, t.title, f.name,
+                 h.body, instr(idx.folded,?1)>0 AS exact, t.title, {},
                  CASE WHEN m.conv IS NULL AND h.sender!=?{key} THEN p.alias END, h.sender
                  FROM group_history h JOIN group_search idx ON idx.seq=h.seq
                  JOIN group_threads t ON t.gid=h.gid
@@ -230,7 +230,8 @@ fn search_page(
                  LEFT JOIN friends f ON f.conversation_id=m.conv AND f.identity_pk=m.root
                  WHERE h.body!='' AND ((d.gid IS NOT NULL AND p.wire IS NOT NULL) OR
                    (d.gid IS NULL AND m.root IS NOT NULL AND NOT EXISTS
-                     (SELECT 1 FROM group_members mm WHERE mm.gid=h.gid AND mm.answer!=1)))"
+                     (SELECT 1 FROM group_members mm WHERE mm.gid=h.gid AND mm.answer!=1)))",
+                super::groups::friend_name()
             ));
             if let Some(gid) = scope.group {
                 sql.push_str(" AND h.gid=?");

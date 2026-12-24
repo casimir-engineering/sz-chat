@@ -6,12 +6,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -22,13 +20,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.shenzhen.friends.plugin.FriendsException
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -38,14 +39,47 @@ import java.io.File
 /** Where someone may answer: their Friends ID and the name they gave, and the chat with them if they are a friend. */
 internal data class FeedbackContact(val id: String, val name: String, val chat: String)
 
-internal data class ChannelItem(val id: String, val n: Long, val text: String, val source: String, val screen: String,
-                                val at: Long, val image: String, val contact: FeedbackContact?) {
+/** One item of a channel: feedback, or what somebody in the channel wrote. Drawn like any message. */
+internal class ChannelItem(val id: String, val n: Long, val post: Boolean, val mine: Boolean, val state: String, val image: String,
+                           val source: String, val screen: String, val contact: FeedbackContact?, val message: JSONObject) {
+    val waiting get() = state == "sending" || state == "failed"
+
     companion object {
-        fun decode(row: JSONObject) = ChannelItem(row.getString("id"), row.optLong("n"), row.string("text"),
-            source(row), row.string("screen"), row.optLong("received_at_ms").takeIf { it > 0 } ?: row.optLong("sent_at_ms"),
-            row.string("image_path"),
-            row.optJSONObject("reply_to")?.let { FeedbackContact(it.string("friends_id"), it.string("name"), it.string("conversation_id")) }
-                ?.takeIf { it.id.isNotBlank() })
+        fun decode(row: JSONObject): ChannelItem {
+            val post = row.string("kind") == "post"
+            val author = row.optJSONObject("author").takeIf { post }
+            val mine = author?.optBoolean("mine") == true
+            val state = row.string("state").takeIf { mine }.orEmpty()
+            val image = row.string("image_path")
+            val size = row.optJSONObject("image")
+            val picture = image.isNotBlank() || size != null
+            val at = row.optLong("received_at_ms").takeIf { it > 0 } ?: row.optLong("sent_at_ms")
+            val message = JSONObject().put("item_id", row.getString("id")).put("kind", if (picture) "transfer" else "message")
+                .put("direction", if (mine) "out" else "in")
+                .put("sender", if (mine) "" else author?.let(::authorName).orEmpty())
+                .put(if (picture) "caption" else "text", row.string("text"))
+                .put("time_label", listOf(chatDay(at)?.let(::dayLabel).orEmpty(), clockLabel(at)).filter { it.isNotBlank() }.joinToString(" "))
+                .put("status", JSONObject().put("label", when (state) {
+                    "sending" -> "Sending…"
+                    "failed" -> "Not sent"
+                    "sent" -> "Sent"
+                    else -> ""
+                }))
+            row.optJSONObject("quote")?.let { message.put("quote", JSONObject().put("text", it.string("text").ifBlank { "Photo" })
+                .put("sender", it.string("name")).put("item_id", it.string("id"))) }
+            val actions = JSONArray()
+            if (state == "failed") actions.put(JSONObject().put("action", "retry_item").put("label", "Try again"))
+            if (picture) {
+                message.put("media", "photo").put("state", "delivered").put("thumbnail", JSONObject().put("path", image)
+                    .put("width", size?.optInt("width") ?: 0).put("height", size?.optInt("height") ?: 0))
+                if (image.isNotBlank()) actions.put(JSONObject().put("action", "open").put("label", "Open"))
+            }
+            message.put("actions", actions)
+            return ChannelItem(row.getString("id"), row.optLong("n"), post, mine, state, image,
+                if (post) "" else source(row), if (post) "" else row.string("screen"),
+                row.optJSONObject("reply_to")?.let { FeedbackContact(it.string("friends_id"), it.string("name"), it.string("conversation_id")) }
+                    ?.takeIf { !post && it.id.isNotBlank() }, message)
+        }
 
         /** "SZ Chat 0.5 (55) · Android 16 · Google Pixel 9". */
         private fun source(row: JSONObject): String {
@@ -57,6 +91,10 @@ internal data class ChannelItem(val id: String, val n: Long, val text: String, v
         }
     }
 }
+
+private const val notLoaded = "Couldn’t load this channel."
+
+private fun authorName(author: JSONObject) = author.string("name").ifBlank { author.string("friends_id") }.ifBlank { "No name" }
 
 internal class ChannelStore {
     /** As rows of the chat list, newest first. */
@@ -73,10 +111,16 @@ internal class ChannelStore {
             JSONObject().put("kind", "channel").put("conversation_id", "channel:" + channel.getString("id"))
                 .put("channel_id", channel.getString("id")).put("title", channel.string("name"))
                 .put("subtitle", when {
-                    latest != null -> latest.string("text").ifBlank { "Screenshot" }
+                    latest != null -> {
+                        val author = latest.optJSONObject("author")
+                        val text = latest.string("text").ifBlank { if (author == null) "Screenshot" else "Photo" }
+                        if (author == null) text else (if (author.optBoolean("mine")) "You" else authorName(author)) + ": " + text
+                    }
                     channel.optBoolean("loading") -> "Loading…"
+                    channel.optBoolean("can_post") -> "No messages yet"
                     else -> "No feedback yet"
                 })
+                .put("can_post", channel.optBoolean("can_post"))
                 .put("timestamp_ms", time).put("time_label", chatTime(time)).put("unread_count", channel.optInt("unread"))
         }.sortedByDescending { it.optLong("timestamp_ms") }
     }
@@ -95,9 +139,29 @@ internal class ChannelStore {
     /** Newest first. */
     suspend fun items(id: String, before: Long?, limit: Int): Items {
         val answer = request("channel_items", JSONObject().put("channel_id", id).put("limit", limit).putOpt("before", before))
-        return Items(answer.entries("items").map(ChannelItem::decode).sortedByDescending { it.n },
+        return Items(answer.entries("items").map(ChannelItem::decode).asReversed(),
             answer.optBoolean("more"), answer.optBoolean("loading"))
     }
+
+    /** One picture at most. Everybody in the channel sees it. */
+    suspend fun post(id: String, message: Draft) {
+        val photo = message.files.firstOrNull()
+        val folder = if (photo == null) null else withContext(Dispatchers.IO) { FriendsHost.newOutgoingFolder() }
+        try {
+            // Leaves room for the text within the 2 MB of one item.
+            val image = photo?.let { withContext(Dispatchers.IO) { photoWithin(it, File(folder, "photo.jpg"), 1_500_000) } }
+            request("channel_post", JSONObject().put("channel_id", id).put("text", message.body.trim())
+                .putOpt("image_path", image?.absolutePath).putOpt("quote_item", message.quoted))
+        } finally {
+            folder?.let { withContext(NonCancellable + Dispatchers.IO) { it.deleteRecursively() } }
+        }
+        // The library keeps its own copy.
+        photo?.parentFile?.let { withContext(NonCancellable + Dispatchers.IO) { it.deleteRecursively() } }
+        load()
+    }
+
+    suspend fun retry(id: String, item: String) { request("channel_retry", JSONObject().put("channel_id", id).put("item", item)) }
+    suspend fun discard(id: String, item: String) { request("channel_discard", JSONObject().put("channel_id", id).put("item", item)); load() }
 
     /** New feedback arrives at once while this runs. */
     suspend fun watch() {
@@ -144,28 +208,31 @@ internal fun ChannelAvatar(size: Dp) {
 internal fun ReadChannel(name: String, link: String, ready: Boolean, channels: ChannelStore, open: (String?) -> Unit, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = { if (!busy) close() }, properties = folderDialog, title = { Text("Read $name?") },
+    var failed by remember { mutableStateOf<String?>(null) }
+    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Join $name?") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("The feedback people send will appear in your chats.")
-            if (failed) Text("Couldn’t add it. Please try again.", Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                color = MaterialTheme.colorScheme.error)
+            Text("You can read and write there, like in a group.")
+            failed?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.error) }
         } },
         confirmButton = { TextButton(enabled = ready && !busy, onClick = {
             busy = true
-            failed = false
+            failed = null
             scope.launch {
                 try { open(channels.add(link)) }
                 catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { failed = true }
+                catch (e: Exception) {
+                    failed = if ((e as? FriendsException)?.code == "invalid_field") "SZ Chat can’t use this code." else "Couldn’t join. Please try again."
+                }
                 finally { busy = false }
             }
-        }) { Text("Read") } },
+        }) { Text("Join") } },
         dismissButton = { TextButton(close, enabled = !busy) { Text("Cancel") } })
 }
 
 @Composable
-internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, back: () -> Unit, answer: (FeedbackContact) -> Unit) {
+internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, draft: MutableState<Draft>,
+                           back: () -> Unit, answer: (FeedbackContact) -> Unit) {
     val scope = rememberCoroutineScope()
     val row = channels.rows.firstOrNull { it.string("channel_id") == id }
     var items by remember(id) { mutableStateOf<List<ChannelItem>?>(null) }
@@ -178,6 +245,10 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, b
     var picture by remember(id) { mutableStateOf<File?>(null) }
     var deleting by remember(id) { mutableStateOf<ChannelItem?>(null) }
     var leaving by remember(id) { mutableStateOf(false) }
+    var sent by remember(id) { mutableIntStateOf(0) }
+    var changed by remember(id) { mutableIntStateOf(0) }
+    val writes = row?.optBoolean("can_post") == true
+    val composer = remember { JSONObject().put("placeholder", "Message").put("enabled", true).put("max_characters", 8000).put("send_label", "Send") }
     fun perform(problem: String, act: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -191,45 +262,50 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, b
     }
     // Asked again with every change. Older feedback can arrive after it was asked for.
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(id, revision, wanted, owner) { owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    LaunchedEffect(id, revision, changed, wanted, owner) { owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
         try {
             val all = mutableListOf<ChannelItem>()
             do {
-                val page = channels.items(id, all.lastOrNull()?.n, minOf(100, wanted - all.size))
-                all += page.items
+                val page = channels.items(id, all.lastOrNull { it.n > 0 }?.n, minOf(100, wanted - all.size))
+                all += page.items.filter { item -> all.none { it.id == item.id } }
                 more = page.more
                 loading = page.loading
-            } while (page.more && page.items.isNotEmpty() && all.size < wanted)
+            } while (page.more && page.items.any { it.n > 0 } && all.size < wanted)
             items = all
-            error = null
-            all.firstOrNull()?.n?.takeIf { it > read }?.let {
+            if (error == notLoaded) error = null
+            all.maxOfOrNull { it.n }?.takeIf { it > read }?.let {
                 channels.read(id, it)
                 read = it
             }
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { error = "Couldn’t load the feedback." }
+        catch (_: Exception) { error = notLoaded }
     } }
     // Removed here, or on another account.
     LaunchedEffect(row == null) { if (row == null) back() }
     picture?.let { PrivateImageViewer(it) { picture = null } }
     deleting?.let { item ->
-        AlertDialog(onDismissRequest = { deleting = null }, properties = folderDialog, title = { Text("Delete this feedback?") },
-            text = { Text("It will be gone for everyone who reads this channel.") },
+        AlertDialog(onDismissRequest = { deleting = null }, title = { Text(if (item.post) "Delete this message?" else "Delete this feedback?") },
+            text = { Text(if (item.waiting) "It hasn’t been sent." else "It will be gone for everyone in this channel.") },
             confirmButton = { TextButton({
                 deleting = null
                 perform("Couldn’t delete it. Please try again.") {
-                    channels.delete(id, item.id)
+                    if (item.waiting) try { channels.discard(id, item.id) }
+                    catch (gone: FriendsException) {
+                        if (gone.code != "not_found") throw gone
+                        changed++
+                        error = "This message was sent in the meantime. You can still delete it for everyone."
+                        return@perform
+                    } else channels.delete(id, item.id)
                     items = items?.filterNot { it.id == item.id }
                 }
             }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } })
     }
-    if (leaving) AlertDialog(onDismissRequest = { leaving = false }, properties = folderDialog,
-        title = { Text("Remove ${row?.string("title").orEmpty()} from your chats?") },
-        text = { Text("Other readers keep it.") },
+    if (leaving) AlertDialog(onDismissRequest = { leaving = false }, title = { Text("Remove ${row?.string("title").orEmpty()} from your chats?") },
+        text = { Text("The others in the channel keep it.") },
         confirmButton = { TextButton({
             leaving = false
-            perform("Couldn’t remove it. Please try again.") { channels.remove(id); back() }
+            perform("Couldn’t remove it. Please try again.") { channels.remove(id); draft.value = Draft(); back() }
         }) { Text("Remove", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton({ leaving = false }) { Text("Cancel") } })
     Column(Modifier.fillMaxSize()) {
@@ -240,45 +316,56 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, b
             ChatPattern()
             val shown = items
             if (loading && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if (shown?.isEmpty() == true) Text("No feedback yet", Modifier.align(Alignment.Center),
+            else if (shown?.isEmpty() == true) Text(if (writes) "No messages yet" else "No feedback yet", Modifier.align(Alignment.Center),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             val list = rememberLazyListState()
-            val away = followMessages(list, remember(shown) { shown.orEmpty().map { JSONObject().put("item_id", it.id) } }, 0)
+            val away = followMessages(list, remember(shown) { shown.orEmpty().map { it.message } }, sent)
             LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)) {
                 items(shown.orEmpty(), key = { it.id }) { item ->
-                    ChannelBubble(item, { picture = File(item.image) }, { deleting = item }, answer)
+                    MessageBubble(item.message, {}, false, writes && !item.waiting,
+                        onReply = { draft.value = draft.value.replyingTo(it, item.id) }, onForward = {},
+                        onAction = { action ->
+                            if (action.string("action") == "retry_item") perform("Couldn’t send it. Please try again.") { channels.retry(id, item.id) }
+                            else picture = File(item.image)
+                        },
+                        onQuote = { quoted ->
+                            val place = shown.orEmpty().indexOfFirst { it.id == quoted }
+                            if (place >= 0) scope.launch { list.animateScrollToItem(place) }
+                        },
+                        onDelete = { deleting = item },
+                        footer = if (item.post) null else ({ FeedbackOrigin(item, answer) }))
                 }
                 if (more && !loading) item {
-                    TextButton({ wanted = shown.orEmpty().size + 50 }) { Text("Show earlier feedback") }
+                    TextButton({ wanted = shown.orEmpty().size + 50 }) { Text("Show earlier messages") }
                 }
             }
             if (away) NewestMessages { scope.launch { list.animateScrollToItem(0) } }
         }
         error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
+        if (writes) {
+            // Who sent feedback isn't in the channel.
+            items?.firstOrNull { !it.post && it.id == draft.value.quoted }?.let { item ->
+                Text("Only people in this channel see your answer, not the person who sent the feedback.",
+                    Modifier.padding(start = 16.dp, top = 10.dp, end = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                item.contact?.let { Box(Modifier.padding(start = 4.dp)) { AnswerInChat(it, answer) } }
+            }
+            Composer("channel:$id", draft, composer, { sent++ }, features = setOf("photo"), most = 1,
+                deliver = { channels.post(id, it) }) { error = it }
+        }
     }
 }
 
+/** Where feedback came from, and how to answer it where the person allows that. */
 @Composable
-private fun ChannelBubble(item: ChannelItem, enlarge: () -> Unit, delete: () -> Unit, answer: (FeedbackContact) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val size = LocalAppearance.current.textSize
-    Surface(shape = bubbleShape(false), color = colors.surfaceVariant, contentColor = colors.onSurface) {
-        Column(Modifier.widthIn(max = 310.dp)
-            .combinedClickable(onClick = {}, onLongClick = delete, onLongClickLabel = "Delete")
-            .padding(horizontal = 12.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            if (item.image.isNotBlank()) AsyncImage(File(item.image), "Screenshot", Modifier.heightIn(max = 320.dp)
-                .clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = enlarge, onLongClick = delete, onLongClickLabel = "Delete"))
-            if (item.text.isNotBlank()) Text(item.text, fontSize = size.sp, lineHeight = (size + 5).sp)
-            for (line in listOf(item.source, item.screen.ifBlank { null }?.let { "Screen: $it" }.orEmpty())) if (line.isNotBlank())
-                Text(line, fontSize = 13.sp, color = colors.onSurfaceVariant)
-            item.contact?.let { contact ->
-                val name = contact.name.ifBlank { contact.id }
-                TextButton({ answer(contact) }) { Text(if (contact.chat.isBlank()) "Add $name to answer" else "Message $name") }
-            }
-            Text(listOf(chatDay(item.at)?.let(::dayLabel).orEmpty(), clockLabel(item.at)).filter { it.isNotBlank() }
-                .joinToString(" ").asLabel(), Modifier.align(Alignment.End), fontSize = 12.sp,
-                color = LocalContentColor.current.copy(alpha = .82f))
-        }
-    }
+private fun FeedbackOrigin(item: ChannelItem, answer: (FeedbackContact) -> Unit) {
+    for (line in listOf(item.source, item.screen.ifBlank { null }?.let { "Screen: $it" }.orEmpty())) if (line.isNotBlank())
+        Text(line, Modifier.padding(top = 4.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    item.contact?.let { AnswerInChat(it, answer) }
+}
+
+@Composable
+private fun AnswerInChat(contact: FeedbackContact, answer: (FeedbackContact) -> Unit) {
+    val name = contact.name.ifBlank { contact.id }
+    TextButton({ answer(contact) }) { Text(if (contact.chat.isBlank()) "Add $name to answer" else "Message $name") }
 }

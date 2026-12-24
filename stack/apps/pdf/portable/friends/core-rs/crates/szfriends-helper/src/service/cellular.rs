@@ -193,7 +193,8 @@ impl State {
         let wanted = switched_on
             && !self.nearby.shut_down
             && szfriends_iroh::running()
-            && self.cellular.refused_by_vpn.is_none();
+            && self.cellular.refused_by_vpn.is_none()
+            && !self.rests_from_connections();
         let answer = if wanted || self.cellular.asked {
             let Some(answer) = crate::nearby::cellular::want(wanted) else { return };
             self.cellular.asked = wanted;
@@ -216,6 +217,8 @@ impl State {
             "Use mobile data is off"
         } else if self.cellular.refused_by_vpn.is_some() {
             "not allowed by this phone's VPN"
+        } else if self.rests_from_connections() {
+            "the phone rests"
         } else if !beside {
             "no Wi-Fi beside it"
         } else {

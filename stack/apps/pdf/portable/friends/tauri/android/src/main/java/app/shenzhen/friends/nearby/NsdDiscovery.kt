@@ -104,6 +104,15 @@ class NsdDiscovery(private val context: Context) {
         reportWifi()
     }
 
+    /** In the background the lock would have the Wi-Fi radio wake the phone for every multicast around it. Without the
+     * Internet it stays: only the LAN finds anybody then. Our own entries stay registered either way. */
+    @Synchronized
+    fun quiet(on: Boolean) {
+        val held = lock ?: return
+        if (on && held.isHeld) held.release()
+        if (!on && !held.isHeld) held.acquire()
+    }
+
     private fun reportWifi() {
         val on = wifi?.isWifiEnabled ?: true
         send(JSObject().put("kind", "radio").put("on", on))

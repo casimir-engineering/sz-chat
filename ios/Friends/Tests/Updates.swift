@@ -4,7 +4,7 @@ import Foundation
     static func main() throws {
         let bundle = "app.shenzhen.messenger"
         precondition(UpdateChannel.detect(id: bundle, embeddedProfile: false, receipt: "receipt") == .store)
-        precondition(UpdateChannel.detect(id: bundle, embeddedProfile: false, receipt: "sandboxReceipt") == .development)
+        precondition(UpdateChannel.detect(id: bundle, embeddedProfile: false, receipt: "sandboxReceipt") == .testFlight)
         precondition(UpdateChannel.detect(id: bundle, embeddedProfile: true, receipt: "sandboxReceipt") == .development)
         precondition(UpdateChannel.detect(id: bundle + ".fixture", embeddedProfile: false, receipt: nil) == .development)
         let now = Date()

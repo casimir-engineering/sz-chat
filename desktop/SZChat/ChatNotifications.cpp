@@ -21,9 +21,7 @@ void ChatWindow::State::installAlerts() {
 	notifications.calls = prefs.value(u"alerts/calls"_q, true).toBool();
 	notifications.badge = prefs.value(u"alerts/badge"_q, true).toBool();
 	connect(host, &FriendsClient::notification, this, &State::incomingAlert);
-	connect(host, &FriendsClient::withdrawal, this, [this](QString target) {
-		if (!target.isEmpty()) clearAlerts(target);
-	});
+	connect(host, &FriendsClient::withdrawal, this, &State::withdrawAlerts);
 	connect(host, &FriendsClient::closing, this, [this] { clearAlerts({}, true); });
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
 		if (state == Qt::ApplicationActive) openDeferredAlert();
@@ -76,9 +74,87 @@ void ChatWindow::State::clearAlerts(QString target, bool includeCalls, quint64 t
 			continue;
 		}
 		const auto token = it.key();
-		pendingPreviews.remove(token);
+		pendingAlerts.remove(token);
 		it = alerts.erase(it);
 		Q_EMIT w->removeAlert(token);
+	}
+}
+
+QString ChatWindow::State::alertText(const QJsonObject &request) const {
+	const auto kind = str(request, "kind");
+	const auto names = notifications.names;
+	if (kind == u"call") return names ? str(request, "body").simplified().left(512) : tr("Incoming call");
+	if (kind == u"missed") return tr("Missed call");
+	if (kind == u"join" && names) return tr("Approve it only if you’re setting it up now.");
+	if (names && notifications.preview) return str(request, "body").simplified().left(512);
+	if (kind == u"file") return tr("New file");
+	if (kind == u"message" || kind == u"group") return tr("New message");
+	return tr("New notification");
+}
+
+QString ChatWindow::State::alertBody(const Alert &alert) const {
+	if (alert.lines.isEmpty()) return {};
+	if (!notifications.names || !notifications.preview) return alert.lines.last().second;
+	auto shown = QStringList();
+	for (const auto &line : alert.lines.last(std::min(qsizetype(3), alert.lines.size()))) shown.append(line.second);
+	return shown.join(u'\n');
+}
+
+// A message was taken back. Its words go from the alert that carries them, and the chat's other alerts stay.
+void ChatWindow::State::withdrawAlerts(const QJsonObject &what) {
+	const auto target = str(what, "thread");
+	if (target.isEmpty()) return;
+	if (!what.contains(u"keys")) return clearAlerts(target);
+	const auto keys = what[u"keys"].toArray();
+	auto left = QList<QJsonObject>();
+	for (const auto value : what[u"left"].toArray()) left.append(value.toObject());
+	const auto known = [&](const QString &key) {
+		return std::any_of(alerts.cbegin(), alerts.cend(), [&](const Alert &alert) {
+			return alert.thread == target && std::any_of(alert.lines.cbegin(), alert.lines.cend(),
+				[&](const auto &line) { return line.first == key; });
+		});
+	};
+	for (auto it = alerts.begin(); it != alerts.end();) {
+		auto &alert = *it;
+		auto lines = decltype(alert.lines)();
+		auto touched = false;
+		for (const auto &line : std::as_const(alert.lines)) {
+			if (alert.thread != target || !keys.contains(line.first)) {
+				lines.append(line);
+				continue;
+			}
+			touched = true;
+			// One notification for several messages goes on without this one, under its old name or a new one.
+			const auto rest = std::find_if(left.begin(), left.end(), [&](const QJsonObject &request) {
+				const auto key = str(request, "key");
+				return str(request, "kind") == alert.kind && (key == line.first || !known(key));
+			});
+			if (rest == left.end()) continue;
+			lines.append({ str(*rest, "key"), alertText(*rest) });
+			left.erase(rest);
+		}
+		if (!touched) {
+			++it;
+			continue;
+		}
+		const auto handle = it.key();
+		if (lines.isEmpty()) {
+			pendingAlerts.remove(handle);
+			it = alerts.erase(it);
+			Q_EMIT w->removeAlert(handle);
+			continue;
+		}
+		const auto before = alertBody(alert);
+		alert.lines = lines;
+		const auto body = alertBody(alert);
+		if (body != before && !pendingAlerts.contains(handle)) {
+			alert.content[u"body"] = body;
+			auto content = alert.content;
+			content[u"sound"] = false;
+			content[u"update"] = true;
+			Q_EMIT w->postAlert(handle, content);
+		}
+		++it;
 	}
 }
 
@@ -115,26 +191,16 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 	const auto showName = notifications.names;
 	auto through = str(request, "history_id");
 	if (through.isEmpty() && kind == u"group") through = str(this->group(target.mid(6)), "latest_history_id");
-	const auto preview = [&] {
-		if (kind == u"call") return showName ? str(request, "body").simplified().left(512) : tr("Incoming call");
-		if (kind == u"missed") return tr("Missed call");
-		if (kind == u"join" && showName) return tr("Approve it only if you’re setting it up now.");
-		if (showName && notifications.preview) return str(request, "body").simplified().left(512);
-		if (kind == u"file") return tr("New file");
-		if (kind == u"message" || kind == u"group") return tr("New message");
-		return tr("New notification");
-	}();
+	const auto preview = alertText(request);
 	const auto batch = kind == "message" || kind == "group";
 	// The helper sends each entry in a burst so mobile clients can display
 	// a history. On Mac deliver one banner and one sound for the burst.
 	if (batch) {
-		for (auto i = pendingPreviews.begin(); i != pendingPreviews.end(); ++i) {
-			const auto pending = alerts.find(i.key());
+		for (const auto &waiting : std::as_const(pendingAlerts)) {
+			const auto pending = alerts.find(waiting);
 			if (pending == alerts.end() || pending->thread != target || pending->kind != kind) continue;
 			pending->through = through;
-			if (!showName || !notifications.preview) return;
-			if (i->size() >= 3) i->removeFirst();
-			i->append(preview);
+			pending->lines.append({ key, preview });
 			return;
 		}
 	}
@@ -150,12 +216,12 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		}
 		if (oldest != alerts.end()) {
 			const auto previous = oldest.key();
-			pendingPreviews.remove(previous);
+			pendingAlerts.remove(previous);
 			alerts.erase(oldest);
 			Q_EMIT w->removeAlert(previous);
 		}
 	}
-	alerts.insert(handle, Alert{ ++nextAlert, target, group, kind, callId, reply, through });
+	alerts.insert(handle, Alert{ ++nextAlert, target, group, kind, callId, reply, through, {{ key, preview }} });
 	if (reply) {
 		replyThreads.append({ handle, target });
 		if (replyThreads.size() > 128) replyThreads.removeFirst();
@@ -172,16 +238,19 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		{ "category", kind == "call" ? "call" : reply ? "message"
 			: kind == "file" || kind == "missed" || batch ? "read" : "" },
 	};
+	alerts[handle].content = content;
 	if (!batch) {
 		Q_EMIT w->postAlert(handle, content);
 		return;
 	}
-	pendingPreviews.insert(handle, {preview});
-	QTimer::singleShot(120, this, [this, handle, content]() mutable {
+	pendingAlerts.insert(handle);
+	QTimer::singleShot(120, this, [this, handle] {
 		focusAlerts();
-		if (!alerts.contains(handle)) return;
-		content["body"] = pendingPreviews.take(handle).join(u'\n');
-		Q_EMIT w->postAlert(handle, content);
+		pendingAlerts.remove(handle);
+		const auto alert = alerts.find(handle);
+		if (alert == alerts.end()) return;
+		alert->content[u"body"] = alertBody(*alert);
+		Q_EMIT w->postAlert(handle, alert->content);
 	});
 }
 

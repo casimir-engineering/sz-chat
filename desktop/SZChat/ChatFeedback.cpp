@@ -53,15 +53,6 @@ QByteArray encoded(QImage image) {
 	}
 }
 
-// The helper takes the file from here and deletes it.
-QString stored(const QImage &image) {
-	const auto bytes = encoded(image);
-	auto file = QTemporaryFile(QDir::tempPath() + u"/szchat-feedback-XXXXXX.jpg"_q);
-	if (bytes.isEmpty() || !file.open() || file.write(bytes) != bytes.size() || !file.flush()) return {};
-	file.setAutoRemove(false);
-	return file.fileName();
-}
-
 // Which app, system and computer this came from.
 void addDevice(QJsonObject &fields) {
 	fields.insert(u"system"_q, QSysInfo::prettyProductName());
@@ -116,13 +107,22 @@ void ChatWindow::State::showFeedbackButtons() {
 }
 
 // A dialog covers the window and its button, so it has one beside its own buttons. Alone it would only float there.
+// The helper takes the file from here and deletes it.
+QString ChatWindow::State::storedPicture(const QImage &image) {
+	const auto bytes = encoded(image);
+	auto file = QTemporaryFile(QDir::tempPath() + u"/szchat-feedback-XXXXXX.jpg"_q);
+	if (bytes.isEmpty() || !file.open() || file.write(bytes) != bytes.size() || !file.flush()) return {};
+	file.setAutoRemove(false);
+	return file.fileName();
+}
+
 bool ChatWindow::State::eventFilter(QObject *object, QEvent *event) {
 	if (object == w && event->type() == QEvent::ChildPolished) {
 		const auto popup = qobject_cast<QDialog*>(static_cast<QChildEvent*>(event)->child());
 		if (popup && popup != feedback.sheet && !qobject_cast<QMessageBox*>(popup)
 			&& !qobject_cast<QFileDialog*>(popup)) addFeedbackButton(popup);
 	}
-	if (object == thread && (event->type() == QEvent::DragEnter || event->type() == QEvent::Drop)) {
+	if ((object == thread || object == channel.page) && (event->type() == QEvent::DragEnter || event->type() == QEvent::Drop)) {
 		const auto drop = static_cast<QDropEvent*>(event);
 		const auto taken = takeFiles(drop->mimeData(), event->type() == QEvent::Drop);
 		if (taken) drop->acceptProposedAction();
@@ -274,7 +274,7 @@ void ChatWindow::State::giveFeedback() {
 		addDevice(fields);
 		auto path = QString();
 		if (include->isChecked()) {
-			path = stored(hide->isChecked() ? picture.hidden : picture.open);
+			path = storedPicture(hide->isChecked() ? picture.hidden : picture.open);
 			if (path.isEmpty()) {
 				fail(tr("Couldn’t add the screenshot. Turn it off to send your text."));
 				return;

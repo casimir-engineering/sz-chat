@@ -9,6 +9,7 @@ final class PrivacyDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        AppPlace.watch()
         PrivateNotifications.shared.install()
         PushWake.shared.launch()
         return true
@@ -107,20 +108,25 @@ final class PrivateNotifications {
         } else if post.silent != true && Self.sounds {
             content.sound = .default
         }
+        Self.address(content, post)
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+            if error == nil, let replacing { self.withdrawAnnouncements(until: replacing.came) }
+            invoke.resolve(["done": error == nil])
+        }
+    }
+
+    /// What can be done from the notification, and up to which message.
+    private static func address(_ content: UNMutableNotificationContent, _ post: Post) {
         if post.kind == "join" { content.categoryIdentifier = "request" }
         else if post.channel == "requests" { content.categoryIdentifier = "contact" }
         else if post.kind == "group" {
             content.categoryIdentifier = "group"
             if let history = post.history_id {
-                content.targetContentIdentifier = Friends.shared.vault?.groupAlertCursor(thread: thread, history: history)
+                content.targetContentIdentifier = Friends.shared.vault?.groupAlertCursor(thread: post.thread, history: history)
             }
         }
-        else if !Friends.shared.carrierIDs.contains(thread) {
+        else if !Friends.shared.carrierIDs.contains(post.thread) {
             content.categoryIdentifier = post.reply != nil ? "chat" : "file"
-        }
-        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
-            if error == nil, let replacing { self.withdrawAnnouncements(until: replacing.came) }
-            invoke.resolve(["done": error == nil])
         }
     }
 
@@ -171,9 +177,37 @@ final class PrivateNotifications {
         center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
+    private struct Withdrawal: Decodable {
+        let thread: String
+        /// What the chat’s notifications still say after a message was taken back.
+        let left: [Post]?
+    }
+
     func withdraw(_ invoke: Invoke) throws {
-        clear(try invoke.parseArgs(NotifyThreadArgs.self).thread)
-        invoke.resolve(["done": true])
+        let gone = try invoke.parseArgs(Withdrawal.self)
+        guard let last = gone.left?.last else {
+            clear(gone.thread)
+            invoke.resolve(["done": true])
+            return
+        }
+        // One notification stands for the whole chat. It changes only if it is still there, and without a sound.
+        guard let id = tag(gone.thread) ?? transient[gone.thread] else { invoke.resolve(["done": true]); return }
+        center.getDeliveredNotifications { shown in
+            guard let old = shown.first(where: { $0.request.identifier == id })?.request.content,
+                  let content = old.mutableCopy() as? UNMutableNotificationContent else {
+                invoke.resolve(["done": true])
+                return
+            }
+            DispatchQueue.main.async {
+                content.body = Self.summary(last)
+                content.sound = nil
+                content.interruptionLevel = .passive
+                Self.address(content, last)
+                self.center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+                    invoke.resolve(["done": error == nil])
+                }
+            }
+        }
     }
 
     func respond(_ response: UNNotificationResponse, completion: @escaping () -> Void = {}) {

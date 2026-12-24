@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+import threading
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -19,6 +20,32 @@ import friends_sink  # noqa: E402
 
 class Problem(Exception):
     """Something the person who ran the command can act on."""
+
+
+class Log:
+    """Every line begins with when it was written."""
+    def __init__(self, out):
+        self.out, self.line, self.lock = out, "", threading.Lock()
+
+    def write(self, text):
+        with self.lock:
+            *lines, self.line = (self.line + text).split("\n")
+            for line in lines:
+                self.out.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
+        return len(text)
+
+    def flush(self):
+        self.out.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)
+
+
+def time_log():
+    """In a log file, not for someone who started it by hand."""
+    for name in ("stdout", "stderr"):
+        if not getattr(sys, name).isatty():
+            setattr(sys, name, Log(getattr(sys, name)))
 
 
 class Base:

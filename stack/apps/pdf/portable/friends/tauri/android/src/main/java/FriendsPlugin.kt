@@ -246,6 +246,8 @@ class NotifyPostArgs {
 @InvokeArg
 class NotifyThreadArgs {
   var thread: String = ""
+  var keys: List<String>? = null
+  var left: List<NotifyPostArgs> = emptyList()
 }
 
 @InvokeArg
@@ -888,16 +890,21 @@ class FriendsPlugin(private val activity: Activity) : NearbyPlugin(activity) {
 
   @Command
   fun notifyPost(invoke: Invoke) {
-    val args = invoke.parseArgs(NotifyPostArgs::class.java)
+    done(invoke, Notifications.post(activity, noticeRequest(invoke.parseArgs(NotifyPostArgs::class.java))))
+  }
+
+  private fun noticeRequest(args: NotifyPostArgs): Request {
     val reply = args.reply?.let { ReplyLabels(it.label, it.placeholder, it.send) }
-    val request = Request(args.key, args.kind, args.channel, args.thread, args.title, args.body, args.time,
+    return Request(args.key, args.kind, args.channel, args.thread, args.title, args.body, args.time,
       args.open.url, reply, args.silent, args.history_id)
-    done(invoke, Notifications.post(activity, request))
   }
 
   @Command
   fun notifyWithdraw(invoke: Invoke) {
-    Notifications.withdraw(activity, invoke.parseArgs(NotifyThreadArgs::class.java).thread)
+    val args = invoke.parseArgs(NotifyThreadArgs::class.java)
+    val keys = args.keys
+    if (keys == null) Notifications.withdraw(activity, args.thread)
+    else Notifications.withdrawSome(activity, args.thread, keys, args.left.map { noticeRequest(it) })
     done(invoke, true)
   }
 

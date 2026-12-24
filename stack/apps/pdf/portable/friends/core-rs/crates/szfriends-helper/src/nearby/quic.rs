@@ -362,6 +362,14 @@ pub fn set_relays(relays: &[&str]) {
     let _ = relays;
 }
 
+/// Whether the endpoint keeps no connection to its relay (`service/rest.rs`); a connection wanted brings it back.
+pub fn rest(on: bool) {
+    #[cfg(feature = "quic")]
+    szfriends_iroh::rest(on);
+    #[cfg(not(feature = "quic"))]
+    let _ = on;
+}
+
 /// This device's address goes out in a code: it takes the same UDP port at its next start.
 pub fn keep_port() {
     #[cfg(feature = "quic")]

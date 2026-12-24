@@ -17,6 +17,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -121,6 +123,9 @@ object FriendsHost : SZFriends.Listener {
     private val _ready = MutableStateFlow(false)
     /** The core answered hello and the app may send intents. */
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
+    /** A call may have appeared or ended, or the connection is new: ask once. */
+    val callChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private val _badge = MutableStateFlow<JSONObject?>(null)
     /** The `badge` view's data: `count` is how many conversations wait for the person. */
@@ -287,11 +292,13 @@ object FriendsHost : SZFriends.Listener {
                     linkState = "ready"
                 }
                 _ready.value = true
+                callChanges.tryEmit(Unit)
                 FriendsHome.welcomed()
                 announce()
                 hostSubscribe()
             }
             "reply" -> reply(json)
+            "call_changed" -> callChanges.tryEmit(Unit)
             "snapshot" -> {
                 snapshot(json)
                 FriendsHome.reconnected()

@@ -10,6 +10,7 @@ import app.shenzhen.friends.plugin.FriendsException
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -74,8 +75,11 @@ internal class DirectCalls(
     private var revision = 0
     private var closed = false
     private var ringingSince = 0L
+    // The library says when a call appears, so nothing has to be asked until then.
+    private var announced = false
     private var listening = false
     private var microphoneService = false
+    init { scope.launch { FriendsHost.callChanges.collect { wake.trySend(Unit) } } }
     private var resumed = false
     var video by mutableStateOf<CallVideo?>(null)
         private set
@@ -191,14 +195,14 @@ internal class DirectCalls(
         else error = "That audio output isn’t available."
     }
 
-    private fun install(next: DirectCall?) {
+    private fun install(next: DirectCall?, reason: String = "") {
         val before = call
         val missed = missedInvitation(before, next, answering = busy || permission != null)
             ?.takeIf { current() }
         if (next == null) {
             if (call != null || busy) reset()
             missed?.let(BackgroundCalls::missed)
-            endedBeforeAnswer(before)?.let { error = it }
+            endedBeforeAnswer(before, reason)?.let { error = it }
             return
         }
         // A caller can cancel while Android is asking for permission and a
@@ -314,9 +318,9 @@ internal class DirectCalls(
                 } catch (failure: Exception) {
                     currentCoroutineContext().ensureActive()
                     if (revision == ticket) end(when ((failure as? FriendsException)?.code) {
-                        "not_allowed" -> "A direct connection is required. Calls can’t use a relay."
+                        "not_allowed" -> "This call isn’t possible right now. Please try again."
                         "busy" -> "There’s already a call in progress."
-                        else -> "Couldn’t connect the call. Check the direct connection and try again."
+                        else -> "Couldn’t connect the call. Check your connection and try again."
                     })
                 }
             }
@@ -335,6 +339,7 @@ internal class DirectCalls(
             }
             if (!current()) {
                 if (call != null || busy) end()
+                FriendsHost.ready.first { it }
                 delay(250)
                 continue
             }
@@ -344,6 +349,7 @@ internal class DirectCalls(
             val stream = audio
             val frame = if (stream != null && !captureMuted) stream.microphone() else null
             var dispatchedAt = 0L
+            announced = false
             gate.withLock {
                 if (ticket != revision || busy || !polling) return@withLock
                 try {
@@ -351,10 +357,11 @@ internal class DirectCalls(
                     if (previous?.phase == Phase.Active && previous.usable(consent)) video?.append(fields)
                     if (fields.has("audio")) stream?.submittedFrame()
                     dispatchedAt = SystemClock.elapsedRealtime()
-                    val response = request("call_poll", fields)
+                    val response = request("call_poll", fields.put("events", true))
                     if (ticket != revision || !polling) return@withLock
                     val next = readCall(response, groupsEnabled)
-                    install(next)
+                    install(next, response.string("reason"))
+                    announced = next == null && response.optBoolean("events")
                     if (audio != null) {
                         if (previous?.reconnecting != true) {
                             receivedAudio(response, previous?.key, next).forEach { audio?.enqueue(it) }
@@ -367,7 +374,7 @@ internal class DirectCalls(
                     val ringing = call?.phase == Phase.Incoming && SystemClock.elapsedRealtime() - ringingSince < 30_000
                     if (ticket == revision && call != null && !ringing) {
                         val missed = missedInvitation(call, null, answering = busy || permission != null)
-                        if (missed == null) end("Direct connection lost. Call ended.") else {
+                        if (missed == null) end("Connection lost. Call ended.") else {
                             reset()
                             BackgroundCalls.missed(missed)
                             hangUp(missed.key)
@@ -384,7 +391,11 @@ internal class DirectCalls(
             // less than 7 ms apart.
             val wait = maxOf(pollDelay(phase, now - started, queuedAudio),
                 if (phase == Phase.Active && dispatchedAt != 0L) pollDelay(phase, now - dispatchedAt, true) else 0L)
-            if (call == null) withTimeoutOrNull(wait) { wake.receive() } else delay(wait)
+            when {
+                call != null -> delay(wait)
+                announced -> wake.receive()
+                else -> withTimeoutOrNull(wait) { wake.receive() }
+            }
         }
     }
 }

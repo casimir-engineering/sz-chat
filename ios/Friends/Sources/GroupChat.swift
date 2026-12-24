@@ -129,13 +129,19 @@ enum GroupChat {
             let sender = message.text("sender_conversation_id")
             let origin = sender.isEmpty ? message.text("sender") : sender
             let history = message.text("history_id")
+            if message.text("kind") == "event" {
+                return ["kind":"event", "item_id":history, "history_id":history, "text":message.text("text"),
+                        "label":message.text("label")]
+            }
             let itemID = history.isEmpty ? "\(origin.utf8.count):\(origin):" + message.text("message_id") : history
             return ["kind":"message", "item_id":itemID, "history_id":history, "text":message.text("text"),
-                    "highlighted":!history.isEmpty && history == highlight,
+                    "highlighted":!history.isEmpty && history == highlight, "edited":message.flag("edited"),
+                    "reactions":message.rows("reactions"), "actions":message.rows("actions"),
                     "time_label":time(message["sent_at"], includeDate:true), "status":["label":outgoing ? label : ""],
                     "direction":outgoing ? "out" : "in", "group_sender":outgoing ? "" : message.text("sender")]
         }
         return ["conversation_id":row.text("conversation_id"), "header":header, "items":items,
+                "features":data["features"] as? [String] ?? [],
                 "highlight_item_id":items.first(where: { $0.flag("highlighted") })?.text("item_id") ?? "",
                 "has_earlier":data.flag("has_earlier"), "has_later":data.flag("has_later"),
                 "unread_count":row["unread_count"] as? Int ?? 0,

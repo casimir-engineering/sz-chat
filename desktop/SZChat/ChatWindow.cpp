@@ -157,7 +157,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 			if (mentions.box->isVisible()) mentions.box->hide();
 			else if (!picked.keys.isEmpty()) stopPicking();
 			else if (sidebar->currentIndex()) closeSearch(true);
-			else if (thread->isVisible() && extraBar->isVisible()) stopExtras();
+			else if (extraBar->isVisible()) stopExtras();
 			else if (!search->text().isEmpty()) search->clear();
 			else if (pages->currentWidget() != welcomePage) closeConversation();
 			else closeSearch();
@@ -307,7 +307,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	pages->addWidget(welcomePage);
 	const auto start = new QVBoxLayout(welcomePage);
 	start->setAlignment(Qt::AlignCenter);
-	intro = label(tr("Connecting to Friends…"), u"day"_q);
+	intro = label(tr("Starting…"), u"day"_q);
 	intro->setAlignment(Qt::AlignCenter);
 	start->addWidget(intro, 0, Qt::AlignCenter);
 	thread = panel();
@@ -332,7 +332,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	findButton = iconButton(u"findMessages"_q, tr("Search this chat"), u"search"_q);
 	connect(findButton, &QPushButton::clicked, this, [this] { findMessages(); });
 	top->addWidget(findButton);
-	dial = iconButton(u"call"_q, tr("Start a direct voice call"), u"call"_q);
+	dial = iconButton(u"call"_q, tr("Start a voice call"), u"call"_q);
 	dial->hide();
 	connect(dial, &QPushButton::clicked, this, &State::beginCall);
 	top->addWidget(dial);

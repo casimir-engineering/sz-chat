@@ -73,6 +73,7 @@ pub mod reset;
 mod review;
 mod room;
 mod route_view;
+mod rest;
 mod routes;
 pub mod seed;
 mod serving;
@@ -443,6 +444,8 @@ pub const ENV_TEST_COMPRESSED_PARTS: &str = "SZFRIENDS_TEST_COMPRESSED_PARTS";
 pub const ENV_TEST_PIECE_ASKS: &str = "SZFRIENDS_TEST_PIECE_ASKS";
 /// "0": this helper takes no reactions, edits or taking back in private chats, as released ones.
 pub const ENV_TEST_CHANGES: &str = "SZFRIENDS_TEST_CHANGES";
+/// The same for those of groups' messages.
+pub const ENV_TEST_GROUP_CHANGES: &str = "SZFRIENDS_TEST_GROUP_CHANGES";
 pub(crate) use test_routes::{route_name, route_rates};
 pub use test_routes::{ENV_TEST_ROUTE_BUFFERS, ENV_TEST_ROUTE_DELAYS, ENV_TEST_ROUTE_RATES, ENV_TEST_ROUTE_SILENCE};
 
@@ -546,6 +549,8 @@ pub(crate) struct State {
     pub(crate) gates: timers::Gates,
     /// What the periodic work did, logged once a minute (`idle_report.rs`).
     pub(crate) idle: idle_report::IdleReport,
+    /// What a phone app in the background lets go of.
+    pub(crate) rest: rest::Rest,
     /// Answered once the thread has closed the store (shutdown).
     stopped: Option<Sender<()>>,
 }
@@ -640,6 +645,7 @@ fn run(mut state: State, inbox: Receiver<Input>) {
             state.tick();
         }
         state.service_sessions();
+        state.call_news();
         let moving_now = state.meter.borrow().moving_sessions(szfriends_core::session::monotonic_now().as_secs_f64());
         if moving_now != state.moving_shown {
             state.moving_shown = moving_now;

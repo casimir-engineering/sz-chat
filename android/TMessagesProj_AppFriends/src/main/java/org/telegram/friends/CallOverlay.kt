@@ -37,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -54,7 +53,7 @@ internal val inCall get() = activeClient?.let { it.call != null || it.busy } ?: 
 internal fun DirectCallButton(row: JSONObject?) {
     val client = activeClient ?: return
     if (row == null || !callablePeer(row)) return
-    TelegramButton(R.drawable.msg_calls, "Direct voice call", enabled = !inCall) {
+    TelegramButton(R.drawable.msg_calls, "Voice call", enabled = !inCall) {
         client.confirm = DialRequest(row.string("conversation_id"), row.string("title"))
     }
 }
@@ -78,14 +77,13 @@ internal fun CallOverlay(ready: Boolean, account: String) {
         val authorize = rememberCallAuthorization(client)
         client.confirm?.let { target ->
             AlertDialog(onDismissRequest = { client.confirm = null },
-                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
                 title = { Text(if (target.group != null) "Call group?" else "Call ${target.name}?") },
                 text = {
                     Text(if (target.group != null) {
                         val sharing = if (client.groupMedia) "Participants on supported versions can share video or a screen. Another device may take over if you leave."
                             else "Only you can share your camera or screen."
                         "${target.name}\n\nYour microphone turns on when someone joins. Your device mixes the audio. $sharing"
-                    } else "This call is direct and encrypted. Your microphone turns on when they answer.")
+                    } else "This call is encrypted. Your microphone turns on when they answer.")
                 },
                 confirmButton = { TextButton(onClick = { authorize(target) }) { Text("Call") } },
                 dismissButton = { TextButton(onClick = { client.confirm = null }) { Text("Cancel") } })
@@ -99,7 +97,6 @@ internal fun CallOverlay(ready: Boolean, account: String) {
         }
         client.error?.let { reason ->
             AlertDialog(onDismissRequest = { client.error = null },
-                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
                 title = { Text("Voice call") },
                 text = { Text(reason) },
                 confirmButton = { TextButton(onClick = { client.error = null }) { Text("OK") } })
@@ -197,7 +194,7 @@ private fun CallScreen(client: DirectCalls, accept: (DialRequest) -> Unit) {
     },
         properties = DialogProperties(dismissOnClickOutside = false,
             dismissOnBackPress = playing != null || client.video?.controlsHidden == true,
-            decorFitsSystemWindows = false, usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)) {
+            decorFitsSystemWindows = false, usePlatformDefaultWidth = false)) {
         CallSurface(client, accept, locked = false)
     }
 }
@@ -324,13 +321,13 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     }
                     if (!locked && call?.reconnecting != true) Text(when (call?.route) {
-                        "mixed" -> if (call.continuing) "Mixing group audio · Direct connections"
-                            else "You’re hosting · Direct connections"
-                        "lan" -> "Direct · Local network"
-                        "p2p_wifi" -> "Direct · Wi-Fi Direct"
-                        "bluetooth" -> "Direct · Bluetooth"
-                        "internet" -> "Direct · Internet"
-                        else -> "Direct connection only"
+                        "mixed" -> if (call.continuing) "Mixing group audio"
+                            else "You’re hosting"
+                        "lan" -> "Local network"
+                        "p2p_wifi" -> "Wi-Fi Direct"
+                        "bluetooth" -> "Bluetooth"
+                        "internet" -> "Internet"
+                        else -> if (call?.phase == Phase.Active) "Connected" else ""
                     }, Modifier.padding(top = 6.dp), color = Color.White.copy(.86f), fontSize = 15.sp)
                 }
             }
@@ -342,7 +339,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                     call?.reconnecting == true -> when (video?.source) {
                         Source.Screen -> "Sharing paused · Microphone off"
                         Source.Camera -> "Video paused · Microphone off"
-                        else -> "Waiting for a direct connection…"
+                        else -> "Waiting for a connection…"
                     }
                     incoming -> "Answering turns on your microphone."
                     client.micUnavailable -> "Microphone unavailable. Tap Unmute to retry."

@@ -2,6 +2,18 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
+/// `> quote`, an empty line, and the text: how an answer is written, by every version. The quote's lines, and the text.
+pub fn split(text: &str) -> Option<(Vec<&str>, &str)> {
+    let (quote, body) = text.split_once("\n\n")?;
+    let lines: Vec<&str> = quote.lines().map(|l| l.strip_prefix('>').map(str::trim)).collect::<Option<_>>()?;
+    (lines.iter().any(|l| !l.is_empty()) && !body.trim().is_empty()).then_some((lines, body))
+}
+
+/// The person's own words, without the ones they answer: what lists, search and notifications say.
+pub fn own_words(text: &str) -> &str {
+    split(text).map_or(text, |(_, body)| body)
+}
+
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS message_quotes(item_id TEXT PRIMARY KEY, quoted TEXT NOT NULL);
  CREATE TRIGGER IF NOT EXISTS message_quotes_gone AFTER DELETE ON messages
  BEGIN DELETE FROM message_quotes WHERE item_id=old.item_id; END;";

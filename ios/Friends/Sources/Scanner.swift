@@ -153,14 +153,14 @@ struct Scanner: View {
         ContentUnavailableView {
             VStack(spacing:14) {
                 ChannelIcon(size:72)
-                Text(verbatim:!core.supportsFeedback ? "Update SZ Chat to read \(channel.name)" :
-                        failed ? "Couldn’t add \(channel.name)" : "Read \(channel.name)?")
+                Text(verbatim:!core.supportsFeedback ? "Update SZ Chat to join \(channel.name)" :
+                        failed ? "Couldn’t join \(channel.name)" : "Join \(channel.name)?")
             }
         } description: {
-            if core.supportsFeedback && !failed { Text("The feedback people send will appear in your chats.") }
+            if core.supportsFeedback && !failed { Words("You can read and write in this channel.") }
         } actions: {
             if core.supportsFeedback {
-                Button(failed ? "Try again" : "Read") {
+                Button(failed ? "Try again" : "Join") {
                     connecting = true
                     core.call("channel_add",["link":channel.link],showResultMessage:false,failure:{ _ in
                         connecting = false

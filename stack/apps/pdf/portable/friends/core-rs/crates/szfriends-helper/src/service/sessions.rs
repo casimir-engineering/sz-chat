@@ -255,13 +255,14 @@ impl State {
             }
             #[cfg(feature = "online")]
             LinkStream::Online(s) => Some(PathWatch(std::sync::Arc::new(s.writer.voice_watcher()))),
-            // A migrating iroh connection may fall back to a relay. Never carry calls on it.
+            // An iroh connection's address changes as it migrates: a call on it uses its datagrams (`calls/links.rs`).
             _ => None,
         };
         meta.iroh_peer = stream.iroh_peer();
         meta.iroh_path = stream.path_watch();
         meta.iroh_paths = stream.paths_watch();
         meta.iroh_rx = stream.rx_watch();
+        meta.datagrams = stream.datagrams();
         let bluetooth = route == szfriends_core::wire::RouteMethod::Bluetooth;
         let fast =
             matches!(route, szfriends_core::wire::RouteMethod::Lan | szfriends_core::wire::RouteMethod::PeerToPeerWifi);

@@ -216,6 +216,7 @@ internal object BackgroundCalls {
             awake = null
         }
         PushWake.update(app, calls?.account)
+        ConnectionCheck.update(app, listensAsleep)
         if (key != call?.key) {
             key = call?.key
             token = key?.let { UUID.randomUUID().toString() }
@@ -283,6 +284,9 @@ internal object BackgroundCalls {
     private val needsService get() = microphone ||
         (listening && (resumed.isEmpty() || client?.call != null || client?.busy == true))
 
+    /** Nothing but the library's own connection can wake this phone. */
+    val listensAsleep get() = service != null && resumed.isEmpty() && listening && !PushWake.active(app)
+
     fun command(sender: CallService, intent: Intent?): Boolean {
         val action = intent?.action.orEmpty()
         if (action == IncomingNotifications.DECLINE || action == IncomingNotifications.END) {
@@ -322,6 +326,7 @@ internal object BackgroundCalls {
     fun detach(sender: CallService) {
         if (service !== sender) return
         service = null
+        ConnectionCheck.update(app, false)
         updateMesh()
         Notifications.hostService(sender, false)
         HomeService.Presence.callService(false)

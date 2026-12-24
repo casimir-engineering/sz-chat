@@ -20,7 +20,7 @@ use szfriends_core::wire::RouteMethod;
 
 pub use super::radio::{Power, Radio, RadioEvent, RadioReports};
 use super::stream::LinkStream;
-use super::{Event, Sink};
+use super::{Event, Searching, Sink};
 
 /// Decode one service in isolation. A public PSM in the hidden characteristic is never valid.
 pub fn service_presence(hidden: Option<&[u8]>, public: Option<&[u8]>) -> Option<Presence> {
@@ -90,6 +90,9 @@ pub struct BluetoothAdapter {
     read_queue: VecDeque<String>,
     reads_in_flight: usize,
     last_scan_or_start: f64,
+    how: Searching,
+    how_since: f64,
+    scanning: bool,
 }
 
 impl std::fmt::Debug for BluetoothAdapter {
@@ -97,6 +100,10 @@ impl std::fmt::Debug for BluetoothAdapter {
         f.debug_struct("BluetoothAdapter").field("running", &self.running).field("power", &self.power).finish()
     }
 }
+
+/// Without any other connection a phone at rest looks this long, this often.
+const LOOK_FOR: f64 = 12.0;
+const LOOK_EVERY: f64 = 300.0;
 
 impl BluetoothAdapter {
     pub fn new(radio: Box<dyn Radio>, sink: Arc<Sink>) -> Self {
@@ -122,6 +129,33 @@ impl BluetoothAdapter {
             read_queue: VecDeque::new(),
             reads_in_flight: 0,
             last_scan_or_start: 0.0,
+            how: Searching::Always,
+            how_since: 0.0,
+            scanning: false,
+        }
+    }
+
+    /// Whether the radio looks for others now.
+    fn looks(&self) -> bool {
+        match self.how {
+            Searching::Always => true,
+            Searching::Never => false,
+            Searching::NowAndThen => ((self.clock)() - self.how_since).max(0.0) % LOOK_EVERY < LOOK_FOR,
+        }
+    }
+
+    /// Starts or stops the scan as [`looks`](Self::looks) says.
+    fn scan(&mut self) {
+        let looks = self.looks();
+        if looks == self.scanning {
+            return;
+        }
+        self.scanning = looks;
+        if looks {
+            self.radio.start_scanning();
+            self.last_scan_or_start = (self.clock)();
+        } else {
+            self.radio.stop_scanning();
         }
     }
 
@@ -162,7 +196,8 @@ impl BluetoothAdapter {
             Power::On => {
                 self.publish_channels();
                 self.advertise_now();
-                self.radio.start_scanning();
+                self.scanning = false;
+                self.scan();
                 self.last_scan_or_start = (self.clock)();
                 self.set_state(AdapterState::Working);
             }
@@ -559,8 +594,19 @@ impl super::Adapter for BluetoothAdapter {
         self.refresh();
     }
 
-    fn refresh(&mut self) {
+    fn searching(&mut self, how: Searching) {
+        if how == self.how {
+            return;
+        }
+        self.how = how;
+        self.how_since = (self.clock)();
         if self.running && self.power == Power::On {
+            self.scan();
+        }
+    }
+
+    fn refresh(&mut self) {
+        if self.running && self.power == Power::On && self.scanning {
             // With duplicates off a running scan reports each device once; a fresh scan reports it again.
             self.radio.stop_scanning();
             self.radio.start_scanning();
@@ -599,6 +645,7 @@ impl super::Adapter for BluetoothAdapter {
             self.publish_channels();
             self.advertise_now();
         }
+        self.scan();
         if now - self.last_scan_or_start >= bt::SCAN_REFRESH_SECONDS {
             self.refresh();
         }

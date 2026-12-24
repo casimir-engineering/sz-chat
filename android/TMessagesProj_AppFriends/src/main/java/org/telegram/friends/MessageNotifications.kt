@@ -157,6 +157,27 @@ internal object MessageNotifications : NotificationPresenter {
         tasks.launch { remove(context, noticeTag(account(), thread)) }
     }
 
+    /** Some of a chat's messages were taken back. What still stands is drawn again, without a sound. */
+    override fun withdrawSome(context: Context, thread: String, keys: List<String>, left: List<Request>) {
+        tasks.launch {
+            val tag = noticeTag(account(), thread)
+            val waiting = pending[tag]
+            waiting?.removeAll { it.key in keys }
+            if (waiting?.isEmpty() == true) pending.remove(tag)
+            val coming = waiting.orEmpty().map { it.key }
+            val shown = left.filter { it.key !in coming }
+            // One that the person dismissed stays away.
+            if (context.notifier().activeNotifications.none { it.id == CHILD && it.tag == tag }) return@launch
+            if (shown.isEmpty()) {
+                revisions.retired(tag)
+                context.notifier().cancel(tag, CHILD)
+                updateGroup(context)
+            } else if (Notifications.allowed(context)) runCatching { display(context, tag, shown, again = true) }.onFailure {
+                if (BuildConfig.DEBUG) android.util.Log.w("SZChat.Notices", "Unable to redraw notification")
+            }
+        }
+    }
+
     private fun remove(context: Context, tag: String) {
         pending.remove(tag)
         revisions.retired(tag)
@@ -213,10 +234,11 @@ internal object MessageNotifications : NotificationPresenter {
             .setContentText("New message").setLocalOnly(true).build())
 
     @SuppressLint("MissingPermission")
-    private fun display(context: Context, tag: String, batch: List<Request>) {
+    private fun display(context: Context, tag: String, batch: List<Request>, again: Boolean = false) {
         val manager = context.notifier()
         val children = manager.activeNotifications.filter { it.id == CHILD }
-        val old = children.firstOrNull { it.tag == tag }?.notification
+        val card = children.firstOrNull { it.tag == tag }?.notification
+        val old = card.takeUnless { again }
         val latest = batch.last()
         val revision = UUID.randomUUID().toString()
         // A group of a linked app is an ordinary conversation to the library.
@@ -227,9 +249,9 @@ internal object MessageNotifications : NotificationPresenter {
         val icon = avatar(context, latest.title)
         val count = (old?.number ?: 0) + batch.size
         val builder = base(context).setContentTitle(latest.title).setContentText(latest.body)
-            .setLargeIcon(icon).setWhen(System.currentTimeMillis()).setShowWhen(true)
+            .setLargeIcon(icon).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)
             .setContentIntent(openChat(context, tag)).setDeleteIntent(action(context, DISMISS, tag, revision))
-            .setNumber(count).setSilent(latest.silent)
+            .setNumber(count).setSilent(again || latest.silent)
         if (children.any { it.tag != tag }) {
             builder.setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
         }

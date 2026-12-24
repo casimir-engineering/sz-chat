@@ -391,7 +391,7 @@ private:
 ChatCallPanel::ChatCallPanel(QWidget *parent) : QWidget(parent) {
 	ChatHide::plain(this);
 	setObjectName(u"callPanel"_q);
-	setAccessibleName(tr("Direct call"));
+	setAccessibleName(tr("Call"));
 	setStyleSheet(uR"(
 		QLabel, QCheckBox { color: #d5e6f6; background: transparent; }
 		QPushButton { color: white; background: rgba(255,255,255,30); border: none; border-radius: $radius; padding: $gap $inset; }
@@ -687,8 +687,8 @@ void ChatCallPanel::setCall(const QJsonObject &state, const QJsonObject &avatar)
 	if (room && active()) groupLine += total == 1 ? tr(" · Waiting for others") : tr(" · %1 people").arg(total);
 	if (room && !method.isEmpty()) groupLine += u" · "_q + method;
 	_route->setText(room ? groupLine
-		: method.isEmpty() ? tr("Encrypted · Direct calls only")
-		: tr("Encrypted · Direct · %1").arg(method));
+		: method.isEmpty() ? tr("Encrypted")
+		: tr("Encrypted · %1").arg(method));
 	if (active()) updateTime();
 	else _status->setText(status == u"incoming" ? tr("Incoming call")
 		: flag(state, "connecting") ? tr("Connecting…") : tr("Calling…"));

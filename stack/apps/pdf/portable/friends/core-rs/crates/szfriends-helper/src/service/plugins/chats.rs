@@ -195,9 +195,7 @@ pub(in crate::service) fn quoted(text: &str) -> String {
 
 /// `> quote`, an empty line, and the text: how the apps write an answer.
 pub(in crate::service) fn split_quote(text: &str) -> Option<(String, &str)> {
-    let (quote, body) = text.split_once("\n\n")?;
-    let lines: Option<Vec<&str>> = quote.lines().map(|l| l.strip_prefix('>').map(str::trim)).collect();
-    Some((quoted(&lines?.join(" ")), body)).filter(|(quote, body)| !quote.is_empty() && !body.trim().is_empty())
+    szfriends_core::store::quotes::split(text).map(|(quote, body)| (quoted(&quote.join(" ")), body))
 }
 
 fn message_of(state: &State, app: &str, thread: &str, event: &str) -> Option<(String, String, String, bool)> {
@@ -933,6 +931,13 @@ fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
     if state.removed_computer() {
         return Err(IntentError::new("not_allowed"));
     }
+    if matches!(kind, "react" | "recall_message" | "edit_message") {
+        let group = req["group_id"].as_str().unwrap_or(id).to_owned();
+        let group = group.strip_prefix("group:").unwrap_or(&group);
+        if exists(state.store.connection(), "SELECT 1 FROM group_threads WHERE gid=?1", [group]).unwrap_or(false) {
+            return state.change_group(group, kind, req);
+        }
+    }
     let person = state.store.person_with_conversation(id).map_err(internal)?.ok_or_else(unknown)?;
     let c = state.store.connection();
     match kind {
@@ -959,6 +964,16 @@ fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
     Ok(json!({}))
 }
 
+/// The new words `req` gives a message that said `said`: what it answers stays in front of them.
+pub(in crate::service) fn edited(said: &str, req: &Value) -> Result<String> {
+    let words = req["text"].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let words = words.ok_or_else(|| IntentError::field("invalid_field", "text"))?;
+    Ok(match split_quote(said) {
+        Some((_, body)) if split_quote(words).is_none() => format!("{}{words}", &said[..said.len() - body.len()]),
+        _ => words.to_owned(),
+    })
+}
+
 /// A reaction, an edit or taking back in a chat with a friend whose devices all take them.
 fn change(state: &mut State, kind: &str, person: &szfriends_core::store::Person, req: &Value) -> Answer {
     let id = person.conversation_id.clone();
@@ -982,15 +997,7 @@ fn change(state: &mut State, kind: &str, person: &szfriends_core::store::Person,
         }
         "recall_message" if facts.may_recall() => (What::Recall, String::new()),
         "edit_message" if facts.may_edit() => {
-            let words = req["text"].as_str().map(str::trim).filter(|t| !t.is_empty());
-            let words = words.ok_or_else(|| IntentError::field("invalid_field", "text"))?;
-            // What it answers stays in front of the new words.
-            let text = match split_quote(&said) {
-                Some((_, body)) if split_quote(words).is_none() => {
-                    format!("{}{words}", &said[..said.len() - body.len()])
-                }
-                _ => words.to_owned(),
-            };
+            let text = edited(&said, req)?;
             if text.len() > 32_768 {
                 return Err(IntentError::field("invalid_field", "text"));
             }
@@ -1450,6 +1457,17 @@ pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i6
     let text = builder.linked_said(&item);
     let text = if chat.group && !sender.is_empty() { format!("{sender}: {text}") } else { text };
     Some(Note { conversation: chat.id, text, quiet })
+}
+
+/// The chat and message that `body`, from the contact `peer`, says was taken back.
+pub(in crate::service) fn taken_back(state: &State, peer: &str, body: &str) -> Option<(String, String)> {
+    let v: Value = serde_json::from_str(body.rsplit_once(MARK)?.1).ok()?;
+    if v["kind"] != "event" || v["update"] != true || v["recalled"] != true {
+        return None;
+    }
+    let (app, thread) = (app_id(peer, v["source"].as_str()?), v["thread_id"].as_str()?);
+    let (item, ..) = message_of(state, &app, thread, v["event_id"].as_str()?)?;
+    Some((format!("{REF}{app}:{thread}"), item))
 }
 
 /// Whether nobody needs to hear of the linked app's message or request at `seq` any more: read, in front of the person,

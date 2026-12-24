@@ -138,7 +138,7 @@ and QR samples. It uses temporary files and leaves the camera closed.
 
 - Open Settings → Appearance. Day and Night override the system setting. Sunset uses the SZ Launcher sky model and city list, with a time-zone default and manual city picker. Sunset changes the wallpaper through dawn and dusk. Its light and dark threshold matches the launcher. It never reads launcher preferences or requests location. The toolbar toggle chooses Day or Night directly.
 - Adjust message text size, bubble corners and wallpaper pattern in the same screen. The sample uses the active wallpaper and bubble settings. The app retains Telegram easing, spring animations on replies and animated message placement.
-- Tap and hold a chat to pin, archive, mark unread locally or discard a draft. Tap and hold a message to reply, forward, copy or delete it on this phone, or choose **Select** to copy, forward or delete several. **Mute** a chat there or in its contact info, for all your devices. Swipe a bubble left to quote it. Quotes are plain text inside the encrypted message. The receiver cannot prove the quoted author or content. Forwarding requires an explicit destination and confirmation.
+- Tap and hold a chat to pin, archive, mark unread locally or discard a draft. Tap and hold a message to reply, forward, copy or delete it on this phone, or choose **Select** to copy, forward or delete several. **Mute** a chat there or in its contact info, for all your devices. Swipe a bubble left to quote it. Quotes are plain text inside the encrypted message. The receiver cannot prove the quoted author or content. Forwarding requires an explicit destination and confirmation. A photo or video is sent with a small still picture, which the other side sees before the file arrives.
 - The microphone records an AAC voice attachment after a permission prompt. Stop, preview, attach and send separately. A recording stops if the app loses focus. Attachments stay in app-private storage. Physical microphone capture has not been tested.
 - The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. Opening Nearby can prompt for discovery access.
 
@@ -189,7 +189,7 @@ Hold a message and select **Info** to see the route and a known hop count. A for
 
 ## Mesh relay
 
-**Settings → Mesh relay** controls SZ Friends and BitChat forwarding separately. Set the maximum hops, the SZ Friends picture limit and the hourly forwarding budget. BitChat forwarding needs Bluetooth permission already granted to the app. The relay uses short low-power scan windows and can also accept connections from nearby devices. It pauses during calls. It handles eligible encrypted packets that fit the negotiated Bluetooth link. Public messages and plain file transfers are excluded.
+**Settings → Mesh relay** controls SZ Chat and BitChat forwarding separately. Set the maximum hops, the SZ Chat picture limit and the hourly forwarding budget. BitChat forwarding needs Bluetooth permission already granted to the app. The relay uses short low-power scan windows and can also accept connections from nearby devices. While the app is not on screen it does not scan, except for 12 seconds about every five minutes on a phone without internet. It pauses during calls. It handles eligible encrypted packets that fit the negotiated Bluetooth link. Public messages and plain file transfers are excluded.
 
 ## Message notifications
 
@@ -200,7 +200,8 @@ The system can show names and previews. The app supplies a generic **New message
 ## Calls, video and screen sharing
 
 Use the phone button in a friend’s chat to request a direct voice call. A direct
-path may take time to connect. The call cannot use a relay. Answering requires
+path may take time to connect. When no direct path exists, the call goes over
+the internet through a relay, still encrypted end to end. Answering requires
 a separate action and microphone permission. The microphone starts only after
 the app resumes with permission and both parties accept the call.
 
@@ -228,6 +229,9 @@ Not Disturb.
   notifications or full-screen calls. **Get messages while the phone sleeps** is
   optional and opens Android’s battery permission dialog. It is offered, once above the chats and
   then only here, where Google's push does not work and Android restricts the app's battery use.
+- While there is no call, the app waits for the helper's `call_changed` event. With an older helper
+  it asks every 0.8 seconds. Where push does not work, an inexact alarm lets the phone run for ten
+  seconds about every 12 minutes, so the helper can notice a dead connection.
 - From build 36, a call reaches a phone with Google Play services even while it
   sleeps or after Android has stopped the app. The Friends host sends an encrypted
   hint through Google's push service. The hint carries no name, message or audio.
@@ -327,15 +331,16 @@ direct connections. The participant count includes you.
 - Tap **Leave call** to disconnect. If the creator leaves, another
   participant’s device may take over mixing. While reconnecting, the app
   pauses outgoing audio and video. Your mute choice stays in effect.
-  Incoming cameras need another **View** after reconnection. If no direct
+  Incoming cameras need another **View** after reconnection. If no
   connection is available, the call ends.
 - Older group calls keep host-only video and screen sharing. The host’s
   **End call** disconnects everyone. Guests can still leave individually.
 
-The **Direct · Bluetooth** label means an authenticated Friends connection
+The **Bluetooth** label means an authenticated Friends connection
 over Bluetooth LE L2CAP. It is independent of your audio output. Support
 depends on both devices, radio availability and Nearby devices permission
-(location permission on Android 10–11). The app never uses a relay for calls.
+(location permission on Android 10–11). A call to someone on an older version
+that cannot connect ends with a note that they need a newer one.
 
 ## Groups
 
@@ -345,6 +350,8 @@ choices. Confirm the invitation list before sending. Each person needs their
 original device with no linked devices. Groups support text up to 4096 UTF-8
 bytes per message.
 
+- React to a message, edit your own or delete it for everyone once every member's
+  app supports it. Choose **Select** to copy or forward several messages.
 - With a Friends helper advertising `groups.owner`, the default group has no
   seven-friend limit. Only the creator needs to be friends with each invitee.
   Chat starts as soon as the first invitee joins. The creator’s device
@@ -359,6 +366,14 @@ bytes per message.
   with one another. Everyone must accept. Members can chat while the creator
   is offline after setup. Existing direct groups keep these rules. Helpers
   without `groups.owner` offer only direct groups.
+
+## Feedback channels
+
+Scan a channel's link and choose **Join** to read the feedback people send and to write to the
+others in the channel: text, one photo, and a quote of any item (swipe it, or press and hold).
+Your own messages show **Sending…**, **Sent** or **Not sent**, with **Try again**. Drafts are kept.
+Somebody who sent feedback isn't in the channel and doesn't see answers to it. Where they left
+their contact, the item opens a direct chat with them.
 
 ## Verification
 

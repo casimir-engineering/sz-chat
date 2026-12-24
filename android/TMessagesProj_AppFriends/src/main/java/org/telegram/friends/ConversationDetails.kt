@@ -20,8 +20,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
@@ -39,7 +37,6 @@ private val contactIntents = setOf(
     "accept_request", "decline_request", "cancel_request", "mark_verified",
     "accept_key_change", "delete_history", "remove_friend", "block", "unblock",
 )
-private val contactDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 private suspend fun watchDetails(id: String, onDetails: (JSONObject) -> Unit) {
     val fields = JSONObject().put("view", "details").put("params", JSONObject().put("conversation_id", id))
@@ -281,7 +278,7 @@ private fun ContactConfirmation(action: JSONObject, title: String, cancel: () ->
     val option = info?.optJSONObject("option")?.takeIf { it.string("field") == "delete_history" }
     var deleteHistory by remember(action) { mutableStateOf(false) }
     val destructive = info?.optBoolean("destructive") == true || action.string("style") == "destructive"
-    AlertDialog(properties = contactDialog, onDismissRequest = cancel,
+    AlertDialog(onDismissRequest = cancel,
         title = { Text(info?.string("title").orEmpty().ifBlank { action.string("label") }) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -390,7 +387,7 @@ internal fun SharedFilesScreen(
         }
     }
     selected?.let { recipient ->
-        AlertDialog(properties = contactDialog, onDismissRequest = { if (!sending) selected = null },
+        AlertDialog(onDismissRequest = { if (!sending) selected = null },
             title = { Text("Send to ${recipient.string("title")}?") },
             text = { Text(draft?.files.orEmpty().joinToString("\n") { it.name }) },
             dismissButton = { TextButton(enabled = !sending, onClick = { selected = null }) { Text("Cancel") } },
@@ -470,7 +467,7 @@ internal fun TransferOptions(item: JSONObject, close: () -> Unit, run: (String, 
         LaunchedEffect(Unit) { close() }
         return
     }
-    AlertDialog(properties = contactDialog, onDismissRequest = close,
+    AlertDialog(onDismissRequest = close,
         title = { Text("File options") },
         text = {
             Column {

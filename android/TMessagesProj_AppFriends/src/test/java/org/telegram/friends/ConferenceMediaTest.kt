@@ -68,16 +68,9 @@ class ConferenceMediaTest {
         assertFalse(successor.key.host)
         assertTrue(successor.continuing && successor.canPublish)
         assertTrue(pollFields(successor, active.key, false, pcm).has("audio"))
-        for (route in listOf("internet", "p2p_wifi", "lan", "bluetooth")) {
+        for (route in listOf("internet", "p2p_wifi", "lan", "bluetooth", "relay")) {
             val raw = call().put("continuing", true).put("route", route)
             assertEquals(active.key, readCall(raw, true)!!.key)
-        }
-        assertThrows(IllegalStateException::class.java) { readCall(reconnect.put("continuing", false), true) }
-        assertThrows(IllegalStateException::class.java) {
-            readCall(call().put("route", "relay").put("continuing", true), true)
-        }
-        assertThrows(IllegalStateException::class.java) {
-            readCall(call().put("transport", "mixed").put("route", "relay").put("continuing", true), true)
         }
     }
 

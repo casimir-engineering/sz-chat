@@ -29,10 +29,15 @@ const PATH: u8 = 6;
 #[derive(Default)]
 pub(super) struct Calls {
     listener: Option<u64>,
+    /// The listener waits for `call_changed` instead of asking again and again, and whether it knows of a call.
+    events: bool,
+    told: bool,
     current: Option<Call>,
     room: Option<conference::Room>,
     pipes: std::collections::BTreeMap<u64, conference::continuity::Pipe>,
     dial: Option<connect::Dial>,
+    /// The last call that ended because the other side's app is from before (`connect.rs`).
+    outdated: Option<String>,
 }
 #[derive(PartialEq)]
 enum Phase {
@@ -45,6 +50,10 @@ struct Call {
     link: u64,
     id: [u8; 16],
     peer: Option<SocketAddr>,
+    device: [u8; 32],
+    /// The other side takes it on any connection (`links.rs`).
+    anywhere: bool,
+    datagrams: Option<crate::nearby::stream::Datagrams>,
     phase: Phase,
     name: String,
     conversation: String,
@@ -53,6 +62,8 @@ struct Call {
     polled: Instant,
     heard: Instant,
     pulse: Instant,
+    /// When it last went over to another connection.
+    moved: Instant,
     guest: Option<conference::Guest>,
     permit: Option<conference::continuity::Permit>,
     adaptive: bool,
@@ -97,12 +108,18 @@ impl Call {
         if self.group_media && self.guest.is_some() {
             self.video.begin_guest();
         }
-        if self.allow_udp {
-            self.udp = self.peer.and_then(|peer| udp::Path::bind(peer, self.id));
-        }
+        self.open_path();
         self.phase = Phase::Active;
         self.heard = Instant::now();
         Ok(())
+    }
+    fn open_path(&mut self) {
+        self.udp = match (self.peer, self.datagrams.clone()) {
+            _ if !self.allow_udp => None,
+            (Some(peer), _) => udp::Path::bind(peer, self.id),
+            (None, Some(datagrams)) => Some(udp::Path::iroh(datagrams, self.id)),
+            _ => None,
+        };
     }
     fn offer(&self) -> Option<Frame> {
         Some(control(self.id, PATH).with(tag::DATA, self.udp.as_ref()?.offer()?))
@@ -155,12 +172,17 @@ impl State {
     fn new_call(&self, link: u64, id: [u8; 16], owner: u64, phase: Phase) -> Option<Call> {
         let (conversation, name) = self.trusted_caller(link)?;
         let (peer, route) = self.direct_peer(link)?;
+        let session = self.sessions.map.get(&link)?;
+        let anywhere = session.channel.calls_anywhere();
         let now = Instant::now();
         Some(Call {
             owner,
             link,
             id,
             peer,
+            device: *session.channel.remote_identity()?,
+            anywhere,
+            datagrams: session.meta.datagrams.clone().filter(|_| anywhere),
             phase,
             name,
             conversation,
@@ -169,6 +191,7 @@ impl State {
             polled: now,
             heard: now,
             pulse: now,
+            moved: now,
             guest: None,
             permit: None,
             conference: false,
@@ -197,11 +220,24 @@ impl State {
         }
         if self.calls.listener == Some(client) {
             self.calls.listener = None;
+            self.calls.events = false;
         }
         if self.calls.current.as_ref().is_some_and(|c| c.owner == client) {
             self.end_call();
         }
         self.trim_pipes();
+    }
+    /// Tells a listener that waits when a call appears. It polls from then on, until a poll says there is none.
+    pub(super) fn call_news(&mut self) {
+        let ringing = self.calls.current.is_some() || self.calls.room.is_some();
+        if ringing == self.calls.told {
+            return;
+        }
+        self.calls.told = ringing;
+        let listener = self.calls.listener.filter(|_| ringing && self.calls.events);
+        if let Some(client) = listener.and_then(|id| self.clients.get(&id)) {
+            client.connection.send(&json!({"type":"call_changed"}));
+        }
     }
     pub(super) fn calls_tick(&mut self) {
         self.pump_pipes();
@@ -222,6 +258,7 @@ impl State {
         self.leg_tick();
     }
     fn leg_tick(&mut self) {
+        self.follow_call();
         let Some(c) = self.calls.current.as_ref() else { return };
         if self.removed_computer()
             || !self.trusted_leg(c)
@@ -330,6 +367,11 @@ impl State {
         self.leg_frame(link, id, step, data);
     }
     fn leg_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8]) {
+        if matches!(step, ACCEPT | END | PULSE | PATH) && self.calls.current.as_ref().is_some_and(|c| c.id == id) {
+            let mut c = self.calls.current.take().unwrap();
+            self.follow_peer(&mut c, link, step);
+            self.calls.current = Some(c);
+        }
         let Some(c) = self.calls.current.as_ref() else { return };
         if c.link != link || c.id != id {
             return;
@@ -358,8 +400,8 @@ impl State {
                 }
             }
             PATH if c.phase == Phase::Active => {
-                if let (Some(p), Some(peer)) = (&mut c.udp, c.peer) {
-                    p.connect(peer, data);
+                if let Some(p) = &mut c.udp {
+                    p.connect(c.peer, data);
                 }
             }
             PULSE if data.len() <= 1 => {
@@ -399,8 +441,16 @@ impl State {
     }
     pub(super) fn call_command(&mut self, client: u64, kind: &str, v: &Value) -> Answer {
         self.pump_pipes();
-        let result = self.do_call_command(client, kind, v);
+        let mut result = self.do_call_command(client, kind, v);
         self.trim_pipes();
+        if kind == "call_poll" && self.calls.listener == Some(client) {
+            // Said on every idle answer: an app may stop asking only where a library tells it of the next call.
+            self.calls.events = v["events"] == true;
+            if let Some(answer) = result.as_mut().ok().filter(|a| self.calls.events && a["state"] == "idle") {
+                answer["events"] = json!(true);
+                self.calls.told = self.calls.current.is_some() || self.calls.room.is_some();
+            }
+        }
         result
     }
     fn reconnecting_response(&mut self) -> Answer {
@@ -428,6 +478,7 @@ impl State {
         if let Some(answer) = self.dial_command(client, kind, v) {
             return answer;
         }
+        self.follow_call();
         let supplied = v["call_id"].as_str();
         if let Some(c) = self.calls.current.as_ref() {
             if c.owner != client {

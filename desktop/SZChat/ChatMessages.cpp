@@ -14,6 +14,7 @@ using namespace ChatUi;
 
 bool ChatWindow::State::can(const char *feature) const {
 	const auto name = QString::fromLatin1(feature);
+	if (!channel.id.isEmpty()) return name == u"photo" || name == u"quote";
 	const auto listed = conversation[u"features"].toArray().contains(name);
 	if (linkedChat() || listed) return listed;
 	if (name == u"quote" || name == u"send") return true;
@@ -103,8 +104,9 @@ void ChatWindow::State::removeItems(const QStringList &keys) {
 
 void ChatWindow::State::recall(const QJsonObject &item, const QJsonObject &offer) {
 	const auto ask = obj(offer, "confirm");
-	if (!confirm(ask.isEmpty() ? tr("Delete this message for everyone?") : str(ask, "title"),
-		ask.isEmpty() ? tr("It disappears for everyone in this chat.") : str(ask, "body"), tr("Delete"))) return;
+	if (ask.isEmpty()
+		? !confirm(tr("Delete for everyone?"), tr("It disappears from the chat for everyone."), tr("Delete"))
+		: !confirm(str(ask, "title"), str(ask, "body"), str(ask, "confirm_label"))) return;
 	send(u"recall_message"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, itemKey(item) } });
 }
 

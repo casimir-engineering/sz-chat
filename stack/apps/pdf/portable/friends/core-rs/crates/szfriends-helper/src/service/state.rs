@@ -72,8 +72,13 @@ impl State {
             session_capabilities &= !szfriends_core::wire::consts::CAPABILITY_PIECE_ASKS;
         }
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_DIRECT_CALLS;
+        session_capabilities |= szfriends_core::wire::consts::CAPABILITY_RESTS;
+        session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CALLS_ANYWHERE;
         if szfriends_core::store::changes::prepare(store.connection()).is_ok() && !switched_off(ENV_TEST_CHANGES) {
             session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CHANGES;
+            if !switched_off(ENV_TEST_GROUP_CHANGES) {
+                session_capabilities |= szfriends_core::wire::consts::CAPABILITY_GROUP_CHANGES;
+            }
         }
         // Only a helper that actually handles signed posts can acknowledge v2.
         // File transfer preferences do not change group eligibility.
@@ -159,6 +164,7 @@ impl State {
             waiting_shown: Vec::new(),
             gates: Default::default(),
             idle: Default::default(),
+            rest: Default::default(),
             stopped: None,
         }
     }

@@ -2,6 +2,24 @@
 import Foundation
 import UIKit
 
+/// Whether the app is in the background, also when a push started it there. Read from any thread.
+enum AppPlace {
+    private static let lock = NSLock()
+    private static var behind = false
+
+    static var background: Bool { lock.withLock { behind } }
+
+    /// Called once, on the main thread, while the app launches.
+    static func watch() {
+        set(UIApplication.shared.applicationState == .background)
+        for (name, value) in [(UIApplication.didEnterBackgroundNotification, true), (UIApplication.willEnterForegroundNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in set(value) }
+        }
+    }
+
+    private static func set(_ value: Bool) { lock.withLock { behind = value } }
+}
+
 public class Plugin: NSObject {
     var manager: Plugin { self }
     var viewController: UIViewController? {

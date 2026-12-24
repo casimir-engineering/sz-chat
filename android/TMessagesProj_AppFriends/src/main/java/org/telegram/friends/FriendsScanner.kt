@@ -90,7 +90,7 @@ internal fun FriendsScanner(onCancel: () -> Unit, anyCode: Boolean = false, onTe
     val reading = jpeg != null || selected != null
     val active = live && resumed && !reading && photo == null && permitted()
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(
-        usePlatformDefaultWidth = false, decorFitsSystemWindows = false, securePolicy = SecureFlagPolicy.SecureOn)) {
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color(0xFF101F2C)).safeDrawingPadding()) { Column(Modifier.fillMaxSize().padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.fillMaxWidth().heightIn(min = 56.dp), contentAlignment = Alignment.Center) {

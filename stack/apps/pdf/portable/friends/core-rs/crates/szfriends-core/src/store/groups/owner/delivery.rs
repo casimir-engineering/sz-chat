@@ -83,7 +83,7 @@ impl Job {
         Ok(targets)
     }
 }
-pub(super) fn enqueue(
+pub(in crate::store::groups) fn enqueue(
     c: &Connection,
     gid: &str,
     wire: &str,

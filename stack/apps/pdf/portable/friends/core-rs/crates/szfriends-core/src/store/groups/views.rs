@@ -3,23 +3,13 @@ use super::*;
 
 impl Group {
     fn summary(&self, c: &Connection) -> Result<Value> {
-        let preview = if self.agreed() {
-            c.query_row(
-                "SELECT body FROM group_history WHERE gid=?1 AND body!='' ORDER BY seq DESC LIMIT 1",
-                [&self.id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .unwrap_or_default()
-            .chars()
-            .take(140)
-            .collect::<String>()
-        } else {
-            String::new()
-        };
+        let (preview, gone) = if self.agreed() { changes::preview(c, &self.id)? } else { Default::default() };
         let state = self.state();
         let mut summary = json!({"group_id":self.id,"latest_history_id":latest_history_id(c,&self.id)?,"unread_count":unread(c,&self.id)?,"title":self.title,"state":state,"member_count":self.members.len(),"is_creator":self.members.iter().any(|m|m.conv.is_none() && m.key==self.owner),
             "can_send":state=="active","preview":preview,"updated_at":self.updated});
+        if let Some(sender) = gone.and_then(|key| self.members.iter().find(|m| m.key == key)) {
+            summary["gone_by"] = json!(if sender.conv.is_some() { sender.name.as_str() } else { "" });
+        }
         if !self.single_device && state == "unavailable" {
             summary["unavailable_reason"] = json!(SINGLE_DEVICE);
         }
@@ -55,8 +45,10 @@ impl Group {
             } else {
                 "received"
             };
-            messages.push(json!({"message_id":mid,"history_id":format!("h{}",row.get::<_,i64>(4)?),"sender":sender.name,"sender_conversation_id":sender.conv.as_deref().unwrap_or("you"),
-                "text":row.get::<_,String>(2)?,"sent_at":row.get::<_,f64>(3)?,"outgoing":outgoing,"state":state}));
+            let mut message = json!({"message_id":mid,"history_id":format!("h{}",row.get::<_,i64>(4)?),"sender":sender.name,"sender_conversation_id":sender.conv.as_deref().unwrap_or("you"),
+                "text":row.get::<_,String>(2)?,"sent_at":row.get::<_,f64>(3)?,"outgoing":outgoing,"state":state});
+            changes::describe(c, &self.id, &self.me().key, &key, &mid, &mut message)?;
+            messages.push(message);
         }
         Ok(messages)
     }
@@ -129,6 +121,7 @@ impl Store {
         let mut messages = g.messages(c, limit + 1, offset)?;
         data["has_earlier"] = json!(messages.len() > limit);
         data["has_later"] = json!(offset > 0);
+        data["changes"] = json!(data["state"] == "active" && changes::offered(c, gid)?);
         messages.truncate(limit);
         messages.reverse();
         data["messages"] = Value::Array(messages);

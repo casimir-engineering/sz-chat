@@ -46,6 +46,9 @@ impl Upload {
             return None;
         }
         if current.kind == OutboxKind::Group {
+            if !takes_group_event(&state.store, &current, &self.root) {
+                return None;
+            }
             state.store.group_frame(&current).ok()?;
         }
         if current.kind == OutboxKind::Offer {
@@ -61,6 +64,12 @@ impl Upload {
         let _ = fs::remove_file(&self.path);
         let _ = fs::remove_file(self.path.with_extension("json"));
     }
+}
+
+/// A member's device that would not know a change never gets one. Members have one device each.
+pub(super) fn takes_group_event(store: &szfriends_core::store::Store, entry: &OutboxEntry, root: &Key) -> bool {
+    !szfriends_core::store::groups::changes::is_change(entry.payload.as_deref())
+        || szfriends_core::store::linked::takes_group_changes(store.connection(), root)
 }
 
 impl Mailbox {

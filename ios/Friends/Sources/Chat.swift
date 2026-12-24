@@ -36,7 +36,7 @@ struct Chat: View {
     /// Messages picked to copy, forward or delete together. Nil while none are being picked.
     @State private var picks: Set<String>?
     @State private var deleting: [String] = []
-    @State private var recalling: String?
+    @State private var recalling: JSON?
     @State private var editing: (id: String, text: String)?
     @StateObject private var roster = ChatMembers()
     @State private var info: MessageInfo.Request?
@@ -97,15 +97,12 @@ struct Chat: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if features.contact && core.supportsCalls &&
                     core.list.rows("rows").contains(where: { $0.text("conversation_id") == id && ChatState.canForward($0, from:"") }) {
-                    Button { DirectCalls.shared.start(id) } label: { Label("Direct voice call", systemImage:"phone").shown() }
+                    Button { DirectCalls.shared.start(id) } label: { Label("Voice call", systemImage:"phone").shown() }
                 }
                 if group != nil {
                     if core.supportsGroupCalls && GroupChat.canHost(core.chat,id:id) {
                         Button { confirmGroupCall = true } label: { Label("Call group",systemImage:"phone").shown() }
                     }
-                }
-                if features.members {
-                    Button { members = true } label: { Label("Group members", systemImage:"person.3").shown() }
                 }
                 if !id.hasPrefix("request:") && (group == nil || (core.supportsGroupSearch && data.text("group_state") == "active")) {
                     Button { searching = true } label: { Label("Search this chat", systemImage: "magnifyingglass").shown() }
@@ -118,6 +115,13 @@ struct Chat: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens contact info")
+                } else if features.members && !header.text("title").isEmpty {
+                    // An icon for it as well would leave no room for the group’s name.
+                    Button { members = true } label: {
+                        chatTitle(data).modifier(FeedbackCover())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows the members")
                 } else {
                     chatTitle(data).modifier(FeedbackCover())
                 }
@@ -177,11 +181,12 @@ struct Chat: View {
             Button("Delete",role:.destructive) { delete(items) }
             Button("Cancel",role:.cancel) {}
         }
-        .alert("Unsend this message?",isPresented:Binding(get:{ recalling != nil },set:{ if !$0 { recalling = nil } }),
-               presenting:recalling) { item in
-            Button("Unsend",role:.destructive) { run("recall_message",item) }
-            Button("Cancel",role:.cancel) {}
-        } message: { _ in Text("It disappears for everyone in this chat.") }
+        .alert(recalling.map(MessageMenu.recall)?.text("title") ?? "",
+               isPresented:Binding(get:{ recalling != nil },set:{ if !$0 { recalling = nil } }),presenting:recalling) { item in
+            let ask = MessageMenu.recall(item)
+            Button(ask.text("confirm_label").nonempty ?? "Delete",role:.destructive) { run("recall_message",item.text("item_id")) }
+            Button(ask.text("cancel_label").nonempty ?? "Cancel",role:.cancel) {}
+        } message: { Text(MessageMenu.recall($0).text("body")) }
         .coveredSheet(isPresented: $searching) { ConversationSearch(id: id) }
         .coveredSheet(isPresented: $showingContact, onDismiss: {
             if removedContact { dismiss() }
@@ -254,7 +259,7 @@ struct Chat: View {
             }
         case .react(let emoji): run("react",key,["emoji":emoji])
         case .edit: editing = (key,message.body); focused = true
-        case .recall: recalling = key
+        case .recall: recalling = item
         case .delete: deleting = [key]
         }
     }
@@ -469,9 +474,9 @@ struct Chat: View {
                 if !people.isEmpty { MentionStrip(people:people) { mention($0) } }
             }
             if let editing {
-                banner(QuotedText(sender:"Edit message",text:editing.text),cancel:"Cancel editing") { self.editing = nil }
+                FieldBanner(text:QuotedText(sender:"Edit message",text:editing.text),cancel:"Cancel editing") { self.editing = nil }
             } else if !draft.quote.isEmpty {
-                banner(QuotedText(text:draft.quote),cancel:"Cancel reply") { revise(quote: "") }
+                FieldBanner(text:QuotedText(text:draft.quote),cancel:"Cancel reply") { revise(quote: "") }
             }
             entry(features)
         }
@@ -480,16 +485,6 @@ struct Chat: View {
             if naming { roster.load(id,core:core,all:true) }
         }
         .animation(reduced ? nil : .spring(response: 0.3, dampingFraction: 0.9), value: draft.quote.isEmpty)
-    }
-
-    private func banner(_ text: QuotedText, cancel: String, action: @escaping () -> Void) -> some View {
-        HStack {
-            text
-            Spacer()
-            Button(action:action) { Image(systemName: "xmark.circle.fill").shown() }.accessibilityLabel(cancel)
-        }
-        .padding(.horizontal, 8)
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
     private func mention(_ person: JSON) {
@@ -538,7 +533,7 @@ struct Chat: View {
     }
 
     private var sendButton: some View {
-        Button {
+        SendButton {
             guard core.ready, core.chat.text("conversation_id") == id else { return }
             let value = draft
             guard value.outgoing.utf8.count <= (core.chat.object("composer")["max_text_bytes"] as? Int ?? 32768) else {
@@ -560,9 +555,32 @@ struct Chat: View {
                 sending = false
                 if followingLatest { latestRequest += 1 }
             }
-        } label: { Image(systemName: "arrow.up.circle.fill").shown().font(.largeTitle) }
+        }
         .disabled(sending || draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .accessibilityLabel("Send")
+    }
+}
+
+/// What is being answered or changed, above the message field.
+struct FieldBanner: View {
+    let text: QuotedText
+    let cancel: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack {
+            text
+            Spacer()
+            Button(action:action) { Image(systemName: "xmark.circle.fill").shown() }.accessibilityLabel(cancel)
+        }
+        .padding(.horizontal, 8)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+}
+
+struct SendButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action:action) { Image(systemName: "arrow.up.circle.fill").shown().font(.largeTitle) }.accessibilityLabel("Send")
     }
 }
 

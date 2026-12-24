@@ -3,10 +3,12 @@
 //! while) for the peer to acknowledge it and to end its side, then closes the connection, as a TCP link sends FIN
 //! and reads on for two seconds.
 
+use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, WriteError};
@@ -159,6 +161,11 @@ impl QuicStream {
         move || connection.stats().udp_rx.datagrams
     }
 
+    /// Unordered, unrepeated packets beside the stream, for a call's media.
+    pub fn datagrams(&self) -> Datagrams {
+        Datagrams(self.connection.clone())
+    }
+
     /// Calls `ended` (on the runtime's thread, so it must return at once) when the connection ends, whatever ends it.
     pub fn when_closed(&self, ended: impl FnOnce() + Send + 'static) {
         let connection = self.connection.clone();
@@ -187,6 +194,27 @@ impl QuicStream {
                 opening: self.opening,
             };
         (reader, writer)
+    }
+}
+
+/// A connection's datagrams (RFC 9221). Neither call waits.
+#[derive(Clone, Debug)]
+pub struct Datagrams(Connection);
+
+impl Datagrams {
+    /// Whether it went out: not when the peer takes none, or `data` is over what the path carries in one packet.
+    pub fn send(&self, data: &[u8]) -> bool {
+        self.0.max_datagram_size().is_some_and(|max| data.len() <= max)
+            && self.0.send_datagram(data.to_vec().into()).is_ok()
+    }
+
+    /// The next one that has arrived.
+    pub fn receive(&self) -> Option<Vec<u8>> {
+        let mut next = std::pin::pin!(self.0.read_datagram());
+        match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(Ok(data)) => Some(data.to_vec()),
+            _ => None,
+        }
     }
 }
 

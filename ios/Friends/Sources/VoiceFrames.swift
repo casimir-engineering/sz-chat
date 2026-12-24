@@ -25,12 +25,13 @@ struct CallState: Equatable {
     var conference: Bool { !group.isEmpty }
     var canPublish: Bool { !conference || host || conferenceMedia }
     var canReceive: Bool { !host || conferenceMedia }
+    /// The library decides which connections can carry a call. A name for one that is new here never ends it.
     var allowed: Bool {
         guard state != .idle else { return false }
         if host || route == "mixed" || transport == "Mixed" {
             return conference && (host || continuing) && route == "mixed" && transport == "Mixed"
         }
-        return ["lan","p2p_wifi","internet","bluetooth"].contains(route)
+        return true
     }
     func canFollow(_ previous: CallState) -> Bool {
         guard state != .idle else { return true }
@@ -76,7 +77,7 @@ struct CallState: Equatable {
         let binding = value.flag("conference")
             ? group == conversation && group.utf8.count == 32 && group.allSatisfy { "0123456789abcdef".contains($0) }
             : group.isEmpty && !host
-        let valid = method != "relay" && binding && (!value.flag("conference_media") || conferenceMedia)
+        let valid = binding && (!value.flag("conference_media") || conferenceMedia)
         state = id.isEmpty || conversation.isEmpty || !valid ? .idle : State(rawValue:value.text("state")) ?? .idle
     }
 }

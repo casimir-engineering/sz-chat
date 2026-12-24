@@ -157,6 +157,11 @@ any other client the view stays as it was. A linked chat's `conversation_id` is 
 New calls, for linked chats:
 
 - `conversation_members {conversation_id, offset}` → `{members: [{id, name, self, avatar}], more}`, 100 at a time.
+- `person {conversation_id, member_id?}` → `{name, group_name?, self, avatar, username?, phone?, conversation_id?}`: the profile of a member, or without
+  `member_id` of the other person in a chat of two. `username` and `phone` only when the source gave them; `conversation_id` is the chat of two with
+  them when there is one here. Clients open it from the member list, from a sender's name or picture in a group and from the title of a chat of two: large
+  picture, name, `Username` and `Phone` with Copy on each, and Message where there is a `conversation_id`. A field that is missing has no row and no
+  placeholder. (Next version: a library without the call answers `unknown_command`, then members can't be tapped.)
 - `react {conversation_id, item_id, emoji}` (`""` takes it back), `recall_message {conversation_id, item_id}`,
   `edit_message {conversation_id, item_id, text}`.
 - `delete_message_here {conversation_id, item_id}`, `set_muted {conversation_id, muted}`.
@@ -179,13 +184,28 @@ A chat whose app is not linked answers `not_found`. A call its chat has no featu
   `features`, the actions are missing and the calls answer `unavailable`; what was changed before stays as it is. The other features of a private chat
   (`send`, `photo`, `file`, `voice`, `quote`) are never listed: they are always there.
 - Only one's own messages and delivered files can be taken back, and only one's own words edited; anything else answers `not_allowed`, or `stale` when it is too late or too early.
-- A change keeps the message's place and time, the unread count and the notifications as they are. A notification that shows a message taken back goes away.
+- A change keeps the message's place and time, and a reaction or an edit also the unread count and the notifications. A message taken back before it was read no longer
+  counts as unread, in private chats, groups and linked chats and on all of the person's devices, and its notification goes away.
 - Everything reaches all devices of both people, also those that sleep now. A file saved outside SZ Chat stays where it was saved.
 - Between helpers a change is a MESSAGE with the field CHANGE (62): what it is (1 reaction, 2 edit, 3 take back), the message's ID (16 bytes) and the time in
   milliseconds (8 bytes); TEXT holds the emoji (empty: none) or the new words. The newest time wins, and a message taken back stays so. It goes only to a
   device that set capability bit 22, because an older one would show it as a message.
 
-SZ Chat's own groups take none of these yet.
+**In SZ Chat's own groups** the same three work with the same calls: `conversation_id` is `group:<group_id>` or the bare `group_id`, `item_id` the message's `history_id`.
+
+- The `group_conversation` view has `features: ["react", "recall", "edit"]` only while every member who joined takes them; otherwise the field is missing and the calls answer `unavailable`.
+- Each of its `messages` has `kind`: `message`, with `reactions`, `edited` and `actions` as in any chat, or `event` for one that was taken back. Its `text` and `label` say so;
+  draw it as any `event` row.
+- Between helpers these are the group events `change` (signed by its author and passed on by the creator, in a group the creator distributes) and `changes`, by which the creator
+  tells the members whether all of them take changes. They go only to a device that set capability bit 23.
+
+**What to ask first**: the action `recall_message` has `confirm {title, body, confirm_label, cancel_label, destructive}`. Show it as it is: a file's body says something
+different from a message's.
+
+**Events** have `label`, the same as `text`.
+
+**Notifications of a message taken back**: `szchat.withdraw` with `keys` takes away only the notifications with those `key`s; `left` holds the requests that still stand in that
+`thread`, for a client that shows one notification for the whole chat: draw it again from `left`, silently, and only if it is still showing. Without `keys` the whole thread goes, as before.
 
 **Previews from a phone**: each entry of `files` and `attachments` may have `preview`, the absolute path of a baseline JPEG (not progressive) made by the app, at most
 512 pixels a side and 512 KiB. The other side sees it before the file arrives. One that does not fit is left out; the file goes all the same.
@@ -210,7 +230,7 @@ path or null. The newest 300 chats are listed, and older ones that are unread or
 **Conversation view**: the ordinary fields (`conversation_id`, `header`, `items`, `composer`, `has_earlier`, `has_later`,
 `highlight_item_id`, `request: null`), and `group`, `member_count`, `muted`, `app` as on the row, and `features`: any of
 `send`, `photo`, `file`, `voice` (each can be sent), `quote`, `members`, `mention`, `react`, `recall`, `edit`. Show the ordinary control for
-a feature in the list, and nothing for one that is not. In SZ Chat's own private chats, `features` only ever holds `react`, `recall` and `edit`; its groups have none.
+a feature in the list, and nothing for one that is not. In SZ Chat's own private chats, `features` only ever holds `react`, `recall` and `edit`; its groups the same, while every member takes them.
 `composer.visible` is false where one can't write.
 
 **Items**: the ordinary `day`, `event`, `message` and `transfer`. "Mei added Leo" and a recalled message are `event`. In addition:
@@ -258,8 +278,10 @@ Source → app, fields:
 | `features: [string]` | thread | What the person can do there: `photo`, `file`, `voice`, `quote`, `mention`, `react`, `recall`, `edit`, `read`. `can_reply` decides text. Absent: text only |
 | `picture` | thread | The chat's picture. Another picture has another id |
 | `member_count` | thread | |
+| `person {username?, phone?}` | thread | In a chat of two: the other person's. Same limits as for a member |
 | `sender_id` | event | The member who wrote it |
 | `media {id, name, size, kind, mime?, width?, height?, duration_ms?, preview?, has_preview?, caption?}` | event | `kind`: `photo`, `video`, `voice`, `file`. `preview` up to 12 KiB before base64, never on `history`: `has_preview: true` there. `caption: false` when `text` is only the `[Photo]` or `[File] name` that older apps need |
+| `media.sticker: true` | event | With `kind: photo`: a sticker or an animated picture. Apps that know it draw it without a bubble, small (about 160 dp), and play GIF or animated WebP; the others show it as a photo. `text` stays `[Sticker]` with `caption: false` |
 | `quote {event_id?, sender?, text?}` | event | `text` up to 240 characters |
 | `mentions: [{id, name}]`, `mentions_me: true` | event | `text` holds `@name` |
 | `notice: true` | event | About the chat, not by a person: "Mei added Leo". Never unread |
@@ -268,8 +290,9 @@ Source → app, fields:
 
 Source → app, kinds:
 
-- `members {source, thread_id, event_id, timestamp_ms, members: [{id, name, picture?, me?, left?}]}`, up to 100: changes per member, newest
-  `timestamp_ms` wins.
+- `members {source, thread_id, event_id, timestamp_ms, members: [{id, name, picture?, me?, left?, username?, phone?, chat?}]}`, up to 100: changes per
+  member, newest `timestamp_ms` wins. `username` up to 64 characters and `phone` up to 32, as the person themself could show or dial them; `chat` is the `thread_id` of
+  the chat of two with them.
 - `reactions {source, thread_id, event_id, rev, reactions: [{emoji, count, by?: [{id, name}], me?}]}`: all of that message's reactions, highest `rev` wins.
 - `app {source, app_name, event_id, icon, timestamp_ms}`: the app's icon, up to 16 KiB before base64.
 - `request {source, app_name, event_id, name, picture?, text, state: "waiting"|"accepted"|"declined"|"expired", can_decline?, thread_id?, rev, timestamp_ms}`: someone

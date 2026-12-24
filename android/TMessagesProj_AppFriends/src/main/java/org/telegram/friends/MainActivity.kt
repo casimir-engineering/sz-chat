@@ -89,7 +89,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         window.decorView.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             window.decorView.importantForContentCapture = android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
@@ -444,8 +443,10 @@ private fun MessengerScreens() {
                     }
                     is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins) }
                     is Page.Channel -> key(account, current.id) {
-                        ChannelScreen(current.id, channels, feedback, back) {
-                            if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
+                        DraftScreen("channel:" + current.id, library) { draft ->
+                            ChannelScreen(current.id, channels, feedback, draft, back) {
+                                if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
+                            }
                         }
                     }
                     is Page.Assistant -> key(account) {

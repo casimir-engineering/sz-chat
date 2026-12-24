@@ -377,7 +377,9 @@ pub fn purge_events_of_author(
 pub fn recount_unread(conn: &Connection, conversation: &str, through: Option<(f64, &str)>) -> Result<()> {
     let quiet = super::linked::quiet_sql();
     let count = format!(
-        "SELECT count(*) FROM messages WHERE conversation_id = ?1 AND direction = 0 AND kind IN (0, 1) AND NOT {quiet}"
+        "SELECT count(*) FROM messages WHERE conversation_id = ?1 AND direction = 0 AND kind IN (0, 1) AND NOT {quiet} \
+         AND NOT {}",
+        super::changes::gone_sql(conn, "messages")
     );
     match through {
         Some((at, item)) => conn.execute(
@@ -400,7 +402,8 @@ pub fn incoming_item(conn: &Connection, conversation: &str, newer: u64) -> Resul
     let quiet = super::linked::quiet_sql();
     let sql = format!(
         "SELECT {ITEM_COLUMNS} FROM messages m WHERE m.conversation_id = ?1 AND m.direction = 0 AND m.kind IN (0, 1) \
-         AND NOT {quiet} ORDER BY m.received_at DESC, m.item_id DESC LIMIT 1 OFFSET ?2"
+         AND NOT {quiet} AND NOT {} ORDER BY m.received_at DESC, m.item_id DESC LIMIT 1 OFFSET ?2",
+        super::changes::gone_sql(conn, "m")
     );
     Ok(conn.query_row(&sql, params![conversation, newer as i64], item_from_row).optional()?)
 }

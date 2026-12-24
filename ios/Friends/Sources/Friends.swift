@@ -369,6 +369,8 @@ final class Friends: ObservableObject {
             supportsGroups = (frame["capabilities"] as? [String] ?? []).contains("groups")
             supportsGroupSearch = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.search")
             supportsGroupCalls = supportsCalls && supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("calls.group")
+            // A new connection has not said yet whether a call is waiting.
+            DirectCalls.shared.changed()
             supportsGroupMedia = supportsGroupCalls && (frame["capabilities"] as? [String] ?? []).contains("calls.group.media")
             supportsOwnerGroups = (frame["capabilities"] as? [String] ?? []).contains("groups.owner")
             if supportsGroups { call("subscribe", ["view": "groups"]) }
@@ -465,6 +467,7 @@ final class Friends: ObservableObject {
                 conversation = frame.text("subscription")
             default: break
             }
+        case "call_changed": DirectCalls.shared.changed()
         case "reply":
             let id = frame.text("re")
             let failure = failures.removeValue(forKey: id)

@@ -107,6 +107,7 @@ impl State {
         self.calls_tick();
         self.retry_messages();
         self.nearby_tick();
+        self.rest_tick();
         #[cfg(feature = "online")]
         self.mailbox_step(None);
         #[cfg(feature="online")]

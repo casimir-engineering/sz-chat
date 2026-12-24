@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import json
 import mmap
 import os
 from pathlib import Path
@@ -22,6 +23,8 @@ ANDROID = ROOT / "android/TMessagesProj_AppFriends"
 MAC = ROOT / "desktop/SZChat"
 MAC_OUTPUT = ROOT / "desktop/out/szchat"
 DIST = ROOT / "dist/0.5"
+# The name of the notarytool sign-in in this Mac's keychain, the same as Raph's other apps use.
+NOTARY_PROFILE = os.environ.get("NOTARY_PROFILE") or "shenzhenpdf-notary"
 STATUS = ROOT / "stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/routes/status.rs"
 
 
@@ -123,6 +126,30 @@ def check_mac(args, expected, pin, temporary):
     print(f"Verified Mac {version} build {build} and the app and helper signing identities")
 
 
+def notarize(app, temporary):
+    """Send the app to Apple, wait for the answer and attach its ticket, so that the app opens without a warning."""
+    upload = temporary / "notarize.zip"
+    run("ditto", "-c", "-k", "--keepParent", app, upload)
+    print(f"Sending {upload.stat().st_size / 1e6:.0f} MB to Apple for notarization. This usually takes a few minutes.", flush=True)
+    profile = ("--keychain-profile", NOTARY_PROFILE)
+    result = subprocess.run(["xcrun", "notarytool", "submit", upload, *profile, "--wait", "--output-format", "json"],
+                            capture_output=True, text=True)
+    try:
+        answer = json.loads(result.stdout)
+    except ValueError:
+        raise ValueError(f"no answer from Apple's notary service: {(result.stderr or result.stdout).strip()}") from None
+    if answer.get("status") != "Accepted":
+        details = answer.get("message", "")
+        if answer.get("id"):
+            details = run("xcrun", "notarytool", "log", answer["id"], *profile)
+        raise ValueError(f"Apple did not notarize the app ({answer.get('status', 'no status')}): {details}")
+    run("xcrun", "stapler", "staple", app)
+    run("xcrun", "stapler", "validate", app)
+    run("codesign", "--verify", "--deep", "--strict", app)
+    run("spctl", "--assess", "--type", "execute", app)
+    print(f"Notarized the Mac app (submission {answer['id']})")
+
+
 def stage_release(args, temporary, android, mac, pin):
     public_pem = temporary / "public.pem"
     public_pem.write_bytes(openssl("pkey", "-in", args.key, "-pubout"))
@@ -130,6 +157,8 @@ def stage_release(args, temporary, android, mac, pin):
     public_der = openssl("pkey", "-pubin", "-in", public_pem, "-outform", "DER")
     if base64.b64encode(public_der) != pin:
         raise ValueError("manifest signing key does not match the installed client pins")
+    # The ticket becomes part of the app. The ZIP and its signed digest come after it.
+    notarize(args.mac_app, temporary)
     zipped = temporary / "SZ Chat.zip"
     run("ditto", "-c", "-k", "--keepParent", args.mac_app, zipped)
     stage = temporary / "assets"

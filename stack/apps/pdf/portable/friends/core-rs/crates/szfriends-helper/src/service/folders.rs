@@ -355,6 +355,7 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
         Some(data) => serde_json::from_str(&data).map_err(internal)?,
         None => Book::default(),
     };
+    settings::forget_removed(&mut book);
     if kind == "chat_folders" {
         return book.snapshot(&tx);
     }

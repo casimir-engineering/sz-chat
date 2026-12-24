@@ -143,7 +143,7 @@ impl State {
             .map_err(|_| IntentError::new("internal"))?;
         let unread: bool = c
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND token IS NULL AND body!=''
+                "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND token IS NULL AND body NOT IN('',char(0))
              AND seq > (SELECT CAST(value AS INTEGER) FROM meta WHERE key='groups.read.'||?1))",
                 [gid],
                 |row| row.get(0),

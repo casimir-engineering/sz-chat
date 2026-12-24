@@ -1,10 +1,11 @@
 //! SZ Chat's feedback channel (sz-messenger/feedback/PROTOCOL.md): what people write from inside the app goes to one
 //! channel kept encrypted on the relay ([`send`]), and those who hold a channel's reader key read it here
-//! ([`reader`]). Compiled in with the `feedback` feature only, which SZ Chat's builds turn on, and answered to SZ Chat
+//! ([`reader`]) and write in it ([`post`]). Compiled in with the `feedback` feature only, which SZ Chat's builds turn on, and answered to SZ Chat
 //! alone. Nothing here is logged but the outcome of a call, and no other part of the service reads these tables: what
 //! strangers wrote never reaches the Assistant, agents, search or notifications.
 mod channel;
 mod picture;
+mod post;
 mod reader;
 pub(super) mod seal;
 mod send;
@@ -146,7 +147,26 @@ CREATE TABLE IF NOT EXISTS feedback_channels(id TEXT PRIMARY KEY,name TEXT NOT N
 CREATE TABLE IF NOT EXISTS feedback_items(channel TEXT NOT NULL REFERENCES feedback_channels(id) ON DELETE CASCADE,
  id TEXT NOT NULL,n INTEGER NOT NULL,received INTEGER NOT NULL,state INTEGER NOT NULL DEFAULT 0,
  text TEXT NOT NULL DEFAULT '',info TEXT NOT NULL DEFAULT '',image TEXT,PRIMARY KEY(channel,id));
-CREATE INDEX IF NOT EXISTS feedback_order ON feedback_items(channel,n);";
+CREATE INDEX IF NOT EXISTS feedback_order ON feedback_items(channel,n);
+CREATE TABLE IF NOT EXISTS feedback_posts(channel TEXT NOT NULL REFERENCES feedback_channels(id) ON DELETE CASCADE,
+ id TEXT NOT NULL,made INTEGER NOT NULL,state INTEGER NOT NULL DEFAULT 0,sent INTEGER NOT NULL DEFAULT 0,
+ tried INTEGER NOT NULL DEFAULT 0,text TEXT NOT NULL,info TEXT NOT NULL,image TEXT,PRIMARY KEY(channel,id));";
+
+/// Who wrote an item came later than the table. What an app from before may have kept of a post without knowing it for
+/// one is read again: feedback always says where it was written.
+fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let sql = "SELECT count(*) FROM pragma_table_info('feedback_items') WHERE name='writer'";
+    if db.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE feedback_items ADD COLUMN writer BLOB;
+            UPDATE feedback_items SET state=0 WHERE state=1 AND info LIKE '%\"system\":\"\"%'
+            AND info LIKE '%\"device\":\"\"%' AND info LIKE '%\"screen\":\"\"%';",
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
+}
 
 fn folder(store: &Store) -> PathBuf {
     store.state_dir().join("feedback")
@@ -168,7 +188,10 @@ impl Feedback {
         let Some(config) = Config::load() else { return Self::default() };
         let loaded = || -> Option<Self> {
             store.connection().execute_batch(SCHEMA).ok()?;
+            migrate(store.connection()).ok()?;
             std::fs::create_dir_all(folder(store).join("out")).ok()?;
+            std::fs::create_dir_all(folder(store).join("posts")).ok()?;
+            post::tidy(store);
             Some(Self {
                 revision: now_ms(),
                 queue: send::Queue::load(store)?,
@@ -222,6 +245,9 @@ impl State {
                 | "channel_items"
                 | "channel_read"
                 | "channel_delete"
+                | "channel_post"
+                | "channel_retry"
+                | "channel_discard"
         ) {
             return Some(reply);
         }
@@ -243,6 +269,11 @@ impl State {
                 self.feedback_send(req, &version, reply);
                 return None;
             }
+            "channel_post" => {
+                let version = connection.client().map(|c| c.app_version).unwrap_or_default();
+                self.channel_post(req, &version, reply);
+                return None;
+            }
             "channel_delete" => {
                 self.channel_delete(req, reply);
                 return None;
@@ -255,6 +286,8 @@ impl State {
             "channel_remove" => self.channel_remove(req),
             "channels" => self.channels(),
             "channel_items" => self.channel_items(req),
+            "channel_retry" => self.channel_retry(req),
+            "channel_discard" => self.channel_discard(req),
             _ => self.channel_read(req),
         };
         match answer {
@@ -279,18 +312,28 @@ impl State {
             channel.end_if_late(now);
         }
         self.feedback_pump();
+        self.posts_pump();
         self.channels_pump();
         if self.feedback.stale {
             self.feedback_changed();
         }
     }
 
+    /// What waits to go out tries now, unless the relay asked to wait.
+    fn feedback_hurry(&mut self) {
+        self.feedback.queue.woke();
+        for channel in &mut self.feedback.channels {
+            channel.posts.woke();
+        }
+        self.feedback_pump();
+        self.posts_pump();
+    }
+
     /// The network changed, the computer woke, or a push woke the phone: what waited for a connection tries now.
     pub(super) fn feedback_woke(&mut self) {
         if self.feedback.is_on() {
-            self.feedback.queue.woke();
+            self.feedback_hurry();
             self.channels_woke();
-            self.feedback_pump();
             self.channels_pump();
         }
     }

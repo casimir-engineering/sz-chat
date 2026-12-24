@@ -328,9 +328,7 @@ impl State {
                 session.in_flight.remove(entry);
             }
         }
-        for entry in &dropped {
-            let _ = self.store.apply_outbox_event(entry, OutboxEvent::SessionLost);
-        }
+        let _ = self.store.apply_outbox_events(&dropped, OutboxEvent::SessionLost);
         self.deliver_to(conversation);
     }
 

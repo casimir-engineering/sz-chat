@@ -8,6 +8,7 @@ use super::facts::{event, failure, ItemFacts, ItemKind, OutboxState, PersonFacts
 use super::mention_view::MentionDirectory;
 use super::text::{composed_range16, from_utf16, is_space_or_newline, utf16};
 use super::SnapshotBuilder;
+use crate::store::quotes::own_words;
 
 /// Long previews are cut so a list snapshot never carries whole 32 KB messages; views truncate visually anyway.
 const PREVIEW_LENGTH: usize = 120;
@@ -141,7 +142,7 @@ impl SnapshotBuilder {
         let message = item.kind == ItemKind::Message;
         // A mention previews as "@Name", never as its link.
         let (content, said_content) = if message {
-            let text = self.preview_text(&self.plain_text_of(item.text.as_deref().unwrap_or(""), directory));
+            let text = self.preview_text(&self.plain_text_of(own_words(item.text.as_deref().unwrap_or("")), directory));
             (text.clone(), text)
         } else if person.last_message_files > 1 {
             let text = s.text_with("preview.files", &[("count", &person.last_message_files.to_string())]);

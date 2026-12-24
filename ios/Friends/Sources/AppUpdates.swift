@@ -1,14 +1,14 @@
 import Foundation
 
 enum UpdateChannel: Equatable {
-    case development, store
+    case development, testFlight, store
     #if SZ_ADHOC
     case adHoc
     #endif
 
     static func detect(id: String?, embeddedProfile: Bool, receipt: String?) -> Self {
         guard id == "app.shenzhen.messenger", !embeddedProfile else { return .development }
-        return receipt == "sandboxReceipt" ? .development : .store
+        return receipt == "sandboxReceipt" ? .testFlight : .store
     }
 }
 
@@ -301,6 +301,7 @@ struct AppUpdateSettings: View {
                     Button { updates.check(manual: true) } label: {
                         if updates.checking { ProgressView() } else { Words("Check for updates") }
                     }.disabled(updates.checking)
+                case .testFlight: EmptyView()
                 case .development:
                     LabeledContent("Build", value: "Development")
                 }
@@ -311,6 +312,7 @@ struct AppUpdateSettings: View {
                     Words("Update now opens a page in Safari. Tap Install on iPhone there, then confirm. Your chats stay as they are. Don’t delete SZ Chat first: that deletes them.")
                 #endif
                 case .store: Words("SZ Chat checks daily when you open the app. Turn on App Updates in App Store settings for automatic installation.")
+                case .testFlight: Words("New versions come through the TestFlight app. Don’t delete SZ Chat first: that deletes your chats.")
                 case .development: Words("New versions of this build are installed from your Mac. Don’t delete SZ Chat first: that deletes your chats.")
                 }
             }

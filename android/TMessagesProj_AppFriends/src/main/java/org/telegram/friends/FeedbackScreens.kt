@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -109,8 +108,7 @@ internal fun FeedbackSheet() {
     var typing by remember { mutableStateOf(false) }
     // Cancel and Send stay above the keyboard; the texts scroll, and the picture makes room.
     AlertDialog(onDismissRequest = ::close, modifier = Modifier.safeDrawingPadding(),
-        properties = DialogProperties(dismissOnClickOutside = false, decorFitsSystemWindows = false,
-            securePolicy = SecureFlagPolicy.SecureOn),
+        properties = DialogProperties(dismissOnClickOutside = false, decorFitsSystemWindows = false),
         title = { Text("Send feedback") },
         text = { typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -144,7 +142,7 @@ internal fun FeedbackSheet() {
         }) { Text(if (sending) "Sending…" else "Send") } },
         dismissButton = { TextButton(::close, enabled = !sending) { Text("Cancel") } })
     if (large && picture != null) Dialog({ large = false }, DialogProperties(usePlatformDefaultWidth = false,
-        decorFitsSystemWindows = false, securePolicy = SecureFlagPolicy.SecureOn)) {
+        decorFitsSystemWindows = false)) {
         Image(remember(picture) { picture.asImageBitmap() }, "Screenshot that will be sent",
             Modifier.fillMaxSize().background(Color.Black).clickable(onClickLabel = "Close") { large = false }.safeDrawingPadding())
     }

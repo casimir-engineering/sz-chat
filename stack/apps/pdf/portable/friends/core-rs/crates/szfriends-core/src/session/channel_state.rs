@@ -178,6 +178,17 @@ impl SecureChannel {
         self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_CHANGES != 0
     }
 
+    /// The same in groups.
+    pub fn group_changes(&self) -> bool {
+        self.groups()
+            && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_GROUP_CHANGES != 0
+    }
+
+    /// Both know what a session closed for a rest means.
+    pub fn rests(&self) -> bool {
+        self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_RESTS != 0
+    }
+
     /// ADR 0029: SHARE may go to this peer and come from it (both set capability bit 12 on a fast session).
     pub fn shared_folders(&self) -> bool {
         self.fast_with(szfriends_wire::consts::CAPABILITY_SHARED_FOLDERS)
@@ -189,6 +200,13 @@ impl SecureChannel {
             && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_DIRECT_CALLS != 0
     }
 
+    /// Both take calls on an iroh connection. Said whether an app that takes calls runs yet or not (which decides
+    /// `direct_calls`): the session may be older than the app's start.
+    pub fn calls_anywhere(&self) -> bool {
+        self.pattern == Pattern::IK
+            && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_CALLS_ANYWHERE != 0
+    }
+
     /// Forwarding is never available on anonymous or introductory links.
     pub fn radio_relay(&self) -> bool {
         self.pattern == Pattern::IK && self.negotiated_minor() >= 4
@@ -196,7 +214,7 @@ impl SecureChannel {
     }
 
     pub fn adaptive_audio(&self) -> bool {
-        self.direct_calls()
+        self.calls_anywhere() || self.direct_calls()
             && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_ADAPTIVE_AUDIO != 0
     }
 

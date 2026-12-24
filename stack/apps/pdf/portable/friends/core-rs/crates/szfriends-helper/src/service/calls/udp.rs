@@ -1,6 +1,8 @@
-//! Direct fast path only. Two independent random keys, exchanged inside IK after
-//! consent. Only the port can be proposed, never an address. Require a fresh
-//! authenticated echo before sending audio. No rendezvous, TURN or DNS.
+//! Media packets beside the session's stream: on a UDP socket of the call's own toward the pinned address, or in the
+//! datagrams of the iroh connection the session runs on, on whichever path that takes. Two independent random keys,
+//! exchanged inside IK after consent. Only the port can be proposed, never an address (0: iroh's datagrams). Require
+//! a fresh authenticated echo before sending audio. No rendezvous, TURN or DNS of its own.
+use crate::nearby::stream::Datagrams;
 use super::{media::Media, video};
 use chacha20poly1305::{
     aead::{Aead, Payload},
@@ -18,8 +20,32 @@ const VIDEO: u8 = 4;
 const VIDEO2: u8 = 5;
 const TILE: u8 = 6;
 const MTU: usize = 1200;
+enum Carrier {
+    Socket(UdpSocket),
+    Iroh(Datagrams),
+}
+impl Carrier {
+    fn send(&self, packet: &[u8]) -> bool {
+        match self {
+            Self::Socket(socket) => socket.send(packet).is_ok(),
+            Self::Iroh(datagrams) => (datagrams.send)(packet),
+        }
+    }
+    fn receive(&self, buffer: &mut [u8]) -> Option<usize> {
+        match self {
+            Self::Socket(socket) => socket.recv(buffer).ok(),
+            Self::Iroh(datagrams) => {
+                let packet = (datagrams.receive)()?;
+                // One too long is as good as a damaged one.
+                let len = packet.len().min(buffer.len());
+                buffer[..len].copy_from_slice(&packet[..len]);
+                Some(len)
+            }
+        }
+    }
+}
 pub(super) struct Path {
-    socket: UdpSocket,
+    carrier: Carrier,
     id: [u8; 16],
     tx: Zeroizing<[u8; 32]>,
     rx: Option<Zeroizing<[u8; 32]>>,
@@ -35,10 +61,16 @@ impl Path {
     pub fn bind(peer: SocketAddr, id: [u8; 16]) -> Option<Self> {
         let socket = UdpSocket::bind(if peer.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
         socket.set_nonblocking(true).ok()?;
+        Some(Self::on(Carrier::Socket(socket), id))
+    }
+    pub fn iroh(datagrams: Datagrams, id: [u8; 16]) -> Self {
+        Self::on(Carrier::Iroh(datagrams), id)
+    }
+    fn on(carrier: Carrier, id: [u8; 16]) -> Self {
         let mut tx = Zeroizing::new([0u8; 32]);
         szfriends_crypto::random_bytes(tx.as_mut());
-        Some(Self {
-            socket,
+        Self {
+            carrier,
             id,
             tx,
             rx: None,
@@ -49,23 +81,34 @@ impl Path {
             confirmed: None,
             degraded: None,
             stream_until: None,
-        })
+        }
     }
     pub fn offer(&self) -> Option<Vec<u8>> {
-        let mut b = self.socket.local_addr().ok()?.port().to_be_bytes().to_vec();
+        let port = match &self.carrier {
+            Carrier::Socket(socket) => socket.local_addr().ok()?.port(),
+            Carrier::Iroh(_) => 0,
+        };
+        let mut b = port.to_be_bytes().to_vec();
         b.extend_from_slice(self.tx.as_ref());
         Some(b)
     }
-    pub fn connect(&mut self, mut peer: SocketAddr, offer: &[u8]) {
+    pub fn connect(&mut self, peer: Option<SocketAddr>, offer: &[u8]) {
         if self.rx.is_some() || offer.len() != 34 {
             return;
         }
         let port = u16::from_be_bytes([offer[0], offer[1]]);
-        if port < 1024 || offer[2..] == self.tx[..] {
+        if offer[2..] == self.tx[..] {
             return;
         }
-        peer.set_port(port);
-        if self.socket.connect(peer).is_ok() {
+        let reached = match (&self.carrier, peer) {
+            (Carrier::Socket(socket), Some(mut peer)) if port >= 1024 => {
+                peer.set_port(port);
+                socket.connect(peer).is_ok()
+            }
+            (Carrier::Iroh(_), _) => port == 0,
+            _ => false,
+        };
+        if reached {
             self.rx = Some(Zeroizing::new(offer[2..].try_into().unwrap()));
         }
     }
@@ -128,7 +171,7 @@ impl Path {
         Some((n, p))
     }
     fn send(&mut self, kind: u8, data: &[u8]) -> bool {
-        data.len() <= MTU - 25 && self.seal(kind, data).is_some_and(|b| self.socket.send(&b).is_ok())
+        data.len() <= MTU - 25 && self.seal(kind, data).is_some_and(|b| self.carrier.send(&b))
     }
     pub fn audio(&mut self, p: &[u8]) -> bool {
         self.ready() && self.send(AUDIO, p)
@@ -147,7 +190,7 @@ impl Path {
         // plus voice and path control, even when the UI missed a poll.
         let mut b = [0; MTU + 1];
         for _ in 0..36 {
-            let Ok(len) = self.socket.recv(&mut b) else { break };
+            let Some(len) = self.carrier.receive(&mut b) else { break };
             let Some((n, p)) = self.open(&b[..len]) else { continue };
             match p[0] {
                 PROBE if p.len() == 1 => {
@@ -182,8 +225,8 @@ mod tests {
         let peer = "127.0.0.1:5000".parse().unwrap();
         let mut a = Path::bind(peer, [3; 16]).unwrap();
         let mut b = Path::bind(peer, [3; 16]).unwrap();
-        a.connect(peer, &b.offer().unwrap());
-        b.connect(peer, &a.offer().unwrap());
+        a.connect(Some(peer), &b.offer().unwrap());
+        b.connect(Some(peer), &a.offer().unwrap());
         assert!(!a.audio(b"no path yet"));
         let mut m = Media::new().unwrap();
         let mut pictures = video::Video::default();
@@ -221,7 +264,7 @@ mod tests {
         let peer = "127.0.0.1:5000".parse().unwrap();
         let mut a = Path::bind(peer, [5; 16]).unwrap();
         let mut b = Path::bind(peer, [5; 16]).unwrap();
-        b.connect(peer, &a.offer().unwrap());
+        b.connect(Some(peer), &a.offer().unwrap());
         let picture = a.seal(VIDEO, &[0x55; 1116]).unwrap();
         assert!(picture.len() < MTU);
         assert!(!picture.windows(12).any(|w| w == [0x55; 12]));

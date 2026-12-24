@@ -99,10 +99,18 @@ class Hub:
                 with sink.FriendsIpc(self.helper, self.folder.sender, sink.helper_mode(self.helper)) as self.ipc:
                     self.ipc.call('set_name', name=self.about['name'][:40])
                     self.db, self.given_out = None, {}
-                    self.begin()
                     while not self.stopping.is_set():
-                        self.turn()
-                        delay = 1
+                        try:
+                            self.begin()
+                            self.turn()
+                            delay = 1
+                        except sink.Gone:
+                            raise
+                        except FAILURES as problem:  # the same helper goes on
+                            print(f'Delivery waits: {problem}', file=sys.stderr, flush=True)
+                            self.db = None
+                            self.stopping.wait(delay)
+                            delay = min(delay * 2, 60)
             except FAILURES as problem:
                 print(f'Delivery paused: {problem}', file=sys.stderr, flush=True)
                 self.stopping.wait(delay)
@@ -117,12 +125,13 @@ class Hub:
 
     def begin(self):
         if self.mark is None:
-            self.mark = self.read('SELECT coalesce(max(seq),0) FROM messages')[0][0]
+            mark = self.read('SELECT coalesce(max(seq),0) FROM messages')[0][0]
             # Someone accepted just before we stopped: their code went with us.
             known = {d['conversation'] for d in self.store.devices()}
             for conversation, in self.read('SELECT conversation_id FROM friends WHERE relation=2'):
                 if conversation not in known:
                     self.waiting[conversation] = time.monotonic() + 5
+            self.mark = mark
 
     def turn(self):
         self.ready.clear()
@@ -441,6 +450,7 @@ class Handler(bridge.Ingress):
 
 def main():
     os.umask(0o077)
+    base.time_log()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', required=True)
     parser.add_argument('--helper', type=Path, default=base.HELPER)

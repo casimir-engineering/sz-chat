@@ -141,8 +141,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
             item { Spacer(Modifier.height(20.dp)) }
         }
     }
-    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, properties = folderDialog,
-        title = { Text("Delete this chat?") },
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete this chat?") },
         text = { Text("Its messages will be deleted here. The chat comes back when someone writes in it again.") },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         confirmButton = { TextButton({

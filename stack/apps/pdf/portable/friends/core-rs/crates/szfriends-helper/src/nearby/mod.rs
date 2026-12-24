@@ -117,6 +117,16 @@ pub type Sink = Box<dyn Fn(Event) + Send + Sync>;
 
 /// One discovery method (`SZFriendsDiscoveryAdapter`). Methods run on the service's thread and return at once; work
 /// that waits runs on the adapter's own threads and reports through the sink.
+/// How much a radio that costs power looks for others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Searching {
+    #[default]
+    Always,
+    /// A short while every few minutes: two phones without any other connection still meet.
+    NowAndThen,
+    Never,
+}
+
 pub trait Adapter: Send {
     fn method(&self) -> Method;
     fn state(&self) -> AdapterState;
@@ -150,6 +160,10 @@ pub trait Adapter: Send {
     }
     /// Looks again now.
     fn refresh(&mut self) {}
+    /// How much this adapter looks for others from now on; what it advertises stays.
+    fn searching(&mut self, how: Searching) {
+        let _ = how;
+    }
     /// Our own devices changed (a computer joined the profile or left it): what each device nearby said about itself
     /// is read again now rather than when its cached read expires, since a new device's tags appear only then.
     fn reread(&mut self) {

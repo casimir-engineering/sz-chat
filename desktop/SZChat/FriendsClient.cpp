@@ -130,7 +130,7 @@ QJsonObject hello(bool calls) {
 		} },
 		{ "embedded_helper", QJsonValue::Null },
 		{ "capabilities", caps },
-		{ "open_formats", QJsonArray{ "png", "jpg", "jpeg", "txt" } }, { "locale", QLocale().bcp47Name() },
+		{ "open_formats", QJsonArray{ "png", "jpg", "jpeg", "webp", "heic", "heif", "txt" } }, { "locale", QLocale().bcp47Name() },
 	};
 }
 
@@ -151,25 +151,25 @@ struct FriendsClient::Session final : QObject {
 		socket.setReadBufferSize(kFrameMax + 1);
 		deadline.setSingleShot(true);
 		connect(&deadline, &QTimer::timeout, this, [this] {
-			fail(tr("The local Friends service took too long to start."));
+			fail(tr("SZ Chat is taking too long to start. It is trying again."));
 		});
 		connect(&process, &QProcess::started, this, &Session::poll);
 		connect(&process, &QProcess::finished, this, [this] {
-			fail(tr("The local Friends service stopped. Close other copies of SZ Chat and try again."));
+			fail(tr("SZ Chat had a problem. If it is open twice, quit the other copy."));
 		});
 		connect(&process, &QProcess::errorOccurred, this, [this] {
-			fail(tr("Could not run the bundled Friends service."));
+			fail(tr("SZ Chat could not start. If this keeps happening, install it again."));
 		});
 		connect(&socket, &QLocalSocket::connected, this, &Session::connected);
 		connect(&socket, &QLocalSocket::readyRead, this, &Session::readFrames);
 		connect(&socket, &QLocalSocket::disconnected, this, [this] {
 			if (greeted) {
-				fail(tr("The local Friends connection closed."));
+				fail(tr("SZ Chat had a problem. It is trying again."));
 			}
 		});
 		connect(&socket, &QLocalSocket::errorOccurred, this, [this] {
 			if (greeted) {
-				fail(tr("The local Friends connection failed."));
+				fail(tr("SZ Chat had a problem. It is trying again."));
 			}
 		});
 	}
@@ -178,7 +178,7 @@ struct FriendsClient::Session final : QObject {
 #ifdef Q_OS_UNIX
 		const auto executable = QCoreApplication::applicationDirPath() + u"/szchat-helper"_q;
 		if (!trustedHelper(executable)) {
-			return fail(tr("The bundled Friends service is missing or unsafe."));
+			return fail(tr("Part of SZ Chat is missing. Please install it again."));
 		}
 		const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
 #ifdef SZCHAT_LOCAL_ONLY
@@ -249,7 +249,7 @@ struct FriendsClient::Session final : QObject {
 		greeted = true;
 		deadline.start(6000);
 		if (!write(hello(owner->_calls)).isEmpty()) {
-			fail(tr("Could not contact the local Friends service."));
+			fail(tr("SZ Chat had a problem. It is trying again."));
 		}
 	}
 
@@ -303,9 +303,9 @@ struct FriendsClient::Session final : QObject {
 		} else if (type == "szchat.notification") {
 			Q_EMIT owner->notification(frame.value("request").toObject());
 		} else if (type == "szchat.withdraw") {
-			Q_EMIT owner->withdrawal(frame.value("thread").toString());
+			Q_EMIT owner->withdrawal(frame);
 		} else if (type == "goodbye") {
-			fail(tr("The local Friends service closed the connection."));
+			fail(tr("SZ Chat had a problem. It is trying again."));
 		} else if (type == "snapshot") {
 			const auto key = frame.value("subscription").toString();
 			if (key.isEmpty() || !frame.value("data").isObject() || !frame.value("view").isString()) {
@@ -374,7 +374,7 @@ struct FriendsClient::Session final : QObject {
 	}
 
 	void malformed() {
-		fail(tr("The local Friends service sent an invalid response."));
+		fail(tr("SZ Chat had a problem. It is trying again."));
 	}
 
 	void fail(const QString &message) {
@@ -459,10 +459,10 @@ void FriendsClient::reject(QString id, QString code) {
 		const auto text = (code == "frame_too_large")
 			? tr("The request is too large.")
 			: (code == "rate_limited")
-			? tr("The local Friends service is busy. Try again.")
+			? tr("SZ Chat is busy. Try again in a moment.")
 			: (code == "stale")
 			? tr("This view is no longer open.")
-			: tr("The local Friends service is unavailable.");
+			: tr("SZ Chat isn’t ready yet. Try again in a moment.");
 		Q_EMIT reply(id, false, {}, { { "code", code }, { "message", text } });
 	});
 }

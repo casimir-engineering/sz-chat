@@ -12,6 +12,7 @@ pub mod online;
 pub mod outcome;
 pub mod release;
 pub mod reservation;
+mod rest;
 pub mod websocket;
 
 pub use client::{HostClient, HostInput, HostOutcome, HostSink, Via};

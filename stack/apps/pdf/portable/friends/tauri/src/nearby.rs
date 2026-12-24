@@ -121,9 +121,17 @@ struct Discovery {
     native: Arc<Native>,
     owns_connections: bool,
     /// The plugin's last connectivity answer (the owner's direct Wi-Fi rule, and the route planner's status: ADR
-    /// 0027), asked again after a second at most.
+    /// 0027), asked again after a second at most; by a phone app in the background after [`SLOW_CHECK`], where the
+    /// platform says when something changed.
     standing: Mutex<Option<(Instant, Option<Value>)>>,
+    /// When the platform last said that its networks changed or that the app came to the front; `None` where it does
+    /// not say (iOS).
+    changed: Option<Arc<Mutex<Instant>>>,
 }
+
+const SLOW_CHECK: Duration = Duration::from_secs(60);
+/// What the system says right after a change may still be the state before it: read each second for this long.
+const SETTLES: Duration = Duration::from_secs(10);
 
 /// The phone's side of the owner's direct Wi-Fi rule (ADR 0022) from the plugin's connectivity: on a Wi-Fi network,
 /// and on mobile data (a phone's mobile data is what lets it leave its Wi-Fi).
@@ -210,7 +218,12 @@ impl Discovery {
     fn connectivity(&self) -> Option<Value> {
         let mut cached = self.standing.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, answer)) = cached.as_ref() {
-            if at.elapsed() < Duration::from_secs(1) {
+            let background = answer.as_ref().is_some_and(|a| a["route"]["background"] == true);
+            let quiet = self.changed.as_ref().is_some_and(|changed| {
+                changed.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > SETTLES
+            });
+            let keep = if background && quiet { SLOW_CHECK } else { Duration::from_secs(1) };
+            if at.elapsed() < keep {
                 return answer.clone();
             }
         }
@@ -451,7 +464,16 @@ pub fn install(half: Arc<dyn NativeHalf>) {
     let capabilities = native.call("nearbyCapabilities", json!({})).unwrap_or_default();
     let owns_connections = capabilities["ownsConnections"].as_bool().unwrap_or(false);
     let bluetooth = capabilities["bluetooth"].as_bool().unwrap_or(false);
-    platform::install(Arc::new(Discovery { native: native.clone(), owns_connections, standing: Mutex::new(None) }));
+    let changed = Arc::new(Mutex::new(Instant::now()));
+    let told = changed.clone();
+    let channel = native.channel(move |_| *told.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now());
+    let tells = cfg!(target_os = "android") && native.call("networkNews", json!({"channel": channel})).is_ok();
+    platform::install(Arc::new(Discovery {
+        native: native.clone(),
+        owns_connections,
+        standing: Mutex::new(None),
+        changed: tells.then_some(changed),
+    }));
     let boost = native.call("directWifiAbilities", json!({})).unwrap_or_default();
     if boost["supported"].as_bool().unwrap_or(false) {
         let system_asks = boost["systemAsks"].as_bool().unwrap_or(false);

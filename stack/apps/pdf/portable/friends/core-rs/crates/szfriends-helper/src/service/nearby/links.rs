@@ -105,8 +105,19 @@ pub struct LinkMeta {
     pub iroh_paths: Option<crate::nearby::stream::PathsWatch>,
     /// What counts the datagrams its iroh connection received (`repeated.rs`, probing a session the peer lost).
     pub iroh_rx: Option<crate::nearby::stream::RxWatch>,
+    /// Its iroh connection's datagrams, for a call's media.
+    pub datagrams: Option<crate::nearby::stream::Datagrams>,
     /// The datagrams its iroh connection had received when the silence watch last looked (`sessions.rs`).
     pub iroh_rx_seen: Option<u64>,
+    /// The datagrams its iroh connection had received when the oldest message or PING was written that the other side
+    /// has not answered as far as we know (`message_paths.rs`).
+    pub asked: Option<u64>,
+    /// When something of ours was last confirmed on it.
+    pub confirmed_at: Option<std::time::Instant>,
+    /// More waits than goes at once (`sessions_outbox.rs`): the rest follows as this is confirmed.
+    pub more_waits: bool,
+    /// It seemed gone and another connection was opened: that one takes over if it still does by then.
+    pub replaceable: bool,
     /// A probe under way: when we sent it and the datagrams received by then.
     pub liveness_probe: Option<(std::time::Instant, u64)>,
     /// A first session the peer left (it restarted: no answer to a probe, `repeated.rs`) while its group has other live
@@ -130,7 +141,9 @@ fn end_counts(error: Option<&SessionError>) -> bool {
     match error {
         None => false,
         Some(SessionError::PeerClosed(reason)) => {
-            *reason != CloseReason::Superseded as u8 && *reason != CloseReason::Expired as u8
+            *reason != CloseReason::Superseded as u8
+                && *reason != CloseReason::Expired as u8
+                && *reason != CloseReason::Resting as u8
         }
         Some(SessionError::Expired) => false,
         Some(_) => true,
@@ -416,6 +429,13 @@ impl State {
     pub(crate) fn attach(&mut self, id: u64, conversation: &str) {
         if let Some(s) = self.sessions.map.get_mut(&id) {
             s.conversation = Some(conversation.to_owned());
+        }
+        if let Rival::Same(current) = self.sessions.rival(conversation, id) {
+            // Only now that the new one is there: one that was only slow has confirmed meanwhile, and stays.
+            if self.sessions.map.get(&current).is_some_and(|s| s.meta.replaceable) && self.unanswered(current) {
+                self.trace_race(id, Some(current), "new one wins: the one carrying does not answer");
+                self.close(current, CloseReason::Expired);
+            }
         }
         let current = match self.sessions.rival(conversation, id) {
             Rival::None => {

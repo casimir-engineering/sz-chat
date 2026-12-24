@@ -30,7 +30,7 @@ import org.json.JSONObject
 private fun AssistantSettings(session: AssistantSession, agent: Agent, agents: () -> Unit, close: () -> Unit) {
     var secret by remember { mutableStateOf(session.secret) }
     val colors = MaterialTheme.colorScheme
-    AlertDialog(onDismissRequest = close, properties = folderDialog, title = { Text("Assistant settings") }, text = {
+    AlertDialog(onDismissRequest = close, title = { Text("Assistant settings") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(agent.name, color = colors.primary, fontWeight = FontWeight.SemiBold)
             Text(agent.model, color = colors.onSurfaceVariant)
@@ -68,7 +68,7 @@ private fun AssistantSettings(session: AssistantSession, agent: Agent, agents: (
 @Composable
 private fun ConfirmQuestion(question: Question, cancel: () -> Unit, send: () -> Unit) {
     val members = remember(question) { question.chats.mapIndexed { index, chat -> chat.ref to (index + 1) }.toMap() }
-    AlertDialog(onDismissRequest = cancel, properties = folderDialog, title = { Text("Send to OpenRouter?") },
+    AlertDialog(onDismissRequest = cancel, title = { Text("Send to OpenRouter?") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
@@ -239,8 +239,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     if (agents) AgentPicker(session) { agents = false }
     if (settings) AssistantSettings(session, profile, { settings = false; agents = true }) { settings = false }
     question?.let { pending -> ConfirmQuestion(pending, { question = null; session.clearContext() }) { submit(pending) } }
-    if (undo) AlertDialog(onDismissRequest = { undo = false }, properties = folderDialog,
-        title = { Text("Undo all assistant changes?") },
+    if (undo) AlertDialog(onDismissRequest = { undo = false }, title = { Text("Undo all assistant changes?") },
         text = { Text("Restore changes by all agents and keep your later edits. Requests already sent to OpenRouter cannot be recalled.") },
         confirmButton = { TextButton({ undo = false; commit(null, true) }) { Text("Undo all") } },
         dismissButton = { TextButton({ undo = false }) { Text("Cancel") } })

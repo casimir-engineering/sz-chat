@@ -3,9 +3,33 @@
 
 use super::*;
 use szfriends_core::store::changes::Change;
+use szfriends_core::store::groups::changes::is_change;
 use szfriends_core::store::{linked, quotes};
 
+/// Messages on their way at once on one session. The other side writes and confirms what arrived together: a whole
+/// backlog at once keeps it silent for as long as that takes, and all of it goes again when the session ends.
+const ON_THE_WAY: usize = 32;
+/// More for what is new, which never waits for an import (`Store::history_waiting`).
+const NEW_BESIDE: usize = 32;
+
+/// An entry whose state is committed before its frame goes.
+struct Going {
+    entry: OutboxEntry,
+    path: u64,
+    wire: String,
+    frame: Frame,
+    message: bool,
+}
+
 impl State {
+    /// Confirmed enough for more of what waits.
+    pub(in crate::service) fn deliver_more(&mut self, id: u64) {
+        let room = |s: &Session| s.meta.more_waits && s.receipts.len() <= ON_THE_WAY / 2;
+        if self.sessions.map.get(&id).is_some_and(room) {
+            self.deliver_pending(id);
+        }
+    }
+
     pub fn deliver_pending(&mut self, id: u64) {
         let Some(conversation) = self.conversation_of(id) else { return };
         // Our traffic goes on the session carrying the conversation; one standing by with another of the person's
@@ -25,6 +49,16 @@ impl State {
         }
         let busy: HashSet<String> = self.sessions.map.values().flat_map(|s| s.in_flight.iter().cloned()).collect();
         let mut pending = self.store.pending_outbox(&conversation).unwrap_or_default();
+        let mut room = self.sessions.map.get(&id).map_or(0, |s| ON_THE_WAY.saturating_sub(s.receipts.len()));
+        let mut new_room = room + NEW_BESIDE;
+        let imports = if pending.len() > room {
+            self.store.history_waiting(&conversation).unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        if !imports.is_empty() {
+            szfriends_core::wire::order::sort_by_key(&mut pending, |e| imports.contains(&e.entry_id));
+        }
         if person.callback_token.is_some() {
             // Until our acceptance reaches an Add by ID requester, they know us only by its token and keep nothing else
             // we send: it goes first. A friend who removed us and asked again by ID finds what we wrote meanwhile
@@ -36,6 +70,8 @@ impl State {
         self.note_changes(id);
         let mut needs_group_link = false;
         let mut groups_sent = 0;
+        let mut more_waits = false;
+        let mut going: Vec<Going> = Vec::new();
         for entry in pending {
             if busy.contains(&entry.entry_id) || !deliverable(&entry, &person) {
                 continue;
@@ -49,6 +85,10 @@ impl State {
             }
             let message = matches!(entry.kind, OutboxKind::Message | OutboxKind::Group | OutboxKind::Change);
             let small = message || entry.kind == OutboxKind::Offer;
+            if message && (new_room == 0 || room == 0 && imports.contains(&entry.entry_id)) {
+                more_waits = true;
+                continue;
+            }
             let path = if message {
                 let Some(path) = self.message_path(id, entry.kind == OutboxKind::Group, &[]) else {
                     needs_group_link |= entry.kind == OutboxKind::Group;
@@ -66,23 +106,40 @@ impl State {
                 self.queue_group_link(id);
                 continue;
             }
+            let Some((wire, frame)) = self.frame_for_entry(path, &entry, &person) else { continue };
+            if entry.kind == OutboxKind::Group {
+                groups_sent += 1;
+            }
+            if message {
+                room = room.saturating_sub(1);
+                new_room -= 1;
+            }
+            going.push(Going { entry, path, wire, frame, message });
+        }
+        if let Some(session) = self.sessions.map.get_mut(&id) {
+            session.meta.more_waits = more_waits;
+        }
+        // Written is committed before the frame goes, so Cancel never reads a message that left as unsent: once for
+        // all of them.
+        let _ = self.store.begin_batch();
+        going.retain(|g| self.store.apply_outbox_event(&g.entry.entry_id, OutboxEvent::Written).is_ok());
+        if let Err(error) = self.store.end_batch() {
+            log!("the outbox did not commit, nothing goes now: {error}");
+            going.clear();
+        }
+        for Going { entry, path, wire, frame, message } in going {
             // A request or an answer may be the first they hear of us: our chain goes first (nearby/chain.rs).
             if matches!(entry.kind, OutboxKind::Request | OutboxKind::Answer) {
                 self.send_first_contact_chain(id);
             }
-            let Some((wire, frame)) = self.frame_for_entry(path, &entry, &person) else { continue };
-            // Written is committed before the frame goes, so Cancel never reads a message that left as unsent.
-            if self.store.apply_outbox_event(&entry.entry_id, OutboxEvent::Written).is_err() {
-                continue;
-            }
-            if !self.send_on(path, &frame) {
+            let sent = if message { self.send_message_on(path, &frame) } else { self.send_on(path, &frame) };
+            if !sent {
                 let _ = self.store.apply_outbox_event(&entry.entry_id, OutboxEvent::SessionLost);
                 continue;
             }
             let session = self.sessions.map.get_mut(&id).expect("live");
             session.in_flight.insert(entry.entry_id.clone());
             let owner = entry.kind == OutboxKind::Group && crate::service::groups::owner_frame(&frame);
-            if entry.kind == OutboxKind::Group { groups_sent += 1; }
             let token = if owner { format!("owner:{}", entry.entry_id) } else { entry.entry_id.clone() };
             if message {
                 session.receipts.insert(wire.clone(), paths::Receipt::new(path));
@@ -126,6 +183,9 @@ impl State {
             }
             OutboxKind::Group => {
                 if !self.sessions.map.get(&id)?.channel.groups() {
+                    return None;
+                }
+                if is_change(entry.payload.as_deref()) && !self.sessions.map.get(&id)?.channel.group_changes() {
                     return None;
                 }
                 let frame = self.store.group_frame(entry).ok()?;
@@ -209,9 +269,14 @@ impl State {
             return;
         }
         session.meta.changes_noted = true;
+        let groups = session.channel.group_changes();
         if let Some(device) = session.channel.remote_identity().copied() {
             if linked::note_changes(self.store.connection(), &device).unwrap_or(false) {
                 self.changed();
+            }
+            if groups && linked::note_group_changes(self.store.connection(), &device).unwrap_or(false) {
+                let targets = self.store.tell_group_changes().unwrap_or_default();
+                self.group_changed(targets);
             }
         }
     }
@@ -280,6 +345,9 @@ impl State {
         session.in_flight.remove(&token);
         session.expecting.remove(&wire);
         session.receipts.remove(&wire);
+        session.meta.confirmed_at = Some(Instant::now());
+        session.meta.replaceable = false;
+        self.deliver_more(id);
         let Some(entry) = entry else { return };
         if matches!(entry.kind, OutboxKind::Message | OutboxKind::Offer | OutboxKind::Group) {
             if let Some(path) = self.session_path(carrier) {

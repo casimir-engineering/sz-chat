@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -83,18 +82,16 @@ fun PrivatePreview(path: String, close: () -> Unit) {
         PrivateImageViewer(image, close)
     } else if (!validationDone && File(path).extension.lowercase() in images) {
         Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false, securePolicy = SecureFlagPolicy.SecureOn)) {
+            decorFitsSystemWindows = false)) {
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Color.White)
             }
         }
     } else if (validationDone && media == null && File(path).extension.lowercase() in images) {
-        AlertDialog(onDismissRequest = close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-            title = { Text(File(path).name, maxLines = 2) },
+        AlertDialog(onDismissRequest = close, title = { Text(File(path).name, maxLines = 2) },
             text = { Text(text) }, confirmButton = { TextButton(onClick = close) { Text("Done") } })
     } else {
         AlertDialog(onDismissRequest = close,
-            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text(File(path).name, maxLines = 2) },
             confirmButton = { TextButton(onClick = close) { Text("Done") } },
             text = {
@@ -199,8 +196,7 @@ internal fun PrivateImageViewer(file: File, close: () -> Unit) {
     }
 
     Dialog(onDismissRequest = { if (showingResults) showingResults = false else close() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
-            securePolicy = SecureFlagPolicy.SecureOn)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             val image = bitmap
             if (image != null) {

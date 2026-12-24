@@ -453,9 +453,11 @@ impl<'a> Item<'a> {
         if self.rev == 0 {
             return Ok(false);
         }
+        // Taken back before it was read: nothing is left to read.
+        let gone = serde_json::from_str::<Value>(&self.extra).is_ok_and(|extra| extra["recalled"] == true);
         let changed = c
             .execute(
-                "UPDATE szp_items SET title=?5,sender=?6,body=?7,search=?8,rev=?9,extra=?10 WHERE app=?1 AND thread=?2
+                "UPDATE szp_items SET title=?5,sender=?6,body=?7,search=?8,rev=?9,extra=?10,seen=max(seen,?11) WHERE app=?1 AND thread=?2
                 AND kind=0 AND outgoing=?3 AND event=?4 AND rev<?9",
                 params![
                     app,
@@ -467,7 +469,8 @@ impl<'a> Item<'a> {
                     self.body,
                     search,
                     self.rev,
-                    self.extra
+                    self.extra,
+                    gone
                 ],
             )
             .map_err(internal)?;

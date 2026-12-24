@@ -35,17 +35,19 @@ pub enum Binding {
 pub struct Listener {
     port: u16,
     stop: Arc<AtomicBool>,
+    /// Where each accept thread is reached from this device, to end its wait.
+    wake: Vec<SocketAddr>,
     /// Whether its entry advertises the iroh endpoint's port as `q=` (Friends protocol 3).
     quic: bool,
 }
 
+/// Waits in the system for a connection, so an idle listener costs nothing; `Listener::drop` ends the wait.
 fn accept_loop(listener: TcpListener, stop: Arc<AtomicBool>, public: bool, id: String, sink: Arc<Sink>) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
+            // The connection that ended the wait (`Listener::drop`).
+            Ok(_) if stop.load(Ordering::SeqCst) => {}
             Ok((stream, from)) => {
-                if stream.set_nonblocking(false).is_err() {
-                    continue;
-                }
                 let scope = match from {
                     SocketAddr::V6(v6) => v6.scope_id(),
                     SocketAddr::V4(_) => 0,
@@ -54,7 +56,6 @@ fn accept_loop(listener: TcpListener, stop: Arc<AtomicBool>, public: bool, id: S
                 let listener = id.clone();
                 sink(Event::Accepted { stream: stream.into(), route: RouteMethod::Lan, public, listener, address });
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => {
                 log!("nearby listener: {error}");
@@ -98,12 +99,12 @@ impl Listener {
             match TcpListener::bind(address) {
                 Ok(listener) => {
                     let port = listener.local_addr()?.port();
-                    listener.set_nonblocking(true)?;
                     let stop = Arc::new(AtomicBool::new(false));
+                    let mut wake = vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)];
                     // IPv6 too where the network allows it, on the same port.
                     if *binding == Binding::Network {
                         if let Ok(v6) = TcpListener::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port)) {
-                            v6.set_nonblocking(true)?;
+                            wake.push(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port));
                             let (stop, id, sink) = (stop.clone(), id.to_owned(), sink.clone());
                             std::thread::Builder::new()
                                 .name("szfriends-listen6".into())
@@ -114,7 +115,7 @@ impl Listener {
                     std::thread::Builder::new()
                         .name("szfriends-listen".into())
                         .spawn(move || accept_loop(listener, thread_stop, public, id, sink))?;
-                    return Ok(Self { port, stop, quic });
+                    return Ok(Self { port, stop, wake, quic });
                 }
                 Err(error) => last = error,
             }
@@ -135,5 +136,12 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        let wake = std::mem::take(&mut self.wake);
+        // Off this thread: it is the service's, and a connection to ourselves can wait on a firewall.
+        let _ = std::thread::Builder::new().name("szfriends-unlisten".into()).spawn(move || {
+            for address in wake {
+                let _ = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1));
+            }
+        });
     }
 }

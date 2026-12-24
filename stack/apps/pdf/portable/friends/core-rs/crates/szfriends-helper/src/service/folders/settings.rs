@@ -14,7 +14,7 @@ const fn switch(key: &'static str, label: &'static str) -> Spec {
     Spec { key, label, unit: "", limits: None }
 }
 const SPECS: &[Spec] = &[
-    switch("friends", "Forward SZ Friends traffic over Bluetooth"),
+    switch("friends", "Carry SZ Chat messages over Bluetooth"),
     switch("bitchat", "Forward encrypted BitChat traffic over Bluetooth"),
     #[cfg(not(target_os = "android"))]
     switch("debug", "Show the Message Info privacy note"),
@@ -26,8 +26,6 @@ const SPECS: &[Spec] = &[
     #[cfg(target_os = "android")]
     switch("preview", "Show message text in notifications"),
     #[cfg(target_os = "android")]
-    switch("background", "Stay reachable in the background"),
-    #[cfg(target_os = "android")]
     switch("mobile_data", "Allow mobile data alongside Wi-Fi"),
 ];
 
@@ -37,7 +35,6 @@ pub(super) fn current(s: &State) -> Value {
     {
         let prefs = s.notification_facts();
         values["enabled"] = json!(prefs.enabled);
-        values["background"] = json!(prefs.background);
         values["preview"] = json!(prefs.preview);
         if let Some(mobile) = prefs.mobile_data {
             values["mobile_data"] = json!(mobile)
@@ -119,6 +116,17 @@ pub(super) fn apply(book: &mut Book, current: &Value, actions: &[Action], agent:
     Ok(patch)
 }
 
+/// Android's switch for staying reachable in the background: always on now, so there is nothing to undo there.
+pub(super) fn forget_removed(book: &mut Book) {
+    if book.originals.remove("background").is_some()
+        && book.originals.is_empty()
+        && book.manual.as_ref() == Some(&book.folders)
+    {
+        book.manual = None;
+        book.undo_count = 0;
+    }
+}
+
 pub(super) fn restore(book: &mut Book, current: &Value) -> Value {
     let mut patch = json!({});
     for (key, (before, last)) in std::mem::take(&mut book.originals) {
@@ -143,8 +151,8 @@ pub(super) fn refresh(s: &mut State, next: Option<mesh::Settings>, patch: &Value
     if let Some(next) = next {
         s.install_mesh_settings(next)
     }
-    let flags = ["enabled", "preview", "background", "mobile_data"].map(|key| patch[key].as_bool());
+    let flags = ["enabled", "preview", "mobile_data"].map(|key| patch[key].as_bool());
     if flags.iter().any(Option::is_some) {
-        s.notify_set_prefs(flags[0], flags[1], flags[2], flags[3])
+        s.notify_set_prefs(flags[0], flags[1], None, flags[2])
     }
 }

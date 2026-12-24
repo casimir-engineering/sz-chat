@@ -1,6 +1,8 @@
 //! A call is local until a pinned direct route exists. A cold start requests
 //! ordinary Friends discovery. Only an enrolled mailbox can also receive a
-//! short-lived wake hint. The call itself always needs a direct connection.
+//! short-lived wake hint. Any connection to the friend carries the call when
+//! both apps know that (CAPABILITY_CALLS_ANYWHERE); an app from before needs a
+//! data channel or a LAN link, which is opened for it here.
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 
@@ -12,6 +14,9 @@ const WAKE_WINDOW: Duration = Duration::from_secs(15);
 /// The host ignores a repeat for the same call, so asking again only matters when the first never got there.
 #[cfg(feature = "online")]
 const WAKE_AGAIN: Duration = Duration::from_secs(5);
+/// The data channel an app from before needs opens within this, or not at all.
+#[cfg(feature = "online")]
+const CHANNEL_WAIT: Duration = Duration::from_secs(8);
 /// A device that is awake answers an invitation within a second.
 const SILENT: Duration = Duration::from_millis(1800);
 
@@ -25,6 +30,9 @@ pub(super) struct Dial {
     // One pending offer per device. No retries after a decline or accept.
     waiting: HashSet<[u8; 32]>,
     attempted: HashSet<u64>,
+    /// Devices with an app from before whose iroh connection made way for a data channel.
+    #[cfg(feature = "online")]
+    changed: BTreeMap<[u8; 32], Instant>,
     #[cfg(feature = "online")]
     wake_sent: BTreeMap<[u8; 32], Instant>,
     ringing: BTreeMap<u64, ([u8; 32], Call)>,
@@ -84,6 +92,7 @@ impl State {
     }
 
     pub(super) fn expire_dial(&mut self, client: Option<u64>) {
+        self.needs_update();
         if self.calls.dial.as_ref().is_some_and(|d| d.expired() || Some(d.owner) == client) {
             self.cancel_dial();
         }
@@ -100,12 +109,15 @@ impl State {
             // we hear a pulse. An explicit END removes the leg in dial_frame.
             let raced = leg.heard == leg.started
                 && d.searching()
-                && self.direct_peer(link) != Some((leg.peer, leg.route));
+                && self.direct_peer(link) != Some((leg.peer, leg.route))
+                && !leg.anywhere;
+            // One that nobody heard, with no other connection to go to, is tried again on the next.
+            let unheard = leg.anywhere && leg.heard == leg.started && d.searching();
             self.calls.current = Some(leg);
             self.leg_tick();
             if let Some(call) = self.calls.current.take() {
-                d.ringing.insert(link, (peer, call));
-            } else if raced {
+                d.ringing.insert(call.link, (peer, call));
+            } else if raced || unheard {
                 d.waiting.insert(peer);
                 self.schedule_reconsider_after(0.0);
             }
@@ -132,6 +144,15 @@ impl State {
         if d.id != id || d.expired() {
             return;
         }
+        // The other side may have moved the call to another connection (`links.rs`): its leg goes there first.
+        let left = (!d.ringing.contains_key(&link))
+            .then(|| d.ringing.iter().find(|(_, (_, leg))| self.takes_call(link, leg)).map(|(&old, _)| old))
+            .flatten();
+        if let Some((peer, mut leg)) = left.and_then(|old| self.calls.dial.as_mut().unwrap().ringing.remove(&old)) {
+            self.move_call(&mut leg, link);
+            self.calls.dial.as_mut().unwrap().ringing.insert(link, (peer, leg));
+        }
+        let d = self.calls.dial.as_ref().unwrap();
         let Some(&(peer, ref leg)) = d.ringing.get(&link) else { return };
         if !self.trusted_leg(leg) || self.removed_computer() {
             return;
@@ -170,6 +191,11 @@ impl State {
             return None;
         }
         self.expire_dial(None);
+        if kind == "call_start" {
+            self.calls.outdated = None;
+        } else if v["call_id"].is_string() && v["call_id"].as_str() == self.calls.outdated.as_deref() {
+            return Some(Ok(json!({"state":"idle","reason":"needs_update"})));
+        }
         if let Some(d) = self.calls.dial.as_mut() {
             if d.owner != client {
                 return Some(if kind == "call_poll" { idle() } else { Err(denied()) });
@@ -214,6 +240,8 @@ impl State {
                 waiting,
                 attempted: HashSet::new(),
                 #[cfg(feature = "online")]
+                changed: BTreeMap::new(),
+                #[cfg(feature = "online")]
                 wake_sent: BTreeMap::new(),
                 ringing: BTreeMap::new(),
             });
@@ -251,6 +279,12 @@ impl State {
             }
         }
         #[cfg(feature = "online")]
+        for device in d.waiting.iter().filter(|device| d.searching() && !d.changed.contains_key(*device)).copied().collect::<Vec<_>>() {
+            if self.data_channel_for_call(&device) {
+                d.changed.insert(device, Instant::now());
+            }
+        }
+        #[cfg(feature = "online")]
         if d.started.elapsed() < WAKE_WINDOW {
             let sent = d.wake_sent.iter().filter(|(_, at)| at.elapsed() < WAKE_AGAIN).map(|(key, _)| *key).collect();
             let targets = wake_targets(
@@ -284,6 +318,56 @@ impl State {
             self.reach_online();
         }
         Some(Ok(response))
+    }
+}
+
+impl State {
+    /// No data channel came for a friend whose app is from before: the call ends, the app is told why
+    /// (`"reason":"needs_update"`), and iroh connects them again.
+    #[cfg(feature = "online")]
+    fn needs_update(&mut self) {
+        let Some(d) = self.calls.dial.as_ref().filter(|d| d.ringing.is_empty()) else { return };
+        let old = |device: &[u8; 32]| {
+            d.changed.get(device).is_some_and(|at| at.elapsed() >= CHANNEL_WAIT)
+                || (d.started.elapsed() >= CHANNEL_WAIT && self.only_on_iroh(device))
+        };
+        // Their other devices may still answer: as long as the search for those goes on, so does the call.
+        let last = d.waiting.iter().all(old) || !d.searching();
+        if !last || !d.waiting.iter().any(old) {
+            return;
+        }
+        let changed: Vec<_> = d.changed.keys().copied().collect();
+        self.calls.outdated = Some(hex(&d.id));
+        self.cancel_dial();
+        if let Some(online) = &self.online {
+            changed.into_iter().for_each(|device| online.online.reach_after_call(device));
+        }
+    }
+    #[cfg(not(feature = "online"))]
+    fn needs_update(&mut self) {}
+}
+
+#[cfg(feature = "online")]
+impl State {
+    /// Whether the app on that device is from before, and connected over iroh alone.
+    fn only_on_iroh(&self, device: &[u8; 32]) -> bool {
+        let open = || self.sessions.map.iter().filter(|(_, s)| {
+            s.channel.remote_identity() == Some(device) && s.channel.is_established() && !s.channel.is_closed()
+        });
+        open().any(|(_, s)| s.meta.iroh_peer.is_some() && s.channel.direct_calls())
+            && !open().any(|(&link, s)| s.channel.calls_anywhere() || self.direct_peer(link).is_some())
+    }
+
+    /// An app from before takes no call on the iroh connection to it. That one gives way to a data channel, unless a
+    /// file is moving. Whether it was asked for.
+    pub(crate) fn data_channel_for_call(&self, device: &[u8; 32]) -> bool {
+        let Some(online) = self.online.as_ref().filter(|o| o.is_available()) else { return false };
+        if !self.only_on_iroh(device) || self.sessions.moving() {
+            return false;
+        }
+        crate::log!("call: a data channel for {}, whose app takes no call on iroh", hex(&device[..4]));
+        online.online.reach_for_call(*device);
+        true
     }
 }
 

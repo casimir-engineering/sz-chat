@@ -26,6 +26,8 @@ type Key = [u8; 32];
 const CHUNK: usize = 32768;
 const MAX_ITEM: u64 = 2_147_483_648;
 const POLL: f64 = 8.0;
+/// At rest, where the host says when something waits.
+const REST_POLL: f64 = 240.0;
 /// Anything larger waits behind messages and small files.
 const LARGE: u64 = 1 << 20;
 /// How long a stored item that nobody fetched yet can wait before the host is asked about it again.
@@ -64,6 +66,10 @@ pub(super) struct Mailbox {
     wake_own: bool,
     /// The host sends visible pushes for marked items, and takes the muted chats (quiet.rs).
     wake_alert: bool,
+    /// The host tells a resting device when something waits.
+    rest: bool,
+    /// How long until the next look when nothing asks for one sooner.
+    pace: f64,
     /// The latest time something asked for a look at.
     soon: f64,
     /// The store's version when the muted chats were last looked at.
@@ -157,9 +163,18 @@ impl Mailbox {
                 *self = Self { generation: r["generation"].as_u64(), wake: r["wake"] == true,
                     wake_own: r["wake"] == true && r["wake_own"] == true,
                     wake_alert: r["wake"] == true && r["wake_alert"] == true,
+                    rest: r["rest"] == true,
                     wake_key: r["wake_key"].as_str().map(str::to_owned), dir,
                     waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused), soon: self.soon,
                     stalled: self.stalled, ..Self::default() };
+            } else if r["op"] == "new" {
+                state.rest_interrupted();
+                self.prompt(0.0);
+                if r["own"] == true {
+                    state.last_known_wake(false);
+                    state.reach_siblings();
+                    state.reach_online();
+                }
             } else {
                 let Some(req) = self.window.pending.front() else {
                     return;
@@ -228,6 +243,7 @@ impl Mailbox {
             if self.next > now {
                 return;
             }
+            self.pace = self.pace(state, now);
             self.next = self.next_poll(now);
             if !self.registered {
                 self.front(json!({"type":"mailbox_key","key":STANDARD.encode(crypto::certificate(&state.identity))}));
@@ -322,7 +338,25 @@ impl Mailbox {
     }
     /// A look that comes before something just written is old enough to send does not put that off by a whole round.
     fn next_poll(&self, now: f64) -> f64 {
-        if self.soon > now { self.soon.min(now + POLL) } else { now + POLL }
+        let next = now + self.pace.max(POLL);
+        if self.soon > now { self.soon.min(next) } else { next }
+    }
+    /// How soon to look again. At rest the host says when something came, so only what this device still has to send
+    /// brings it back, less and less often.
+    fn pace(&self, state: &State, now: f64) -> f64 {
+        if !self.rest || !state.at_rest() {
+            return POLL;
+        }
+        let mut next = self.paused.values().map(|(until, _)| until - now).fold(REST_POLL, f64::min);
+        for person in state.store.people_by_latest_interaction().unwrap_or_default().iter().filter(|p| trusted(p)) {
+            let unsent = for_mailbox(state.store.connection(), &person.conversation_id, now).unwrap_or_default();
+            // The newest first: the others are older, and wait longer.
+            let newest = unsent.iter().find(|id| !self.rechecks.contains_key(*id));
+            if let Some(entry) = newest.and_then(|id| state.store.outbox_entry(id).ok().flatten()) {
+                next = next.min((now - entry.queued_at) / 4.0);
+            }
+        }
+        next.clamp(POLL, REST_POLL)
     }
     fn refresh(&mut self, state: &mut State, now: f64) {
         self.tell_quiet(state);

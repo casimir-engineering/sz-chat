@@ -177,7 +177,13 @@ impl SnapshotBuilder {
 
     /// Reactions and edits, and what the person can still do about their own message.
     fn add_changes(&self, entry: &mut Map<String, Value>, item: &ItemFacts, person: &PersonFacts) {
-        if !self.audience().has("chats.linked") || item.kind == ItemKind::Event {
+        if !self.audience().has("chats.linked") {
+            return;
+        }
+        if item.kind == ItemKind::Event {
+            // Named as a day's line names its words, so a client draws both the same way.
+            let text = entry.get("text").cloned().unwrap_or_default();
+            entry.insert("label".into(), text);
             return;
         }
         if item.edited {
@@ -192,7 +198,7 @@ impl SnapshotBuilder {
         }
         if let Some(actions) = entry.get_mut("actions").and_then(Value::as_array_mut) {
             if item.may_recall() {
-                actions.push(Value::Object(self.action("recall_message", self.linked_recall_label(), "link")));
+                actions.push(self.recall_action(item.kind == ItemKind::Transfer));
             }
             if item.may_edit() {
                 actions.push(Value::Object(self.action("edit_message", self.linked_edit_label(), "link")));

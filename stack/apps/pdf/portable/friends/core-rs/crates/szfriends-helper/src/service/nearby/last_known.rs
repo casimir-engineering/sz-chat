@@ -119,6 +119,7 @@ impl State {
     /// not say who wrote.
     #[cfg_attr(not(feature = "online"), allow(dead_code))]
     pub(crate) fn last_known_wake(&mut self, named: bool) {
+        self.rest_interrupted();
         self.nearby.last_known.tried.clear();
         self.nearby.last_known.awake_until = unix_now() + WOKEN;
         if !named {
@@ -178,7 +179,7 @@ impl State {
             if answers || self.nearby.kept_elsewhere.contains_key(conversation) {
                 continue;
             }
-            let waiting = self.has_deliverable(&person)
+            let waiting = (self.has_deliverable(&person) && !self.left_to_mailbox(&person))
                 || !self.store.unfinished_incoming_transfers(conversation).unwrap_or_default().is_empty();
             if !waiting && !(woken && index < WOKEN_FOR) {
                 continue;
@@ -199,7 +200,7 @@ impl State {
         }
         if self.sync_active() {
             for device in self.devices.engine.other_device_keys(&self.store) {
-                if self.own_device_live_link(&device).is_some() {
+                if self.own_device_live_link(&device).is_some() || self.left_alone(&device, None) {
                     continue;
                 }
                 if let Some(options) = self.own_device_options(&device, RouteMethod::Lan) {
@@ -308,9 +309,12 @@ impl State {
                 return false;
             }
             // The device answers here and not there: what waits on the old session goes on this one, which joins its
-            // group, or takes its place when it runs on the same route.
+            // group, or takes its place when it runs on the same route: once it is up, and if the old one still does
+            // not answer then (`attach`). What the old one still brings until then counts.
             if !self.runs_all_routes(id) || self.group_has_route(id, plan.route) {
-                self.close(id, szfriends_core::wire::CloseReason::Expired);
+                if let Some(s) = self.sessions.map.get_mut(&id) {
+                    s.meta.replaceable = true;
+                }
             }
         }
         stream.is_some()

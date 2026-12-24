@@ -1,13 +1,15 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
-/// A channel this person can read. Kept apart from chats: nothing here reaches the Assistant, folders or search.
+/// A channel this person can read and mostly also write in. Kept apart from chats: nothing here reaches the Assistant, folders or search.
 struct FeedbackChannel: Identifiable, Hashable {
     let id: String
     let name: String
     let unread: Int
     let preview: String
     let timestamp: Int
+    let canPost: Bool
 
     init?(_ row: JSON) {
         guard !row.text("id").isEmpty, !row.text("name").isEmpty else { return nil }
@@ -15,37 +17,143 @@ struct FeedbackChannel: Identifiable, Hashable {
         name = row.text("name")
         unread = (row["unread"] as? NSNumber)?.intValue ?? 0
         let latest = row.object("latest")
-        preview = latest.isEmpty ? "" : latest.text("text").isEmpty ? "Screenshot" : latest.text("text")
+        let author = latest.object("author")
+        let writer = author.isEmpty ? "" : author.flag("mine") ? "You: " : FeedbackChannel.name(author) + ": "
+        preview = latest.isEmpty ? "" : writer + (latest.text("text").nonempty ?? (author.isEmpty ? "Screenshot" : "Photo"))
+        canPost = row.flag("can_post")
         timestamp = (latest["timestamp_ms"] as? NSNumber)?.intValue ?? 0
     }
 }
 
+extension FeedbackChannel {
+    /// Under which name a draft for this channel is kept among those of the chats.
+    static func draft(_ id: String) -> String { "channel:" + id }
+
+    /// The ID is there only when it is known to be theirs.
+    static func name(_ author: JSON) -> String {
+        author.text("name").nonempty ?? author.text("friends_id").nonempty ?? "No name"
+    }
+}
+
+/// Who sent feedback and can be answered. Empty for someone who didn’t leave their contact.
+struct FeedbackSender: Codable, Equatable {
+    var friendsID = ""
+    var name = ""
+    /// The chat with them, if they’re a friend.
+    var chat = ""
+
+    /// What the button to them says.
+    var answer: String? {
+        friendsID.isEmpty ? nil : (chat.isEmpty ? "Add " : "Message ") + (name.nonempty ?? friendsID) + (chat.isEmpty ? " to answer" : "")
+    }
+}
+
 struct FeedbackItem: Identifiable, Equatable {
+    /// A post is written in the channel. The rest is feedback.
+    struct Post: Equatable {
+        let author: String
+        let mine: Bool
+        let state: String
+        let quoted: String
+        let quoteSender: String
+        let quoteText: String
+    }
+
     let id: String
-    let n: Int
+    /// Not yet for what is still on its way out.
+    let n: Int?
+    let post: Post?
+    let size: CGSize
     let text: String
     let about: String
     let received: Int
     let image: String?
-    let friendsID: String
-    let person: String
-    /// The chat with them, if they're a friend.
-    let chat: String
+    let sender: FeedbackSender
 
     init?(_ row: JSON) {
-        guard !row.text("id").isEmpty, let n = (row["n"] as? NSNumber)?.intValue else { return nil }
+        n = (row["n"] as? NSNumber)?.intValue
+        if row.text("kind") == "post" {
+            let author = row.object("author")
+            let quote = row.object("quote")
+            post = Post(author:FeedbackChannel.name(author),mine:author.flag("mine"),state:row.text("state"),
+                        quoted:quote.text("id"),
+                        // Only what a person wrote in the channel has a name.
+                        quoteSender:quote.isEmpty ? "" : quote.text("name").nonempty ?? "Feedback",
+                        quoteText:quote.isEmpty ? "" : quote.text("text").nonempty ?? (quote.text("name").isEmpty ? "Screenshot" : "Photo"))
+        } else { post = nil }
+        guard !row.text("id").isEmpty, n != nil || post?.mine == true else { return nil }
         id = row.text("id")
-        self.n = n
+        size = CGSize(width:(row.object("image")["width"] as? NSNumber)?.intValue ?? 0,
+                      height:(row.object("image")["height"] as? NSNumber)?.intValue ?? 0)
         text = row.text("text")
         let app = row.object("app")
         let version = app.text("version") + (app.text("build").isEmpty ? "" : " (\(app.text("build")))")
         about = [row.text("screen"),version,row.text("device"),row.text("system")].filter { !$0.isEmpty }.joined(separator:" · ")
-        received = (row["received_at_ms"] as? NSNumber)?.intValue ?? 0
+        received = (row["received_at_ms"] as? NSNumber)?.intValue ?? (row["sent_at_ms"] as? NSNumber)?.intValue ?? 0
         image = row.text("image_path").isEmpty ? nil : row.text("image_path")
-        friendsID = row.object("reply_to").text("friends_id")
-        person = row.object("reply_to").text("name")
-        chat = row.object("reply_to").text("conversation_id")
+        let contact = row.object("reply_to")
+        sender = FeedbackSender(friendsID:contact.text("friends_id"),name:contact.text("name"),chat:contact.text("conversation_id"))
     }
+
+    var unsent: Bool { post.map { $0.mine && $0.state != "sent" } ?? false }
+    var time: String { ChatTime.day(received) + " " + ChatTime.clock(received) }
+    /// How it is named where it is quoted.
+    var title: String { text.nonempty ?? (post == nil ? "Screenshot" : "Photo") }
+    /// The post as a message of any chat.
+    func message(_ post: Post) -> JSON {
+        let state = !post.mine ? "" : post.state == "failed" ? "Not sent" : post.state == "sending" ? "Sending…" : "Sent"
+        var row: JSON = ["item_id":id, "direction":post.mine ? "out" : "in", "sender":post.author, "time_label":time,
+                         "status":["label":state]]
+        if !post.quoteText.isEmpty { row["quote"] = ["sender":post.quoteSender,"text":post.quoteText,"item_id":post.quoted] }
+        if image != nil || size.width > 0 {
+            row["kind"] = "transfer"
+            row["media"] = "photo"
+            row["caption"] = text
+            var file: JSON = ["name":"Photo.jpg"]
+            if let image { file["path"] = image }
+            row["file"] = file
+            row["thumbnail"] = ["width":Int(size.width),"height":Int(size.height)]
+        } else {
+            row["kind"] = "message"
+            row["text"] = text
+        }
+        return row
+    }
+}
+
+/// The picture of a message that isn’t sent yet, kept with its draft.
+enum ChannelPicture {
+    /// The library takes 1.9 MB with the text.
+    private static let limit = 1_700_000
+
+    static func file(_ channel: String) -> URL {
+        let name = Data(channel.utf8).map { String(format:"%02x",$0) }.joined()
+        return PrivateMedia.root.appendingPathComponent("ChannelDrafts",isDirectory:true).appendingPathComponent(name + ".jpg")
+    }
+
+    static func image(_ channel: String) -> UIImage? {
+        (try? Data(contentsOf:file(channel))).flatMap(UIImage.init(data:))
+    }
+
+    static func keep(_ picked: URL, for channel: String) async -> UIImage? {
+        await Task.detached(priority:.userInitiated) {
+            let target = file(channel)
+            guard let bytes = SmallPicture.fitting(picked,limit:limit),
+                  (try? FileManager.default.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)) != nil,
+                  (try? bytes.write(to:target,options:[.atomic,.completeFileProtection])) != nil else { return nil }
+            return UIImage(data:bytes)
+        }.value
+    }
+
+    /// A picture doesn’t outlive its channel, also after changing to another profile.
+    static func keepOnly(_ channels: [String]) {
+        let known = Set(channels.map { file($0).lastPathComponent })
+        let folder = file("").deletingLastPathComponent()
+        for old in (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? []
+        where !known.contains(old.lastPathComponent) { try? FileManager.default.removeItem(at:old) }
+    }
+
+    static func remove(_ channel: String) { try? FileManager.default.removeItem(at:file(channel)) }
 }
 
 extension Friends {
@@ -60,6 +168,7 @@ extension Friends {
         call("channels",[:],showResultMessage:false,failure:{ _ in }) { [weak self] result in
             guard let self, self.supportsFeedback else { return }
             self.channels = result.rows("channels").compactMap(FeedbackChannel.init)
+            ChannelPicture.keepOnly(self.channels.map(\.id))
         }
     }
 }
@@ -119,22 +228,29 @@ struct ChannelView: View {
     @State private var leaving = false
     @State private var writing: String?
     @State private var chat: String?
+    /// The next change shows what was just written.
+    @State private var posted = false
 
     private var channel: FeedbackChannel? { core.channels.first { $0.id == id } }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment:.leading,spacing:12) {
-                if more, let first = items.first {
-                    ProgressView().frame(maxWidth:.infinity).padding(8).id(first.n).onAppear { load(before:first.n) }
-                }
-                ForEach(items) { item in
-                    ChannelItem(item:item) { if item.chat.isEmpty { writing = item.friendsID } else { chat = item.chat } }
-                        .contextMenu {
-                            Button(role:.destructive) { deleting = item } label: { Label("Delete",systemImage:"trash").shown() }
-                        }
-                }
-            }.padding(12)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:12) {
+                    if more, let first = items.first(where:{ $0.n != nil })?.n {
+                        ProgressView().frame(maxWidth:.infinity).padding(8).id(first).onAppear { load(before:first) }
+                    }
+                    ForEach(items) { item in
+                        row(item) { id in withAnimation { proxy.scrollTo(id,anchor:.center) } }
+                            .contextMenu { menu(item) }.id(item.id)
+                    }
+                }.padding(12)
+            }
+            .onChange(of:items.last?.id) { _,last in
+                guard posted, let last else { return }
+                posted = false
+                withAnimation { proxy.scrollTo(last,anchor:.bottom) }
+            }
         }
         .defaultScrollAnchor(.bottom)
         .background(Wallpaper(chat:true).ignoresSafeArea())
@@ -145,7 +261,12 @@ struct ChannelView: View {
                         Label("Couldn’t load feedback",systemImage:"exclamationmark.bubble").shown()
                     } actions: { Button(words:"Try again") { load() } }
                 } else if loading || more { ProgressView() }
-                else { ContentUnavailableView("No feedback yet",systemImage:"exclamationmark.bubble").shown() }
+                else { ContentUnavailableView(channel?.canPost == true ? "Nothing here yet" : "No feedback yet",systemImage:"exclamationmark.bubble").shown() }
+            }
+        }
+        .safeAreaInset(edge:.bottom) {
+            if channel?.canPost == true {
+                ChannelField(id:id,quoted:{ quoted in items.first { $0.id == quoted } },answer:answer) { posted = true; load() }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -160,21 +281,64 @@ struct ChannelView: View {
         }
         .navigationDestination(item:$writing) { AddFriend(id:$0) }
         .navigationDestination(item:$chat) { Chat(id:$0) }
-        .alert("Delete this feedback?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),
+        .alert(deleting?.post == nil ? "Delete this feedback?" : "Delete this message?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),
                presenting:deleting) { item in
             Button("Delete",role:.destructive) { delete(item) }
             Button("Cancel",role:.cancel) {}
-        } message: { _ in Text("It’s deleted for everyone who reads this channel.") }
+        } message: { item in Text(item.unsent ? "It hasn’t been sent to anyone." : "It’s deleted for everyone in this channel.") }
         .alert("Remove \(channel?.name ?? "") from your chats?",isPresented:$leaving) {
-            Button("Remove",role:.destructive) { core.call("channel_remove",["channel_id":id]) { _ in dismiss() } }
+            Button("Remove",role:.destructive) {
+                core.call("channel_remove",["channel_id":id]) { _ in
+                    core.edit { $0.forget(FeedbackChannel.draft(id)) }
+                    ChannelPicture.remove(id)
+                    dismiss()
+                }
+            }
             Button("Cancel",role:.cancel) {}
         } message: { Text("To read it again, scan its QR code.") }
         .onChange(of:core.feedbackRevision,initial:true) { _,_ in
             load()
-            if earlier, let first = items.first { load(before:first.n) }
+            if earlier, let first = items.first(where:{ $0.n != nil })?.n { load(before:first) }
         }
         .onChange(of:phase) { _,_ in markRead() }
         .onChange(of:core.ready) { _,ready in if !ready { items = [] } }
+    }
+
+    @ViewBuilder private func row(_ item: FeedbackItem, show: @escaping (String) -> Void) -> some View {
+        if let post = item.post {
+            VStack(alignment:.trailing,spacing:4) {
+                MessageBubble(item:item.message(post),
+                              openQuote:items.contains { $0.id == post.quoted } ? { show($0) } : nil)
+                if item.unsent && post.state == "failed" {
+                    Button(words:"Try again") { retry(item) }.buttonStyle(.bordered)
+                }
+            }
+        } else { ChannelItem(item:item) { answer(item.sender) } }
+    }
+
+    @ViewBuilder private func menu(_ item: FeedbackItem) -> some View {
+        if channel?.canPost == true && !item.unsent {
+            Button {
+                let old = core.local.drafts[FeedbackChannel.draft(id)] ?? Draft()
+                core.edit { $0.update(Draft(body:old.body,quote:Draft.excerpt(item.title),quoteID:item.id,
+                                          feedback:item.post == nil ? item.sender : nil),in:FeedbackChannel.draft(id)) }
+            } label: { Label("Reply",systemImage:"arrowshape.turn.up.left").shown() }
+        }
+        if !item.text.isEmpty {
+            Button { MessageClipboard.copy([["kind":"message","text":item.text]]) } label: { Label("Copy",systemImage:"doc.on.doc").shown() }
+        }
+        Button(role:.destructive) { deleting = item } label: { Label("Delete",systemImage:"trash").shown() }
+    }
+
+    private func answer(_ sender: FeedbackSender) {
+        if sender.chat.isEmpty { writing = sender.friendsID } else { chat = sender.chat }
+    }
+
+    private func retry(_ item: FeedbackItem) {
+        core.call("channel_retry",["channel_id":id,"item":item.id],showResultMessage:false,failure:{ error in
+            if error.text("code") == "not_found" { load(); return }
+            core.notice = "Couldn’t send it. Check your connection and try again."
+        }) { _ in load() }
     }
 
     private func load(before: Int = 0) {
@@ -189,12 +353,12 @@ struct ChannelView: View {
             failed = false
             loading = result.flag("loading")
             if before > 0 {
-                items = page + items.filter { item in item.n >= before }
+                items = page.filter { $0.n != nil } + items.filter { ($0.n ?? .max) >= before }
                 more = result.flag("more")
                 earlier = page.isEmpty && more
             } else {
                 // Older ones stay as loaded; from the first of this page on, it is what there is.
-                let older = page.first.map { first in items.filter { $0.n < first.n } } ?? []
+                let older = page.first?.n.map { first in items.filter { ($0.n ?? .max) < first } } ?? []
                 items = older + page
                 if older.isEmpty { more = result.flag("more") }
                 markRead()
@@ -203,14 +367,115 @@ struct ChannelView: View {
     }
 
     private func markRead() {
-        guard phase == .active, let last = items.last, channel?.unread ?? 0 > 0 else { return }
-        core.call("channel_read",["channel_id":id,"n":last.n],showResultMessage:false,failure:{ _ in },done:nil)
+        guard phase == .active, let last = items.last(where:{ $0.n != nil })?.n, channel?.unread ?? 0 > 0 else { return }
+        core.call("channel_read",["channel_id":id,"n":last],showResultMessage:false,failure:{ _ in },done:nil)
     }
 
     private func delete(_ item: FeedbackItem) {
-        core.call("channel_delete",["channel_id":id,"item":item.id],showResultMessage:false,failure:{ _ in
+        core.call(item.unsent ? "channel_discard" : "channel_delete",["channel_id":id,"item":item.id],showResultMessage:false,failure:{ error in
+            // It went out meanwhile, or is gone already.
+            if error.text("code") == "not_found" { load(); return }
             core.notice = "Couldn’t delete it. Check your connection and try again."
         }) { _ in items.removeAll { $0.id == item.id } }
+    }
+}
+
+/// The message field of the chats: text, one picture and what is being answered.
+private struct ChannelField: View {
+    let id: String
+    let quoted: (String) -> FeedbackItem?
+    let answer: (FeedbackSender) -> Void
+    let sent: () -> Void
+    @EnvironmentObject private var core: Friends
+    @FocusState private var focused: Bool
+    @State private var picking = false
+    @State private var picked: PhotosPickerItem?
+    @State private var picture: UIImage?
+    @State private var importing = false
+    @State private var sending = false
+
+    private var key: String { FeedbackChannel.draft(id) }
+    private var draft: Draft { core.local.drafts[key] ?? Draft() }
+    private var written: String { draft.body.trimmingCharacters(in:.whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            if !draft.quote.isEmpty {
+                let item = draft.quoteID.flatMap(quoted)
+                FieldBanner(text:QuotedText(sender:item?.post.map { $0.mine ? "You" : $0.author } ?? "",text:draft.quote),cancel:"Cancel reply") {
+                    revise(quote:"")
+                }
+                // As it is now, or as it was when the answer was begun.
+                if let sender = item.flatMap({ $0.post == nil ? $0.sender : nil }) ?? draft.feedback {
+                    VStack(alignment:.leading,spacing:4) {
+                        Words("The person who sent this feedback won’t see your answer.").font(.footnote).foregroundStyle(.secondary)
+                        if let name = sender.answer { Button(name) { answer(sender) }.font(.footnote) }
+                    }.padding(.horizontal,8)
+                }
+            }
+            if let picture {
+                Image(uiImage:picture).resizable().scaledToFill().frame(width:72,height:72)
+                    .clipShape(RoundedRectangle(cornerRadius:11)).accessibilityLabel("Photo")
+                    .overlay(alignment:.topTrailing) {
+                        Button { ChannelPicture.remove(id); self.picture = nil } label: {
+                            Image(systemName:"xmark.circle.fill").shown().symbolRenderingMode(.palette).foregroundStyle(.white,.black.opacity(0.6))
+                        }.font(.title3).padding(3).accessibilityLabel("Remove photo").disabled(sending)
+                    }
+                    .padding(.horizontal,8)
+            }
+            HStack(alignment:.bottom) {
+                if importing { ProgressView().padding(6) }
+                else {
+                    Button { picking = true } label: { Image(systemName:"photo.on.rectangle").shown().font(.title2).padding(6) }
+                        .accessibilityLabel(picture == nil ? "Add a photo" : "Choose another photo").disabled(sending)
+                }
+                ChatMessageField(text:Binding(get:{ draft.body },set:{ revise(body:$0) }),focused:$focused)
+                SendButton(action:send).disabled(sending || importing || (written.isEmpty && picture == nil))
+            }
+        }
+        .padding(8).background(.bar)
+        .disabled(!core.ready)
+        .onAppear { picture = ChannelPicture.image(id) }
+        .onChange(of:draft.quoteID) { _,now in if now != nil { focused = true } }
+        .photosPicker(isPresented:$picking,selection:$picked,matching:.images,preferredItemEncoding:.current)
+        .task(id:picked) {
+            guard let picked else { return }
+            importing = true
+            let file = try? await picked.loadTransferable(type:ImportedMedia.self)
+            let made: UIImage? = if let file { await ChannelPicture.keep(file.pending.url,for:id) } else { nil }
+            importing = false
+            self.picked = nil
+            if let made { picture = made } else { core.notice = "This photo couldn’t be opened. Try another one." }
+        }
+    }
+
+    private func revise(body: String? = nil, quote: String? = nil) {
+        let old = draft
+        core.edit { $0.update(Draft(body:body ?? old.body,quote:quote ?? old.quote,quoteID:quote == nil ? old.quoteID : nil,
+                                      feedback:quote == nil ? old.feedback : nil),in:key) }
+    }
+
+    private func send() {
+        guard core.ready, !sending else { return }
+        let value = draft
+        guard written.count <= 8000 else { core.notice = "This message is too long. Shorten it and send it again."; return }
+        var fields: JSON = ["channel_id":id,"text":written]
+        if picture != nil { fields["image_path"] = ChannelPicture.file(id).path }
+        if !value.quote.isEmpty, let quote = value.quoteID { fields["quote_item"] = quote }
+        sending = true
+        core.call("channel_post",fields,showResultMessage:false,failure:{ error in
+            sending = false
+            switch error.text("code") {
+            case "busy": core.notice = "Many messages are still waiting to be sent. Try again in a few minutes."
+            case "too_large": core.notice = "This is too large to send. Choose another photo or shorten the text."
+            default: core.notice = "Couldn’t send the message. Try again."
+            }
+        }) { _ in
+            sending = false
+            if picture != nil { ChannelPicture.remove(id); picture = nil }
+            core.edit { $0.acknowledge(value,in:key) }
+            sent()
+        }
     }
 }
 
@@ -236,12 +501,11 @@ private struct ChannelItem: View {
             if !item.text.isEmpty { Text(verbatim:item.text).textSelection(.enabled) }
             Text(verbatim:item.about).font(.caption).foregroundStyle(.secondary)
             HStack {
-                if !item.friendsID.isEmpty {
-                    let name = item.person.isEmpty ? item.friendsID : item.person
-                    Button(item.chat.isEmpty ? "Add \(name) to answer" : "Message \(name)",action:write).font(.subheadline)
+                if let answer = item.sender.answer {
+                    Button(answer,action:write).font(.subheadline)
                 }
                 Spacer()
-                Text(verbatim:ChatTime.day(item.received) + " " + ChatTime.clock(item.received)).shown().font(.caption2).foregroundStyle(.secondary)
+                Text(verbatim:item.time).shown().font(.caption2).foregroundStyle(.secondary)
             }
         }
         .padding(12).background(Color(uiColor:.systemBackground),in:RoundedRectangle(cornerRadius:16))

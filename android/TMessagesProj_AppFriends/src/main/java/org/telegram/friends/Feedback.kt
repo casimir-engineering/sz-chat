@@ -38,7 +38,7 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
         var hiding = false
             private set
 
-        // The window stays protected from screenshots: it draws itself here, nothing reads the screen.
+        // The window draws itself here, nothing reads the screen.
         fun take(root: View): FeedbackPicture? {
             if (root.width <= 0 || root.height <= 0 || taking) return null
             taking = true

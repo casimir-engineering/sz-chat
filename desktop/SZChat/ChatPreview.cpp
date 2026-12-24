@@ -41,6 +41,7 @@
 #include <unistd.h>
 #endif
 #ifdef Q_OS_MACOS
+#include <ImageIO/ImageIO.h>
 #include <sys/xattr.h>
 #endif
 
@@ -122,10 +123,67 @@ QByteArray readPrivate(const QString &path, int limit) {
 bool fits(QSize size) {
 	return size.width() > 0 && size.height() > 0
 		&& size.width() <= 8192 && size.height() <= 8192
-		&& qint64(size.width()) * size.height() <= 16000000;
+		&& qint64(size.width()) * size.height() <= 50000000; // The largest that phones make.
 }
 
+#ifdef Q_OS_MACOS
+// With the system’s own reader, upright and at most this wide or high. A picture that came
+// from someone else is checked: a small file can claim a huge size.
+QImage native(const QByteArray &bytes, int side, bool checked = false) {
+	const auto data = bytes.toCFData();
+	const auto source = CGImageSourceCreateWithData(data, nullptr);
+	CFRelease(data);
+	if (!source) return {};
+	auto size = QSize();
+	if (const auto facts = CGImageSourceCopyPropertiesAtIndex(source, 0, nullptr)) {
+		const auto number = [&](CFStringRef key) {
+			auto result = 0;
+			const auto value = CFNumberRef(CFDictionaryGetValue(facts, key));
+			if (value) CFNumberGetValue(value, kCFNumberIntType, &result);
+			return result;
+		};
+		size = { number(kCGImagePropertyPixelWidth), number(kCGImagePropertyPixelHeight) };
+		CFRelease(facts);
+	}
+	if (checked && !fits(size)) {
+		CFRelease(source);
+		return {};
+	}
+	const auto most = CFNumberCreate(nullptr, kCFNumberIntType, &side);
+	const void *keys[] = { kCGImageSourceCreateThumbnailFromImageAlways,
+		kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize };
+	const void *values[] = { kCFBooleanTrue, kCFBooleanTrue, most };
+	const auto how = CFDictionaryCreate(nullptr, keys, values, 3,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	const auto image = CGImageSourceCreateThumbnailAtIndex(source, 0, how);
+	CFRelease(how);
+	CFRelease(most);
+	CFRelease(source);
+	if (!image) return {};
+	auto result = QImage(int(CGImageGetWidth(image)), int(CGImageGetHeight(image)), QImage::Format_ARGB32_Premultiplied);
+	result.fill(Qt::transparent);
+	const auto space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	const auto canvas = CGBitmapContextCreate(result.bits(), result.width(), result.height(), 8, result.bytesPerLine(),
+		space, uint32_t(kCGImageAlphaPremultipliedFirst) | uint32_t(kCGBitmapByteOrder32Host));
+	CGColorSpaceRelease(space);
+	if (canvas) CGContextDrawImage(canvas, CGRectMake(0, 0, result.width(), result.height()), image);
+	CGContextRelease(canvas);
+	CGImageRelease(image);
+	return canvas ? result : QImage();
+}
+
+// WebP, and HEIC as phones make it. Qt has no reader for these in the app.
+bool nativeOnly(const QByteArray &bytes) {
+	if (bytes.startsWith("RIFF")) return bytes.mid(8, 4) == "WEBP";
+	static const auto known = QByteArrayList{ "heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1" };
+	return bytes.mid(4, 4) == "ftyp" && known.contains(bytes.mid(8, 4));
+}
+#endif
+
 QImage decode(QByteArray &bytes) {
+#ifdef Q_OS_MACOS
+	if (nativeOnly(bytes)) return native(bytes, 1600, true);
+#endif
 	const auto png = bytes.startsWith("\x89PNG\r\n\x1a\n");
 	if (!png && !bytes.startsWith("\xff\xd8\xff")) {
 		return {};
@@ -382,9 +440,30 @@ void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const Q
 
 }
 
+bool isPicture(const QString &extension) {
+	static const auto known = QStringList{ "png", "jpg", "jpeg", "webp", "heic", "heif" };
+	return known.contains(extension.toLower());
+}
+
 QImage picture(const QString &path) {
 	auto bytes = readPrivate(path, kImageBytes);
 	return bytes.isEmpty() ? QImage() : decode(bytes);
+}
+
+QImage chosen(const QString &path, int side) {
+#ifdef Q_OS_MACOS
+	// Knows every kind of picture that a Mac or a phone makes, HEIC and WebP included.
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) return {};
+	return native(file.readAll(), side);
+#else
+	auto reader = QImageReader(path);
+	reader.setAutoTransform(true);
+	if (const auto size = reader.size(); std::max(size.width(), size.height()) > side) {
+		reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio));
+	}
+	return reader.read();
+#endif
 }
 
 QPixmap thumbnail(const QString &path, QSize box, bool fill) {
@@ -409,7 +488,7 @@ QPixmap thumbnail(const QString &path, QSize box, bool fill) {
 
 bool open(const QString &path) {
 	static const auto known = QStringList{ "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "pages",
-		"numbers", "key", "md", "gif", "heic", "webp", "tif", "tiff", "bmp", "png", "jpg", "jpeg", "txt", "mp4", "mov", "m4v",
+		"numbers", "key", "md", "gif", "heic", "heif", "webp", "tif", "tiff", "bmp", "png", "jpg", "jpeg", "txt", "mp4", "mov", "m4v",
 		"m4a", "mp3", "aac", "wav", "caf", "aiff", "ogg", "opus", "zip" };
 	const auto info = QFileInfo(path);
 	return info.isFile() && !info.isSymLink() && known.contains(info.suffix().toLower())
@@ -446,7 +525,7 @@ bool share(QWidget *, const QString &path) {
 bool show(QWidget *parent, const QString &path) {
 	const auto extension = QFileInfo(path).suffix().toLower();
 	const auto text = (extension == "txt");
-	if (!text && extension != "png" && extension != "jpg" && extension != "jpeg") {
+	if (!text && !extension.isEmpty() && !isPicture(extension)) {
 		return false;
 	}
 	auto bytes = readPrivate(path, text ? kTextBytes : kImageBytes);

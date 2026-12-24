@@ -7,6 +7,7 @@ use super::avatar::Picture;
 use super::facts::{ItemFacts, ItemKind, PersonFacts, Relation, RouteKind, RouteMethod, SearchHitFacts};
 use super::items::without_final_period;
 use super::SnapshotBuilder;
+use crate::store::quotes::own_words;
 
 /// [`ItemFacts::event_kind`] of a line about a conversation that says its own text ("Mei added Leo").
 pub const NOTICE: &str = "linked_notice";
@@ -138,6 +139,44 @@ impl SnapshotBuilder {
     pub fn linked_recall_label(&self) -> String {
         self.strings.text("linked.recall")
     }
+    /// What the store says of a group, in words: a message taken back reads as the same line as in any chat, and a
+    /// client that has reactions, edits and taking back gets them the same way.
+    pub fn finish_group(&self, group: &mut Value) {
+        let Some(group) = group.as_object_mut() else { return };
+        if let Some(by) = group.remove("gone_by") {
+            let by = by.as_str().unwrap_or("");
+            group.insert("preview".into(), json!(self.linked_recalled(by.is_empty(), by)));
+        }
+        let offered = group.remove("changes") == Some(json!(true)) && self.audience().has("chats.linked");
+        if offered {
+            group.insert("features".into(), json!(["react", "recall", "edit"]));
+        }
+        for message in group.get_mut("messages").and_then(Value::as_array_mut).into_iter().flatten() {
+            let Some(message) = message.as_object_mut() else { continue };
+            let own = message["outgoing"] == true;
+            if message.remove("gone").is_some() {
+                let text = self.linked_recalled(own, message["sender"].as_str().unwrap_or(""));
+                message.insert("kind".into(), json!("event"));
+                message.insert("label".into(), json!(text));
+                message.insert("text".into(), json!(text));
+            } else {
+                message.insert("kind".into(), json!("message"));
+                if offered && own {
+                    let edit = Value::Object(self.action("edit_message", self.linked_edit_label(), "link"));
+                    message.insert("actions".into(), json!([self.recall_action(false), edit]));
+                }
+            }
+        }
+    }
+
+    /// Delete for everyone, with what to ask first: a file saved elsewhere stays where it is.
+    pub(crate) fn recall_action(&self, file: bool) -> Value {
+        let body = if file { "recall.confirm.body.file" } else { "recall.confirm.body" };
+        let mut action = self.action("recall_message", self.linked_recall_label(), "link");
+        let confirm = self.confirm("recall.confirm.title", body, "recall.confirm.button", &[], true);
+        action.insert("confirm".into(), confirm);
+        Value::Object(action)
+    }
     pub fn linked_edit_label(&self) -> String {
         self.strings.text("linked.edit")
     }
@@ -156,7 +195,7 @@ impl SnapshotBuilder {
         }
         match item.more.contains_key("quote") {
             true => text.split_once("\n\n").map_or(text.clone(), |(_, body)| body.to_owned()),
-            false => text,
+            false => own_words(&text).to_owned(),
         }
     }
 
@@ -164,7 +203,12 @@ impl SnapshotBuilder {
         let s = &self.strings;
         let results: Vec<Value> = hits
             .iter()
-            .map(|hit| {
+            .filter_map(|hit| {
+                let text = own_words(&hit.text);
+                let match_ranges = matches(text, &hit.words);
+                if match_ranges.is_empty() && text.len() < hit.text.len() {
+                    return None; // only the words it answers match
+                }
                 let sender = if hit.outgoing {
                     s.text("search.sender.you")
                 } else if hit.sender.is_empty() {
@@ -177,10 +221,10 @@ impl SnapshotBuilder {
                     item_id: hit.item_id.clone(),
                     sent_at: hit.at as f64 / 1000.0,
                     outgoing: hit.outgoing,
-                    text: hit.text.clone(),
-                    match_ranges: matches(&hit.text, &hit.words),
+                    text: text.to_owned(),
+                    match_ranges,
                 };
-                json!({
+                Some(json!({
                     "conversation_id": hit.chat.id,
                     "message_id": hit.item_id,
                     "conversation_title": hit.chat.title,
@@ -190,7 +234,7 @@ impl SnapshotBuilder {
                     "timestamp_ms": hit.at,
                     "excerpt": self.excerpt(&facts),
                     "app": app(&hit.chat.app),
-                })
+                }))
             })
             .collect();
         let empty = results.is_empty().then(|| s.text("search.empty"));
@@ -298,7 +342,10 @@ impl SnapshotBuilder {
             }
             if let Some(actions) = entry["actions"].as_array_mut() {
                 actions.extend(
-                    item.actions.iter().map(|(name, label)| Value::Object(self.action(name, label.clone(), "link"))),
+                    item.actions.iter().map(|(name, label)| match *name {
+                        "recall_message" => self.recall_action(item.facts.kind == ItemKind::Transfer),
+                        name => Value::Object(self.action(name, label.clone(), "link")),
+                    }),
                 );
             }
         }

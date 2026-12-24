@@ -26,8 +26,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 
 internal data class VideoActions(
     val source: Source,
@@ -50,7 +48,6 @@ internal fun videoActions(video: CallVideo, group: Boolean): VideoActions {
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text("Share your screen?") },
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         text = {
             val audience = if (group) "Everyone who joins this call" else "The other person"
             Text("$audience can see the app or screen you choose, including any visible notifications. " +

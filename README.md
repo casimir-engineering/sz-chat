@@ -1,11 +1,11 @@
 # SZ Chat
 
-[Download the latest preview](https://github.com/casimir-engineering/sz-chat/releases/latest) for Android ARM64 or Apple Silicon. SZ Chat uses SZ Friends for messaging, groups and direct calls. The clients use parts of Telegram’s open-source interface. Telegram accounts, servers and chat history are separate.
+[Download the latest preview](https://github.com/casimir-engineering/sz-chat/releases/latest) for Android ARM64 or Apple Silicon. SZ Chat uses SZ Friends for messaging, groups and calls. The clients use parts of Telegram’s open-source interface. Telegram accounts, servers and chat history are separate.
 
 ## First installation
 
 - Android 10 or newer on ARM64 needs `SZChat-android-arm64.apk`. Open it and confirm Android’s installation prompt. This preview retains its local preview signing identity.
-- Apple Silicon with macOS 26 or newer needs `SZChat-macos-arm64.zip`. Extract the archive and move SZ Chat to Applications. This Developer ID build is unnotarized. macOS may block first launch.
+- Apple Silicon with macOS 26 or newer needs `SZChat-macos-arm64.zip`. Extract the archive and move SZ Chat to Applications. The app is signed with Developer ID and notarized by Apple.
 
 ## iPhone builds
 
@@ -69,6 +69,8 @@ Tap the small tab at the edge of the screen, or the speech bubble on Mac, to tel
 
 Feedback is encrypted on your device. Only people with the channel’s code can read it, not the relay that stores it. To read the channel, scan its code with **Scan QR code**: feedback then appears in your chats.
 
+You can also write in the channel: answer a message, add a photo, and delete what you wrote. Everyone with the channel’s code can read it. The person who sent the feedback can’t see answers there, unless they have the code too.
+
 To hide the tab, turn off **Settings → Feedback button**. **Settings → Send feedback** always works.
 
 ## Message info
@@ -85,7 +87,7 @@ A forwarded group post shows only the **Final link** observed here. The total ho
 
 In **Settings**, open **Mesh relay** on Android or **Bluetooth relays** on iOS. Mac shows relay controls directly in Settings. You can adjust Friends and BitChat forwarding separately. Both start on and require Bluetooth permission and compatible peers. Defaults are four hops, 64 KiB per picture and 1 MiB of forwarding per hour across adapters. Set the picture limit to zero for text only. The usage window is held in memory and resets when the helper restarts.
 
-Friends prefers a live direct chat. When a recipient is unreachable, an existing Bluetooth connection to a mutual friend can carry a sealed message, signed group post or small picture. The final device verifies the sender and saves the message or accepts the picture. Only destination receipts count as delivery. Calls stay direct.
+Friends prefers a live direct chat. When a recipient is unreachable, an existing Bluetooth connection to a mutual friend can carry a sealed message, signed group post or small picture. The final device verifies the sender and saves the message or accepts the picture. Only destination receipts count as delivery. Calls don't use this path.
 
 BitChat forwarding is separate. It accepts supported encrypted packet types, their fragments and Noise handshakes. Public text, unencrypted file transfers and calls are excluded. It does not turn a BitChat user into a Friends contact. Forwarding depends on available Bluetooth packet sizes and operating system restrictions. On iOS, BitChat relay discovery runs only in the foreground.
 
@@ -113,7 +115,7 @@ Allow notifications after opening the app. On Android and Mac, direct messages a
 - On iOS, alerts hide names and message contents. CallKit can ring while the app is connected. Development builds can enable wakeups for messages and direct calls with APNs provisioning and a compatible Friends host. Whole-screen sharing requires a signed ReplayKit extension and shared App Group. Without these capabilities, the app uses local alerts and shares only SZ Chat. See [iOS setup and device checks](ios/Friends/README.md).
 - On Mac, closing the window keeps SZ Chat running. Quitting stops incoming alerts. Choose **Answer** or **Decline** on a call notification. Clicking the banner opens the call panel without answering.
 
-This developer preview has incomplete Telegram feature coverage and has not been independently audited. Use test accounts. Direct calls need a working peer connection. Network conditions and operating system background limits can affect connectivity.
+This developer preview has incomplete Telegram feature coverage and has not been independently audited. Use test accounts. Calls connect directly when they can and through a relay when nothing else works. They stay end-to-end encrypted. Both people need a current version for that. Network conditions and operating system background limits can affect connectivity.
 
 ## Build from source
 

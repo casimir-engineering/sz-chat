@@ -1,6 +1,7 @@
 //! Short-lived reverse paths. Only a signed destination receipt retires work.
 //! Transit nodes retain route state and offsets, never message bytes on disk.
 //! The link boundary is peers()/send(); link addresses are local session handles.
+use super::send::takes_group_event;
 use super::*;
 use crate::service::message_info::Path as Trace;
 use sha2::{Digest, Sha256};
@@ -140,6 +141,9 @@ fn active(s: &State, e: &OutboxEntry, root: Key, device: Key) -> Option<HashSet<
         || current.queued_at != e.queued_at
         || s.store.person_with_conversation(&e.conversation_id).ok()??.identity_key != Some(root)
     {
+        return None;
+    }
+    if current.kind == OutboxKind::Group && !takes_group_event(&s.store, &current, &root) {
         return None;
     }
     let members = roster(&s.store, &root)?;
@@ -624,6 +628,7 @@ impl Route {
                         s.store.receive_group_with_targets(&person.conversation_id, &source, &item.frame).ok()?;
                     s.record_group_path(before, Some(trace), &source);
                     s.group_changed(targets);
+                    s.withdraw_group_notice(&item.frame);
                     s.notify_new_group_post(before);
                 } else if receive::message(&mut s.store, &person, &item.frame, wire.clone())? {
                     s.record_path(&person.conversation_id, &wire, trace);

@@ -253,6 +253,7 @@ impl State {
         let others = self.devices.engine.other_device_keys(&self.store);
         others
             .into_iter()
+            .filter(|d| !self.left_alone(d, None))
             .filter(|d| match self.own_device_live_link(d) {
                 // Every route at once: while the group has no Internet link.
                 Some(id) if self.runs_all_routes(id) => !self.group_has_route(id, RouteMethod::Internet),
