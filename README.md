@@ -65,7 +65,7 @@ From Android 46, tap **Show text** under a voice message to read it. The first t
 
 ## Chat folders
 
-Open **Folders** in Chats and select multiple conversations. A folder can contain private chats, groups and chats from connected apps, and can have its own picture. The same conversation can appear in several folders. From Android 44, Mac 43 and iPhone 29, a chat in a folder shows only in its folders, no longer in the main list too. The folder’s row shows its newest message and how many are unread, and search still finds every chat. Take a chat out of its last folder, or delete the folder, and it is back in the main list. From Android 41, Mac 42 and iPhone 28, folders are the same on all devices of your profile. The assistant’s undo history stays on this device.
+Open **Folders** in Chats and select multiple conversations. A folder can contain private chats, groups and chats from connected apps, and can have its own picture. The same conversation can appear in several folders. From Android 44, Mac 43, Windows 43 and iPhone 29, a chat in a folder shows only in its folders, no longer in the main list too. The folder’s row shows its newest message and how many are unread, and search still finds every chat. Take a chat out of its last folder, or delete the folder, and it is back in the main list. From Android 41, Mac 42 and iPhone 28, folders are the same on all devices of your profile. The assistant’s undo history stays on this device.
 
 ## Assistant
 
@@ -105,13 +105,13 @@ An [authorized adapter](plugins/README.md#build-an-api-adapter) can import avail
 
 ## Groups
 
-From Android 44, Mac 43 and iPhone 29, a group works on all devices of your profile, and whoever made it can change its name and picture. This needs every member to have updated. In a group with an older version, the app tells you.
+From Android 44, Mac 43, Windows 43 and iPhone 29, a group works on all devices of your profile, and whoever made it can change its name and picture. This needs every member to have updated. In a group with an older version, the app tells you.
 
 From Android 45, tap a picture in the chat list to open the page of that person, group, folder or channel. A folder or a group you created can have an icon, a photo or a picture made with your own OpenRouter key.
 
 ## Translation
 
-From Android 44, Mac 43 and iPhone 29, SZ Chat can translate messages. Turn it on in **Settings → Translation**, where you also choose how it is done and see what leaves your device. On Android, it uses your own OpenRouter key. Translating on the iPhone itself needs iOS 26.
+From Android 44, Mac 43, Windows 43 and iPhone 29, SZ Chat can translate messages. Turn it on in **Settings → Translation**, where you also choose how it is done and see what leaves your device. On Android and Windows, it uses your own OpenRouter key. On Windows, uninstalling SZ Chat leaves that key in Windows. To remove it, choose **My profile → Translation → Forget key** first. Translating on the iPhone itself needs iOS 26.
 
 ## Paste pictures
 
