@@ -14,6 +14,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
+      # The word list for Friends IDs and the signed host list count only byte for byte.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -37,6 +39,8 @@ jobs:
     needs: helper
     timeout-minutes: 60
     steps:
+      # The word list for Friends IDs and the signed host list count only byte for byte.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
