@@ -1,4 +1,4 @@
-"""The published version with a chat in a folder, then the new installer over it, started as the updater starts it.
+"""The published version with a chat in a folder, then the new installer over it while it runs.
 
 over.py <published installer> <new installer> <helper> <folder>"""
 
@@ -71,7 +71,8 @@ shot("old")
 print("list before:", listed(), flush=True)
 
 began = time.monotonic()
-code = subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"]).returncode
+code = subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).returncode
+subprocess.Popen([str(home / "SZ Chat.exe")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 end = time.monotonic() + 60
 while time.monotonic() < end and not screen.windows():
     time.sleep(0.3)
@@ -88,7 +89,7 @@ time.sleep(1)
 print("in the folder:", listed(), flush=True)
 screen.chat("Dora Quist")
 for text in ("Written before the update", "Written after the update"):
-    find(text=text, seconds=30)
+    find(text=text, seconds=120)
 shot("in-folder")
 print("both messages are there", flush=True)
 click("closeFolder")

@@ -35,6 +35,10 @@ def step(name):
     return run
 
 
+def find_quietly(name):
+    return [w for w in screen.window().descendants() if (w.element_info.automation_id or "").split(".")[-1] == name and w.is_visible()]
+
+
 def token():
     return secrets.token_hex(16)
 
@@ -142,16 +146,58 @@ def _():
     time.sleep(3)
     screen.chat("Harbour")
     click("members")
+    time.sleep(1)
+    shot("group-info")
     click("groupPicture")
+    time.sleep(1)
+    shot("picture-dialog")
+    click("choosePhoto")
     time.sleep(2)
     subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:CLIP"], env=dict(os.environ, CLIP=str(file)), check=True)
     keyboard.send_keys("^v{ENTER}")
     time.sleep(2)
     shot("group-picture-chosen")
-    keyboard.send_keys("{ESC}")
+    click("usePicture")
+    time.sleep(2)
+    click("infoBack")
     there = screen.shows(*colors)
     shot("own-group")
     return "its picture is on the screen: " + str(there)
+
+
+@step("folder with an icon")
+def _():
+    row = find(text="Folder Work", kind="Button").element_info.rectangle
+    mouse.click("left", (row.left + 40, (row.top + row.bottom) // 2))
+    time.sleep(1)
+    shot("folder")
+    click("folderPicture")
+    time.sleep(1)
+
+    icons = [w for w in screen.window().descendants(control_type="RadioButton") if "icon-" in w.element_info.automation_id]
+    box = icons[7].element_info.rectangle
+    mouse.click("left", ((box.left + box.right) // 2, (box.top + box.bottom) // 2))
+    time.sleep(1)
+    shot("folder-icon")
+    click("usePicture")
+    time.sleep(1)
+    if find_quietly("saveFolder"):
+        click("saveFolder")
+    time.sleep(2)
+    if find_quietly("closeFolder"):
+        click("closeFolder")
+    shot("folder-with-icon")
+    return f"{len(icons)} icons, see the picture"
+
+
+@step("info of a person")
+def _():
+    row = [w for w in screen.window().descendants(control_type="Button") if w.element_info.name.startswith("Bo Lindgren,")][0].element_info.rectangle
+    mouse.click("left", (row.left + 40, (row.top + row.bottom) // 2))
+    time.sleep(1.5)
+    shot("person")
+    keyboard.send_keys("{ESC}")
+    return "see the picture"
 
 
 @step("paste a picture")
