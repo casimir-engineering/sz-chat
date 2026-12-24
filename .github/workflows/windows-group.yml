@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  key: # Bo calls
+  key: # Bo calls, again
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
