@@ -1,11 +1,12 @@
-name: Carry unchanged files into a release
+name: Gather a release
 run-name: ${{ inputs.to }}
 on:
   workflow_dispatch:
     inputs:
       to: {description: Draft release, required: true}
-      from: {description: Release that has the files, required: true}
-      files: {description: "Names, separated by spaces", required: true}
+      from: {description: Release that has the unchanged files, required: true}
+      files: {description: "Unchanged files, separated by spaces", default: ""}
+      links: {description: "New files on the update server, separated by spaces", default: ""}
 permissions:
   contents: write
 jobs:
@@ -18,10 +19,12 @@ jobs:
       TO: ${{ inputs.to }}
       FROM: ${{ inputs.from }}
       FILES: ${{ inputs.files }}
+      LINKS: ${{ inputs.links }}
     steps:
       - run: |
           mkdir files && cd files
           for name in $FILES; do gh release download "$FROM" --pattern "$name" & done
+          for link in $LINKS; do curl -fsS --proto =https --retry 3 -O "$link" & done
           wait
-          test "$(ls | wc -w)" -eq "$(echo $FILES | wc -w)"
-          gh release upload "$TO" *
+          test "$(ls | wc -w)" -eq "$(echo $FILES $LINKS | wc -w)"
+          gh release upload "$TO" * --clobber
