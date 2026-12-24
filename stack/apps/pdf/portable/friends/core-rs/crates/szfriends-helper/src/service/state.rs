@@ -35,19 +35,20 @@ impl State {
             // It reaches friends over the Internet: its words say "online" where they would say only "nearby".
             capabilities.push("online".to_owned());
             #[cfg(all(feature = "online", any(target_os = "ios", target_os = "android")))]
-            capabilities.push("push.wake.v1".to_owned());
+            capabilities.extend(["push.wake.v1".to_owned(), "push.rest.v1".to_owned()]);
         }
         #[cfg(feature = "translate")]
         let translate = translate::Translate::load(&store);
         #[cfg(feature = "translate")]
         if translate.is_on() {
             capabilities.push(translate::CAPABILITY.to_owned());
+            capabilities.push(translate::voice::CAPABILITY.to_owned());
         }
         #[cfg(feature = "feedback")]
         let feedback = feedback::Feedback::load(&store);
         #[cfg(feature = "feedback")]
         if feedback.is_on() {
-            capabilities.push(feedback::CAPABILITY.to_owned());
+            capabilities.extend([feedback::CAPABILITY, feedback::CHATS].map(str::to_owned));
         }
         let fast_transfers =
             fast_setting && !(test_home && std::env::var_os(ENV_TEST_FAST_TRANSFERS).is_some_and(|v| v == "0"));

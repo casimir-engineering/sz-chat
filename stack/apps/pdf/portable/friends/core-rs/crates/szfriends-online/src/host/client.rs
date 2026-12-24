@@ -224,6 +224,14 @@ impl HostClient {
         }
     }
 
+    /// The app stood still while its connection died: no silence of the network's.
+    pub fn woke(&mut self) {
+        if self.running {
+            self.rest_answered();
+            self.restart();
+        }
+    }
+
     pub(super) fn ping_now(&mut self, answer_within: f64) {
         if let Some(socket) = &self.socket {
             socket.ping();

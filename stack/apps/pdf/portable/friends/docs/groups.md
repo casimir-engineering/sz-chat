@@ -9,7 +9,7 @@ Groups support text, explicit invitations, local history and storage receipts. T
 
 In a creator-distributed group, the creator is a participant who can read messages. Each guest sends only to the creator. The creator checks membership and the author's signature before forwarding to guests who have already joined, excluding the author. Guests need no direct relationship with each other. A late joiner receives no earlier posts. One guest declining has no effect on anyone else's membership. In a mutual group one decline closes the group for everyone.
 
-The creator's device must run to distribute posts, including ones that arrived by offline mailbox. Other members trust the creator to choose the audience and distribute messages. The creator can omit, delay or reorder posts and attest to membership of an unfamiliar author. The creator cannot forge that author's signature. Authors expose their public identity and signed profile alias to recipients. Members can copy the contents. Neither mode includes mutable membership, attachments, cross-device membership sync or a shared group key.
+The creator's device must run to distribute posts, including ones that arrived by offline mailbox. Other members trust the creator to choose the audience and distribute messages. The creator can omit, delay or reorder posts and attest to membership of an unfamiliar author. The creator cannot forge that author's signature. Authors expose their public identity and signed profile alias to recipients. Members can copy the contents. Neither mode includes mutable membership, attachments or a shared group key.
 
 ## Client contract
 
@@ -35,7 +35,7 @@ The `groups` array is sorted by latest local activity. Each row contains `group_
 
 A conversation includes those fields at its root and the following additional data.
 
-* `members` entries have `name`, `conversation_id`, `self`, `creator`, `joined` and `declined`. The local conversation ID is `you`. The creator gets the first 500 members. While `has_more_members` is true, request `group_members` with the previous `member_offset` plus the length of that page. Guests only see themselves and the creator. Mutual groups show the entire roster.
+* `members` entries have `name`, `conversation_id`, `self`, `creator`, `joined` and `declined`. The local conversation ID is `you`. In a creator-distributed group the creator also sees `needs_update` set to `true` on a member whose invitation waits because one of their devices said that its app is too old (§ Device eligibility); show "Needs to update SZ Chat first" there in place of waiting. It is left out otherwise, also when nothing is known, and it goes once they have updated or answered. The creator gets the first 500 members. While `has_more_members` is true, request `group_members` with the previous `member_offset` plus the length of that page. Guests only see themselves and the creator. Mutual groups show the entire roster.
 * `messages` entries have `message_id`, `text`, `sender`, `sender_conversation_id`, `outgoing`, `sent_at` and `state`. Messages follow local arrival order. For forwarded messages the local ID may differ across recipients. A guest sees another guest's signed alias plus an eight-digit hexadecimal label derived from their public key and group. The corresponding `member-` identifier is for display only. It cannot route a direct message. Never use an alias or short label for authentication.
 * `has_earlier` enables an older page of 50 messages. Snapshots contain at most 300 messages. Older pages slide the window back. When `has_later` is true, a new subscription returns to the newest page.
 
@@ -45,9 +45,13 @@ Incoming messages are `received`. Outgoing messages remain `queued` during distr
 
 ## Device eligibility
 
-Each participating profile needs its original device as its sole authorized device. A profile without a device chain counts as its own original device. Helpers check locally verified device records on each hop. A mutual group requires all members to qualify. In creator-distributed groups the creator checks individual guest links independently. Linking a second device can suspend that guest's delivery without disabling the rest of the group. Revoking the secondary device restores eligibility when the original again stands alone. A replacement device cannot inherit membership. One-to-one messaging and files still use the full authorized device roster.
+A person takes part with all their devices when every one of them, and every one of the others' in question, has a library that knows this: the one of SZ Chat for Android 44, for Mac 43 and for iPhone 29, or a later one. Libraries before it take only people whose original device is their sole one, and send the others nothing. A person with one device can be in a group with people of any version who have one too.
 
-Ineligible actions can return `group_single_device`. Affected group snapshots show `state` set to `unavailable`, `can_send` false and `unavailable_reason` set to `group_single_device` unless already declined. Previous history remains readable. The helper rechecks each queued copy before live transmission and mailbox upload. A peer may learn of a new link later than its owner. Recipients also verify the arriving device independently. Previously transmitted copies cannot be recalled. A refusal from any registered mailbox recipient device prevents a successful receipt.
+A device tells friends in its STATUS that all devices of its person take it (`GROUP_DEVICES`), as a digest of which they are. In a creator-distributed group the creator tells the members whether everybody does. Helpers check locally verified device records on each hop, and recipients verify the arriving device independently. A removed device reads what it has and sends nothing.
+
+Somebody with one device can invite anyone. Who cannot take part yet gets the invitation once their devices are up to date; until then the creator sees them as waiting. `needs_update` on that member says that an update is what it waits for. It is set only when it is certain: one of their current devices named an app release before Android 44 in its STATUS (`SZCHAT_RELEASE`). Apps that name none, such as the iPhone's, leave it out.
+
+Actions that are not possible for that reason return `group_needs_update`. Affected group snapshots show `state` set to `unavailable`, `can_send` false and `unavailable_reason` set to `group_needs_update` unless already declined. Previous history remains readable. The helper rechecks each queued copy before live transmission and mailbox upload. Previously transmitted copies cannot be recalled. One-to-one messaging and files do not depend on any of this.
 
 ## Distribution and recovery
 

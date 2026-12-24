@@ -71,6 +71,8 @@ struct ChatRow {
 	bool muted = false;
 	bool folder = false; // One of the person’s folders, standing for its chats.
 	bool quiet = false; // All that is unread is in muted chats.
+	QString about; // What a click on the picture opens, in the words of a screen reader.
+	std::function<void()> face; // Opens it. Without it the picture is part of the row.
 };
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c);
@@ -85,7 +87,12 @@ struct Quote {
 Quote quoted(const QJsonObject &item);
 // The words of a message in the reader’s language, if they are there.
 QString translated(const QJsonObject &item);
+// What a voice message says, once it is written down.
+QString voiceWords(const QJsonObject &item);
 QString spokenLanguage(const QString &code);
+// Tells simplified from traditional Chinese.
+QString fullLanguage(const QString &code);
+bool pictureFile(const QString &path);
 // Where the file of this message is on this Mac, if it is here.
 QString filePath(const QJsonObject &item);
 // The words of a message as a person would copy them.
@@ -104,6 +111,8 @@ struct Bubble {
 	bool original = false; // Shows what was written although there is a translation.
 	bool keyless = false; // There is no key for OpenRouter.
 	bool person = false; // The sender’s name opens their profile.
+	bool hears = false; // Voice messages can be written down.
+	QString hearing; // How that is going.
 	QString mark; // “mark_done” or “mark_open”, where that can be chosen.
 	QWidget *note = nullptr; // Below the words.
 	std::function<void(QString, QJsonObject)> action;

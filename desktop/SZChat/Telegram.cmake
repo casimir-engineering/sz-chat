@@ -41,12 +41,18 @@ foreach(pair
     call:top_bar_call hangup:calls/call_discard microphone:calls/video_mini_mute
     muted:calls/call_record_muted camera:calls/call_camera_active cameraOff:calls/call_camera_muted
     screen:calls/calls_present pinned:dialogs/dialogs_pinned mute:dialogs/dialogs_mute file:menu/file voice:chat/input_record folder:folders/folders_custom viewer:media_fullscreen_to
-    link:menu/link translate:menu/translate app:chat/input_bot_keyboard record:menu/saved_messages
+    link:menu/link translate:menu/translate app:chat/input_bot_keyboard record:menu/saved_messages play:player/player_play pause:player/player_pause delete:menu/delete
 )
     string(REPLACE ":" ";" item "${pair}")
     list(GET item 0 name)
     list(GET item 1 path)
     szchat_resource("${_td_resources}/icons/${path}@3x.png" "${name}.png")
+endforeach()
+# The icons that a folder or a group can have as its picture: those of the Android app, as white on black.
+file(GLOB _pictures CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/pictures/*.png")
+foreach(file ${_pictures})
+    get_filename_component(name "${file}" NAME_WE)
+    szchat_resource("${file}" "picture-${name}.png")
 endforeach()
 
 function(szchat_telegram target)

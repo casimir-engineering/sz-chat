@@ -26,6 +26,10 @@ Result result(bool done) {
 
 }
 
+bool kept() {
+	return true;
+}
+
 Result read(const QString &owner, QString *secret) {
 	if (owner.isEmpty() || !usable()) return Result::Closed;
 	PCREDENTIALW found = nullptr;

@@ -88,6 +88,7 @@ void ChatWindow::State::refreshList() {
 	rows->activate();
 	list->verticalScrollBar()->setValue(pos);
 	renderPeople();
+	if (info.mute) info.mute->setText(muted(info.ref) ? tr("Unmute") : tr("Mute"));
 }
 
 void ChatWindow::State::renderChats() {
@@ -115,7 +116,6 @@ void ChatWindow::State::renderChats() {
 		for (const auto &line : std::exchange(folderLines, {})) rows->addWidget(line.tile);
 	}
 	if (currentFolder.isEmpty()) {
-		renderChannels(query);
 		for (const auto value : plugin.apps) {
 			const auto app = value.toObject();
 			if (flag(app,"linked") || !str(app,"name").contains(query, Qt::CaseInsensitive)) continue;
@@ -140,12 +140,13 @@ void ChatWindow::State::renderChats() {
 		if (key.isEmpty() || (!isGroup && carrier(key))) return;
 		const auto ref = isGroup ? u"group:"_q + key : key;
 		const auto from = obj(summary, "app");
-		const auto linked = ref.startsWith(u"app:"_q);
+		const auto linked = linkedRef(ref);
+		const auto isChannel = linked && !ref.startsWith(u"app:"_q);
 		if (!app.isEmpty()) {
 			if (str(from, "id") != app) return;
 		} else if (!currentFolder.isEmpty()) {
 			if (!folderMembers.contains(ref)) return;
-		} else if (linked && query.isEmpty()) {
+		} else if (linked && !isChannel && query.isEmpty()) {
 			return; // They have their app’s tab. Searching finds them here too.
 		}
 		const auto when = summary.value(isGroup ? u"updated_at"_q : u"timestamp_ms"_q);
@@ -163,22 +164,33 @@ void ChatWindow::State::renderChats() {
 		}
 		const auto draft = drafts.value((isGroup ? u"g/"_q : u"p/"_q) + key);
 		if (!draft.text.isEmpty()) detail = tr("Draft · %1").arg(draft.text);
-		else if (!draft.paths.isEmpty()) detail = tr("Draft · %1").arg(QFileInfo(draft.paths.first()).fileName());
+		else if (!draft.paths.isEmpty()) detail = tr("Draft · %1").arg(voiceName(QFileInfo(draft.paths.first()).fileName())
+			? tr("Voice message") : QFileInfo(draft.paths.first()).fileName());
 		auto view = ChatRow{
 			(isGroup ? u"group-"_q : u"chat-"_q) + key,
 			str(summary, "title"), detail, str(summary, "time_label"),
 			obj(summary, "avatar"), linked ? RouteStatus() : routeStatus(obj(summary, "route"), obj(summary, "found")),
 			invited || flag(summary, "unread") || summary[u"unread_count"].toInt() > 0,
-			grouped == isGroup && id == key, isGroup || flag(summary, "group")
+			grouped == isGroup && id == key, isGroup || (!isChannel && flag(summary, "group"))
 		};
 		if (linked) view.count = summary[u"unread_count"].toInt();
 		if (app.isEmpty()) {
 			view.source = str(from, "source");
 			view.app = str(from, "name");
 		}
+		if (isChannel) {
+			view.source = u"!channel"_q;
+			view.app = view.title;
+			view.appOnly = true;
+		}
 		const auto pin = kept.pins.indexOf(ref);
 		view.pinned = pin >= 0;
 		view.muted = muted(ref);
+		// Who still waits for an answer has nothing to show but the request.
+		if (key != u"you" && !invited && !incoming(summary) && !key.startsWith(u"request:"_q)) {
+			view.about = isChannel ? tr("channel info") : view.group ? tr("group info") : tr("contact info");
+			view.face = [=, this] { openInfo(ref); };
+		}
 		const auto tile = rowButton(view, palette);
 		connect(tile, &QAbstractButton::clicked, this, [=, this] {
 			const auto live = row(ref);

@@ -64,10 +64,16 @@ fn page(c: &Connection, gid: &str, offset: usize) -> Result<Value> {
         let answer: i64 = r.get(2)?;
         let name =
             if key == t.me { "You".into() } else { r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "Friend".into()) };
-        Ok(json!({"name":name,"conversation_id":conv.as_deref().unwrap_or("you"),"self":key==t.me,
-            "creator":key==t.creator,"joined":answer==1,"declined":answer<0}))
+        let member = json!({"name":name,"conversation_id":conv.as_deref().unwrap_or("you"),"self":key==t.me,
+            "creator":key==t.creator,"joined":answer==1,"declined":answer<0});
+        Ok((key, answer, member))
     })? {
-        members.push(row?);
+        let (key, answer, mut member) = row?;
+        // Their invitation waits for that, not for their answer.
+        if t.owner() && answer == 0 && own::must_update(c, &t.me, &key)? {
+            member["needs_update"] = json!(true);
+        }
+        members.push(member);
     }
     let more = members.len() > 500;
     members.truncate(500);

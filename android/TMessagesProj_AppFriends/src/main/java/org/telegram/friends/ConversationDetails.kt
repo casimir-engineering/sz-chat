@@ -78,6 +78,7 @@ internal fun ConversationDetails(
     request: JSONObject?,
     ready: Boolean,
     back: () -> Unit,
+    message: () -> Unit,
     removed: () -> Unit,
     preview: (String) -> Unit,
 ) {
@@ -188,7 +189,7 @@ internal fun ConversationDetails(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = back) { Text("Message") }
+                    TextButton(onClick = message) { Text("Message") }
                     if (ready) DirectCallButton(row)
                 }
             }

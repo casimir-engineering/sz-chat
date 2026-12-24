@@ -968,7 +968,7 @@ void ChatWindow::State::runAssistantControl(const QJsonObject &action) {
 		search->selectAll();
 	} else if (id == u"drafts") {
 		if (target.startsWith(u"group:"_q)) open(target.mid(6), true, group(target.mid(6)));
-		else if (!target.isEmpty() && !target.startsWith(u"app:"_q)) open(target, false, contact(target));
+		else if (!target.isEmpty() && !linkedRef(target)) open(target, false, contact(target));
 	} else if (id == u"calls") {
 		if (target.startsWith(u"group:"_q) || target.isEmpty()) {
 			notify(tr("Choose a direct chat before starting a call."));

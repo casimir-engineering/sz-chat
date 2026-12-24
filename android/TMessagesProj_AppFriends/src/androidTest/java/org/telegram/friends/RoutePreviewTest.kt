@@ -523,8 +523,6 @@ class RoutePreviewTest : Instrumentation() {
         navigate("Send to group", "See you at the north gate!")
         check(group.draft.value.empty && group.data.getJSONArray("messages").length() == 4)
         saveScreen("group-chat")
-        navigate("Group members", "Done")
-        navigate("Done", "Send to group")
 
         val guest = GroupFixture(ownerDistributed = true)
         runOnMainSync {
@@ -544,8 +542,6 @@ class RoutePreviewTest : Instrumentation() {
         check(guest.draft.value.empty)
         check(groupBubbles(guest.data).first().getJSONObject("status").string("label") == "Accepted by creator")
         saveScreen("group-owner-chat")
-        navigate("Group details", "Done")
-        navigate("Done", "Send to group")
 
         val contacts = List(1200) { i ->
             JSONObject().put("conversation_id", "test-$i").put("title", "Friend ${i + 1}").put("drop_label", "Send")

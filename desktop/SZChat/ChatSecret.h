@@ -8,6 +8,8 @@ namespace ChatSecret {
 
 enum class Result { Done, Missing, Closed };
 
+// Whether this app has such a store at all.
+[[nodiscard]] bool kept();
 [[nodiscard]] Result read(const QString &owner, QString *secret);
 [[nodiscard]] Result write(const QString &owner, const QString &secret);
 [[nodiscard]] Result forget(const QString &owner);

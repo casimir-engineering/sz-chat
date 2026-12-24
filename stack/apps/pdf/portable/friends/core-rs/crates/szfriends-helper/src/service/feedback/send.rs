@@ -71,11 +71,15 @@ pub(super) fn content(req: &Value, version: &str) -> Result<Value> {
     if text.chars().count() > TEXT_MAX || (text.is_empty() && req["image_path"].is_null()) {
         return Err(field("text"));
     }
+    Ok(stamped(text, version, &req["build"]))
+}
+
+pub(super) fn stamped(text: &str, version: &str, build: &Value) -> Value {
     let mut id = [0u8; 16];
     szfriends_crypto::random_bytes(&mut id);
-    Ok(json!({"v":1,"id":hex(&id),"sent_at_ms":now_ms(),"text":clean(text, true),
-        "app":{"platform":platform(),"version":short(&json!(version)),"build":short(&req["build"])},
-        "system":"","device":"","screen":"","language":""}))
+    json!({"v":1,"id":hex(&id),"sent_at_ms":now_ms(),"text":clean(text, true),
+        "app":{"platform":platform(),"version":short(&json!(version)),"build":short(build)},
+        "system":"","device":"","screen":"","language":""})
 }
 
 /// Seals JSON and picture bytes; `None` when they are too large.
@@ -156,15 +160,19 @@ impl State {
         self.feedback.queue.sealing -= 1;
         let queued = sealed.and_then(|id| {
             let added = self.store.connection().execute("INSERT INTO feedback_out(id) VALUES(?1)", [&id]);
-            added.map_err(|_| {
+            added.map(|_| id.clone()).map_err(|_| {
                 remove(&path(&self.store, &id));
                 error("internal")
             })
         });
         match queued {
-            Ok(_) => {
+            Ok(id) => {
                 if let Some(picture) = picture {
                     remove(&picture);
+                }
+                // In the channel itself, if the person reads it, this one is their own.
+                if szfriends_core::store::linked::note_own_feedback(self.store.connection(), &id).unwrap_or(false) {
+                    self.schedule_sync_capture();
                 }
                 self.feedback.queue.waiting += 1;
                 self.feedback_changed();

@@ -1,7 +1,7 @@
 //! Pictures (`avatars/`): set_picture's rules and words (`SZFriendsPictureIntent.m`, `SZFriendsPictureErrors.m`), a
 //! friend's picture from their PROFILE, and the content-addressed `<state>/pictures/<sha256>.jpg` both are kept as.
 //! Animals work everywhere. Photos are decoded and re-encoded by ImageIO on macOS (szfriends-helper-sys's media.m);
-//! Android checks and re-encodes 256 × 256 JPEG avatars. Other targets fall back to initials.
+//! Android, iOS and Windows check and re-encode 256 × 256 JPEG avatars. Other targets fall back to initials.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ enum Failure {
     /// Encoding or writing failed: the catalog's general words for `internal`.
     Internal,
     /// A photo where this helper has no way to decode one yet.
-    #[cfg_attr(any(target_os = "macos", target_os = "android", target_os = "ios"), allow(dead_code))]
+    #[cfg_attr(any(target_os = "macos", target_os = "android", target_os = "ios", windows), allow(dead_code))]
     Unavailable,
 }
 
@@ -243,7 +243,7 @@ fn normalized_own(bytes: &[u8], crop: Option<(f64, f64, f64)>) -> Result<Vec<u8>
 /// Android's picker already crops and rotates locally. Treat its JPEG just
 /// like an incoming avatar. Reject large or progressive frames before pixel
 /// allocation, and re-encode from pixels so no source metadata survives.
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", windows, test))]
 fn mobile_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
     use jpeg_encoder::{ColorType, Encoder};
@@ -357,9 +357,9 @@ mod android_picture_tests {
 fn normalized_received(jpeg: &[u8]) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     return szfriends_helper_sys::macos::media::received_picture(jpeg).ok();
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", windows))]
     return mobile_jpeg(jpeg);
-    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios", windows)))]
     {
         let _ = jpeg;
         None
@@ -454,7 +454,7 @@ impl State {
                 let jpeg = normalized_own(&bytes, crop)?;
                 store_jpeg(&jpeg, &self.picture_directory()).ok_or(Failure::Internal)
             }
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            #[cfg(any(target_os = "android", target_os = "ios", windows))]
             Choice::Image(bytes, crop) => {
                 // Never silently publish pixels outside the user's chosen crop.
                 if crop.is_some_and(|rect| rect != (0.0, 0.0, 256.0)) {
@@ -463,7 +463,7 @@ impl State {
                 let jpeg = mobile_jpeg(&bytes).ok_or(Failure::Unreadable)?;
                 store_jpeg(&jpeg, &self.picture_directory()).ok_or(Failure::Internal)
             }
-            #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
+            #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios", windows)))]
             Choice::Image(..) => Err(Failure::Unavailable),
         }
     }

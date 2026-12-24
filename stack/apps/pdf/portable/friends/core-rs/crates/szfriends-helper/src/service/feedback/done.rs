@@ -1,7 +1,8 @@
 //! Marks: a member says that an item is done, with a few words or none, or open again. A mark is a post that quotes the
 //! item ([`post`]), so only somebody who holds the channel's key can make one. The one the relay numbered last counts;
 //! one written here and still on its way counts before that. Apps from before show it as the post it is.
-use super::post::FAILED;
+use super::change::Was;
+use super::post::{Draft, FAILED};
 use super::reader::Content;
 use super::*;
 use rusqlite::Row;
@@ -64,11 +65,22 @@ pub(super) struct Counting {
     sending: bool,
 }
 
-/// By the item they are about.
-pub(super) type Marks = HashMap<String, Counting>;
+pub(super) struct Marks {
+    /// By the item they are about, in its version of now.
+    by: HashMap<String, Counting>,
+    pub was: Was,
+}
+
+impl Marks {
+    /// The one that counts for `id`, any version's.
+    pub fn of(&self, id: &str) -> Option<&Counting> {
+        self.by.get(self.was.now(id))
+    }
+}
 
 impl State {
     pub(super) fn channel_marks(&self, channel: &str) -> Result<Marks> {
+        let was = Was::load(self.store.connection(), channel)?;
         // Own ones on their way come after all that the relay has numbered.
         let sql = "SELECT about,id,done,text,info,received,0,n AS place FROM feedback_items
             WHERE channel=?1 AND state=1 AND done IS NOT NULL
@@ -80,14 +92,17 @@ impl State {
             let (id, done, words, at, sending) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(5)?, r.get(6)?);
             Ok((r.get(0)?, Counting { id, done, words, post: info["post"].clone(), at, sending }))
         };
-        let marks = read.query_map(params![channel, FAILED], row).map_err(internal)?;
-        let marks = marks.collect::<rusqlite::Result<_>>().map_err(internal);
-        marks
+        let mut by = HashMap::new();
+        for mark in read.query_map(params![channel, FAILED], row).map_err(internal)? {
+            let (about, mark): (String, Counting) = mark.map_err(internal)?;
+            by.insert(was.now(&about).to_owned(), mark);
+        }
+        Ok(Marks { by, was })
     }
 
     /// What the item says about being done; `None` while it is open.
     pub(super) fn channel_done_of(&self, marks: &Marks, id: &str) -> Option<Value> {
-        let mark = marks.get(id).filter(|m| m.done)?;
+        let mark = marks.of(id).filter(|m| m.done)?;
         Some(json!({"text":mark.words,"author":self.channel_author(&mark.post, mark.at),"timestamp_ms":mark.at,
             "sending":mark.sending}))
     }
@@ -98,6 +113,8 @@ impl State {
             let at = self.channel_at(req)?;
             let channel = &self.feedback.channels[at].id;
             let item = req["item"].as_str().ok_or_else(|| field("item"))?;
+            let marks = self.channel_marks(channel)?;
+            let item = marks.was.now(item);
             let done = req["done"].as_bool().ok_or_else(|| field("done"))?;
             let words = match &req["text"] {
                 Value::Null => String::new(),
@@ -107,14 +124,13 @@ impl State {
                 return Err(field("text"));
             }
             let sql = "SELECT done IS NOT NULL FROM feedback_items WHERE channel=?1 AND id=?2 AND state=1
-                UNION ALL SELECT done IS NOT NULL FROM feedback_posts WHERE channel=?1 AND id=?2 LIMIT 1";
+                UNION ALL SELECT done IS NOT NULL FROM feedback_posts WHERE channel=?1 AND id=?2 AND state<>3 LIMIT 1";
             let row = self.store.connection().query_row(sql, [&channel[..], item], |r| r.get::<_, bool>(0));
             if row.optional().map_err(internal)?.ok_or_else(|| error("not_found"))? {
                 // A mark cannot be marked.
                 return Err(field("item"));
             }
-            let marks = self.channel_marks(channel)?;
-            let now = marks.get(item).filter(|m| m.done);
+            let now = marks.of(item).filter(|m| m.done);
             if now.is_some() == done && now.is_none_or(|m| words.is_empty() || m.words == words) {
                 return Ok(None);
             }
@@ -124,7 +140,13 @@ impl State {
             Ok(Some((at, content)))
         };
         match read() {
-            Ok(Some((at, content))) => self.channel_write(at, content, None, reply),
+            Ok(Some((at, content))) => {
+                self.channel_write(
+                    at,
+                    Draft { content, picture: None, ours: true, signed: true, edit: None },
+                    post::answer(reply),
+                );
+            }
             Ok(None) => reply.ok(json!({})),
             Err(e) => reply.error(e.code, None, Value::Object(e.details)),
         }

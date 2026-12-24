@@ -73,6 +73,9 @@ pub struct Subscription {
     /// How many history items a conversation shows (Show earlier messages adds a page).
     pub limit: usize,
     pub highlight: Option<String>,
+    /// Only what is not done yet (a channel's).
+    #[cfg(feature = "feedback")]
+    pub open: bool,
     pub rev: u64,
     pub last: Option<Value>,
 }
@@ -80,7 +83,17 @@ pub struct Subscription {
 impl Subscription {
     pub fn new(view: ViewKind, conversation_id: Option<String>) -> Self {
         let limit = if view == ViewKind::ConversationPreview { 60 } else { PAGE };
-        Self { view, conversation_id, query: String::new(), limit, highlight: None, rev: 0, last: None }
+        Self {
+            view,
+            conversation_id,
+            query: String::new(),
+            limit,
+            highlight: None,
+            #[cfg(feature = "feedback")]
+            open: false,
+            rev: 0,
+            last: None,
+        }
     }
 }
 
@@ -143,6 +156,10 @@ impl State {
         if subscription.conversation_id.as_deref().is_some_and(chats::is_linked) {
             let elsewhere = Self::waiting_elsewhere(world, None);
             return chats::view(self, builder, subscription, elsewhere, world.now);
+        }
+        #[cfg(feature = "feedback")]
+        if let Some(channel) = subscription.conversation_id.as_deref().and_then(super::feedback::channel_of) {
+            return self.channel_view(builder, subscription, channel, Self::waiting_elsewhere(world, None), world.now);
         }
         let person = || {
             let id = subscription.conversation_id.as_deref()?;
@@ -215,15 +232,24 @@ impl State {
             #[cfg(feature = "feedback")]
             if client.audience.has(super::feedback::CAPABILITY) && self.feedback.is_on() {
                 data["feedback_revision"] = json!(self.feedback.revision());
+                if client.audience.has(super::feedback::CHATS) && !self.removed_computer() {
+                    self.channels_listed(&builder, &subscription.query, &mut data, world.now);
+                }
             }
         }
         #[cfg(feature = "translate")]
         if let Some(chat) = subscription.conversation_id.as_deref().filter(|_| {
-            matches!(subscription.view, ViewKind::Conversation | ViewKind::GroupConversation)
-                && client.is_chat_app()
-                && client.audience.has(super::translate::CAPABILITY)
+            matches!(
+                subscription.view,
+                ViewKind::Conversation | ViewKind::ConversationPreview | ViewKind::GroupConversation
+            ) && client.is_chat_app()
         }) {
-            self.translate_shown(chat, &mut data);
+            if client.audience.has(super::translate::voice::CAPABILITY) {
+                self.voice_shown(chat, &mut data);
+            }
+            if client.audience.has(super::translate::CAPABILITY) {
+                self.translate_shown(chat, &mut data);
+            }
         }
         if self.devices.missing_seen.take() {
             self.schedule_sync_capture(); // a file moved or deleted here: our other devices hear it is gone

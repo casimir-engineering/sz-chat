@@ -82,9 +82,12 @@ internal fun canDeleteHere(item: JSONObject) = item.string("kind") in setOf("mes
 /** The words of a message, as they can be copied. */
 internal fun copyText(item: JSONObject): String = when (item.string("kind")) {
     "message" -> splitReply(item.string("text"))?.body ?: item.string("text")
-    "transfer" -> item.string("caption")
+    "transfer" -> item.string("caption").ifEmpty { voiceWords(item) }
     else -> ""
 }
+
+/** The text of a voice message, once it was asked for. */
+internal fun voiceWords(item: JSONObject) = item.optJSONObject("transcript")?.string("text").orEmpty()
 
 private val inline = setOf("accept_offer", "retry_item", "open", "open_file")
 private val destructive = setOf("decline_offer", "cancel_transfer", "cancel_message", "recall_message")

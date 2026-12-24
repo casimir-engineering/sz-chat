@@ -489,6 +489,7 @@ impl State {
         }
         let people = self.store.people_by_latest_interaction().unwrap_or_default();
         let mut wanted: Vec<[u8; 32]> = Vec::new();
+        let groups = self.groups_to_tell();
         let waiting = people
             .iter()
             .filter(|p| p.relation == Relation::Friend)
@@ -504,6 +505,7 @@ impl State {
             .filter(|p| {
                 (self.has_deliverable(p) && !self.left_to_mailbox(p))
                     || !self.store.unfinished_incoming_transfers(&p.conversation_id).unwrap_or_default().is_empty()
+                    || groups.is_some_and(|mine| !self.store.group_devices_told(&p.conversation_id, &mine))
             });
         for person in waiting {
             wanted.extend(person.identity_key);

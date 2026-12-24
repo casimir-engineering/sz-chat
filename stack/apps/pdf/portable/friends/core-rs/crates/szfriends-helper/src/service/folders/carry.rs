@@ -59,6 +59,9 @@ fn chat_name(conn: &Connection, id: &str) -> Result<Option<String>> {
     if let Some(gid) = id.strip_prefix("group:") {
         return Ok(Some(format!("g{gid}")));
     }
+    if let Some(channel) = id.strip_prefix(CHANNEL) {
+        return Ok(Some(format!("c{channel}"))); // made from what every device of the person has of it
+    }
     if let Some((app, thread)) = id.strip_prefix(super::super::plugins::REF).and_then(|rest| rest.split_once(':')) {
         return Ok(app_name(conn, app)?.map(|name| format!("l{}", digest(&[name.as_bytes(), thread.as_bytes()]))));
     }
@@ -80,6 +83,7 @@ fn chats_here(conn: &Connection) -> Result<BTreeMap<String, String>> {
     };
     read("SELECT conversation_id FROM friends WHERE identity_pk IS NOT NULL").map_err(internal)?;
     let _ = read("SELECT 'group:'||gid FROM group_threads");
+    let _ = read("SELECT 'channel:'||id FROM feedback_channels");
     for id in ids {
         if let Some(name) = chat_name(conn, &id)? {
             here.insert(name, id);

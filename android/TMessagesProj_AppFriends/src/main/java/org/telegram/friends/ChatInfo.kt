@@ -50,7 +50,7 @@ internal class ChatMembers(private val id: String) {
 
 /** The page behind the title of a chat or group from a linked app. */
 @Composable
-internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> Unit, deleted: () -> Unit) {
+internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> Unit, message: () -> Unit, deleted: () -> Unit) {
     var view by remember(id) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(id, ready) {
         if (ready) try { watchChat(id, null) { _, data -> view = data } }
@@ -104,7 +104,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                     else PersonPicture(profile.facts?.optJSONObject("avatar") ?: face.optJSONObject("avatar"), title, 132.dp)
                     Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                     if (group && count > 0) Text(peopleLabel(count).asLabel(), color = colors.onSurfaceVariant, fontSize = 14.sp)
-                    TextButton(onClick = back) { Text("Message") }
+                    TextButton(onClick = message) { Text("Message") }
                 }
             }
             item {

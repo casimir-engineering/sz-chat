@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [44, 43];
+const SZCHAT_RELEASE: [u32; 2] = [48, 45];
 
 impl State {
     /// The STATUS each session brought since the last pass; the newest by `seq` is kept per session.
@@ -52,12 +52,30 @@ impl State {
         let sessions = &self.sessions.map;
         self.routes.received.retain(|id, _| sessions.contains_key(id));
         self.routes.sent.retain(|id, _| sessions.contains_key(id));
+        if update_changed {
+            self.learn_releases();
+        }
         if update_changed && self.clients.values().any(|c| c.audience.has("szchat.updates")) {
             self.changed();
         }
         if arrived {
             self.routes.events += 1;
             self.schedule_group_devices(); // who takes part in groups with several devices (groups.rs)
+        }
+    }
+
+    /// Which release friends' devices are of: whom an invitation to a group cannot reach before they update.
+    fn learn_releases(&mut self) {
+        let said = |id: &u64| {
+            let device = *self.sessions.map.get(id)?.channel.remote_identity()?;
+            let [android, _] = self.routes.received.get(id)?.szchat_release?;
+            Some((device, android)).filter(|_| !self.is_own_device(&device))
+        };
+        let all: Vec<([u8; 32], u32)> = self.status_sessions().iter().filter_map(said).collect();
+        for (device, android) in all {
+            if self.store.friend_release(&device, android).unwrap_or(false) {
+                self.changed();
+            }
         }
     }
 
@@ -69,6 +87,20 @@ impl State {
             Some((session.conversation.clone()?, status.group_devices?)).filter(|_| !self.is_own_device(device))
         };
         self.routes.received.iter().filter_map(said).collect()
+    }
+
+    /// Friends whose device answered in a session in which this one said its own devices: they need not be asked for
+    /// again ([`crate::service::State::groups_to_tell`]).
+    pub(in crate::service) fn note_group_devices_told(&mut self) {
+        let Some(mine) = self.store.group_devices() else { return };
+        let told = |id: &u64| {
+            let session = self.sessions.map.get(id)?;
+            let sent = self.routes.sent.get(id)?.facts.group_devices == Some(mine);
+            session.conversation.clone().filter(|_| sent && self.routes.received.contains_key(id))
+        };
+        for conversation in self.status_sessions().iter().filter_map(told).collect::<Vec<_>>() {
+            let _ = self.store.note_group_devices_told(&conversation, &mine);
+        }
     }
 
     /// Friends protocol 3: the iroh endpoint a device said it has, in a session that authenticated it, goes to the

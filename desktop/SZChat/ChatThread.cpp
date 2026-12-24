@@ -9,8 +9,18 @@
 
 using namespace ChatUi;
 
+// Still on its way, or it didn’t get there.
+static bool unsent(const QJsonObject &item) {
+	const auto offers = item[u"actions"].toArray();
+	return std::any_of(offers.begin(), offers.end(), [](const QJsonValue &offer) {
+		const auto action = offer[u"action"].toString();
+		return action == u"retry_item" || action == u"cancel_message" || action == u"cancel_transfer";
+	});
+}
+
 void ChatWindow::State::closeConversation() {
 	stopVoice(true);
+	VoicePlayer::get().stop();
 	closeSearch();
 	stop(jump.token);
 	jump = {};
@@ -37,6 +47,7 @@ void ChatWindow::State::open(
 		const QJsonObject &summary) {
 	if (!online || key.isEmpty()) return;
 	if (key == id && groupMode == grouped && !conversation.isEmpty()) {
+		pages->setCurrentWidget(thread);
 		composer->setFocus();
 		return;
 	}
@@ -54,7 +65,10 @@ void ChatWindow::State::showThread(
 		bool groupMode,
 		const QJsonObject &summary) {
 	stopVoice(true);
-	leaveChannel();
+	VoicePlayer::get().stop();
+	channel.open = false;
+	channel.filter->setChecked(false);
+	channel.filter->hide();
 	highlighted.clear();
 	latest->hide();
 	findButton->hide();
@@ -73,11 +87,12 @@ void ChatWindow::State::showThread(
 	title->setText(str(summary, "title"));
 	subtitle->setObjectName(u"headerRoutes"_q);
 	subtitle->setRoutes(grouped ? RouteStatus{} : routeStatus(obj(summary, "route"), obj(summary, "found")));
-	subtitle->setText(grouped || flag(summary, "group") ? tr("Group") : linkedChat() ? QString() : route(summary));
+	subtitle->setText(channelChat() ? QString() : grouped || flag(summary, "group") ? tr("Group") : linkedChat() ? QString() : route(summary));
 	subtitle->setVisible(!subtitle->text().isEmpty());
 	avatar->setPerson(obj(summary, "avatar"), title->text());
 	const auto from = obj(summary, "app");
-	avatar->setApp(str(from, "source"), str(from, "name"));
+	if (channelChat()) avatar->setApp(u"!channel"_q, title->text(), true);
+	else avatar->setApp(str(from, "source"), str(from, "name"));
 	avatar->setToolTip(str(from, "name").toHtmlEscaped());
 	members->setVisible(grouped);
 	filling = true;
@@ -123,6 +138,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		avatar->setApp(str(from, "source"), str(from, "name"));
 		avatar->setToolTip(str(from, "name").toHtmlEscaped());
 	}
+	if (channelChat()) avatar->setApp(u"!channel"_q, title->text(), true);
+	channel.filter->setVisible(flag(channelRow(), "can_mark"));
 	members->setVisible(can("members") && (grouped || flag(conversation, "group")));
 	const auto about = grouped ? tr("Group details") : tr("Members");
 	members->setToolTip(about);
@@ -218,16 +235,22 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			const auto handle = itemKey(item);
 			auto options = Bubble();
 			options.limit = limit;
-			options.reply = composerBar->isVisible() && can("quote");
+			options.reply = composerBar->isVisible() && can("quote") && !(channelChat() && unsent(item));
 			options.forward = options.select = !handle.isEmpty();
 			options.info = supportsMesh && !linkedChat() && !handle.isEmpty();
 			options.remove = linkedChat();
 			options.react = can("react");
-			options.person = !choosing && !senderKey(item).isEmpty();
+			options.person = !choosing && !channelChat() && !senderKey(item).isEmpty();
+			if (channelChat()) {
+				if (!unsent(item)) options.mark = channelMark(item);
+				options.note = channelNote(item);
+			}
 			options.picking = choosing;
 			options.original = translation.original.contains(handle);
 			options.keyless = str(obj(conversation, "translate"), "engine") == u"openrouter" && translationKey().isEmpty();
 			options.picked = picked.keys.contains(handle);
+			options.hears = voiceText.supported && !grouped && !linkedChat();
+			options.hearing = voiceText.stages.value(handle);
 			options.action = [=, this](QString command, QJsonObject offer) {
 				if (chatToken == active) onMessageAction(item, command, offer);
 			};
@@ -241,7 +264,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			messages->addWidget(row);
 		}
 		if (!grouped && data.isEmpty()) {
-			messages->addWidget(label(tr("Start the conversation"), u"day"_q),
+			messages->addWidget(label(!channelChat() ? tr("Start the conversation") : flag(channelRow(), "loading") ? tr("Loading…")
+				: channel.open ? tr("Everything is done") : tr("No messages yet"), u"day"_q),
 				0, Qt::AlignCenter);
 		}
 	}
@@ -279,6 +303,7 @@ void ChatWindow::State::onMessageAction(
 		const QJsonObject &offer) {
 	const auto handle = itemKey(item);
 	if (command == u"messageInfo") return messageInfo(item);
+	if (command == u"mark_done" || command == u"mark_open") return markInChannel(item);
 	if (command == u"person") return showPerson(senderKey(item));
 	if (command == u"reply") return startReply(item);
 	if (command == u"copy") return copyItems({ handle });
@@ -286,6 +311,11 @@ void ChatWindow::State::onMessageAction(
 		QApplication::clipboard()->setText(translated(item));
 		return;
 	}
+	if (command == u"copy_voice_text") {
+		QApplication::clipboard()->setText(voiceWords(item));
+		return;
+	}
+	if (command.startsWith(u"voice_")) return voiceTextAction(item, command);
 	if (command == u"switch_translation") {
 		if (!translation.original.remove(handle)) translation.original.insert(handle);
 		return refreshThread();

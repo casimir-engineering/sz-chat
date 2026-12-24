@@ -123,8 +123,15 @@ fn person(id: &str, name: &str, path: &Option<String>, can_send: bool) -> Person
     }
 }
 
-fn app(app: &LinkedApp) -> Value {
-    json!({"id": app.id, "name": app.name, "source": app.source, "icon": app.icon})
+/// `None`: the chat belongs to no app.
+fn app(app: &LinkedApp) -> Option<Value> {
+    (!app.id.is_empty()).then(|| json!({"id": app.id, "name": app.name, "source": app.source, "icon": app.icon}))
+}
+fn with_app(mut shown: Value, of: &LinkedApp) -> Value {
+    if let Some(app) = app(of) {
+        shown["app"] = app;
+    }
+    shown
 }
 
 impl SnapshotBuilder {
@@ -153,6 +160,10 @@ impl SnapshotBuilder {
             true => self.strings.text("linked.recalled.out"),
             false => self.strings.text_with("linked.recalled.in", &[("first", first)]),
         }
+    }
+    /// Who wrote it gave no name and no Friends ID.
+    pub fn linked_no_name(&self) -> String {
+        self.strings.text("linked.no_name")
     }
     pub fn linked_recall_label(&self) -> String {
         self.strings.text("linked.recall")
@@ -266,7 +277,7 @@ impl SnapshotBuilder {
                     text: text.to_owned(),
                     match_ranges,
                 };
-                Some(json!({
+                Some(with_app(json!({
                     "conversation_id": hit.chat.id,
                     "message_id": hit.item_id,
                     "conversation_title": hit.chat.title,
@@ -275,8 +286,7 @@ impl SnapshotBuilder {
                     "time_label": s.time_label(facts.sent_at, now),
                     "timestamp_ms": hit.at,
                     "excerpt": self.excerpt(&facts),
-                    "app": app(&hit.chat.app),
-                }))
+                }), &hit.chat.app))
             })
             .collect();
         let empty = results.is_empty().then(|| s.text("search.empty"));
@@ -316,7 +326,7 @@ impl SnapshotBuilder {
             spoken.push(s.text("list.spoken.unread"));
         }
         let takes = chat.can_send && chat.features.iter().any(|f| f == "photo" || f == "file") && self.rows_take_files();
-        json!({
+        with_app(json!({
             "conversation_id": chat.id,
             "avatar": self.avatar_for_picture(&picture(&chat.picture), &chat.id, &chat.title),
             "title": chat.title,
@@ -339,8 +349,7 @@ impl SnapshotBuilder {
             "can_send": chat.can_send,
             "muted": chat.muted,
             "mentioned": chat.mentioned,
-            "app": app(&chat.app),
-        })
+        }), &chat.app)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -417,8 +426,7 @@ impl SnapshotBuilder {
         data["member_count"] = json!(chat.member_count);
         data["muted"] = json!(chat.muted);
         data["features"] = json!(chat.features);
-        data["app"] = app(&chat.app);
-        data
+        with_app(data, &chat.app)
     }
 
     pub fn linked_request_row(&self, request: &LinkedRequest, now: f64) -> Value {
@@ -481,7 +489,7 @@ impl SnapshotBuilder {
         data["header"]["subtitle"] = Value::Null;
         data["composer"]["visible"] = json!(false);
         data["composer"]["note"] = Value::Null;
-        data["app"] = app(&request.app);
+        data["app"] = json!(app(&request.app));
         data["open_conversation_id"] = json!(request.opened);
         data["request"] = json!({
             "direction": "incoming",

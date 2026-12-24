@@ -6,6 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -42,7 +44,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
     groups: GroupFeed?, plugins: PluginStore, channels: ChannelStore, openChannel: (String) -> Unit,
     newGroup: () -> Unit, openGroup: (String, String?) -> Unit,
-    openConnection: (String) -> Unit = {}, over: String?, active: Boolean, open: (String, String?) -> Unit) {
+    openConnection: (String) -> Unit = {}, info: (String) -> Unit = {}, over: String?, active: Boolean, open: (String, String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val data = snapshot.takeIf { ready }
@@ -326,13 +328,19 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                         LazyColumn(Modifier.fillMaxSize(), rememberChatList(keys), PaddingValues(bottom = 90.dp)) {
                         items(listed, key = ::listKey) { row ->
                             if (row.string("kind") == "folder") {
-                                DialogRow(row, Modifier.animateItem()) { if (localIds.isEmpty()) store.tab = row.string("folder_id") }
+                                DialogRow(row, Modifier.animateItem(), face = if (localIds.isEmpty()) ({ info("folder:" + row.string("folder_id")) }) else null) {
+                                    if (localIds.isEmpty()) store.tab = row.string("folder_id")
+                                }
                                 return@items
                             }
                             val id = row.string("conversation_id")
                             DialogRow(row, pinned = id in index.pins, marked = id in index.reminders,
                                 draft = index.drafts[id], modifier = Modifier.animateItem(),
                                 checked = id in localIds, badge = app == null,
+                                // A request has nothing to show but itself. While chats are being selected, the picture selects too.
+                                face = if (localIds.isNotEmpty() || incomingRequest(row)) null else ({
+                                    info(if (row.string("kind") == "channel") "channel:" + row.string("channel_id") else chatRef(row))
+                                }),
                                 options = if (incomingRequest(row) || row.string("kind") == "channel") null else ({ picked = localIds.toggleChat(id) })) {
                                     when {
                                         localIds.isNotEmpty() -> if (!incomingRequest(row) && row.string("kind") != "channel") picked = localIds.toggleChat(id)
@@ -373,7 +381,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                                 ?.firstOrNull { isAppRef(it.string("conversation_id")) && it.string("conversation_id") == hit.string("conversation_id") }
                                 ?.let { row.put("app", it.optJSONObject("app")).put("group", it.optBoolean("group")) }
                             if (group.isNotEmpty()) row.put("kind", "group")
-                            DialogRow(row) {
+                            DialogRow(row, face = { info(if (group.isNotEmpty()) "group:$group" else hit.string("conversation_id")) }) {
                                 if (group.isNotEmpty()) openGroup(group, hit.string("message_id"))
                                 else open(hit.string("conversation_id"), hit.string("message_id"))
                             }
@@ -446,6 +454,14 @@ private class ListPlace(private val list: LazyListState, private var before: Lis
 private fun listKey(row: JSONObject) =
     if (row.string("kind") == "folder") "folder/${row.string("folder_id")}" else row.string("conversation_id")
 
+/** What a tap on the picture opens, for screen readers. */
+private fun faceLabel(row: JSONObject) = "${row.string("title")}, " + when {
+    row.string("kind") == "folder" -> "folder settings"
+    row.string("kind") == "channel" -> "channel info"
+    row.string("kind") == "group" || row.optBoolean("group") -> "group info"
+    else -> "contact info"
+}
+
 /** A folder in the list: its name, the newest message in it and what is unread. */
 private fun folderRow(folder: ChatFolder, chats: List<JSONObject>, index: ChatIndex): JSONObject {
     val inside = chats.filter { !incomingRequest(it) && runCatching { chatRef(it) in folder.chats }.getOrDefault(false) }
@@ -481,7 +497,8 @@ private fun ChatOption(icon: Int, label: String, action: () -> Unit) {
 
 @Composable
 internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: Boolean = false, marked: Boolean = false,
-    draft: Draft? = null, checked: Boolean = false, options: (() -> Unit)? = null, badge: Boolean = true, open: () -> Unit) {
+    draft: Draft? = null, checked: Boolean = false, options: (() -> Unit)? = null, badge: Boolean = true,
+    face: (() -> Unit)? = null, open: () -> Unit) {
     val tint = MaterialTheme.colorScheme.primary
     val interaction = if (options == null) Modifier.clickable(onClick = open) else
         Modifier.combinedClickable(onClick = open, onLongClick = options, onLongClickLabel = "Select chat")
@@ -491,9 +508,16 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
         verticalAlignment = Alignment.CenterVertically) {
         if (checked) Box(Modifier.size(54.dp).background(tint, CircleShape), Alignment.Center) {
             Icon(painterResource(R.drawable.msg_check_s), "Selected", Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onPrimary)
-        } else if (row.string("kind") == "folder") FolderPicture(row.string("picture"), 54.dp)
-        else if (row.string("kind") == "channel") ChannelAvatar(54.dp)
-        else ChatAvatar(row, 54.dp, badge)
+        } else Box(if (face == null) Modifier else Modifier.clip(CircleShape).combinedClickable(role = Role.Button, onClick = face,
+            onLongClick = options, onLongClickLabel = if (options == null) null else "Select chat").semantics { contentDescription = faceLabel(row) }) {
+            Box(if (face == null) Modifier else Modifier.clearAndSetSemantics { }) {
+                when (row.string("kind")) {
+                    "folder" -> FolderPicture(row.string("picture"), 54.dp)
+                    "channel" -> ChannelAvatar(54.dp)
+                    else -> ChatAvatar(row, 54.dp, badge)
+                }
+            }
+        }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(row.string("title"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)

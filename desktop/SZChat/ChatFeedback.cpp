@@ -2,9 +2,10 @@
 #include "ChatCallPanel.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QLocale>
 #include <QtCore/QSettings>
-#include <QtCore/QTemporaryFile>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QApplication>
@@ -180,17 +181,15 @@ void ChatWindow::State::showFeedbackButtons() {
 	for (const auto &button : std::as_const(feedback.buttons)) button->setVisible(shown);
 }
 
-// The helper takes the file from here and deletes it.
-QString ChatWindow::State::storedPicture(const QImage &image) {
+bool ChatWindow::State::storePicture(const QImage &image, const QString &path) {
 	const auto bytes = encoded(image);
-	auto file = QTemporaryFile(QDir::tempPath() + u"/szchat-feedback-XXXXXX.jpg"_q);
-	if (bytes.isEmpty() || !file.open() || file.write(bytes) != bytes.size() || !file.flush()) return {};
-	file.setAutoRemove(false);
-	return file.fileName();
+	auto file = QFile(path);
+	return !bytes.isEmpty() && file.open(QIODevice::WriteOnly)
+		&& file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) && file.write(bytes) == bytes.size() && file.flush();
 }
 
 bool ChatWindow::State::eventFilter(QObject *object, QEvent *event) {
-	if ((object == thread || object == channel.page) && (event->type() == QEvent::DragEnter || event->type() == QEvent::Drop)) {
+	if (object == thread && (event->type() == QEvent::DragEnter || event->type() == QEvent::Drop)) {
 		const auto drop = static_cast<QDropEvent*>(event);
 		const auto taken = takeFiles(drop->mimeData(), event->type() == QEvent::Drop);
 		if (taken) drop->acceptProposedAction();
@@ -270,11 +269,11 @@ QString ChatWindow::State::screenName() const {
 	auto result = QString();
 	if (!currentCall.isEmpty() && !compact) result = u"Call"_q;
 	else if (sidebar->currentIndex()) result = u"Search"_q;
-	else if (pages->currentWidget() == thread) result = grouped || flag(conversation, "group") ? u"Group chat"_q : u"Chat"_q;
-	else if (pages->currentWidget() == channel.page) result = u"Channel"_q;
+	else if (pages->currentWidget() == thread) result = channelChat() ? u"Channel"_q : grouped || flag(conversation, "group") ? u"Group chat"_q : u"Chat"_q;
 	else if (pages->currentWidget() == profilePage) result = u"My profile"_q;
 	else if (pages->currentWidget() == assistantPage) result = u"Assistant"_q;
 	else if (pages->currentWidget() == adding.page) result = u"Add friends"_q;
+	else if (pages->currentWidget() == info.page) result = info.ref.startsWith(u"channel:"_q) ? u"Channel info"_q : u"Group info"_q;
 	else result = u"Chats"_q;
 	// A preview has a file’s name as its title, and a question has none.
 	const auto front = QApplication::activeModalWidget();
@@ -386,8 +385,9 @@ void ChatWindow::State::giveFeedback() {
 		addDevice(fields);
 		auto path = QString();
 		if (include->isChecked()) {
-			path = storedPicture(hide->isChecked() ? picture.hidden : picture.open);
-			if (path.isEmpty()) {
+			// The helper takes the file from here and deletes it.
+			path = QDir::tempPath() + u"/szchat-feedback-"_q + token() + u".jpg"_q;
+			if (!storePicture(hide->isChecked() ? picture.hidden : picture.open, path)) {
 				fail(tr("Couldn’t add the screenshot. Turn it off to send your text."));
 				return;
 			}

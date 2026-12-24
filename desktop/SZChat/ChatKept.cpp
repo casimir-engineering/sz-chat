@@ -37,7 +37,19 @@ QJsonObject ChatWindow::State::row(const QString &ref) const {
 }
 
 bool ChatWindow::State::muted(const QString &ref) const {
-	return ref.startsWith(u"app:"_q) ? flag(contact(ref), "muted") : kept.muted.contains(ref);
+	return linkedRef(ref) ? flag(contact(ref), "muted") : kept.muted.contains(ref);
+}
+
+void ChatWindow::State::setMuted(const QString &ref, bool on) {
+	if (linkedRef(ref)) {
+		send(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, on } });
+		return;
+	}
+	if (on) kept.muted.insert(ref);
+	else kept.muted.remove(ref);
+	saveKept();
+	updateBadge();
+	refreshList();
 }
 
 void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
@@ -45,7 +57,6 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 	const auto menu = new QMenu(w);
 	menu->setObjectName(u"chatFolderMenu"_q);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
-	const auto linked = ref.startsWith(u"app:"_q);
 	const auto pinned = kept.pins.contains(ref);
 	menu->addAction(pinned ? tr("Unpin") : tr("Pin to top"), this, [=, this] {
 		if (!kept.pins.removeOne(ref)) kept.pins.prepend(ref);
@@ -53,23 +64,16 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 		refreshList();
 	});
 	const auto quiet = muted(ref);
-	menu->addAction(quiet ? tr("Unmute") : tr("Mute"), this, [=, this] {
-		if (linked) {
-			send(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, !quiet } });
-			return;
-		}
-		if (quiet) kept.muted.remove(ref);
-		else kept.muted.insert(ref);
-		saveKept();
-		updateBadge();
-		refreshList();
-	});
+	menu->addAction(quiet ? tr("Unmute") : tr("Mute"), this, [=, this] { setMuted(ref, !quiet); });
 	const auto data = row(ref);
 	if (flag(data, "unread") || data[u"unread_count"].toInt() > 0) {
 		menu->addAction(tr("Mark as read"), this, [=, this] { readAlert(Alert{ 0, ref }); });
 	}
 	if (supportsFolders) folderMenu(menu, ref);
-	if (!ref.startsWith(u"group:"_q)) {
+	if (ref.startsWith(u"channel:"_q)) {
+		menu->addSeparator();
+		menu->addAction(tr("Remove from chats…"), this, [=, this] { removeChannel(ref); });
+	} else if (!ref.startsWith(u"group:"_q)) {
 		menu->addSeparator();
 		menu->addAction(tr("Delete chat…"), this, [=, this] { deleteChat(ref); });
 	}
@@ -136,7 +140,9 @@ void ChatWindow::State::loadDrafts() {
 		draft.nonce = str(data, "token");
 		draft.quote = obj(data, "quote");
 		for (const auto path : data[u"files"].toArray()) draft.paths.append(keptPath(path.toString(), false));
-		drafts.insert(it.key(), draft);
+		// Up to version 44 a channel had a place of its own.
+		const auto old = it.key().startsWith(u"c/"_q);
+		drafts.insert(old ? u"p/channel:"_q + it.key().mid(2) : it.key(), draft);
 	}
 	if (!draftKey.isEmpty()) showDraft(draftKey);
 }

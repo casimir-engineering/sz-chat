@@ -61,7 +61,13 @@ val uiSources by tasks.registering(Sync::class) {
                 "msg_calls", "msg_endcall", "msg_voice_muted", "msg_voice_unmuted",
                 "msg_call_speaker", "msg_call_earpiece", "msg_gallery", "msg_location", "msg_groups", "msg_groups_create",
                 "msg_addphoto", "msg_link", "msg_qrcode", "msg_notifications", "msg_newphone", "msg_filled_storageusage", "msg_info",
-                "msg_folders", "msg_addfolder", "msg_removefolder", "msg_bot", "msg_check_s", "chats_undo", "msg_copy", "msg_select", "msg_openin", "msg_saved", "msg_translate", "msg_permissions")) {
+                "msg_folders", "msg_addfolder", "msg_removefolder", "msg_bot", "msg_check_s", "chats_undo", "msg_copy", "msg_select", "msg_openin", "msg_saved", "msg_translate", "msg_permissions",
+                // Only for the pictures of folders and groups.
+                "msg_jobtitle", "msg_work", "msg_smile_status", "msg_input_like", "msg_fave", "msg_input_gift", "msg_emoji_food", "menu_shop",
+                "menu_cashtag", "msg_payment_card", "msg_emoji_travel", "msg_payment_delivery", "msg_map", "msg_language", "msg_satellite",
+                "menu_intro", "msg_log", "msg_calendar2", "msg_recent", "msg_report_drugs", "msg_emoji_cat", "msg_emoji_activities", "menu_random",
+                "files_music", "msg_mask", "msg_camera", "msg2_devices", "msg_emoji_objects", "msg_stats", "msg_channel", "msg2_email",
+                "msg_secret", "filled_fire", "msg2_battery", "msg_emoji_flags")) {
             include("res/drawable-*/$icon.webp")
         }
     }
@@ -84,12 +90,13 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 44
+        versionCode = 46
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")
         buildConfigField("String", "UPDATE_KEY", "\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw6/tX30nugT2QETh/Yifwnl21pIq8ots/CIJ135mHIR0J9jir6B1Ud4p3UdeNk9yKJKCLh2iLnAvJ7aVxa6sSw==\"")
         buildConfigField("String", "OPENROUTER", "\"https://openrouter.ai/api/v1/chat/completions\"")
+        buildConfigField("String", "OPENROUTER_IMAGES", "\"https://openrouter.ai/api/v1/images\"")
         versionName = "0.5-dev"
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -98,6 +105,7 @@ android {
         providers.gradleProperty("szOpenRouterTest").orNull?.let { address ->
             require(address.matches(Regex("""http://10[.]0[.]2[.]2:[0-9]{1,5}/chat""")))
             buildConfigField("String", "OPENROUTER", "\"$address\"")
+            buildConfigField("String", "OPENROUTER_IMAGES", "\"${address.removeSuffix("/chat")}/images\"")
         }
     }
     buildTypes.create("preview") {

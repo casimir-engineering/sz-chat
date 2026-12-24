@@ -277,14 +277,16 @@ private fun AnimalChooser(set: Int, selected: Int, busy: Boolean, close: () -> U
 // its metadata never enter the helper, the clipboard or a temporary file.
 internal fun profileBitmap(context: Context, uri: Uri, side: Int = 1536): Bitmap {
     require(uri.scheme == "content")
-    return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
-        val (width, height) = info.size.let { it.width to it.height }
-        require(width in 1..16384 && height in 1..16384 && width.toLong() * height <= 120_000_000L)
-        val scale = minOf(1f, side.toFloat() / maxOf(width, height))
-        decoder.setTargetSize(maxOf(1, (width * scale).roundToInt()), maxOf(1, (height * scale).roundToInt()))
-        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
-    }
+    return plainBitmap(ImageDecoder.createSource(context.contentResolver, uri), side)
+}
+
+internal fun plainBitmap(source: ImageDecoder.Source, side: Int): Bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+    val (width, height) = info.size.let { it.width to it.height }
+    require(width in 1..16384 && height in 1..16384 && width.toLong() * height <= 120_000_000L)
+    val scale = minOf(1f, side.toFloat() / maxOf(width, height))
+    decoder.setTargetSize(maxOf(1, (width * scale).roundToInt()), maxOf(1, (height * scale).roundToInt()))
+    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
 }
 
 internal fun profileJpeg(image: Bitmap, crop: Rect): String {

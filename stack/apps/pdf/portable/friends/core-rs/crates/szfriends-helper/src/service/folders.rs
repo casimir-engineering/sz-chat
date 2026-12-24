@@ -101,6 +101,16 @@ fn unsafe_text(s: &str, multiline: bool) -> bool {
 fn is_ref(id: &str) -> bool {
     id.starts_with(super::plugins::REF)
 }
+/// A channel's chat (`service/feedback/chat.rs`).
+const CHANNEL: &str = "channel:";
+/// Neither a linked app's chat nor a channel exists for Assistant and agents.
+fn not_for_agents(id: &str) -> bool {
+    is_ref(id) || id.starts_with(CHANNEL)
+}
+fn channel_here(conn: &Connection, id: &str) -> bool {
+    let sql = "SELECT 1 FROM feedback_channels WHERE id=?1";
+    conn.prepare(sql).and_then(|mut read| read.exists([id])).unwrap_or(false)
+}
 
 /// The linked apps' chats that are in a folder.
 pub(super) fn linked_chats(conn: &Connection) -> HashSet<String> {
@@ -140,6 +150,12 @@ fn check_chats(conn: &Connection, ids: &[String], joined: bool) -> Result<()> {
         }
         if is_ref(id) {
             if !shown.contains(id.as_str()) {
+                return Err(invalid());
+            }
+            continue;
+        }
+        if let Some(channel) = id.strip_prefix(CHANNEL) {
+            if joined || !channel_here(conn, channel) {
                 return Err(invalid());
             }
             continue;
@@ -265,7 +281,7 @@ fn edit(
             }
         }
         Add { chat_ids, .. } | Remove { chat_ids, .. } | Set { chat_ids, .. } => {
-            // Conversations of an app that is not linked now are never listed,
+            // Conversations of an app that is not linked now, and channels the person left, are never listed,
             // so an editor's selection cannot hold them. They stay members.
             let hidden = if matches!(action, Set { .. }) { hidden_refs(conn, &current.chat_ids)? } else { vec![] };
             if !matches!(action, Remove { .. }) {
@@ -302,12 +318,14 @@ fn edit(
 }
 
 fn hidden_refs(conn: &Connection, ids: &BTreeSet<String>) -> Result<Vec<String>> {
+    let left = |id: &&String| id.strip_prefix(CHANNEL).is_some_and(|channel| !channel_here(conn, channel));
+    let mut hidden: Vec<String> = ids.iter().filter(left).cloned().collect();
     let refs = ids.iter().filter(|id| is_ref(id));
-    if refs.clone().next().is_none() {
-        return Ok(vec![]);
+    if refs.clone().next().is_some() {
+        let shown = super::plugins::shown_refs(conn, refs.clone())?;
+        hidden.extend(refs.filter(|id| !shown.contains(id.as_str())).cloned());
     }
-    let shown = super::plugins::shown_refs(conn, refs.clone())?;
-    Ok(refs.filter(|id| !shown.contains(id.as_str())).cloned().collect())
+    Ok(hidden)
 }
 
 impl Book {

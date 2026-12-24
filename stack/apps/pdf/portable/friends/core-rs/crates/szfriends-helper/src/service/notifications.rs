@@ -699,6 +699,14 @@ impl State {
         let people = self.store.people_by_latest_interaction().unwrap_or_default();
         let before = std::mem::take(&mut self.notify.relations);
         self.notify.relations = people.iter().map(|p| (p.conversation_id.clone(), p.relation)).collect();
+        // Answered here or on another of the person's devices, or gone: its notification says something old. Also one
+        // from before a restart, which nothing here remembers.
+        for (conversation, _) in before.iter().filter(|(_, was)| **was == Relation::IncomingRequest) {
+            if self.notify.relations.get(conversation) != Some(&Relation::IncomingRequest) {
+                self.notify.delivered.insert(conversation.clone(), false);
+                self.notify.withdraw(conversation);
+            }
+        }
         let mut notices = Vec::new();
         for person in &people {
             let was = before.get(&person.conversation_id).copied();

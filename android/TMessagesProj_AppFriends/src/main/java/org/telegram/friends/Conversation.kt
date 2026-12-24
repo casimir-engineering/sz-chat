@@ -204,6 +204,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
                                 extra = tooLongToTranslate(item, data?.optJSONObject("translate")),
+                                chat = if (linked || data == null) "" else id,
                                 onTranslate = { Translation.retry(id, item.string("item_id")) },
                                 onQuote = { anchor = it },
                                 onSender = item.string("sender_id").takeIf { linked && it.isNotBlank() }?.let { member ->

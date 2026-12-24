@@ -14,7 +14,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -53,13 +55,22 @@ internal fun FolderPicture(path: String, size: Dp) {
 internal fun ChangeablePicture(own: Boolean, original: String, enabled: Boolean, choose: () -> Unit, remove: () -> Unit, picture: @Composable () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box {
-        Box(Modifier.clip(CircleShape).clickable(enabled, "Change picture", androidx.compose.ui.semantics.Role.Button) { if (own) menu = true else choose() }) { picture() }
-        Box(Modifier.align(Alignment.BottomEnd).size(18.dp).background(MaterialTheme.colorScheme.primary, CircleShape), Alignment.Center) {
-            Icon(painterResource(R.drawable.msg_addphoto), null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onPrimary)
-        }
+        PictureButton(enabled, { if (own) menu = true else choose() }, picture = picture)
         androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
             androidx.compose.material3.DropdownMenuItem({ Text("Choose photo") }, { menu = false; choose() })
             androidx.compose.material3.DropdownMenuItem({ Text(original) }, { menu = false; remove() })
+        }
+    }
+}
+
+/** A picture with the sign that a tap changes it. */
+@Composable
+internal fun PictureButton(enabled: Boolean, open: () -> Unit, sign: Dp = 18.dp, picture: @Composable () -> Unit) {
+    Box {
+        Box(Modifier.clip(CircleShape).clickable(enabled, "Change picture", androidx.compose.ui.semantics.Role.Button, onClick = open)
+            .semantics { contentDescription = "Picture" }) { Box(Modifier.clearAndSetSemantics { }) { picture() } }
+        Box(Modifier.align(Alignment.BottomEnd).size(sign).background(MaterialTheme.colorScheme.primary, CircleShape), Alignment.Center) {
+            Icon(painterResource(R.drawable.msg_addphoto), null, Modifier.size(sign * 2 / 3), tint = MaterialTheme.colorScheme.onPrimary)
         }
     }
 }

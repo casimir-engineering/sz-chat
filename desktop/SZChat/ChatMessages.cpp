@@ -14,7 +14,6 @@ using namespace ChatUi;
 
 bool ChatWindow::State::can(const char *feature) const {
 	const auto name = QString::fromLatin1(feature);
-	if (!channel.id.isEmpty()) return name == u"photo" || name == u"quote";
 	const auto listed = conversation[u"features"].toArray().contains(name);
 	if (linkedChat() || listed) return listed;
 	if (name == u"quote" || name == u"send") return true;
@@ -95,7 +94,8 @@ void ChatWindow::State::saveFile(const QJsonObject &item) {
 void ChatWindow::State::removeItems(const QStringList &keys) {
 	const auto count = int(keys.size());
 	if (!linkedChat() || !count || !confirm(count == 1 ? tr("Delete this message?") : tr("Delete %1 messages?").arg(count),
-		tr("Only from SZ Chat. The others in this chat still have it."), tr("Delete"))) return;
+		channelChat() ? tr("Only on this Mac. The others in the channel still have it.")
+			: tr("Only from SZ Chat. The others in this chat still have it."), tr("Delete"))) return;
 	for (const auto &key : keys) {
 		send(u"delete_message_here"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, key } });
 	}
@@ -127,6 +127,7 @@ void ChatWindow::State::forward(const QStringList &keys) {
 	if (!online || dialog) return;
 	auto parcels = QList<Parcel>();
 	auto files = false;
+	auto pictures = true;
 	for (const auto value : shownItems()) {
 		const auto key = itemKey(value.toObject());
 		if (!keys.contains(key)) continue;
@@ -136,6 +137,7 @@ void ChatWindow::State::forward(const QStringList &keys) {
 		} else if (const auto path = filePath(item); !path.isEmpty()) {
 			parcels.append({ quoted(item).body, path, str(obj(item, "file"), "name") });
 			files = true;
+			pictures = pictures && pictureFile(path);
 		}
 	}
 	if (parcels.isEmpty()) return;
@@ -166,8 +168,9 @@ void ChatWindow::State::forward(const QStringList &keys) {
 	}
 	for (const auto value : plugin.rows) {
 		const auto row = value.toObject();
-		if (!flag(row, "can_send") || (files && str(row, "drop_label").isEmpty())) continue;
-		targets.append({ row, str(row, "conversation_id"), row[u"timestamp_ms"].toInteger() });
+		const auto key = str(row, "conversation_id");
+		if (!flag(row, "can_send") || (files && (key.startsWith(u"channel:"_q) ? !pictures : str(row, "drop_label").isEmpty()))) continue;
+		targets.append({ row, key, row[u"timestamp_ms"].toInteger() });
 	}
 	if (!files) {
 		for (const auto value : groupList[u"groups"].toArray()) {
@@ -180,7 +183,8 @@ void ChatWindow::State::forward(const QStringList &keys) {
 	for (const auto &target : targets) {
 		const auto app = obj(target.row, "app");
 		const auto name = str(target.row, "title");
-		const auto item = app.isEmpty() ? new QListWidgetItem(name, chats)
+		const auto item = target.ref.startsWith(u"channel:"_q) ? new QListWidgetItem(appIcon(u"!channel"_q, {}), name, chats)
+			: app.isEmpty() ? new QListWidgetItem(name, chats)
 			: new QListWidgetItem(appIcon(str(app, "source"), str(app, "name")), name, chats);
 		item->setData(Qt::UserRole, target.ref);
 		item->setToolTip(str(app, "name").toHtmlEscaped());
@@ -214,13 +218,10 @@ void ChatWindow::State::forward(const QStringList &keys) {
 			auto fields = QJsonObject{ { room ? u"group_id"_q : u"conversation_id"_q, room ? ref.mid(6) : ref },
 				{ u"client_token"_q, nonce } };
 			auto command = room ? u"send_group_message"_q : u"send_message"_q;
-			if (!parcel.path.isEmpty()) {
-				const auto file = QJsonArray{ QJsonObject{ { u"path"_q, parcel.path }, { u"display_name"_q, parcel.name } } };
-				if (parcel.text.isEmpty()) command = u"send_files"_q;
-				fields.insert(parcel.text.isEmpty() ? u"files"_q : u"attachments"_q, file);
-			}
+			if (!parcel.path.isEmpty() && parcel.text.isEmpty()) command = u"send_files"_q;
 			if (!parcel.text.isEmpty()) fields.insert(u"text"_q, parcel.text);
-			send(command, fields, [=, this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject) {
+			const auto slot = parcel.text.isEmpty() ? u"files"_q : u"attachments"_q;
+			const auto done = [=, this, guard = QPointer<QDialog>(popup)](bool ok) {
 				if (!ok) *failed = true;
 				if (--*left) return;
 				if (guard) guard->setEnabled(true);
@@ -228,7 +229,23 @@ void ChatWindow::State::forward(const QStringList &keys) {
 				if (guard) guard->accept();
 				if (!picked.keys.isEmpty()) stopPicking();
 				notify(tr("Forwarded to %1").arg(name));
-			});
+			};
+			if (parcel.path.isEmpty()) {
+				send(command, fields, [=](bool ok, QJsonObject) { done(ok); });
+			} else if (ref.startsWith(u"channel:"_q)) {
+				channelPictures({ parcel.path }, [=, this](QJsonArray ready, PictureFolder folder) {
+					if (ready.isEmpty()) return done(false);
+					auto args = fields;
+					args.insert(slot, ready);
+					send(command, args, [=](bool ok, QJsonObject) {
+						(void)folder;
+						done(ok);
+					});
+				});
+			} else {
+				fields.insert(slot, QJsonArray{ QJsonObject{ { u"path"_q, parcel.path }, { u"display_name"_q, parcel.name } } });
+				send(command, fields, [=](bool ok, QJsonObject) { done(ok); });
+			}
 		}
 	};
 	connect(go, &QPushButton::clicked, popup, pass);
@@ -253,18 +270,7 @@ void ChatWindow::State::loadMembers(const QString &chat, int offset, QJsonArray 
 	});
 }
 
-void ChatWindow::State::chatMembers() {
-	if (dialog || conversation.isEmpty()) return;
-	const auto popup = new QDialog(w);
-	dialog = popup;
-	popup->setObjectName(u"membersDialog"_q);
-	popup->setWindowTitle(title->text());
-	popup->setAttribute(Qt::WA_DeleteOnClose);
-	popup->setWindowModality(Qt::WindowModal);
-	popup->resize(st::columnWidth, st::dialogHeight);
-	const auto box = new QVBoxLayout(popup);
-	const auto count = label(subtitle->text(), u"section"_q, true);
-	box->addWidget(count);
+void ChatWindow::State::chatMembers(QVBoxLayout *box, const QString &chat, QLabel *count) {
 	auto inside = static_cast<QVBoxLayout*>(nullptr);
 	const auto list = scroll(u"memberList"_q, &inside);
 	box->addWidget(list, 1);
@@ -284,14 +290,15 @@ void ChatWindow::State::chatMembers() {
 	});
 	filter->setPlaceholderText(tr("Find members"));
 	filter->setAccessibleName(tr("Find members"));
-	filter->expect(conversation[u"member_count"].toInt());
 	box->insertWidget(box->indexOf(list), filter);
-	loadMembers(id, 0, {}, [=, guard = QPointer<QDialog>(popup)](QJsonArray people, bool ok) {
+	loadMembers(chat, 0, {}, [=, this, guard = QPointer<QWidget>(list)](QJsonArray people, bool ok) {
 		if (!guard) return;
 		clear(inside);
 		if (!ok && people.isEmpty()) {
-			inside->addWidget(label(tr("Couldn’t load the members. Close this and try again."), u"meta"_q, true));
+			inside->addWidget(label(tr("Couldn’t load the members. Go back and try again."), u"meta"_q, true));
 		}
+		list->setVisible(!ok || !people.isEmpty());
+		if (!people.isEmpty()) count->setText(tr("%1 members").arg(people.size()));
 		for (const auto value : people) {
 			const auto person = value.toObject();
 			const auto name = str(person, "name");
@@ -305,12 +312,12 @@ void ChatWindow::State::chatMembers() {
 			if (!flag(person, "self") && !member.isEmpty()) {
 				tile->setFocusPolicy(Qt::TabFocus);
 				tile->setAccessibleName(name);
-				tappable(tile, [] { return true; }, [=, this] { if (guard) showPerson(member); });
+				tappable(tile, [] { return true; }, [=, this] { showPerson(member, chat); });
 			}
 			inside->addWidget(tile);
 		}
 		inside->addStretch();
+		showAll(inside);
 		filter->expect(0);
 	});
-	popup->show();
 }

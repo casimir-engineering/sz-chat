@@ -19,16 +19,18 @@ QString ChatWindow::State::senderKey(const QJsonObject &item) const {
 	return key == u"you" ? QString() : key;
 }
 
-void ChatWindow::State::showPerson(const QString &member) {
-	if (!online || id.isEmpty() || (dialog && dialog->findChild<QDialog*>(u"personDialog"_q))) return;
-	const auto chat = id;
-	auto fields = QJsonObject{ { u"conversation_id"_q, grouped ? u"group:"_q + chat : chat } };
+void ChatWindow::State::showPerson(const QString &member, const QString &from) {
+	const auto chat = from.isEmpty() ? openRef() : from;
+	if (!online || chat.isEmpty() || (dialog && dialog->findChild<QDialog*>(u"personDialog"_q))) return;
+	const auto page = pages->currentWidget();
+	const auto before = openRef();
+	auto fields = QJsonObject{ { u"conversation_id"_q, chat } };
 	if (!member.isEmpty()) fields.insert(u"member_id"_q, member);
 	const auto below = QPointer<QDialog>(dialog);
 	const auto stacked = !below.isNull();
 	send(u"person"_q, fields, [=, this](bool ok, QJsonObject person) {
 		// The person may have gone on to something else meanwhile.
-		if (!ok || id != chat || dialog != below || stacked != !below.isNull()) return;
+		if (!ok || openRef() != before || pages->currentWidget() != page || dialog != below || stacked != !below.isNull()) return;
 		const auto name = str(person, "name");
 		const auto popup = new QDialog(stacked ? static_cast<QWidget*>(below.data()) : w);
 		if (!stacked) dialog = popup;
@@ -84,13 +86,14 @@ void ChatWindow::State::showPerson(const QString &member) {
 		field(tr("Username"), "username");
 		field(tr("Phone"), "phone");
 		field(tr("Friends ID"), "friends_id");
-		const auto leave = [=](std::function<void()> next) {
+		const auto leave = [=, this](std::function<void()> next) {
 			popup->close();
 			if (below) below->close();
 			// The windows are gone only after this event.
 			QTimer::singleShot(0, this, next);
 		};
-		const auto theirs = str(person, "conversation_id");
+		auto theirs = str(person, "conversation_id");
+		if (theirs.isEmpty() && member.isEmpty()) theirs = chat;
 		const auto friendsId = str(person, "friends_id");
 		const auto blocked = flag(person, "blocked");
 		const auto note = blocked ? tr("You blocked this person.")
@@ -100,7 +103,7 @@ void ChatWindow::State::showPerson(const QString &member) {
 		choices->addStretch();
 		if (!flag(person, "self") && !blocked) {
 			if (!theirs.isEmpty()) {
-				if (theirs != chat) choices->addWidget(control(u"messagePerson"_q, tr("Message"), [=, this] {
+				if (page != thread || theirs != before) choices->addWidget(control(u"messagePerson"_q, tr("Message"), [=, this] {
 					leave([=, this] { open(theirs, false, contact(theirs)); });
 				}, true));
 			} else if (!friendsId.isEmpty() && !flag(person, "requested")) {

@@ -217,6 +217,13 @@ impl State {
         false
     }
 
+    /// What this person's devices take in groups, while friends are to be asked for so that they hear it: after an update
+    /// two friends with nothing to send would not meet, and a group of theirs would stay as it was. Not at rest.
+    #[cfg(feature = "online")]
+    pub(crate) fn groups_to_tell(&self) -> Option<[u8; 8]> {
+        self.store.group_devices().filter(|_| !self.rest.on || self.awake_at_rest())
+    }
+
     /// Something waits that a connection open now can still bring over.
     fn rest_waits(&self) -> bool {
         self.sessions
@@ -260,6 +267,17 @@ impl State {
         self.has_deliverable(person)
             || self.calls.dialing(&person.conversation_id)
             || !self.store.unfinished_incoming_transfers(&person.conversation_id).unwrap_or_default().is_empty()
+    }
+
+    /// The app stops running now, until something wakes it: what the clock would do in a minute happens at once.
+    pub(super) fn rest_now(&mut self) {
+        let now = Instant::now();
+        self.rest.since.get_or_insert(now);
+        self.rest.on = true;
+        self.tell_host_rest();
+        self.let_links_go();
+        self.rest.awake = None;
+        self.rest.busy = now.checked_sub(IDLE);
     }
 
     fn let_links_go(&mut self) {

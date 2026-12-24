@@ -493,6 +493,7 @@ impl State {
     /// Relations, secrets or Add by ID requests changed: tags, advertisement, sessions, dials and whom online may
     /// reach follow.
     pub fn people_changed(&mut self) {
+        #[cfg(feature = "online")]
         crate::service::mailbox::address::forget_left(&self.store);
         self.rebuild_matcher();
         self.refresh_advertisement();

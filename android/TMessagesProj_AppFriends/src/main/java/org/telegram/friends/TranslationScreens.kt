@@ -180,11 +180,12 @@ private fun EngineRow(engine: String, chosen: Boolean, enabled: Boolean, choose:
 }
 
 @Composable
-private fun KeyDialog(busy: Boolean, close: () -> Unit, save: (String) -> Unit) {
+internal fun KeyDialog(busy: Boolean, close: () -> Unit,
+    why: String = "Create a key at openrouter.ai/keys. It is saved on this phone. Translations and pictures you generate use its credit.", save: (String) -> Unit) {
     var secret by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = close, title = { Text("OpenRouter key") }, text = {
         Column {
-            Text("Create a key at openrouter.ai/keys. It is saved on this phone, and your translations use its credit.")
+            Text(why)
             SecretField(secret) { secret = it }
             if (Translation.secret.isNotEmpty()) TextButton({ save("") }, enabled = !busy) { Text("Forget key") }
         }

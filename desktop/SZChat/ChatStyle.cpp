@@ -18,6 +18,8 @@
 #include <QtWidgets/QGraphicsOpacityEffect>
 #include <QtWidgets/QLayout>
 
+#include <algorithm>
+
 namespace ChatUi {
 
 QString str(const QJsonObject &data, const char *key) {
@@ -155,6 +157,8 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QWidget#incoming QLabel[kind="meta"] { color: $inMeta; font-size: $tiny; }
 		QWidget#outgoing QLabel[kind="meta"] { color: $outMeta; font-size: $tiny; }
 		QWidget#incoming QLabel[kind="section"] { color: $ink; }
+		QWidget#incoming QLabel[kind="tap"] { color: $ink; font-size: $tiny; font-weight: 600; }
+		QWidget#outgoing QLabel[kind="tap"] { color: $outgoingText; font-size: $tiny; font-weight: 600; }
 		QLabel#addCount { font-size: $tiny; font-weight: 600; color: $contrast; background: $accent; border-radius: 8px; }
 		QWidget#card { background: $surface; border-radius: $curve; }
 		QWidget#notice { background: $wash; border-radius: $curve; }
@@ -300,7 +304,7 @@ QCheckBox *settingCheck(QVBoxLayout *box, QString key, QString title, bool check
 
 void setIcon(QPushButton *button, QString name, const Colors &c) {
 	button->setProperty("symbol", name);
-	const auto ink = button->objectName() == u"send"
+	const auto ink = button->property("kind").toString() == u"send"
 		? TelegramUi::contrastText(c.accent)
 		: button->property("onCall").toBool() ? QColor(Qt::white) : c.muted;
 	button->setIcon(TelegramUi::icon(name, ink));
@@ -490,8 +494,20 @@ void Avatar::setApp(const QString &source, const QString &name, bool alone) {
 	update();
 }
 
+void Avatar::setIcon(const QString &icon, QColor color, QColor ink) {
+	_icon = icon;
+	_color = color;
+	_ink = ink;
+	update();
+}
+
+void Avatar::setPicture(const QImage &picture) {
+	_picture = picture;
+	update();
+}
+
 QRegion Avatar::personal() const {
-	return _alone ? QRegion() : QRegion(rect(), QRegion::Ellipse);
+	return _alone || (_picture.isNull() && !_icon.isEmpty()) ? QRegion() : QRegion(rect(), QRegion::Ellipse);
 }
 
 void Avatar::paintEvent(QPaintEvent *) {
@@ -512,9 +528,16 @@ void Avatar::paintEvent(QPaintEvent *) {
 	}
 	if (_picture.isNull()) {
 		p.fillPath(disc, _color);
-		p.setPen(Qt::white);
-		p.setFont(ChatUi::font(width() * 2 / 5, true));
-		p.drawText(rect(), Qt::AlignCenter, _initials.left(4));
+		if (!_icon.isEmpty()) {
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			const auto side = width() / 2;
+			p.drawPixmap(QRect((width() - side) / 2, (height() - side) / 2, side, side),
+				TelegramUi::icon(_icon, _ink).pixmap({ 96, 96 }, 1.));
+		} else {
+			p.setPen(Qt::white);
+			p.setFont(ChatUi::font(width() * 2 / 5, true));
+			p.drawText(rect(), Qt::AlignCenter, _initials.left(4));
+		}
 	} else {
 		auto brush = QBrush(_picture);
 		brush.setTransform(QTransform::fromScale(width() / double(_picture.width()), height() / double(_picture.height())));
@@ -522,6 +545,73 @@ void Avatar::paintEvent(QPaintEvent *) {
 		p.fillPath(disc, brush);
 	}
 	if (!_source.isEmpty()) drawApp(p, badge, _source, _app);
+}
+
+namespace {
+
+class Over final : public QWidget {
+public:
+	explicit Over(QWidget *parent) : QWidget(parent) {
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+	std::function<void(QPainter &)> draw;
+
+private:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+		if (draw) draw(p);
+	}
+
+};
+
+}
+
+PictureButton::PictureButton(Avatar *picture, const QString &label) {
+	setFixedSize(picture->size());
+	setCursor(Qt::PointingHandCursor);
+	setFocusPolicy(Qt::TabFocus);
+	setAccessibleName(label);
+	picture->setParent(this);
+	picture->move(0, 0);
+	picture->setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto over = new Over(this);
+	over->resize(size());
+	over->draw = [this](QPainter &p) {
+		if (hasFocus()) {
+			p.setPen(QPen(palette().color(QPalette::Highlight), 2));
+			p.drawEllipse(QRectF(rect()).adjusted(1, 1, -1, -1));
+		}
+		if (!_change) return;
+		const auto side = std::clamp(width() * 27 / 100, int(st::margin), int(st::button));
+		const auto sign = QRect(width() - side, height() - side, side, side);
+		p.setPen(QPen(_c.surface, 2));
+		p.setBrush(_c.accent);
+		p.drawEllipse(QRectF(sign).adjusted(1, 1, -1, -1));
+		TelegramUi::icon(u"picture-camera"_q, TelegramUi::contrastText(_c.accent)).paint(&p,
+			sign.adjusted(side / 4, side / 4, -side / 4, -side / 4));
+	};
+	_over = over;
+}
+
+void PictureButton::setChange(bool can, const Colors &c) {
+	_change = can;
+	_c = c;
+	setEnabled(can);
+	if (can) setCursor(Qt::PointingHandCursor);
+	else unsetCursor();
+	setToolTip(can ? accessibleName().toHtmlEscaped() : QString());
+	_over->update();
+}
+
+void PictureButton::focusInEvent(QFocusEvent *event) {
+	QAbstractButton::focusInEvent(event);
+	_over->update();
+}
+
+void PictureButton::focusOutEvent(QFocusEvent *event) {
+	QAbstractButton::focusOutEvent(event);
+	_over->update();
 }
 
 }
