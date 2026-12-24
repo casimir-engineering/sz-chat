@@ -1,121 +1,74 @@
-diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper-sys/Cargo.toml b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper-sys/Cargo.toml
-index 9b0b12a..63f910d 100644
---- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper-sys/Cargo.toml
-+++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper-sys/Cargo.toml
-@@ -30,6 +30,7 @@ windows-sys = { version = "0.52", features = [
-     "Win32_Security_Cryptography",
-     "Win32_Storage_FileSystem",
-     "Win32_System_Com",
-+    "Win32_System_Diagnostics_ToolHelp",
-     "Win32_System_IO",
-     "Win32_System_Ole",
-     "Win32_System_Pipes",
-diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper-sys/src/windows/token.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper-sys/src/windows/token.rs
-index a99406d..aa9d37c 100644
---- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper-sys/src/windows/token.rs
-+++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper-sys/src/windows/token.rs
-@@ -58,6 +58,50 @@ pub fn process_image(pid: u32) -> Option<PathBuf> {
-     (ok != 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length as usize])))
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/Cargo.toml b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/Cargo.toml
+index 2574d7d..2efcde6 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/Cargo.toml
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/Cargo.toml
+@@ -91,7 +91,7 @@ windows = { version = "0.62", default-features = false, features = [
+ windows-registry = "0.6"
+ 
+ # Bounded single-frame avatar decoding and re-encoding, without a rayon pool.
+-[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
++[target.'cfg(any(target_os = "android", target_os = "ios", windows))'.dependencies]
+ jpeg-decoder = { version = "0.3.2", default-features = false }
+ jpeg-encoder = "0.6.1"
+ 
+diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/pictures.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/pictures.rs
+index da944ce..9551b24 100644
+--- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/pictures.rs
++++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/service/pictures.rs
+@@ -1,7 +1,7 @@
+ //! Pictures (`avatars/`): set_picture's rules and words (`SZFriendsPictureIntent.m`, `SZFriendsPictureErrors.m`), a
+ //! friend's picture from their PROFILE, and the content-addressed `<state>/pictures/<sha256>.jpg` both are kept as.
+ //! Animals work everywhere. Photos are decoded and re-encoded by ImageIO on macOS (szfriends-helper-sys's media.m);
+-//! Android checks and re-encodes 256 × 256 JPEG avatars. Other targets fall back to initials.
++//! Android, iOS and Windows check and re-encode 256 × 256 JPEG avatars. Other targets fall back to initials.
+ 
+ use std::io::{Read, Write};
+ use std::path::{Path, PathBuf};
+@@ -37,7 +37,7 @@ enum Failure {
+     /// Encoding or writing failed: the catalog's general words for `internal`.
+     Internal,
+     /// A photo where this helper has no way to decode one yet.
+-    #[cfg_attr(any(target_os = "macos", target_os = "android", target_os = "ios"), allow(dead_code))]
++    #[cfg_attr(any(target_os = "macos", target_os = "android", target_os = "ios", windows), allow(dead_code))]
+     Unavailable,
  }
  
-+/// The process that started this one, while it still runs. Windows gives a number that is free to a new process, so
-+/// one that started after this process is a stranger, not the parent.
-+pub fn parent_process_id() -> Option<u32> {
-+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-+    };
-+    // SAFETY: plain call; INVALID_HANDLE_VALUE on failure.
-+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-+    if snapshot == INVALID_HANDLE_VALUE {
-+        return None;
-+    }
-+    let snapshot = Handle::new(snapshot)?;
-+    // SAFETY: a plain structure for which all zeros is valid; dwSize is set before use.
-+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-+    let own = current_process_id();
-+    // SAFETY: a live snapshot and an entry whose dwSize says how much may be written.
-+    let mut more = unsafe { Process32FirstW(snapshot.raw(), &mut entry) } != 0;
-+    while more {
-+        if entry.th32ProcessID == own {
-+            let parent = entry.th32ParentProcessID;
-+            let older = parent != 0 && started(parent)? <= started(own)?;
-+            return older.then_some(parent);
-+        }
-+        // SAFETY: as above.
-+        more = unsafe { Process32NextW(snapshot.raw(), &mut entry) } != 0;
-+    }
-+    None
-+}
-+
-+/// When process `pid` started, in the system's 100 ns ticks; `None` once it has ended.
-+fn started(pid: u32) -> Option<u64> {
-+    use windows_sys::Win32::Foundation::FILETIME;
-+    use windows_sys::Win32::System::Threading::GetProcessTimes;
-+    let process = open_process(pid)?;
-+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-+    let (mut created, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
-+    // SAFETY: a live handle and four structures to write to.
-+    let ok = unsafe { GetProcessTimes(process.raw(), &mut created, &mut ended, &mut kernel, &mut user) };
-+    let ticks = |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
-+    (ok != 0 && ticks(ended) == 0).then(|| ticks(created))
-+}
-+
- fn open_process(pid: u32) -> Option<Handle> {
-     // SAFETY: plain call; a failure returns 0, which Handle::new refuses.
-     Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
-diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/mod.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/mod.rs
-index d99dbee..356f5ef 100644
---- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/mod.rs
-+++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/notify/mod.rs
-@@ -196,11 +196,11 @@ impl Response {
-     }
- }
- 
--#[cfg(any(target_os = "macos", target_os = "linux"))]
-+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
- static DESKTOP_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
- 
- /// Dedicated desktop processes without OS notifications opt out before opening a store, including after resets.
--#[cfg(any(target_os = "macos", target_os = "linux"))]
-+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
- pub(crate) fn disable_desktop_notifications() {
-     DESKTOP_SILENT.store(true, std::sync::atomic::Ordering::Relaxed);
- }
-@@ -208,7 +208,7 @@ pub(crate) fn disable_desktop_notifications() {
- /// The notifier this desktop posts with: the test home's sink, Windows toasts, freedesktop notifications on Linux, the
- /// notification centre on macOS (for a bundled helper); None elsewhere (a phone's host installs its own, `Service::install_notifier`).
- pub fn platform_notifier(state_dir: &Path, test_home: bool, responder: Responder) -> Option<Arc<dyn Notifier>> {
--    #[cfg(any(target_os = "macos", target_os = "linux"))]
-+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-     if DESKTOP_SILENT.load(std::sync::atomic::Ordering::Relaxed) {
-         return None;
-     }
-diff --git a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/run.rs b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/run.rs
-index 8af38ac..df79850 100644
---- a/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/run.rs
-+++ b/stack/apps/pdf/portable/friends/core-rs/crates/szfriends-helper/src/run.rs
-@@ -54,7 +54,7 @@ pub fn serve(
- 
- /// A dedicated child accepts only its spawning process, as identified by the kernel after the platform checks.
- /// It keeps OS notifications off even if an identity reset starts a new service.
--#[cfg(unix)]
-+#[cfg(any(unix, windows))]
- pub fn serve_private_child(
-     state: &StateDir,
-     presentation: impl FnOnce() -> Arc<dyn Presentation>,
-@@ -78,6 +78,13 @@ pub fn serve_private_child(
+@@ -243,7 +243,7 @@ fn normalized_own(bytes: &[u8], crop: Option<(f64, f64, f64)>) -> Result<Vec<u8>
+ /// Android's picker already crops and rotates locally. Treat its JPEG just
+ /// like an incoming avatar. Reject large or progressive frames before pixel
+ /// allocation, and re-encode from pixels so no source metadata survives.
+-#[cfg(any(target_os = "android", target_os = "ios", test))]
++#[cfg(any(target_os = "android", target_os = "ios", windows, test))]
+ fn mobile_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+     use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
+     use jpeg_encoder::{ColorType, Encoder};
+@@ -357,9 +357,9 @@ mod android_picture_tests {
+ fn normalized_received(jpeg: &[u8]) -> Option<Vec<u8>> {
+     #[cfg(target_os = "macos")]
+     return szfriends_helper_sys::macos::media::received_picture(jpeg).ok();
+-    #[cfg(any(target_os = "android", target_os = "ios"))]
++    #[cfg(any(target_os = "android", target_os = "ios", windows))]
+     return mobile_jpeg(jpeg);
+-    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
++    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios", windows)))]
+     {
+         let _ = jpeg;
+         None
+@@ -454,7 +454,7 @@ impl State {
+                 let jpeg = normalized_own(&bytes, crop)?;
+                 store_jpeg(&jpeg, &self.picture_directory()).ok_or(Failure::Internal)
+             }
+-            #[cfg(any(target_os = "android", target_os = "ios"))]
++            #[cfg(any(target_os = "android", target_os = "ios", windows))]
+             Choice::Image(bytes, crop) => {
+                 // Never silently publish pixels outside the user's chosen crop.
+                 if crop.is_some_and(|rect| rect != (0.0, 0.0, 256.0)) {
+@@ -463,7 +463,7 @@ impl State {
+                 let jpeg = mobile_jpeg(&bytes).ok_or(Failure::Unreadable)?;
+                 store_jpeg(&jpeg, &self.picture_directory()).ok_or(Failure::Internal)
+             }
+-            #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
++            #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios", windows)))]
+             Choice::Image(..) => Err(Failure::Unavailable),
          }
-     }
- 
-+    // Windows keeps the number of a parent that has gone, so only one that is older than this process counts.
-+    #[cfg(windows)]
-+    fn parent_pid() -> Option<u32> {
-+        szfriends_helper_sys::token::parent_process_id()
-+    }
-+
-+    #[cfg(unix)]
-     fn parent_pid() -> Option<u32> {
-         rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get() as u32).filter(|pid| *pid > 1)
      }

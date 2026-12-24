@@ -344,8 +344,14 @@ void ChatWindow::State::groupChanges(QDialog *popup, QVBoxLayout *box) {
 			auto photo = QByteArray();
 			auto buffer = QBuffer(&photo);
 			buffer.open(QBuffer::WriteOnly);
-			const auto picked = ChatPreview::chosen(file, 1024);
+			auto picked = ChatPreview::chosen(file, 1024);
 			if (picked.isNull()) return notify(tr("Couldn’t open this picture. Choose another one."));
+#ifdef Q_OS_WIN
+			// The library cuts pictures to size on a Mac. Here it takes them in their final size only.
+			constexpr auto side = 256;
+			picked = picked.scaled(side, side, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+			picked = picked.copy((picked.width() - side) / 2, (picked.height() - side) / 2, side, side);
+#endif
 			auto flat = QImage(picked.size(), QImage::Format_RGB32);
 			flat.fill(Qt::white);
 			QPainter(&flat).drawImage(flat.rect(), picked);

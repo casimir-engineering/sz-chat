@@ -23,9 +23,9 @@ FetchContent_Declare(zxing GIT_REPOSITORY https://github.com/zxing-cpp/zxing-cpp
     GIT_TAG 16f1d281f280700abb73ea14b16f6af197a98a09 GIT_SUBMODULES "" EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(zxing)
 
-target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinScan.cpp)
+target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinScan.cpp WinSecret.cpp)
 target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing
-    user32 shell32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
+    user32 shell32 advapi32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
     propsys mfuuid wmcodecdspuuid dmoguids strmiids)
 set_source_files_properties(ChatFeedback.cpp PROPERTIES COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD}")
 if(NOT SZCHAT_LOCAL_ONLY)
