@@ -24,6 +24,7 @@ use crate::nat::classifier::NatClass;
 use crate::signal::items::Item;
 use crate::signal::record;
 use crate::transport::{ChannelStream, Route, TransportConfig};
+use crate::watch::Watched;
 
 /// How long [`Online::stop`] waits for the thread to answer.
 const STOP_WAIT: Duration = Duration::from_secs(5);
@@ -122,6 +123,7 @@ enum Input {
     Driver(driver::Input),
     Host(HostInput),
     Reach([u8; 32]),
+    Watch(Vec<[u8; 32]>),
     ReachNow([u8; 32]),
     ReachForCall([u8; 32]),
     ReachAfterCall([u8; 32]),
@@ -185,6 +187,12 @@ impl Online {
     /// The helper wants a session with this friend and no route ranking before Internet carries one.
     pub fn reach(&self, friend: [u8; 32]) {
         self.send(Input::Reach(friend));
+    }
+
+    /// The devices of friends who are away while the person looks at their chat, all of them each time: these are tried
+    /// again without the long waits for a while (`watch.rs`).
+    pub fn watch(&self, friends: Vec<[u8; 32]>) {
+        self.send(Input::Watch(friends));
     }
 
     /// A call to or from this friend is waiting for a route: reach them now, whatever wait earlier tries left.
@@ -307,6 +315,7 @@ struct World {
     lookups: HashMap<u64, [u8; 32]>,
     last_lookup: HashMap<[u8; 32], f64>,
     next_lookup: u64,
+    watched: Watched,
     loopback_only: bool,
     start: Instant,
     nat: Arc<Mutex<NatFacts>>,
@@ -365,6 +374,7 @@ impl World {
             lookups: HashMap::new(),
             last_lookup: HashMap::new(),
             next_lookup: 1u64 << 48,
+            watched: Watched::default(),
             loopback_only: config.loopback_only,
             start,
             nat: Arc::default(),
@@ -415,6 +425,7 @@ impl World {
             self.driver.tick(&mut Host { client: &mut self.host });
             self.links.tick(&mut self.host);
             let now = self.now();
+            self.reach_watched(now);
             self.by_id.tick(&mut self.host, now);
             self.join.tick(&mut self.host, now);
             self.settle();
@@ -430,6 +441,7 @@ impl World {
             Input::Driver(input) => self.driver.input(input, &mut Host { client: &mut self.host }),
             Input::Host(input) => self.host.input(input),
             Input::Reach(friend) => self.reach(friend),
+            Input::Watch(friends) => self.watched.set(friends, self.start.elapsed().as_secs_f64()),
             Input::ReachNow(friend) => {
                 self.driver.end_backoff(&friend);
                 self.reach(friend);
@@ -495,6 +507,19 @@ impl World {
             return;
         }
         self.driver.reach_friend(&friend, &mut Host { client: &mut self.host });
+    }
+
+    /// The next try toward a friend whose chat is looked at, once the last one found nobody.
+    fn reach_watched(&mut self, now: f64) {
+        if !self.host.is_checked_in() || self.host.host_id().is_none() {
+            return;
+        }
+        let driver = &self.driver;
+        let due = self.watched.next(now, |key| driver.nobody_answered(key) && !driver.has_attempt_for(key));
+        if let Some(friend) = due {
+            self.driver.friend_appeared(&friend);
+            self.driver.reach_friend(&friend, &mut Host { client: &mut self.host });
+        }
     }
 
     /// While a friend is backed off, their record appearing (they came online) ends the wait.

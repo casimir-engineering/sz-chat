@@ -1,3 +1,4 @@
+#include "ChatListener.h"
 #include "ChatWindowState.h"
 #include "ChatCallPanel.h"
 #include "MacUpdate.h"
@@ -8,6 +9,7 @@
 #include <QtGui/QHideEvent>
 #include <QtGui/QShortcut>
 #include <QtGui/QStyleHints>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QMessageBox>
@@ -446,6 +448,22 @@ bool ChatWindow::State::confirm(QString title, QString body, QString action, con
 	return box.clickedButton() == ok;
 }
 
+// With something more to choose in the same question.
+bool ChatWindow::State::confirm(QString title, QString body, QString action, const QString &option, bool &also) {
+	auto box = QMessageBox(w);
+	box.setOption(QMessageBox::Option::DontUseNativeDialog);
+	box.setTextFormat(Qt::PlainText);
+	box.setText(title);
+	box.setInformativeText(body);
+	const auto choice = option.isEmpty() ? nullptr : new QCheckBox(option);
+	if (choice) box.setCheckBox(choice);
+	const auto ok = box.addButton(action, QMessageBox::AcceptRole);
+	box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+	box.exec();
+	also = choice && choice->isChecked();
+	return box.clickedButton() == ok;
+}
+
 void ChatWindow::State::stop(QString &subscription) {
 	if (subscription.isEmpty()) return;
 	const auto old = std::exchange(subscription, {});
@@ -567,7 +585,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	changesGroups = capabilities.contains(u"groups.change"_q);
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	translationSettingsButton->setVisible(translation.supported);
-	voiceText.supported = capabilities.contains(u"voice.text.v1"_q);
+	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
 	online = true;
 	reconnect.stop();
 	connectedFor.start();
@@ -604,6 +622,7 @@ void ChatWindow::State::onDisconnect(const QString &reason) {
 	adding.token.clear();
 	profileToken.clear();
 	info.token.clear();
+	info.preview.clear();
 	settingsToken.clear();
 	linking.token.clear();
 	linking.join = linking.offer = {};
@@ -719,8 +738,10 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		idNote->setText(str(info, "note"));
 		profileAvatar->setPerson(obj(obj(data, "picture"), "avatar"), name->text());
 		renderDevices();
-	} else if (key == info.token && view == u"group_conversation") {
+	} else if (key == info.token && (view == u"group_conversation" || view == u"details")) {
 		if (info.update) info.update(data);
+	} else if (key == info.preview && view == u"conversation_preview") {
+		if (info.translate) info.translate(obj(data, "translate"));
 	} else if (key == chatToken || key == jump.token) {
 		const auto room = key == jump.token ? jump.group : grouped;
 		const auto chat = key == jump.token ? jump.chat : id;

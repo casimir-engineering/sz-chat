@@ -1655,6 +1655,11 @@ Clients that declare `notifications.focus` send it on every change. The helper k
 drops it on disconnect. A client without `notifications.focus` that holds an `open_conversation` counts as focused
 on it.
 
+It also says when a friend who is away is worth looking for more often: while the conversation it names is a friend's
+with no connection, the helper offers one over the Internet about every 15 s, for ten minutes, then at its usual pace.
+So `null` must also be sent when the screen is locked or dark. A conversation that is only open does not count here,
+with or without `notifications.focus`.
+
 **Where a click goes.** The app the person last used Friends from (the last client that sent `activate`,
 `open_conversation` or a non-null `set_focus`), remembered across restarts; ShenzhenPDF on a Mac and Shenzhen 3D
 elsewhere when there is none. The click opens `<client.url_scheme>://friends/conversation/<conversation_id>`, or

@@ -122,7 +122,7 @@ def arrived():
     return [p for p in bo.state.rglob("*") if p.is_file() and p.name.lower().startswith("voice") and p.suffix == ".m4a" and p.stat().st_size]
 
 
-talk = bo.sub("conversation", conversation_id=chat)
+talk = bo.ask("open_conversation", conversation_id=chat)["subscription"]
 offers = lambda d: [i["transfer_id"] for i in d.get("items", []) for a in i.get("actions", []) if i.get("transfer_id") and a.get("action") == "accept_offer"]
 bo.ask("accept_offer", transfer_id=offers(bo.wait(talk, offers))[0])
 until = time.monotonic() + 60

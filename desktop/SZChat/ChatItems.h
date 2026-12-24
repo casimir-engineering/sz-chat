@@ -69,7 +69,8 @@ struct ChatRow {
 	bool appOnly = false;
 	bool pinned = false;
 	bool muted = false;
-	bool folder = false; // One of the person’s folders, standing for its chats.
+	bool folder = false; // One of the person’s folders, standing for its chats, or the archive.
+	QString icon = QStringLiteral("folder");
 	bool quiet = false; // All that is unread is in muted chats.
 	QString about; // What a click on the picture opens, in the words of a screen reader.
 	std::function<void()> face; // Opens it. Without it the picture is part of the row.

@@ -60,7 +60,7 @@ impl State {
         &self,
         channel: &str,
         marks: &done::Marks,
-        limit: usize,
+        mut limit: usize,
         show: Show,
         highlight: Option<&str>,
     ) -> Result<(Vec<(String, Value)>, bool)> {
@@ -69,10 +69,18 @@ impl State {
             let sql = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state IN(1,3) AND coalesce(place,n)>=
                 (SELECT coalesce(place,n) FROM feedback_items WHERE channel=?1 AND id=?2)";
             let back = reader::count(self.store.connection(), sql, params![channel, marks.was.now(wanted)])?;
-            items = self.channel_page(channel, marks, i64::MAX, limit.max(back as usize + limit / 2), show)?;
+            limit = limit.max(back as usize + limit / 2);
+            items = self.channel_page(channel, marks, i64::MAX, limit, show)?;
         }
         let oldest = items.first().and_then(|(_, item)| item["n"].as_i64()).unwrap_or(i64::MAX);
-        let earlier = self.channel_older(channel, oldest)?;
+        let earlier = if show == Show::Open {
+            // Only what is open too. Behind a full page, what was not fetched yet may be; else it is being fetched.
+            let there = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=0 AND coalesce(place,n)<?2";
+            !self.channel_page(channel, marks, oldest, 1, show)?.is_empty()
+                || items.len() >= limit && reader::count(self.store.connection(), there, params![channel, oldest])? > 0
+        } else {
+            self.channel_older(channel, oldest)?
+        };
         items.extend(
             self.channel_unsent(channel, marks, show)?
                 .into_iter()

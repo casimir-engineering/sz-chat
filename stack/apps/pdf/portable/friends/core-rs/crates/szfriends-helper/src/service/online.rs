@@ -507,25 +507,41 @@ impl State {
                     || !self.store.unfinished_incoming_transfers(&p.conversation_id).unwrap_or_default().is_empty()
                     || groups.is_some_and(|mine| !self.store.group_devices_told(&p.conversation_id, &mine))
             });
+        let mut watched: Vec<[u8; 32]> = Vec::new();
         for person in waiting {
+            let first = wanted.len();
             wanted.extend(person.identity_key);
             // Each of their other computers too: whichever one is online answers (nearby/friend_devices.rs).
             wanted.extend(self.friend_other_devices(person).iter().map(|d| d.device_key));
+            if self.looked_at_while_away(person) {
+                watched.extend_from_slice(&wanted[first..]);
+            }
         }
         // Our other devices with no session better than a direct Internet connection (nearby/own.rs).
         wanted.extend(self.own_devices_to_reach_online());
         // Mobile data alone with Use mobile data off: nobody is reached over the Internet or the relay (cellular.rs).
         if self.mobile_data_off() {
             wanted.clear();
+            watched.clear();
         }
         let own_devices = self.own_devices_online();
         let me = self.identity.public_key();
         if let Some(online) = self.online.as_mut() {
             online.set_membership(&self.store, &me);
             online.refresh(&self.store, own_devices, routes, &wanted);
+            online.online.watch(watched);
         }
         self.offer_id_requests(None);
         self.trace_online_wanted();
+    }
+
+    /// Whether the person looks at the chat of this friend, who is away: an app said that its window in front shows it
+    /// (`set_focus`; an open chat in a hidden window or behind a locked screen is not), and neither side rests.
+    fn looked_at_while_away(&self, person: &szfriends_core::store::Person) -> bool {
+        self.notify_in_front(&person.conversation_id)
+            && self.sessions.live_for(&person.conversation_id).is_none()
+            && !self.phone_in_background()
+            && !self.rests_with(person)
     }
 
     /// Add by ID online: our pending request `token` to whoever holds its Friends ID, signed over that NN session.

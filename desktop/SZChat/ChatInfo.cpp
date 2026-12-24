@@ -1,4 +1,5 @@
 #include "ChatPictures.h"
+#include "ChatRows.h"
 #include "ChatWindowState.h"
 
 #include <QtWidgets/QListWidget>
@@ -26,7 +27,7 @@ QLabel *line(QVBoxLayout *box, const QString &text, const QString &kind) {
 
 }
 
-// The page behind the picture of a group or a channel. The chat or page it was opened over stays as it is below.
+// The page behind the picture of a friend, a group or a channel. The chat or page it was opened over stays as it is below.
 void ChatWindow::State::buildInfo() {
 	info.page = panel();
 	info.page->setObjectName(u"infoPage"_q);
@@ -59,8 +60,9 @@ void ChatWindow::State::buildInfo() {
 		watchVisible();
 		if (pages->currentWidget() == info.page) return;
 		stop(info.token);
+		stop(info.preview);
 		info.ref.clear();
-		info.update = {};
+		info.update = info.translate = {};
 		clear(info.box);
 	});
 }
@@ -85,23 +87,27 @@ void ChatWindow::State::openInfo(const QString &ref) {
 	const auto isChannel = ref.startsWith(u"channel:"_q);
 	const auto isGroup = ref.startsWith(u"group:"_q);
 	if (folder) return manageFolders({}, key);
-	if (!isGroup && !isChannel && !flag(row(ref), "group") && (ref != openRef() || !flag(conversation, "group"))) {
-		return showPerson({}, ref);
-	}
+	const auto isPerson = !isGroup && !isChannel && !flag(row(ref), "group") && (ref != openRef() || !flag(conversation, "group"));
+	// Oneself, people in a linked app and those who haven’t answered yet have less to show.
+	const auto isFriend = isPerson && ref != u"you" && !linkedRef(ref) && !ref.startsWith(u"request:"_q)
+		&& !contact(ref).isEmpty() && !pending(contact(ref));
+	if (isPerson && !isFriend) return showPerson({}, ref);
 	if (pages->currentWidget() != info.page) info.from = pages->currentWidget();
 	else if (info.ref == ref) return;
 	stopVoice(true);
 	stop(info.token);
+	stop(info.preview);
 	info.ref = ref;
-	info.update = {};
+	info.update = info.translate = {};
 	clear(info.box);
 	const auto content = new QWidget();
 	const auto box = new QVBoxLayout(content);
 	box->setContentsMargins(0, 0, 0, 0);
 	box->setSpacing(st::gap);
 	info.box->addWidget(content);
-	info.title->setText(isChannel ? tr("Channel info") : tr("Group info"));
+	info.title->setText(isChannel ? tr("Channel info") : isFriend ? tr("Contact info") : tr("Group info"));
 	if (isChannel) channelInfo(box, ref);
+	else if (isFriend) friendInfo(box, ref);
 	else groupInfo(box, ref);
 	pages->setCurrentWidget(info.page);
 	info.page->setFocus();
@@ -184,6 +190,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 	});
 	choices->addWidget(rename);
 	box->addWidget(editing);
+	addTranslate(box, ref);
 
 	const auto fill = linked ? std::function<void(QJsonObject)>() : groupMembers(box, key);
 	info.update = [=, this](const QJsonObject &data) {
@@ -199,6 +206,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 		rename->setVisible(offered.contains(u"rename"_q));
 		if (rename->isHidden()) editing->hide();
 		if (fill && data.contains(u"members"_q)) fill(data);
+		if (!linked && info.translate) info.translate(obj(data, "translate"));
 	};
 	if (linked) {
 		auto data = row(ref);

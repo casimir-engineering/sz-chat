@@ -273,7 +273,8 @@ QString ChatWindow::State::screenName() const {
 	else if (pages->currentWidget() == profilePage) result = u"My profile"_q;
 	else if (pages->currentWidget() == assistantPage) result = u"Assistant"_q;
 	else if (pages->currentWidget() == adding.page) result = u"Add friends"_q;
-	else if (pages->currentWidget() == info.page) result = info.ref.startsWith(u"channel:"_q) ? u"Channel info"_q : u"Group info"_q;
+	else if (pages->currentWidget() == info.page) result = info.ref.startsWith(u"channel:"_q) ? u"Channel info"_q
+		: info.page->findChild<QWidget*>(u"friendInfo"_q) ? u"Contact info"_q : u"Group info"_q;
 	else result = u"Chats"_q;
 	// A preview has a file’s name as its title, and a question has none.
 	const auto front = QApplication::activeModalWidget();
