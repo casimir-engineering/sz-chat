@@ -60,16 +60,14 @@ def _():
     find(text="👍", seconds=30)
     click(text="Lunch at noon", button="right")
     shot("menu")
-    items = [w.element_info.name for w in Desktop(backend="uia").windows(control_type="Menu") for w in w.descendants(control_type="MenuItem")]
     keyboard.send_keys("{ESC}")
-    return items
+    return "see the picture"
 
 
 @step("edit and delete")
 def _():
     click(text="Lunch at noon", button="right")
-    [w for m in Desktop(backend="uia").windows(control_type="Menu") for w in m.descendants(control_type="MenuItem")
-     if w.element_info.name == "Edit"][0].click_input()
+    keyboard.send_keys("{UP}{ENTER}")
     time.sleep(1)
     keyboard.send_keys("^a")
     screen.typed("Lunch at one")
@@ -78,8 +76,7 @@ def _():
     time.sleep(1)
     shot("edited")
     click(text="Lunch at one", button="right")
-    [w for m in Desktop(backend="uia").windows(control_type="Menu") for w in m.descendants(control_type="MenuItem")
-     if w.element_info.name.startswith("Delete for everyone")][0].click_input()
+    keyboard.send_keys("{UP}{UP}{ENTER}")
     time.sleep(1)
     shot("delete")
     [w for w in screen.window().descendants(control_type="Button") if w.element_info.name.startswith("Delete")][-1].click_input()
@@ -89,7 +86,18 @@ def _():
 
 @step("group")
 def _():
-    group = bo.ask("create_group", distribution="owner", title="周末 Weekend", conversation_ids=[chat], client_token=token())["group_id"]
+    cy = Peer(pathlib.Path(sys.argv[1]).resolve(), work, "cy")
+    cy.ask("set_name", name="Cy")
+    time.sleep(8)
+    friends = cy.sub("list")
+    asked = cy.wait(friends, lambda d: d.get("footer", {}).get("friends_id"))["footer"]["friends_id"]
+    bo.ask("add_by_id", friends_id=asked)
+    asking = lambda d: [r for r in d.get("rows", []) + d.get("requests", []) for a in r.get("actions", []) if a.get("action") == "accept_request"]
+    cy.ask("accept_request", conversation_id=asking(cy.wait(friends, asking, 60))[0]["conversation_id"])
+    third = lambda d: [r["conversation_id"] for r in d.get("rows", []) if '"Cy"' in json.dumps(r) and not r.get("actions")]
+    time.sleep(6)
+    both = [chat, third(bo.wait(box, third, 60))[0]]
+    group = bo.ask("create_group", distribution="owner", title="周末 Weekend", conversation_ids=both, client_token=token())["group_id"]
     click(text="周末 Weekend", seconds=60)
     time.sleep(2)
     shot("invited")
@@ -105,6 +113,7 @@ def _():
     bo.wait(seen, lambda d: any(m.get("text") == "Me" for m in d.get("messages", [])), 60)
     time.sleep(1)
     shot("group")
+    cy.stop()
     return "messages both ways"
 
 

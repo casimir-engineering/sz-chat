@@ -35,7 +35,7 @@ def tree(limit=200):
     lines = []
     for item in window().descendants()[:limit]:
         info = item.element_info
-        lines.append(f"{info.control_type:12} {info.automation_id.split('.')[-1]:28} {info.name[:80]!r} {info.rectangle}")
+        lines.append(f"{info.control_type:12} {(info.automation_id or "").split('.')[-1]:28} {(info.name or "")[:80]!r} {info.rectangle}")
     return "\n".join(lines)
 
 
@@ -44,9 +44,9 @@ def find(name=None, text=None, seconds=20, kind=None):
     while time.monotonic() < until:
         for item in window().descendants():
             info = item.element_info
-            if name and info.automation_id.split(".")[-1] != name:
+            if name and (info.automation_id or "").split(".")[-1] != name:
                 continue
-            if text and text not in info.name:
+            if text and text not in (info.name or ""):
                 continue
             if kind and info.control_type != kind:
                 continue

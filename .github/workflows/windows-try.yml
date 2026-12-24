@@ -12,7 +12,7 @@ concurrency:
 jobs:
   try:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
@@ -26,6 +26,16 @@ jobs:
           gh run download "$id" -n trial -D out/trial
           gh run download "$id" -n helper -D out/helper
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2
+      - name: A sound cable instead of loudspeaker and microphone
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - name: Let programs use the microphone
+        shell: pwsh
+        run: |
+          foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone') {
+            New-Item $k -Force | Out-Null
+            Set-ItemProperty $k Value Allow
+          }
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
       - name: Try
         shell: pwsh
         run: |
@@ -33,6 +43,7 @@ jobs:
           python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
           python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
           python desktop/SZChat/windows/try/more.py out/helper/szchat-helper.exe out/people
+          python desktop/SZChat/windows/try/call.py out/helper/szchat-helper.exe out/people tree
           python desktop/SZChat/windows/try/feedback.py
           python desktop/SZChat/windows/try/update.py out/trial
           python desktop/SZChat/windows/try/last.py out/release/SZChat-windows-x64.exe

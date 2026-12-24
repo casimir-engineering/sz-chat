@@ -111,9 +111,12 @@ downloads = pathlib.Path(os.environ["USERPROFILE"]) / "Downloads"
 find(text="Accept", kind="Button", seconds=60)
 time.sleep(1)
 shot("offered")
-for _ in range(2):
-    click(text="Accept", kind="Button")
-    time.sleep(8)
+for name in ("Harbour.jpg", "清单 list.pdf"):
+    say("accept clicked at", click(text="Accept", kind="Button").element_info.rectangle)
+    time.sleep(1)
+    shot("accepting")
+    time.sleep(7)
+    say(name, "there:", (downloads / name).exists())
 until = time.monotonic() + 120
 while time.monotonic() < until and not all((downloads / f.name).exists() for f in (photo, note)):
     time.sleep(0.5)
