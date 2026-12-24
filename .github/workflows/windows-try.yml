@@ -1,0 +1,36 @@
+name: Windows, tried out
+on:
+  push:
+    branches: [windows-port]
+    paths: ["desktop/SZChat/windows/try/**", ".github/workflows/windows-try.yml"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-try
+  cancel-in-progress: true
+jobs:
+  try:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - name: The latest build
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          id=$(gh run list -w Windows -b windows-port -s success -L 1 --json databaseId -q '.[0].databaseId')
+          echo "build run $id"
+          gh run download "$id" -n installer -D out/release
+          gh run download "$id" -n trial -D out/trial
+          gh run download "$id" -n helper -D out/helper
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
+      - name: Try
+        shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots, path: shots, retention-days: 3 }

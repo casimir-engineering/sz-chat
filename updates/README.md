@@ -19,8 +19,9 @@ Append the appropriate path to either root. The build directory comes from the s
 | --- | --- | --- |
 | Android ARM64 | `latest/SZChat-android-arm64.json` | `builds/30/SZChat-android-arm64.apk` |
 | Mac ARM64 | `latest/SZChat-macos-arm64.json` | `builds/32/SZChat-macos-arm64.zip` |
+| Windows x64 | `latest/SZChat-windows-x64.json` | `builds/41/SZChat-windows-x64.exe` |
 
-Run `python3 -B updates/mirror.py "$MIRROR_ROOT"` under an unprivileged account to pull public GitHub assets. The mirror needs only the public key in [release-public.pem](release-public.pem). Keep the release signing key off the hosts. Serve the manifest and package paths over HTTPS with byte-range support. The mirror verifies both platforms before switching its `latest` symlink. It rejects older builds and changes to a published build’s digest, and retains the last three packages per platform.
+Run `python3 -B updates/mirror.py "$MIRROR_ROOT"` under an unprivileged account to pull public GitHub assets. The mirror needs only the public key in [release-public.pem](release-public.pem). Keep the release signing key off the hosts. Serve the manifest and package paths over HTTPS with byte-range support. The mirror verifies every platform before switching its `latest` symlink. A platform that has never been released is left out. It rejects older builds and changes to a published build’s digest, and retains the last three packages per platform.
 
 Clients independently verify the signed metadata, package size, SHA-256 and platform signing identity. A resumed download must match the complete signed file even if its bytes came from multiple sources. These are caches of public releases. They do not carry call media or hold private message data as part of the update flow.
 
@@ -35,6 +36,8 @@ python3 -B updates/prepare-release.py --key "$RELEASE_KEY" --stage "$RELEASE_STA
 ```
 
 The default inputs are `android/TMessagesProj_AppFriends/build/outputs/apk/preview/SZMessenger-preview.apk` and `desktop/out/szchat/SZ Chat.app`. The script checks both actual build numbers against the source versions and Friends release hint, checks the embedded update pins against the supplied key, and compares the installers' signing identities, including the Mac helper, with the previous release. Its default reference installers are in `dist/0.5/`. Override them with `--previous-apk` and `--previous-mac` when using a different release. Pass `--previous-assets` to enforce monotonic builds against the previous signed manifests. Before it zips the Mac app, the script sends it to Apple to be notarized, waits for the answer, staples the ticket to the app and checks that Gatekeeper accepts it. This needs a network connection and a `notarytool` keychain profile, `shenzhenpdf-notary` unless `NOTARY_PROFILE` names another. If Apple refuses the app, the script shows Apple's log and stops before anything is signed or staged. The app in `desktop/out/szchat` is stapled in place.
+
+The Windows installer comes from the [Windows workflow](../.github/workflows/windows.yml), which runs on GitHub because the app needs Microsoft's compiler. Pass it with `--windows SZChat-windows-x64.exe` and, if wanted, `--windows-notes`. Its version and build are read from the installer. Clients look for updates in the newest release only, so every release needs the two Windows files. Without `--windows`, the script takes them from `--previous-assets`. The installer has no Authenticode signature yet.
 
 Run `python3 -B updates/prepare-release.py --check` to check the built apps without a signing key or staging directory. It sends nothing to Apple.
 
@@ -59,18 +62,18 @@ python3 -B updates/package_release.py --stage "$RELEASE_STAGE" \
   --verify --public-key "$RELEASE_PUBLIC_KEY"
 ```
 
-Upload the four verified files to one draft release in the client-configured repository. After checking the draft, publish it as the latest public release. Upload these files under their exact names.
+Upload the verified files to one draft release in the client-configured repository. After checking the draft, publish it as the latest public release. Upload these files under their exact names.
 
-| Android ARM64 | Apple Silicon macOS |
-| --- | --- |
-| `SZChat-android-arm64.json` | `SZChat-macos-arm64.json` |
-| `SZChat-android-arm64.apk` | `SZChat-macos-arm64.zip` |
+| Android ARM64 | Apple Silicon macOS | Windows x64 |
+| --- | --- | --- |
+| `SZChat-android-arm64.json` | `SZChat-macos-arm64.json` | `SZChat-windows-x64.json` |
+| `SZChat-android-arm64.apk` | `SZChat-macos-arm64.zip` | `SZChat-windows-x64.exe` |
 
 Use simple release tags such as `v0.5.0-preview.1` and publish as Latest so both clients can resolve the URL. Keep published tags and their assets immutable so clients can resume downloads. Publish corrections in a new tag with a higher build. Check the latest manifest URL for each platform after release and verify an installation with an existing correctly signed client.
 
 ## Feed format
 
-Clients obtain `SZChat-{platform}.json` via the repository's `releases/latest/download/` URL, then download that release's corresponding APK or ZIP by tag. Each JSON envelope carries `payload` and `signature` as standard Base64 and is at most 16 KiB. The DER signature uses ECDSA P-256 with SHA-256 over the exact decoded UTF-8 payload bytes. The payload keeps its existing fields `schema` (1), `platform`, `build`, `version`, `size`, `sha256` (lowercase hex), `file`, and `notes`. The signed `file` is the canonical build name such as `30.apk` or `32.zip`. The upload asset uses the stable platform name shown above. Clients verify the manifest signature and build and the installer's size, digest and platform signature.
+Clients obtain `SZChat-{platform}.json` via the repository's `releases/latest/download/` URL, then download that release's corresponding APK, ZIP or EXE by tag. Each JSON envelope carries `payload` and `signature` as standard Base64 and is at most 16 KiB. The DER signature uses ECDSA P-256 with SHA-256 over the exact decoded UTF-8 payload bytes. The payload keeps its existing fields `schema` (1), `platform`, `build`, `version`, `size`, `sha256` (lowercase hex), `file`, and `notes`. The signed `file` is the canonical build name such as `30.apk` or `32.zip`. The upload asset uses the stable platform name shown above. Clients verify the manifest signature and build and the installer's size, digest and platform signature.
 
 ## Local verification
 

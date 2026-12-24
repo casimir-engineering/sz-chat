@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
@@ -54,7 +55,13 @@ def pull(root, key=KEY, download=fetch):
             prefix = "SZChat-" + platform
             manifest = prefix + ".json"
             asset = prefix + "." + suffix
-            download(manifest, stage / manifest, MAX_MANIFEST)
+            try:
+                download(manifest, stage / manifest, MAX_MANIFEST)
+            except HTTPError as error:
+                if error.code != 404 or (root / "latest" / manifest).exists():
+                    raise
+                print("Not released yet:", platform, flush=True)
+                continue
             release, _ = verified_manifest(stage / manifest, platform, key)
             build = release["build"]
             previous = root / "latest" / manifest

@@ -9,6 +9,7 @@
 
 #include <mmsystem.h>
 #include <notificationactivationcallback.h>
+#undef small // Windows' name for a char.
 
 #include "WinApp.h"
 #include "ChatStyle.h"
@@ -17,6 +18,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QJsonObject>
 #include <QtCore/QSettings>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QUrl>
 #include <QtWidgets/QApplication>

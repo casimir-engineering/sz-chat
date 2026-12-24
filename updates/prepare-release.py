@@ -11,12 +11,13 @@ import plistlib
 import re
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 from zipfile import BadZipFile, ZipFile
 
-from package_release import check_public_key, openssl, prepare, verify
+from package_release import check_public_key, files, openssl, prepare, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT / "android/TMessagesProj_AppFriends"
@@ -126,6 +127,19 @@ def check_mac(args, expected, pin, temporary):
     print(f"Verified Mac {version} build {build} and the app and helper signing identities")
 
 
+def windows_release(installer):
+    """The version and build that the Windows installer itself carries (desktop/SZChat/windows/setup.iss)."""
+    data = installer.read_bytes()
+    at = data.find(struct.pack("<II", 0xFEEF04BD, 0x10000))
+    if data[:2] != b"MZ" or at < 0:
+        raise ValueError(f"not a Windows installer: {installer}")
+    high, low = struct.unpack_from("<II", data, at + 8)
+    build = low & 0xFFFF
+    if not build:
+        raise ValueError(f"the Windows installer has no build number: {installer}")
+    return build, f"{high >> 16}.{high & 0xFFFF}.{low >> 16}"
+
+
 def notarize(app, temporary):
     """Send the app to Apple, wait for the answer and attach its ticket, so that the app opens without a warning."""
     upload = temporary / "notarize.zip"
@@ -168,8 +182,21 @@ def stage_release(args, temporary, android, mac, pin):
     ):
         prepare(stage, args.key, public_pem, platform, build, version, artifact, notes, args.previous_assets)
         verify(stage, public_pem, platform)
+    windows = "windows-x64"
+    if args.windows:
+        build, version = windows_release(args.windows)
+        prepare(stage, args.key, public_pem, windows, build, version, args.windows, args.windows_notes,
+                args.previous_assets if args.previous_assets and files(args.previous_assets, windows)[0].exists() else None)
+    elif args.previous_assets and files(args.previous_assets, windows)[0].exists():
+        # Clients look in the newest release only. Without a new Windows build it carries the last one on.
+        for path in files(args.previous_assets, windows):
+            shutil.copyfile(path, stage / path.name)
+    if files(stage, windows)[0].exists():
+        verify(stage, public_pem, windows)
+    else:
+        print("WARNING: no Windows files. If a Windows version was ever released, give --windows or --previous-assets.")
     stage.rename(args.stage)
-    print(f"Prepared four release assets in {args.stage}")
+    print(f"Prepared {len(list(args.stage.iterdir()))} release assets in {args.stage}")
 
 
 def main():
@@ -184,9 +211,11 @@ def main():
     parser.add_argument("--previous-assets", type=Path)
     parser.add_argument("--android-notes", default="")
     parser.add_argument("--mac-notes", default="")
+    parser.add_argument("--windows", type=Path, help="the Windows installer, SZChat-windows-x64.exe")
+    parser.add_argument("--windows-notes", default="")
     parser.add_argument("--check", action="store_true", help="check artifacts without preparing a release")
     parser.add_argument("--key", type=Path, help="offline P-256 release private PEM")
-    parser.add_argument("--stage", type=Path, help="a new directory for the four verified assets")
+    parser.add_argument("--stage", type=Path, help="a new directory for the verified assets")
     args = parser.parse_args()
     if args.check and (args.stage or args.key):
         parser.error("--check uses neither --stage nor --key")
@@ -206,6 +235,9 @@ def main():
                 args.mac_app = app
             check_android(args, android, pin)
             check_mac(args, mac, pin, temporary)
+            if args.windows:
+                build, version = windows_release(args.windows)
+                print(f"Windows installer {version} build {build}")
             if not args.check:
                 stage_release(args, temporary, android, mac, pin)
     except subprocess.CalledProcessError as exc:

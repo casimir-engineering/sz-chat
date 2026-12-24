@@ -2,6 +2,7 @@ name: Windows
 on:
   push:
     branches: [windows-port]
+    paths-ignore: ["desktop/SZChat/windows/try/**", ".github/workflows/windows-try.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,9 +16,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: built
+        with:
+          path: desktop/out/win/szchat-helper.exe
+          key: helper-${{ hashFiles('stack/apps/pdf/portable/friends/core-rs/**', 'desktop/SZChat/helper/**') }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.built.outputs.cache-hit != 'true'
         with: { workspaces: "desktop/SZChat/helper -> ../../out/win-helper" }
       - name: Helper
+        if: steps.built.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop/out/win | Out-Null

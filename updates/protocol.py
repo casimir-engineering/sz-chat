@@ -5,7 +5,7 @@ import binascii
 import json
 import re
 
-EXTENSIONS = {"android-arm64": "apk", "macos-arm64": "zip"}
+EXTENSIONS = {"android-arm64": "apk", "macos-arm64": "zip", "windows-x64": "exe"}
 ASSETS = {
     f"SZChat-{platform}.{suffix}": platform
     for platform, extension in EXTENSIONS.items()

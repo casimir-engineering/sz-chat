@@ -5,6 +5,7 @@
 #include <functional>
 
 class ChatWindow;
+class QJsonObject;
 
 namespace WinApp {
 
@@ -34,7 +35,7 @@ struct Handlers {
 };
 
 void install(Handlers handlers);
-void post(const QString &token, const class QJsonObject &info);
+void post(const QString &token, const QJsonObject &info);
 void withdraw(const QString &token);
 void note(const QString &title, const QString &body);
 void stop();
