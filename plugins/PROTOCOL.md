@@ -365,6 +365,8 @@ reads them, the source sees them as rows.
 - The app's name for the kind ("Mini app", "Channels video") goes into `site` when there is no name of a site.
 - The picture stands in `media` of the same event, a `photo`: libraries that know cards take it as the card's picture and show no photo, the others show the photo with `text`. So one event fits all of
   a person's devices. The original is answered by the bridge from the picture it keeps; the source is not asked.
+- A card of kind `app` is written `"kind": "app"`, with the space: libraries up to December 2026 take the text `"kind":"app"` anywhere in an event for the silent record of an app, and would not notify.
+- Words of a person that hold a line break and `SZP2 {` are sent with one more space before the `{`: the same libraries take the first such line for the event's own.
 - `id`, `preview` and `has_preview` in the card itself, without `media`, work too. They are those of `media`: up to 12 KiB before base64, never on `history`. Another picture has another `id`. At most 1,024 pixels a side, or it is not shown.
 - `url`: `https://` in lower case, up to 2,048 ASCII characters without spaces and ``"<>\^`{|}``. The server has a name with a dot, no user or password, and is no IP address and nothing
   ending in `.local`, `.localhost`, `.lan`, `.home`, `.internal` or `.arpa`.

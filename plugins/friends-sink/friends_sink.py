@@ -361,7 +361,13 @@ def readable_message(event: dict[str, Any]) -> str:
         visible = meta.get("thread") or meta.get("app_name") or "Update"
     else:
         visible = f"{meta['thread']} · {meta['sender']}\n{meta.pop('text')}"
-    return visible + "\nSZP2 " + json.dumps(meta,ensure_ascii=False,separators=(",",":"))
+        # What a person wrote is never taken for the line that this one ends with.
+        visible = visible.replace("\nSZP2 {", "\nSZP2  {")
+    data = json.dumps(meta,ensure_ascii=False,separators=(",",":"))
+    if meta["kind"] == "event":
+        # Libraries take `"kind":"app"` anywhere for the record of an app, which is silent. This is a mini app's card.
+        data = data.replace('"kind":"app"', '"kind": "app"')
+    return visible + "\nSZP2 " + data
 
 
 def dispatch(ipc, recipient, raw, replies):
