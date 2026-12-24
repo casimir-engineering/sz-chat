@@ -53,7 +53,7 @@ void ChatWindow::State::loadFolders(std::function<void()> then) {
 		}
 		folderState = result;
 		folderRevision = result[u"revision"_q].toInt();
-		if (!currentFolder.isEmpty() && sourceApp().isEmpty() && folder(currentFolder).isEmpty()) currentFolder.clear();
+		if (!currentFolder.isEmpty() && !inArchive() && sourceApp().isEmpty() && folder(currentFolder).isEmpty()) currentFolder.clear();
 		refreshList();
 		if (then) then();
 	});
@@ -64,6 +64,10 @@ Avatar *ChatWindow::State::folderPicture(const QString &id, int size) const {
 	const auto result = new Avatar(obj(data, "avatar"), str(data, "name"), size);
 	result->setIcon(u"folder"_q, palette.accent, TelegramUi::contrastText(palette.accent));
 	return result;
+}
+
+bool ChatWindow::State::inArchive() const {
+	return currentFolder == kArchive;
 }
 
 QJsonObject ChatWindow::State::folder(const QString &id) const {
@@ -77,7 +81,8 @@ QJsonObject ChatWindow::State::folder(const QString &id) const {
 // main list themselves: the newest message among them, its time and what is unread.
 void ChatWindow::State::renderFolders(const QString &query, const std::function<void(QWidget*, qint64)> &place) {
 	if (!currentFolder.isEmpty()) {
-		const auto back = folderRow(u"closeFolder"_q, str(folder(currentFolder), "name"), palette);
+		const auto back = folderRow(u"closeFolder"_q,
+			inArchive() ? tr("Archived chats") : str(folder(currentFolder), "name"), palette);
 		connect(back, &QAbstractButton::clicked, this, [this] { chooseFolder(); });
 		rows->addWidget(back);
 		return;
@@ -95,7 +100,7 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 		for (const auto &ref : chatIds(data)) {
 			const auto chat = row(ref);
 			const auto isGroup = ref.startsWith(u"group:"_q);
-			if (chat.isEmpty() || (!isGroup && carrier(ref))) continue;
+			if (chat.isEmpty() || (!isGroup && carrier(ref)) || kept.archived.contains(ref)) continue;
 			const auto unread = std::max(chat[u"unread_count"].toInt(), int(flag(chat, "unread")));
 			view.count += unread;
 			if (unread && !muted(ref)) view.quiet = false;

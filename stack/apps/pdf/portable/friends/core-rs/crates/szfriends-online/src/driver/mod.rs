@@ -258,6 +258,11 @@ impl Driver {
         self.backoff_nobody.remove(key);
     }
 
+    /// Whether the wait for this friend is for nobody having answered.
+    pub fn nobody_answered(&self, key: &[u8; 32]) -> bool {
+        self.backoff_nobody.contains(key)
+    }
+
     pub fn backed_off(&self, key: &[u8; 32]) -> bool {
         self.backoff_until.get(key).is_some_and(|until| *until > self.context.now())
     }

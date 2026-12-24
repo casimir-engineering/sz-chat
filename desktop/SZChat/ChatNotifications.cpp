@@ -1,3 +1,4 @@
+#include "ChatScreen.h"
 #include "ChatWindowState.h"
 #include "ChatCallEngine.h"
 #include "ChatCallPanel.h"
@@ -23,6 +24,7 @@ void ChatWindow::State::installAlerts() {
 	connect(host, &FriendsClient::notification, this, &State::incomingAlert);
 	connect(host, &FriendsClient::withdrawal, this, &State::withdrawAlerts);
 	connect(host, &FriendsClient::closing, this, [this] { clearAlerts({}, true); });
+	ChatScreen::watch(this, [this] { focusAlerts(); });
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
 		if (state == Qt::ApplicationActive) openDeferredAlert();
 		focusAlerts();
@@ -35,7 +37,7 @@ void ChatWindow::State::installAlerts() {
 
 void ChatWindow::State::focusAlerts() {
 	const auto focused = online && w->isActiveWindow() && w->isVisible() && !w->isMinimized()
-		&& qApp->applicationState() == Qt::ApplicationActive
+		&& qApp->applicationState() == Qt::ApplicationActive && !ChatScreen::away()
 		&& !flag(conversation, "has_later") && thread->isVisible() && !id.isEmpty() && !QApplication::activeModalWidget();
 	const auto target = focused ? ((grouped ? u"group:"_q : QString()) + id) : QString();
 	if (focusThread == target) return;

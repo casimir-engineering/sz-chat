@@ -88,7 +88,10 @@ void ChatWindow::State::refreshList() {
 	rows->activate();
 	list->verticalScrollBar()->setValue(pos);
 	renderPeople();
-	if (info.mute) info.mute->setText(muted(info.ref) ? tr("Unmute") : tr("Mute"));
+	if (info.mute) {
+		info.mute->setText(muted(info.ref) ? tr("Unmute") : tr("Mute"));
+		info.mute->setAccessibleName(info.mute->text());
+	}
 }
 
 void ChatWindow::State::renderChats() {
@@ -112,6 +115,10 @@ void ChatWindow::State::renderChats() {
 		renderFolders(query, [&](QWidget *tile, qint64 moment) { folderLines.append({ moment, tile, int(pins) }); });
 	}
 	auto count = 0;
+	auto archive = ChatRow{ .key = u"archived"_q, .title = tr("Archived chats") };
+	archive.icon = u"archive"_q;
+	auto archived = QStringList();
+	archive.folder = archive.quiet = true;
 	if (!query.isEmpty()) {
 		for (const auto &line : std::exchange(folderLines, {})) rows->addWidget(line.tile);
 	}
@@ -144,6 +151,8 @@ void ChatWindow::State::renderChats() {
 		const auto isChannel = linked && !ref.startsWith(u"app:"_q);
 		if (!app.isEmpty()) {
 			if (str(from, "id") != app) return;
+		} else if (inArchive()) {
+			if (!kept.archived.contains(ref)) return;
 		} else if (!currentFolder.isEmpty()) {
 			if (!folderMembers.contains(ref)) return;
 		} else if (linked && !isChannel && query.isEmpty()) {
@@ -154,6 +163,14 @@ void ChatWindow::State::renderChats() {
 		if (!isGroup) above = moment;
 		++count;
 		const auto invited = isGroup && str(summary, "state") == u"invited";
+		// Archived chats show only there, whatever folder they are in. A search finds them all the same.
+		if (app.isEmpty() && !inArchive() && query.isEmpty() && kept.archived.contains(ref) && !invited && !pending(summary)) {
+			const auto unread = std::max(summary[u"unread_count"].toInt(), int(flag(summary, "unread")));
+			archive.count += unread;
+			if (unread && !muted(ref)) archive.quiet = false;
+			archived.append(str(summary, "title"));
+			return;
+		}
 		// A chat in a folder shows there. One that still waits for an answer shows here too.
 		if (app.isEmpty() && currentFolder.isEmpty() && query.isEmpty() && folderMembers.contains(ref)
 			&& !invited && !pending(summary)) return;
@@ -212,6 +229,12 @@ void ChatWindow::State::renderChats() {
 	std::stable_sort(lines.begin(), lines.end(), [](const Line &a, const Line &b) {
 		return a.pin != b.pin ? a.pin < b.pin : a.moment > b.moment;
 	});
+	if (currentFolder.isEmpty() && !archived.isEmpty()) {
+		archive.detail = archived.mid(0, 4).join(u", "_q);
+		const auto line = rowButton(archive, palette);
+		connect(line, &QAbstractButton::clicked, this, [this] { chooseFolder(kArchive); });
+		rows->addWidget(line);
+	}
 	for (const auto &line : lines) rows->addWidget(line.tile);
 	if (!app.isEmpty() && plugin.more) {
 		rows->addWidget(control(u"moreChats"_q, tr("Earlier chats"), [this] {
@@ -221,6 +244,8 @@ void ChatWindow::State::renderChats() {
 	if (count || inbox.isEmpty()) return;
 	if (!query.isEmpty()) {
 		rows->addWidget(heading(tr("No matching chats")));
+	} else if (inArchive()) {
+		rows->addWidget(heading(tr("No archived chats")));
 	} else if (!app.isEmpty() || !currentFolder.isEmpty()) {
 		rows->addWidget(heading(tr("No chats here yet")));
 	} else {

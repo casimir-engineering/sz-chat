@@ -648,7 +648,7 @@ void ChatWindow::State::submitAssistantPrompt() {
 	registerControl(u"profile"_q, tr("Open the local profile screen."));
 	registerControl(u"relay"_q, tr("Open local relay settings; you choose any changes."));
 	registerControl(u"updates"_q, tr("Open the local profile where update checking is available."));
-	// Archive and pin actions are not available in this desktop client yet.
+	// The assistant can’t archive or pin on a computer yet.
 	const auto permanent = obj(assistantAgentData, "grant");
 	const auto once = assistantOnce;
 	QHash<QString, QPair<QString, QString>> chatInfo;

@@ -161,6 +161,9 @@ private:
 	void updateTabs();
 	void renderFolders(const QString &query, const std::function<void(QWidget*, qint64)> &place);
 	QJsonObject folder(const QString &id) const;
+	static constexpr auto kArchive = QLatin1StringView("archived:"); // Stands for a folder’s ID, which never has a colon.
+	bool inArchive() const;
+	void setArchived(const QString &ref, bool on);
 	QString sourceApp() const;
 	bool carrier(const QString &peer, bool linkedOnly = true) const;
 	QJsonObject linkedApp(const QString &app) const;
@@ -168,6 +171,7 @@ private:
 	struct {
 		QStringList pins;
 		QSet<QString> muted;
+		QSet<QString> archived;
 	} kept;
 	QString keptKey(const char *name) const;
 	void loadKept();
@@ -369,6 +373,10 @@ private:
 	void openChat(const QString &ref);
 	void groupInfo(QVBoxLayout *box, const QString &ref);
 	void addMute(QHBoxLayout *choices);
+	void addTranslate(QVBoxLayout *box, const QString &ref);
+	void friendInfo(QVBoxLayout *box, const QString &ref);
+	void friendFacts(QVBoxLayout *box, const QString &ref, const QJsonObject &data);
+	void friendAction(const QString &ref, const QJsonObject &action);
 	void channelInfo(QVBoxLayout *box, const QString &ref);
 	std::function<void(QJsonObject)> groupMembers(QVBoxLayout *box, const QString &key);
 	struct {
@@ -377,9 +385,9 @@ private:
 		QVBoxLayout *box = nullptr;
 		QPointer<QWidget> from;
 		QPointer<QPushButton> mute;
-		QString ref, token;
+		QString ref, token, preview;
 		QJsonObject data;
-		std::function<void(const QJsonObject &)> update;
+		std::function<void(const QJsonObject &)> update, translate;
 	} info;
 	void renderGroup(QVBoxLayout *inside);
 	void profile();
@@ -455,6 +463,7 @@ private:
 	bool confirm(QString title, QString body, QString action);
 	// With a third way out. True if that one was chosen.
 	bool confirm(QString title, QString body, QString action, const QString &other, bool *instead);
+	bool confirm(QString title, QString body, QString action, const QString &option, bool &also);
 	QScrollArea *scroll(QString name, QVBoxLayout **layout);
 
 	ChatWindow *w;

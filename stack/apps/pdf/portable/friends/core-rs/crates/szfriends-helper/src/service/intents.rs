@@ -322,6 +322,8 @@ impl State {
             }
             Intent::SetFocus { conversation_id } => {
                 self.notify_set_focus(client, conversation_id);
+                // A friend who is away is looked for more often while their chat is in front.
+                self.reach_online();
                 Ok(json!({}))
             }
             Intent::SetNotifications { enabled, preview, background, mobile_data } => {

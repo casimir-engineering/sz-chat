@@ -30,6 +30,7 @@ pub mod order;
 pub mod quic;
 pub mod signal;
 pub mod transport;
+mod watch;
 
 /// A session's stream over an iroh connection (ADR 0028 § 2); uninhabited without the `quic` feature, so a match on the
 /// events carrying one compiles either way.

@@ -57,8 +57,8 @@ add_custom_command(OUTPUT "${_media_lib}" "${_media_header}"
 add_custom_target(SZChatNative DEPENDS "${_media_lib}" "${_media_header}")
 add_dependencies(SZChatWidgets SZChatNative)
 set_target_properties(SZChatWidgets PROPERTIES OBJCXX_STANDARD 20)
-target_sources(SZChatWidgets PRIVATE ChatMedia.mm ChatImageScan.mm ChatLink.mm ChatSecret.mm ChatShare.mm ChatTranslator.mm ChatListener.mm ChatVoice.mm)
-set_source_files_properties(ChatMedia.mm ChatImageScan.mm ChatLink.mm ChatSecret.mm ChatShare.mm ChatTranslator.mm ChatListener.mm ChatVoice.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+target_sources(SZChatWidgets PRIVATE ChatMedia.mm ChatImageScan.mm ChatLink.mm ChatScreen.mm ChatSecret.mm ChatShare.mm ChatTranslator.mm ChatListener.mm ChatVoice.mm)
+set_source_files_properties(ChatMedia.mm ChatImageScan.mm ChatLink.mm ChatScreen.mm ChatSecret.mm ChatShare.mm ChatTranslator.mm ChatListener.mm ChatVoice.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(SZChatWidgets PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_directories(SZChatWidgets PUBLIC "${_swift_bin}/../lib/swift/macosx" "${_media_sdk}/usr/lib/swift")
 target_link_libraries(SZChatWidgets PUBLIC "${_media_lib}"

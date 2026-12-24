@@ -1,0 +1,265 @@
+#include "ChatPreview.h"
+#include "ChatWindowState.h"
+
+#include <QtCore/QFileInfo>
+#include <QtCore/QTimer>
+#include <QtGui/QClipboard>
+#include <QtGui/QDesktopServices>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QScrollArea>
+
+using namespace ChatUi;
+
+namespace {
+
+constexpr auto kPicture = 132;
+
+QVBoxLayout *part(QVBoxLayout *box, const QString &name) {
+	const auto view = new QWidget();
+	view->setAccessibleName(name);
+	const auto result = new QVBoxLayout(view);
+	result->setContentsMargins(0, 0, 0, 0);
+	result->setSpacing(st::line);
+	box->addWidget(view);
+	return result;
+}
+
+void words(QVBoxLayout *box, const QString &text, const QString &kind) {
+	if (!text.isEmpty()) box->addWidget(ChatHide::personal(label(text, kind, true)));
+}
+
+}
+
+// The page behind the picture of a friend: who they are, how safe the chat is, and what can be done about it. The
+// library says which of that there is, and in which words.
+void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
+	const auto scroll = new QScrollArea();
+	scroll->setObjectName(u"friendInfo"_q);
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	const auto content = panel();
+	const auto page = new QVBoxLayout(content);
+	page->setContentsMargins(0, 0, st::gap, 0);
+	page->setSpacing(st::margin);
+	scroll->setWidget(content);
+	box->addWidget(scroll, 1);
+
+	const auto known = row(ref);
+	const auto name = [this] { return str(info.data, "title"); };
+	const auto picture = new Avatar(obj(known, "avatar"), str(known, "title"), kPicture);
+	picture->setObjectName(u"friendPicture"_q);
+	const auto photo = [this] {
+		const auto now = obj(info.data, "avatar");
+		return str(now, "kind") == u"image" ? str(now, "path") : QString();
+	};
+	tappable(picture, [=] { return !photo().isEmpty(); }, [=, this] {
+		if (!ChatPreview::show(w, photo(), name())) notify(tr("Couldn’t open this picture."));
+	});
+	page->addWidget(picture, 0, Qt::AlignCenter);
+	const auto heading = ChatHide::personal(label(str(known, "title"), u"heading"_q, true));
+	heading->setAlignment(Qt::AlignCenter);
+	page->addWidget(heading);
+	const auto way = label(route(known), u"meta"_q, true);
+	way->setAlignment(Qt::AlignCenter);
+	page->addWidget(way);
+	const auto choices = new QHBoxLayout();
+	choices->setSpacing(st::gap);
+	choices->setAlignment(Qt::AlignCenter);
+	choices->addWidget(control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true));
+	addMute(choices);
+	page->addLayout(choices);
+	addTranslate(page, ref);
+	const auto facts = new QVBoxLayout();
+	facts->setSpacing(st::margin);
+	page->addLayout(facts);
+	page->addStretch();
+
+	info.data = known;
+	info.update = [=, this, shown = std::make_shared<QJsonObject>()](const QJsonObject &data) {
+		if (str(data, "conversation_id") != ref) return;
+		info.data = data;
+		picture->setPerson(obj(data, "avatar"), name());
+		heading->setText(name());
+		way->setText(route(data));
+		auto told = data;
+		told.remove(u"route"_q);
+		// Their connection comes and goes. The rest stays in place meanwhile, with what was reached by keyboard.
+		if (*shown == told) return;
+		*shown = told;
+		clear(facts);
+		friendFacts(facts, ref, data);
+	};
+	info.token = host->subscribe(u"details"_q, {{ u"conversation_id"_q, ref }});
+}
+
+void ChatWindow::State::friendFacts(QVBoxLayout *box, const QString &ref, const QJsonObject &data) {
+	const auto offer = [=, this](QVBoxLayout *under, const QJsonObject &action) {
+		static const auto known = QStringList{ u"mark_verified"_q, u"accept_key_change"_q, u"delete_history"_q,
+			u"remove_friend"_q, u"block"_q, u"unblock"_q };
+		const auto command = str(action, "action");
+		if (!known.contains(command)) return;
+		const auto choice = control(command, str(action, "label"), [=, this] { friendAction(ref, action); },
+			str(action, "style") == u"primary");
+		under->addWidget(choice, 0, Qt::AlignLeft);
+		const auto note = str(action, "note");
+		if (note.isEmpty()) return;
+		const auto text = ChatHide::personal(label(note, u"meta"_q, true));
+		// In line with the words of the button above, which has room around them.
+		text->setContentsMargins(st::gap, 0, 0, st::inset);
+		under->addWidget(text);
+	};
+	const auto change = obj(data, "key_change");
+	if (!change.isEmpty()) {
+		const auto alert = part(box, str(change, "title"));
+		words(alert, str(change, "title"), u"warning"_q);
+		words(alert, str(change, "body"), u"meta"_q);
+		for (const auto value : change[u"actions"_q].toArray()) offer(alert, value.toObject());
+	}
+	const auto friendsId = str(data, "friends_id");
+	if (!friendsId.isEmpty()) {
+		const auto line = part(box, tr("Friends ID"));
+		const auto confirmed = str(data, "id_confirmed_label");
+		words(line, confirmed.isEmpty() ? tr("Friends ID") : tr("Friends ID · %1").arg(confirmed), u"meta"_q);
+		const auto across = new QHBoxLayout();
+		const auto text = ChatHide::personal(label(friendsId, u"name"_q, true));
+		text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		across->addWidget(text, 1);
+		const auto copy = button(tr("Copy"), u"copyFriendsId"_q);
+		copy->setAccessibleName(tr("Copy Friends ID"));
+		connect(copy, &QPushButton::clicked, copy, [=] {
+			QApplication::clipboard()->setText(friendsId);
+			copy->setText(tr("Copied"));
+			QTimer::singleShot(2000, copy, [=] { copy->setText(tr("Copy")); });
+		});
+		across->addWidget(copy);
+		line->addLayout(across);
+	}
+	const auto checked = obj(data, "verification");
+	if (!checked.isEmpty()) {
+		const auto line = part(box, str(checked, "label"));
+		words(line, str(checked, "label"), u"name"_q);
+		words(line, str(checked, "body"), u"meta"_q);
+		words(line, str(checked, "comparison_code"), u"heading"_q);
+		offer(line, obj(checked, "action"));
+	}
+	const auto files = obj(data, "auto_accept");
+	if (flag(files, "available")) {
+		const auto line = part(box, str(files, "title"));
+		const auto on = flag(files, "enabled");
+		const auto check = settingCheck(line, u"autoAccept"_q, str(files, "title"), on);
+		words(line, str(files, "body"), u"meta"_q);
+		connect(check, &QCheckBox::toggled, check, [=, this](bool now) {
+			send(u"set_auto_accept"_q, { { u"conversation_id"_q, ref }, { u"enabled"_q, now } },
+				[=, guard = QPointer<QCheckBox>(check)](bool ok, QJsonObject) {
+					if (ok || !guard) return;
+					const QSignalBlocker quiet(guard);
+					guard->setChecked(on);
+				});
+		});
+	}
+	const auto received = obj(data, "received");
+	if (!received.isEmpty()) {
+		const auto line = part(box, str(received, "label"));
+		words(line, str(received, "label"), u"name"_q);
+		const auto path = str(obj(received, "action"), "path");
+		if (!path.isEmpty()) {
+			line->addWidget(control(u"showReceived"_q, str(obj(received, "action"), "label"), [=, this] {
+				if (!QFileInfo::exists(path) || !QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()))) notify(tr("This file is no longer available."));
+			}), 0, Qt::AlignLeft);
+		}
+	}
+	const auto last = part(box, tr("Chat and friend"));
+	for (const auto value : data[u"actions"_q].toArray()) {
+		const auto action = value.toObject();
+		// It stands with the changed key already.
+		if (!change.isEmpty() && str(action, "action") == u"block") continue;
+		offer(last, action);
+	}
+}
+
+void ChatWindow::State::friendAction(const QString &ref, const QJsonObject &action) {
+	const auto command = str(action, "action");
+	const auto ask = obj(action, "confirm");
+	const auto option = obj(ask, "option");
+	auto fields = QJsonObject{ { u"conversation_id"_q, ref } };
+	if (!ask.isEmpty()) {
+		auto also = false;
+		if (!confirm(str(ask, "title"), str(ask, "body"), str(ask, "confirm_label"), str(option, "label"), also)) return;
+		if (also && str(option, "field") == u"delete_history") fields.insert(u"delete_history"_q, true);
+	} else if (command == u"block") {
+		auto note = str(action, "note");
+		if (note.isEmpty()) note = tr("They can’t reach you or send requests until you unblock them.");
+		const auto actions = info.data[u"actions"_q].toArray();
+		const auto friends = std::any_of(actions.begin(), actions.end(), [](const QJsonValue &value) {
+			return str(value.toObject(), "action") == u"remove_friend";
+		});
+		// Unblocking doesn’t bring a friend back.
+		if (friends) {
+			note += u"\n\n"_q + tr("This also ends your friendship. To chat again after you unblock, one of you sends a new friend request.");
+		}
+		if (!confirm(tr("Block %1?").arg(str(info.data, "title")), note, tr("Block"))) return;
+	} else if (command == u"accept_key_change") {
+		if (!confirm(str(action, "label") + u'?', str(obj(info.data, "key_change"), "body"), tr("Continue"))) return;
+	}
+	// The question may have stood there for a while.
+	if (!online || info.ref != ref) return;
+	send(command, fields, [=, this](bool ok, QJsonObject) {
+		if (!ok) return;
+		if (command == u"remove_friend" || command == u"block") clearAlerts(ref);
+		if (command != u"remove_friend") return;
+		if (info.ref == ref) closeInfo();
+		if (openRef() == ref) closeConversation();
+	});
+}
+
+// Whether the messages of a chat are translated, for a page that doesn’t show the chat itself.
+void ChatWindow::State::addTranslate(QVBoxLayout *box, const QString &ref) {
+	if (!translation.supported) return;
+	const auto own = ref.startsWith(u"group:"_q);
+	const auto key = own ? ref.mid(6) : ref;
+	const auto view = new QWidget();
+	const auto line = new QVBoxLayout(view);
+	line->setContentsMargins(0, 0, 0, 0);
+	line->setSpacing(st::line);
+	const auto check = settingCheck(line, u"infoTranslate"_q, tr("Translate this chat"), false);
+	const auto where = label({}, u"meta"_q, true);
+	where->setObjectName(u"infoTranslateNote"_q);
+	line->addWidget(where);
+	view->hide();
+	box->addWidget(view);
+	const auto show = [=](bool on, const QString &engine) {
+		const QSignalBlocker quiet(check);
+		check->setChecked(on);
+		where->setText(engine == u"openrouter"
+			? (on ? tr("Messages others write here go to OpenRouter and the company behind the model.")
+				: tr("Messages others write here will go to OpenRouter and the company behind the model."))
+			: engine == u"relay" ? (on ? tr("Messages others write here go through our relay to Microsoft.")
+				: tr("Messages others write here will go through our relay to Microsoft.")) : QString());
+		where->setVisible(!where->text().isEmpty());
+	};
+	info.translate = [=, now = std::make_shared<QJsonObject>(), guard = QPointer<QWidget>(view)](const QJsonObject &data) {
+		if (!guard || *now == data) return;
+		*now = data;
+		view->setVisible(!data.isEmpty());
+		show(flag(data, "on"), str(data, "engine"));
+		check->setProperty("known", flag(data, "on"));
+	};
+	connect(check, &QCheckBox::toggled, check, [=, this](bool on) {
+		check->setEnabled(false);
+		send(u"translate_chat"_q, { { u"conversation_id"_q, key }, { u"on"_q, on } },
+			[=, this, guard = QPointer<QCheckBox>(check)](bool ok, QJsonObject) {
+				if (ok && id == key) {
+					translation.seen.clear();
+					watchVisible();
+				}
+				if (!guard) return;
+				guard->setEnabled(true);
+				if (ok) return;
+				const QSignalBlocker quiet(guard);
+				guard->setChecked(guard->property("known").toBool());
+			});
+	});
+	if (!own) info.preview = host->subscribe(u"conversation_preview"_q, {{ u"conversation_id"_q, key }});
+}

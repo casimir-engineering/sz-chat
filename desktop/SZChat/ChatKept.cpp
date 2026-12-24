@@ -23,6 +23,8 @@ void ChatWindow::State::loadKept() {
 	kept.pins = settings.value(keptKey("pins")).toStringList();
 	const auto quiet = settings.value(keptKey("muted")).toStringList();
 	kept.muted = QSet<QString>(quiet.cbegin(), quiet.cend());
+	const auto away = settings.value(keptKey("archived")).toStringList();
+	kept.archived = QSet<QString>(away.cbegin(), away.cend());
 }
 
 void ChatWindow::State::saveKept() {
@@ -30,6 +32,7 @@ void ChatWindow::State::saveKept() {
 	auto settings = QSettings();
 	settings.setValue(keptKey("pins"), kept.pins);
 	settings.setValue(keptKey("muted"), QStringList(kept.muted.cbegin(), kept.muted.cend()));
+	settings.setValue(keptKey("archived"), QStringList(kept.archived.cbegin(), kept.archived.cend()));
 }
 
 QJsonObject ChatWindow::State::row(const QString &ref) const {
@@ -52,6 +55,13 @@ void ChatWindow::State::setMuted(const QString &ref, bool on) {
 	refreshList();
 }
 
+void ChatWindow::State::setArchived(const QString &ref, bool on) {
+	if (on) kept.archived.insert(ref);
+	else kept.archived.remove(ref);
+	saveKept();
+	refreshList();
+}
+
 void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 	if (!online || ref.isEmpty()) return;
 	const auto menu = new QMenu(w);
@@ -65,6 +75,8 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 	});
 	const auto quiet = muted(ref);
 	menu->addAction(quiet ? tr("Unmute") : tr("Mute"), this, [=, this] { setMuted(ref, !quiet); });
+	const auto away = kept.archived.contains(ref);
+	menu->addAction(away ? tr("Unarchive") : tr("Archive"), this, [=, this] { setArchived(ref, !away); });
 	const auto data = row(ref);
 	if (flag(data, "unread") || data[u"unread_count"].toInt() > 0) {
 		menu->addAction(tr("Mark as read"), this, [=, this] { readAlert(Alert{ 0, ref }); });

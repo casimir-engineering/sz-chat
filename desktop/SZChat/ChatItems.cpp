@@ -235,8 +235,8 @@ public:
 		setObjectName(_row.key);
 		setCursor(Qt::PointingHandCursor);
 		const auto linked = !_row.source.isEmpty() && !_row.appOnly;
-		const auto unread = _row.count ? QObject::tr("Folder %1, %2 unread").arg(_row.title).arg(_row.count)
-			: QObject::tr("Folder %1").arg(_row.title);
+		const auto called = _row.icon == u"folder" ? QObject::tr("Folder %1").arg(_row.title) : _row.title;
+		const auto unread = _row.count ? QObject::tr("%1, %2 unread").arg(called).arg(_row.count) : called;
 		if (_row.folder) setAccessibleName(_row.detail.isEmpty() ? unread : unread + u", "_q + _row.detail);
 		else setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
 			+ (_row.muted ? u", "_q + QObject::tr("Muted") : QString())
@@ -247,7 +247,7 @@ public:
 		setFixedHeight(st::row);
 		setFocusPolicy(Qt::StrongFocus);
 		const auto avatar = new Avatar(_row.avatar, _row.title, st::avatar);
-		if (_row.folder) avatar->setIcon(u"folder"_q, _c.accent, TelegramUi::contrastText(_c.accent));
+		if (_row.folder) avatar->setIcon(_row.icon, _c.accent, TelegramUi::contrastText(_c.accent));
 		if (!_row.source.isEmpty()) avatar->setApp(_row.source, _row.app, _row.appOnly);
 		const auto place = QPoint(st::inset, (st::row - st::avatar) / 2);
 		if (_row.face) {

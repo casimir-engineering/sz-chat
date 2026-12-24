@@ -329,10 +329,15 @@ impl State {
             .unwrap_or(0.0)
     }
 
+    /// Whether a client said that its window in front shows this conversation.
+    pub(crate) fn notify_in_front(&self, conversation: &str) -> bool {
+        self.notify.focus.values().any(|c| c == conversation)
+    }
+
     /// A conversation a focused window shows: one a client named with `set_focus`, or one an older client (without
     /// `notifications.focus`) holds open.
     pub(crate) fn notify_focused(&self, conversation: &str) -> bool {
-        if self.notify.focus.values().any(|c| c == conversation) {
+        if self.notify_in_front(conversation) {
             return true;
         }
         self.clients.values().any(|client| {
