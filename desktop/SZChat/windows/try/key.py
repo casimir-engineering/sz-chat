@@ -1,9 +1,8 @@
 """A friend's key changes: the warning, the new code, a wrong one, and the right one. Starts from the published version.
 
-key.py <published installer> <new installer> <helper> <folder> [notice]
+key.py <published installer> <new installer> <helper> <folder>
 
-Both profiles are put into the state they have once another key was noticed: what follows is tried. With "notice", Ada only
-knows another key for Bo, and the two can meet over the internet alone: the warning has to come by itself."""
+Both profiles are put into the state they have once another key was noticed: what follows is tried."""
 
 import os
 import pathlib
@@ -23,7 +22,6 @@ from screen import click, find, shot
 old, new, helper, work = (pathlib.Path(a).resolve() for a in sys.argv[1:5])
 home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat"
 began = time.monotonic()
-notice = sys.argv[5:] == ["notice"]
 
 
 def say(*words):
@@ -66,11 +64,6 @@ def page():
 def another_key_known(file):
     """The profile gets the state it has once a friend showed another key: that one waits, the known one is another."""
     base = sqlite3.connect(file)
-    if notice:
-        print("friends changed:", base.execute("UPDATE friends SET static_pk = randomblob(32)").rowcount, flush=True)
-        base.commit()
-        base.execute("PRAGMA wal_checkpoint").fetchall()
-        return base.close()
     count = base.execute("UPDATE friends SET pending_static_pk = static_pk, key_change_pending = 1, "
                          "static_pk = randomblob(32), verified = 0, verified_at = NULL, auto_accept = 0").rowcount
     base.execute("CREATE TABLE IF NOT EXISTS friend_keys(conversation_id TEXT PRIMARY KEY NOT NULL REFERENCES "
@@ -130,34 +123,11 @@ for name in ("SZ Chat.exe", "szchat-helper.exe"):
     subprocess.run(["taskkill", "/F", "/IM", name], capture_output=True)
 time.sleep(2)
 another_key_known(next(pathlib.Path(os.environ["LOCALAPPDATA"]).glob("SZChat/**/friends.sqlite")))
-if not notice:
-    another_key_known(bo.state / "friends.sqlite")
+another_key_known(bo.state / "friends.sqlite")
 start()
 time.sleep(4)
 page()
-if notice:
-    other = digits(find("comparisonCode").element_info.name)
-    say("before Bo connects:", [w for w in words() if "erified" in w or "may not be" in w])
 bo = Peer(helper, work, "bo")
-if notice:
-    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Hello from Bo")
-    called = time.monotonic()
-    until, alone = called + 60, True
-    while time.monotonic() < until and "This may not be Bo" not in screen.tree(400):
-        try:
-            bo.next(time.monotonic() + 1)
-        except TimeoutError:
-            pass
-    if "This may not be Bo" not in screen.tree(400):
-        # A message goes by the host. For a call the two have to connect.
-        alone, called = False, time.monotonic()
-        bo.ask("call_start", conversation_id=chat)
-    find(text="This may not be Bo", seconds=90)
-    say("the warning came by itself after", round(time.monotonic() - called), "s", "with a message" if alone else "with a call")
-    state = bo.ask("call_poll")
-    if state["state"] != "idle":
-        bo.ask("call_end", call_id=state["call_id"])
-    say("another code than before:", digits(find("comparisonCode").element_info.name) != other)
 find(text="This may not be Bo", seconds=30)
 time.sleep(2)
 for line in words():
@@ -168,19 +138,18 @@ theirs = bo.sub("details", conversation_id=chat)
 bobs = bo.wait(theirs, shown)
 say("code in the warning:", len(second), "digits; the same with Bo:", second == shown(bobs), "; Bo is warned too:", bool(bobs.get("key_change")))
 
-if not notice:
-    right = bobs["verification"]["comparison_code"]
-    wrong = right[:-1] + str((int(right[-1]) + 1) % 10)
-    for command, what, fields in (("mark_verified", "one digit wrong", {"comparison_code": wrong}), ("mark_verified", "no code", {}),
-                                  ("accept_key_change", "one digit wrong", {"comparison_code": wrong})):
-        try:
-            bo.ask(command, conversation_id=chat, **fields)
-            say(command, "with", what, "was TAKEN")
-        except AssertionError as error:
-            say(command, "with", what, "refused:", str(error)[:160])
-    bo.ask("mark_verified", conversation_id=chat, comparison_code=right)
-    after = bo.wait(theirs, lambda d: (d.get("verification") or {}).get("state") == "verified", 20)
-    say("the right code was taken; Bo's warning gone:", not after.get("key_change"))
+right = bobs["verification"]["comparison_code"]
+wrong = right[:-1] + str((int(right[-1]) + 1) % 10)
+for command, what, fields in (("mark_verified", "one digit wrong", {"comparison_code": wrong}), ("mark_verified", "no code", {}),
+                              ("accept_key_change", "one digit wrong", {"comparison_code": wrong})):
+    try:
+        bo.ask(command, conversation_id=chat, **fields)
+        say(command, "with", what, "was TAKEN")
+    except AssertionError as error:
+        say(command, "with", what, "refused:", str(error)[:160])
+bo.ask("mark_verified", conversation_id=chat, comparison_code=right)
+after = bo.wait(theirs, lambda d: (d.get("verification") or {}).get("state") == "verified", 20)
+say("the right code was taken; Bo's warning gone:", not after.get("key_change"))
 
 click("mark_verified")
 time.sleep(3)

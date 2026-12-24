@@ -28,7 +28,7 @@ jobs:
           desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF 47 0.5.0
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download 51683312674 -n installer -D out/release
+        run: gh run download 51685919553 -n installer -D out/release
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
@@ -36,3 +36,25 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: shots-channel, path: shots, retention-days: 3 }
+  key:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51685919553 -n helper -D out/helper
+          gh run download 51685919553 -n installer -D out/release
+          curl -fsSL -o out/46.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.29/SZChat-windows-x64.exe
+          echo "a6bfa419494a568d0803ccdb5493e10a5da9f84a84414be5f0441a8398850354  out/46.exe" | sha256sum -c
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/newkey.py out/46.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/ends.py out/helper/szchat-helper.exe out/p
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-key, path: shots, retention-days: 3 }
