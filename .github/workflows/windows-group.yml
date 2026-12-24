@@ -38,6 +38,12 @@ jobs:
         if: always()
         with: { name: shots-voice, path: shots, retention-days: 3 }
   lock:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { build: 44, run: 51663827547 }
+          - { build: 45, run: 51669869563 }
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -46,7 +52,7 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          id=$(gh run list -w Windows -b windows-port -s success -L 1 --json databaseId -q '.[0].databaseId')
+          id=${{ matrix.run }}
           gh run download "$id" -n helper -D out/helper
           gh run download "$id" -n installer -D out/release
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
@@ -56,4 +62,4 @@ jobs:
           python desktop/SZChat/windows/try/lock.py out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-lock, path: shots, retention-days: 3 }
+        with: { name: "shots-lock-${{ matrix.build }}", path: shots, retention-days: 3 }

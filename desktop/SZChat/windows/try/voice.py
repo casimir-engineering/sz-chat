@@ -142,6 +142,8 @@ subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-i", tone
 bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16), files=[{"path": str(phone), "display_name": phone.name}])
 find("voiceMessage", seconds=60)
 click(text="Accept", kind="Button")
+time.sleep(1)
+[b for b in screen.window().descendants(control_type="Button") if b.element_info.name == "Accept" and b.element_info.automation_id.endswith("QPushButton")][0].click_input()
 time.sleep(4)
 shot("received")
 for device in sounddevice.query_devices():

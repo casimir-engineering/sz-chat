@@ -32,8 +32,12 @@ def front():
     return f"window in front: {window} {text.value!r}, desktop open to programs: {bool(desk)}"
 
 
-def row():
-    return [w.element_info.name for w in screen.window().descendants(control_type="Button") if w.element_info.name.startswith("Bo Lindgren,") and "contact info" not in w.element_info.name]
+def notices():
+    """The texts of the notifications that Windows keeps for SZ Chat."""
+    script = """[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Shenzhen.SZChat') | ForEach-Object { $_.Content.InnerText }"""
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True)
+    return done.stdout.split("\n")[:-1] or done.stderr[:300]
 
 
 print("installed", subprocess.run([str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode)
@@ -55,13 +59,13 @@ click("closeAdd")
 screen.chat("Bo Lindgren")
 find(text="Online", seconds=120)
 bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="While the screen is open")
-time.sleep(6)
+time.sleep(8)
 shot("open")
-say("open:", front(), row())
+say("open:", front(), "notifications:", notices())
 say("locked:", user32.LockWorkStation())
 time.sleep(5)
 say(front())
 bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="While the screen is locked")
 time.sleep(8)
-say("after a message:", row())
+say("locked, after a message: notifications:", notices())
 bo.stop()
