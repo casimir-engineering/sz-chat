@@ -49,8 +49,11 @@ def tree(limit=200):
     lines = []
     for item in parts()[:limit]:
         info = item.element_info
-        name, text = (info.automation_id or "").split(".")[-1], (info.name or "")[:80]
-        lines.append(f"{info.control_type or 'gone':12} {name:28} {text!r} {info.rectangle}")
+        try:
+            name, text = (info.automation_id or "").split(".")[-1], (info.name or "")[:80]
+            lines.append(f"{info.control_type or 'gone':12} {name:28} {text!r} {info.rectangle}")
+        except COMError:
+            continue  # It left the window meanwhile.
     return "\n".join(lines)
 
 
@@ -59,14 +62,17 @@ def find(name=None, text=None, seconds=20, kind=None):
     while time.monotonic() < until:
         for item in parts():
             info = item.element_info
-            if name and (info.automation_id or "").split(".")[-1] != name:
+            try:
+                if name and (info.automation_id or "").split(".")[-1] != name:
+                    continue
+                if text and text not in (info.name or ""):
+                    continue
+                if kind and info.control_type != kind:
+                    continue
+                if item.is_visible() and info.rectangle.width() > 0:
+                    return item
+            except COMError:
                 continue
-            if text and text not in (info.name or ""):
-                continue
-            if kind and info.control_type != kind:
-                continue
-            if item.is_visible() and info.rectangle.width() > 0:
-                return item
         time.sleep(0.3)
     shot(f"missing-{name or 'text'}")
     print(tree())
