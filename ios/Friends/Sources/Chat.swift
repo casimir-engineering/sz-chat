@@ -15,13 +15,13 @@ struct Actions: View {
         HStack {
             ForEach(actions.indices, id: \.self) { i in
                 let action = actions[i]
-                Button(action.text("label")) {
+                Button {
                     switch action.text("action") {
                     case "retry_item": core.call("retry_item", ["item_id": item.text("item_id")])
                     case "cancel_message": core.call("cancel_message", ["message_id": item.text("item_id")])
                     default: core.call(action.text("action"), [key: item.text(key)])
                     }
-                }
+                } label: { Text(action.text("label")).shown(ifFixed:action.text("label")) }
                 .buttonStyle(.bordered)
             }
         }
@@ -32,7 +32,13 @@ struct Chat: View {
     @EnvironmentObject var core: Friends
     let id: String
     var initialMessage: String? = nil
-    @State private var forwarding: ForwardText?
+    @State private var forwarding: ForwardBatch?
+    /// Messages picked to copy, forward or delete together. Nil while none are being picked.
+    @State private var picks: Set<String>?
+    @State private var deleting: [String] = []
+    @State private var recalling: String?
+    @State private var editing: (id: String, text: String)?
+    @StateObject private var roster = ChatMembers()
     @State private var info: MessageInfo.Request?
     @State private var atBottom = false
     @Environment(\.scenePhase) private var phase
@@ -43,7 +49,11 @@ struct Chat: View {
     @State private var showingContact = false
     @State private var removedContact = false
     @State private var followingLatest = true
-    @State private var centering = ""
+    @State private var settled = false
+    /// The list is where it belongs: at its end, or at the message searched for. Shown only then.
+    @State private var placed = false
+    @State private var scrolled = false
+    @State private var screen = UUID()
     @State private var latestRequest = 0
     @GestureState private var draggingHistory = false
     @FocusState private var focused: Bool
@@ -51,14 +61,14 @@ struct Chat: View {
     @Environment(\.dismiss) private var dismiss
     private var draft: Draft { core.local.drafts[id] ?? Draft() }
 
-    private func revise(body: String? = nil, quote: String? = nil) {
-        let value = Draft(body: body ?? draft.body, quote: quote ?? draft.quote)
+    private func revise(body: String? = nil, quote: String? = nil, of item: String? = nil) {
+        let value = Draft(body: body ?? draft.body, quote: quote ?? draft.quote, quoteID: quote == nil ? draft.quoteID : item)
         core.edit { $0.update(value, in: id) }
     }
-    @State private var selecting = false
+    @State private var choosingFiles = false
     @State private var photos = false
-    @State private var picked: PhotosPickerItem?
-    @State private var pending: PendingMedia?
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var pending: PendingBatch?
     @State private var voice = false
     @State private var importing = false
     @State private var sending = false
@@ -66,44 +76,50 @@ struct Chat: View {
     var body: some View {
         let data = core.visibleChat(id)
         let header = data.object("header")
-        messageHistory(data)
+        let features = ChatFeatures(data, id: id)
+        messageHistory(data, features)
         .background(Wallpaper(chat: true).ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
-            if data.flag("has_later") {
+            if picks != nil { pickBar(data, features) }
+            else if data.flag("has_later") {
                 Button { followingLatest = true; core.open(id); latestRequest += 1 } label: {
-                    Label("Return to latest",systemImage:"arrow.down.circle.fill").padding(8)
+                    Label("Return to latest",systemImage:"arrow.down.circle.fill").shown().padding(8)
                 }.background(.regularMaterial,in:Capsule())
             } else if !data.text("group_notice").isEmpty {
                 Label(data.text("group_notice"), systemImage:"info.circle")
                     .font(.callout).multilineTextAlignment(.leading).padding().frame(maxWidth:.infinity).background(.bar)
-            } else if data.object("composer").flag("visible") { composer }
+            } else if data.object("composer").flag("visible") { composer(features) }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .screenMark("Chat")
+        .scanButton()
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if group == nil && core.supportsCalls &&
+                if features.contact && core.supportsCalls &&
                     core.list.rows("rows").contains(where: { $0.text("conversation_id") == id && ChatState.canForward($0, from:"") }) {
-                    Button { DirectCalls.shared.start(id) } label: { Label("Direct voice call", systemImage:"phone") }
+                    Button { DirectCalls.shared.start(id) } label: { Label("Direct voice call", systemImage:"phone").shown() }
                 }
                 if group != nil {
                     if core.supportsGroupCalls && GroupChat.canHost(core.chat,id:id) {
-                        Button { confirmGroupCall = true } label: { Label("Call group",systemImage:"phone") }
+                        Button { confirmGroupCall = true } label: { Label("Call group",systemImage:"phone").shown() }
                     }
-                    Button { members = true } label: { Label("Group members", systemImage:"person.3") }
                 }
-                if group == nil || (core.supportsGroupSearch && data.text("group_state") == "active") {
-                    Button { searching = true } label: { Label("Search this chat", systemImage: "magnifyingglass") }
+                if features.members {
+                    Button { members = true } label: { Label("Group members", systemImage:"person.3").shown() }
+                }
+                if !id.hasPrefix("request:") && (group == nil || (core.supportsGroupSearch && data.text("group_state") == "active")) {
+                    Button { searching = true } label: { Label("Search this chat", systemImage: "magnifyingglass").shown() }
                 }
             }
             ToolbarItem(placement: .principal) {
-                if group == nil && id != "you" && !header.text("title").isEmpty {
+                if features.contact && !header.text("title").isEmpty {
                     Button { showingContact = true } label: {
-                        chatTitle(header)
+                        chatTitle(data).modifier(FeedbackCover())
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens contact info")
                 } else {
-                    chatTitle(header)
+                    chatTitle(data).modifier(FeedbackCover())
                 }
             }
         }
@@ -117,31 +133,57 @@ struct Chat: View {
                 Text("Your device mixes voices. Only you can share video. The call ends when you leave.")
             }
         }
-        .fileImporter(isPresented: $selecting, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): core.attach(urls, to: id)
             case .failure: core.notice = "Could not import the selected file."
             }
         }
-        .photosPicker(isPresented:$photos, selection:$picked, matching:.any(of:[.images,.videos]), preferredItemEncoding:.current)
+        .photosPicker(isPresented:$photos, selection:$picked, maxSelectionCount:30, selectionBehavior:.ordered,
+                      matching:features.file ? .any(of:[.images,.videos]) : .images, preferredItemEncoding:.current)
         .task(id:picked) {
-            guard let selected = picked else { return }
+            guard !picked.isEmpty else { return }
             importing = true
-            defer { importing = false; picked = nil }
-            let media = try? await selected.loadTransferable(type:ImportedMedia.self)
+            defer { importing = false; picked = [] }
+            var media: [PendingMedia] = []
+            for selected in picked {
+                if let one = try? await selected.loadTransferable(type:ImportedMedia.self) { media.append(one.pending) }
+                guard !Task.isCancelled, core.chat.text("conversation_id") == id else { return }
+            }
+            guard !media.isEmpty else {
+                core.notice = "\(picked.count == 1 ? "It" : "They") couldn’t be opened. Try sending \(picked.count == 1 ? "it" : "them") with Files."
+                return
+            }
+            let missing = picked.count - media.count
+            // A sheet asked for while the picker is still closing never appears.
+            await ScreenCover.settled()
             guard !Task.isCancelled, core.chat.text("conversation_id") == id else { return }
-            if let media { pending = media.pending }
-            else { core.notice = "This photo or video couldn’t be imported. Choose a supported format or attach it as a file." }
+            pending = PendingBatch(media:media,missing:missing)
         }
-        .sheet(item:$pending) { item in
-            PrivatePreview(path:item.url.path, pending:item, conversation:id)
+        .coveredSheet(item:$pending) { batch in
+            if batch.media.count == 1 && batch.missing == 0 {
+                PrivatePreview(path:batch.media[0].url.path, pending:batch.media[0], conversation:id)
+            } else { PendingBatchSheet(batch:batch,conversation:id) }
         }
-        .sheet(item: $info) { MessageInfoSheet(request: $0) }
-        .sheet(isPresented:$voice) { VoiceNote(conversation:id) }
-        .sheet(isPresented:$members) { GroupMembers() }
-        .sheet(item: $forwarding) { ForwardSheet(source: id, message: $0) }
-        .sheet(isPresented: $searching) { ConversationSearch(id: id) }
-        .sheet(isPresented: $showingContact, onDismiss: {
+        .coveredSheet(item: $info) { MessageInfoSheet(request: $0) }
+        .coveredSheet(isPresented:$voice) { VoiceNote(conversation:id) }
+        .coveredSheet(isPresented:$members) {
+            if group == nil { ChatMembersSheet(id:id,members:roster) } else { GroupMembers() }
+        }
+        .coveredSheet(item: $forwarding) { ForwardSheet(source: id, batch: $0) }
+        .alert(deleting.count > 1 ? "Delete \(deleting.count) messages from this device?" : "Delete this message from this device?",
+               isPresented:Binding(get:{ !deleting.isEmpty },set:{ if !$0 { deleting = [] } }),
+               presenting:deleting) { items in
+            Button("Delete",role:.destructive) { delete(items) }
+            Button("Cancel",role:.cancel) {}
+        }
+        .alert("Unsend this message?",isPresented:Binding(get:{ recalling != nil },set:{ if !$0 { recalling = nil } }),
+               presenting:recalling) { item in
+            Button("Unsend",role:.destructive) { run("recall_message",item) }
+            Button("Cancel",role:.cancel) {}
+        } message: { _ in Text("It disappears for everyone in this chat.") }
+        .coveredSheet(isPresented: $searching) { ConversationSearch(id: id) }
+        .coveredSheet(isPresented: $showingContact, onDismiss: {
             if removedContact { dismiss() }
         }) {
             ConversationDetails(id: id) { removedContact = true }
@@ -154,8 +196,13 @@ struct Chat: View {
             core.call("mark_group_read", ["group_id": group, "through_history_id": through],
                       showResultMessage: false, failure: { _ in }, done: nil)
         }
-        .onAppear { core.open(id, at: initialMessage) }
-        .onDisappear { core.close(id) }
+        .onChange(of: core.shows(id)) { _, shown in if !shown && core.appsReady { dismiss() } }
+        // A request that was accepted turns into the chat with that person.
+        .onChange(of: data.text("open_conversation_id"), initial: true) { _, chat in
+            if !chat.isEmpty && chat != id { core.alertDestination.send(chat) }
+        }
+        .onAppear { core.open(id, at: initialMessage, by: screen) }
+        .onDisappear { core.close(id, by: screen) }
     }
 
     private func visibleUnread(_ data: JSON) -> String? {
@@ -164,17 +211,101 @@ struct Chat: View {
         return GroupChat.readThrough(data, id: id)
     }
 
-    private func messageHistory(_ data: JSON) -> some View {
+    private func run(_ call: String, _ item: String, _ more: JSON = [:]) {
+        core.call(call,["conversation_id":id,"item_id":item].merging(more) { _,new in new },showResultMessage:false,failure:{ reply in
+            core.notice = reply.text("message").nonempty ?? "That didn’t work. Try again."
+        },done:nil)
+    }
+
+    private func delete(_ items: [String]) {
+        for item in items { run("delete_message_here",item) }
+        picks = nil
+    }
+
+    private func act(_ action: MessageMenu.Action, _ item: JSON) {
+        let key = item.text("item_id")
+        let message = MessageContent(item)
+        switch action {
+        case .info: info = MessageInfo.Request(conversation:id,item:item)
+        case .reply:
+            editing = nil
+            revise(quote:Draft.excerpt(message.title),of:key)
+            focused = true
+        case .forward: forwarding = ForwardBatch([item])
+        case .copy: MessageClipboard.copy([item])
+        case .select: focused = false; picks = [key]
+        case .save:
+            guard let path = message.path else { return }
+            MessageClipboard.save(path) { saved in
+                core.notice = saved ? "Saved to Photos" : "Couldn’t save. Allow SZ Chat to add photos in iPhone Settings → Privacy & Security → Photos."
+            }
+        case .react(let emoji): run("react",key,["emoji":emoji])
+        case .edit: editing = (key,message.body); focused = true
+        case .recall: recalling = key
+        case .delete: deleting = [key]
+        }
+    }
+
+    private func pickBar(_ data: JSON, _ features: ChatFeatures) -> some View {
+        let items = data.rows("items").filter { picks?.contains($0.text("item_id")) == true }
+        return HStack {
+            Button(words:"Cancel") { picks = nil }
+            Spacer()
+            Text("\(items.count) selected").shown().font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            HStack(spacing:22) {
+                Button { MessageClipboard.copy(items); picks = nil } label: { Label("Copy",systemImage:"doc.on.doc").shown() }
+                Button { forwarding = ForwardBatch(items); picks = nil } label: { Label("Forward",systemImage:"arrowshape.turn.up.right").shown() }
+                    .disabled(ForwardBatch(items) == nil)
+                if features.deleteMessage {
+                    Button(role:.destructive) { deleting = items.map { $0.text("item_id") } } label: { Label("Delete",systemImage:"trash").shown() }
+                }
+            }.labelStyle(.iconOnly).font(.title3).disabled(items.isEmpty)
+        }.padding().background(.bar)
+    }
+
+    @ViewBuilder private func row(_ item: JSON, _ features: ChatFeatures) -> some View {
+        let key = item.text("item_id")
+        let bubble = MessageBubble(item:item,react:features.react ? { run("react",key,["emoji":$0]) } : nil,
+                                   openQuote:{ core.open(id,at:$0) })
+        if let picks, ["message","transfer"].contains(item.text("kind")) {
+            let active = picks.contains(key)
+            Button { if active { self.picks?.remove(key) } else { self.picks?.insert(key) } } label: {
+                HStack {
+                    Image(systemName:active ? "checkmark.circle.fill" : "circle").shown()
+                        .font(.title2).foregroundStyle(active ? Color.accentColor : .secondary)
+                    bubble.allowsHitTesting(false)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel([MessageContent(item).title,item.text("time_label")].filter { !$0.isEmpty }.joined(separator:", "))
+                .accessibilityAddTraits(active ? .isSelected : [])
+        } else { bubble }
+    }
+
+    @ViewBuilder private func card(_ text: String, font: Font = .body) -> some View {
+        if !text.isEmpty { Text(verbatim: text).font(font) }
+    }
+
+    private static func lines(_ item: JSON) -> [String] {
+        [item.text("text"), item.object("status").text("label"), String(item.rows("actions").count),
+         String(item.rows("reactions").count), String(!item.object("progress").isEmpty),
+         String(item.object("thumbnail").text("path").isEmpty)]
+    }
+
+    private func messageHistory(_ data: JSON, _ features: ChatFeatures) -> some View {
         let header = data.object("header")
         let items = data.rows("items")
         let request = data.object("request")
+        let app = request.isEmpty ? [:] : core.list.rows("rows").first { $0.text("conversation_id") == id }?.object("app") ?? data.object("app")
         let highlight = data.text("highlight_item_id")
         return GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 7) {
+                    // Not a lazy stack: that one guesses the heights of messages out of sight, and with the list held at
+                    // its end the guesses could keep it laying out forever. The library sends 50 messages at a time.
+                    VStack(spacing: 7) {
+                    VStack(spacing: 7) {
                         if data.flag("has_earlier") {
-                            Button("Show earlier messages") { followingLatest = false; core.earlier() }
+                            Button(words:"Show earlier messages") { followingLatest = false; core.earlier() }
                         }
                         if data.text("group_state") == "invited" && data.text("group_notice").isEmpty {
                             GroupInvitation(id:id, members:$members)
@@ -183,62 +314,67 @@ struct Chat: View {
                         }
                         if !request.isEmpty {
                             VStack(spacing: 8) {
+                                if !app.isEmpty { Avatar(row: ["avatar":request.object("avatar"), "app":app], size: 72) }
                                 Text(request.text("title")).font(.headline)
-                                Text(request.text("subtitle"))
-                                Text(request.text("code_prompt"))
-                                Text(request.text("comparison_code")).font(.title.monospacedDigit())
+                                card(request.text("subtitle"))
+                                if !request.text("text").isEmpty {
+                                    Text(verbatim: "“\(request.text("text"))”").padding(.vertical, 4)
+                                }
+                                card(request.text("code_prompt"))
+                                card(request.text("comparison_code"), font: .title.monospacedDigit())
+                                if request.flag("busy") { ProgressView() }
+                                if !request.text("error").isEmpty { Text(verbatim: request.text("error")).foregroundStyle(.red) }
                                 Actions(item: request.merging(["conversation_id":id]) { _, new in new }, key: "conversation_id")
+                                card(request.text("footnote"), font: .footnote)
                             }
                             .multilineTextAlignment(.center).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                         }
-                        ForEach(items.indices, id: \.self) { index in
-                            let item = items[index]
-                            MessageBubble(item: item)
-                                .background(item.flag("highlighted") ? Color.accentColor.opacity(0.18) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 14))
-                                .contextMenu {
-                                    if core.supportsMesh, let request = MessageInfo.Request(conversation: id, item: item) {
-                                        Button { info = request } label: { Label("Info", systemImage: "info.circle") }
-                                    }
-                                    if item.text("kind") == "message", !item.text("text").isEmpty {
-                                        if core.chat.object("composer").flag("enabled") {
-                                            Button {
-                                                revise(quote: Draft.excerpt(item.text("text")))
-                                                focused = true
-                                            } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                        ForEach(ShownMessage.rows(items)) { entry in
+                            let item = entry.item
+                            let canWrite = data.object("composer").flag("enabled")
+                            SettledRow(item: item, features: features, canWrite: canWrite, picked: picks.map { $0.contains(entry.id) }) {
+                                row(item, features)
+                                    .background(item.flag("highlighted") ? Color.accentColor.opacity(0.18) : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 14))
+                                    .contextMenu {
+                                        if picks == nil {
+                                            MessageMenu(item:item,features:features,canWrite:canWrite) { act($0,item) }
                                         }
-                                        Button { forwarding = ForwardText(text: item.text("text")) }
-                                            label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
                                     }
-                                }
-                                .task(id: centering == item.text("item_id")) {
-                                    // LazyVStack estimates heights for unrendered cells. Once the
-                                    // requested bubble exists, resolve its actual center exactly once.
-                                    guard !centering.isEmpty, centering == item.text("item_id") else { return }
-                                    await Task.yield()
-                                    guard !Task.isCancelled, centering == highlight, !draggingHistory else { return }
-                                    centering = ""
-                                    proxy.scrollTo(highlight, anchor: .center)
-                                }
-                                .transition(reduced ? .identity : .move(edge: .bottom).combined(with: .opacity))
-                                .id(item.text("item_id"))
-                        }
-                        Color.clear.frame(height: 1)
-                            .background {
-                                GeometryReader { position in
-                                    Color.clear.preference(key: ConversationBottom.self,
-                                                           value: position.frame(in: .named(ConversationAnchor.viewport)).maxY)
-                                }
                             }
-                            .id(ConversationAnchor.latest)
-                            .accessibilityHidden(true)
+                                .equatable()
+                                .transition(reduced ? .identity : .move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
-                    .animation(reduced || !highlight.isEmpty ? nil : .spring(response: 0.3, dampingFraction: 0.9),
+                    .animation(reduced || !highlight.isEmpty || !settled ? nil : .spring(response: 0.3, dampingFraction: 0.9),
                                value: items.last?.text("item_id"))
+                    // What is already there when the chat opens doesn’t slide in.
+                    .task(id: items.isEmpty) {
+                        guard !items.isEmpty else { return }
+                        for _ in 0..<2 {
+                            if highlight.isEmpty { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
+                            else { proxy.scrollTo(highlight, anchor: .center) }
+                            try? await Task.sleep(for: .milliseconds(20))
+                        }
+                        placed = true
+                        try? await Task.sleep(for: .milliseconds(100))
+                        settled = !Task.isCancelled
+                    }
+                    Color.clear.frame(height: 1)
+                        .background {
+                            GeometryReader { position in
+                                Color.clear.preference(key: ConversationBottom.self,
+                                                       value: position.frame(in: .named(ConversationAnchor.viewport)).maxY)
+                            }
+                        }
+                        .id(ConversationAnchor.latest)
+                        .accessibilityHidden(true)
+                    }
                     .padding(12)
                 }
                 .coordinateSpace(name: ConversationAnchor.viewport)
                 .defaultScrollAnchor(.bottom)
+                .opacity(placed || items.isEmpty ? 1 : 0)
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(DragGesture().updating($draggingHistory) { drag, dragging, _ in
                     dragging = abs(drag.translation.height) > abs(drag.translation.width)
@@ -251,11 +387,24 @@ struct Chat: View {
                 .onChange(of: items.last?.text("item_id")) { _, _ in
                     if followingLatest && highlight.isEmpty { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
                 }
+                // Messages grow when they fail, are edited, get a reaction or their file arrives. The end, or the message
+                // that was looked for, keeps its place until the person scrolls.
+                .onChange(of: items.map(Self.lines)) { _, _ in
+                    DispatchQueue.main.async {
+                        guard !draggingHistory else { return }
+                        if !highlight.isEmpty { if !scrolled { proxy.scrollTo(highlight, anchor: .center) } }
+                        else if followingLatest { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
+                    }
+                }
+                .onChange(of: draggingHistory) { _, dragging in if dragging { scrolled = true } }
                 .onChange(of: highlight, initial: true) { _, hit in
-                    centering = hit
-                    if !hit.isEmpty {
-                        followingLatest = false
-                        proxy.scrollTo(hit, anchor: .center)
+                    scrolled = false
+                    guard !hit.isEmpty else { return }
+                    followingLatest = false
+                    proxy.scrollTo(hit, anchor: .center)
+                    // Again once the first layout is done.
+                    DispatchQueue.main.async {
+                        if core.visibleChat(id).text("highlight_item_id") == hit, !draggingHistory { proxy.scrollTo(hit, anchor: .center) }
                     }
                 }
                 .onChange(of: viewport.size.height) { _, _ in
@@ -283,56 +432,96 @@ struct Chat: View {
         }
     }
 
-    private func chatTitle(_ header: JSON) -> some View {
-        VStack(spacing: 2) {
-            Text(verbatim: header.text("title")).font(.headline).lineLimit(1)
+    private func chatTitle(_ data: JSON) -> some View {
+        let header = data.object("header")
+        return VStack(spacing: 2) {
             HStack(spacing: 5) {
-                Text(verbatim: header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: header.text("title")).font(.headline).lineLimit(1)
+                if data.flag("muted") {
+                    Image(systemName:"bell.slash.fill").shown().font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted")
+                }
+            }
+            HStack(spacing: 5) {
+                Text(verbatim: header.text("subtitle")).shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
                 RouteBadge(header.object("route"))
             }
         }
         .contentShape(Rectangle())
     }
 
-    var composer: some View {
+    private func composer(_ features: ChatFeatures) -> some View {
         VStack(spacing: 4) {
-            if !draft.quote.isEmpty {
-                HStack {
-                    QuotedText(text: draft.quote)
-                    Spacer()
-                    Button { revise(quote: "") } label: { Image(systemName: "xmark.circle.fill") }
-                        .accessibilityLabel("Cancel reply")
-                }
-                .padding(.horizontal, 8)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            if features.mention, focused, editing == nil, let term = MentionStrip.term(draft.body) {
+                let people = MentionStrip.matching(roster.people,term)
+                if !people.isEmpty { MentionStrip(people:people) { mention($0) } }
             }
-            entry
+            if let editing {
+                banner(QuotedText(sender:"Edit message",text:editing.text),cancel:"Cancel editing") { self.editing = nil }
+            } else if !draft.quote.isEmpty {
+                banner(QuotedText(text:draft.quote),cancel:"Cancel reply") { revise(quote: "") }
+            }
+            entry(features)
         }
         .padding(8).background(.bar)
+        .onChange(of:features.mention && MentionStrip.term(draft.body) != nil,initial:true) { _,naming in
+            if naming { roster.load(id,core:core,all:true) }
+        }
         .animation(reduced ? nil : .spring(response: 0.3, dampingFraction: 0.9), value: draft.quote.isEmpty)
     }
 
-    private var entry: some View {
+    private func banner(_ text: QuotedText, cancel: String, action: @escaping () -> Void) -> some View {
+        HStack {
+            text
+            Spacer()
+            Button(action:action) { Image(systemName: "xmark.circle.fill").shown() }.accessibilityLabel(cancel)
+        }
+        .padding(.horizontal, 8)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    private func mention(_ person: JSON) {
+        guard let at = draft.body.lastIndex(of:"@") else { return }
+        revise(body:draft.body[..<at] + "@" + person.text("name") + " ")
+    }
+
+    private func entry(_ features: ChatFeatures) -> some View {
         HStack(alignment: .bottom) {
-            if group == nil {
+            if features.attach && editing == nil {
                 if importing { ProgressView().padding(6) }
                 else {
                     Menu {
-                        Button { photos = true } label: { Label("Photo or video", systemImage:"photo.on.rectangle") }
-                        Button { selecting = true } label: { Label("Files", systemImage:"doc") }
-                    } label: { Image(systemName:"paperclip").font(.title2).padding(6) }
+                        if features.photo {
+                            Button { photos = true } label: {
+                                Label(features.file ? "Photo or video" : "Photo", systemImage:"photo.on.rectangle").shown()
+                            }
+                        }
+                        if features.file { Button { choosingFiles = true } label: { Label("Files", systemImage:"doc").shown() } }
+                    } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
                     .accessibilityLabel("Attach media or files")
                 }
             }
-            ChatMessageField(text: Binding(get: { draft.body }, set: { revise(body: $0) }), focused: $focused)
-            if group == nil && draft.body.isEmpty && draft.quote.isEmpty {
-                Button { focused = false; voice = true } label: { Image(systemName:"mic.fill").font(.title2).padding(6) }
+            ChatMessageField(text: Binding(get: { editing?.text ?? draft.body }, set: {
+                if editing == nil { revise(body: $0) } else { editing?.text = $0 }
+            }), focused: $focused)
+            if editing != nil { editButton }
+            else if features.voice && draft.body.isEmpty && draft.quote.isEmpty {
+                Button { focused = false; voice = true } label: { Image(systemName:"mic.fill").shown().font(.title2).padding(6) }
                     .accessibilityLabel("Record voice message")
             } else { sendButton }
         }
         .disabled(!core.chat.object("composer").flag("enabled"))
         .onChange(of: core.notice) { _, value in if value != nil { sending = false } }
         .onChange(of: core.ready) { _, value in if !value { sending = false } }
+    }
+
+    private var editButton: some View {
+        Button {
+            guard let editing else { return }
+            run("edit_message",editing.id,["text":editing.text.trimmingCharacters(in:.whitespacesAndNewlines)])
+            self.editing = nil
+        } label: { Image(systemName:"checkmark.circle.fill").shown().font(.largeTitle) }
+        .disabled(editing?.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty != false)
+        .accessibilityLabel("Save")
     }
 
     private var sendButton: some View {
@@ -345,8 +534,9 @@ struct Chat: View {
             }
             sending = true
             latestRequest += 1
-            let fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
+            var fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
                                 "text":value.outgoing, "client_token":value.token]
+            if LinkedChat.isRef(id), !value.quote.isEmpty, let quoted = value.quoteID { fields["quote_item_id"] = quoted }
             core.call(group == nil ? "send_message" : "send_group_message", fields, failure: { reply in
                 sending = false
                 let message = reply.text("message")
@@ -357,7 +547,7 @@ struct Chat: View {
                 sending = false
                 if followingLatest { latestRequest += 1 }
             }
-        } label: { Image(systemName: "arrow.up.circle.fill").font(.largeTitle) }
+        } label: { Image(systemName: "arrow.up.circle.fill").shown().font(.largeTitle) }
         .disabled(sending || draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .accessibilityLabel("Send")
     }
@@ -377,78 +567,35 @@ struct ChatMessageField: View {
 
 enum ConversationAnchor: Hashable { case viewport, latest }
 
+/// A message on screen, known by its own id.
+struct ShownMessage: Identifiable {
+    let id: String
+    let item: JSON
+    static func rows(_ items: [JSON]) -> [ShownMessage] {
+        var seen = Set<String>()
+        return items.compactMap { item in
+            let id = item.text("item_id")
+            return seen.insert(id).inserted ? ShownMessage(id: id, item: item) : nil
+        }
+    }
+}
+
+/// A message is drawn again only when something about it changed, not with every letter typed below.
+private struct SettledRow<Content: View>: View, Equatable {
+    let item: JSON
+    let features: ChatFeatures
+    let canWrite: Bool
+    /// nil while messages aren’t being selected.
+    let picked: Bool?
+    @ViewBuilder let content: () -> Content
+    var body: some View { VStack(spacing: 0) { content() } }
+    static func == (a: Self, b: Self) -> Bool {
+        a.canWrite == b.canWrite && a.picked == b.picked && a.features == b.features
+            && NSDictionary(dictionary: a.item).isEqual(to: b.item)
+    }
+}
+
 struct ConversationBottom: PreferenceKey {
     static let defaultValue: CGFloat? = nil
     static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
-}
-
-private struct QuotedText: View {
-    let text: String
-    var body: some View {
-        Text(verbatim: text)
-            .font(.subheadline).foregroundStyle(.primary).lineLimit(3)
-            .padding(.leading, 9).padding(.vertical, 3)
-            .overlay(alignment: .leading) { Capsule().fill(.tint).frame(width: 3) }
-    }
-}
-
-struct MessageBubble: View {
-    @Environment(\.colorScheme) private var scheme
-    let item: JSON
-    @State private var preview = false
-    private var outgoing: Bool { item.text("direction") == "out" }
-
-    private static let cached: [UIImage] = [false, true].flatMap { dark in
-        [false, true].map { outgoing in draw(dark: dark, outgoing: outgoing) }
-    }
-
-    private var bubble: UIImage { Self.cached[(scheme == .dark ? 2 : 0) + (outgoing ? 1 : 0)] }
-
-    private static func draw(dark: Bool, outgoing: Bool) -> UIImage {
-        let fill = outgoing ? UIColor(rgb: dark ? 0x23547e : 0xd9fdd3) : UIColor(rgb: dark ? 0x263141 : 0xffffff)
-        return messageBubbleImage(maxCornerRadius: 16, minCornerRadius: 6, incoming: !outgoing,
-                                  fillColor: fill, strokeColor: .clear, neighbors: .none, shadow: nil,
-                                  wallpaper: .none, knockout: false)
-    }
-
-    var body: some View {
-        if item.text("kind") == "day" {
-            Text(item.text("label")).font(.caption.bold()).padding(7).background(.regularMaterial, in: Capsule())
-        } else {
-            HStack {
-                if outgoing { Spacer(minLength: 38) }
-                VStack(alignment: .leading, spacing: 4) {
-                    if !item.text("group_sender").isEmpty {
-                        Text(verbatim:item.text("group_sender")).font(.subheadline.bold()).foregroundStyle(.tint)
-                    }
-                    if item.text("kind") == "transfer" {
-                        let file = item.object("file")
-                        Label(file.text("name"), systemImage: "doc.fill").font(.headline)
-                        Text(item.text("meta_label")).font(.caption)
-                        Text(item.text("status_label")).font(.caption)
-                        if let path = item.rows("actions").first(where: { ["open_file", "open"].contains($0.text("action")) })?["path"] as? String {
-                            Button("Preview") { preview = true }
-                                .sheet(isPresented: $preview) { PrivatePreview(path: path) }
-                        }
-                        Actions(item: item, key: "transfer_id")
-                    } else {
-                        let parsed = Draft.parse(item.text("text"))
-                        if !parsed.quote.isEmpty { QuotedText(text: parsed.quote) }
-                        Text(verbatim: parsed.body.isEmpty ? item.text("label") : parsed.body)
-                        if !item.rows("actions").isEmpty { Actions(item: item, key: "item_id") }
-                    }
-                    Text([item.text("time_label"), item.object("status").text("label")].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 17).padding(.vertical, 9)
-                .background {
-                    let image = bubble
-                    let inset = image.capInsets
-                    Image(uiImage: image).resizable(capInsets: EdgeInsets(top: inset.top, leading: inset.left,
-                                                                          bottom: inset.bottom, trailing: inset.right))
-                }
-                if !outgoing { Spacer(minLength: 38) }
-            }
-        }
-    }
 }

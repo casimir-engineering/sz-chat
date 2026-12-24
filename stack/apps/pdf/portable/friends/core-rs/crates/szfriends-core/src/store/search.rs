@@ -177,7 +177,8 @@ fn search_page(
         return Ok(Vec::new());
     }
     let mut binds: Vec<rusqlite::types::Value> = vec![terms.join(" ").into()];
-    let mut clause = String::from("m.folded IS NOT NULL");
+    // What a linked app sent belongs to its own chats, which are searched on their own.
+    let mut clause = format!("m.folded IS NOT NULL{}", super::linked::not_linked_sql(conn));
     let mut indexed = Vec::new();
     for term in &terms {
         // Trigrams need three characters, so 合同 and 合 are a substring test on the folded copy instead.

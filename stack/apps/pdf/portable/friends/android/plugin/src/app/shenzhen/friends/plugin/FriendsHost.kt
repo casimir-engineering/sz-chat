@@ -88,7 +88,7 @@ object FriendsHost : SZFriends.Listener {
      */
     private fun capabilities(): List<String> {
         val guest = runCatching { SZFriends.role() == "guest" }.getOrDefault(false)
-        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "push.wake.v1")
+        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1")
         val locate = runCatching { com.shenzhen.friends.FriendsPlugin.showsFiles(app) }.getOrDefault(false)
         return CAPABILITIES.filter { !(guest && it == "background.reachable") } +
             listOfNotNull("files.locate".takeIf { locate }, "friends.guest".takeIf { guest })
@@ -338,6 +338,12 @@ object FriendsHost : SZFriends.Listener {
                 }
             }
         }
+    }
+
+    /** Asks for more of the [list]'s older rows, which then arrive in it (PROTOCOL.md § Views, `more_linked`). */
+    suspend fun loadEarlierList() {
+        val subscription = synchronized(lock) { listSubscription } ?: return
+        call("load_earlier", JSONObject().put("subscription", subscription))
     }
 
     /**

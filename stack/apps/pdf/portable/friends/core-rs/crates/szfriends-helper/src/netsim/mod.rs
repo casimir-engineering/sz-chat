@@ -325,7 +325,17 @@ static LAN6: AtomicU64 = AtomicU64::new(0);
 /// so each datagram is judged by its own): Android's Wi-Fi Direct group (192.168.49.0/24) is direct Wi-Fi; loopback,
 /// private, link-local and unique-local addresses are the LAN (an AWDL peer's fe80:: address too), and so is a global
 /// IPv6 address in this device's own /64; anything else is the Internet.
+///
+/// While `lan-elsewhere` is on, what would be the LAN is the Internet: two test homes on one computer then play two
+/// networks that punch through to each other.
 pub fn kind_of_address(address: SocketAddr) -> Kind {
+    match kind_here(address) {
+        Kind::Lan if lan_elsewhere() => Kind::Internet,
+        kind => kind,
+    }
+}
+
+fn kind_here(address: SocketAddr) -> Kind {
     match address.ip().to_canonical() {
         IpAddr::V4(v4) if v4.octets()[..3] == [192, 168, 49] => Kind::P2pWifi,
         IpAddr::V4(v4) if v4.is_loopback() || v4.is_private() || v4.is_link_local() => Kind::Lan,
@@ -431,8 +441,21 @@ pub(crate) fn live_links(kind: Kind) -> usize {
     LINKS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|entry| entry.kind == kind).count()
 }
 
+/// Conditions to start with, commands separated by `;` (`lan-elsewhere on; block internet`): a check that sets them
+/// through the control port after the start has already let the first packets through.
+pub const ENV_START: &str = "SZFRIENDS_NETSIM_START";
+
 /// Installs what the iroh endpoint's datagrams are judged by; called before the endpoint starts (once suffices).
 pub(crate) fn install() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        for line in std::env::var(ENV_START).unwrap_or_default().split(';').filter(|l| !l.trim().is_empty()) {
+            match command::run(line) {
+                Ok((said, _)) => crate::log!("netsim: {said}"),
+                Err(error) => crate::log!("netsim: {ENV_START}: {error}"),
+            }
+        }
+    });
     #[cfg(feature = "quic")]
     quic::install();
 }

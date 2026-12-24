@@ -24,6 +24,7 @@ internal class FriendsCamera(
     private val preview: TextureView,
     private val onReady: () -> Unit,
     private val onPhoto: (ByteArray?) -> Unit,
+    private val anyCode: Boolean,
     private val result: (String?) -> Unit,
 ) : TextureView.SurfaceTextureListener {
     private val context = preview.context.applicationContext
@@ -198,7 +199,7 @@ internal class FriendsCamera(
                 } catch (e: Exception) { processing.set(false); throw e }
                 worker.execute {
                     try {
-                        if (!closed) engine.recognize(pixels, live = true)?.let(::finish)
+                        if (!closed) engine.recognize(pixels, live = true, anyCode)?.let(::finish)
                     } catch (_: Exception) { finish(null) }
                     catch (_: LinkageError) { finish(null) }
                     finally { processing.set(false) }

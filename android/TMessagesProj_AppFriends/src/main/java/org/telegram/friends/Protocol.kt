@@ -35,6 +35,8 @@ class Draft(
     // Immutable local submissions, oldest first. Never sent as part of
     // another message. They survive navigation until the helper confirms.
     internal val pending: List<Draft> = emptyList(),
+    // The exact message that [reply] answers, where the library asks for it.
+    internal val quoted: String? = null,
 ) {
     // Persist the exact wire text including the quote, so a restored retry never
     // changes either its payload or its idempotency token.
@@ -43,18 +45,18 @@ class Draft(
     val empty get() = body.isBlank() && files.isEmpty()
 
     internal val blank get() = text.isEmpty() && files.isEmpty()
-    fun withBody(value: String) = if (value == body) this else Draft(replyText(reply?.quote, value), files, pending = pending)
-    fun replyingTo(value: String?) = Draft(replyText(value, body), files, pending = pending)
-    internal fun withFiles(next: List<File>) = Draft(text, next, pending = pending)
+    fun withBody(value: String) = if (value == body) this else Draft(replyText(reply?.quote, value), files, pending = pending, quoted = quoted)
+    fun replyingTo(value: String?, item: String? = null) = Draft(replyText(value, body), files, pending = pending, quoted = item)
+    internal fun withFiles(next: List<File>) = Draft(text, next, pending = pending, quoted = quoted)
 
     internal fun submit(): Draft {
         if (empty) return this
-        val message = if (pending.isEmpty()) this else Draft(text, files, token)
+        val message = if (pending.isEmpty()) this else Draft(text, files, token, quoted = quoted)
         return Draft(pending = pending + message)
     }
 
     internal fun accepted(message: Draft): Draft =
-        if (pending.firstOrNull() !== message) this else Draft(text, files, token, pending.drop(1))
+        if (pending.firstOrNull() !== message) this else Draft(text, files, token, pending.drop(1), quoted)
 
     internal fun recover(): Draft = if (blank && pending.size == 1) pending.single() else this
 
@@ -62,6 +64,7 @@ class Draft(
         require(id.isNotBlank() && !empty)
         return JSONObject().put("conversation_id", id).put("client_token", token).apply {
             if (text.isNotBlank()) put("text", text)
+            if (reply != null && quoted != null) put("quote_item_id", quoted)
             if (files.isNotEmpty()) put(if (text.isBlank()) "files" else "attachments", JSONArray().apply {
                 files.forEach { put(JSONObject().put("path", it.absolutePath).put("display_name", it.name)) }
             })

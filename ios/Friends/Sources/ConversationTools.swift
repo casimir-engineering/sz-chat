@@ -7,6 +7,8 @@ struct Draft: Codable, Equatable {
     var body = ""
     var quote = ""
     var token = UUID().uuidString
+    /// The message that is quoted, where the chat can point to it.
+    var quoteID: String?
 
     static func excerpt(_ text: String) -> String {
         String(text.replacingOccurrences(of: "\r\n", with: "\n")
@@ -46,7 +48,8 @@ struct ChatState: Codable, Equatable {
         // Typing went on while the message was being sent. Keep only what came after it.
         guard !sent.body.isEmpty, now.body.hasPrefix(sent.body) else { return }
         let rest = now.body.dropFirst(sent.body.count).drop(while: \.isWhitespace)
-        update(Draft(body: String(rest), quote: now.quote == sent.quote ? "" : now.quote), in: id)
+        let answered = now.quote == sent.quote
+        update(Draft(body: String(rest), quote: answered ? "" : now.quote, quoteID: answered ? nil : now.quoteID), in: id)
     }
 
     /// Adds changes made before this saved state could be opened.
@@ -55,6 +58,24 @@ struct ChatState: Codable, Equatable {
         pinned = pinned.subtracting(fresh.archived).union(fresh.pinned)
         archived = archived.subtracting(fresh.pinned).union(fresh.archived)
         assistantUndo = fresh.assistantUndo ?? assistantUndo
+    }
+
+    /// Drafts of linked chats were kept under a key of their own before these became ordinary chats.
+    mutating func adoptLinkedDrafts() {
+        for (key,draft) in drafts where key.hasPrefix("app:") {
+            let parts = key.split(separator:":",maxSplits:2,omittingEmptySubsequences:false)
+            guard parts.count == 3, let size = Int(parts[1]), parts[2].utf8.count > size + 1,
+                  Array(parts[2].utf8)[size] == UInt8(ascii:":") else { continue }
+            drafts.removeValue(forKey:key)
+            let id = "app:" + parts[2]
+            if drafts[id] == nil { drafts[id] = draft }
+        }
+    }
+
+    mutating func forget(_ id: String) {
+        drafts.removeValue(forKey: id)
+        pinned.remove(id)
+        archived.remove(id)
     }
 
     mutating func togglePin(_ id: String) {
@@ -145,8 +166,10 @@ struct LocalVault {
 }
 
 struct ChatDestination: Hashable {
-    let conversation: String
+    var conversation = ""
     var message: String? = nil
+    /// One of the person's own folders instead of a chat.
+    var folder: String? = nil
 }
 
 /// Local search results can overlap when a new message arrives between two
@@ -221,9 +244,15 @@ struct HistorySearch {
                   !chat.hasPrefix("group:") || (paged && group != nil),
                   row["group_id"] as? String == group, !message.isEmpty,
                   seen.insert(target).inserted else { continue }
+            var excerpt = row.rows("excerpt")
+            // Apps name what isn’t text in brackets before its name.
+            if LinkedChat.isRef(chat), let start = excerpt.first?.text("text"),
+               let mark = ["[File] ","[Photo] ","[Video] "].first(where:start.hasPrefix) {
+                excerpt[0]["text"] = String(start.dropFirst(mark.count))
+            }
             results.append(Hit(id: target, title: row.text("conversation_title"),
                                sender: row.text("sender_label"), time: row.text("time_label"),
-                               excerpt: row.rows("excerpt")))
+                               excerpt: excerpt))
         }
         let next = reply["next_offset"] as? Int ?? consumed + rows.count
         more = paged && reply.flag("more") && next > consumed

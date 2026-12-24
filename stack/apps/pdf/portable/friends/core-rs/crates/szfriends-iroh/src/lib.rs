@@ -386,17 +386,63 @@ pub fn connect(peer: &PeerAddr, timeout: Duration) -> io::Result<QuicStream> {
     })
 }
 
+/// How long a connection that stands on the relay alone waits for its direct path in [`connect_direct`].
+const DIRECT_AFTER: Duration = Duration::from_millis(1500);
+
+/// [`connect`] to the addresses a peer was known at, straight only: `None` of its relay is named, and a connection
+/// that stands on the relay all the same (iroh remembers it) counts only once its direct path does. The session's
+/// first bytes go with the stream's opening, so the peer knows this dial from the one its online attempt waits for. A
+/// released computer does not, so the dial ends where it would break our online attempt with `device` ([`connecting`]).
+pub fn connect_direct(
+    device: &[u8; 32],
+    id: EndpointId,
+    direct: Vec<SocketAddr>,
+    timeout: Duration,
+) -> io::Result<QuicStream> {
+    let shared = shared()?;
+    let addr = endpoint_addr(&PeerAddr { id, direct, relay: None })?;
+    let endpoint = shared.endpoint.clone();
+    let handle = shared.handle.clone();
+    let none = |why: &str| io::Error::new(io::ErrorKind::TimedOut, why.to_owned());
+    let device = *device;
+    shared.handle.block_on(async move {
+        let opened = tokio::time::timeout(timeout, async {
+            let options = ConnectOptions::new().with_transport_config(config::transport(false));
+            let connection =
+                endpoint.connect_with_opts(addr, ALPN, options).await.map_err(other)?.await.map_err(other)?;
+            let until = Instant::now() + DIRECT_AFTER;
+            while !matches!(stream::via_of(&connection), Some(Via::Direct(_))) {
+                if Instant::now() >= until {
+                    connection.close(iroh::endpoint::VarInt::from_u32(0), b"");
+                    return Err(none("only the relay answers"));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if connecting(&device) {
+                connection.close(iroh::endpoint::VarInt::from_u32(0), b"");
+                return Err(none("our online attempt connects"));
+            }
+            let (send, recv) = connection.open_bi().await.map_err(other)?;
+            Ok::<_, io::Error>(QuicStream::new(handle, connection, send, recv).with_opening(OPENING))
+        });
+        opened.await.unwrap_or_else(|_| Err(none("no iroh connection in time")))
+    })
+}
+
 /// What takes a connection from one peer instead of [`OnStream`] (the online side's attempt that expects it): called on
 /// the runtime's thread, so it must return at once.
 pub type Claim = Box<dyn FnMut(QuicStream) + Send>;
 
-static CLAIMS: Mutex<Option<HashMap<EndpointId, Claim>>> = Mutex::new(None);
+/// Each peer's claim, and whether that peer speaks first on the connection it waits for.
+static CLAIMS: Mutex<Option<HashMap<EndpointId, (bool, Claim)>>> = Mutex::new(None);
 
-struct Claims(std::sync::MutexGuard<'static, Option<HashMap<EndpointId, Claim>>>);
+struct Claims(std::sync::MutexGuard<'static, Option<HashMap<EndpointId, (bool, Claim)>>>);
 
 impl Claims {
-    fn get_mut(&mut self, id: &EndpointId) -> Option<&mut Claim> {
-        self.0.as_mut().and_then(|claims| claims.get_mut(id))
+    /// The claim a connection from `id` belongs to: none for one whose peer spoke first where the claim's does not.
+    fn get_mut(&mut self, id: &EndpointId, spoke: bool) -> Option<&mut Claim> {
+        let (speaks, claim) = self.0.as_mut().and_then(|claims| claims.get_mut(id))?;
+        (!spoke || *speaks).then_some(claim)
     }
 }
 
@@ -414,8 +460,10 @@ pub fn set_holepunch_pace(peer: &EndpointId, every: Option<Duration>) {
 }
 
 /// Connections from `peer` go to `claim` from now on (until [`release`]), not to the endpoint's [`OnStream`].
-pub fn claim(peer: EndpointId, claim: Claim) {
-    claims().0.get_or_insert_with(HashMap::new).insert(peer, claim);
+/// `speaks`: that peer starts the session's handshake on it. Otherwise one on which it speaks first is a dial of its
+/// own, and goes to [`OnStream`].
+pub fn claim(peer: EndpointId, speaks: bool, claim: Claim) {
+    claims().0.get_or_insert_with(HashMap::new).insert(peer, (speaks, claim));
 }
 
 /// Online attempts that may serve and wait for their friend's answer (by attempt connection id, until when): a friend
@@ -443,6 +491,28 @@ fn expecting() -> bool {
         e.retain(|_, until| *until > now);
         !e.is_empty()
     })
+}
+
+/// Online attempts another connection of ours would break, by attempt: the friend's device (its identity key), until when.
+static CONNECTING: Mutex<Option<HashMap<u64, ([u8; 32], Instant)>>> = Mutex::new(None);
+
+/// Whether online attempt `attempt` with `device` is such a one now, for so long at most, or no longer (`None`).
+pub fn set_connecting(attempt: u64, device: Option<([u8; 32], Duration)>) {
+    let mut connecting = CONNECTING.lock().unwrap_or_else(|e| e.into_inner());
+    let connecting = connecting.get_or_insert_with(HashMap::new);
+    match device {
+        // Its time runs from the first word.
+        Some((device, within)) => _ = connecting.entry(attempt).or_insert((device, Instant::now() + within)),
+        None => _ = connecting.remove(&attempt),
+    }
+}
+
+/// Whether an online attempt of ours is connecting with `device` and another connection of ours would break it (a
+/// released computer's attempt toward this phone).
+pub fn connecting(device: &[u8; 32]) -> bool {
+    let connecting = CONNECTING.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    connecting.as_ref().is_some_and(|c| c.values().any(|(d, until)| d == device && *until > now))
 }
 
 /// Connections from `peer` go to the endpoint's [`OnStream`] again.
@@ -505,18 +575,25 @@ async fn accept_loop(endpoint: Endpoint, on_stream: Arc<OnStream>, handle: tokio
                 let (send, mut recv) = connection.accept_bi().await.ok()?;
                 let mut opening = [0u8; 1];
                 recv.read_exact(&mut opening).await.ok().filter(|_| opening[0] == OPENING)?;
-                Some(QuicStream::new(handle, connection, send, recv))
+                // What came in the same packet (a dial to a known address: `connect_direct`), without waiting.
+                let mut head = vec![0u8; 4096];
+                let read = match tokio::time::timeout(Duration::ZERO, recv.read(&mut head)).await {
+                    Ok(Ok(Some(n))) => n,
+                    _ => 0,
+                };
+                head.truncate(read);
+                Some(QuicStream::new(handle, connection, send, recv).with_head(head))
             });
             let accepted = accepted.await.ok().flatten();
             pending.fetch_sub(1, Ordering::SeqCst);
             let Some(stream) = accepted else { return };
             let (peer, until) = (stream.remote_id(), Instant::now() + CLAIM_WAIT);
             loop {
-                if let Some(claim) = claims().get_mut(&peer) {
+                if let Some(claim) = claims().get_mut(&peer, stream.peer_spoke()) {
                     claim(stream);
                     break;
                 }
-                if !expecting() || Instant::now() >= until {
+                if stream.peer_spoke() || !expecting() || Instant::now() >= until {
                     on_stream(stream);
                     break;
                 }

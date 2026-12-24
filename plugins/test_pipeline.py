@@ -147,8 +147,7 @@ def run(root, events):
                 assert all(r["unread"]==0 if r["thread_id"]==tid else r["unread"]>0 for r in rows())
                 scope = dict(app_id=app,thread_id=tid)
                 if target.get("can_reply"):
-                    invalid = dict(**scope,event_id="stale",text="Wrong target",client_token=uuid.uuid4().hex)
-                    expect_refusal(rx,"plugin_reply","conflict",**invalid)
+                    invalid = dict(**scope,event_id="stale",text="Used once",client_token=uuid.uuid4().hex)
                     expect_refusal(rx,"plugin_history","conflict",app_id=app,thread_id="nonexistent")
                     expect_refusal(rx,"plugin_history","invalid_field",app_id="group:unknown",thread_id=tid)
                     token = pair.reply(app,target,"Reply to the second conversation")

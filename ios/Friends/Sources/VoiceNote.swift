@@ -23,7 +23,7 @@ struct VoiceNote: View {
                 if let error {
                     Text(error).multilineTextAlignment(.center)
                 } else if requesting {
-                    Text("Allow microphone access to record a voice message.")
+                    Words("Allow microphone access to record a voice message.")
                 } else {
                     HStack(spacing:3) {
                         ForEach(0..<36, id:\.self) { index in
@@ -35,23 +35,23 @@ struct VoiceNote: View {
                         .font(.title.monospacedDigit())
                     if recorder != nil {
                         Button { stop() } label: {
-                            Label("Stop recording", systemImage:"stop.circle.fill").font(.headline)
+                            Label("Stop recording", systemImage:"stop.circle.fill").shown().font(.headline)
                         }.tint(.red).buttonStyle(.borderedProminent)
                     } else if let player {
                         HStack(spacing:28) {
-                            Button { dismiss() } label: { Image(systemName:"trash.fill") }
+                            Button { dismiss() } label: { Image(systemName:"trash.fill").shown() }
                                 .tint(.red).accessibilityLabel("Discard recording")
                             Button {
                                 if player.isPlaying { player.pause() } else { player.play() }
                                 playing = player.isPlaying
-                            } label: { Image(systemName:playing ? "pause.circle.fill" : "play.circle.fill").font(.largeTitle) }
+                            } label: { Image(systemName:playing ? "pause.circle.fill" : "play.circle.fill").shown().font(.largeTitle) }
                             .accessibilityLabel(playing ? "Pause recording" : "Play recording")
                             Button {
                                 guard let pending else { return }
                                 player.stop()
-                                core.send(pending, to:conversation)
+                                core.send([pending], to:conversation)
                                 dismiss()
-                            } label: { Image(systemName:"arrow.up.circle.fill").font(.largeTitle) }
+                            } label: { Image(systemName:"arrow.up.circle.fill").shown().font(.largeTitle) }
                             .accessibilityLabel("Send voice message")
                             .disabled(core.chat.text("conversation_id") != conversation)
                         }
@@ -60,12 +60,11 @@ struct VoiceNote: View {
                 Spacer()
             }
             .padding()
-            .navigationTitle(recorder != nil ? "Recording…" : "Voice message")
+            .screen("Voice message",title:ScreenCover.own(recorder != nil ? "Recording…" : "Voice message"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } } }
         }
         .presentationDetents([.medium,.large])
-        .privacySensitive()
         .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
         .onChange(of:phase) { _, value in if value != .active { stop(); player?.pause() } }
         .onChange(of:phone.current.state) { _, state in if state != .idle { stop(); player?.pause() } }

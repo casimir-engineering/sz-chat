@@ -9,6 +9,7 @@ use szfriends_core::presentation::{AnimalSet, Picture};
 use szfriends_core::presentation::{
     IdState, ItemFacts, ItemKind, OutboxState, PersonFacts, ProfileFacts, RouteKind, RouteMethod, TransferState,
 };
+use szfriends_core::store::linked::hidden_sql;
 use szfriends_core::store::sync_records::Picture as StoredPicture;
 use szfriends_core::store::{sync_files, Relation, ThumbnailSource};
 use szfriends_core::sync::holds_transfer;
@@ -24,6 +25,7 @@ impl State {
     pub fn people_facts(&self) -> Vec<PersonFacts> {
         let people = self.store.people_by_latest_interaction().unwrap_or_default();
         let link_contacts = self.store.link_contact_conversations();
+        let put_away = super::plugins::put_away(self);
         // Details' Show in Finder opens the folder received files go to now.
         let folder = self.store.received_folder().map(|p| p.to_string_lossy().into_owned());
         people
@@ -32,6 +34,7 @@ impl State {
                 let mut facts = self.person_facts(person);
                 facts.link_contact = link_contacts.contains(&person.conversation_id);
                 facts.received_reveal_path = folder.clone();
+                facts.left_list |= put_away.contains(&person.conversation_id);
                 facts
             })
             .collect()
@@ -110,7 +113,11 @@ impl State {
         }
         facts.last_preview_item_id = conn
             .query_row(
-                "SELECT item_id FROM messages WHERE conversation_id = ?1 ORDER BY sent_at DESC, seq DESC LIMIT 1",
+                &format!(
+                    "SELECT item_id FROM messages WHERE conversation_id = ?1 AND NOT {} \
+                     ORDER BY sent_at DESC, seq DESC LIMIT 1",
+                    hidden_sql()
+                ),
                 [&person.conversation_id],
                 |r| r.get(0),
             )
@@ -143,7 +150,7 @@ impl State {
     }
 
     /// One history item with its delivery or transfer state.
-    fn item_facts(&self, row: ItemRow) -> ItemFacts {
+    pub(super) fn item_facts(&self, row: ItemRow) -> ItemFacts {
         let conn = self.store.connection();
         let kind = match row.kind {
             1 => ItemKind::Transfer,
@@ -311,14 +318,15 @@ impl State {
     pub fn conversation_window(&self, id: &str, limit: usize, anchor: Option<&str>) -> (Vec<ItemFacts>, bool, bool) {
         if let Some(item) = anchor {
             let c = self.store.connection();
+            let hidden = hidden_sql();
             let newer = c.query_row(
-                "SELECT (SELECT count(*) FROM messages WHERE conversation_id=?1 AND
-                 (sent_at,seq) > (a.sent_at,a.seq)) FROM messages a WHERE conversation_id=?1 AND item_id=?2",
+                &format!("SELECT (SELECT count(*) FROM messages WHERE conversation_id=?1 AND NOT {hidden} AND
+                 (sent_at,seq) > (a.sent_at,a.seq)) FROM messages a WHERE conversation_id=?1 AND item_id=?2"),
                 params![id, item], |r| r.get::<_, i64>(0)).optional().ok().flatten();
             if let Some(newer) = newer {
                 let offset = (newer as usize).saturating_sub(PAGE / 2) + limit.saturating_sub(300);
                 let size = limit.min(300);
-                let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE conversation_id=?1
+                let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE conversation_id=?1 AND NOT {hidden}
                     ORDER BY sent_at DESC, seq DESC LIMIT ?2 OFFSET ?3");
                 if let Ok(mut stmt) = c.prepare(&sql) {
                     if let Ok(rows) = stmt.query_map(params![id, (size + 1) as i64, offset as i64], item_from_row) {
@@ -503,7 +511,8 @@ fn item_from_row(r: &rusqlite::Row) -> rusqlite::Result<ItemRow> {
 
 /// Newest first.
 fn item_rows(store: &szfriends_core::store::Store, clause: &str, conversation_id: &str, limit: usize) -> Vec<ItemRow> {
-    let sql = format!("SELECT {ITEM_COLUMNS} FROM messages {clause} ORDER BY sent_at DESC, seq DESC LIMIT ?2");
+    let hidden = hidden_sql();
+    let sql = format!("SELECT {ITEM_COLUMNS} FROM messages {clause} AND NOT {hidden} ORDER BY sent_at DESC, seq DESC LIMIT ?2");
     let Ok(mut statement) = store.connection().prepare(&sql) else { return Vec::new() };
     let rows = statement.query_map(params![conversation_id, limit as i64], item_from_row);
     rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
@@ -512,4 +521,10 @@ fn item_rows(store: &szfriends_core::store::Store, clause: &str, conversation_id
 pub fn item_row(store: &szfriends_core::store::Store, conversation_id: &str, item_id: &str) -> Option<ItemRow> {
     let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE conversation_id = ?1 AND item_id = ?2");
     store.connection().query_row(&sql, params![conversation_id, item_id], item_from_row).optional().ok().flatten()
+}
+
+/// The message a linked app's item came in.
+pub(super) fn item_row_at(store: &szfriends_core::store::Store, seq: i64) -> Option<ItemRow> {
+    let sql = format!("SELECT {ITEM_COLUMNS} FROM messages WHERE seq = ?1");
+    store.connection().query_row(&sql, [seq], item_from_row).optional().ok().flatten()
 }

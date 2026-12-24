@@ -37,9 +37,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import app.shenzhen.friends.home.FriendsHome
 import app.shenzhen.friends.plugin.*
+import kotlinx.coroutines.flow.conflate
 import org.json.JSONObject
 import org.telegram.ui.Components.CubicBezierInterpolator
 import org.telegram.ui.Components.ScaleStateListAnimator
@@ -51,6 +51,7 @@ class Messenger : Application() {
         if (BuildConfig.UPDATE_TEST) return
         check(FriendsHome.isolated(this)) { "A local Friends identity is required" }
         MessageNotifications.install(this)
+        PhoneAssistant.install(this)
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", privateFormats,
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
         MeshRelay.install(this)
@@ -98,8 +99,11 @@ class MainActivity : ComponentActivity() {
             return
         }
         BackgroundCalls.attach(this)
-        if (savedInstanceState == null) MessageNotifications.open(intent)
-        addOnNewIntentListener { MessageNotifications.open(it) }
+        if (savedInstanceState == null) {
+            MessageNotifications.open(intent)
+            ScanLinks.open(intent)
+        }
+        addOnNewIntentListener { MessageNotifications.open(it); ScanLinks.open(it) }
         enableEdgeToEdge()
         setContent {
             TelegramTheme {
@@ -120,6 +124,7 @@ private sealed interface Page {
     data object Notifications : Page
     data object Storage : Page
     data object Mesh : Page
+    data object PhoneAssistant : Page
     data object AddFriends : Page
     data object Updates : Page
     data object Appearance : Page
@@ -127,10 +132,33 @@ private sealed interface Page {
     data class NewGroup(val account: String) : Page
     data class Group(val account: String, val id: String, val highlight: String? = null) : Page
     data class Chat(val id: String, val highlight: String? = null) : Page
-    data class PluginFolder(val appId: String) : Page
-    data class PluginThread(val appId: String, val threadId: String) : Page
     data class Details(val chat: Chat, val account: String, val request: JSONObject?) : Page
     data class SharedFiles(val arrival: FriendsHost.OpenRequest) : Page
+    data class Channel(val id: String) : Page
+
+    /** For a feedback: which screen it is, never whose. */
+    val label get() = when (this) {
+        Chats -> "Chats"
+        Settings -> "Settings"
+        is Folders -> "Chat folders"
+        is Assistant -> "Assistant"
+        Profile -> "Edit profile"
+        is Devices -> "Devices"
+        Notifications -> "Notifications and sounds"
+        Storage -> "Data and storage"
+        Mesh -> "Mesh relay"
+        PhoneAssistant -> "Phone assistant"
+        AddFriends -> "Add friends"
+        Updates -> "App updates"
+        Appearance -> "Appearance"
+        Cities -> "City"
+        is NewGroup -> "New group"
+        is Group -> "Group chat"
+        is Chat -> "Chat"
+        is Details -> "Contact info"
+        is SharedFiles -> "Send files"
+        is Channel -> "Feedback channel"
+    }
 }
 
 @Composable
@@ -164,21 +192,76 @@ private fun MessengerScreens() {
     val folders = remember(account) { FolderStore(account) }
     val plugins = remember(account) { PluginStore() }
     val assistant = remember(account) { AssistantSession(account) }
+    val channels = remember(account) { ChannelStore() }
+    // Only there when the library can take feedback.
+    val feedback = list?.opt("feedback_revision")?.takeIf { ready }
+    FollowFeedback(channels, feedback)
     DisposableEffect(assistant) { onDispose { assistant.reset() } }
     val supportsPlugins = ready && account.isNotBlank() && "chat.plugins" in FriendsHost.helperCapabilities()
-    LaunchedEffect(plugins, supportsPlugins, list) {
-        if (supportsPlugins) {
-            if (plugins.loaded) kotlinx.coroutines.delay(250)
-            plugins.load(list?.entries("rows").orEmpty())
+    LaunchedEffect(plugins, supportsPlugins) {
+        // The library counts every change to linked apps. Without a count, or after a failure, look at each new list.
+        if (supportsPlugins) snapshotFlow {
+            list?.opt("plugins_revision")?.takeIf { it is Number && plugins.failure == null } ?: list
+        }.conflate().collect { change ->
+            plugins.load()
+            if (change is Number && appsInFolders()) plugins.loadConnections()
+            kotlinx.coroutines.delay(250)
         }
     }
-    val linkedPluginPeers = remember(plugins.apps) { plugins.apps.filter { it.linked }.mapTo(hashSetOf()) { it.peerId } }
-    val visibleList = remember(list, linkedPluginPeers) {
-        if (list == null || linkedPluginPeers.isEmpty()) list else JSONObject(list.toString()).apply {
-            put("rows", org.json.JSONArray(list?.entries("rows").orEmpty().filterNot {
-                it.string("conversation_id") in linkedPluginPeers
-            }))
+    val appChats = supportsPlugins && appsInFolders()
+    val screenOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(plugins, appChats, plugins.connections.any { it.waiting }, screenOwner) {
+        if (appChats) screenOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            do {
+                plugins.loadConnections()
+                kotlinx.coroutines.delay(1200)
+            } while (plugins.connections.any { it.waiting })
         }
+    }
+    var scanning by remember { mutableStateOf(false) }
+    var scanned by remember(account) { mutableStateOf<String?>(null) }
+    var scannedId by remember(account) { mutableStateOf<String?>(null) }
+    var connecting by remember(account) { mutableStateOf<String?>(null) }
+    val scan = remember { { scanning = true } }
+    fun use(text: String) {
+        val friend = readScan(text) as? Scan.Friend
+        if (friend != null) {
+            scannedId = friend.id
+            page = Page.AddFriends
+        } else scanned = text
+    }
+    if (scanning) FriendsScanner(onCancel = { scanning = false }, anyCode = true) {
+        scanning = false
+        use(it)
+    }
+    val openedLink by ScanLinks.opened.collectAsState()
+    LaunchedEffect(openedLink, account) {
+        val link = openedLink ?: return@LaunchedEffect
+        if (account.isBlank()) return@LaunchedEffect
+        ScanLinks.opened.compareAndSet(link, null)
+        scanning = false
+        scanned = link
+    }
+    scanned?.let { text ->
+        val channel = remember(text) { readScan(text) as? Scan.Channel }
+        if (channel != null && (!ready || list == null || feedback != null)) {
+            ReadChannel(channel.name, text, feedback != null, channels, {
+                scanned = null
+                page = if (it == null) Page.Chats else Page.Channel(it)
+            }) { scanned = null }
+        } else ScannedCode(text, ready, plugins, { scanned = null; connecting = it }) { scanned = null }
+    }
+    connecting?.let { source ->
+        AppConnection(source, plugins, scan, { connecting = null; folders.openApp(it); page = Page.Chats }) { connecting = null }
+    }
+    val linkedPluginPeers = remember(plugins.apps, plugins.connections) { plugins.carrierPeers }
+    val visibleList = remember(list, linkedPluginPeers) { shownChats(list, linkedPluginPeers) }
+    val carriers = when {
+        // After a failed first load, nothing is known yet.
+        plugins.loaded && (plugins.failure == null || plugins.apps.isNotEmpty()) &&
+            (!appChats || plugins.connectionsLoaded) -> linkedPluginPeers
+        ready && account.isNotBlank() && !supportsPlugins -> emptySet()
+        else -> null
     }
     val directory = remember(visibleList, groupList?.data) { chatDirectory(visibleList, groupList?.data) }
     val supportsFolders = ready && account.isNotBlank() && "chat.folders" in FriendsHost.helperCapabilities()
@@ -200,18 +283,17 @@ private fun MessengerScreens() {
             Tool.APPEARANCE -> Page.Appearance
             Tool.CITIES -> Page.Cities
             Tool.RELAY -> Page.Mesh
-            Tool.ADD_FRIENDS -> Page.AddFriends
+            Tool.ADD_FRIENDS, Tool.NEARBY -> Page.AddFriends
             Tool.NEW_GROUP -> Page.NewGroup(account)
             Tool.FOLDERS -> Page.Folders(account, Page.Chats)
             Tool.CHAT, Tool.CALL -> {
                 val ref = control.chats.single()
-                if (ref !in directory) return
+                if (ref !in directory || isAppRef(ref)) return
                 if (ref.startsWith("group:")) Page.Group(account, ref.removePrefix("group:")) else Page.Chat(ref)
             }
-            Tool.CHATS, Tool.ARCHIVED, Tool.SEARCH, Tool.NEARBY -> {
+            Tool.CHATS, Tool.ARCHIVED, Tool.SEARCH -> {
                 folders.archive = control.tool == Tool.ARCHIVED
                 folders.tab = null
-                folders.nearby = control.tool == Tool.NEARBY
                 folders.search = control.value.takeIf { control.tool == Tool.SEARCH }
                 Page.Chats
             }
@@ -226,10 +308,16 @@ private fun MessengerScreens() {
             (current is Page.Folders && current.account != account) ||
             (current is Page.Details && current.account != account)) page = Page.Chats
     }
+    // Its app was unlinked, here or on another device.
+    LaunchedEffect(page, plugins.apps) {
+        val open = (page as? Page.Chat)?.id ?: (page as? Page.Details)?.chat?.id ?: return@LaunchedEffect
+        if (plugins.loaded && plugins.failure == null && !plugins.shows(open)) page = Page.Chats
+    }
     val target by MessageNotifications.target.collectAsState()
-    LaunchedEffect(target, ready, list, groupList?.data, plugins.loaded) {
+    LaunchedEffect(target, ready, list, groupList?.data, plugins.loaded, plugins.connectionsLoaded) {
         val route = target ?: return@LaunchedEffect
-        if (!ready || account.isBlank() || (supportsPlugins && !plugins.loaded)) return@LaunchedEffect
+        if (!ready || account.isBlank() || (supportsPlugins && !plugins.loaded) ||
+            (appChats && !plugins.connectionsLoaded)) return@LaunchedEffect
         val direct = visibleList?.entries("rows")?.firstOrNull {
             route == noticeTag(account, it.string("conversation_id"))
         }
@@ -240,7 +328,8 @@ private fun MessengerScreens() {
         page = when {
             route == "inbox" -> Page.Chats
             route == noticeTag(account, "join") -> Page.Devices(Page.Chats)
-            plugin != null -> Page.PluginFolder(plugin.id)
+            plugin != null -> { folders.openApp(plugin.id); Page.Chats }
+            direct != null && incomingRequest(direct) -> Page.AddFriends
             direct != null -> Page.Chat(direct.string("conversation_id"))
             group != null -> Page.Group(account, group.string("group_id"))
             groupList != null && groupList.data == null && !groupList.failure -> return@LaunchedEffect
@@ -248,6 +337,17 @@ private fun MessengerScreens() {
         }
         preview = null
         MessageNotifications.target.compareAndSet(route, null)
+    }
+    // Only asks. The person still starts the call on this screen.
+    val calling by MessageNotifications.calling.collectAsState()
+    val callClient = BackgroundCalls.client?.takeIf { it.belongsTo(account) }
+    LaunchedEffect(calling, page, callClient) {
+        val tag = calling ?: return@LaunchedEffect
+        val chat = (page as? Page.Chat)?.id ?: return@LaunchedEffect
+        if (callClient == null || noticeTag(account, chat) != tag) return@LaunchedEffect
+        MessageNotifications.calling.value = null
+        val row = visibleList?.entries("rows")?.firstOrNull { it.string("conversation_id") == chat }
+        if (callablePeer(row) && !inCall) callClient.confirm = DialRequest(chat, row!!.string("title"))
     }
     val currentThread = when (val selected = page) {
         is Page.Chat -> selected.id
@@ -271,6 +371,13 @@ private fun MessengerScreens() {
         pending?.let {
             page = when {
                 it.shared -> Page.SharedFiles(it)
+                it.conversationId in linkedPluginPeers -> {
+                    plugins.apps.firstOrNull { app -> app.linked && app.peerId == it.conversationId }
+                        ?.let { app -> folders.openApp(app.id) }
+                    Page.Chats
+                }
+                it.conversationId != null && (isAppRequest(it.conversationId!!) || visibleList?.entries("rows")
+                    ?.any { row -> row.string("conversation_id") == it.conversationId && incomingRequest(row) } == true) -> Page.AddFriends
                 it.conversationId != null -> Page.Chat(requireNotNull(it.conversationId))
                 else -> Page.Chats
             }
@@ -298,7 +405,7 @@ private fun MessengerScreens() {
             is Page.Devices -> page = current.from
             is Page.Assistant -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
-            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Mesh -> page = Page.Settings
+            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
             Page.Cities -> page = Page.Appearance
             else -> home()
         }
@@ -310,7 +417,7 @@ private fun MessengerScreens() {
         page == Page.Notifications || page == Page.Storage || page == Page.Mesh
     val profileData = if (accountPages) nativeView("profile") else null
     val settingsData = if (accountPages) nativeView("settings") else null
-    Surface(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalScan provides scan, LocalCarriers provides carriers, LocalGroups provides groupList?.data) { Surface(Modifier.fillMaxSize()) {
         Box(Modifier.safeDrawingPadding().imePadding()) {
             AnimatedContent(page, transitionSpec = {
                 val back = targetState == Page.Chats || initialState == Page.Cities ||
@@ -329,46 +436,49 @@ private fun MessengerScreens() {
                     Page.Chats -> holder.SaveableStateProvider("inbox") {
                         Inbox(visibleList, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
-                            groupList, plugins, { page = Page.PluginFolder(it) }, { page = Page.NewGroup(account) },
-                            { id, target -> page = Page.Group(account, id, target) }) {
+                            groupList, plugins, channels, { page = Page.Channel(it) }, { page = Page.NewGroup(account) },
+                            { id, target -> page = Page.Group(account, id, target) },
+                            { connecting = it }) {
                             id, highlight -> page = Page.Chat(id, highlight)
                         }
                     }
                     is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins) }
-                    is Page.PluginFolder -> plugins.apps.firstOrNull { it.id == current.appId && it.linked }?.let { app ->
-                        key(account, app.id) { PluginFolderScreen(app, plugins, back) { id -> page = Page.PluginThread(app.id, id) } }
-                    } ?: run { page = Page.Chats }
-                    is Page.PluginThread -> plugins.apps.firstOrNull { it.id == current.appId && it.linked }?.let { app ->
-                        key(account, app.id, current.threadId) { PluginConversationScreen(app, current.threadId, plugins, back) }
-                    } ?: run { page = Page.Chats }
+                    is Page.Channel -> key(account, current.id) {
+                        ChannelScreen(current.id, channels, feedback, back) {
+                            if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
+                        }
+                    }
                     is Page.Assistant -> key(account) {
                         AssistantChat(assistant, folders, library, remember(directory) { accessibleChats(directory) }, groupList != null, back) {
                             dismissInput()
                             navigate(it)
                         }
                     }
-                    Page.AddFriends -> key(account) { AddFriends(account, ready, home) }
+                    Page.AddFriends -> key(account) { AddFriends(account, visibleList.takeIf { ready }, home, scannedId, { scannedId = null }) { page = Page.Chat(it) } }
                     Page.Settings -> holder.SaveableStateProvider("settings") {
                         ChatSettings(home, { page = Page.Profile }, { page = Page.Appearance },
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
                             { page = Page.Storage }, { page = Page.Mesh },
-                            { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) })
+                            { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) },
+                            { page = Page.PhoneAssistant })
                     }
                     Page.Profile -> key(account) { NativeProfile(profileData, back) { page = Page.Devices(current) } }
                     is Page.Devices -> NativeDevices(profileData, settingsData, back)
                     Page.Notifications -> key(account) { AlertSettings(settingsData, back) }
                     Page.Mesh -> key(account) { MeshSettings(settingsData, back) }
+                    Page.PhoneAssistant -> key(account) { PhoneAssistantSettings(account, back) }
                     Page.Storage -> key(account) { StorageSettings(settingsData, back) }
                     Page.Updates -> UpdateScreen(back)
                     Page.Appearance -> AppearanceScreen(back) { page = Page.Cities }
                     Page.Cities -> CityScreen(back)
                     is Page.SharedFiles -> key(account, current.arrival) {
-                        SharedFilesScreen(list, home) { page = Page.Chat(it) }
+                        SharedFilesScreen(shownChats(), home) { page = Page.Chat(it) }
                     }
                     is Page.Details -> if (current.account == account) {
                         key(account, current.chat.id) {
                             val row = list?.entries("rows")?.firstOrNull { it.string("conversation_id") == current.chat.id }
-                            ConversationDetails(current.chat.id, row, current.request, ready,
+                            if (isAppRef(current.chat.id)) ChatInfo(current.chat.id, row, ready, { page = current.chat }, home)
+                            else ConversationDetails(current.chat.id, row, current.request, ready,
                                 { page = current.chat }, home, { preview = it })
                         }
                     }
@@ -390,8 +500,10 @@ private fun MessengerScreens() {
                     }
                 }
             }
+            FeedbackEdge(page.label)
         }
-    }
+    } }
+    FeedbackSheet()
 }
 
 @Composable
@@ -414,8 +526,10 @@ private fun DraftScreen(id: String, library: ChatLibrary, display: @Composable (
 @Composable
 fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, route: Connection? = null,
            onTitleClick: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically) {
+    // Keep room for the title when several buttons share a narrow screen.
+    val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 380
+    CompositionLocalProvider(LocalButtonWidth provides if (narrow) 42.dp else 48.dp) { Row(
+        Modifier.fillMaxWidth().keepClear().height(60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (back != null) TelegramButton(R.drawable.msg_arrow_back, "Back", onClick = back)
         val click = if (onTitleClick == null) Modifier else Modifier.fillMaxHeight()
             .clickable(onClickLabel = "Conversation details and actions", onClick = onTitleClick)
@@ -435,9 +549,12 @@ fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, rou
             }
         }
         actions()
-    }
+        ScanButton()
+    } }
     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 }
+
+private val LocalButtonWidth = compositionLocalOf { 48.dp }
 
 @Composable
 fun TelegramButton(icon: Int, description: String, tint: Color = MaterialTheme.colorScheme.primary,
@@ -455,7 +572,7 @@ fun TelegramButton(icon: Int, description: String, tint: Color = MaterialTheme.c
         it.setOnClickListener { onClick() }
         it.isEnabled = enabled
         it.alpha = if (enabled) 1f else 0.35f
-    }, modifier = Modifier.size(48.dp))
+    }, modifier = Modifier.size(LocalButtonWidth.current, 48.dp), shown = { true })
 }
 
 @Composable

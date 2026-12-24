@@ -5,6 +5,8 @@
 pub mod attestation;
 pub mod client;
 pub mod codec;
+#[cfg(feature = "https")]
+pub mod https;
 pub mod list;
 pub mod online;
 pub mod outcome;

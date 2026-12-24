@@ -1,9 +1,7 @@
 package org.telegram.friends
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -21,9 +19,10 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
-internal fun AddFriends(account: String, ready: Boolean, back: () -> Unit) {
-    var id by remember { mutableStateOf("") }
-    var scanning by remember { mutableStateOf(false) }
+internal fun AddFriends(account: String, inbox: JSONObject?, back: () -> Unit, scanned: String? = null,
+                        taken: () -> Unit = {}, open: (String) -> Unit) {
+    val ready = inbox != null
+    var id by remember { mutableStateOf(scanned.orEmpty()) }
     var sending by remember { mutableStateOf(false) }
     var sent by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -37,18 +36,21 @@ internal fun AddFriends(account: String, ready: Boolean, back: () -> Unit) {
     }
     // Only the Send button may dispatch the reviewed ID. A scan fills the
     // same editable field as keyboard entry and never sends a request.
-    if (scanning) FriendsScanner(onCancel = { scanning = false }, onText = {
-        scanning = false
-        edit(it)
-    })
+    LaunchedEffect(scanned, sending) {
+        if (scanned != null && !sending) {
+            edit(scanned)
+            taken()
+        }
+    }
+    val scan = LocalScan.current
     Column(Modifier.fillMaxSize()) {
         Header("Add friends", back = back)
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+        Nearby(inbox, top = { Column(Modifier.fillMaxWidth().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(id, ::edit, Modifier.fillMaxWidth(), enabled = !sending,
                 label = { Text("Their ID") }, singleLine = true, isError = failure != null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
-            OutlinedButton(onClick = { focus.clearFocus(); scanning = true }, enabled = !sending,
+            OutlinedButton(onClick = { focus.clearFocus(); scan?.invoke() }, enabled = !sending && scan != null,
                 modifier = Modifier.fillMaxWidth()) { Text("Scan ID or QR code") }
             val target = id.trim().removePrefix("@")
             Button(onClick = {
@@ -63,7 +65,7 @@ internal fun AddFriends(account: String, ready: Boolean, back: () -> Unit) {
                         FriendsHost.call("add_by_id", JSONObject().put("friends_id", target))
                         sent = true
                     } catch (_: TimeoutCancellationException) {
-                        failure = "No response. Check Nearby for pending requests."
+                        failure = "No response. If the request was sent, it is under Friend requests."
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (error: Exception) {
@@ -84,6 +86,6 @@ internal fun AddFriends(account: String, ready: Boolean, back: () -> Unit) {
                 Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.error)
             }
-        }
+        } }, open = open)
     }
 }

@@ -45,6 +45,7 @@ impl State {
                 continue;
             }
             let message = matches!(entry.kind, OutboxKind::Message | OutboxKind::Group);
+            let small = message || entry.kind == OutboxKind::Offer;
             let path = if message {
                 let Some(path) = self.message_path(id, entry.kind == OutboxKind::Group, &[]) else {
                     needs_group_link |= entry.kind == OutboxKind::Group;
@@ -54,6 +55,10 @@ impl State {
             } else {
                 id
             };
+            // Only the relay carries, and direct routes are still tried: these wait for one, in order (ADR 0032).
+            if small && self.hold_for_direct(&conversation, id) {
+                continue;
+            }
             if entry.kind == OutboxKind::Group && groups_sent >= 4 {
                 self.queue_group_link(id);
                 continue;
@@ -181,8 +186,11 @@ impl State {
             || owner_ack && verified {
             return;
         }
-        // A preview's ACK after its offer's (they share the id, and come in the order their frames went).
-        if !verified && !session.expecting.contains_key(&wire) && session.thumbnails_sent.remove(&wire) {
+        // A preview's ACK after its offer's (they share the id, and come in the order their frames went). It comes
+        // before the file's own, also when the offer was accepted so fast that the file is already on its way: taken
+        // for the file's, it would call a file delivered that they do not have.
+        let offer_waits = session.expecting.get(&wire).is_some_and(|token| !token.starts_with("done:"));
+        if !verified && !offer_waits && session.thumbnails_sent.remove(&wire) {
             return self.thumbnail_acknowledged(conversation, &wire);
         }
         let Some(token) = session.expecting.get(&wire).cloned() else {

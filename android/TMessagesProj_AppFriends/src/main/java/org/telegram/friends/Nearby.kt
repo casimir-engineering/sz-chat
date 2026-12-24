@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import app.shenzhen.friends.plugin.FriendsAvatar
 import app.shenzhen.friends.plugin.FriendsException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -29,12 +28,15 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
-internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, open: (String) -> Unit) {
+internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, openChat: (String) -> Unit = {},
+                           top: @Composable () -> Unit = {}, open: (String) -> Unit) {
     val nearby = feed.data
     var query by remember { mutableStateOf("") }
     var answered by remember { mutableStateOf(emptySet<String>()) }
     var error by remember { mutableStateOf<String?>(null) }
     val pending = remember { mutableStateMapOf<String, String>() }
+    val cards = remember { mutableStateMapOf<String, JSONObject>() }
+    var accepted by remember { mutableStateOf(emptySet<String>()) }
     val scope = rememberCoroutineScope()
     val people = remember(nearby, inbox, answered) { nearbyPeople(inbox, nearby, answered) }
     LaunchedEffect(people) {
@@ -43,7 +45,7 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, open: (String
         if (contacts != answered) answered = contacts
     }
     val shown = remember(people, query) { people.filter { it.name.contains(query.trim(), ignoreCase = true) } }
-    val requests = shown.filter { it.request }
+    val requests = people.filter { it.request }
     val others = shown.filterNot { it.request }
     fun run(person: NearbyPerson?, action: String, settings: String = "") {
         val key = person?.key ?: "control"
@@ -53,7 +55,9 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, open: (String
         scope.launch {
             try {
                 feed.act(person, action, settings)
-                if (person != null && action == "accept_request") answered += person.id
+                if (person != null && action == "accept_request") {
+                    if (person.app != null) accepted += person.id else answered += person.id
+                }
             } catch (_: TimeoutCancellationException) {
                 error = "No response. Try again."
             } catch (cancel: CancellationException) { throw cancel }
@@ -63,6 +67,19 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, open: (String
                     else -> "Couldn’t complete that action. Try again."
                 }
             } finally { pending.remove(key) }
+        }
+    }
+    // What the app says about each request, and the chat to open once one is accepted here.
+    for (id in people.filter { it.app != null }.map { it.id }.toSet() + accepted) key(id) {
+        LaunchedEffect(feed) {
+            try {
+                feed.appRequest(id) { view ->
+                    cards[id] = view.optJSONObject("request") ?: JSONObject()
+                    val chat = view.string("open_conversation_id")
+                    if (chat.isNotBlank() && id in accepted) { accepted -= id; openChat(chat) }
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { accepted -= id }
         }
     }
     val controls: (JSONObject) -> Unit = { run(null, it.string("action"), it.string("settings_target")) }
@@ -75,18 +92,19 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, open: (String
             }
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item("discovery") {
-                if (feed.failure) TextButton(feed::retry, Modifier.padding(horizontal = 12.dp)) { Text("Retry Nearby") }
-                if (nearby != null) DiscoveryControls(nearby, "control" !in pending, controls)
-            }
-            if (people.size > 7 || query.isNotEmpty()) item("search") {
-                OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().padding(12.dp),
-                    placeholder = { Text("Search people") }, singleLine = true, shape = CircleShape)
-            }
             if (requests.isNotEmpty()) item("requests") { Section("Friend requests") }
             items(requests, key = { it.key }) { person ->
                 PersonRow(person, feed, person.key !in pending, { run(person, it) }, open,
-                    Modifier.animateItem(fadeInSpec = tween(115), placementSpec = tween(175), fadeOutSpec = tween(80)))
+                    Modifier.animateItem(fadeInSpec = tween(115), placementSpec = tween(175), fadeOutSpec = tween(80)), cards[person.id])
+            }
+            item("top") { top() }
+            item("discovery") {
+                if (feed.failure) TextButton(feed::retry, Modifier.padding(horizontal = 12.dp)) { Text("Look for people nearby again") }
+                if (nearby != null) DiscoveryControls(nearby, "control" !in pending, controls)
+            }
+            if (people.size - requests.size > 7 || query.isNotEmpty()) item("search") {
+                OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().padding(12.dp),
+                    placeholder = { Text("Search people") }, singleLine = true, shape = CircleShape)
             }
             if (others.isNotEmpty()) item("nearby") {
                 Section(if (others.any { it.id in answered && it.found == null }) "People" else "People nearby",
@@ -176,17 +194,17 @@ private fun DiscoveryControls(data: JSONObject, enabled: Boolean, perform: (JSON
 
 @Composable
 private fun PersonRow(person: NearbyPerson, feed: NearbySession, enabled: Boolean,
-                      act: (String) -> Unit, open: (String) -> Unit, modifier: Modifier) {
+                      act: (String) -> Unit, open: (String) -> Unit, modifier: Modifier, card: JSONObject? = null) {
     val name = person.name
     val chat = person.state == NearbyState.Chat
     var expanded by remember(person.key, person.state, person.unconfirmed) { mutableStateOf(false) }
-    val details = if (person.request) Modifier.clickable(onClickLabel = "Compare codes") { expanded = !expanded }
+    val details = if (person.app != null) Modifier else if (person.request) Modifier.clickable(onClickLabel = "Compare codes") { expanded = !expanded }
         else if (chat) Modifier.clickable(onClickLabel = "Open chat") { open(person.id) } else Modifier
     Column(modifier.fillMaxWidth().animateContentSize(tween(155))) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).then(details), verticalAlignment = Alignment.CenterVertically) {
-                FriendsAvatar(person.avatar ?: remember(name) { initialsAvatar(name) }, 45.dp)
+                ChatAvatar(remember(person) { JSONObject().put("avatar", person.avatar ?: initialsAvatar(name)).put("app", person.app) }, 45.dp)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -202,7 +220,7 @@ private fun PersonRow(person: NearbyPerson, feed: NearbySession, enabled: Boolea
                 NearbyState.Chat -> FilledTonalButton({ open(person.id) },
                     colors = ButtonDefaults.filledTonalButtonColors(contentColor = nearbyInk()),
                     modifier = Modifier.semantics { contentDescription = "Chat with $name" }) { Text("Chat") }
-                NearbyState.Incoming -> TextButton({ expanded = !expanded },
+                NearbyState.Incoming -> if (person.app == null) TextButton({ expanded = !expanded },
                     colors = ButtonDefaults.textButtonColors(contentColor = nearbyInk())) {
                     Text(if (expanded) "Hide code" else "Compare")
                 }
@@ -212,6 +230,11 @@ private fun PersonRow(person: NearbyPerson, feed: NearbySession, enabled: Boolea
         if (person.request) {
             if (person.unconfirmed) Text("Unverified ID. Accept only if both codes match.",
                 Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+            for (line in listOf("text", "error")) card?.string(line)?.takeIf { it.isNotBlank() }?.let {
+                Text(it, Modifier.padding(start = 73.dp, end = 16.dp, bottom = 8.dp), fontSize = 15.sp,
+                    color = if (line == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+            }
+            if (card?.optBoolean("busy") == true) LinearProgressIndicator(Modifier.fillMaxWidth().padding(start = 73.dp, end = 16.dp, bottom = 10.dp))
             AnimatedVisibility(expanded) { CodeDetails(person, feed) }
             if (person.state == NearbyState.Pending) {
                 Row(Modifier.fillMaxWidth().padding(start = 73.dp, end = 16.dp, bottom = 8.dp),

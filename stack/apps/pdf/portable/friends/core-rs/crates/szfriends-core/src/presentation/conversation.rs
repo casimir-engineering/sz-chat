@@ -189,7 +189,7 @@ impl SnapshotBuilder {
             _ => None,
         };
         let mut composer = Map::new();
-        composer.insert("visible".into(), json!(!request));
+        composer.insert("visible".into(), json!(!request && (!person.linked || friend)));
         composer.insert("enabled".into(), json!(enabled));
         let named = self.name_as_set(person);
         composer.insert("placeholder".into(), json!(s.text_with("composer.placeholder", &[("first", named.as_str())])));

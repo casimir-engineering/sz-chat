@@ -21,11 +21,29 @@ From the root of this desktop checkout run
 
 ## Folders and assistants
 
-Choose **Folders** to name a folder, tick direct chats or groups and save. Use the list above Chats to switch folders. A chat can appear in more than one folder. Deleting a folder preserves the conversations.
+Choose **Folders** to name a folder, tick direct chats or groups and save. A chat can appear in more than one folder. Deleting a folder preserves the conversations. Right-click a chat to add it to a folder or remove it.
+
+A folder is a row above the chats. Scan an app's QR code to connect it. It then has its own tab above the list with all its chats, and the tab goes when you unlink the app. Its chats can also go in any folder, where the app's icon marks them. They open in the same page as any chat, and searching the chats finds them too. A control for something the app can't do, such as reactions, is not there. Friend requests from a linked app are under **Nearby** with the others. Linked chats are never offered to an assistant.
+
+## Messages and files
+
+Right-click a message to reply, copy, forward, select, save or share. Escape ends a selection. Drop files on a chat or paste them, a copied picture too. The microphone beside the message box records a voice message. Pasted pictures and recordings are kept in `SZChat/Outgoing` under Application Support for 30 days. Unsent messages are kept in `SZChat/Drafts`. Received pictures show in the chat. Other files open with their usual app when the kind is known to be safe. **Save as…** keeps a copy of any file.
+
+Right-click a chat to pin it, mute it, put it in a folder or delete it. Pins, and mutes of chats that aren't linked, stay on this computer.
+
+The **Scan QR code** button beside the chat search reads a code from the camera, a chosen, pasted or dropped picture. A connection code links an app after you confirm, a Friends ID fills in **Add a friend**, and a web address is shown in full before you open or copy it. The code formats are in `../plugins/PROTOCOL.md`.
 
 **Assistant** opens a local conversation. Choose an agent or create one. Enter an OpenRouter key for the current session and choose the model. Saved access starts empty. Grant individual chats, folders or all eligible chats until revoked, or select context for a single prompt. Titles, excerpts, folder names and previous turns can reveal private information. Check the selection before sending. The service and model provider receive what you share. Requests may incur charges.
 
 Review changes before applying. **Folders → Undo assistant changes** restores reversible folder and relay edits across agents while preserving later manual edits. Undo cannot retract provider requests or calls. The isolated Qt history test uses an offline model reply and a disposable Friends profile.
+
+## Feedback
+
+The speech bubble beside the appearance button, in the message search, in a call and in every dialog (not in yes-or-no questions) takes a picture of SZ Chat’s own window and opens the feedback sheet. It never records the screen. **My profile → Settings** can hide the button and also opens the sheet.
+
+With **Hide messages and names** on, `ChatHide.cpp` paints over everything except the app’s own texts, times and counts. A text stays visible only if it came out of `tr()` word for word, and a view only if its type is listed there, so a new view is hidden until someone lists it. Views that paint names or messages themselves implement `ChatHide::Personal`.
+
+Whoever has the reader code of a feedback channel can scan it to read the channel in the chat list. The contract is `../feedback/PROTOCOL.md`.
 
 ## Mac updates
 

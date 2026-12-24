@@ -325,6 +325,19 @@ pub fn mark_deleted_item(
     delete_rows(conn, state_dir, |conn, files| delete_items(conn, &pair, file_kind, outbox_kind, files, false))
 }
 
+/// `items` of `conversation` go from this device only, and stay gone here.
+pub fn delete_here(
+    conn: &Connection,
+    state_dir: &Path,
+    conversation: &str,
+    items: Vec<String>,
+    file_kind: i64,
+    outbox_kind: i64,
+) -> Result<()> {
+    let items: Vec<_> = items.into_iter().map(|item| (conversation.to_owned(), item)).collect();
+    delete_rows(conn, state_dir, |conn, files| delete_items(conn, &items, file_kind, outbox_kind, files, false))
+}
+
 /// A removed device's events past `seq`: gone from the log; the items only they put here go (not marked deleted).
 pub fn purge_events_of_author(
     conn: &Connection,
@@ -358,7 +371,10 @@ pub fn purge_events_of_author(
 
 /// Unread = incoming messages and files received after (received_at, item_id); all of them without a marker.
 pub fn recount_unread(conn: &Connection, conversation: &str, through: Option<(f64, &str)>) -> Result<()> {
-    let count = "SELECT count(*) FROM messages WHERE conversation_id = ?1 AND direction = 0 AND kind IN (0, 1)";
+    let quiet = super::linked::quiet_sql();
+    let count = format!(
+        "SELECT count(*) FROM messages WHERE conversation_id = ?1 AND direction = 0 AND kind IN (0, 1) AND NOT {quiet}"
+    );
     match through {
         Some((at, item)) => conn.execute(
             &format!(
@@ -377,9 +393,10 @@ pub fn recount_unread(conn: &Connection, conversation: &str, through: Option<(f6
 
 /// The incoming message or file with exactly `newer` incoming ones after it.
 pub fn incoming_item(conn: &Connection, conversation: &str, newer: u64) -> Result<Option<SyncItem>> {
+    let quiet = super::linked::quiet_sql();
     let sql = format!(
         "SELECT {ITEM_COLUMNS} FROM messages m WHERE m.conversation_id = ?1 AND m.direction = 0 AND m.kind IN (0, 1) \
-         ORDER BY m.received_at DESC, m.item_id DESC LIMIT 1 OFFSET ?2"
+         AND NOT {quiet} ORDER BY m.received_at DESC, m.item_id DESC LIMIT 1 OFFSET ?2"
     );
     Ok(conn.query_row(&sql, params![conversation, newer as i64], item_from_row).optional()?)
 }

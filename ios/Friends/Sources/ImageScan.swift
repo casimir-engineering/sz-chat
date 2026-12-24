@@ -100,7 +100,7 @@ struct ScanResult {
     }
 }
 
-@MainActor private enum ScanClipboard {
+@MainActor enum ScanClipboard {
     static func copy(_ value: ScanResult.Code) {
         let item: [String: Any]
         switch value {
@@ -189,25 +189,25 @@ struct ImageScan: View {
                             Text(result.problems.isEmpty ? "Try rotating the image or use a clearer photo." :
                                     result.problems.joined(separator:" "))
                         } actions: {
-                            Button("Try again") { attempts += 1 }.buttonStyle(.bordered)
+                            Button(words:"Try again") { attempts += 1 }.buttonStyle(.bordered)
                         }
                     } else { results(result) }
                 } else { ProgressView("Scanning on this device…") }
             }
-            .navigationTitle("Text & QR").navigationBarTitleDisplayMode(.inline)
+            .screen("Text & QR").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.topBarLeading) {
                     Button {
                         turns = (turns + 1) % 4
                         attempts += 1
-                    } label: { Text("Rotate") }
+                    } label: { Words("Rotate") }
                     .accessibilityLabel("Rotate and scan")
                 }
-                ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) { Button(words:"Done") { dismiss() } }
             }
             .safeAreaInset(edge:.bottom) {
                 if copied != nil {
-                    Label("Copied for 1 minute",systemImage:"checkmark.circle.fill")
+                    Label("Copied for 1 minute",systemImage:"checkmark.circle.fill").shown()
                         .font(.subheadline).padding(12).background(.regularMaterial,in:Capsule()).padding(.bottom)
                 }
             }
@@ -222,7 +222,6 @@ struct ImageScan: View {
             do { try await Task.sleep(for:.seconds(2)) } catch { return }
             copied = nil
         }
-        .privacySensitive()
         .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
     }
 
@@ -231,7 +230,7 @@ struct ImageScan: View {
             if !value.problems.isEmpty {
                 Section {
                     Text(value.problems.joined(separator:" "))
-                    Button("Try again") { attempts += 1 }
+                    Button(words:"Try again") { attempts += 1 }
                 }
             }
             if !value.codes.isEmpty {
@@ -242,7 +241,7 @@ struct ImageScan: View {
                 }
             }
             if !value.text.isEmpty {
-                Section("Recognized text") { row(.text(value.text),label:"Copy all text") }
+                Section(words:"Recognized text") { row(.text(value.text),label:"Copy all text") }
             }
         }
     }
@@ -256,11 +255,11 @@ struct ImageScan: View {
             case .binary(let data):
                 Text("Binary code · \(data.count) bytes").frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,10)
             case .unreadable:
-                Text("Unreadable QR code").foregroundStyle(.secondary).padding(.vertical,10)
+                Words("Unreadable QR code").foregroundStyle(.secondary).padding(.vertical,10)
             }
             if case .unreadable = value {} else {
                 Button { ScanClipboard.copy(value); copied = UUID() } label: {
-                    Image(systemName:"doc.on.doc").frame(width:44,height:44)
+                    Image(systemName:"doc.on.doc").shown().frame(width:44,height:44)
                 }.buttonStyle(.borderless).accessibilityLabel(label)
             }
         }.listRowInsets(EdgeInsets(top:6,leading:16,bottom:6,trailing:6))

@@ -423,6 +423,8 @@ impl Attempt {
     // --- Inputs from the driver ---------------------------------------------------------------------------------
 
     pub fn nearby_route_changed(&mut self, ctx: &mut Ctx<'_>, route: RouteMethod) {
+        // First where iroh's connection runs now, not at the last look: one that just left the relay stays.
+        self.quic_moved(ctx);
         let (now, random) = (ctx.context.now(), ctx.context.random());
         let actions = self.order.other_route_changed(route, now, random);
         self.perform(ctx, actions);

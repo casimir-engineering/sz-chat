@@ -51,10 +51,10 @@ struct ConversationDetails: View {
                             .font(.subheadline)
                         }
                         HStack(spacing: 20) {
-                            Button { dismiss() } label: { Label("Message", systemImage: "bubble.left") }
+                            Button { dismiss() } label: { Label("Message", systemImage: "bubble.left").shown() }
                             if core.supportsCalls && ChatState.canForward(row, from: "") {
                                 Button { dismiss(); DirectCalls.shared.start(id) } label: {
-                                    Label("Call", systemImage: "phone")
+                                    Label("Call", systemImage: "phone").shown()
                                 }
                             }
                         }
@@ -66,7 +66,7 @@ struct ConversationDetails: View {
                 if let error {
                     Section {
                         Text(verbatim: error).foregroundStyle(.secondary)
-                        if details.isEmpty { Button("Try again") { watch() }.disabled(!core.ready) }
+                        if details.isEmpty { Button(words:"Try again") { watch() }.disabled(!core.ready) }
                     }
                 } else if details.isEmpty {
                     Section { ProgressView("Loading contact info") }
@@ -74,7 +74,7 @@ struct ConversationDetails: View {
 
                 let handle = details.text("friends_id")
                 if !handle.isEmpty {
-                    Section("Friends ID") {
+                    Section(words:"Friends ID") {
                         Text(verbatim: handle.hasPrefix("@") ? handle : "@" + handle)
                         if details.flag("id_confirmed") && !details.text("id_confirmed_label").isEmpty {
                             note(details.text("id_confirmed_label"))
@@ -99,7 +99,7 @@ struct ConversationDetails: View {
                     } header: { Text(verbatim: keyChange.text("title")).foregroundStyle(.red) }
                 }
                 if !verification.isEmpty {
-                    Section("Verification") {
+                    Section(words:"Verification") {
                         Text(verbatim: verification.text("label"))
                         note(verification.text("body"))
                         comparisonCode(verification.text("comparison_code"))
@@ -121,11 +121,10 @@ struct ConversationDetails: View {
                     Section { ForEach(contactActions) { actionButton($0) } }
                 }
             }
-            .navigationTitle("Contact info")
+            .screen("Contact info")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar { Button(words:"Done") { dismiss() } }
         }
-        .privacySensitive()
         .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
         .onReceive(NotificationCenter.default.publisher(for: .conversationDetailsSnapshot, object: core)) { notice in
             guard session != nil, let frame = notice.userInfo as? JSON else { return }
@@ -138,7 +137,7 @@ struct ConversationDetails: View {
         .onAppear { watch() }
         .onDisappear { unwatch() }
         .onChange(of: core.ready) { _, ready in if !ready { dismiss() } else { watch() } }
-        .sheet(item: $confirmation) { command in
+        .coveredSheet(item: $confirmation) { command in
             ContactConfirmation(command: command, title: title) { deleteHistory in
                 perform(command, deleteHistory: deleteHistory)
             }
@@ -278,11 +277,10 @@ private struct ContactConfirmation: View {
                     }
                 }
             }
-            .navigationTitle(command.confirm.text("title").isEmpty ? command.label : command.confirm.text("title"))
+            .screen("Contact action",title:command.confirm.text("title").isEmpty ? command.label : command.confirm.text("title"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Cancel") { dismiss() } }
+            .toolbar { Button(words:"Cancel") { dismiss() } }
         }
-        .privacySensitive()
         .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
     }
 
@@ -292,78 +290,6 @@ private struct ContactConfirmation: View {
         case "block": return "Block messages and calls from \(title)?"
         default: return command.label
         }
-    }
-}
-
-struct ForwardText: Identifiable {
-    let id = UUID()
-    let text: String
-}
-
-struct ForwardSheet: View {
-    @EnvironmentObject private var core: Friends
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var phase
-    let source: String
-    let message: ForwardText
-    @State private var target: JSON?
-    @State private var query = ""
-
-    private var people: [JSON] {
-        core.personRows.filter {
-            ChatState.canForward($0, from: source)
-                && (query.isEmpty || $0.text("title").localizedCaseInsensitiveContains(query))
-        }
-    }
-
-    private func confirm(_ recipient: JSON) {
-        let id = recipient.text("conversation_id")
-        guard core.chat.text("conversation_id") == source,
-              let row = core.personRows.first(where: { $0.text("conversation_id") == id }),
-              row.text("title") == recipient.text("title"), ChatState.canForward(row, from: source) else {
-            dismiss()
-            core.notice = "This friend is no longer available."
-            return
-        }
-        dismiss()
-        core.call("send_message", ["conversation_id": id, "text": message.text, "client_token": message.id.uuidString]) { _ in
-            core.notice = "Forwarded to " + recipient.text("title")
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Message") { Text(verbatim: message.text).lineLimit(4) }
-                Section("Friends") {
-                    let contacts = people
-                    if contacts.isEmpty { Text("No matching friends").foregroundStyle(.secondary) }
-                    ForEach(contacts.indices, id: \.self) { index in
-                        let row = contacts[index]
-                        Button { target = row } label: {
-                            HStack {
-                                Avatar(row: row)
-                                Text(verbatim: row.text("title")).foregroundStyle(.primary)
-                                Spacer()
-                                RouteBadge(row.object("route"))
-                            }
-                        }
-                    }
-                }
-            }
-            .searchable(text: $query, prompt: "Search friends")
-            .autocorrectionDisabled()
-            .navigationTitle("Forward message")
-            .toolbar { Button("Cancel") { dismiss() } }
-            .confirmationDialog("Forward this message?", isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
-                                titleVisibility: .visible, presenting: target) { row in
-                Button("Forward to " + row.text("title")) { confirm(row) }
-                Button("Cancel", role: .cancel) {}
-            }
-        }
-        .privacySensitive()
-        .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
-        .onChange(of: core.ready) { _, ready in if !ready { dismiss() } }
     }
 }
 
@@ -404,16 +330,26 @@ struct ConversationSearch: View {
                 HistoryResults(model: history, conversation: id)
             }
             .task(id: query) { await history.update(query, in: id, core: core) }
-            .navigationTitle("Search this chat")
+            .screen("Search this chat")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: GroupChat.rawID(id) == nil ? "Messages and files" : "Messages")
             .autocorrectionDisabled()
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar { Button(words:"Done") { dismiss() } }
         }
-        .privacySensitive()
         .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
         .onChange(of: core.ready) { _, ready in if !ready { dismiss() } }
         .onChange(of: core.notice) { _, value in if value != nil { dismiss() } }
+    }
+}
+
+extension HistorySearch {
+    func shown(_ core: Friends, archivedOnly: Bool, includes: (String) -> Bool) -> [Hit] {
+        let hidden = core.carrierIDs
+        return results.filter {
+            core.appsReady && !hidden.contains($0.id.conversation) &&
+            core.shows($0.id.conversation) &&
+            (!archivedOnly || core.local.archived.contains($0.id.conversation)) && includes($0.id.conversation)
+        }
     }
 }
 
@@ -421,7 +357,8 @@ struct HistoryResults: View {
     @ObservedObject var model: HistorySearchModel
     var conversation: String? = nil
     var archivedOnly = false
-    var folderIDs: Set<String>? = nil
+    /// The chats of the list being searched.
+    var includes: (String) -> Bool = { _ in true }
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
 
@@ -441,9 +378,14 @@ struct HistoryResults: View {
     private func row(_ hit: HistorySearch.Hit) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if conversation == nil {
-                Text(verbatim: hit.title).font(.headline).lineLimit(1)
+                HStack(spacing:6) {
+                    Text(verbatim: hit.title).font(.headline).lineLimit(1)
+                    if let app = core.linkedApps.first(where:{ LinkedChat.inApp(hit.id.conversation,$0.id) }) {
+                        AppIcon(name:app.name,size:18,icon:app.icon)
+                    }
+                }
             }
-            Text(verbatim: hit.sender + " · " + hit.time)
+            Text(verbatim: hit.sender.isEmpty ? hit.time : hit.sender + " · " + hit.time)
                 .font(.caption).foregroundStyle(.secondary)
             Text(excerpt(hit)).lineLimit(3).foregroundStyle(.primary)
         }
@@ -451,11 +393,7 @@ struct HistoryResults: View {
 
     var body: some View {
         let search = model.page
-        let hidden = core.carrierIDs
-        let hits = search.results.filter {
-            (!core.supportsPlugins || core.appsLoaded) && !hidden.contains($0.id.conversation) &&
-            (!archivedOnly || core.local.archived.contains($0.id.conversation)) && (folderIDs?.contains($0.id.conversation) ?? true)
-        }
+        let hits = search.shown(core,archivedOnly:archivedOnly,includes:includes)
         Group {
             ForEach(hits) { hit in
                 if let conversation {
@@ -470,12 +408,12 @@ struct HistoryResults: View {
             }
             if let problem = search.problem {
                 Text(problem).foregroundStyle(.secondary)
-                if search.query.utf16.count <= 200 { Button("Try again") { model.fetchPage(core) } }
+                if search.query.utf16.count <= 200 { Button(words:"Try again") { model.fetchPage(core) } }
             } else if search.more {
-                Button("More results") { model.fetchPage(core) }.disabled(search.pending != nil)
+                Button(words:"More results") { model.fetchPage(core) }.disabled(search.pending != nil)
             } else if hits.isEmpty && !search.query.isEmpty {
                 if search.pending != nil { ProgressView() }
-                else { Text("No matching messages").foregroundStyle(.secondary) }
+                else { Words("No matching messages").foregroundStyle(.secondary) }
             }
         }
     }
@@ -499,21 +437,20 @@ struct MessageInfoSheet: View {
                         LabeledContent("Hops", value: details.hops.map(String.init) ?? "Unknown")
                     } footer: {
                         if core.settings.object("mesh").flag("debug") {
-                            Text("Message info excludes names and addresses.")
+                            Words("Message info excludes names and addresses.")
                         }
                     }
                 } else if failed {
-                    Text("Message info unavailable")
-                    Button("Try again") { fetch() }
+                    Words("Message info unavailable")
+                    Button(words:"Try again") { fetch() }
                 } else if pending {
                     ProgressView().accessibilityLabel("Loading message info")
                 }
             }
-            .navigationTitle("Message info")
+            .screen("Message info")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar { Button(words:"Done") { dismiss() } }
         }
-        .privacySensitive()
         .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
         .presentationDetents([.medium, .large])
         .onAppear { fetch() }

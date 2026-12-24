@@ -1,10 +1,11 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
-    id("com.android.application") version "8.13.0"
-    id("com.android.library") version "8.13.0" apply false
+    id("com.android.application") version "9.5.3"
+    id("com.android.library") version "9.5.3" apply false
     id("org.jetbrains.kotlin.android") version "2.2.20"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.20"
+    id("com.google.devtools.ksp") version "2.2.20-2.0.4"
 }
 
 project(":friends").layout.buildDirectory.set(layout.buildDirectory.dir("plugin"))
@@ -59,15 +60,22 @@ val uiSources by tasks.registering(Sync::class) {
 }
 tasks.named("preBuild") { dependsOn(uiSources) }
 
+// Only the word list itself, not the notes kept beside it.
+val friendsWords by tasks.registering(Sync::class) {
+    from("../../stack/apps/pdf/portable/friends/service/identity/wordlist") { include("friends-id-words-v1.txt") }
+    into(layout.buildDirectory.dir("wordlist"))
+}
+tasks.named("preBuild") { dependsOn(friendsWords) }
+
 android {
     namespace = "org.telegram.friends"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
         applicationId = "app.shenzhen.messenger"
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 37
+        versionCode = 38
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")
@@ -98,8 +106,7 @@ android {
     }
     sourceSets["main"].apply {
         java.srcDir("build/telegram/java")
-        resources.srcDir("../../stack/apps/pdf/portable/friends/service/identity/wordlist")
-        resources.include("friends-id-words-v1.txt")
+        resources.srcDir("build/wordlist")
         assets.srcDir("build/telegram/assets")
         res.srcDir("build/telegram/res")
     }
@@ -108,6 +115,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true; buildConfig = true }
+    // Cargo already stripped it. Ship the very file that was built and checked.
+    packaging { jniLibs { keepDebugSymbols += "**/libszfriends_android.so" } }
 }
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 
@@ -118,6 +127,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.appfunctions:appfunctions:1.0.0")
+    ksp("androidx.appfunctions:appfunctions-compiler:1.0.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     implementation("io.coil-kt.coil3:coil-svg:3.3.0")
     testImplementation("junit:junit:4.13.2")

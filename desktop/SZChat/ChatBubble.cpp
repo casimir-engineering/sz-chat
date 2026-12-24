@@ -1,0 +1,596 @@
+#include "ChatItems.h"
+#include "ChatPreview.h"
+#include "TelegramUi.h"
+
+#include <QtCore/QJsonArray>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QUrl>
+#include <QtGui/QClipboard>
+#include <QtGui/QDesktopServices>
+#include <QtGui/QMouseEvent>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
+#include <QtGui/QTextLayout>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QMenu>
+#include <QtWidgets/QProgressBar>
+
+#include <cmath>
+
+namespace ChatUi {
+
+QJsonObject groupItem(const QJsonObject &message) {
+	auto result = message;
+	const auto mine = flag(result, "outgoing");
+	const auto state = str(result, "state");
+	const auto status = !mine ? QString()
+		: state == u"accepted_by_owner" ? QObject::tr("Accepted by creator")
+		: state == u"delivered" ? QObject::tr("Delivered")
+		: state == u"failed" ? QObject::tr("Failed")
+		: state == u"queued" ? QObject::tr("Queued") : QString();
+	result.insert(u"kind"_q, u"message"_q);
+	result.insert(u"direction"_q, mine ? u"out"_q : u"in"_q);
+	result.insert(u"status_label"_q, status);
+	return result;
+}
+
+Quote quoted(const QJsonObject &item) {
+	auto result = Quote{ {}, {}, {}, str(item, str(item, "kind") == u"transfer" ? "caption" : "text") };
+	const auto quote = obj(item, "quote");
+	if (!quote.isEmpty()) {
+		result.sender = str(quote, "sender");
+		result.text = str(quote, "text");
+		result.item = str(quote, "item_id");
+	}
+	const auto end = result.body.indexOf(u"\n\n");
+	if (result.body.startsWith(u"> ") && end > 0 && end < 512) {
+		if (quote.isEmpty()) result.text = result.body.left(end).replace(u"\n> "_q, u"\n"_q).mid(2);
+		result.body = result.body.mid(end + 2);
+	}
+	return result;
+}
+
+QString filePath(const QJsonObject &item) {
+	const auto path = str(obj(item, "file"), "path");
+	if (!path.isEmpty()) return path;
+	for (const auto value : item[u"actions"].toArray()) {
+		const auto offer = value.toObject();
+		const auto command = str(offer, "action");
+		if (command == u"open_file" || command == u"show_file") return str(offer, "path");
+	}
+	return {};
+}
+
+QString plainText(const QJsonObject &item) {
+	const auto body = quoted(item).body;
+	return body.isEmpty() ? str(obj(item, "file"), "name") : body;
+}
+
+namespace {
+
+struct Link {
+	int start = 0;
+	int length = 0;
+	QUrl address;
+};
+
+QList<Link> links(const QString &text) {
+	static const auto known = QRegularExpression(
+		u"(?<![\\w@])(?:https?://|www\\.)[^\\s<>\"\\x{3000}-\\x{303F}\\x{FF00}-\\x{FFEF}\\x{2018}-\\x{201F}]+"_q,
+		QRegularExpression::CaseInsensitiveOption);
+	auto result = QList<Link>();
+	auto found = known.globalMatch(text);
+	while (found.hasNext()) {
+		const auto match = found.next();
+		auto words = match.captured();
+		// The end of the sentence is not part of the address.
+		while (!words.isEmpty() && (u".,;:!?'*"_q.contains(words.back())
+				|| (words.endsWith(u')') && words.count(u')') > words.count(u'('))
+				|| (words.endsWith(u']') && words.count(u']') > words.count(u'[')))) words.chop(1);
+		const auto address = QUrl(words.startsWith(u"www."_q, Qt::CaseInsensitive) ? u"https://"_q + words : words);
+		if (!address.isValid() || address.host().isEmpty()) continue;
+		result.append({ int(match.capturedStart()), int(words.size()), address });
+	}
+	return result;
+}
+
+class MessageText final : public QLabel, public ChatHide::Personal {
+public:
+	explicit MessageText(QString body) : _links(links(body)) {
+		setTextFormat(Qt::PlainText);
+		setWordWrap(true);
+		setMinimumWidth(st::gap);
+		setText(body);
+		setMouseTracking(!_links.isEmpty());
+	}
+
+	QRegion personal() const override {
+		return rect();
+	}
+
+	int heightForWidth(int width) const override {
+		if (width <= 0) return fontMetrics().height();
+		auto area = QTextLayout();
+		return arrange(area, width) + st::line;
+	}
+
+	QUrl linkAt(QPoint point) const {
+		if (_links.isEmpty()) return {};
+		auto area = QTextLayout();
+		arrange(area, width());
+		for (auto i = 0; i < area.lineCount(); ++i) {
+			const auto line = area.lineAt(i);
+			if (!line.naturalTextRect().contains(point)) continue;
+			const auto at = line.xToCursor(point.x(), QTextLine::CursorOnCharacter);
+			for (const auto &link : _links) {
+				if (at >= link.start && at < link.start + link.length) return link.address;
+			}
+		}
+		return {};
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto painter = QPainter(this);
+		const auto ink = palette().windowText().color();
+		painter.setPen(ink);
+		auto area = QTextLayout();
+		auto formats = QList<QTextLayout::FormatRange>();
+		for (const auto &link : _links) {
+			auto format = QTextCharFormat();
+			format.setForeground(QColor(ink.lightness() > 140 ? 0x8CC8FF : 0x156BA4));
+			format.setFontUnderline(true);
+			formats.append({ link.start, link.length, format });
+		}
+		area.setFormats(formats);
+		arrange(area, width());
+		area.draw(&painter, {});
+	}
+
+	void mouseMoveEvent(QMouseEvent *event) override {
+		if (linkAt(event->pos()).isEmpty()) unsetCursor();
+		else setCursor(Qt::PointingHandCursor);
+		event->ignore();
+	}
+
+	void mousePressEvent(QMouseEvent *event) override {
+		_pressed = event->button() == Qt::LeftButton ? linkAt(event->pos()) : QUrl();
+		event->setAccepted(!_pressed.isEmpty());
+	}
+
+	void mouseReleaseEvent(QMouseEvent *event) override {
+		const auto pressed = std::exchange(_pressed, {});
+		if (!pressed.isEmpty() && linkAt(event->pos()) == pressed) QDesktopServices::openUrl(pressed);
+		else event->ignore();
+	}
+
+private:
+	int arrange(QTextLayout &area, int width) const {
+		auto body = text();
+		body.replace(u'\n', QChar::LineSeparator);
+		area.setText(body);
+		area.setFont(font());
+		auto option = QTextOption();
+		option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+		option.setTextDirection(body.isRightToLeft() ? Qt::RightToLeft : Qt::LeftToRight);
+		area.setTextOption(option);
+		area.beginLayout();
+		auto y = 0.;
+		for (auto line = area.createLine(); line.isValid(); line = area.createLine()) {
+			line.setLineWidth(width);
+			line.setPosition({ 0, y });
+			y += std::max(line.height(), qreal(fontMetrics().height()));
+		}
+		area.endLayout();
+		return int(std::ceil(y));
+	}
+
+	QList<Link> _links;
+	QUrl _pressed;
+
+};
+
+// The message that is being answered: a bar in front, who wrote it and up to three lines.
+class QuoteBox final : public QAbstractButton, public ChatHide::Personal {
+public:
+	QuoteBox(Quote quote, bool opens) : _quote(std::move(quote)) {
+		setObjectName(u"quote"_q);
+		setAccessibleName(QObject::tr("In reply to %1").arg((_quote.sender + u" "_q + _quote.text).trimmed()));
+		setFocusPolicy(opens ? Qt::TabFocus : Qt::NoFocus);
+		setAttribute(Qt::WA_TransparentForMouseEvents, !opens);
+		if (opens) setCursor(Qt::PointingHandCursor);
+		const auto lines = std::clamp(int(_quote.text.count(u'\n')) + 1, 1, 3);
+		setFixedHeight((lines + (_quote.sender.isEmpty() ? 0 : 1)) * QFontMetrics(ChatUi::font(st::small)).lineSpacing() + st::gap);
+	}
+
+	QSize sizeHint() const override {
+		auto width = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(_quote.sender);
+		for (const auto &line : _quote.text.split(u'\n')) {
+			width = std::max(width, QFontMetrics(ChatUi::font(st::small)).horizontalAdvance(line));
+		}
+		return { width + st::inset + st::unit, height() };
+	}
+
+	QRegion personal() const override {
+		return rect();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		const auto ink = palette().windowText().color();
+		const auto dark = ink.lightness() > 140;
+		const auto accent = QColor(dark ? 0x6AB3F3 : 0x156BA4);
+		auto wash = accent;
+		wash.setAlpha(30);
+		auto shape = QPainterPath();
+		shape.addRoundedRect(rect(), st::unit, st::unit);
+		p.setClipPath(shape);
+		p.fillRect(rect(), wash);
+		p.fillRect(QRect(0, 0, st::unit - st::line, height()), accent);
+		auto line = QRect(st::gap + st::unit, st::unit, width() - st::inset - st::unit,
+			QFontMetrics(ChatUi::font(st::small)).lineSpacing());
+		if (!_quote.sender.isEmpty()) {
+			p.setFont(ChatUi::font(st::small, true));
+			p.setPen(accent);
+			p.drawText(line, Qt::AlignVCenter, p.fontMetrics().elidedText(_quote.sender, Qt::ElideRight, line.width()));
+			line.translate(0, line.height());
+		}
+		p.setFont(ChatUi::font(st::small));
+		p.setPen(ink);
+		const auto lines = _quote.text.split(u'\n');
+		for (auto i = 0; i < std::min(int(lines.size()), 3); ++i) {
+			const auto last = i == 2 && lines.size() > 3;
+			p.drawText(line, Qt::AlignVCenter, p.fontMetrics().elidedText(last ? lines[i] + u" …"_q : lines[i],
+				Qt::ElideRight, line.width()));
+			line.translate(0, line.height());
+		}
+	}
+
+private:
+	Quote _quote;
+
+};
+
+class PictureBox final : public QAbstractButton, public ChatHide::Personal {
+public:
+	PictureBox(QPixmap picture, QSize size, const QString &name) : _picture(std::move(picture)) {
+		setObjectName(u"messagePicture"_q);
+		setAccessibleName(name.isEmpty() ? QObject::tr("Picture") : QObject::tr("Picture %1").arg(name));
+		setFixedSize(size);
+		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::TabFocus);
+	}
+
+	QRegion personal() const override {
+		return rect();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+		auto shape = QPainterPath();
+		shape.addRoundedRect(rect(), st::gap, st::gap);
+		p.setClipPath(shape);
+		p.drawPixmap(rect(), _picture);
+	}
+
+private:
+	QPixmap _picture;
+
+};
+
+// The round mark in front of a message while several are being chosen.
+class PickMark final : public QWidget {
+public:
+	explicit PickMark(bool on) : _on(on) {
+		ChatHide::plain(this);
+		setFixedSize(st::button, st::button);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		const auto disc = QRectF(st::gap, st::gap, st::icon, st::icon);
+		p.setPen(QPen(Qt::white, 2));
+		p.setBrush(_on ? QColor(0x2481CC) : QColor(0, 0, 0, 50));
+		p.drawEllipse(disc);
+		if (_on) TelegramUi::icon(u"check"_q, Qt::white).paint(&p, disc.toRect().adjusted(2, 2, -2, -2));
+	}
+
+private:
+	bool _on = false;
+
+};
+
+// While choosing, a click anywhere on the line chooses the message.
+class MessageLine final : public QWidget {
+public:
+	std::function<void()> pick;
+
+protected:
+	void mouseReleaseEvent(QMouseEvent *event) override {
+		if (pick && event->button() == Qt::LeftButton) pick();
+	}
+
+};
+
+class BubbleCard final : public QWidget {
+public:
+	BubbleCard(QString name, int limit) : _limit(limit) {
+		ChatHide::plain(this);
+		setObjectName(name);
+		setAttribute(Qt::WA_StyledBackground);
+		setMaximumWidth(limit);
+		// As wide as its content, also where a row inside could stretch.
+		auto policy = QSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+		policy.setHeightForWidth(true);
+		setSizePolicy(policy);
+	}
+
+	int least = 0;
+
+	QSize sizeHint() const override {
+		auto width = std::max(st::button, least);
+		for (const auto child : findChildren<QWidget*>()) {
+			const auto text = qobject_cast<const QLabel*>(child);
+			if (!text) {
+				if (qobject_cast<const QAbstractButton*>(child)) width = std::max(width, child->sizeHint().width());
+				if (child->minimumWidth() == child->maximumWidth()) width = std::max(width, child->minimumWidth());
+				continue;
+			}
+			const auto metrics = text->fontMetrics();
+			for (const auto &line : text->text().split(u'\n')) {
+				width = std::max(width, metrics.horizontalAdvance(line)
+					+ (text->property("beside").toBool() ? st::button + st::gap : 0));
+			}
+		}
+		width = std::min(_limit, width + 2 * st::radius + st::unit);
+		return { width, layout()->heightForWidth(width) };
+	}
+
+private:
+	int _limit;
+
+};
+
+bool isPicture(const QJsonObject &item) {
+	const auto media = str(item, "media");
+	if (!media.isEmpty()) return media == u"photo";
+	static const auto known = QStringList{ u"png"_q, u"jpg"_q, u"jpeg"_q };
+	const auto file = obj(item, "file");
+	const auto kind = str(file, "extension");
+	return known.contains((kind.isEmpty() ? str(file, "name").section(u'.', -1) : kind).toLower());
+}
+
+QWidget *picture(const QJsonObject &item, int limit) {
+	const auto ratio = qApp->devicePixelRatio();
+	const auto bound = QSize(std::min(limit - 2 * st::radius, st::sideMin), st::sideWidth);
+	auto image = ChatPreview::thumbnail(filePath(item), bound * ratio);
+	const auto small = obj(item, "thumbnail");
+	const auto full = !image.isNull();
+	if (!full) image = ChatPreview::thumbnail(str(small, "path"), bound * ratio);
+	if (image.isNull()) {
+		// Nothing is here yet. Keep the picture's place, so that the page doesn't move when it comes.
+		const auto coming = QSize(small[u"width"].toInt(), small[u"height"].toInt());
+		if (coming.isEmpty()) return nullptr;
+		image = QPixmap(coming.scaled(bound * ratio, Qt::KeepAspectRatio).expandedTo({ 1, 1 }));
+		image.fill(QColor(128, 128, 128, 48));
+	}
+	auto size = image.size() / ratio;
+	// Only the small copy is here. Show it as large as the picture will be.
+	if (!full) size = size.scaled(bound, Qt::KeepAspectRatio);
+	if (size.width() < st::avatar || size.height() < st::avatar) {
+		size = size.scaled(QSize(st::avatar, st::avatar), Qt::KeepAspectRatioByExpanding).boundedTo(bound);
+	}
+	return new PictureBox(image, size, str(obj(item, "file"), "name"));
+}
+
+}
+
+QLabel *notice(const QString &text, int limit) {
+	const auto result = label(text, u"day"_q, true);
+	result->setAlignment(Qt::AlignCenter);
+	const auto wide = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(text);
+	result->setMinimumWidth(std::min(limit, wide + 3 * st::inset));
+	return result;
+}
+
+QWidget *bubble(const QJsonObject &item, const Bubble &options) {
+	const auto root = new MessageLine();
+	const auto line = new QHBoxLayout(root);
+	line->setContentsMargins(0, 0, 0, 0);
+	line->setSpacing(0);
+	const auto kind = str(item, "kind");
+	if (kind != u"message" && kind != u"transfer") {
+		const auto text = str(item, "label");
+		if (!text.isEmpty()) {
+			line->addWidget(notice(text, options.limit), 0, Qt::AlignCenter);
+		}
+		return root;
+	}
+	const auto action = options.action;
+	const auto limit = options.limit;
+	const auto file = kind == u"transfer";
+	const auto mine = str(item, "direction") == u"out";
+	const auto card = new BubbleCard(mine ? u"outgoing"_q : u"incoming"_q, limit);
+	card->setAccessibleName(str(item, "accessibility_label"));
+	const auto column = new QVBoxLayout(card);
+	column->setContentsMargins(st::radius, st::gap, st::radius, st::gap);
+	column->setSpacing(st::unit);
+	const auto sender = str(item, "sender");
+	if (!mine && !sender.isEmpty()) {
+		column->addWidget(ChatHide::personal(label(sender, u"section"_q, true)));
+	}
+	const auto quote = quoted(item);
+	if (!quote.text.isEmpty() || !quote.sender.isEmpty()) {
+		const auto box = new QuoteBox(quote, !quote.item.isEmpty());
+		QObject::connect(box, &QAbstractButton::clicked, card, [=] {
+			action(u"open_quote"_q, {{ u"item_id"_q, quote.item }});
+		});
+		column->addWidget(box);
+	}
+	const auto path = filePath(item);
+	const auto image = file && isPicture(item) ? picture(item, limit) : nullptr;
+	if (image) {
+		column->addWidget(image);
+		QObject::connect(static_cast<QAbstractButton*>(image), &QAbstractButton::clicked, card,
+			[=] { action(u"open_file"_q, {{ u"path"_q, path }}); });
+	} else if (file) {
+		const auto info = obj(item, "file");
+		const auto media = str(item, "media");
+		const auto seconds = (item[u"duration_ms"].toInteger() + 999) / 1000;
+		auto details = QStringList();
+		if (seconds > 0) details.append(u"%1:%2"_q.arg(seconds / 60).arg(seconds % 60, 2, 10, QChar(u'0')));
+		if (!str(item, "meta_label").isEmpty()) details.append(str(item, "meta_label"));
+		const auto name = media == u"voice" ? QObject::tr("Voice message") : str(info, "name");
+		const auto row = new QHBoxLayout();
+		row->setSpacing(st::gap);
+		const auto glyph = iconButton(u"openFile"_q, QObject::tr("Open"), isPicture(item) ? u"viewer"_q : u"file"_q);
+		glyph->setIcon(TelegramUi::icon(isPicture(item) ? u"viewer"_q : u"file"_q, Qt::white));
+		glyph->setProperty("symbol", QVariant());
+		glyph->setProperty("plain", true);
+		glyph->setProperty("kind", u"file"_q);
+		glyph->setFixedSize(st::button, st::button);
+		glyph->setAttribute(Qt::WA_TransparentForMouseEvents, path.isEmpty());
+		glyph->setFocusPolicy(path.isEmpty() ? Qt::NoFocus : Qt::TabFocus);
+		QObject::connect(glyph, &QPushButton::clicked, card, [=] { action(u"open_file"_q, {{ u"path"_q, path }}); });
+		row->addWidget(glyph, 0, Qt::AlignTop);
+		const auto words = new QVBoxLayout();
+		words->setSpacing(st::line);
+		for (const auto text : { label(name, u"name"_q, true), label(details.join(u" · "_q), u"meta"_q, true) }) {
+			text->setProperty("beside", true);
+			words->addWidget(text);
+		}
+		ChatHide::personal(words->itemAt(0)->widget());
+		row->addLayout(words, 1);
+		column->addLayout(row);
+	}
+	if (file) {
+		const auto progress = obj(item, "progress");
+		if (flag(progress, "determinate")) {
+			const auto bar = new QProgressBar();
+			bar->setAccessibleName(str(progress, "accessibility_label"));
+			bar->setFixedHeight(st::unit);
+			bar->setTextVisible(false);
+			bar->setRange(0, 100);
+			bar->setValue(qRound(100 * progress[u"fraction"].toDouble()));
+			column->addWidget(bar);
+		}
+	}
+	const auto words = quote.body;
+	const auto body = words.isEmpty() ? nullptr : new MessageText(words);
+	if (body) column->addWidget(body);
+	const auto reactions = item[u"reactions"].toArray();
+	if (!reactions.isEmpty()) {
+		auto row = static_cast<QHBoxLayout*>(nullptr);
+		auto used = 0;
+		for (const auto value : reactions) {
+			const auto reaction = value.toObject();
+			const auto emoji = str(reaction, "emoji");
+			const auto count = reaction[u"count"].toInt();
+			const auto chip = ChatHide::personal(button(count > 1 ? u"%1 %2"_q.arg(emoji).arg(count) : emoji, u"reaction"_q,
+				flag(reaction, "mine") ? u"reacted"_q : u"reaction"_q));
+			chip->setAttribute(Qt::WA_TransparentForMouseEvents, !options.react);
+			chip->setFocusPolicy(options.react ? Qt::TabFocus : Qt::NoFocus);
+			QObject::connect(chip, &QPushButton::clicked, card, [=] {
+				action(u"react"_q, {{ u"emoji"_q, flag(reaction, "mine") ? QString() : emoji }});
+			});
+			const auto wide = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(chip->text()) + 2 * st::gap + 2 * st::unit;
+			if (!row || used + wide > limit - 2 * st::radius) {
+				row = new QHBoxLayout();
+				row->setSpacing(st::unit);
+				row->addStretch();
+				column->addLayout(row);
+				used = 0;
+			}
+			row->insertWidget(row->count() - 1, chip);
+			used += wide;
+			card->least = std::max(card->least, used);
+		}
+	}
+	const auto offers = item[u"actions"].toArray();
+	const auto text = !words.isEmpty();
+	card->setContextMenuPolicy(options.picking ? Qt::NoContextMenu : Qt::CustomContextMenu);
+	QObject::connect(card, &QWidget::customContextMenuRequested, card, [=](QPoint pos) {
+		const auto menu = new QMenu(card);
+		menu->setObjectName(u"messageMenu"_q);
+		menu->setAttribute(Qt::WA_DeleteOnClose);
+		const auto add = [&](const QString &title, const QString &command) {
+			const auto entry = menu->addAction(title, card, [=] { action(command, {{ u"path"_q, path }}); });
+			entry->setObjectName(command + u"Action"_q);
+		};
+		if (options.reply) add(QObject::tr("Reply"), u"reply"_q);
+		if (options.react) {
+			const auto choices = menu->addMenu(QObject::tr("React"));
+			choices->setObjectName(u"reactMenu"_q);
+			for (const auto &emoji : { u"👍"_q, u"❤️"_q, u"😂"_q, u"😮"_q, u"😢"_q, u"🙏"_q }) {
+				choices->addAction(emoji, card, [=] { action(u"react"_q, {{ u"emoji"_q, emoji }}); });
+			}
+		}
+		const auto address = body ? body->linkAt(body->mapFrom(card, pos)) : QUrl();
+		if (!address.isEmpty()) {
+			menu->addAction(QObject::tr("Copy link"), card, [=] {
+				QApplication::clipboard()->setText(address.toString(QUrl::FullyEncoded));
+			})->setObjectName(u"copyLinkAction"_q);
+		}
+		if (text) add(QObject::tr("Copy"), u"copy"_q);
+		else if (image && !path.isEmpty()) add(QObject::tr("Copy picture"), u"copy"_q);
+		if (options.forward && (text || !path.isEmpty())) add(QObject::tr("Forward…"), u"forward"_q);
+		if (!path.isEmpty()) {
+			menu->addSeparator();
+			add(QObject::tr("Open"), u"open_file"_q);
+			add(QObject::tr("Save as…"), u"save_file"_q);
+			add(QObject::tr("Share…"), u"share_file"_q);
+		}
+		menu->addSeparator();
+		if (options.select) add(QObject::tr("Select"), u"pick"_q);
+		if (options.info) add(QObject::tr("Info"), u"messageInfo"_q);
+		for (const auto value : offers) {
+			const auto offer = value.toObject();
+			const auto command = str(offer, "action");
+			if (command != u"recall_message" && command != u"edit_message") continue;
+			menu->addAction(command == u"edit_message" ? QObject::tr("Edit") : QObject::tr("Take back…"), card,
+				[=] { action(command, offer); })->setObjectName(command + u"Action"_q);
+		}
+		if (options.remove) add(QObject::tr("Delete…"), u"delete_item"_q);
+		menu->popup(card->mapToGlobal(pos));
+	});
+	auto meta = str(item, "status_label");
+	if (meta.isEmpty()) meta = str(obj(item, "status"), "label");
+	if (image && !path.isEmpty() && !mine) meta.clear();
+	if (flag(item, "edited")) meta.prepend(QObject::tr("Edited") + (meta.isEmpty() ? QString() : u" · "_q));
+	const auto stamp = timeLabel(item);
+	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
+	if (!meta.isEmpty()) {
+		const auto footer = label(meta, u"meta"_q, true);
+		footer->setAlignment(Qt::AlignRight);
+		column->addWidget(footer);
+	}
+	for (const auto value : offers) {
+		const auto offer = value.toObject();
+		const auto command = str(offer, "action");
+		if (command != u"accept_offer" && command != u"decline_offer"
+			&& command != u"retry_item" && command != u"cancel_transfer"
+			&& command != u"cancel_message") continue;
+		const auto control = button(str(offer, "label"), command);
+		QObject::connect(control, &QPushButton::clicked, card,
+			[=] { action(command, offer); });
+		column->addWidget(control);
+	}
+	if (options.picking) {
+		line->addWidget(new PickMark(options.picked), 0, Qt::AlignVCenter);
+		card->setAttribute(Qt::WA_TransparentForMouseEvents);
+		root->setCursor(Qt::PointingHandCursor);
+		root->pick = [=] { action(u"pick"_q, {}); };
+	}
+	if (mine) line->addStretch();
+	line->addWidget(card);
+	if (!mine) line->addStretch();
+	return root;
+}
+
+}

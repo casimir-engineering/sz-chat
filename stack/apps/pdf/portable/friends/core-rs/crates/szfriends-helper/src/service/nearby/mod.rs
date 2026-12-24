@@ -17,6 +17,7 @@
 //! | `own.rs` | `+Sync.m` | finding, reaching and syncing with our own other devices |
 //! | `chain.rs` | `+Chain.m` | our chain to friends, theirs kept, a chain before a first request |
 //! | `friend_devices.rs` | `+FriendDevices.m` | finding and reaching friends' other computers |
+//! | `last_known.rs` | | dialing the addresses a device was last known at |
 //! | `removed.rs` | `+Removed.m` | telling a computer we removed that it was removed |
 //! | `trace.rs` | | the log of dials, sessions, the race, routes tried and transfers |
 
@@ -29,6 +30,8 @@ mod inbound;
 mod join;
 #[cfg(feature = "online")]
 mod join_online;
+mod known;
+mod last_known;
 mod links;
 mod own;
 mod people;
@@ -109,11 +112,14 @@ pub struct Nearby {
     /// Staggered dials not started yet (due, plan), and dials waiting for their stream.
     pub staged: Vec<(f64, DialPlan)>,
     pub dials: HashMap<u64, DialPlan>,
+    last_known: last_known::LastKnown,
     /// Staged dials whose hold behind a more urgent Bluetooth dial the log has said (dial.rs).
     pub held_logged: HashSet<String>,
     next_dial: u64,
     /// Conversations whose entries say Connecting, until when.
     pub connecting: HashMap<String, f64>,
+    /// Addresses a code or a request gave us, by device key (known.rs).
+    known: HashMap<[u8; 32], known::Known>,
     pub admission: Arc<Mutex<Admission>>,
     pub policy: Arc<Mutex<policy::PolicyView>>,
     /// What public entries served our browse-only handshakes, by session, read once each closes.
@@ -157,8 +163,10 @@ impl Nearby {
             staged: Vec::new(),
             held_logged: HashSet::new(),
             dials: HashMap::new(),
+            last_known: last_known::LastKnown::default(),
             next_dial: 0,
             connecting: HashMap::new(),
+            known: HashMap::new(),
             admission: Arc::new(Mutex::new(Admission::new(Limits::nearby()))),
             policy: Arc::new(Mutex::new(policy::PolicyView::default())),
             browsed: Arc::new(Mutex::new(HashMap::new())),
@@ -248,8 +256,8 @@ impl State {
         adapter.start();
     }
 
-    /// A call looks on this network too, also for someone who never opened Nearby: the host can be slow or out of reach
-    /// while both phones share a Wi-Fi. Only on Android, where this asks for nothing.
+    /// A wake looks on this network too, also for someone who never opened Nearby: the host can be slow or out of reach
+    /// while both devices share a Wi-Fi. Only on Android, where this asks for nothing.
     pub(crate) fn find_caller_on_network(&mut self) {
         if !cfg!(target_os = "android") || self.nearby.shut_down || self.nearby.started.contains(&Method::Network) {
             return;

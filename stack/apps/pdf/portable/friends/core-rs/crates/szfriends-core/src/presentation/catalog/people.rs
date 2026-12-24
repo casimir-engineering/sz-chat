@@ -305,7 +305,6 @@ pub(super) const ERRORS: &[(&str, &str)] = &[
     // any computer of either person.
     (
         "add_by_id.sent.online",
-        "Request sent to {id}. They’ll get it while {apps} is open for both of you, and you’ll be friends once they \
-         accept.",
+        "Request sent to {id}. We’ll tell you when they accept.",
     ),
 ];

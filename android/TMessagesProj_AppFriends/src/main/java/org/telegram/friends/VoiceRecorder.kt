@@ -128,7 +128,7 @@ fun VoiceRecorder(enabled: Boolean, attach: (File) -> Unit, report: (String?) ->
         text = {
             if (current != null) {
                 Column {
-                    Text(timeLabel(elapsed), style = MaterialTheme.typography.headlineMedium)
+                    Text(timeLabel(elapsed).asLabel(), style = MaterialTheme.typography.headlineMedium)
                     Text("Stop to listen before sending.")
                 }
             } else clip?.let { PrivateAudio(it) }
@@ -178,7 +178,7 @@ fun PrivateAudio(file: File) {
         }
         Column(Modifier.weight(1f).padding(4.dp)) {
             LinearProgressIndicator(progress = { (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f, 1f) })
-            Text(timeLabel(position) + " / " + timeLabel(duration))
+            Text((timeLabel(position) + " / " + timeLabel(duration)).asLabel())
         }
     }
 }

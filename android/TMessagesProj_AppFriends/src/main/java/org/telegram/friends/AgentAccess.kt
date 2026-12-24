@@ -45,8 +45,10 @@ internal data class Agent(val id: String, val name: String, val model: String, v
     }
 }
 
+// Linked apps stay outside Assistant.
 internal fun accessibleChats(directory: Map<String, JSONObject>) = directory.filterValues {
-    if (it.string("kind") == "group") it.string("group_state") == "active" else callablePeer(it)
+    if (isAppRef(it.string("conversation_id"))) false
+    else if (it.string("kind") == "group") it.string("group_state") == "active" else callablePeer(it)
 }
 
 // One active memory-only session per account. No Compose saved state, shared clipboard,

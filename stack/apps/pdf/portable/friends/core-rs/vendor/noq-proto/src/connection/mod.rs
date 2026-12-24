@@ -124,6 +124,10 @@ use state::State;
 pub use state::State;
 use state::StateType;
 
+/// szf: how long a path must leave its probes unanswered, while the standby path answers, before the standby carries
+/// (Shenzhen Friends, `vendor/iroh/src/szf.rs`, change 9).
+const SZF_STANDBY_AFTER: Duration = Duration::from_millis(400);
+
 /// Protocol state and logic for a single QUIC connection
 ///
 /// Objects of this type receive [`ConnectionEvent`]s and emit [`EndpointEvent`]s and application
@@ -1108,6 +1112,14 @@ impl Connection {
             let busy = self.paths.values().any(|p| p.data.in_flight.ack_eliciting > 0)
                 || self.spaces[SpaceId::Data].number_spaces.values().any(|s| s.pending_acks.can_send());
             if busy {
+                // A standby path (`Backup`: the relay beside a direct path) is asked only while a path that carries
+                // has stopped answering: its answer is what tells a dead path from a slow one.
+                let silent = self.paths.iter().any(|(id, path)| {
+                    path.data.local_status() == PathStatus::Available
+                        && path.data.szf_silent_since.is_some()
+                        && path.data.in_flight.ack_eliciting > 0
+                        && !self.quiet(*id)
+                });
                 let ask: Vec<PathId> = self
                     .paths
                     .iter()
@@ -1116,7 +1128,10 @@ impl Connection {
                             && path.data.in_flight.ack_eliciting == 0
                             && !self.abandoned_paths.contains(id)
                             && self.remote_cids.contains_key(id)
-                            && self.quiet(**id)
+                            && match path.data.local_status() {
+                                PathStatus::Available => self.quiet(**id),
+                                PathStatus::Backup => silent,
+                            }
                     })
                     .map(|(id, _)| *id)
                     .collect();
@@ -1224,11 +1239,13 @@ impl Connection {
     /// panic to go away.
     fn scheduling_info(&self, path_id: PathId) -> PathSchedulingInfo {
         // Such a space is preferred for SpaceKind::Data frames.
+        // szf: a quiet one is not: with every such path quiet, the standby (`Backup`) path carries.
         let have_validated_status_available_space = self.paths.iter().any(|(path_id, path)| {
             self.remote_cids.contains_key(path_id)
                 && !self.abandoned_paths.contains(path_id)
                 && path.data.validated
                 && path.data.local_status() == PathStatus::Available
+                && !self.quiet(*path_id)
         });
 
         // Such a space is able to send SpaceKind::Data frames.
@@ -1550,8 +1567,14 @@ impl Connection {
                 // A new datagram needs to be started.
                 transmit.segment_size()
             };
-            let can_send =
+            let mut can_send =
                 self.space_can_send(space_id, path_id, max_packet_size, connection_close_pending);
+            // szf: a standby path answers what was asked on it by itself (`szf_answer`).
+            let standby_answer = space_id == SpaceId::Data
+                && scheduling_info.can_send_data
+                && self.path_data(path_id).szf_answer
+                && !self.spaces[space_id].for_path(path_id).pending_acks.ranges().is_empty();
+            can_send.acks |= standby_answer;
             let needs_loss_probe = self.spaces[space_id].for_path(path_id).loss_probes > 0;
             let space_will_send = {
                 if scheduling_info.is_abandoned {
@@ -1573,6 +1596,8 @@ impl Connection {
                     true
                 } else if scheduling_info.can_send_data && can_send.space_specific {
                     // Other space-specific frames are only sent if the path is validated.
+                    true
+                } else if standby_answer {
                     true
                 } else {
                     // Anything else we only send if we're the best path for SpaceKind::Data
@@ -2756,6 +2781,7 @@ impl Connection {
         stats.cwnd = path.data.congestion.window();
         stats.bandwidth_estimate = path.data.congestion.metrics().bandwidth_estimate;
         stats.current_mtu = path.data.mtud.current_mtu();
+        stats.szf_quiet = path.data.local_status() == PathStatus::Available && self.quiet(path_id);
         Some(stats)
     }
 
@@ -3138,7 +3164,9 @@ impl Connection {
             self.path_data_mut(path).pto_count = 0;
         }
         // szf: for `quiet`.
-        self.path_data_mut(path).szf_acked_at = Some(now);
+        let answered = self.path_data_mut(path);
+        answered.szf_acked_at = Some(now);
+        answered.szf_silent_since = None;
 
         // Explicit congestion notification
         // TODO(@divma): this code is a good example of logic that should be contained in a single
@@ -3343,6 +3371,7 @@ impl Connection {
         pns.loss_probes = pns.loss_probes.saturating_add(count);
         let path_data = self.path_data_mut(path_id);
         path_data.pto_count = path_data.pto_count.saturating_add(1);
+        path_data.szf_silent_since.get_or_insert(now);
         // szf: a quiet path holds no data: what it has in flight is lost now and goes again on the paths that hear,
         // instead of waiting for the path's idle timeout. Its probes back off no further than two probe timeouts,
         // so it is found again within about a second once it hears (Shenzhen Friends, `vendor/iroh/src/szf.rs`).
@@ -3367,6 +3396,9 @@ impl Connection {
     /// last heard over another path that can carry data. Heard: an ACK of what the path carried, or, while nothing
     /// it carried waits unanswered past a probe timeout, any datagram arriving on it. A path slowed by a relay's
     /// queue keeps answering, however late; a path that died stops at once.
+    ///
+    /// A standby path (`Backup`) heard later says nothing about a path that is merely idle. It counts only once a
+    /// probe timeout went by unanswered and the standby still answered [`SZF_STANDBY_AFTER`] later.
     fn quiet(&self, path_id: PathId) -> bool {
         let data = self.path_data(path_id);
         let heard = |d: &PathData| match d.pto_count {
@@ -3375,14 +3407,20 @@ impl Connection {
         };
         let Some(me) = heard(data) else { return false };
         let margin = data.rtt.pto_base().max(Duration::from_millis(100));
+        let silent = data
+            .szf_silent_since
+            .filter(|_| data.local_status() == PathStatus::Available)
+            .map(|since| since + margin.max(SZF_STANDBY_AFTER));
         self.is_multipath_negotiated()
             && self.paths.iter().any(|(id, path)| {
                 *id != path_id
                     && self.remote_cids.contains_key(id)
                     && !self.abandoned_paths.contains(id)
                     && path.data.validated
-                    && path.data.local_status() == PathStatus::Available
-                    && heard(&path.data).is_some_and(|other| other > me + margin)
+                    && heard(&path.data).is_some_and(|other| match path.data.local_status() {
+                        PathStatus::Available => other > me + margin,
+                        PathStatus::Backup => silent.is_some_and(|silent| other > silent),
+                    })
             })
     }
 
@@ -5689,6 +5727,12 @@ impl Connection {
             }
         }
 
+        // szf: a standby path answers on itself.
+        if ack_eliciting && self.is_multipath_negotiated() {
+            let path = self.path_data_mut(path_id);
+            path.szf_answer = path.local_status() == PathStatus::Backup;
+        }
+
         let space = self.spaces[SpaceId::Data].for_path(path_id);
         if space
             .pending_acks
@@ -6113,6 +6157,7 @@ impl Connection {
             // Self::peer_competed_handshake_address_validation.
             if let Some(path) = self.paths.get_mut(&path_id) {
                 path.data.pto_count = 0;
+                path.data.szf_silent_since = None;
             }
             self.set_loss_detection_timer(now, path_id);
 
@@ -6297,6 +6342,26 @@ impl Connection {
                     space_has_keys,
                 );
             }
+        } else if path.szf_answer && !scheduling_info.is_abandoned && scheduling_info.can_send_data {
+            // szf: the standby's own ACK goes back on it. Sent on the path that carries, it would be lost with that
+            // path, and the peer would take the relay for dead too (Shenzhen Friends, `vendor/iroh/src/szf.rs`).
+            let pns = space.for_path(path_id);
+            if !pns.pending_acks.ranges().is_empty() {
+                Self::populate_acks(
+                    now,
+                    self.receiving_ecn,
+                    path_id,
+                    space_id,
+                    pns,
+                    is_multipath_negotiated,
+                    builder,
+                    stats,
+                    space_has_keys,
+                );
+            }
+        }
+        if space_id == SpaceId::Data {
+            path.szf_answer = false;
         }
 
         // ACK_FREQUENCY

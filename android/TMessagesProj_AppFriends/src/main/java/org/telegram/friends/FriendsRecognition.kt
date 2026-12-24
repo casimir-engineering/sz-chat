@@ -234,9 +234,10 @@ internal class FriendsRecognition(private val languagePath: () -> String) : Clos
         } finally { if (ocr == null) api.recycle() }
     }
 
-    fun recognize(pixels: ScanPixels, live: Boolean = false): String? {
+    // Returns a Friends ID, printed or in a QR code. With anyCode, any QR code's content as it is.
+    fun recognize(pixels: ScanPixels, live: Boolean = false, anyCode: Boolean = false): String? {
         // Do not reinterpret an invalid QR (e.g. a URL) as printed text.
-        qrPayload(pixels, thorough = !live)?.let { return scannedQrId(it) }
+        qrPayload(pixels, thorough = !live)?.let { return if (anyCode) it else scannedQrId(it) }
         val api = engine()
         val w = pixels.width
         val h = pixels.height

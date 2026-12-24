@@ -68,9 +68,8 @@ extension Friends {
     }
 }
 
-struct FolderTabs: View {
-    let folders: [ChatFolder]
-    @Binding var selected: String?
+/// The chats of SZ Chat, and those of each linked app.
+struct AppTabs: View {
     let apps: [LinkedApp]
     @Binding var appID: String?
     @Namespace private var underline
@@ -78,24 +77,24 @@ struct FolderTabs: View {
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing:21) {
-                tab("All chats", id:nil)
-                ForEach(folders) { tab($0.name, id:$0.id) }
-                ForEach(apps) { app in
-                    tab(app.name,id:nil,app:app)
-                }
+                tab(nil)
+                ForEach(apps) { tab($0) }
             }.padding(.horizontal)
-        }.scrollIndicators(.hidden).background(.bar)
+        }.scrollIndicators(.hidden).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
     }
-    private func tab(_ title: String, id: String?, app: LinkedApp? = nil) -> some View {
-        let active = selected == id && appID == app?.id
+    private func tab(_ app: LinkedApp?) -> some View {
+        let active = appID == app?.id
         return Button {
-            withAnimation(reduced ? nil : .snappy(duration:0.22)) { selected = id; appID = app?.id }
+            withAnimation(reduced ? nil : .snappy(duration:0.22)) { appID = app?.id }
         } label: {
-            HStack(spacing:5) {
-                if app != nil { Image(systemName:"square.stack.fill").font(.caption) }
-                Text(verbatim:title).font(.subheadline.weight(.semibold))
-                if let app { UnreadBadge(count:app.unread) }
+            HStack(spacing:6) {
+                if let app {
+                    AppIcon(name:app.name,size:20,icon:app.icon)
+                    Text(verbatim:app.name)
+                    UnreadBadge(count:app.unread)
+                } else { Words("Chats") }
             }
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(active ? Color.accentColor : .secondary)
                 .frame(minHeight:44)
                 .overlay(alignment:.bottom) {
@@ -103,7 +102,33 @@ struct FolderTabs: View {
                         Capsule().fill(.tint).frame(height:3).matchedGeometryEffect(id:"active", in:underline)
                     }
                 }
-        }.accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : [])
+        }.accessibilityLabel(app.map { $0.unread > 0 ? "\($0.name), \($0.unread) unread" : $0.name } ?? "Chats")
+            .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// The person's own folders, above the chats.
+struct FolderRows: View {
+    @EnvironmentObject private var core: Friends
+    let query: String
+    let rows: [JSON]
+    var body: some View {
+        let folders = (core.folderBook?.folders ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        ForEach(folders) { folder in
+            NavigationLink(value:ChatDestination(folder:folder.id)) {
+                HStack(spacing:12) {
+                    Image(systemName:"folder.fill").shown().font(.title2).foregroundStyle(.tint)
+                        .frame(width:52,height:52).background(Color.accentColor.opacity(0.14),in:Circle())
+                    Text(verbatim:folder.name).font(.headline).lineLimit(1)
+                    Spacer()
+                    UnreadBadge(count:unread(folder))
+                }
+            }.listRowBackground(Color.clear)
+        }
+    }
+    private func unread(_ folder: ChatFolder) -> Int {
+        rows.filter { folder.ids.contains($0.text("conversation_id")) && !$0.flag("muted") }
+            .reduce(0) { $0 + (($1["unread_count"] as? Int) ?? ($1.flag("unread") ? 1 : 0)) }
     }
 }
 
@@ -123,19 +148,19 @@ struct FolderManager: View {
         List {
             if let book = core.folderBook {
                 Section {
-                    Button { editor = FolderEdit(book:book) } label: { Label("New folder", systemImage:"folder.badge.plus") }
+                    Button { editor = FolderEdit(book:book) } label: { Label("New folder", systemImage:"folder.badge.plus").shown() }
                     ForEach(book.folders) { folder in
                         Button { editor = FolderEdit(book:book, folder:folder, selected:folder.ids) } label: {
                             HStack {
-                                Image(systemName:"folder")
+                                Image(systemName:"folder").shown()
                                 Text(verbatim:folder.name).foregroundStyle(.primary)
                                 Spacer()
-                                Text(folder.ids.count.formatted()).foregroundStyle(.secondary)
-                                Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                                Text(folder.ids.filter(core.shows).count.formatted()).foregroundStyle(.secondary)
+                                Image(systemName:"chevron.right").shown().font(.caption.bold()).foregroundStyle(.tertiary)
                             }
                         }
                         .swipeActions {
-                            Button(role:.destructive) { deleting = folder } label: { Label("Delete",systemImage:"trash") }
+                            Button(role:.destructive) { deleting = folder } label: { Label("Delete",systemImage:"trash").shown() }
                         }
                     }
                     .onMove { indices, to in
@@ -145,31 +170,60 @@ struct FolderManager: View {
                         core.updateFolders(book, actions:[["op":"move","folder_id":book.folders[from].id,"index":index]]) { problem = $0 }
                     }
                 } footer: {
-                    Text("Folders organize chats on this device. Deleting a folder keeps its chats.")
+                    Words("Folders organize chats on this device. Deleting a folder keeps its chats.")
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
             } else {
-                Button("Reload folders") { core.refreshFolders() }
+                Button(words:"Reload folders") { core.refreshFolders() }
             }
             if core.supportsPlugins { PluginSettings() }
         }
         .disabled(core.editingFolders)
-        .navigationTitle("Chat folders").navigationBarTitleDisplayMode(.inline)
+        .screen("Chat folders").navigationBarTitleDisplayMode(.inline)
+        .scanButton()
         .toolbar { if (core.folderBook?.folders.count ?? 0) > 1 { EditButton() } }
-        .sheet(item:$editor) { FolderEditor(edit:$0) }
-        .confirmationDialog("Delete “\(deleting?.name ?? "")”?", isPresented:Binding(
-            get:{ deleting != nil }, set:{ if !$0 { deleting = nil } }), titleVisibility:.visible, presenting:deleting) { folder in
+        .coveredSheet(item:$editor) { FolderEditor(edit:$0) }
+        .alert("Delete “\(deleting?.name ?? "")”?", isPresented:Binding(
+            get:{ deleting != nil }, set:{ if !$0 { deleting = nil } }), presenting:deleting) { folder in
             Button("Delete folder", role:.destructive) {
                 guard let book = core.folderBook, book.folder(folder.id) == folder else { return }
                 core.updateFolders(book, actions:[["op":"delete","folder_id":folder.id]]) { problem = $0 }
             }
+            Button("Cancel",role:.cancel) {}
         } message: { _ in Text("Your chats will stay in place.") }
+    }
+}
+
+struct SelectableRow<Content: View>: View {
+    let id: String
+    @Binding var selected: Set<String>
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let active = selected.contains(id)
+        Button {
+            if !selected.insert(id).inserted { selected.remove(id) }
+        } label: {
+            HStack {
+                Image(systemName:active ? "checkmark.circle.fill" : "circle").shown()
+                    .font(.title2).foregroundStyle(active ? Color.accentColor : .secondary)
+                content.foregroundStyle(.primary)
+            }.contentShape(Rectangle())
+        }.accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+struct MoreChats: View {
+    @EnvironmentObject private var core: Friends
+    var body: some View {
+        Button(words:"Show more chats") { core.loadMoreChats() }.listRowBackground(Color.clear)
     }
 }
 
 struct ChatSelectionRows: View {
     let choices: [ChatChoice]
     @Binding var selected: Set<String>
+    @EnvironmentObject private var core: Friends
     @State private var query = ""
     var body: some View {
         let matches = choices.filter { $0.matches(query) }
@@ -188,7 +242,7 @@ struct ChatSelectionRows: View {
                 } label: {
                     HStack(spacing:12) {
                         let active = selected.contains(chat.id)
-                        Image(systemName:active ? "checkmark.circle.fill" : "circle")
+                        Image(systemName:active ? "checkmark.circle.fill" : "circle").shown()
                             .font(.title2).foregroundStyle(active ? Color.accentColor : .secondary)
                         Avatar(row:chat.row)
                         Text(verbatim:chat.title).foregroundStyle(.primary).lineLimit(2)
@@ -196,8 +250,8 @@ struct ChatSelectionRows: View {
                     }.contentShape(Rectangle())
                 }.accessibilityAddTraits(selected.contains(chat.id) ? .isSelected : [])
             }
-            if matches.isEmpty { Text("No matching chats").foregroundStyle(.secondary) }
-        } header: { Text("Chats · \(selected.count) selected") }
+            if matches.isEmpty { Words("No matching chats").foregroundStyle(.secondary) }
+        } header: { Text("Chats · \(selected.filter(core.shows).count) selected") }
     }
 }
 
@@ -208,6 +262,7 @@ struct FolderEditor: View {
     @State private var name: String
     @State private var selected: Set<String>
     @State private var problem: String?
+
     init(edit: FolderEdit) {
         self.edit = edit
         _name = State(initialValue:edit.folder?.name ?? "")
@@ -222,18 +277,19 @@ struct FolderEditor: View {
             List {
                 Section {
                     TextField("Folder name", text:$name).submitLabel(.done)
-                    if duplicate { Text("Choose a different name.").foregroundStyle(.red) }
-                    else if !name.isEmpty && ChatFolder.title(name) == nil { Text("Use 1–80 characters.").foregroundStyle(.red) }
+                    if duplicate { Words("Choose a different name.").foregroundStyle(.red) }
+                    else if !name.isEmpty && ChatFolder.title(name) == nil { Words("Use 1–80 characters.").foregroundStyle(.red) }
                     if let problem { Text(problem).foregroundStyle(.red) }
                 }
-                ChatSelectionRows(choices:core.choices,selected:$selected)
+                ChatSelectionRows(choices:core.choices + core.linkedChoices,selected:$selected)
+                if core.moreChats { MoreChats() }
             }
-            .navigationTitle(edit.folder == nil ? "New folder" : "Edit folder")
+            .screen("Edit folder",title:ScreenCover.own(edit.folder == nil ? "New folder" : "Edit folder"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Save") {
+                    Button(words:"Save") {
                         let changes = FolderBook.edits(edit.folder,name:name,ids:selected)
                         core.updateFolders(edit.book, actions:changes) { error in
                             if let error { problem = error } else { dismiss() }

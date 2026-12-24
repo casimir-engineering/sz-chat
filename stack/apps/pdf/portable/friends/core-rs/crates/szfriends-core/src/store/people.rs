@@ -238,7 +238,8 @@ pub(super) fn insert_item(conn: &Connection, item: &Item) -> Result<bool> {
             via_assistant
         ],
     )?;
-    let unread = i64::from(item.direction == Direction::Incoming && item.kind != ItemKind::Event);
+    let quiet = body.as_deref().is_some_and(super::linked::is_quiet);
+    let unread = i64::from(item.direction == Direction::Incoming && item.kind != ItemKind::Event && !quiet);
     conn.execute(
         "UPDATE friends SET last_interaction_at = max(last_interaction_at, ?1), unread_count = unread_count + ?2 \
          WHERE conversation_id = ?3",

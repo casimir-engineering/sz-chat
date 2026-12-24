@@ -114,6 +114,9 @@ pub mod quic_versions {
     // 1 was QUIC v1 with our own certificates (never released).
     /// iroh (QUIC v1 with multipath and NAT traversal) with ALPN `szf/3`.
     pub const IROH: u8 = 2;
+    /// This side tells a connection the peer dialed on its own (an address it knew, ADR 0032) from the one its attempt
+    /// waits for. Peers before it take any connection for the attempt's, and do not look at this bit.
+    pub const TELLS_DIALS: u8 = 4;
 }
 
 /// The Iroh item's flags.

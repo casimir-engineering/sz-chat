@@ -21,6 +21,7 @@ use szfriends_core::presentation::{
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::{unix_now, Relation, Store, TransferState};
 
+use super::plugins::chats;
 use super::views::ViewKind;
 use super::State;
 use crate::notify::prefs::{Prefs, Target};
@@ -230,6 +231,7 @@ impl State {
             self.notify.scanned = Some(self.store.version());
         }
         if dirty || items {
+            self.notify_linked_requests();
             self.notify_scan_people(now, &links);
             self.notify_scan_joins(now);
             self.notify_withdraw_read();
@@ -278,6 +280,9 @@ impl State {
         }
         let friend = self.store.person_with_conversation(conversation).ok().flatten();
         if !friend.is_some_and(|p| p.relation == Relation::Friend) {
+            return false;
+        }
+        if super::plugins::silent(self, conversation) {
             return false;
         }
         if let Some((sent_at, received_at, item_id)) = synced {
@@ -336,6 +341,10 @@ impl State {
         };
         let mut links = HashMap::new();
         let any = !rows.is_empty();
+        let marked = |item: &NewItem| item.body.as_deref().is_some_and(|body| body.contains("\nSZP2 {"));
+        let linked = rows.iter().any(|(_, item)| marked(item))
+            && super::plugins::sync(self.store.connection()).is_ok();
+        let words = linked.then(|| self.notification_builder());
         for (seq, item) in rows {
             self.notify.last_seq = self.notify.last_seq.max(seq);
             use szfriends_core::presentation::facts::event;
@@ -352,7 +361,27 @@ impl State {
             if !item.incoming {
                 continue; // the person's own, from here or another of their devices
             }
+            if item.kind == 0 && item.body.as_deref().is_some_and(szfriends_core::store::linked::is_quiet) {
+                continue;
+            }
             let synced = item.by_sync.then_some((item.sent_at, item.received_at, item.item_id.as_str()));
+            // A linked app's message is news of its own chat, never of the contact that carries it.
+            if item.transfer.is_some() && !item.by_sync && chats::carries(self, &item.conversation) {
+                continue;
+            }
+            if let Some(words) = words.as_ref().filter(|_| marked(&item)) {
+                if let Some(note) = chats::note(self, words, seq) {
+                    let old = item.by_sync && (now - item.sent_at > SYNC_FRESH_SECONDS || item.sent_at < self.joined_at());
+                    if !note.quiet && !old && self.notify.may_post() && !self.notify_focused(&note.conversation) {
+                        let entry = Entry { id: item.item_id.clone(), text: note.text, sent_at: item.sent_at };
+                        self.notify_add(&note.conversation, BurstKind::Messages, entry, now);
+                    }
+                    continue;
+                }
+                if chats::carries(self, &item.conversation) {
+                    continue;
+                }
+            }
             match (item.kind, &item.transfer) {
                 (0, _) if self.notify_admits(&item.conversation, now, synced) => {
                     let text = item.body.clone().unwrap_or_default();
@@ -434,10 +463,18 @@ impl State {
             if self.notify_focused(&burst.conversation) || !self.notify.may_post() {
                 continue;
             }
-            let Some(person) = self.store.person_with_conversation(&burst.conversation).ok().flatten() else {
-                continue;
+            let facts = if chats::is_linked(&burst.conversation) {
+                // Read on another device meanwhile, or no longer linked.
+                match chats::named(self, &burst.conversation).filter(|_| chats::waits(self, &burst.conversation)) {
+                    Some((facts, _)) => facts,
+                    None => continue,
+                }
+            } else {
+                let Some(person) = self.store.person_with_conversation(&burst.conversation).ok().flatten() else {
+                    continue;
+                };
+                self.person_facts(&person)
             };
-            let facts = self.person_facts(&person);
             if burst.kind == BurstKind::Messages && self.notify.prefs.preview && burst.entries.len() > 1
                 && self.clients.values().any(|c| c.audience.has("szchat.notifications"))
             {
@@ -463,7 +500,10 @@ impl State {
         let (key, kind, channel, words, reply) = match burst.kind {
             BurstKind::Messages => {
                 let texts: Vec<&str> = burst.entries.iter().map(|e| super::plugins::display_text(&e.text)).collect();
-                let direct = burst.entries.iter().zip(&texts).all(|(e, text)| e.text.len() == text.len());
+                let direct = match chats::is_linked(&conversation) {
+                    true => person.relation == Relation::Friend,
+                    false => burst.entries.iter().zip(&texts).all(|(e, text)| e.text.len() == text.len()),
+                };
                 let reply = builder.notify_reply(person);
                 (
                     format!("message:{}", newest.id),
@@ -532,6 +572,9 @@ impl State {
             }
             let notice = match (was, person.relation) {
                 (_, Relation::Friend) if links.contains_key(&person.conversation_id) => links[&person.conversation_id],
+                (Some(Relation::OutgoingRequest), Relation::Friend) if self.connects.carries(&person.conversation_id) => {
+                    continue
+                }
                 (Some(Relation::OutgoingRequest), Relation::Friend) => PeopleNotice::Accepted,
                 (_, Relation::IncomingRequest) => {
                     // A request this device heard of late (from another of the person's devices) is old news.
@@ -579,6 +622,34 @@ impl State {
         }
     }
 
+    /// People who ask to become a contact in a linked app.
+    fn notify_linked_requests(&mut self) {
+        let requests = chats::new_requests(self);
+        if requests.is_empty() || !self.notify.may_post() {
+            return;
+        }
+        let builder = self.notification_builder();
+        for request in requests {
+            if self.notify_focused(&request.id) {
+                continue;
+            }
+            self.notify.requests += 1;
+            let post = Request {
+                key: format!("{}:{}", request.id, self.notify.requests),
+                kind: "request",
+                channel: "requests",
+                conversation_id: Some(request.id.clone()),
+                thread: request.id.clone(),
+                title: request.name.clone(),
+                body: builder.linked_request_subtitle(&request),
+                time: szfriends_core::presentation::time::rfc3339(request.at as f64 / 1000.0),
+                reply: None,
+                open: self.notify_open(Some(&request.id)),
+            };
+            self.notify.post(post);
+        }
+    }
+
     /// Computers and phones that asked to join since the last pass.
     fn notify_scan_joins(&mut self, now: f64) {
         let requests = self.join_request_facts(now);
@@ -620,6 +691,12 @@ impl State {
             .map(|(t, s)| (t.clone(), *s))
             .collect();
         for (thread, seen_unread) in threads {
+            if chats::is_linked(&thread) {
+                if !chats::waits(self, &thread) {
+                    self.notify.withdraw(&thread);
+                }
+                continue;
+            }
             let unread: i64 = self
                 .store
                 .connection()
@@ -744,6 +821,9 @@ impl State {
             }
             Response::Reply { text, .. } => {
                 let conversation = request.conversation_id.filter(|_| request.reply.is_some()).ok_or("not_allowed")?;
+                if chats::is_linked(&conversation) {
+                    return chats::answer(self, &conversation, &text).map_err(|e| e.code);
+                }
                 let mut token = [0u8; 16];
                 szfriends_crypto::random_bytes(&mut token);
                 let token: String = token.iter().map(|b| format!("{b:02x}")).collect();

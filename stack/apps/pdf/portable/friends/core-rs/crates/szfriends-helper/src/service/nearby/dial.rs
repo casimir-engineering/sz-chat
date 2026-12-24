@@ -98,7 +98,11 @@ impl State {
 
     /// One pass over every candidate and everything waiting.
     pub(crate) fn reconsider(&mut self) {
-        if self.nearby.shut_down || self.nearby.adapters.is_empty() {
+        if self.nearby.shut_down {
+            return;
+        }
+        self.reach_known();
+        if self.nearby.adapters.is_empty() {
             return;
         }
         let mut seen = HashSet::new();

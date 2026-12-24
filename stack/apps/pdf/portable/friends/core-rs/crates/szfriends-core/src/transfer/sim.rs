@@ -149,8 +149,8 @@ pub struct Outcome {
     pub requests: Vec<(Duration, LaneRequest)>,
     /// The route of the lane that completed the last block.
     pub last_route: RouteMethod,
-    /// Bytes the relay wrote while a direct lane worked (up, not silent, not cut): ADR 0020 allows one part in
-    /// crossing at most.
+    /// Bytes the relay wrote while a direct lane faster than Bluetooth worked (up, not silent, not cut): ADR 0020
+    /// allows one part in crossing at most; beside Bluetooth the relay may carry (ADR 0032).
     pub relay_beside_direct_bytes: u64,
     pub events: u64,
     /// [`run_with_bytes`]: every block arrived through the assembly and the bytes are the file's.

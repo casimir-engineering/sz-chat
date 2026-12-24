@@ -14,12 +14,12 @@ use super::codec::{decode_vector, vector_covers, Event, Fields};
 use super::engine::{SyncEngine, Tombstone};
 use super::{
     is_later, person_key, read_key, Kind, GROUP_RELATION, PERSON_GROUPS, SETTING_DEVICES, SETTING_PRESENCE,
-    SETTING_RENEWED, STATE_PRESENCE_DRAWN, STATE_PRESENCE_RETELL, STATE_RENEWED, TAG_CONVERSATION, TAG_RELEASED,
+    SETTING_RENEWED, STATE_PRESENCE_DRAWN, STATE_PRESENCE_RETELL, STATE_RENEWED, TAG_APP, TAG_CONVERSATION, TAG_RELEASED,
 };
 use crate::store::devices::{self, ChainMerge};
 use crate::store::sync_log::{self, Register, Vector, YOU};
 use crate::store::sync_records::{self, Picture, SyncPerson};
-use crate::store::{sync_files, sync_history, Store, StoreError};
+use crate::store::{linked, sync_files, sync_history, Store, StoreError};
 
 const FILE_KIND: i64 = Kind::File as i64;
 const OUTBOX_KIND: i64 = Kind::Outbox as i64;
@@ -153,6 +153,14 @@ impl SyncEngine {
                     return Applied::Failed;
                 }
             }
+            name if name.starts_with(linked::READ) || name.starts_with(linked::MUTE) => {
+                // Never a time to come: that would read what is not there yet.
+                let (at, most) = (linked::mark_time(value), (crate::store::unix_now() * 1000.0) as i64 + 300_000);
+                let at = if at > most { (most & !1) | (at & 1) } else { at };
+                if linked::mark_read(conn, name, at).is_err() {
+                    return Applied::Failed;
+                }
+            }
             _ => return Applied::Done,
         }
         self.note_changed(None);
@@ -210,6 +218,9 @@ impl SyncEngine {
         }
         let stored =
             sync_records::sync_person_with_conversation(conn, &person.conversation_id).ok().flatten().unwrap_or(person);
+        if let Some(app) = fields.string(TAG_APP).filter(|_| group == GROUP_RELATION) {
+            let _ = linked::note_sender(conn, &stored.conversation_id, &app);
+        }
         self.note_changed(Some(&stored.conversation_id));
         if created {
             // The groups no event has filled yet hold what a new person has, at clock 0.

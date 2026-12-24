@@ -9,7 +9,7 @@
 
 ## iPhone builds
 
-The [iOS client](ios/Friends/README.md) targets iOS 17 and later. It uses the same in-process Friends helper. Build it in Xcode with your own development identity. The repository contains no provisioning profiles or signed iPhone packages. iOS uses the system’s app distribution and signing model.
+The [iOS client](ios/Friends/README.md) targets iOS 17 and later. It uses the same in-process Friends helper. Build it in Xcode with your own development identity. The repository contains no provisioning profiles or signed iPhone packages. Registered iPhones install SZ Chat from a private link and update it from the app.
 
 ## Contacts and calls
 
@@ -37,15 +37,35 @@ Choose the chats and context to share before asking the assistant to organize th
 
 OpenRouter and the chosen provider receive the prompt and any conversation history, titles, previews or folder details included in the request. These can contain private information. The app replaces internal chat and folder IDs with temporary references and requests restricted data collection and zero data retention. Account settings can affect which endpoints qualify. API usage can cost money.
 
-## Linked app folders
+## Phone assistant
 
-A [local bridge](plugins/README.md) can bring conversations from another app into SZ Chat. Each source uses a dedicated Friends contact. After its first message arrives, open chat folders and choose **App folders** on Android, **Linked apps** on iOS or **Manage linked apps…** on Mac. Verify the source ID and sending contact before linking.
+On Android 16 or later, **Settings → Phone assistant** lets the assistant on your phone find chats, send messages, open a chat and prepare a call when you ask it. Reading messages is a separate choice. Both are off at first. You confirm each call. The setting is missing on phones where Android doesn’t support this yet. Gemini can’t use SZ Chat yet, because Google requires an app from Google Play.
 
-Select the app folder to see separate conversations, unread counts and search. Linking hides the original sender chat in the main list. App conversations stay outside Assistant. **Unlink** keeps the original messages. Stop forwarding at the source to disconnect it.
+## Other chat apps
 
-Replies are optional. The [dedicated sender](plugins/friends-sink/README.md) needs `--pipe --replies` and the source must allow replies on the latest incoming event. Type in the app conversation to reply. Friends encrypts the request and status on the way between paired profiles. **Queued** means the request is waiting. **Submitted** means the source accepted the handoff. **Sent** requires upstream confirmation. A request can expire after five minutes or if its target changes.
+See your chats and groups from another app in SZ Chat, and answer them there. A [connector](plugins/README.md) on your computer passes them on, encrypted for your devices. Without a connected app there are no extra tabs.
+
+1. Show the connection code where the app is connected.
+2. Tap **Scan QR code** at the top of SZ Chat and scan it, or choose a picture of it. On a phone, you can also open the code’s link.
+3. Check the app’s name, then choose **Connect**.
+
+The app gets its own tab with its icon. Its chats open and work like your other chats, and you can also add them to your own folders. Photos, files, quoted replies, members, reactions and taking a message back appear where that app offers them. Friend requests from it are listed with your other requests. Assistant can’t see these chats.
+
+A code works once, for 10 minutes. Scan a separate code on your Mac and on your phone, up to five devices.
+
+**Sent** means the other app confirmed it. **Not confirmed** means it may have been sent: check in the other app before you send it again.
+
+**Unlink** closes the tab and keeps its messages. Connecting again brings them back, also in your own folders.
 
 An [authorized adapter](plugins/README.md#build-an-api-adapter) can import available history with original message times using `message_timestamp_ms`. The separate [Android notification listener](plugins/android-source/README.md) runs on a dedicated unlocked emulator. It can optionally import recent messages from active notifications within the past 24 hours. Previews can be missing or shortened. Replies require a separate opt-in and a matching live Android Reply action. The source and bridge host can read the content.
+
+## Feedback
+
+Tap the small tab at the edge of the screen, or the speech bubble on Mac, to tell the people who make SZ Chat what went wrong or what you would like. You see the picture of your screen before it is sent. Messages, names, pictures and typed text are covered in it, unless you turn off **Hide messages and names**. You can leave the picture out. Your name and Friends ID are only sent if you choose **You can answer me**.
+
+Feedback is encrypted on your device. Only people with the channel’s code can read it, not the relay that stores it. To read the channel, scan its code with **Scan QR code**: feedback then appears in your chats.
+
+To hide the tab, turn off **Settings → Feedback button**. **Settings → Send feedback** always works.
 
 ## Message info
 
@@ -69,7 +89,7 @@ See the [radio integration notes](stack/apps/pdf/portable/friends/docs/sealed-ra
 
 ## Updates
 
-On iPhone, **Settings → App updates** shows your installation channel. Registered testers using an ad hoc build can check GitHub and the Friends mirrors, then tap **Update now** and confirm installation in iOS. A development build still requires a paired Mac. [TestFlight](https://testflight.apple.com/) and the [App Store](https://support.apple.com/en-us/102629) manage automatic installs for their respective builds. See [iPhone updates](ios/Friends/README.md#iphone-updates).
+On iPhone, **Settings → App updates** shows your installation channel. On a registered iPhone, tap **Update now** when a new version is offered, then **Install on iPhone** on the page that opens, and confirm. Your chats stay. SZ Chat looks for updates on GitHub first, then on the Friends mirrors. A build you made yourself in Xcode is updated from your Mac. See [iPhone updates](ios/Friends/README.md#iphone-updates).
 
 Android 30 and Mac 32 support two configured HTTPS mirrors for signed updates. SZ Chat checks GitHub first. If the check or download fails, it can try the Friends mirrors at `friends.meerkat.orgabots.com` and `friends-iroh.numberslabs.com`. The same release signature, build, file integrity and app signing checks apply everywhere.
 

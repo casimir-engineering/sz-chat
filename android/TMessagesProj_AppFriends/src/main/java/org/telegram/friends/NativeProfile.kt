@@ -48,7 +48,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.shenzhen.friends.embed.SZFriends
-import app.shenzhen.friends.plugin.FriendsAvatar
 import app.shenzhen.friends.plugin.FriendsException
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*

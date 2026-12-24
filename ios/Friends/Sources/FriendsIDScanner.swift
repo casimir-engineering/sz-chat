@@ -15,12 +15,12 @@ struct FriendsIDScanControls: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        Button { camera = true } label: { Label("Scan Friends ID", systemImage: "qrcode.viewfinder") }
+        Button { camera = true } label: { Label("Scan Friends ID", systemImage: "qrcode.viewfinder").shown() }
         PhotosPicker(selection: $photo, matching: .images) {
-            Label("Import image", systemImage: "photo.on.rectangle")
+            Label("Import image", systemImage: "photo.on.rectangle").shown()
         }
         .disabled(reading)
-            .sheet(isPresented: $camera) {
+            .coveredSheet(isPresented: $camera) {
                 FriendsCameraSheet { candidate in
                     id = candidate
                     status = "Check the scanned Friends ID."
@@ -44,7 +44,7 @@ struct FriendsIDScanControls: View {
                     if !Task.isCancelled { status = "Couldn’t open that image." }
                     return
                 }
-                let candidate = await Task.detached(priority: .userInitiated) { scanImage(data) }.value
+                let candidate = await Task.detached(priority: .userInitiated) { ScanReading(image: data)?.friendsID }.value
                 guard !Task.isCancelled, photo == item else { return }
                 if let candidate {
                     id = candidate
@@ -58,63 +58,78 @@ struct FriendsIDScanControls: View {
     }
 }
 
-private func scanImage(_ data: Data) -> String? {
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2048
-          ] as CFDictionary) else { return nil }
-    let qr = VNDetectBarcodesRequest()
-    qr.symbologies = [.qr]
-    let text = VNRecognizeTextRequest()
-    text.recognitionLevel = .accurate
-    text.usesLanguageCorrection = false
-    do { try VNImageRequestHandler(cgImage: image).perform([qr, text]) }
-    catch { return nil }
-    return FriendsID.bundled.scanned(codes: (qr.results ?? []).map { $0.payloadStringValue ?? "" },
-                                   text: (text.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+struct ScanReading: Equatable {
+    var codes: [String] = []
+    var text: [String] = []
+    var friendsID: String? { FriendsID.bundled.scanned(codes: codes, text: text) }
+}
+
+extension ScanReading {
+    init?(image data: Data) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048
+              ] as CFDictionary) else { return nil }
+        let qr = VNDetectBarcodesRequest()
+        qr.symbologies = [.qr]
+        let text = VNRecognizeTextRequest()
+        text.recognitionLevel = .accurate
+        text.usesLanguageCorrection = false
+        #if targetEnvironment(simulator)
+        qr.revision = VNDetectBarcodesRequestRevision1 // The newer ones do not run in the simulator.
+        #endif
+        let handler = VNImageRequestHandler(cgImage: image)
+        do {
+            try handler.perform([qr])
+            if qr.results?.isEmpty != false { try handler.perform([text]) }
+        } catch { return nil }
+        self.init(codes: (qr.results ?? []).map { $0.payloadStringValue ?? "" },
+                  text: (text.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+    }
 }
 
 private struct FriendsCameraSheet: View {
     let use: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var candidate: String?
+    @State private var reading = ScanReading()
     @State private var unavailable = false
 
     var body: some View {
+        let candidate = reading.friendsID
         NavigationStack {
             Group {
                 if !unavailable && DataScannerViewController.isSupported {
-                    CameraRecognition(candidate: $candidate, unavailable: $unavailable)
+                    CameraRecognition(reading: $reading, unavailable: $unavailable)
                         .safeAreaInset(edge: .bottom) {
                             VStack(spacing: 12) {
                                 Text(candidate ?? "Point the camera at a Friends ID or QR code.")
                                     .multilineTextAlignment(.center)
                                 if let candidate {
-                                    Button("Use Friends ID") { use(candidate) }.buttonStyle(.borderedProminent)
+                                    Button(words:"Use Friends ID") { use(candidate) }.buttonStyle(.borderedProminent)
                                 }
                             }
                             .padding().frame(maxWidth: .infinity).background(.regularMaterial)
                         }
                 } else {
                     ContentUnavailableView("Camera scanner unavailable", systemImage: "camera",
-                                           description: Text("You can import an image or enter the Friends ID."))
+                                           description: Text("You can import an image or enter the Friends ID.")).shown()
                 }
             }
-            .navigationTitle("Scan Friends ID")
+            .screen("Scan Friends ID")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(words:"Done") { dismiss() } } }
         }
     }
 }
 
-private struct CameraRecognition: UIViewControllerRepresentable {
-    @Binding var candidate: String?
+struct CameraRecognition: UIViewControllerRepresentable {
+    @Binding var reading: ScanReading
     @Binding var unavailable: Bool
 
     func makeUIViewController(context: Context) -> ScannerController {
-        ScannerController(update: { candidate = $0 }, failure: { unavailable = true })
+        ScannerController(update: { reading = $0 }, failure: { unavailable = true })
     }
 
     func updateUIViewController(_ controller: ScannerController, context: Context) {}
@@ -123,11 +138,11 @@ private struct CameraRecognition: UIViewControllerRepresentable {
         private let scanner = DataScannerViewController(
             recognizedDataTypes: [.text(), .barcode(symbologies: [.qr])],
             qualityLevel: .balanced, recognizesMultipleItems: true, isHighlightingEnabled: true)
-        private let update: (String?) -> Void
+        private let update: (ScanReading) -> Void
         private let failure: () -> Void
         private var reading: Task<Void, Never>?
 
-        init(update: @escaping (String?) -> Void, failure: @escaping () -> Void) {
+        init(update: @escaping (ScanReading) -> Void, failure: @escaping () -> Void) {
             self.update = update
             self.failure = failure
             super.init(nibName: nil, bundle: nil)
@@ -173,7 +188,7 @@ private struct CameraRecognition: UIViewControllerRepresentable {
                         @unknown default: break
                         }
                     }
-                    self?.update(FriendsID.bundled.scanned(codes: codes, text: text))
+                    self?.update(ScanReading(codes: codes, text: text))
                 }
             }
         }
@@ -202,14 +217,15 @@ struct MyFriendsQR: View {
                     }
                     .padding(28)
                     .background(.white, in: RoundedRectangle(cornerRadius: 22))
-                    Text("Ask your friend to scan this code in SZ Chat.").font(.footnote).foregroundStyle(.secondary)
+                    Words("Ask your friend to scan this code in SZ Chat.").font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    ContentUnavailableView("Friends ID unavailable", systemImage: "qrcode")
+                    ContentUnavailableView("Friends ID unavailable", systemImage: "qrcode").shown()
                 }
             }.padding(24).frame(maxWidth: .infinity)
         }
-        .navigationTitle("My QR code")
+        .screen("My QR code")
         .navigationBarTitleDisplayMode(.inline)
+        .scanButton()
     }
 }
 

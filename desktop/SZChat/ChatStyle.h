@@ -1,9 +1,11 @@
 #pragma once
 
 #include "Chat.style"
+#include "ChatHide.h"
 #include "DesktopPch.h"
 #include <QtCore/QJsonObject>
 #include <QtGui/QIcon>
+#include <QtGui/QImage>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 
@@ -34,13 +36,22 @@ bool flag(const QJsonObject &data, const char *key);
 QString route(const QJsonObject &data);
 QString timeLabel(const QJsonObject &item);
 QString token();
+void drawApp(QPainter &p, QRectF box, const QString &source, const QString &name);
+// New widgets in a layout show only later. This avoids an empty frame in between.
+void showAll(QLayout *layout);
+// The app’s own icon, for every place that shows this source.
+void setAppPicture(const QString &source, const QString &path);
+QIcon appIcon(const QString &source, const QString &name);
 void reveal(QWidget *view);
 void clear(QLayout *layout);
 
-class Avatar final : public QWidget {
+class Avatar final : public QWidget, public ChatHide::Personal {
 public:
 	Avatar(const QJsonObject &data, const QString &name, int size);
 	void setPerson(const QJsonObject &data, const QString &name);
+	// A small app icon in the corner, or the app icon alone.
+	void setApp(const QString &source, const QString &name, bool alone = false);
+	QRegion personal() const override;
 
 protected:
 	void paintEvent(QPaintEvent *) override;
@@ -48,6 +59,9 @@ protected:
 private:
 	QString _initials;
 	QColor _color;
+	QImage _picture;
+	QString _source, _app;
+	bool _alone = false;
 
 };
 

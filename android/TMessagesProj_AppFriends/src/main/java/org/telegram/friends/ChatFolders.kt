@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -79,7 +80,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
     fun cancel() { if (initial != null) back() else edit = null }
     BackHandler(edit != null) { cancel() }
     AnimatedContent(edit, label = "Folder editor") { editing ->
-        if (editing != null) EditFolder(store, editing, directory, ::cancel) { saved ->
+        if (editing != null) EditFolder(store, editing, directory, plugins, ::cancel) { saved ->
             if (initial != null) {
                 store.tab = saved?.id
                 open()
@@ -87,7 +88,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
         } else Column {
             Header("Chat folders", back = back)
             LazyColumn(Modifier.padding(horizontal = 12.dp)) {
-                item { PluginAppsPanel(plugins, directory) }
+                item { PluginAppsPanel(plugins) }
                 item {
                     FolderRow(R.drawable.msg_addfolder, "New folder") { edit = FolderEdit(base, null, emptySet()) }
                     Text("Folders organize chats on this device. A chat can be in several folders.",
@@ -98,7 +99,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
                 itemsIndexed(base.items, key = { _, item -> item.id }) { index, item ->
                     Row(Modifier.fillMaxWidth().animateItem(), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
-                            FolderRow(R.drawable.msg_folders, item.name, item.chats.size.toString()) {
+                            FolderRow(R.drawable.msg_folders, item.name, item.chats.count(plugins::shows).toString()) {
                                 edit = FolderEdit(base, item, item.chats)
                             }
                         }
@@ -117,19 +118,31 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
 }
 
 @Composable
-private fun PluginAppsPanel(store: PluginStore, directory: Map<String, JSONObject>) {
+private fun PluginAppsPanel(store: PluginStore) {
+    val list by app.shenzhen.friends.plugin.FriendsHost.list.collectAsState()
+    // The friend whose chat carries the app. Null for an app that was connected by its own code.
+    fun sender(app: PluginApp): String? {
+        if (store.connections.any { it.peerId == app.peerId }) return null
+        val name = list?.entries("rows")?.firstOrNull { it.string("conversation_id") == app.peerId }?.string("title")
+        return name?.takeIf { it.isNotBlank() && it != app.name && it != app.peerId }
+    }
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<Pair<PluginApp, Boolean>?>(null) }
     var busy by remember { mutableStateOf(false) }
     val action = pending
     if (action != null) {
         val (app, linked) = action
-        val peer = directory[app.peerId]?.string("title")?.ifBlank { null } ?: app.peerId
+        val friend = sender(app)
         AlertDialog(onDismissRequest = { if (!busy) pending = null },
             title = { Text(if (linked) "Link ${app.name}?" else "Unlink ${app.name}?") },
-            text = { Text(if (linked)
-                "Messages from ${app.source} sent by $peer will appear in this app folder. They will not be available to Assistant."
-            else "This app folder will close. Its messages remain in Friends and the sending conversation becomes visible in Chats again.") },
+            text = { Text(when {
+                linked && friend != null -> "$friend sends its conversations. They will have their own tab, " +
+                    "and your chat with $friend will be hidden until you unlink the app."
+                linked -> "Its conversations will have their own tab."
+                friend != null -> "Its tab will close, and your chat with $friend will be back in Chats. " +
+                    "Link it again to see its conversations."
+                else -> "Its tab will close. Link it again to see its conversations."
+            }) },
             confirmButton = { TextButton(enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
@@ -141,28 +154,27 @@ private fun PluginAppsPanel(store: PluginStore, directory: Map<String, JSONObjec
             dismissButton = { TextButton(enabled = !busy, onClick = { pending = null }) { Text("Cancel") } })
     }
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Text("App folders", Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp),
+        Text("Apps", Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp),
             fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Text("Review each app and sending friend before linking. App conversations stay outside Assistant.",
-            Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp), fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
         store.failure?.let { Text(it, Modifier.padding(6.dp), color = MaterialTheme.colorScheme.error) }
         if (store.apps.isEmpty() && !store.loading) {
-            Text("No apps have sent messages yet.", Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            Text(if (appsInFolders()) "No apps yet. To add one, scan the QR code it shows." else "No apps have sent messages yet.", Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         store.apps.forEach { app ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(app.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                    Text("${app.source} · From ${directory[app.peerId]?.string("title")?.ifBlank { null } ?: app.peerId}",
-                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("${app.threadCount} conversations${if (app.unread > 0) " · ${app.unread} unread" else ""}",
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    sender(app)?.let {
+                        Text("From $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(((if (app.threadCount == 1) "1 conversation" else "${app.threadCount} conversations") +
+                        if (app.unread > 0) " · ${app.unread} unread" else "").asLabel(),
+                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 TextButton(enabled = !busy, onClick = { pending = app to !app.linked }) {
-                    Text(if (app.linked) "Unlink" else "Review and link")
+                    Text(if (app.linked) "Unlink" else if (sender(app) != null) "Review and link" else "Link")
                 }
             }
             HorizontalDivider(thickness = 0.5.dp)
@@ -172,7 +184,7 @@ private fun PluginAppsPanel(store: PluginStore, directory: Map<String, JSONObjec
 
 @Composable
 private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<String, JSONObject>,
-                       back: () -> Unit, saved: (ChatFolder?) -> Unit) {
+                       plugins: PluginStore, back: () -> Unit, saved: (ChatFolder?) -> Unit) {
     val scope = rememberCoroutineScope()
     val old = edit.folder
     var name by remember { mutableStateOf(old?.name.orEmpty()) }
@@ -182,7 +194,7 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
     val changed = name.trim() != old?.name || chats != old.chats
     val stale = edit.base.revision != store.state?.revision
     Column(Modifier.fillMaxSize()) {
-        Header(if (old == null) "New folder" else "Edit folder", "${chats.size} selected", back) {
+        Header(if (old == null) "New folder" else "Edit folder", "${chats.count(plugins::shows)} selected", back) {
             if (old != null) TelegramButton(R.drawable.msg_delete, "Delete folder", enabled = !store.busy && !stale) { deleting = true }
             TelegramButton(R.drawable.input_done, "Save folder", enabled = changed && valid && !store.busy && !stale) {
                 scope.launch {
@@ -200,7 +212,9 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
             else -> store.failure
         }
         error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-        ChatPicker(directory, chats, Modifier.weight(1f), !store.busy) { chats = it }
+        // Clearing the selection must not drop conversations that aren't listed now.
+        val unseen = edit.selected.filterNotTo(linkedSetOf(), plugins::shows)
+        ChatPicker(directory, chats, Modifier.weight(1f), !store.busy) { chats = it + unseen }
     }
     if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, properties = folderDialog,
         title = { Text("Delete ${old.name}?") }, text = { Text("All chats will stay in your inbox.") },
@@ -241,10 +255,7 @@ internal fun ChatPicker(directory: Map<String, JSONObject>, selected: Set<String
                 val checked = ref in selected
                 Row(Modifier.fillMaxWidth().toggleable(checked, enabled, Role.Checkbox) { change(selected.toggleChat(ref)) }
                     .padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (ref.startsWith("group:")) Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer,
-                        CircleShape), Alignment.Center) {
-                        Icon(painterResource(R.drawable.msg_groups), "Group", tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                    } else app.shenzhen.friends.plugin.FriendsAvatar(row.optJSONObject("avatar"), 44.dp)
+                    ChatAvatar(row, 44.dp)
                     Text(row.string("title"), Modifier.weight(1f).padding(horizontal = 12.dp), fontSize = 16.sp,
                         fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Checkbox(checked, null)

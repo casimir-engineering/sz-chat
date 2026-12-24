@@ -19,30 +19,30 @@ struct AgentChooser: View {
                             dismiss()
                         } label: {
                             HStack {
-                                Image(systemName:"sparkles").frame(width:30,height:30)
+                                Image(systemName:"sparkles").shown().frame(width:30,height:30)
                                 VStack(alignment:.leading,spacing:3) {
                                     Text(verbatim:agent.name).foregroundStyle(.primary)
                                     Text(agent.scope.set ? agent.scope.summary : "No ongoing access")
                                         .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                                 }
                                 Spacer()
-                                if agent == session.active { Image(systemName:"checkmark").foregroundStyle(.tint) }
+                                if agent == session.active { Image(systemName:"checkmark").shown().foregroundStyle(.tint) }
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain).swipeActions {
-                            Button(role:.destructive) { deleting = agent } label: { Label("Delete",systemImage:"trash") }
+                            Button(role:.destructive) { deleting = agent } label: { Label("Delete",systemImage:"trash").shown() }
                         }
                     }
-                    Button { creating = true } label: { Label("New agent",systemImage:"plus") }
+                    Button { creating = true } label: { Label("New agent",systemImage:"plus").shown() }
                 } footer: {
-                    Text("Switching clears the current conversation, key and temporary access. Each agent keeps its own model and ongoing access.")
+                    Words("Switching clears the current conversation, key and temporary access. Each agent keeps its own model and ongoing access.")
                 }
                 if let agent = session.active {
-                    Button("Delete this agent",role:.destructive) { deleting = agent }
+                    Button(words:"Delete this agent",role:.destructive) { deleting = agent }
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
             }.disabled(session.saving)
-                .navigationTitle("Agents").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { dismiss() } }
+                .screen("Agents").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button(words:"Done") { dismiss() } }
                 .alert("New agent",isPresented:$creating) {
                     TextField("Name",text:$name)
                     Button("Create") {
@@ -52,13 +52,14 @@ struct AgentChooser: View {
                     }.disabled(!(1...48).contains(name.trimmingCharacters(in:.whitespacesAndNewlines).unicodeScalars.count))
                     Button("Cancel",role:.cancel) {}
                 }
-                .confirmationDialog("Delete “\(deleting?.name ?? "")”?", isPresented:Binding(
-                    get:{ deleting != nil }, set:{ if !$0 { deleting = nil } }),titleVisibility:.visible,presenting:deleting) { agent in
+                .alert("Delete “\(deleting?.name ?? "")”?", isPresented:Binding(
+                    get:{ deleting != nil }, set:{ if !$0 { deleting = nil } }),presenting:deleting) { agent in
                     Button("Delete agent",role:.destructive) {
                         session.delete(agent,core:core) { error in
                             if let error { problem = error } else { dismiss() }
                         }
                     }
+                    Button("Cancel",role:.cancel) {}
                 } message: { _ in Text("This removes the agent and its access. Your chats and folders stay intact.") }
         }
     }
@@ -97,37 +98,37 @@ struct ContextPicker: View {
             List {
                 Section {
                     Picker("Access duration",selection:$keep) {
-                        Text("Next prompt").tag(false)
-                        Text("Until revoked").tag(true)
+                        Words("Next prompt").tag(false)
+                        Words("Until revoked").tag(true)
                     }.pickerStyle(.segmented)
-                    Toggle("All chats",isOn:$draft.all)
-                    Toggle("Chat titles",isOn:$draft.titles)
-                    Toggle("Latest previews",isOn:$draft.excerpts)
-                    Toggle("All folder names",isOn:$draft.folders)
-                    if !keep && !session.turns.isEmpty { Toggle("Last 12 messages in this chat",isOn:$draft.history) }
+                    Toggle(words:"All chats",isOn:$draft.all)
+                    Toggle(words:"Chat titles",isOn:$draft.titles)
+                    Toggle(words:"Latest previews",isOn:$draft.excerpts)
+                    Toggle(words:"All folder names",isOn:$draft.folders)
+                    if !keep && !session.turns.isEmpty { Toggle(words:"Last 12 messages in this chat",isOn:$draft.history) }
                 } footer: {
                     VStack(alignment:.leading,spacing:6) {
-                        Text("Leave titles and previews off for anonymous chat labels. Folder names include membership for selected chats only.")
+                        Words("Leave titles and previews off for anonymous chat labels. Folder names include membership for selected chats only.")
                         Text(keep ? "All chats and folders include future matches. Saving clears your key and conversation." :
                                 "Next prompt adds to ongoing access once. You’ll review the data before sending.")
                     }
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
                 if profile.scope.set {
-                    Button("Revoke ongoing access",role:.destructive) { save(AssistantContext()) }
+                    Button(words:"Revoke ongoing access",role:.destructive) { save(AssistantContext()) }
                 }
                 if !draft.all {
                     if let book = core.folderBook, !book.folders.isEmpty {
-                        Section("Folders") {
+                        Section(words:"Folders") {
                             ForEach(book.folders) { folder in
                                 Button {
                                     if !draft.folderIDs.insert(folder.id).inserted { draft.folderIDs.remove(folder.id) }
                                 } label: {
                                     HStack {
-                                        Image(systemName:"folder")
+                                        Image(systemName:"folder").shown()
                                         Text(verbatim:folder.name).foregroundStyle(.primary)
                                         Spacer()
-                                        if draft.folderIDs.contains(folder.id) { Image(systemName:"checkmark") }
+                                        if draft.folderIDs.contains(folder.id) { Image(systemName:"checkmark").shown() }
                                     }
                                 }.accessibilityAddTraits(draft.folderIDs.contains(folder.id) ? .isSelected : [])
                             }
@@ -136,10 +137,10 @@ struct ContextPicker: View {
                     ChatSelectionRows(choices:choices,selected:$draft.selected)
                 }
             }.disabled(session.saving)
-                .navigationTitle(profile.name + " access").navigationBarTitleDisplayMode(.inline)
+                .screen("Agent access",title:profile.name + " access").navigationBarTitleDisplayMode(.inline)
                 .onChange(of:keep) { _,persistent in draft = persistent ? profile.scope : context }
                 .toolbar {
-                    ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } }
                     ToolbarItem(placement:.confirmationAction) {
                         Button(keep ? "Save" : "Done") {
                             if keep { confirm = true }

@@ -32,8 +32,7 @@ pub(super) const MENTIONS: &[(&str, &str)] = &[
     ),
     (
         "add_from_mention.sent.online",
-        "Request sent to {name}. They’ll get it while {apps} is open for both of you, and you’ll be friends once they \
-         accept.",
+        "Request sent to {name}. We’ll tell you when they accept.",
     ),
     ("error.mention_mismatch", "This link no longer matches that person, so no request was sent."),
     ("error.mention_mismatch.name", "This link no longer matches {name}, so no request was sent."),
@@ -82,8 +81,7 @@ pub(super) const LINKS: &[(&str, &str)] = &[
     ),
     (
         "link.request_sent.online",
-        "Request sent to {name}. It reaches them while {apps} is open for both of you, and you’re friends as soon as \
-         it does.",
+        "Request sent to {name}. You’re friends as soon as it reaches them.",
     ),
     ("link.receiving", "Receiving {file} from {name}. You’ll find it in your chat with {first} once it arrives."),
     ("link.receiving.anonymous", "Receiving {file}. You’ll find it in Friends once it arrives."),
@@ -212,4 +210,21 @@ pub(super) const JOIN: &[(&str, &str)] = &[
          Settings.",
     ),
     ("error.invalid_field.code", "Type the 8 digits your other computer or phone shows."),
+    // Conversations of a linked app. A message there is "Sent" once the app has sent it.
+    ("linked.status.delivered", "Sent"),
+    ("linked.status.failed", "Not sent"),
+    ("linked.transfer.get", "Download"),
+    ("linked.transfer.failed", "Couldn’t download this"),
+    ("linked.transfer.gone", "No longer available"),
+    ("linked.recalled.in", "{first} deleted a message"),
+    ("linked.recalled.out", "You deleted a message"),
+    ("linked.recall", "Delete for everyone"),
+    ("linked.edit", "Edit"),
+    ("linked.said.photo", "Photo"),
+    ("linked.said.video", "Video"),
+    ("linked.said.voice", "Voice message"),
+    ("linked.request.subtitle", "Wants to add you on {app}"),
+    ("linked.request.footnote", "Once you accept, you can chat with {first} here and in {app}."),
+    ("linked.request.failed.accept", "{app} couldn’t accept this request. Try again."),
+    ("linked.request.failed.decline", "{app} couldn’t decline this request. Try again."),
 ];

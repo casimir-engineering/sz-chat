@@ -10,6 +10,8 @@ import json
 import os
 import re
 import select
+import signal
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -25,11 +27,31 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
 
 VERSION = b"SZP1"
+BINARY = b"SZB1"          # a frame with bytes: a piece of a file, a picture, a long list
 HOST, PORT, PATH = '127.0.0.1', 38473, '/v1/events'
 LIMIT = 32768
+CHUNK = 1048576          # of a file
+FILE_MAX = 2 * 1024**3
+PREVIEW_MAX, PICTURE_MAX, ICON_MAX = 12288, 65536, 16384
 DAY = 86400000
 SLUG = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
 FIELDS = {'source','event_id','thread_id','thread','sender','text','timestamp_ms'}
+FLAGS = ('can_reply','from_me','history','group','update','mentions_me','notice','edited','recalled')
+RICH = {'origin','sender_id','media','quote','mentions'}
+RECORD = {'kind','source','event_id','timestamp_ms'}
+KINDS = {  # besides RECORD: required, optional
+    'thread': ({'thread_id','thread'}, {'app_name','group','can_reply','features','picture','member_count'}),
+    'reactions': ({'thread_id','rev','reactions'}, set()),
+    'recall': ({'thread_id','rev'}, {'history'}),
+    'members': ({'thread_id','members'}, set()),
+    'app': ({'app_name','icon'}, set()),
+    'request': ({'app_name','name','text','state','rev'}, {'picture','can_decline','thread_id'})}
+# What the person can do in a chat, besides text.
+FEATURES = ('photo','file','voice','quote','mention','react','recall','edit','read')
+MEDIA = {'photo': '[Photo]', 'video': '[Video]', 'voice': '[Voice message]', 'file': '[File]'}
+PLAIN = {'source','reply_id','event_id','thread_id','timestamp_ms','text'}
+REPLY_LEASE = 90000
+REPLY_AGE = 86400000     # an answer waits this long for its source, as in any chat app
 
 
 def now():
@@ -41,22 +63,146 @@ def check(ok):
         raise ValueError('Invalid event or configuration')
 
 
+def line(text, longest, *, several=False):
+    check(type(text) is str and text.strip() and len(text) <= longest)
+    check(not any(unicodedata.category(c) in ('Cc','Cs','Zl','Zp') and
+                  not (several and c in '\n\r\t') or
+                  c in '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in text))
+
+
+def number(value, low, high):
+    check(type(value) is int and low <= value <= high)
+
+
+def slug(value):
+    check(type(value) is str and SLUG.fullmatch(value))
+
+
+def token(value):
+    check(type(value) is str and re.fullmatch('[0-9a-f]{32}', value))
+
+
+def shape(value, required, optional=()):
+    check(type(value) is dict and set(required) <= set(value) <= {*required, *optional})
+
+
+def is_image(data):
+    return data[:3] == b'\xff\xd8\xff' or data[:8] == b'\x89PNG\r\n\x1a\n' or (data[:4], data[8:12]) == (b'RIFF', b'WEBP')
+
+
+def image(text, largest):
+    check(type(text) is str and len(text) <= largest * 4 // 3 + 4)
+    data = base64.b64decode(text, validate=True)
+    check(len(data) <= largest and is_image(data))
+
+
+def people(items, most, *, optional=('name',)):
+    check(type(items) is list and len(items) <= most)
+    for item in items:
+        shape(item, {'id'}, optional)
+        slug(item['id'])
+        if 'name' in item:
+            line(item['name'], 120)
+        if 'picture' in item:
+            token(item['picture'])
+        check(all(item.get(flag, True) is True for flag in ('me', 'left')))
+
+
+def validate_media(media):
+    shape(media, {'id','kind','name','size'}, {'mime','width','height','duration_ms','preview','has_preview','caption','ref'})
+    token(media['id'])
+    check(media['kind'] in MEDIA)
+    line(media['name'], 255)
+    number(media['size'], 0, FILE_MAX)
+    if 'mime' in media:
+        check(type(media['mime']) is str and re.fullmatch(r'[\w.+-]{1,60}/[\w.+-]{1,120}', media['mime'], re.ASCII))
+    for key, most in (('width', 100000), ('height', 100000), ('duration_ms', DAY)):
+        if key in media:
+            number(media[key], 1 if key != 'duration_ms' else 0, most)
+    check(media.get('has_preview', True) is True and media.get('caption', False) is False)
+    if 'preview' in media:
+        image(media['preview'], PREVIEW_MAX)
+    if 'ref' in media:
+        check(type(media['ref']) is str and 0 < len(media['ref']) <= 1024)
+
+
+def validate_rich(event):
+    """The fields a text-only source does not send."""
+    if 'origin' in event:
+        check(type(event['origin']) is str and 0 < len(event['origin']) <= 1024)
+    if 'sender_id' in event:
+        slug(event['sender_id'])
+    if 'media' in event:
+        validate_media(event['media'])
+    if 'quote' in event:
+        shape(event['quote'], (), {'event_id','sender','text'})
+        check(event['quote'])
+        if 'event_id' in event['quote']:
+            slug(event['quote']['event_id'])
+        if 'sender' in event['quote']:
+            line(event['quote']['sender'], 120)
+        if 'text' in event['quote']:
+            line(event['quote']['text'], 240, several=True)
+    if 'mentions' in event:
+        people(event['mentions'], 50)
+    check(not (event.get('edited') or event.get('recalled')) or event.get('update'))
+
+
 def validate(event, source, *, queued=False):
-    check(type(event) is dict and FIELDS <= set(event) <= FIELDS | {'can_reply','app_name','message_timestamp_ms'} and event['source'] == source)
+    check(type(event) is dict)
+    kind = event.get('kind')
+    if 'kind' in event:
+        check(type(kind) is str and kind in KINDS)
+        required, optional = RECORD | KINDS[kind][0], KINDS[kind][1]
+    else:
+        required, optional = FIELDS, {*FLAGS,*RICH,'app_name','message_timestamp_ms','rev','reply_id'}
+    check(required <= set(event) <= required | optional and event['source'] == source)
     for field in ('source','event_id','thread_id'):
-        check(type(event[field]) is str and SLUG.fullmatch(event[field]))
+        if field in event:
+            slug(event[field])
     check(type(event['timestamp_ms']) is int and (queued or now()-7*DAY <= event['timestamp_ms'] <= now()+300000))
     if 'message_timestamp_ms' in event:
         check(type(event['message_timestamp_ms']) is int and 0 < event['message_timestamp_ms'] <= now()+300000)
-    check(type(event.get('can_reply',False)) is bool)
+    check(all(type(event.get(flag,False)) is bool for flag in FLAGS))
+    if not kind:
+        check(('rev' in event) == event.get('update',False))
+    if 'rev' in event:
+        check(type(event['rev']) is int and 0 < event['rev'] <= now()+300000)
+    if 'reply_id' in event:
+        check(event.get('from_me'))
+        token(event['reply_id'])
     if 'app_name' in event:
-        check(type(event['app_name']) is str and 0<len(event['app_name'].strip())<=80)
-    for field in ('thread','sender','text') + (('app_name',) if 'app_name' in event else ()):
-        text = event[field]
-        check(type(text) is str and text.strip() and len(text) <= (3000 if field == 'text' else 120))
-        check(not any(unicodedata.category(c) in ('Cc','Cs','Zl','Zp') and
-                      not (field == 'text' and c in '\n\r\t') or
-                      c in '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in text))
+        line(event['app_name'], 80)
+    for field in ('thread','sender','text'):
+        if field in required and not (kind == 'request' and field == 'text'):
+            line(event[field], 3000 if field == 'text' else 120, several=field == 'text')
+    if not kind:
+        validate_rich(event)
+    elif kind == 'thread':
+        features = event.get('features', [])
+        check(type(features) is list and len(set(features)) == len(features) and set(features) <= set(FEATURES))
+        if 'picture' in event:
+            token(event['picture'])
+        if 'member_count' in event:
+            number(event['member_count'], 0, 1000000)
+    elif kind == 'reactions':
+        check(type(event['reactions']) is list and len(event['reactions']) <= 50)
+        for reaction in event['reactions']:
+            shape(reaction, {'emoji','count'}, {'by','me'})
+            line(reaction['emoji'], 32)
+            number(reaction['count'], 1, 1000000)
+            people(reaction.get('by', []), 100)
+            check(reaction.get('me', True) is True)
+    elif kind == 'members':
+        people(event['members'], 100, optional=('name','picture','me','left'))
+    elif kind == 'request':
+        line(event['name'], 120)
+        check(event['text'] == '' or not line(event['text'], 500, several=True))
+        check(event['state'] in ('waiting','accepted','declined','expired') and type(event.get('can_decline', False)) is bool)
+        if 'picture' in event:
+            token(event['picture'])
+    elif kind == 'app':
+        image(event['icon'], ICON_MAX)
     return event
 
 
@@ -86,6 +232,51 @@ def unpack(key, frame):
     return item
 
 
+def seal_binary(key, fields, data=b''):
+    """Fields and bytes in one frame, for what does not fit the small one."""
+    head = encode(fields)
+    nonce = os.urandom(12)
+    return BINARY + nonce + AESGCM(key).encrypt(nonce, len(head).to_bytes(4, 'big') + head + data, BINARY)
+
+
+def open_binary(key, frame):
+    check(32 < len(frame) <= CHUNK + LIMIT and frame[:4] == BINARY)
+    plain = AESGCM(key).decrypt(frame[4:16], frame[16:], BINARY)
+    size = int.from_bytes(plain[:4], 'big')
+    fields = json.loads(plain[4:4+size].decode('utf8'), object_pairs_hook=unique)
+    check(type(fields) is dict)
+    return fields, plain[4+size:]
+
+
+def open_plain(path, root=None):
+    """A regular file, opened without following a link anywhere in its path, or below `root` when that is given."""
+    path = os.fspath(path)
+    check(os.path.isabs(path) and '\0' not in path)
+    if root is None:
+        parts = path.split('/')[1:]
+        if sys.platform == 'darwin' and parts[0] in ('tmp', 'var', 'etc'):
+            parts.insert(0, 'private')  # links of the system itself
+        root = '/'
+    else:
+        relative = os.path.relpath(os.path.normpath(path), os.path.normpath(os.fspath(root)))
+        parts, root = relative.split('/'), os.path.realpath(root)
+    parts = [part for part in parts if part not in ('', '.')]
+    check(parts and '..' not in parts)
+    folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        file = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    finally:
+        os.close(folder)
+    if not stat.S_ISREG(os.fstat(file).st_mode):
+        os.close(file)
+        check(False)
+    return os.fdopen(file, 'rb')
+
+
 def unseal(key, frame, source, *, queued=False):
     return validate(unpack(key,frame),source,queued=queued)
 
@@ -113,16 +304,25 @@ class Queue:
         self.key, self.source = key, source
         check(SLUG.fullmatch(source))
         self.db = sqlite3.connect(folder/'queue.sqlite', check_same_thread=False)
+        self.db.execute('PRAGMA journal_mode=WAL')  # synchronous stays FULL: what was accepted survives a power cut
         self.lock = threading.Lock()
         self.delivery = threading.Lock()
         self.available = threading.Condition(self.lock)
-        self.polls = {}
+        self.polls, self.sessions = {}, set()
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS replies(id BLOB PRIMARY KEY, created INTEGER, frame BLOB, state TEXT, lease INTEGER)")
             self.db.execute("CREATE INDEX IF NOT EXISTS replies_state ON replies(state,lease)")
+            if 'lane' not in [row[1] for row in self.db.execute('PRAGMA table_info(replies)')]:
+                # Answers of one lane go out one after the other. `rich`: more than text.
+                self.db.execute('ALTER TABLE replies ADD COLUMN lane BLOB')
+                self.db.execute('ALTER TABLE replies ADD COLUMN rich INTEGER NOT NULL DEFAULT 0')
+            if 'holder' not in [row[1] for row in self.db.execute('PRAGMA table_info(replies)')]:
+                self.db.execute('ALTER TABLE replies ADD COLUMN holder TEXT')  # the connector process that has it
+            self.db.execute("CREATE INDEX IF NOT EXISTS replies_lane ON replies(lane) WHERE state='pending'")
             self.db.execute('CREATE TABLE IF NOT EXISTS events (id BLOB PRIMARY KEY, created INTEGER, frame BLOB)')
             self.db.execute('CREATE INDEX IF NOT EXISTS events_expiry ON events (created) WHERE frame IS NULL')
             self.db.execute('CREATE INDEX IF NOT EXISTS events_pending ON events(created) WHERE frame IS NOT NULL')
+            self.db.execute('CREATE TABLE IF NOT EXISTS records (id BLOB PRIMARY KEY, content BLOB)')
             self.db.execute('CREATE TABLE IF NOT EXISTS config (binding BLOB PRIMARY KEY)')
             binding = self.tag(b'source', source)
             self.db.execute('INSERT INTO config SELECT ? WHERE NOT EXISTS (SELECT 1 FROM config)',(binding,))
@@ -132,82 +332,145 @@ class Queue:
         return hmac.digest(self.key, purpose + b'\0' + value.encode(), 'sha256')
 
     def event_tag(self, event):
-        return self.tag(b'event2', '\0'.join(event[k] for k in ('source','thread_id','event_id')))
+        parts = [event.get(k,'') for k in ('source','thread_id','event_id')]
+        if 'kind' in event:
+            if event['kind'] != 'thread':
+                parts.insert(0, event['kind'])
+            return self.tag(b'record', '\0'.join(parts + [str(event['timestamp_ms'])]))
+        # Each correction of a message passes once.
+        return self.tag(b'event2', '\0'.join(parts + ([str(event['rev'])] if 'rev' in event else [])))
 
     def push(self, frame):
         event = unseal(self.key, frame, self.source)
         eid = self.event_tag(event)
+        if event.get('kind', 'thread') != 'thread':
+            return False  # only run.py can pass these on
         with self.lock, self.db:
             self.db.execute('DELETE FROM events WHERE frame IS NULL AND created < ?', (now()-8*DAY,))
             if self.db.execute('SELECT 1 FROM events WHERE id=?',(eid,)).fetchone():
                 return False
-            pending, total = self.db.execute('SELECT count(frame), count(*) FROM events').fetchone()
+            if 'kind' in event:
+                # A conversation record travels only when it says something new.
+                record = self.tag(b'thread', event['source'] + '\0' + event['thread_id'])
+                content = self.tag(b'content', encode({**event,'timestamp_ms':0}).decode())
+                if self.db.execute('SELECT 1 FROM records WHERE id=? AND content=?',(record,content)).fetchone():
+                    return False
+            pending = self.db.execute('SELECT count(*) FROM events WHERE frame IS NOT NULL').fetchone()[0]
+            total = self.db.execute('SELECT count(*) FROM events').fetchone()[0]
             if pending >= 4096 or total >= 100000:
                 raise BufferError()
             self.db.execute('INSERT INTO events VALUES (?,?,?)', (eid, now(), frame))
+            if 'kind' in event:
+                self.db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (record, content))
         return True
 
-    def enqueue_reply(self, item):
-        check(set(item) == {"source","reply_id","event_id","thread_id","timestamp_ms","text"})
-        check(item["source"] == self.source and type(item["timestamp_ms"]) is int)
-        check(re.fullmatch("[0-9a-f]{32}",item["reply_id"]))
-        check(SLUG.fullmatch(item["event_id"]) and SLUG.fullmatch(item["thread_id"]))
-        check(type(item["text"]) is str and 0 < len(item["text"]) <= 3000)
+    def enqueue_reply(self, item, state='pending'):
+        check(PLAIN <= set(item) and item["source"] == self.source and type(item["timestamp_ms"]) is int)
+        token(item["reply_id"])
+        rich = set(item) != PLAIN
+        if not (item.get("action") == "fetch" and item["thread_id"] == ""):  # a picture may belong to no chat
+            slug(item["thread_id"])
+        check(rich or SLUG.fullmatch(item["event_id"]) and item["text"])
+        check(type(item["text"]) is str and len(item["text"]) <= 3000)
         tag = self.tag(b'reply', item["reply_id"])
-        expired = not now()-300000 < item["timestamp_ms"] <= now()+30000
+        if not now()-REPLY_AGE < item["timestamp_ms"] <= now()+30000:
+            state = 'expired'
+        # A chat keeps its order. What only reads never waits for what is being sent.
+        action = item.get('action', '')
+        lane = self.tag(b'lane', '\0'.join([action if action in ('read', 'fetch') else '', item['thread_id'], item['reply_id']
+                                            if action == 'fetch' else item['event_id'] if action in ('accept', 'decline') else '']))
         with self.available, self.db:
             self.db.execute("DELETE FROM replies WHERE state='done' AND created<?",(now()-8*DAY,))
             if self.db.execute("SELECT 1 FROM replies WHERE id=?",(tag,)).fetchone():
                 return False
-            self.db.execute("INSERT INTO replies VALUES(?,?,?,?,?)",
-                (tag,now(),seal(self.key,item),'expired' if expired else 'pending',0))
+            if action == 'read':  # the newest says it all
+                self.db.execute("UPDATE replies SET state='sent' WHERE lane=? AND state='pending' AND lease=0", (lane,))
+            self.db.execute("INSERT INTO replies(id,created,frame,state,lease,lane,rich) VALUES(?,?,?,?,0,?,?)",
+                (tag,now(),seal(self.key,item),state,lane,rich))
             self.available.notify_all()
             return True
+
+    def forget(self):
+        """A new recipient has seen nothing yet: what the source publishes again passes again."""
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM events WHERE frame IS NULL')
+            self.db.execute('DELETE FROM records')
+            self.db.execute("DELETE FROM replies WHERE state='pending'")
 
     def _reply(self, tag, data):
         obj = unpack(self.key, data)
         check(obj["source"] == self.source and self.tag(b'reply', obj["reply_id"]) == tag)
         return obj
 
-    def poll(self, poll_id, seconds=14):
+    def poll(self, poll_id, seconds=14, *, rich=False, holding=(), session=None, alive=lambda: True):
+        """The next answer. Another one of a chat only comes once the first is finished.
+        holding: answers still being worked on, which must not be given out again.
+        session: one run of the connector. A new one gets at once what an earlier one left unfinished.
+        alive: whether the caller still listens. Nothing is given to one that is gone."""
         end = time.monotonic()+seconds
         with self.available:
             self.polls = {tag:ts for tag,ts in self.polls.items() if ts>time.monotonic()-610}
-            check(poll_id not in self.polls and len(self.polls) < 4096)
+            check(poll_id not in self.polls and len(self.polls) < 65536)
             self.polls[poll_id] = time.monotonic()
-            while True:
+            while alive():
                 with self.db:
-                    row = self.db.execute("SELECT id,frame FROM replies WHERE state='pending' AND lease<=? ORDER BY rowid LIMIT 1",(now(),)).fetchone()
+                    for reply_id in holding:
+                        self._hold(reply_id, session)
+                    if session and session not in self.sessions:
+                        # Lease 1, not 0: it was given out before, so it comes back marked `again`.
+                        self.db.execute("UPDATE replies SET lease=1 WHERE state='pending' AND lease>? AND holder IS NOT ?",
+                                        (now(), session))
+                        self.sessions.add(session)
+                    row = self.db.execute("""SELECT id,frame,lease FROM replies r WHERE state='pending' AND lease<=? AND rich<=?
+                        AND NOT EXISTS(SELECT 1 FROM replies o WHERE o.lane=r.lane AND o.state='pending' AND o.rowid<r.rowid
+                        AND o.rich<=?) ORDER BY rowid LIMIT 1""",(now(),rich,rich)).fetchone()
                     if row:
-                        tag, data = row
+                        tag, data, lease = row
                         item = self._reply(tag,data)
-                        if item["timestamp_ms"] <= now()-300000:
+                        if item["timestamp_ms"] <= now()-REPLY_AGE:
                             self.db.execute("UPDATE replies SET state='expired' WHERE id=?",(tag,))
                             continue
-                        self.db.execute("UPDATE replies SET lease=? WHERE id=?",(now()+30000,tag))
-                        return dict(item, poll_id=poll_id)
+                        self.db.execute("UPDATE replies SET lease=?,holder=? WHERE id=?",(now()+REPLY_LEASE,session,tag))
+                        for private in ('path', 'was'):
+                            item.pop(private, None)
+                        return dict(item, poll_id=poll_id, **({'again': True} if rich and lease else {}))
                 remaining = end-time.monotonic()
                 if remaining <= 0:
                     return None
-                self.available.wait(remaining)
+                # An answer whose lease ends meanwhile comes back without anything new arriving.
+                self.available.wait(min(remaining, 5))
+
+    def _hold(self, reply_id, session):
+        self.db.execute("UPDATE replies SET lease=?,holder=? WHERE id=? AND state='pending' AND lease>0",
+                        (now()+REPLY_LEASE, session, self.tag(b'reply',reply_id)))
 
     def complete(self, reply_id, status):
-        check(status in ('submitted','expired','failed','sent'))
+        check(status in ('submitted','expired','failed','sent','gone'))
         tag = self.tag(b'reply',reply_id)
         with self.lock, self.db:
             row = self.db.execute("SELECT state,lease FROM replies WHERE id=?", (tag,)).fetchone()
             check(row and row[0] in ('pending','done',status) and row[1] > 0)
             self.db.execute("UPDATE replies SET state=? WHERE id=? AND state='pending'",(status,tag))
+            self.available.notify_all()
+
+    # Only the hub of run.py has these.
+
+    def take_binary(self, path, fields, data):
+        """/v1/members, /v1/pictures: ignored here, and files refused."""
+        check(path in ('/v1/members', '/v1/pictures'))
+
+    def attachment(self, reply_id, offset):
+        check(False)
 
     def results(self):
         with self.lock, self.db:
-            self.db.execute("UPDATE replies SET state='expired' WHERE state='pending' AND created<=?", (now()-300000,))
+            self.db.execute("UPDATE replies SET state='expired' WHERE state='pending' AND created<=?", (now()-REPLY_AGE,))
             return [dict(self._reply(tag, data),status=status) for tag,data,status in self.db.execute(
-                "SELECT id,frame,state FROM replies WHERE state NOT IN ('pending','done') ORDER BY rowid LIMIT 32")]
+                "SELECT id,frame,state FROM replies WHERE state NOT IN ('pending','done','sending') ORDER BY rowid LIMIT 32")]
 
     def finish(self, reply_id):
         with self.lock, self.db:
-            self.db.execute("UPDATE replies SET state='done', frame=NULL WHERE id=? AND state NOT IN ('pending','done')",
+            self.db.execute("UPDATE replies SET state='done', frame=NULL WHERE id=? AND state!='done'",
                             (self.tag(b'reply',reply_id),))
 
     def drain(self, send, limit=None):
@@ -239,10 +502,12 @@ class Ingress(BaseHTTPRequestHandler):
     def do_POST(self):
         response = b""
         try:
-            check(self.path in (PATH,"/v1/replies","/v1/results") and self.headers.get_content_type() == 'application/octet-stream')
+            check(self.path in (PATH,"/v1/replies","/v1/results","/v1/members","/v1/pictures","/v1/files","/v1/attachments")
+                  and self.headers.get_content_type() == 'application/octet-stream')
             check('Transfer-Encoding' not in self.headers and len(self.headers.get_all('Content-Length', [])) == 1)
             size = int(self.headers['Content-Length'])
-            check(32 < size <= LIMIT)
+            binary = self.path in ("/v1/members","/v1/pictures","/v1/files")
+            check(32 < size <= (CHUNK + LIMIT if binary else LIMIT))
             payload = self.rfile.read(size)
             check(len(payload) == size)
             q = self.server.queue
@@ -250,24 +515,14 @@ class Ingress(BaseHTTPRequestHandler):
                 if q.push(payload):
                     self.server.ready.set()
             else:
-                data = unpack(q.key, payload)
-                check(data.get("source") == q.source and type(data.get("timestamp_ms")) is int
+                data, content = open_binary(q.key, payload) if binary else (unpack(q.key, payload), b'')
+                check(data.pop("source", None) == q.source and type(data.get("timestamp_ms")) is int
                       and abs(data["timestamp_ms"]-now()) < 300000)
-                if self.path == "/v1/replies":
-                    check(set(data)=={"source","poll_id","timestamp_ms"} and re.fullmatch("[0-9a-f]{32}", data["poll_id"]))
-                    self.server.last_poll = time.monotonic()
-                    self.server.ready.set()
-                    item = q.poll(data["poll_id"])
-                    if item:
-                        response = seal(q.key,item)
-                else:
-                    check(set(data)=={"source","reply_id","timestamp_ms","status"} and re.fullmatch("[0-9a-f]{32}", data["reply_id"]))
-                    q.complete(data["reply_id"],data["status"])
-                    self.server.ready.set()
+                response = self.exchange(q, data, content) or b""
             status = 200 if response else 204
         except BufferError:
             status = 503
-        except (ValueError, TypeError, InvalidTag, zlib.error, RecursionError):
+        except (ValueError, TypeError, KeyError, InvalidTag, zlib.error, RecursionError):
             status = 400
         except (sqlite3.Error, OSError):
             status = 503
@@ -278,6 +533,48 @@ class Ingress(BaseHTTPRequestHandler):
         self.end_headers()
         if response:
             self.wfile.write(response)
+
+    def listening(self):
+        self.connection.settimeout(0)
+        try:
+            return self.connection.recv(1, socket.MSG_PEEK) != b''
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        finally:
+            self.connection.settimeout(4)
+
+    def exchange(self, q, data, content):
+        if self.path == "/v1/replies":
+            shape(data, {"poll_id","timestamp_ms"}, {"rich","holding","session"})
+            token(data["poll_id"])
+            check(data.get("rich", True) is True and type(data.get("holding", [])) is list)
+            check(len(data.get("holding", [])) <= 256)
+            for reply_id in data.get("holding", []):
+                token(reply_id)
+            if "session" in data:
+                token(data["session"])
+            self.server.last_poll = time.monotonic()
+            self.server.ready.set()
+            more = {"rich": True, "holding": data.get("holding", ()), "session": data.get("session")} if "rich" in data else {}
+            item = q.poll(data["poll_id"], alive=self.listening, **more)
+            return item and seal(q.key, item)
+        if self.path == "/v1/results":
+            shape(data, {"reply_id","timestamp_ms","status"}, {"message"})
+            token(data["reply_id"])
+            q.complete(data["reply_id"], data["status"], **({"message": data["message"]} if "message" in data else {}))
+            self.server.ready.set()
+        elif self.path == "/v1/attachments":
+            shape(data, {"reply_id","timestamp_ms","offset"})
+            token(data["reply_id"])
+            number(data["offset"], 0, FILE_MAX)
+            fields, piece = q.attachment(data["reply_id"], data["offset"])
+            return seal_binary(q.key, fields, piece)
+        else:
+            answer = q.take_binary(self.path, data, content)
+            self.server.ready.set()
+            return answer and seal(q.key, answer)
 
 
 def deliver(command, event):
@@ -328,7 +625,8 @@ class Sender:
         batch = self.exchange({"op":"requests","source":queue.source})
         check(type(batch) is dict and type(batch.get("replies")) is list)
         for item in batch["replies"]:
-            queue.enqueue_reply(item)
+            if set(item) == PLAIN:  # chats of this bridge offer nothing but text
+                queue.enqueue_reply(item)
 
     def close(self):
         if self.child:
@@ -368,7 +666,7 @@ def pump(server, command):
         except (subprocess.SubprocessError, OSError, sqlite3.Error, InvalidTag, ValueError, zlib.error):
             print("Delivery paused. Check the paired sender and queue.", file=sys.stderr)
             server.stopping.wait(delay)
-            delay = min(delay*2, 300)
+            delay = min(delay*2, 60)
         finally:
             if sender:
                 sender.close()
@@ -378,7 +676,10 @@ def post(port, key, event):
     conn = http.client.HTTPConnection(HOST, port, timeout=10)
     try:
         conn.request("POST", PATH, seal(key,event), {"Content-Type":"application/octet-stream"})
-        check(conn.getresponse().status == 204)
+        status = conn.getresponse().status
+        if status == 503:
+            raise BlockingIOError("The bridge is busy. Try the same message again.")
+        check(status == 204)
     finally:
         conn.close()
 
@@ -425,6 +726,9 @@ def main():
         if args.sink:
             worker = threading.Thread(target=pump,args=(server,args.sink),daemon=True)
             worker.start()
+        def stop(*_):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, stop)
         try:
             server.serve_forever()
         finally:

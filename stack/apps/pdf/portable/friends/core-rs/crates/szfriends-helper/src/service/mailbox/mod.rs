@@ -5,6 +5,7 @@ pub(super) mod mesh;
 pub mod radio;
 mod receive;
 mod send;
+mod siblings;
 mod window;
 pub(super) mod wake;
 
@@ -58,6 +59,8 @@ pub(super) struct Mailbox {
     generation: Option<u64>,
     registered: bool,
     wake: bool,
+    /// The host takes `mailbox_wake_own` (siblings.rs).
+    wake_own: bool,
     wake_key: Option<String>,
     wake_pending: bool,
     dir: PathBuf,
@@ -78,6 +81,33 @@ pub(super) struct Mailbox {
     rechecks: HashMap<String, (f64, f64)>,
     /// How many connections in a row stopped answering.
     stalled: usize,
+}
+
+/// What a linked app's source sends that is no news: an import can be tens of thousands of messages. It waits for a
+/// live session instead of filling the person's mailbox and waking their phone.
+const LIVE_ONLY: [&str; 9] = [
+    "\"history\":true",
+    "\"from_me\":true",
+    "\"update\":true",
+    "\"notice\":true",
+    "\"kind\":\"thread\"",
+    "\"kind\":\"members\"",
+    "\"kind\":\"reactions\"",
+    "\"kind\":\"app\"",
+    "\"kind\":\"media\"",
+];
+
+/// The entries of a conversation the host may keep, newest first.
+fn for_mailbox(conn: &rusqlite::Connection, conversation: &str, through: f64) -> rusqlite::Result<Vec<String>> {
+    let live_only = szfriends_core::store::linked::carries(&LIVE_ONLY);
+    conn.prepare(&format!(
+        "SELECT o.entry_id FROM outbox o LEFT JOIN messages m
+           ON o.kind=1 AND m.conversation_id=o.conversation_id AND m.item_id=o.item_id
+         WHERE o.conversation_id=?1 AND o.state IN (0,1,2) AND o.kind IN (1,2,5) AND o.queued_at<=?2
+           AND NOT {live_only} ORDER BY o.created_at DESC,o.entry_id DESC"
+    ))?
+    .query_map(rusqlite::params![conversation, through], |r| r.get(0))?
+    .collect()
 }
 
 enum Job {
@@ -115,6 +145,7 @@ impl Mailbox {
                     return;
                 }
                 *self = Self { generation: r["generation"].as_u64(), wake: r["wake"] == true,
+                    wake_own: r["wake"] == true && r["wake_own"] == true,
                     wake_key: r["wake_key"].as_str().map(str::to_owned), dir,
                     waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused),
                     stalled: self.stalled, ..Self::default() };
@@ -226,12 +257,11 @@ impl Mailbox {
                 Job::Receive(item) => self.download(state, item),
                 Job::Check(root, conv, through) => {
                     if state.sessions.live_for(&conv).is_none() {
-                        for entry in state.store.pending_outbox(&conv).unwrap_or_default().into_iter().rev() {
-                            if matches!(entry.kind, OutboxKind::Message | OutboxKind::Offer | OutboxKind::Group)
-                                && entry.queued_at <= through
-                                && self.rechecks.get(&entry.entry_id).is_none_or(|(at, _)| *at <= now)
-                            {
-                                self.queue.push_front(Job::Send(root, entry));
+                        for id in for_mailbox(state.store.connection(), &conv, through).unwrap_or_default() {
+                            if self.rechecks.get(&id).is_none_or(|(at, _)| *at <= now) {
+                                if let Ok(Some(entry)) = state.store.outbox_entry(&id) {
+                                    self.queue.push_front(Job::Send(root, entry));
+                                }
                             }
                         }
                     }

@@ -799,10 +799,15 @@ impl RemoteStateActor {
         Some(last.map_or_else(Instant::now, |last| last + pace))
     }
 
-    /// szf: whether some connection has no direct (IP) path, so the relay carries it alone (`crate::szf`, change 5).
+    /// szf: whether some connection has no direct (IP) path that answers, so the relay carries it alone
+    /// (`crate::szf`, changes 5 and 9).
     fn relay_only(&self) -> bool {
         self.connections.values().any(|conn_state| {
-            conn_state.handle.upgrade().is_some() && !conn_state.paths.values().any(|addr| addr.is_ip())
+            conn_state.handle.upgrade().is_some_and(|conn| {
+                !conn_state.paths.iter().any(|(id, addr)| {
+                    addr.is_ip() && !conn.path_stats(*id).is_some_and(|stats| stats.szf_quiet)
+                })
+            })
         })
     }
 
@@ -858,7 +863,9 @@ impl State {
         // though we might not have a relay transport or ip-capable transport set up.
         // So these errors must not be fatal for this actor (or even this operation).
 
-        let targets = if let Some(addr) = self.selected_path.as_ref() {
+        // szf: a new connection asks every address known, also while an older connection has a selected path: that one
+        // may be the relay, or a path to an app that is gone (`crate::szf`, change 10).
+        let targets = if let Some(addr) = self.selected_path.as_ref().filter(|_| self.paths.is_empty()) {
             trace!(?addr, "sending datagram to selected path");
 
             // TODO(Frando): We might want to include a local IP here in the future, if we confidently

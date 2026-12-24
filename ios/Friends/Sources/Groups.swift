@@ -97,7 +97,7 @@ struct NewGroup: View {
             List {
                 Section {
                     TextField("Group name", text:$title).autocorrectionDisabled()
-                    if core.supportsOwnerGroups { Toggle("Direct group", isOn:$direct) }
+                    if core.supportsOwnerGroups { Toggle(words:"Direct group", isOn:$direct) }
                 } footer: {
                     VStack(alignment:.leading,spacing:5) {
                         Text(directMode ? GroupChat.directNote : "Choose at least two friends. " + GroupChat.ownerNote)
@@ -111,12 +111,12 @@ struct NewGroup: View {
                     TextField("Search friends",text:$query).autocorrectionDisabled().textInputAutocapitalization(.never)
                     let matches = contacts
                     if onlySelected && !selected.isEmpty {
-                        Button("Clear selection", role:.destructive) { selected.removeAll() }
+                        Button(words:"Clear selection", role:.destructive) { selected.removeAll() }
                     } else if !directMode && matches.count > 1 {
                         Button("Select all \(matches.count) shown") { selected.formUnion(matches.map(\.id)) }
                             .disabled(search.displayedTerm != query)
                     }
-                    if matches.isEmpty { Text("No matching friends").foregroundStyle(.secondary) }
+                    if matches.isEmpty { Words("No matching friends").foregroundStyle(.secondary) }
                     ForEach(matches) { person in
                         let chosen = selected.contains(person.id)
                         Button {
@@ -127,7 +127,7 @@ struct NewGroup: View {
                                 Avatar(row:person.row)
                                 Text(verbatim:person.row.text("title")).foregroundStyle(.primary)
                                 Spacer()
-                                Image(systemName:chosen ? "checkmark.circle.fill" : "circle")
+                                Image(systemName:chosen ? "checkmark.circle.fill" : "circle").shown()
                                     .font(.title2).foregroundStyle(chosen ? Color.accentColor : .secondary)
                             }
                         }
@@ -148,12 +148,12 @@ struct NewGroup: View {
                 }
             }
             .disabled(submitting)
-            .navigationTitle("New Group")
+            .screen("New Group")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() }.disabled(submitting) }
+                ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() }.disabled(submitting) }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Create") { confirming = true }
+                    Button(words:"Create") { confirming = true }
                         .disabled(submitting || !GroupChat.valid(title,count:selected.count,direct:directMode))
                 }
             }
@@ -166,14 +166,13 @@ struct NewGroup: View {
             .onChange(of:query) { _, text in search.search(text) }
             .onReceive(core.$list) { search.populate($0.rows("rows")) }
             .onChange(of:search.allowed) { _, ids in selected.formIntersection(ids) }
-            .confirmationDialog("Invite \(selected.count) friends to “\(title)”?",isPresented:$confirming,titleVisibility:.visible) {
+            .alert("Invite \(selected.count) friends to “\(title)”?",isPresented:$confirming) {
                 Button("Create and invite") { create() }
                 Button("Cancel",role:.cancel) {}
             } message: {
                 Text(directMode ? GroupChat.directNote : GroupChat.ownerNote)
             }
         }
-        .privacySensitive()
         .interactiveDismissDisabled(submitting)
         .alert("New Group", isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
             Button("OK") { problem = nil }
@@ -222,7 +221,7 @@ struct GroupMembers: View {
                 Section(core.chat.object("header").text("title")) {
                     Text(verbatim:core.chat.text("audience_label"))
                     if guest {
-                        Text("Only you and the creator appear here. Other members can see who wrote each message.")
+                        Words("Only you and the creator appear here. Other members can see who wrote each message.")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else if roster.more {
                         Text("Showing \(roster.people.count) people. Search covers loaded pages.")
@@ -237,7 +236,7 @@ struct GroupMembers: View {
                                 Text(verbatim:member.flag("self") ? "You" : member.text("name"))
                                 Text(member.flag("declined") ? "Declined" : member.flag("creator") ? "Creator" : member.flag("joined") ? "Joined" : "Invited").font(.caption).foregroundStyle(.secondary)
                             }
-                        } icon: { Image(systemName:member.flag("joined") ? "person.fill.checkmark" : "person") }
+                        } icon: { Image(systemName:member.flag("joined") ? "person.fill.checkmark" : "person").shown() }
                     }
                 }
                 if roster.more {
@@ -259,13 +258,12 @@ struct GroupMembers: View {
                 pageError = false
             }
             .onDisappear { revision = UUID() }
-            .navigationTitle(guest ? "Group details" : "Members")
-            .searchable(text:$query,prompt:"Find listed people")
+            .screen("Group members",title:ScreenCover.own(guest ? "Group details" : "Members"))
+            .searchable(text:$query,prompt:"Search")
             .autocorrectionDisabled()
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar { Button(words:"Done") { dismiss() } }
         }
-        .privacySensitive()
         .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
         .onChange(of:core.ready) { _, ready in if !ready { dismiss() } }
     }
@@ -279,28 +277,29 @@ struct GroupInvitation: View {
     @State private var waiting = false
     var body: some View {
         VStack(spacing:12) {
-            Image(systemName:"person.3.fill").font(.largeTitle).foregroundStyle(.tint)
-            Text("Group invitation").font(.headline)
+            Image(systemName:"person.3.fill").shown().font(.largeTitle).foregroundStyle(.tint)
+            Words("Group invitation").font(.headline)
             if core.chat.text("distribution") == "owner" {
                 Text(verbatim:core.chat.text("audience_label")).font(.subheadline.bold())
                 Text(GroupChat.guestNote).font(.callout)
                 Text(GroupChat.originalDeviceOnly).font(.footnote).foregroundStyle(.secondary)
-                Button("Group details") { members = true }
+                Button(words:"Group details") { members = true }
             } else {
-                Text("Everyone must accept before chatting. After setup you can chat directly without the creator online.")
+                Words("Everyone must accept before chatting. After setup you can chat directly without the creator online.")
                     .font(.callout)
                 Text(GroupChat.originalDeviceOnly).font(.footnote).foregroundStyle(.secondary)
-                Button("Review members") { members = true }
+                Button(words:"Review members") { members = true }
             }
             HStack {
-                Button("Decline", role:.destructive) { confirming = true }.buttonStyle(.bordered)
-                Button("Join group") { respond("accept_group") }.buttonStyle(.borderedProminent)
+                Button(words:"Decline", role:.destructive) { confirming = true }.buttonStyle(.bordered)
+                Button(words:"Join group") { respond("accept_group") }.buttonStyle(.borderedProminent)
             }
             .disabled(waiting)
         }
         .multilineTextAlignment(.center).padding().background(.regularMaterial, in:RoundedRectangle(cornerRadius:16))
-        .confirmationDialog("Decline this group invitation?", isPresented:$confirming, titleVisibility:.visible) {
+        .alert("Decline this group invitation?", isPresented:$confirming) {
             Button("Decline", role:.destructive) { respond("decline_group") }
+            Button("Cancel",role:.cancel) {}
         }
         .onChange(of:core.notice) { _,_ in waiting = false }
     }

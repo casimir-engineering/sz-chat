@@ -82,6 +82,7 @@ void ChatWindow::State::meshSettings() {
 	debug->setVisible(initial.contains(u"debug"_q));
 	if (initial.contains(u"debug"_q)) box->addWidget(label(
 		tr("Shows a privacy note in Message info."), u"meta"_q, true));
+	feedbackSettings(box, popup);
 	const auto actions = new QHBoxLayout();
 	actions->addStretch();
 	const auto cancel = button(tr("Cancel"), u"cancelMesh"_q);

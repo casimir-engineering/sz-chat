@@ -14,21 +14,31 @@
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QLineEdit>
+#include <QtWidgets/QListWidget>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QStackedWidget>
 #include <QtNetwork/QNetworkAccessManager>
 
+class QTabBar;
 class ChatCallEngine;
 class ChatCallPanel;
 class QCheckBox;
+class QHBoxLayout;
+class QMenu;
 
 class ChatWindow::State final : public QObject {
 public:
 	State(ChatWindow *window, FriendsClient *client);
+	~State() override { saveDrafts(); }
 	void suspendCallVideo();
 	void endCall();
 	void focusAlerts();
+	void watchChannels();
+	void markChannelRead();
 	void handleAlert(QString token, QString action, QString text);
+
+protected:
+	bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
 	quint64 nextAlert = 0;
@@ -90,6 +100,8 @@ private:
 		QString text;
 		QStringList paths;
 		QString nonce;
+		QJsonObject quote; // The message this answers.
+		QString editing; // The message whose text this replaces.
 		bool sending = false;
 	};
 	using Handler = std::function<void(bool, QJsonObject)>;
@@ -122,33 +134,138 @@ private:
 	void renderChats();
 	void setupPlugins();
 	void refreshApps();
-	void resetPluginThread();
 	void linkApp(QJsonObject app);
-	void chooseFolder();
-	void updateFolderChoices();
+	void chooseFolder(const QString &folder = {}); // A folder’s id, app:<id> or nothing for all chats.
+	void updateTabs();
+	void renderFolders(const QString &query);
+	QJsonObject folder(const QString &id) const;
 	QString sourceApp() const;
 	bool carrier(const QString &peer, bool linkedOnly = true) const;
-	void loadPluginThreads(bool more = false);
-	void renderPluginThreads();
-	void openPlugin(QJsonObject row);
-	void pluginHistory(bool older = false);
-	void sendPluginReply();
-	void markPluginRead();
-	struct PluginState {
-		bool enabled = false;
-		QJsonArray apps, threads, messages;
-		bool more = false, older = false, replyable = false;
-		QString app, thread, target, name, filter;
-		QString listRequest, historyRequest, appsRequest;
-		QTimer refresh, find, inChat;
-		QHash<QString, Draft> drafts;
+	QJsonObject linkedApp(const QString &app) const;
+	// What the person keeps for a chat on this Mac, whatever chat it is.
+	struct {
+		QStringList pins;
+		QSet<QString> muted;
+	} kept;
+	QString keptKey(const char *name) const;
+	void loadKept();
+	void saveKept();
+	bool muted(const QString &ref) const;
+	QJsonObject row(const QString &ref) const;
+	void chatMenu(const QString &ref, QPoint position);
+	void deleteChat(const QString &ref);
+	// What can be done in the open chat.
+	bool can(const char *feature) const;
+	bool linkedChat() const { return id.startsWith(u"app:"_q); }
+	QString openRef() const { return (grouped ? u"group:"_q : QString()) + id; }
+	QString itemKey(const QJsonObject &item) const;
+	QJsonObject itemWith(const QString &key) const;
+	QJsonArray shownItems() const;
+	void buildComposer(QVBoxLayout *chat);
+	bool takeFiles(const QMimeData *data, bool commit);
+	bool addFiles(const QStringList &files);
+	void refreshExtras();
+	void startReply(const QJsonObject &item);
+	void startEdit(const QJsonObject &item);
+	void stopExtras();
+	void pick(const QString &key);
+	void stopPicking();
+	void copyItems(const QStringList &keys);
+	void forward(const QStringList &keys);
+	void removeItems(const QStringList &keys);
+	void recall(const QJsonObject &item, const QJsonObject &offer);
+	void react(const QJsonObject &item, const QString &emoji);
+	void openFile(const QString &path);
+	void saveFile(const QJsonObject &item);
+	void chatMembers();
+	void loadMembers(const QString &chat, int offset, QJsonArray before,
+		std::function<void(QJsonArray, bool)> done);
+	void suggestMembers();
+	void takeSuggestion();
+	struct {
+		QStringList keys;
+		QWidget *bar = nullptr;
+		QLabel *count = nullptr;
+		QPushButton *copy = nullptr, *forward = nullptr, *remove = nullptr;
+	} picked;
+	struct {
+		QWidget *bar = nullptr;
+		QLabel *time = nullptr;
+		QPushButton *start = nullptr;
+		QTimer tick;
+		QElapsedTimer since;
+		QString path;
+		QString chat; // The draft it goes to.
+	} voice;
+	void startVoice();
+	void stopVoice(bool keep);
+	struct {
+		QString chat;
+		QJsonArray list;
+		QListWidget *box = nullptr;
+	} mentions;
+	QWidget *extraBar = nullptr;
+	ChatUi::Elided *extraTitle = nullptr;
+	ChatUi::Elided *extraText = nullptr;
+	QHBoxLayout *attachmentPictures = nullptr;
+	void folderMenu(QMenu *menu, const QString &chat);
+	void changeFolder(const QString &folder, const QString &chat, bool add);
+	QPushButton *feedbackButton();
+	void showFeedbackButtons();
+	void addFeedbackButton(QDialog *popup);
+	void giveFeedback();
+	void feedbackSettings(QVBoxLayout *box, QDialog *popup);
+	QString screenName() const;
+	struct {
+		bool supported = true; // Until the helper says otherwise, so that the first screen has the button.
+		QPointer<QDialog> sheet;
+		QList<QPointer<QPushButton>> buttons;
+	} feedback;
+	void setupChannels();
+	void refreshChannels();
+	void renderChannels(const QString &query);
+	void openChannel(const QString &key, const QString &name);
+	void channelPage(bool older);
+	void showChannel(const QJsonArray &items, bool more);
+	void addChannel(const QString &link, const QString &name);
+	struct {
+		QJsonArray list, items;
+		QString id, request;
+		qint64 revision = -1;
+		bool more = false, loading = false, deeper = false, watched = false;
+		QTimer refresh;
 		QWidget *page = nullptr;
 		QLabel *title = nullptr;
-		QLineEdit *findText = nullptr;
+		ChatUi::Wallpaper *wall = nullptr;
 		QScrollArea *history = nullptr;
 		QVBoxLayout *rows = nullptr;
-		ChatUi::Composer *edit = nullptr;
-		QPushButton *send = nullptr;
+	} channel;
+	QPushButton *scanButton();
+	void scanCode(QByteArray picture = {});
+	void useCodes(const QStringList &codes);
+	void showLink(const QString &address);
+	void connectApp(const QJsonObject &code);
+	void refreshConnections();
+	void renderConnections();
+	void openConnectedApp();
+	struct {
+		bool enabled = false;
+		bool extended = false; // chat.plugins2
+		QJsonArray apps;
+		QJsonArray rows; // The chats of linked apps, apart from people so that only what means to use them does.
+		QJsonArray connections;
+		QSet<QString> connecting;
+		QSet<QString> carriers; // Contacts that belong to a connection.
+		qint64 revision = -1;
+		bool more = false;
+		struct {
+			QString source;
+			QString app;
+			QSet<QString> known;
+			bool ready = false;
+		} awaited;
+		QString appsRequest, connectionsRequest;
+		QTimer refresh, poll;
 	} plugin;
 	void newGroup();
 	void groupInfo();
@@ -157,7 +274,7 @@ private:
 	void showProfile();
 	void meshSettings();
 	void loadFolders();
-	void manageFolders();
+	void manageFolders(const QString &chat = {});
 	void assistant();
 	void buildAssistantPage();
 	void assistantSettings();
@@ -190,6 +307,8 @@ private:
 	void notify(QString message);
 	void clearAccount(bool keepDrafts = false);
 	void dropDrafts();
+	void loadDrafts();
+	void saveDrafts();
 	void stop(QString &subscription);
 	QJsonObject contact(QString id) const;
 	QJsonObject group(QString id) const;
@@ -230,7 +349,8 @@ private:
 	QPushButton *folderButton = nullptr;
 	QPushButton *assistantButton = nullptr;
 	QComboBox *assistantAgentChooser = nullptr;
-	QComboBox *folderFilter = nullptr;
+	QTabBar *appTabs = nullptr;
+	QJsonObject drawnList; // What the list shows, to leave it alone when nothing changed.
 	QLineEdit *search = nullptr;
 	QStackedWidget *sidebar = nullptr;
 	QPushButton *findButton = nullptr;
@@ -295,6 +415,8 @@ private:
 	QString listToken, nearbyToken, groupToken, profileToken, chatToken;
 	QString id, account, draftKey;
 	QString draftAccount;
+	QTimer draftTimer;
+	QByteArray savedDrafts; // As they are on disk.
 	QJsonObject inbox, nearby, groupList, profileData, conversation;
 	QJsonObject folderState;
 	QJsonArray assistantHistory;

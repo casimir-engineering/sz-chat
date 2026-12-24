@@ -104,7 +104,7 @@ void ChatWindow::State::updateDial() {
 	const auto state = engine->state();
 	const auto eligible = online && !id.isEmpty() && (grouped
 		? flag(state, "groups") && canHost(conversation, id)
-		: eligibleCaller(contact(id)) && obj(conversation, "request").isEmpty());
+		: !linkedChat() && eligibleCaller(contact(id)) && obj(conversation, "request").isEmpty());
 	dial->setVisible(eligible && flag(state, "available") && currentCall.isEmpty());
 	dial->setEnabled(!flag(state, "busy") && !waitingForDial);
 }

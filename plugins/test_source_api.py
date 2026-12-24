@@ -101,7 +101,7 @@ class SourceTests(unittest.TestCase):
             self.assertFalse(self.queue.enqueue_reply(item))
 
     def test_empty_and_invalid_app(self):
-        self.queue.poll = lambda poll_id: None
+        self.queue.poll = lambda poll_id, **more: None
         self.assertIsNone(self.api.next_reply())
         for key, name in ((self.key, "another.app"), (os.urandom(32), self.name)):
             client = AppSource(key, name, "Demo", self.http.server_port)
@@ -115,7 +115,7 @@ class SourceTests(unittest.TestCase):
         api = self.client(server)
         cases = [dict(source="wrong"), dict(poll_id="0"*32), dict(extra=True),
                  dict(event_id=None), dict(thread_id="../room"), dict(reply_id="invalid"),
-                 dict(timestamp_ms=True), dict(timestamp_ms=bridge.now()-310000),
+                 dict(timestamp_ms=True), dict(timestamp_ms=bridge.now()-bridge.REPLY_AGE-10000),
                  dict(timestamp_ms=bridge.now()+60000), dict(text=" "), dict(text="a"*3001)]
         for changes in cases:
             with self.subTest(changes=list(changes)):

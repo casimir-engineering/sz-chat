@@ -34,7 +34,8 @@ impl Upload {
         if !self.begin.is_null() && self.path.exists() {
             let expected = roster(&state.store, &self.root)?;
             let targets: HashSet<Key> = self.begin["devices"].as_array()?.iter().map(key).collect::<Option<_>>()?;
-            if expected != targets {
+            let partial = self.begin["partial"] == true;
+            if expected != targets && !(partial && !targets.is_empty() && targets.is_subset(&expected)) {
                 return None;
             }
         }
@@ -77,7 +78,8 @@ impl Mailbox {
             }
             begin
         } else {
-            json!({"type":"mailbox_keys","recipient":hex::encode(root)})
+            // `partial`: a device that never gave a key does not keep the others from getting it (it syncs later).
+            json!({"type":"mailbox_keys","recipient":hex::encode(root),"partial":true})
         };
         self.outgoing = Some(upload);
         Some(req)
@@ -88,19 +90,20 @@ impl Mailbox {
         up.active(state)?;
         let root = up.root;
         let mut expected = roster(&state.store, &root)?;
+        // Only a newer host lets some of the devices be left out: those without a key, or that we do not know yet.
+        let some = reply["partial"] == true;
         let mut keys = Vec::new();
         for pair in reply["keys"].as_array()? {
             let device = key(&pair["device"])?;
-            if !expected.remove(&device) {
-                return None;
-            }
             let cert = STANDARD.decode(pair["key"].as_str()?).ok()?;
-            if !crypto::verify_certificate(&device, &cert) {
+            if expected.contains(&device) && crypto::verify_certificate(&device, &cert) {
+                expected.remove(&device);
+                keys.push((device, cert));
+            } else if !some {
                 return None;
             }
-            keys.push((device, cert));
         }
-        if !expected.is_empty() || keys.is_empty() {
+        if !some && !expected.is_empty() || keys.is_empty() {
             return None;
         }
         let entry = &up.entry;
@@ -136,7 +139,12 @@ impl Mailbox {
         std::thread::Builder::new()
             .name("friends-seal".into())
             .spawn(move || {
-                let result = source.seal(&sender, &root, keys, &path).map(|begin| (begin, temp));
+                let result = source.seal(&sender, &root, keys, &path).map(|mut begin| {
+                    if some {
+                        begin["partial"] = true.into();
+                    }
+                    (begin, temp)
+                });
                 if done.send(result).is_ok() {
                     // One tick of latency per recipient would dominate large fan-outs.
                     let _ = input.send(crate::service::Input::Deferred(Box::new(|s| s.mailbox_step(None))));

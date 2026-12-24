@@ -43,6 +43,16 @@
 //!    default socket's port, whichever is bound first (a network change binds them again). A Mac going around its VPN
 //!    binds its default sockets to the physical interface, which cut it off from its other local networks
 //!    (szfriends-iroh's `subnets.rs`).
+//! 9. **A standby path takes over from a dead one** (noq-proto, `connection/mod.rs`, `quiet`, `scheduling_info`): the
+//!    selector leaves the relay out while a direct path works (ADR 0032), so to noq the relay is a `Backup` path that
+//!    carries nothing. When every selected path has left a probe timeout unanswered, the standby is asked (a PING) and,
+//!    if it still answers 0.4 s later, it carries until a selected path answers again. An idle direct path is never
+//!    judged by the relay's keepalives, and a working one costs the relay nothing. `PathStats::szf_quiet` says so.
+//!    What arrives on a standby path is acknowledged on it too (`szf_answer`): noq sends ACKs only on the paths that
+//!    carry, so with the direct path dead both ends lost each other's answers there until its idle timeout.
+//! 10. **A new connection asks every known address** (`remote_state.rs`, `handle_msg_send_datagram`): iroh sent a new
+//!    connection's first datagrams only to the selected path of the connections it already has to that remote, which
+//!    may be the relay, or a direct path to an app that has since restarted.
 
 use std::{
     net::{IpAddr, SocketAddr},

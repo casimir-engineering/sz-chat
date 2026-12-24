@@ -78,6 +78,14 @@ impl SnapshotBuilder {
                 state = "connecting";
             }
         }
+        if person.linked {
+            if matches!(outbox, OutboxState::Delivered | OutboxState::Failed) {
+                key = format!("linked.status.{state}");
+            } else {
+                state = "sending";
+                key = "message.status.sending".into();
+            }
+        }
         let label = self.strings.text_with(&key, &[("first", &self.first_name_for_person(person))]);
         Some(json!({"state": state, "label": label}))
     }
@@ -172,6 +180,17 @@ impl SnapshotBuilder {
         highlight_item_id: Option<&str>,
         now: f64,
     ) -> Vec<Value> {
+        self.items_from(&|_| person, items, highlight_item_id, now)
+    }
+
+    /// [`Self::items_for_person`] where `from` says whose each item is: a linked group's come from several people.
+    pub(crate) fn items_from<'p>(
+        &self,
+        from: &dyn Fn(&ItemFacts) -> &'p PersonFacts,
+        items: &[ItemFacts],
+        highlight_item_id: Option<&str>,
+        now: f64,
+    ) -> Vec<Value> {
         let s = &self.strings;
         let mut ordered: Vec<&ItemFacts> = items.iter().collect();
         szfriends_wire::order::sort_by(&mut ordered, |a, b| {
@@ -184,6 +203,7 @@ impl SnapshotBuilder {
         let mut previous: Option<f64> = None;
         let mut previous_message: Option<f64> = None;
         for item in ordered {
+            let person = from(item);
             let new_day = previous.is_none_or(|p| !s.is_same_day(item.sent_at, p));
             // The first message under a day separator always shows its time.
             if new_day {

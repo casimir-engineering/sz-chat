@@ -9,7 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,7 +29,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -38,7 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun FriendsScanner(onCancel: () -> Unit, onText: (String) -> Unit) {
+internal fun FriendsScanner(onCancel: () -> Unit, anyCode: Boolean = false, onText: (String) -> Unit) {
+    val wanted = if (anyCode) "QR code or Friends ID" else "unique Friends ID"
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by lifecycle.currentStateFlow.collectAsState()
@@ -68,37 +67,37 @@ internal fun FriendsScanner(onCancel: () -> Unit, onText: (String) -> Unit) {
         val found = if (bitmap == null) null else withContext(Dispatchers.IO) {
             runCatching {
                 val pixels = ScanPixels.image(bitmap)
-                FriendsRecognition(context).use { it.recognize(pixels) }
+                FriendsRecognition(context).use { it.recognize(pixels, anyCode = anyCode) }
             }.getOrNull()
         }
         jpeg = null
         if (found != null) currentResult(found)
         else notice = if (bitmap == null) "Couldn’t open the photo. Try again."
-            else "No unique Friends ID found. Move closer and retake the photo."
+            else "No $wanted found. Move closer and retake the photo."
     }
     LaunchedEffect(selected, resumed) {
         val uri = selected ?: return@LaunchedEffect
         if (!resumed) return@LaunchedEffect
         val found = withContext(Dispatchers.IO) {
-            runCatching { FriendsRecognition(context).use { it.recognize(ScanPixels.picked(context, uri)) } }
+            runCatching { FriendsRecognition(context).use { it.recognize(ScanPixels.picked(context, uri), anyCode = anyCode) } }
         }
         selected = null
         val id = found.getOrNull()
         if (id != null) currentResult(id)
         else notice = if (found.isFailure) "Couldn’t read this image. Try another."
-            else "No unique Friends ID found. Try a closer crop."
+            else "No $wanted found. Try a closer crop."
     }
     val reading = jpeg != null || selected != null
     val active = live && resumed && !reading && photo == null && permitted()
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false, securePolicy = SecureFlagPolicy.SecureOn)) {
-        Column(Modifier.fillMaxSize().background(Color(0xFF101F2C)).safeDrawingPadding().padding(horizontal = 16.dp),
+        Box(Modifier.fillMaxSize().background(Color(0xFF101F2C)).safeDrawingPadding()) { Column(Modifier.fillMaxSize().padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.fillMaxWidth().heightIn(min = 56.dp), contentAlignment = Alignment.Center) {
                 IconButton(onClick = onCancel, modifier = Modifier.align(Alignment.CenterStart)) {
                     Icon(painterResource(R.drawable.msg_arrow_back), "Cancel scan", tint = Color.White)
                 }
-                Text("Scan Friends ID", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                Text(if (anyCode) "Scan QR code" else "Scan Friends ID", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(minOf(maxWidth, maxHeight, 520.dp)).clip(RoundedCornerShape(24.dp))
@@ -119,7 +118,7 @@ internal fun FriendsScanner(onCancel: () -> Unit, onText: (String) -> Unit) {
                                     jpeg = bytes
                                     if (bytes == null) notice = "Couldn’t take the photo. Try again."
                                 }
-                            }) { id ->
+                            }, anyCode) { id ->
                                 if (lifecycle.currentState == Lifecycle.State.RESUMED) {
                                     live = false
                                     if (id != null) currentResult(id)
@@ -156,7 +155,7 @@ internal fun FriendsScanner(onCancel: () -> Unit, onText: (String) -> Unit) {
             Text(notice ?: when {
                 capturing -> "Taking photo…"
                 reading -> "Reading on this device…"
-                active -> "Center the QR code or line up the ID in the box. If it won’t scan, take a photo."
+                active -> "Center the QR code or line up ${if (anyCode) "a printed Friends ID" else "the ID"} in the box. If it won’t scan, take a photo."
                 else -> "Scan a QR code or a printed ID on this device."
             }, Modifier.padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 textAlign = TextAlign.Center, color = Color.White, fontSize = 15.sp)
@@ -171,7 +170,7 @@ internal fun FriendsScanner(onCancel: () -> Unit, onText: (String) -> Unit) {
                         if (!capturing) notice = "Camera is starting. Try again."
                     }
                 }, enabled = !reading && !capturing && (photo != null || shutter != null),
-                    modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth().heightIn(min = 56.dp),
+                    modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth().keepClear().heightIn(min = 56.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8BDCFF),
                         contentColor = Color(0xFF0B2030))) {
                     Text(if (photo != null) "Retake" else "Take photo", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -188,6 +187,8 @@ internal fun FriendsScanner(onCancel: () -> Unit, onText: (String) -> Unit) {
                 Text("Choose image", Modifier.padding(start = 8.dp), color = Color.White)
             }
             Spacer(Modifier.height(12.dp))
+        }
+            FeedbackEdge("Scanner")
         }
     }
 }

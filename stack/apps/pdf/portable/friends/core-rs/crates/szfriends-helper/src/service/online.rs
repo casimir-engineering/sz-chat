@@ -440,6 +440,7 @@ impl State {
     /// something on its way to us and no session on a route better than a direct Internet connection, telling it
     /// first which routes outside it carry a session now.
     pub(crate) fn reach_online(&mut self) {
+        self.last_known_soon();
         if self.online.is_none() {
             return;
         }
@@ -447,10 +448,14 @@ impl State {
         let carrying = self
             .sessions
             .map
-            .values()
-            .filter(|s| s.meta.live && !s.meta.superseded && s.channel.is_established() && !s.channel.is_closed());
-        for session in carrying {
+            .iter()
+            .filter(|(_, s)| s.meta.live && !s.meta.superseded && s.channel.is_established() && !s.channel.is_closed());
+        for (id, session) in carrying {
             let mut route = session.channel.initiator_route();
+            // A file moves and Bluetooth is all there is: the relay may carry beside it (ADR 0032).
+            if route == RouteMethod::Bluetooth && self.heavy_on(*id) {
+                continue;
+            }
             let ours = matches!(route, RouteMethod::Internet | RouteMethod::Relay);
             // Every route at once (bit 11): a nearby route stands beside a direct Internet connection, never in its
             // place, so the driver hears it as one that works but ranks after the Internet: its attempt is neither

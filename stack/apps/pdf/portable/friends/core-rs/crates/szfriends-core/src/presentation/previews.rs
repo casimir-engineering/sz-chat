@@ -68,6 +68,9 @@ impl SnapshotBuilder {
 
     /// Only kinds with a catalog entry are shown.
     pub(crate) fn event_text(&self, item: &ItemFacts, person: &PersonFacts) -> Option<String> {
+        if item.event_kind.as_deref() == Some(super::linked::NOTICE) {
+            return item.text.clone();
+        }
         let key = format!("event.{}", item.event_kind.as_deref().unwrap_or(""));
         if !self.strings.has(&key) {
             return None;

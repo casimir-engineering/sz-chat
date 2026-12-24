@@ -9,7 +9,7 @@ crate-type = ["staticlib"]
 
 [features]
 default = ["online"]
-online = ["szfriends-helper/online"]
+online = ["szfriends-helper/online", "szfriends-helper/feedback"]
 
 [dependencies]
 base64 = "0.22"
@@ -25,6 +25,8 @@ szfriends-helper = { path = "../../../stack/apps/pdf/portable/friends/core-rs/cr
 [patch.crates-io]
 iroh = { path = "../../../stack/apps/pdf/portable/friends/core-rs/vendor/iroh" }
 noq-proto = { path = "../../../stack/apps/pdf/portable/friends/core-rs/vendor/noq-proto" }
+# iOS reads its nameservers through public calls: vendor/n0-dns-resolver/PATCHES.md.
+n0-dns-resolver = { path = "vendor/n0-dns-resolver" }
 
 [profile.dev]
 debug = 0

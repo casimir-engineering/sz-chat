@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import app.shenzhen.friends.embed.SZFriends
-import app.shenzhen.friends.plugin.FriendsAvatar
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -298,7 +297,7 @@ private fun ContactConfirmation(action: JSONObject, title: String, cancel: () ->
 }
 
 @Composable
-private fun ContactSection(content: @Composable ColumnScope.() -> Unit) {
+internal fun ContactSection(content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest) {
         Column(content = content)
@@ -306,7 +305,7 @@ private fun ContactSection(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun ContactRow(
+internal fun ContactRow(
     title: String,
     subtitle: String? = null,
     tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
@@ -416,7 +415,7 @@ internal fun SharedFilesScreen(
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             val files = draft?.files
             when {
-                files == null -> if (error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                files == null || inbox == null -> if (error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 files.isEmpty() -> Text("No shared files are available.")
                 else -> {
                     Text(files.joinToString("\n") { it.name }, color = MaterialTheme.colorScheme.onSurfaceVariant)

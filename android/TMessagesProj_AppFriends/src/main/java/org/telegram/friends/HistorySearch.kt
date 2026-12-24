@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -180,7 +179,7 @@ internal fun rememberHistorySearch(
 }
 
 @Composable
-internal fun SearchHeader(search: HistorySearch, content: @Composable () -> Unit) {
+internal fun SearchHeader(search: HistorySearch, label: String? = null, content: @Composable () -> Unit) {
     val ease = remember { Easing { CubicBezierInterpolator.EASE_OUT.getInterpolation(it) } }
     AnimatedContent(search.visible, transitionSpec = {
         (fadeIn(tween(155, easing = ease)) togetherWith fadeOut(tween(100))).using(null)
@@ -188,14 +187,14 @@ internal fun SearchHeader(search: HistorySearch, content: @Composable () -> Unit
         if (!active) content() else Column {
             val focus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
-            Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 6.dp),
+            Row(Modifier.fillMaxWidth().keepClear().height(60.dp).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 TelegramButton(R.drawable.msg_arrow_back, "Close search") {
                     keyboard?.hide()
                     search.edit(null)
                 }
                 val colors = MaterialTheme.colorScheme
-                val hint = if (search.scope.global) "Search chats and messages" else "Search messages"
+                val hint = label ?: if (search.scope.global) "Search chats and messages" else "Search messages"
                 BasicTextField(search.input.orEmpty(), search::edit, Modifier.weight(1f).focusRequester(focus),
                     singleLine = true, textStyle = LocalTextStyle.current.copy(fontSize = 18.sp, color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),
@@ -212,6 +211,7 @@ internal fun SearchHeader(search: HistorySearch, content: @Composable () -> Unit
                     focus.requestFocus()
                     keyboard?.show()
                 }
+                ScanButton()
             }
             HorizontalDivider(thickness = .5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             LaunchedEffect(focus) { focus.requestFocus() }
@@ -226,7 +226,7 @@ internal fun SearchControls(search: HistorySearch) {
     val keyboard = LocalSoftwareKeyboardController.current
     val count = search.hits.size
     val at = search.index
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp),
+    Row(Modifier.fillMaxWidth().keepClear().heightIn(min = 48.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         TelegramButton(R.drawable.msg_go_up, "Older match", enabled = at + 1 < count || search.page.more && !search.loading) {
             keyboard?.hide()
@@ -238,7 +238,7 @@ internal fun SearchControls(search: HistorySearch) {
         }
         if (search.failed) TextButton({ search.more() }, Modifier.weight(1f)) { Text("Retry") }
         else Text(when {
-            count > 0 -> "${at + 1} of $count" + if (search.page.more || (!search.extended && count == 50)) "+" else ""
+            count > 0 -> ("${at + 1} of $count" + if (search.page.more || (!search.extended && count == 50)) "+" else "").asLabel()
             search.loading -> "Searching…"
             search.input.isNullOrBlank() -> ""
             else -> "No results"
@@ -262,7 +262,7 @@ internal fun SearchList(search: HistorySearch) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(hit.string("sender_label"), Modifier.weight(1f), color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(hit.string("time_label"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                        Text(hit.string("time_label").asLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     }
                     val color = MaterialTheme.colorScheme.primary
                     Text(buildAnnotatedString {

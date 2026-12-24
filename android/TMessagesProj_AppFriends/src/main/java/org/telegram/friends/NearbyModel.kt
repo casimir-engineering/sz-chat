@@ -13,6 +13,8 @@ internal data class NearbyPerson(
     val found: JSONObject?,
     val offers: Set<String>,
     val unconfirmed: Boolean = false,
+    // Someone who asks through a linked app.
+    val app: JSONObject? = null,
 ) {
     val key get() = (if (state == NearbyState.Invite) "public/" else "conversation/") + id
     val request get() = state == NearbyState.Incoming || state == NearbyState.Pending
@@ -41,7 +43,11 @@ private fun JSONObject.safeOffer() = isNull("arm") && isNull("confirm") && !optB
 internal fun incomingRequest(row: JSONObject) = !row.optBoolean("blocked") &&
     row.optJSONObject("waiting")?.string("kind") == "request" &&
     row.string("request_direction") in setOf("", "incoming") &&
-    row.entries("actions").any { it.string("action") in setOf("accept_request", "decline_request") && it.safeOffer() }
+    // An app takes a moment to answer. Its request stays in place meanwhile.
+    (isAppRequest(row.string("conversation_id")) ||
+        row.entries("actions").any { it.string("action") in setOf("accept_request", "decline_request") && it.safeOffer() })
+
+internal fun isAppRequest(id: String) = id.startsWith("request:")
 
 // A public discovery handle expires. It must never be looked up by display name,
 // or used as a conversation ID. Requests outlive discovery on the list stream.
@@ -51,7 +57,7 @@ internal fun nearbyPeople(inbox: JSONObject?, nearby: JSONObject?, answered: Set
     val linked = discovered.filter { it.string("conversation_id").isNotBlank() }.associateBy { it.string("conversation_id") }
     val result = mutableListOf<NearbyPerson>()
     for ((id, row) in contacts) {
-        if (id == "you" || row.string("kind") in setOf("you", "group") || row.optBoolean("blocked")) continue
+        if (id == "you" || isAppRef(id) || row.string("kind") in setOf("you", "group") || row.optBoolean("blocked")) continue
         val nearbyRow = linked[id]
         val incoming = incomingRequest(row)
         val pending = row.string("request_direction") == "outgoing" && row.isNull("waiting") && row.string("drop_label").isBlank()
@@ -76,7 +82,8 @@ internal fun nearbyPeople(inbox: JSONObject?, nearby: JSONObject?, answered: Set
             else -> nearbyRow?.string("status_label").orEmpty()
         }
         result += NearbyPerson(id, row.string("title"), subtitle, state, row.optJSONObject("avatar"),
-            nearbyRow?.optJSONObject("found"), offers, row.optBoolean("unconfirmed_answer"))
+            nearbyRow?.optJSONObject("found"), offers, row.optBoolean("unconfirmed_answer"),
+            row.optJSONObject("app").takeIf { isAppRequest(id) })
     }
     for (person in discovered) {
         val handle = person.string("nearby_id")

@@ -15,6 +15,8 @@ internal interface NearbySession {
     fun retry()
     suspend fun act(person: NearbyPerson?, command: String, target: String)
     suspend fun requestCard(person: NearbyPerson, update: (JSONObject) -> Unit)
+    /** The view of a request that came through a linked app. */
+    suspend fun appRequest(id: String, update: (JSONObject) -> Unit) {}
 }
 
 private class NearbyFeed(private val account: String) : NearbySession {
@@ -60,6 +62,11 @@ private class NearbyFeed(private val account: String) : NearbySession {
         }
     }
 
+    override suspend fun appRequest(id: String, update: (JSONObject) -> Unit) {
+        check(current() && isAppRequest(id))
+        watchChat(id, null) { _, view -> if (current()) update(view) }
+    }
+
     suspend fun observe() {
         failure = false
         try {
@@ -99,10 +106,10 @@ private class NearbyFeed(private val account: String) : NearbySession {
 }
 
 @Composable
-internal fun Nearby(inbox: JSONObject?, open: (String) -> Unit) {
+internal fun Nearby(inbox: JSONObject?, top: @Composable () -> Unit, open: (String) -> Unit) {
     val account = inbox?.optJSONObject("footer")?.string("friends_id").orEmpty()
     if (account.isBlank() || inbox?.string("state") == "device_removed") {
-        androidx.compose.material3.Text("Nearby unavailable")
+        top()
         return
     }
     val lifecycle = LocalLifecycleOwner.current
@@ -111,7 +118,7 @@ internal fun Nearby(inbox: JSONObject?, open: (String) -> Unit) {
         LaunchedEffect(lifecycle, feed.revision) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { feed.observe() }
         }
-        NearbyContent(requireNotNull(inbox), feed) { id ->
+        NearbyContent(requireNotNull(inbox), feed, open, top) { id ->
             if (FriendsHost.ready.value && FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") == account &&
                 dialogs(FriendsHost.list.value, null).any { it.string("conversation_id") == id &&
                     !it.optBoolean("blocked") && it.string("drop_label").isNotBlank() }) open(id)

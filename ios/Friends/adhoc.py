@@ -19,6 +19,7 @@ from device import APP, EXT, ROOT
 
 OUT = ROOT / "DerivedData" / "AdHoc"
 PACKAGE = "SZChat-adhoc.ipa"
+HOTSPOT = "com.apple.developer.networking.HotspotConfiguration"
 
 
 class Refused(Exception):
@@ -102,6 +103,11 @@ def available_profiles():
                 yield profile
 
 
+def hotspot(profile, push):
+    """Joining a friend's hotspot is signed in next to push, whenever the profile allows it."""
+    return bool(push) and profile["Entitlements"].get(HOTSPOT) is True
+
+
 def pattern(profile):
     return profile["Entitlements"]["application-identifier"].partition(".")[2]
 
@@ -126,7 +132,7 @@ def select_profiles(profiles, broadcast="auto", push="auto"):
         if not extensions and broadcast == "on":
             continue
         ext = max(extensions, default=None, key=lambda p: p["ExpirationDate"])
-        rank = (bool(ext), wake, app["ExpirationDate"], app["UUID"])
+        rank = (bool(ext), wake, hotspot(app, wake), app["ExpirationDate"], app["UUID"])
         candidates.append((rank, app, ext, "production" if wake else None))
     require(candidates, "No compatible local manual iOS ad hoc profiles for the requested capabilities.")
     return max(candidates, key=lambda row: row[0])[1:]
@@ -161,7 +167,8 @@ def verify_bundle(bundle, profile, identifier, broadcast, push, certdir):
             == profile["ApplicationIdentifierPrefix"][0] + "." + identifier
             and ent["com.apple.developer.team-identifier"] == profile["TeamIdentifier"][0]
             and ent.get("get-task-allow", False) is False and ent.get("aps-environment") == push
-            and set(ent.get(GROUPS, [])) == ({GROUP} if broadcast else set()),
+            and set(ent.get(GROUPS, [])) == ({GROUP} if broadcast else set())
+            and ent.get(HOTSPOT, False) is (identifier == APP and hotspot(profile, push)),
             "Unexpected distribution entitlements.")
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == identifier and re.fullmatch("[1-9][0-9]*", info["CFBundleVersion"]),
@@ -190,12 +197,13 @@ def package(work, profile, extension, push, access):
     app = work / "DerivedData/Build/Products/Release-iphoneos/SZMessenger.app"
     broadcast = extension is not None
     output("codesign", "--verify", "--deep", "--strict", "-R",
-           "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.4] exists", str(app))
+           "=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.4] exists", str(app))
     info, signer = verify_bundle(app, profile, APP, broadcast, push, work)
     modes = {"audio", "fetch"} | ({"voip", "remote-notification"} if push else set())
     require((app / "friends-id-words-v1.txt").is_file() and info["SZAdHocAccess"] == access
             and info.get("SZPushEnvironment") == push and set(info["UIBackgroundModes"]) == modes
-            and info["BGTaskSchedulerPermittedIdentifiers"] == [APP + ".update"],
+            and info["BGTaskSchedulerPermittedIdentifiers"] == [APP + ".update"]
+            and "szchat" in [s for t in info.get("CFBundleURLTypes", []) for s in t["CFBundleURLSchemes"]],
             "Unexpected packaged resources or update settings.")
     plugin = app / "PlugIns" / "ScreenBroadcast.appex"
     require(list(plugin.parent.glob("*")) == ([plugin] if broadcast else []), "Unexpected app extensions.")
@@ -219,6 +227,9 @@ def build(profile, extension, push, access):
                        cwd=ROOT / "Bridge", env=env, check=True)
         subprocess.run([sys.executable, "-B", "prepare.py"], cwd=work, check=True)
         generate(bool(extension), push, profile, extension, adhoc_access=access, root=work)
+        if hotspot(profile, push):
+            path = work / "DerivedData/CallCapabilities.entitlements"
+            path.write_bytes(plistlib.dumps(dict(plistlib.loads(path.read_bytes()), **{HOTSPOT: True})))
         # A private workspace and captured build output keep profile and access data off the console.
         subprocess.run(["xcodebuild", "-quiet", "-project", "SZMessenger.xcodeproj", "-scheme", "SZMessenger",
                         "-configuration", "Release", "-derivedDataPath", str(work / "DerivedData"),
@@ -245,7 +256,8 @@ def main():
         devices.intersection_update(extension["ProvisionedDevices"])
         expiry = min(expiry, extension["ExpirationDate"])
     print("Manual ad hoc profile valid through", expiry.date(), "for", len(devices), "registered devices")
-    print("Screen sharing:", "entire screen and app" if extension else "app only", "APNs:", push or "off")
+    print("Screen sharing:", "entire screen and app" if extension else "app only", "APNs:", push or "off",
+          "Joining hotspots:", "on" if hotspot(app, push) else "off")
     if not args.check:
         build(app, extension, push, access)
 

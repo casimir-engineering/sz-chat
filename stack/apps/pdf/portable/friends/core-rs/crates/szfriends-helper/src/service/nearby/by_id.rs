@@ -20,6 +20,7 @@ use szfriends_core::store::requests::event;
 use szfriends_core::store::{devices, unix_now, Person, Relation};
 use szfriends_core::wire::{tag, CloseReason, Frame, FrameType};
 
+use crate::nearby::quic;
 use crate::service::State;
 
 /// What an Add by ID answer's attestation says (`SZFriendsAnswerAttestation`).
@@ -98,10 +99,25 @@ impl State {
             return;
         }
         let h = session.channel.handshake_hash().copied();
+        let from = session.meta.iroh_peer.map(|id| (id, session.meta.iroh_path.as_ref().and_then(|path| (path.0)())));
         self.send_on(id, &Frame::new(FrameType::Received));
         self.close_after(id, BY_ID_REPLY_LINGER_SECONDS);
         if let Some(h) = h {
             self.received_request_by_id(frame, &h);
+            if let Some((peer, address)) = from {
+                self.know_who_asked(frame, &h, peer, address);
+            }
+        }
+    }
+
+    /// The request came over iroh: if it was kept, its answer can go back the same way.
+    fn know_who_asked(&mut self, frame: &Frame, h: &[u8], id: [u8; 32], address: Option<std::net::SocketAddr>) {
+        let token = frame.get(tag::TOKEN).and_then(|t| <[u8; 16]>::try_from(t).ok());
+        let Some((device, token)) = request_by_id::verify_frame(frame, h).zip(token) else { return };
+        let people = self.store.people_by_latest_interaction().unwrap_or_default();
+        if let Some(person) = people.into_iter().find(|p| p.callback_token == Some(token)) {
+            let addr = quic::PeerAddr { id, direct: address.into_iter().collect(), relay: quic::relay() };
+            self.know_requester(device, &person.conversation_id, addr);
         }
     }
 

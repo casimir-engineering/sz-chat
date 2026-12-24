@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -30,24 +31,43 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 
+// What the library says about a message without naming anyone. Its other labels can hold a name.
+private val interfaceWords = setOf("Sending…", "Sent", "Not sent", "Delivered", "Cancelled", "Not delivered", "Accept", "Decline", "Try again",
+    "Open", "Share…", "Locate", "Download", "Download here", "Get again")
+
+private fun String.asKnownLabel() = if (this in interfaceWords) asLabel() else this
+
 @Composable
-internal fun QuotedText(text: String, limit: Int = 4) {
+internal fun QuotedText(text: String, limit: Int = 4, sender: String = "", open: (() -> Unit)? = null) {
     val color = LocalContentColor.current
-    Row(Modifier.height(IntrinsicSize.Min).background(color.copy(alpha = .09f), RoundedCornerShape(6.dp)),
+    Row(Modifier.height(IntrinsicSize.Min).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = .09f))
+        .then(if (open == null) Modifier else Modifier.clickable(onClickLabel = "Show this message", onClick = open)),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(color.copy(alpha = .8f), CircleShape))
-        Text(text, Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 14.sp,
-            lineHeight = 18.sp, maxLines = limit, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+            if (sender.isNotBlank()) Text(sender, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text, fontSize = 14.sp, lineHeight = 18.sp, maxLines = limit, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
+private fun lengthLabel(ms: Long) = String.format(java.util.Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60)
+
 @Composable
-private fun FileContent(item: JSONObject) {
-    Text(item.optJSONObject("file")?.string("name").orEmpty(), fontWeight = FontWeight.SemiBold,
+private fun FileContent(item: JSONObject, pictured: Boolean) {
+    // Under its picture, a photo that is here says nothing more.
+    val name = mediaName(item)
+    val here = item.string("state") in setOf("received", "delivered")
+    if (!pictured) Text(name.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, fontWeight = FontWeight.SemiBold,
         fontSize = LocalAppearance.current.textSize.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-    listOf("meta_label", "status_label").forEach { key ->
+    if (item.string("media") == "voice" && item.optLong("duration_ms") > 0)
+        Text(lengthLabel(item.optLong("duration_ms")).asLabel(), fontSize = 13.sp)
+    for (key in listOf("meta_label", "status_label")) {
         val line = item.string(key)
-        if (line.isNotBlank()) Text(line, fontSize = 13.sp)
+        if (line.isBlank() || key == "meta_label" && (pictured || name.isNotEmpty()) ||
+            key == "status_label" && here && (pictured || name.isNotEmpty())) continue
+        Text(line, fontSize = 13.sp)
     }
     item.optJSONObject("progress")?.let { progress ->
         if (progress.optBoolean("determinate")) {
@@ -64,31 +84,40 @@ internal fun MessageBubble(
     live: Boolean,
     canReply: Boolean,
     onReply: (String) -> Unit,
-    onForward: (String) -> Unit,
+    onForward: (Forwarded) -> Unit,
     onAction: (JSONObject) -> Unit,
     modifier: Modifier = Modifier,
     onInfo: (() -> Unit)? = null,
+    onQuote: ((String) -> Unit)? = null,
+    onReact: ((String) -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
 ) {
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
     val colors = MaterialTheme.colorScheme
     if (!file && item.string("kind") != "message") {
-        Text(item.string("label").ifBlank { item.string("text") }, modifier.fillMaxWidth().padding(8.dp),
+        val label = item.string("label")
+        Text((if (item.string("kind") == "day") label.asLabel() else label).ifBlank { item.string("text") }, modifier.fillMaxWidth().padding(8.dp),
             textAlign = TextAlign.Center, fontSize = 13.sp, color = colors.onSurfaceVariant)
         return
     }
     val messageSize = LocalAppearance.current.textSize
-    val status = item.optJSONObject("status")?.string("label").orEmpty()
-    val detail = listOf(status, item.string("time_label")).filter { it.isNotBlank() }.joinToString("  ")
+    val picture = remember(item) { messagePicture(item) }
+    // A sent photo or voice note says so beside its time, like a sent text.
+    val sent = if (outgoing && file && item.string("state") == "delivered" && (picture != null || mediaName(item).isNotEmpty()))
+        item.string("status_label") else ""
+    val status = item.optJSONObject("status")?.string("label").orEmpty().ifBlank { sent }
+    val detail = listOf(if (item.optBoolean("edited")) "Edited" else "", status, item.string("time_label")).filter { it.isNotBlank() }.joinToString("  ")
+        .let { if (status.isBlank() || status in interfaceWords) it.asLabel() else it }
     val highlight = if (item.optBoolean("highlighted")) Modifier.background(colors.primary.copy(alpha = .15f)) else Modifier
     val quote = remember(item) { splitReply(item.string("text")) }
     val excerpt = remember(item) { replyExcerpt(item) }
-    val forward = forwardText(item).takeIf { live }
+    val forward = forwarded(item).takeIf { live }
     val replyAction: (() -> Unit)? = if (canReply && excerpt.isNotBlank()) ({ onReply(excerpt) }) else null
     val forwardAction: (() -> Unit)? = forward?.let { { onForward(it) } }
     val actions = item.entries("actions")
     val choices = supportedActions(item).size + transferOptions(item).size
-    val hasMenu = onInfo != null || replyAction != null || forwardAction != null || choices > 0
+    val hasMenu = copyText(item).isNotBlank() || onDelete != null || onReact != null || onInfo != null || replyAction != null || forwardAction != null || choices > 0
     var menu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val currentReply by rememberUpdatedState(replyAction)
@@ -113,6 +142,14 @@ internal fun MessageBubble(
             },
         )
     }
+    val quoted = item.optJSONObject("quote")
+    val answered = quoted?.string("item_id").orEmpty()
+    val pictured = picture != null
+    val words = if (file) item.string("caption") else quote?.body ?: item.string("text")
+    val links = remember(words) { messageLinks(words) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val opening = actions.firstOrNull { canRunInline(it) && it.string("action") in setOf("open", "open_file", "accept_offer") }
+    val reactions = item.entries("reactions")
     Box(modifier.fillMaxWidth().then(highlight).then(gesture),
         contentAlignment = if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
         if (offset > 0) {
@@ -130,7 +167,7 @@ internal fun MessageBubble(
                             onInfo?.let { CustomAccessibilityAction("Info") { it(); true } },
                             replyAction?.let { CustomAccessibilityAction("Reply") { it(); true } },
                             forwardAction?.let { CustomAccessibilityAction("Forward") { it(); true } },
-                        )
+                        ) + links.map { CustomAccessibilityAction("Open ${it.address}") { openLink(context, it.address); true } }
                     }
                     .combinedClickable(enabled = hasMenu, onClickLabel = "Message options",
                         onLongClickLabel = "Message options", onLongClick = { menu = true },
@@ -140,42 +177,60 @@ internal fun MessageBubble(
                         Text(name, fontWeight = FontWeight.SemiBold, color = colors.primary, fontSize = 14.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (file) FileContent(item)
-                    else {
-                        if (quote != null) QuotedText(quote.quote)
-                        val body = quote?.body ?: item.string("text")
-                        if (body.isNotEmpty()) {
-                            if (quote != null) Spacer(Modifier.height(5.dp))
-                            Text(body, fontSize = messageSize.sp, lineHeight = (messageSize + 5).sp)
+                    if (quoted != null || quote != null) QuotedText(
+                        quoted?.string("text").orEmpty().ifBlank { quote?.quote.orEmpty() }, sender = quoted?.string("sender").orEmpty(),
+                        open = if (answered.isEmpty() || onQuote == null) null else ({ onQuote(answered) }))
+                    if (file) {
+                        if (picture != null) PictureContent(item, picture, opening?.let { { onAction(it) } }) { menu = hasMenu }
+                        FileContent(item, pictured)
+                        if (words.isNotBlank()) MessageWords(words, links, messageSize, outgoing) { menu = hasMenu }
+                    } else {
+                        if (words.isNotEmpty()) {
+                            if (quoted != null || quote != null) Spacer(Modifier.height(5.dp))
+                            MessageWords(words, links, messageSize, outgoing) { menu = hasMenu }
                         }
                     }
                     // Keep the main task visible. Destructive choices stay in
                     // the menu and go through the same confirmation logic.
-                    val primary = actions.filter(::canRunInline)
+                    val primary = actions.filter { canRunInline(it) &&
+                        !(pictured && it.string("action") in setOf("open", "open_file")) }
                     if (primary.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             primary.forEach { entry ->
-                                Text(entry.string("label"), fontWeight = FontWeight.SemiBold,
+                                Text(entry.string("label").asKnownLabel(), fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.clickable { onAction(entry) }.padding(vertical = 9.dp))
                             }
                             if (primary.any { it.string("action") == "accept_offer" }) {
                                 supportedActions(item).firstOrNull { it.string("action") == "decline_offer" }?.let { entry ->
-                                    Text(entry.string("label"), modifier = Modifier.clickable { onAction(entry) }.padding(vertical = 9.dp))
+                                    Text(entry.string("label").asKnownLabel(), modifier = Modifier.clickable { onAction(entry) }.padding(vertical = 9.dp))
                                 }
                             }
+                        }
+                    }
+                    if (reactions.isNotEmpty()) FlowRow(Modifier.padding(top = 5.dp, bottom = 3.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(5.dp)) {
+                        for (reaction in reactions) {
+                            val mine = reaction.optBoolean("mine")
+                            val emoji = reaction.string("emoji")
+                            Text(if (reaction.optInt("count") > 1) "$emoji ${reaction.optInt("count")}" else emoji, Modifier
+                                .clip(CircleShape).background(if (mine) colors.primary.copy(alpha = .28f)
+                                    else LocalContentColor.current.copy(alpha = .1f))
+                                .then(if (onReact == null) Modifier else Modifier.clickable { onReact(if (mine) "" else emoji) })
+                                .padding(horizontal = 9.dp, vertical = 3.dp), fontSize = 14.sp)
                         }
                     }
                     Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                         if (detail.isNotBlank()) Text(detail, Modifier.weight(1f, fill = false), fontSize = 12.sp,
                             color = LocalContentColor.current.copy(alpha = .82f))
-                        if (choices > primary.size) {
+                        // What every sent message can do needs no sign. A long press shows it.
+                        if (supportedActions(item).count { it.string("action") !in setOf("recall_message", "edit_message") } +
+                            transferOptions(item).size > primary.size && !pictured) {
                             Icon(painterResource(R.drawable.ic_ab_other), if (file) "File options" else "Message options",
                                 Modifier.padding(start = 4.dp).size(22.dp))
                         }
                     }
                 }
             }
-            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo)
+            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete)
         }
     }
 }

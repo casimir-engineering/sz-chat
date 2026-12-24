@@ -130,6 +130,14 @@ impl SnapshotBuilder {
         }
         let mut actions = Vec::new();
         match item.state() {
+            TransferState::WaitingForYou if person.linked => {
+                actions.push(Value::Object(self.action("accept_offer", s.text("linked.transfer.get"), "primary")));
+            }
+            TransferState::Failed if person.linked && !item.outgoing => {
+                if item.failure_reason.as_deref() != Some("gone") {
+                    actions.push(Value::Object(self.action("accept_offer", s.text("action.try_again"), "link")));
+                }
+            }
             TransferState::WaitingForYou => {
                 actions.push(Value::Object(self.action("accept_offer", s.text("action.accept"), "primary")));
                 actions.push(Value::Object(self.action("decline_offer", s.text("action.decline"), "secondary")));
@@ -175,7 +183,8 @@ impl SnapshotBuilder {
 
     /// PROTOCOL.md transfer thumbnail: the PNG views load in place of the type icon, or null.
     fn thumbnail(&self, item: &ItemFacts) -> Value {
-        match non_empty(item.thumbnail_path.as_deref()) {
+        // An empty path keeps a photo's place while its picture is on the way.
+        match item.thumbnail_path.as_deref() {
             Some(path) if item.thumbnail_width > 0 && item.thumbnail_height > 0 => json!({
                 "path": path,
                 "width": item.thumbnail_width,
@@ -278,6 +287,17 @@ impl SnapshotBuilder {
         }
         let status = match item.mailbox_label {
             Some(label) if state == TransferState::Queued => s.text(label),
+            _ if person.linked => match state {
+                TransferState::WaitingForYou => String::new(),
+                TransferState::Queued | TransferState::Offered => s.text("message.status.sending"),
+                TransferState::Delivered => s.text("linked.status.delivered"),
+                TransferState::Failed if item.outgoing => s.text("linked.status.failed"),
+                TransferState::Failed if item.failure_reason.as_deref() == Some("gone") => {
+                    s.text("linked.transfer.gone")
+                }
+                TransferState::Failed => s.text("linked.transfer.failed"),
+                _ => s.text_with(&status_key, &values),
+            },
             _ => s.text_with(&status_key, &values),
         };
         let status_spoken = without_final_period(&status); // the spoken templates end the sentence themselves
@@ -300,8 +320,17 @@ impl SnapshotBuilder {
             said.retain(|(k, _)| *k != "size");
             said.push(("size", said_size));
         }
-        let spoken = s.text_with(&spoken_key, &said);
+        // A linked app's file was sent already, and an own one is downloaded like anybody's.
+        let there = matches!(state, TransferState::WaitingForYou | TransferState::Receiving | TransferState::Received);
+        let spoken = match (person.linked && there, item.outgoing) {
+            (true, true) => format!("{name}, {kind_label}"),
+            (true, false) => format!("{sender}: {name}, {kind_label}"),
+            _ => s.text_with(&spoken_key, &said),
+        };
         let mut meta = s.text_with("transfer.meta", &[("kind", &kind_label), ("size", &size)]);
+        if person.linked && item.file_size == 0 {
+            meta.clone_from(&kind_label); // its app does not know the size
+        }
         if automatic {
             meta = s.text_with("preview.with_status", &[("text", &meta), ("status", &s.text("transfer.auto"))]);
         }
@@ -330,7 +359,7 @@ impl SnapshotBuilder {
             json!({
                 "name": name,
                 "kind_label": kind_label,
-                "size_label": size,
+                "size_label": if person.linked && item.file_size == 0 { String::new() } else { size.clone() },
                 "size_bytes": item.file_size,
                 "path": here,
                 "type_identifier": non_empty(item.file_type_identifier.as_deref()),

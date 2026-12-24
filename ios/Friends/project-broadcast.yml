@@ -12,6 +12,8 @@ targets:
     platform: iOS
     sources:
       - Broadcast/SampleHandler.swift
+      - path: Broadcast/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - Sources/BroadcastWire.swift
       - Sources/VideoFrames.swift
       - Sources/VideoTuning.swift
@@ -34,5 +36,4 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.broadcast-services-upload
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
-          NSExtensionAttributes:
-            RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer

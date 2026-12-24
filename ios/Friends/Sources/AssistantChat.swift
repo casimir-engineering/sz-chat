@@ -28,23 +28,24 @@ struct AssistantChat: View {
         transcript
             .background(Wallpaper(chat:true).ignoresSafeArea())
             .safeAreaInset(edge:.bottom) { composer }
-            .navigationTitle(session.active?.name ?? "Assistant").navigationBarTitleDisplayMode(.inline)
+            .screen("Assistant",title:session.active?.name ?? "Assistant").navigationBarTitleDisplayMode(.inline)
+            .scanButton()
             .toolbar {
                 ToolbarItem(placement:.principal) {
                     Button { choosing = true } label: {
                         HStack(spacing:5) {
-                            Text(verbatim:session.active?.name ?? "Assistant").font(.headline).lineLimit(1)
-                            Image(systemName:"chevron.down").font(.caption.bold())
+                            Text(verbatim:session.active?.name ?? "Assistant").font(.headline).lineLimit(1).modifier(FeedbackCover())
+                            Image(systemName:"chevron.down").shown().font(.caption.bold())
                         }.foregroundStyle(.primary)
                     }.accessibilityLabel("Switch agent").disabled(session.applying || session.saving)
                 }
                 ToolbarItem(placement:.topBarTrailing) {
                     Menu {
-                        Button { choosing = true } label: { Label("Manage agents",systemImage:"person.2") }
-                        Button { picking = true } label: { Label("Chat access",systemImage:"lock.shield") }
-                        Button { settings = true } label: { Label("Assistant settings", systemImage:"gearshape") }
+                        Button { choosing = true } label: { Label("Manage agents",systemImage:"person.2").shown() }
+                        Button { picking = true } label: { Label("Chat access",systemImage:"lock.shield").shown() }
+                        Button { settings = true } label: { Label("Assistant settings", systemImage:"gearshape").shown() }
                         if core.canUndoAssistant {
-                            Button { confirmUndo = true } label: { Label("Undo all assistant changes", systemImage:"arrow.uturn.backward") }
+                            Button { confirmUndo = true } label: { Label("Undo all assistant changes", systemImage:"arrow.uturn.backward").shown() }
                         }
                         Button(role:.destructive) {
                             session.clear()
@@ -52,16 +53,16 @@ struct AssistantChat: View {
                             prompt = ""
                             applied = ""
                             shortcuts = []
-                        } label: { Label("Clear chat and key", systemImage:"trash") }
-                    } label: { Image(systemName:"ellipsis.circle") }.accessibilityLabel("Assistant menu").disabled(session.applying)
+                        } label: { Label("Clear chat and key", systemImage:"trash").shown() }
+                    } label: { Image(systemName:"ellipsis.circle").shown() }.accessibilityLabel("Assistant menu").disabled(session.applying)
                 }
             }
-            .sheet(isPresented:$choosing) { AgentChooser(session:session) }
-            .sheet(isPresented:$settings) { AssistantSettings(session:session) }
-            .sheet(isPresented:$picking) {
+            .coveredSheet(isPresented:$choosing) { AgentChooser(session:session) }
+            .coveredSheet(isPresented:$settings) { AssistantSettings(session:session) }
+            .coveredSheet(isPresented:$picking) {
                 if let profile = session.active { ContextPicker(context:$context,session:session,profile:profile) }
             }
-            .sheet(item:$sending) { request in
+            .coveredSheet(item:$sending) { request in
                 RequestPreview(request:request) {
                     sending = nil
                     session.send(request,core:core)
@@ -73,18 +74,20 @@ struct AssistantChat: View {
                     }
                 }
             }
-            .sheet(isPresented:$newGroup) { NewGroup { groupChat = $0 } }
+            .coveredSheet(isPresented:$newGroup) { NewGroup { groupChat = $0 } }
             .navigationDestination(item:$groupChat) { Chat(id:$0) }
-            .confirmationDialog("Delete the listed folders?",isPresented:$confirmDelete,titleVisibility:.visible) {
+            .alert("Delete the listed folders?",isPresented:$confirmDelete) {
                 Button("Apply and delete folders",role:.destructive) { apply() }
+                Button("Cancel",role:.cancel) {}
             } message: { Text("Chats stay in place.") }
-            .confirmationDialog("Undo all assistant changes?",isPresented:$confirmUndo,titleVisibility:.visible) {
-                Button("Undo all changes") {
+            .alert("Undo all assistant changes?",isPresented:$confirmUndo) {
+                Button("Undo all changes",role:.destructive) {
                     core.undoAllAssistant { error in
                         if let error { session.problem = error }
                         else { shortcuts = []; applied = "Changes undone" }
                     }
                 }
+                Button("Cancel",role:.cancel) {}
             } message: { Text("Restores folders, drafts and settings. Later manual edits stay in place.") }
             .onChange(of:session.epoch) { _,_ in
                 context = AssistantContext()
@@ -107,9 +110,9 @@ struct AssistantChat: View {
                         MessageBubble(item:["kind":"message", "direction":"in",
                                             "text":"Ask a question or organize your chats. Use the paperclip to choose what to share."])
                         if session.active == nil {
-                            Button("Reload agents") { session.refresh(core:core) }
+                            Button(words:"Reload agents") { session.refresh(core:core) }
                         } else if session.key.isEmpty {
-                            Button("Set up OpenRouter") { settings = true }.buttonStyle(.borderedProminent)
+                            Button(words:"Set up OpenRouter") { settings = true }.buttonStyle(.borderedProminent)
                         }
                     }
                     ForEach(session.turns) { turn in
@@ -119,8 +122,8 @@ struct AssistantChat: View {
                     if session.busy && !session.applying {
                         HStack(spacing:8) {
                             ProgressView().controlSize(.small)
-                            Text("Thinking…")
-                            Button("Stop") { session.resetPlan() }
+                            Words("Thinking…")
+                            Button(words:"Stop") { session.resetPlan() }
                         }.font(.subheadline).padding(10).background(.regularMaterial,in:Capsule())
                     }
                     if let plan = session.plan {
@@ -139,7 +142,7 @@ struct AssistantChat: View {
                                     }
                                 }
                             }
-                            if core.canUndoAssistant { Button("Undo all assistant changes") { confirmUndo = true } }
+                            if core.canUndoAssistant { Button(words:"Undo all assistant changes") { confirmUndo = true } }
                         }.padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:16))
                     }
                     Color.clear.frame(height:1).id("latest")
@@ -164,15 +167,15 @@ struct AssistantChat: View {
 
     private func review(_ plan: AssistantPlan) -> some View {
         VStack(alignment:.leading,spacing:10) {
-            Label("Needs your input",systemImage:"checklist").font(.headline)
+            Label("Needs your input",systemImage:"checklist").shown().font(.headline)
             ForEach(plan.review.indices,id:\.self) { index in
                 Text(verbatim:plan.review[index]).fixedSize(horizontal:false,vertical:true)
             }
             HStack {
-                Button("Apply") {
+                Button(words:"Apply") {
                     if plan.deletes { confirmDelete = true } else { apply() }
                 }.buttonStyle(.borderedProminent)
-                Button("Dismiss") { session.resetPlan() }.buttonStyle(.bordered)
+                Button(words:"Dismiss") { session.resetPlan() }.buttonStyle(.bordered)
             }.disabled(core.editingFolders || session.busy)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
             .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).id("review")
@@ -198,7 +201,7 @@ struct AssistantChat: View {
         case .addFriend: AddFriend()
         case .chat,.call:
             if let id = action.ids.first, core.choices.contains(where:{ $0.id == id }) { Chat(id:id) }
-            else { Text("This chat is unavailable.") }
+            else { Words("This chat is unavailable.") }
         case .search: AssistantSearch(query:action.value)
         default: EmptyView()
         }
@@ -218,15 +221,15 @@ struct AssistantChat: View {
                         Label("Next only · " + context.summary,systemImage:"bubble.left.and.bubble.right").lineLimit(1)
                     }
                     Spacer()
-                    Button { context = AssistantContext() } label: { Image(systemName:"xmark.circle.fill") }
+                    Button { context = AssistantContext() } label: { Image(systemName:"xmark.circle.fill").shown() }
                         .accessibilityLabel("Clear attachments")
                 }.padding(.horizontal,6).font(.subheadline)
             }
             HStack(alignment:.bottom) {
-                Button { picking = true } label: { Image(systemName:"paperclip").font(.title2).padding(6) }
+                Button { picking = true } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
                     .accessibilityLabel("Choose chats").disabled(session.applying || session.active == nil || session.saving)
                 ChatMessageField(text:$prompt,focused:$focused)
-                Button(action:preview) { Image(systemName:"arrow.up.circle.fill").font(.largeTitle) }
+                Button(action:preview) { Image(systemName:"arrow.up.circle.fill").shown().font(.largeTitle) }
                     .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || session.busy || session.plan != nil)
                     .accessibilityLabel("Review message")
             }
@@ -271,7 +274,8 @@ private struct AssistantSearch: View {
     var body: some View {
         List { HistoryResults(model:model) }
             .task { await model.update(query,in:nil,core:core) }
-            .navigationTitle("Messages").navigationBarTitleDisplayMode(.inline)
+            .screen("Messages").navigationBarTitleDisplayMode(.inline)
+            .scanButton()
     }
 }
 
@@ -286,13 +290,13 @@ private struct RequestPreview: View {
             List {
                 Section {
                     Text(verbatim:request.prompt)
-                } header: { Text("Message") } footer: {
-                    Text("OpenRouter and the selected model provider receive this request. Your account may be charged.")
+                } header: { Words("Message") } footer: {
+                    Words("OpenRouter and the selected model provider receive this request. Your account may be charged.")
                 }
-                Section("Model") { Text(verbatim:request.model) }
+                Section(words:"Model") { Text(verbatim:request.model) }
                 let history = request.fields.rows("history")
                 if !history.isEmpty {
-                    Section("Recent turns") {
+                    Section(words:"Recent turns") {
                         ForEach(history.indices,id:\.self) { index in
                             Text(verbatim:history[index].text("content"))
                         }
@@ -300,7 +304,7 @@ private struct RequestPreview: View {
                 }
                 let chats = request.fields.rows("chats")
                 if !chats.isEmpty {
-                    Section("Selected chats") {
+                    Section(words:"Selected chats") {
                         if chats.contains(where:{ $0.text("title").isEmpty }) {
                             Button(showLocalNames ? "Hide private names" : "Show names on this device") {
                                 showLocalNames.toggle()
@@ -319,26 +323,26 @@ private struct RequestPreview: View {
                     }
                 }
                 if request.includeFolders {
-                    Section("Folders") {
+                    Section(words:"Folders") {
                         ForEach(request.book.folders) { folder in
                             let indices = chats.indices.filter { folder.ids.contains(chats[$0].text("id")) }
                             VStack(alignment:.leading) {
                                 Text(verbatim:folder.name).bold()
                                 Text(indices.map { "Chat \($0 + 1)" }.joined(separator:", ")).foregroundStyle(.secondary)
-                                if indices.count < folder.ids.count { Text("Partial selection").font(.caption) }
+                                if indices.count < folder.ids.count { Words("Partial selection").font(.caption) }
                             }
                         }
                     }
                 }
                 DisclosureGroup("Available app controls") {
                     ForEach(request.options,id:\.self) { Text($0.description) }
-                    Text("Relay switches, hop limit, picture size and hourly budget")
-                    Text("Message info privacy note")
+                    Words("Relay switches, hop limit, picture size and hourly budget")
+                    Words("Message info privacy note")
                 }
-            }.navigationTitle("Send to OpenRouter?").navigationBarTitleDisplayMode(.inline)
+            }.screen("Send to OpenRouter?").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
-                    ToolbarItem(placement:.confirmationAction) { Button("Send",action:send) }
+                    ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } }
+                    ToolbarItem(placement:.confirmationAction) { Button(words:"Send",action:send) }
                 }
         }
     }
@@ -357,20 +361,20 @@ struct AssistantSettings: View {
                 Section {
                     SecureField("API key",text:$key).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Model",text:$model).textInputAutocapitalization(.never).autocorrectionDisabled()
-                } header: { Text("OpenRouter") } footer: {
-                    Text("The key stays in memory until you clear this chat, change profiles or quit. Each request needs your approval.")
+                } header: { Words("OpenRouter") } footer: {
+                    Words("The key stays in memory until you clear this chat, change profiles or quit. Each request needs your approval.")
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
-                if model != session.model { Text("Changing the model clears this chat and key.").font(.footnote) }
+                if model != session.model { Words("Changing the model clears this chat and key.").font(.footnote) }
                 if !session.key.isEmpty {
-                    Button("Forget key",role:.destructive) { session.key = ""; dismiss() }
+                    Button(words:"Forget key",role:.destructive) { session.key = ""; dismiss() }
                 }
-            }.navigationTitle("Assistant settings").navigationBarTitleDisplayMode(.inline)
+            }.screen("Assistant settings").navigationBarTitleDisplayMode(.inline)
                 .onAppear { key = session.key; model = session.model }
                 .toolbar {
-                    ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } }
                     ToolbarItem(placement:.confirmationAction) {
-                        Button("Done") {
+                        Button(words:"Done") {
                             guard let profile = session.active else { return }
                             let secret = key.trimmingCharacters(in:.whitespacesAndNewlines)
                             guard secret.utf8.allSatisfy({ (33...126).contains($0) }), !session.busy,

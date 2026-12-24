@@ -43,6 +43,16 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".MessageActionReceiver" android:exported="false" />
+        <!-- Android's on-device MCP. The service and its list of functions are generated from PhoneAssistant.kt. -->
+        <property android:name="android.app.appfunctions.app_metadata" android:resource="@xml/app_metadata" />
+        <service android:name=".PhoneAssistantService" android:permission="android.permission.BIND_APP_FUNCTION_SERVICE"
+            android:exported="true" tools:targetApi="36">
+            <property android:name="android.app.appfunctions.schema" android:value="app_functions_schema.xsd" />
+            <property android:name="android.app.appfunctions.v2" android:value="phone_assistant_service.xml" />
+            <intent-filter>
+                <action android:name="android.app.appfunctions.AppFunctionService" />
+            </intent-filter>
+        </service>
         <activity android:name=".UpdateActivity" android:exported="false" />
         <service android:name=".UpdateJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updates"
@@ -71,6 +81,12 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="szmessenger" android:host="friends" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="szchat" android:host="connect" />
             </intent-filter>
         </activity>
     </application>

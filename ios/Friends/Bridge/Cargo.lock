@@ -1890,9 +1890,8 @@ dependencies = [
 [[package]]
 name = "n0-dns-resolver"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bab01a5201f728edcdbd7cd33120f0e71367d34025074396b836f8a76080c33a"
 dependencies = [
+ "cc",
  "derive_more",
  "ipconfig",
  "jni 0.22.4",

@@ -216,28 +216,29 @@ int checkHistory(const QString &phone, const QString &group) {
 			qFatal("Missing Link app action");
 		});
 		press(link);
-		auto both = [&] { return visible("pluginThread-A") && visible("pluginThread-B"); };
+		const auto room = [&](QString thread) { return "chat-app:" + link.mid(4) + ":" + thread; };
+		auto both = [&] { return visible(room("A")) && visible(room("B")); };
 		await(both, "two rooms with the same name");
 		auto search = window.findChild<QLineEdit*>("search");
-		auto input = window.findChild<QPlainTextEdit*>("pluginComposer");
+		auto input = window.findChild<QPlainTextEdit*>("composer");
 		search->setText("Violet");
-		await([&] { return !visible("pluginThread-A") && visible("pluginThread-B"); }, "folder search");
-		press("pluginThread-B");
-		await([&] { return rendered(window,"incoming","Violet navigation","pluginHistory"); }, "matched room");
+		await([&] { return !visible(room("A")) && visible(room("B")); }, "folder search");
+		press(room("B"));
+		await([&] { return rendered(window,"incoming","Violet navigation"); }, "matched room");
 		search->clear();
 		await(both, "clear search");
 		input->setPlainText("Private draft");
-		press("pluginThread-A");
-		await([&] { return rendered(window,"incoming","Cobalt mockup","pluginHistory"); }, "first room");
+		press(room("A"));
+		await([&] { return rendered(window,"incoming","Cobalt mockup"); }, "first room");
 		if (!input->toPlainText().isEmpty()) qFatal("Draft leaked");
 		input->setPlainText("Looks good");
-		press("pluginSend");
-		await([&] { return rendered(window,"outgoing","Looks good","pluginHistory"); }, "queued reply");
+		press("send");
+		await([&] { return rendered(window,"outgoing","Looks good"); }, "queued reply");
 		const auto output = qEnvironmentVariable("SZCHAT_HISTORY_SCREENS");
 		if (!output.isEmpty()) window.grab().save(output + "/plugins.png");
-		press("pluginThread-B");
-		await([&] { return rendered(window,"incoming","Violet navigation","pluginHistory"); }, "return to room");
-		if (input->toPlainText() != "Private draft" || rendered(window,"outgoing","Looks good","pluginHistory"))
+		press(room("B"));
+		await([&] { return rendered(window,"incoming","Violet navigation"); }, "return to room");
+		if (input->toPlainText() != "Private draft" || rendered(window,"outgoing","Looks good"))
 			qFatal("Wrong room after sending");
 		report({ { "stage", "plugin_folders" }, { "success", true } });
 		client.stop();
@@ -479,8 +480,7 @@ int checkHistory(const QString &phone, const QString &group) {
 	press("manageFolders");
 	const auto list = window.findChild<QListWidget*>("folderChats");
 	const auto name = window.findChild<QLineEdit*>("folderName");
-	const auto folders = window.findChild<QComboBox*>("folderFilter");
-	if (!list || !name || !folders || folders->count() != 1) qFatal("Missing folder editor");
+	if (!list || !name) qFatal("Missing folder editor");
 	auto checked = 0;
 	auto other = QString();
 	for (auto i = 0; i < list->count(); ++i) {
@@ -496,12 +496,18 @@ int checkHistory(const QString &phone, const QString &group) {
 	if (checked != 2 || other.isEmpty()) qFatal("Folder missing direct or group chats");
 	name->setText("Team");
 	press("saveFolder");
-	await([&] { return folders->findText("Team") > 0; }, "new folder");
-	folders->setCurrentIndex(folders->findText("Team"));
+	const auto folder = [&](QString name) -> QAbstractButton* {
+		for (auto row : window.findChildren<QAbstractButton*>()) {
+			if (row->isVisible() && row->objectName().startsWith("folder-") && row->accessibleName().contains(name)) return row;
+		}
+		return nullptr;
+	};
+	await([&] { return folder("Team") != nullptr; }, "new folder");
+	folder("Team")->click();
 	await([&] {
 		return visible("group-" + group) && visible("chat-" + phone) && !visible(other);
 	}, "mixed membership");
-	folders->setCurrentIndex(0);
+	press("closeFolder");
 	await([&] { return visible(other); }, "all chats after filtering");
 	press("assistant");
 	const auto prompt = window.findChild<QPlainTextEdit*>("assistantComposer");
@@ -562,12 +568,12 @@ int checkHistory(const QString &phone, const QString &group) {
 		if (v.toObject().contains("excerpt") || v.toObject()["title"].toString().isEmpty()) qFatal("Wrong context fields");
 	}
 	await([&] { return visible("assistantPlanApply"); }, "assistant preview");
-	if (folders->findText("Reviewed") >= 0) qFatal("Applied before approval");
+	if (folder("Reviewed")) qFatal("Applied before approval");
 	auto settled = QDeadlineTimer(450);
 	await([&] { return settled.hasExpired(); }, "assistant animation");
 	if (!output.isEmpty() && !window.grab().save(QDir(output).filePath("assistant.png"))) qFatal("Assistant output");
 	press("assistantPlanApply");
-	await([&] { return folders->findText("Reviewed") > 0 && visible("assistantSend"); }, "approved assistant change");
+	await([&] { return folder("Reviewed") && visible("assistantSend"); }, "approved assistant change");
 	prompt->setPlainText("Hello");
 	const auto navigation = reply({}, {QJsonObject{{"id","search"}, {"value","local navigation"}, {"chats", QJsonArray()}}});
 	if (!navigation["chats"].toArray().isEmpty()) qFatal("One-prompt grant persisted");
@@ -589,7 +595,7 @@ int checkHistory(const QString &phone, const QString &group) {
 		qFatal("Missing Undo action");
 	});
 	press("undoAssistantFolders");
-	await([&] { return folders->findText("Reviewed") < 0 && folders->findText("Team") > 0
+	await([&] { return !folder("Reviewed") && folder("Team")
 			&& !window.findChild<QDialog*>(); }, "undo leaves manual folder");
 	press("assistant");
 	prompt->setPlainText("Keep this draft private");

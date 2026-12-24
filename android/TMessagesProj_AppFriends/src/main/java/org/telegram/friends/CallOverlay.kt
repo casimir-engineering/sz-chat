@@ -42,7 +42,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import app.shenzhen.friends.embed.SZFriends
-import app.shenzhen.friends.plugin.FriendsAvatar
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.delay
 import org.json.JSONObject

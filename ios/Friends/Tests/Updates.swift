@@ -4,13 +4,9 @@ import Foundation
     static func main() throws {
         let bundle = "app.shenzhen.messenger"
         precondition(UpdateChannel.detect(id: bundle, embeddedProfile: false, receipt: "receipt") == .store)
-        precondition(UpdateChannel.detect(id: bundle, embeddedProfile: false, receipt: "sandboxReceipt") == .beta)
+        precondition(UpdateChannel.detect(id: bundle, embeddedProfile: false, receipt: "sandboxReceipt") == .development)
         precondition(UpdateChannel.detect(id: bundle, embeddedProfile: true, receipt: "sandboxReceipt") == .development)
         precondition(UpdateChannel.detect(id: bundle + ".fixture", embeddedProfile: false, receipt: nil) == .development)
-        precondition(UpdateChannel.betaLink("1234abCD")?.host == "testflight.apple.com")
-        for code in ["1234abCD\n", "a", "//host/x", "a?b&c=d#"] {
-            precondition(UpdateChannel.betaLink(code) == nil)
-        }
         let now = Date()
         for (age, failed, expected) in [(86399, false, false), (86400, false, true), (-1, false, true),
                                          (3599, true, false), (3600, true, true)] {

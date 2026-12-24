@@ -1,0 +1,153 @@
+#include "ChatWindowState.h"
+
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QSaveFile>
+#include <QtCore/QSettings>
+#include <QtCore/QStandardPaths>
+#include <QtWidgets/QMenu>
+
+using namespace ChatUi;
+
+QString ChatWindow::State::keptKey(const char *name) const {
+	const auto owner = QCryptographicHash::hash(account.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+	return u"chats/"_q + QString::fromLatin1(owner) + u"/"_q + QLatin1StringView(name);
+}
+
+void ChatWindow::State::loadKept() {
+	kept = {};
+	if (account.isEmpty()) return;
+	const auto settings = QSettings();
+	kept.pins = settings.value(keptKey("pins")).toStringList();
+	const auto quiet = settings.value(keptKey("muted")).toStringList();
+	kept.muted = QSet<QString>(quiet.cbegin(), quiet.cend());
+}
+
+void ChatWindow::State::saveKept() {
+	if (account.isEmpty()) return;
+	auto settings = QSettings();
+	settings.setValue(keptKey("pins"), kept.pins);
+	settings.setValue(keptKey("muted"), QStringList(kept.muted.cbegin(), kept.muted.cend()));
+}
+
+QJsonObject ChatWindow::State::row(const QString &ref) const {
+	return ref.startsWith(u"group:"_q) ? group(ref.mid(6)) : contact(ref);
+}
+
+bool ChatWindow::State::muted(const QString &ref) const {
+	return ref.startsWith(u"app:"_q) ? flag(contact(ref), "muted") : kept.muted.contains(ref);
+}
+
+void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
+	if (!online || ref.isEmpty()) return;
+	const auto menu = new QMenu(w);
+	menu->setObjectName(u"chatFolderMenu"_q);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	const auto linked = ref.startsWith(u"app:"_q);
+	const auto pinned = kept.pins.contains(ref);
+	menu->addAction(pinned ? tr("Unpin") : tr("Pin to top"), this, [=, this] {
+		if (!kept.pins.removeOne(ref)) kept.pins.prepend(ref);
+		saveKept();
+		refreshList();
+	});
+	const auto quiet = muted(ref);
+	menu->addAction(quiet ? tr("Unmute") : tr("Mute"), this, [=, this] {
+		if (linked) {
+			send(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, !quiet } });
+			return;
+		}
+		if (quiet) kept.muted.remove(ref);
+		else kept.muted.insert(ref);
+		saveKept();
+		updateBadge();
+		refreshList();
+	});
+	const auto data = row(ref);
+	if (flag(data, "unread") || data[u"unread_count"].toInt() > 0) {
+		menu->addAction(tr("Mark as read"), this, [=, this] { readAlert(Alert{ 0, ref }); });
+	}
+	if (supportsFolders) folderMenu(menu, ref);
+	if (!ref.startsWith(u"group:"_q)) {
+		menu->addSeparator();
+		menu->addAction(tr("Delete chat…"), this, [=, this] { deleteChat(ref); });
+	}
+	menu->popup(position);
+}
+
+void ChatWindow::State::deleteChat(const QString &ref) {
+	const auto data = row(ref);
+	const auto app = str(obj(data, "app"), "name");
+	const auto name = str(data, "title");
+	if (!confirm(tr("Delete the chat with %1?").arg(name),
+		app.isEmpty() ? tr("Its messages are deleted from all your devices. %1 stays a friend.").arg(name)
+			: tr("Its messages are deleted from SZ Chat and stay in %1. The chat comes back with the next message.").arg(app),
+		tr("Delete"))) return;
+	send(u"delete_history"_q, {{ u"conversation_id"_q, ref }}, [=, this](bool ok, QJsonObject) {
+		if (ok && linkedChat() && id == ref) closeConversation();
+	});
+}
+
+// What was written and not sent, for this user of the Mac only.
+static QString draftsFile(const QString &owner) {
+#ifdef SZCHAT_LOCAL_ONLY
+	const auto app = u"/SZChat-Local/Drafts"_q;
+#else
+	const auto app = u"/SZChat/Drafts"_q;
+#endif
+	const auto name = QCryptographicHash::hash(owner.toUtf8(), QCryptographicHash::Sha256).toHex().left(32);
+	return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + app
+		+ u"/"_q + QString::fromLatin1(name) + u".json"_q;
+}
+
+void ChatWindow::State::loadDrafts() {
+	savedDrafts.clear();
+	if (!draftTimer.isSingleShot()) {
+		draftTimer.setSingleShot(true);
+		draftTimer.setInterval(500);
+		connect(&draftTimer, &QTimer::timeout, this, &State::saveDrafts);
+	}
+	auto file = QFile(draftsFile(draftAccount));
+	if (draftAccount.isEmpty() || !file.open(QIODevice::ReadOnly)) return;
+	savedDrafts = file.readAll();
+	const auto all = QJsonDocument::fromJson(savedDrafts).object();
+	for (auto it = all.begin(); it != all.end(); ++it) {
+		if (drafts.contains(it.key())) continue;
+		const auto data = it.value().toObject();
+		auto draft = Draft();
+		draft.text = str(data, "text");
+		draft.nonce = str(data, "token");
+		draft.quote = obj(data, "quote");
+		for (const auto path : data[u"files"].toArray()) draft.paths.append(path.toString());
+		drafts.insert(it.key(), draft);
+	}
+	if (!draftKey.isEmpty()) showDraft(draftKey);
+}
+
+void ChatWindow::State::saveDrafts() {
+	draftTimer.stop();
+	if (draftAccount.isEmpty()) return;
+	auto all = QJsonObject();
+	for (auto it = drafts.cbegin(); it != drafts.cend(); ++it) {
+		const auto &draft = it.value();
+		if (!draft.editing.isEmpty() || (draft.text.isEmpty() && draft.paths.isEmpty())) continue;
+		all.insert(it.key(), QJsonObject{ { u"text"_q, draft.text }, { u"token"_q, draft.nonce },
+			{ u"quote"_q, draft.quote }, { u"files"_q, QJsonArray::fromStringList(draft.paths) } });
+	}
+	const auto bytes = all.isEmpty() ? QByteArray() : QJsonDocument(all).toJson(QJsonDocument::Compact);
+	if (bytes == savedDrafts) return;
+	const auto path = draftsFile(draftAccount);
+	if (bytes.isEmpty()) {
+		if (QFile::remove(path) || !QFile::exists(path)) savedDrafts.clear();
+		return;
+	}
+	const auto folder = QFileInfo(path).absolutePath();
+	const auto owner = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+	if (!QDir().mkpath(folder)) return;
+	QFile::setPermissions(folder, owner | QFileDevice::ExeOwner);
+	auto file = QSaveFile(path);
+	if (!file.open(QIODevice::WriteOnly)) return;
+	file.setPermissions(owner);
+	if (file.write(bytes) == bytes.size() && file.commit()) savedDrafts = bytes;
+}

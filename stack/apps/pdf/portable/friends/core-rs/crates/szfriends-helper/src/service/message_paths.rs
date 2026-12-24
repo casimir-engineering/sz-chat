@@ -6,6 +6,9 @@ use super::*;
 use std::time::Duration;
 use szfriends_core::{nearby::rank, store::OutboxState, wire::Pattern};
 
+/// A message not confirmed within this is sent again, on another path when there is one.
+const CONFIRMED: Duration = Duration::from_secs(2);
+
 pub(in crate::service) struct Receipt {
     deadline: Instant,
     paths: Vec<u64>,
@@ -13,14 +16,35 @@ pub(in crate::service) struct Receipt {
 
 impl Receipt {
     pub(super) fn new(path: u64) -> Self {
-        Self { deadline: Instant::now() + Duration::from_secs(2), paths: vec![path] }
+        Self { deadline: Instant::now() + CONFIRMED, paths: vec![path] }
     }
 }
 
 impl State {
+    /// A message of ours on session `head` was sent twice, nothing confirmed it and nothing else was heard: the other
+    /// side may be gone from where this session reaches it (an app a push starts again). A busy link still answers.
+    pub(in crate::service) fn unanswered(&self, head: u64) -> bool {
+        let now = szfriends_core::session::monotonic_now();
+        self.sessions.map.get(&head).is_some_and(|s| {
+            s.receipts.values().any(|r| r.paths.len() >= 2) && now.saturating_sub(s.channel.last_heard()) >= CONFIRMED
+        })
+    }
+
+    /// Another link joined `head`'s group: what waits unconfirmed for a while on the others goes on it now.
+    pub(in crate::service) fn retry_on_new_path(&mut self, head: u64) {
+        let now = Instant::now();
+        let Some(session) = self.sessions.map.get_mut(&head) else { return };
+        for receipt in session.receipts.values_mut().filter(|r| r.paths.len() < 3) {
+            if receipt.paths.len() == 2 || receipt.deadline <= now + CONFIRMED - Duration::from_millis(500) {
+                receipt.deadline = now;
+            }
+        }
+        self.retry_messages();
+    }
+
     /// Only established links to the same verified device. A first-contact
     /// XX head remains valid for private messages, never for group traffic.
-    pub(super) fn message_path(&self, head: u64, group: bool, tried: &[u64]) -> Option<u64> {
+    pub(in crate::service) fn message_path(&self, head: u64, group: bool, tried: &[u64]) -> Option<u64> {
         let conversation = self.sessions.map.get(&head)?.conversation.as_deref()?;
         let other = self
             .sessions
@@ -115,6 +139,7 @@ impl State {
                 receipt.deadline = now + Duration::from_secs(2 << receipt.paths.len());
                 if let Some(path) = self.retry_message(head, &entry, &wire, &receipt.paths) {
                     receipt.paths.push(path);
+                    self.last_known_soon();
                 }
             }
             self.sessions.map.get_mut(&head).unwrap().receipts.insert(wire, receipt);

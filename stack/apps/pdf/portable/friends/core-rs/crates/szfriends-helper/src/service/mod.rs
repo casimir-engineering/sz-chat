@@ -32,6 +32,8 @@ mod device_files;
 mod devices;
 mod direct_wifi;
 mod facts;
+#[cfg(feature = "feedback")]
+mod feedback;
 mod friend_links;
 mod calls;
 mod groups;
@@ -130,6 +132,8 @@ const CAPABILITIES: &[&str] = &[
     "mesh.relay",
     "chat.folders",
     "chat.plugins",
+    "chat.plugins2",
+    "chats.linked",
     "messages.cancel",
     "mentions",
     "devices",
@@ -372,6 +376,12 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 impl Presentation for Service {
     fn welcome(&self, client: &ClientInfo) -> Value {
         let strings = Strings::new(audience(client, &self.capabilities));
+        #[cfg(feature = "feedback")]
+        if !mesh::chat_app(&client.app_id) {
+            // Another app this phone's Friends serves never hears of it.
+            let others: Vec<&String> = self.capabilities.iter().filter(|c| *c != feedback::CAPABILITY).collect();
+            return json!({"capabilities": others, "strings": strings.static_strings()});
+        }
         json!({"capabilities": self.capabilities, "strings": strings.static_strings()})
     }
 
@@ -409,6 +419,13 @@ pub(crate) struct Client {
     pub subscriptions: HashMap<String, views::Subscription>,
 }
 
+impl Client {
+    /// SZ Chat, the one app that shows linked apps.
+    pub(crate) fn is_chat_app(&self) -> bool {
+        self.connection.client().is_some_and(|c| mesh::chat_app(&c.app_id))
+    }
+}
+
 /// Everything the service's thread owns.
 /// A test home's switch for fast transfers (ADR 0018 § 1): "0" plays a helper without them.
 pub const ENV_TEST_FAST_TRANSFERS: &str = "SZFRIENDS_TEST_FAST_TRANSFERS";
@@ -428,6 +445,9 @@ pub use test_routes::{ENV_TEST_ROUTE_BUFFERS, ENV_TEST_ROUTE_DELAYS, ENV_TEST_RO
 
 pub(crate) struct State {
     assistant_tickets: folders::agents::Tickets,
+    connects: plugins::Connects,
+    #[cfg(feature = "feedback")]
+    feedback: feedback::Feedback,
     mesh: mesh::Relay,
     pub identity: Identity,
     pub store: Store,
@@ -542,6 +562,7 @@ fn run(mut state: State, inbox: Receiver<Input>) {
     state.refresh_links();
     state.boost_launched();
     state.start_nearby();
+    plugins::resume(&mut state);
     state.resume_group_distribution();
     let mut later = std::collections::VecDeque::new();
     let mut ticked = std::time::Instant::now();
@@ -639,6 +660,7 @@ fn run(mut state: State, inbox: Receiver<Input>) {
             state.changed();
         }
         state.look_at_shown_files();
+        plugins::pass(&mut state);
         state.notify_pass(state.dirty);
         if state.dirty {
             state.thumbnails_pass();

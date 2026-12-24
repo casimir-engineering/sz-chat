@@ -104,11 +104,11 @@ struct AppearancePane: View {
                         withAnimation(reduced ? nil : .spring(response: 0.3, dampingFraction: 0.86)) { mode = option }
                     } label: {
                         HStack {
-                            Image(systemName: option.icon).frame(width: 24)
+                            Image(systemName: option.icon).shown().frame(width: 24)
                             Text(option.rawValue).foregroundStyle(.primary)
                             Spacer()
                             if mode == option {
-                                Image(systemName: "checkmark").bold().transition(.scale.combined(with: .opacity))
+                                Image(systemName: "checkmark").shown().bold().transition(.scale.combined(with: .opacity))
                             }
                         }
                     }
@@ -120,7 +120,8 @@ struct AppearancePane: View {
                 }
             }
         }
-        .navigationTitle("Appearance")
+        .screen("Appearance")
+        .scanButton()
         .navigationBarTitleDisplayMode(.inline)
     }
 }

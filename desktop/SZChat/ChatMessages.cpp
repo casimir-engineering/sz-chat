@@ -1,0 +1,310 @@
+#include "ChatWindowState.h"
+#include "ChatPreview.h"
+
+#include <QtCore/QFileInfo>
+#include <QtCore/QStandardPaths>
+#include <QtGui/QClipboard>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QFileDialog>
+#include <QtWidgets/QListWidget>
+
+#include <memory>
+
+using namespace ChatUi;
+
+bool ChatWindow::State::can(const char *feature) const {
+	const auto name = QString::fromLatin1(feature);
+	if (linkedChat()) return conversation[u"features"].toArray().contains(name);
+	if (name == u"quote" || name == u"send") return true;
+	if (name == u"file" || name == u"photo" || name == u"voice") return !grouped && !id.isEmpty();
+	return name == u"members" && grouped;
+}
+
+QString ChatWindow::State::itemKey(const QJsonObject &item) const {
+	return str(item, grouped ? "history_id" : "item_id");
+}
+
+QJsonArray ChatWindow::State::shownItems() const {
+	return conversation[grouped ? u"messages"_q : u"items"_q].toArray();
+}
+
+QJsonObject ChatWindow::State::itemWith(const QString &key) const {
+	for (const auto value : shownItems()) {
+		const auto item = value.toObject();
+		if (!key.isEmpty() && itemKey(item) == key) return grouped ? groupItem(item) : item;
+	}
+	return {};
+}
+
+void ChatWindow::State::pick(const QString &key) {
+	if (key.isEmpty()) return;
+	if (!picked.keys.removeOne(key)) picked.keys.append(key);
+	refreshThread();
+	thread->setFocus();
+}
+
+void ChatWindow::State::stopPicking() {
+	picked.keys.clear();
+	refreshThread();
+	if (composerBar->isVisible()) composer->setFocus();
+}
+
+void ChatWindow::State::copyItems(const QStringList &keys) {
+	auto lines = QStringList();
+	for (const auto value : shownItems()) {
+		const auto key = itemKey(value.toObject());
+		if (!keys.contains(key)) continue;
+		const auto item = itemWith(key);
+		const auto text = quoted(item).body;
+		if (keys.size() > 1) {
+			const auto mine = str(item, "direction") == u"out";
+			auto who = mine ? tr("You") : str(item, "sender");
+			if (who.isEmpty()) who = title->text();
+			lines.append(who + u": "_q + (text.isEmpty() ? str(obj(item, "file"), "name") : text));
+		} else if (!text.isEmpty()) {
+			lines.append(text);
+		} else if (const auto image = ChatPreview::picture(filePath(item)); !image.isNull()) {
+			QApplication::clipboard()->setImage(image);
+			return;
+		}
+	}
+	if (lines.isEmpty()) return;
+	QApplication::clipboard()->setText(lines.join(u'\n'));
+	if (!picked.keys.isEmpty()) stopPicking();
+}
+
+void ChatWindow::State::openFile(const QString &path) {
+	if (path.isEmpty()) return notify(tr("This file is no longer on this Mac."));
+	if (ChatPreview::show(w, path) || ChatPreview::open(path)) return;
+	notify(QFileInfo::exists(path) ? tr("SZ Chat can’t open this kind of file. Use Save as… to keep a copy.")
+		: tr("This file is no longer on this Mac."));
+}
+
+void ChatWindow::State::saveFile(const QJsonObject &item) {
+	const auto path = filePath(item);
+	const auto name = str(obj(item, "file"), "name");
+	const auto folder = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+	const auto target = QFileDialog::getSaveFileName(w, tr("Save as"),
+		folder + u"/"_q + QFileInfo(name.isEmpty() ? path : name).fileName());
+	if (target.isEmpty()) return;
+	notify(ChatPreview::save(path, target) ? tr("Saved") : tr("Couldn’t save this file."));
+}
+
+void ChatWindow::State::removeItems(const QStringList &keys) {
+	const auto count = int(keys.size());
+	if (!linkedChat() || !count || !confirm(count == 1 ? tr("Delete this message?") : tr("Delete %1 messages?").arg(count),
+		tr("Only from SZ Chat. The others in this chat still have it."), tr("Delete"))) return;
+	for (const auto &key : keys) {
+		send(u"delete_message_here"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, key } });
+	}
+	if (!picked.keys.isEmpty()) stopPicking();
+}
+
+void ChatWindow::State::recall(const QJsonObject &item, const QJsonObject &offer) {
+	const auto ask = obj(offer, "confirm");
+	if (!confirm(ask.isEmpty() ? tr("Take back this message?") : str(ask, "title"),
+		ask.isEmpty() ? tr("It disappears for everyone in this chat.") : str(ask, "body"), tr("Take back"))) return;
+	send(u"recall_message"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, itemKey(item) } });
+}
+
+void ChatWindow::State::react(const QJsonObject &item, const QString &emoji) {
+	send(u"react"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, itemKey(item) }, { u"emoji"_q, emoji } });
+}
+
+namespace {
+
+struct Parcel {
+	QString text, path, name;
+};
+
+}
+
+// To any chat one can write in, from any chat.
+void ChatWindow::State::forward(const QStringList &keys) {
+	if (!online || dialog) return;
+	auto parcels = QList<Parcel>();
+	auto files = false;
+	for (const auto value : shownItems()) {
+		const auto key = itemKey(value.toObject());
+		if (!keys.contains(key)) continue;
+		const auto item = itemWith(key);
+		if (str(item, "kind") == u"message") {
+			parcels.append({ plainText(item), {}, {} });
+		} else if (const auto path = filePath(item); !path.isEmpty()) {
+			parcels.append({ quoted(item).body, path, str(obj(item, "file"), "name") });
+			files = true;
+		}
+	}
+	if (parcels.isEmpty()) return;
+	const auto popup = new QDialog(w);
+	dialog = popup;
+	popup->setObjectName(u"forwardDialog"_q);
+	popup->setAttribute(Qt::WA_DeleteOnClose);
+	popup->setWindowTitle(tr("Forward to"));
+	popup->setWindowModality(Qt::WindowModal);
+	popup->resize(st::columnWidth, st::dialogHeight);
+	const auto box = new QVBoxLayout(popup);
+	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
+	box->setSpacing(st::gap);
+	const auto filter = new QLineEdit();
+	filter->setObjectName(u"forwardFilter"_q);
+	filter->setPlaceholderText(tr("Find chats"));
+	filter->setClearButtonEnabled(true);
+	box->addWidget(filter);
+	const auto chats = new QListWidget();
+	chats->setObjectName(u"forwardChats"_q);
+	chats->setIconSize({ st::inset, st::inset });
+	struct Target {
+		QJsonObject row;
+		QString ref;
+		qint64 moment = 0;
+	};
+	auto targets = QList<Target>();
+	for (const auto value : inbox[u"rows"].toArray()) {
+		const auto row = value.toObject();
+		const auto key = str(row, "conversation_id");
+		if (str(row, "drop_label").isEmpty() || !obj(row, "waiting").isEmpty() || flag(row, "blocked") || carrier(key)) continue;
+		targets.append({ row, key, row[u"timestamp_ms"].toInteger() });
+	}
+	for (const auto value : plugin.rows) {
+		const auto row = value.toObject();
+		if (!flag(row, "can_send") || (files && str(row, "drop_label").isEmpty())) continue;
+		targets.append({ row, str(row, "conversation_id"), row[u"timestamp_ms"].toInteger() });
+	}
+	if (!files) {
+		for (const auto value : groupList[u"groups"].toArray()) {
+			const auto row = value.toObject();
+			if (!flag(row, "can_send") || str(row, "state") != u"active") continue;
+			targets.append({ row, u"group:"_q + str(row, "group_id"), qint64(row[u"updated_at"].toDouble() * 1000) });
+		}
+	}
+	std::stable_sort(targets.begin(), targets.end(), [](const Target &a, const Target &b) { return a.moment > b.moment; });
+	for (const auto &target : targets) {
+		const auto app = obj(target.row, "app");
+		const auto name = str(target.row, "title");
+		const auto item = app.isEmpty() ? new QListWidgetItem(name, chats)
+			: new QListWidgetItem(appIcon(str(app, "source"), str(app, "name")), name, chats);
+		item->setData(Qt::UserRole, target.ref);
+		item->setToolTip(str(app, "name").toHtmlEscaped());
+	}
+	box->addWidget(chats, 1);
+	const auto foot = new QHBoxLayout();
+	foot->addStretch();
+	const auto cancel = button(tr("Cancel"), u"cancelForward"_q);
+	connect(cancel, &QPushButton::clicked, popup, &QDialog::reject);
+	foot->addWidget(cancel);
+	const auto go = button(tr("Forward"), u"sendForward"_q, u"primary"_q);
+	go->setEnabled(false);
+	foot->addWidget(go);
+	box->addLayout(foot);
+	connect(chats, &QListWidget::itemSelectionChanged, popup, [=] { go->setEnabled(!chats->selectedItems().isEmpty()); });
+	connect(filter, &QLineEdit::textChanged, popup, [=](const QString &query) {
+		for (auto i = 0; i < chats->count(); ++i) {
+			const auto item = chats->item(i);
+			item->setHidden(!item->text().contains(query.trimmed(), Qt::CaseInsensitive));
+			if (item->isHidden()) item->setSelected(false);
+		}
+	});
+	// One token per message and chat, so that trying again can’t send anything twice.
+	const auto tokens = std::make_shared<QHash<QString, QString>>();
+	const auto pass = [=, this] {
+		if (!online || dialog != popup || chats->selectedItems().isEmpty()) return;
+		const auto ref = chats->selectedItems().first()->data(Qt::UserRole).toString();
+		const auto name = chats->selectedItems().first()->text();
+		const auto room = ref.startsWith(u"group:"_q);
+		const auto left = std::make_shared<int>(int(parcels.size()));
+		const auto failed = std::make_shared<bool>(false);
+		popup->setEnabled(false);
+		for (auto i = 0; i < parcels.size(); ++i) {
+			const auto &parcel = parcels[i];
+			auto &nonce = (*tokens)[ref + u'/' + QString::number(i)];
+			if (nonce.isEmpty()) nonce = token();
+			auto fields = QJsonObject{ { room ? u"group_id"_q : u"conversation_id"_q, room ? ref.mid(6) : ref },
+				{ u"client_token"_q, nonce } };
+			auto command = room ? u"send_group_message"_q : u"send_message"_q;
+			if (!parcel.path.isEmpty()) {
+				const auto file = QJsonArray{ QJsonObject{ { u"path"_q, parcel.path }, { u"display_name"_q, parcel.name } } };
+				if (parcel.text.isEmpty()) command = u"send_files"_q;
+				fields.insert(parcel.text.isEmpty() ? u"files"_q : u"attachments"_q, file);
+			}
+			if (!parcel.text.isEmpty()) fields.insert(u"text"_q, parcel.text);
+			send(command, fields, [=, this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject) {
+				if (!ok) *failed = true;
+				if (--*left) return;
+				if (guard) guard->setEnabled(true);
+				if (*failed) return;
+				if (guard) guard->accept();
+				if (!picked.keys.isEmpty()) stopPicking();
+				notify(tr("Forwarded to %1").arg(name));
+			});
+		}
+	};
+	connect(go, &QPushButton::clicked, popup, pass);
+	connect(chats, &QListWidget::itemDoubleClicked, popup, pass);
+	popup->show();
+	filter->setFocus();
+}
+
+void ChatWindow::State::loadMembers(const QString &chat, int offset, QJsonArray before,
+		std::function<void(QJsonArray, bool)> done) {
+	const auto request = host->send(u"conversation_members"_q, { { u"conversation_id"_q, chat }, { u"offset"_q, offset } });
+	callbacks.insert(request, [=, this](bool ok, QJsonObject page) {
+		auto list = before;
+		const auto next = page[u"members"].toArray();
+		for (const auto value : next) list.append(value);
+		if (ok && flag(page, "more") && !next.isEmpty() && list.size() < 2000) {
+			loadMembers(chat, int(list.size()), list, done);
+		} else {
+			done(list, ok);
+		}
+	});
+}
+
+void ChatWindow::State::chatMembers() {
+	if (dialog || conversation.isEmpty()) return;
+	const auto popup = new QDialog(w);
+	dialog = popup;
+	popup->setObjectName(u"membersDialog"_q);
+	popup->setWindowTitle(title->text());
+	popup->setAttribute(Qt::WA_DeleteOnClose);
+	popup->setWindowModality(Qt::WindowModal);
+	popup->resize(st::columnWidth, st::dialogHeight);
+	const auto box = new QVBoxLayout(popup);
+	const auto count = label(subtitle->text(), u"section"_q, true);
+	box->addWidget(count);
+	const auto filter = new QLineEdit();
+	filter->setPlaceholderText(tr("Find members"));
+	filter->setClearButtonEnabled(true);
+	box->addWidget(filter);
+	auto inside = static_cast<QVBoxLayout*>(nullptr);
+	const auto list = scroll(u"memberList"_q, &inside);
+	box->addWidget(list, 1);
+	inside->addWidget(label(tr("Loading…"), u"meta"_q));
+	inside->addStretch();
+	connect(filter, &QLineEdit::textChanged, popup, [=](const QString &query) {
+		for (auto i = 0; i < inside->count(); ++i) {
+			const auto view = inside->itemAt(i)->widget();
+			if (view) view->setVisible(view->property("name").toString().contains(query.trimmed(), Qt::CaseInsensitive));
+		}
+	});
+	loadMembers(id, 0, {}, [=, guard = QPointer<QDialog>(popup)](QJsonArray people, bool ok) {
+		if (!guard) return;
+		clear(inside);
+		if (!ok && people.isEmpty()) {
+			inside->addWidget(label(tr("Couldn’t load the members. Close this and try again."), u"meta"_q, true));
+		}
+		for (const auto value : people) {
+			const auto person = value.toObject();
+			const auto name = str(person, "name");
+			const auto tile = new QWidget();
+			tile->setProperty("name", name);
+			const auto line = new QHBoxLayout(tile);
+			line->setContentsMargins(0, st::unit, 0, st::unit);
+			line->addWidget(new Avatar(obj(person, "avatar"), name, st::smallAvatar));
+			line->addWidget(new Elided(flag(person, "self") ? tr("%1 (you)").arg(name) : name, u"name"_q), 1);
+			inside->addWidget(tile);
+		}
+		inside->addStretch();
+	});
+	popup->show();
+}

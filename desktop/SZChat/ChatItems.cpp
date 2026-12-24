@@ -1,12 +1,10 @@
 #include "ChatItems.h"
 #include "TelegramUi.h"
 
-#include <QtCore/QJsonArray>
+#include <QtCore/QMimeData>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
-#include <QtWidgets/QMenu>
-#include <QtWidgets/QProgressBar>
 #include <QtWidgets/QStyleOption>
 
 namespace ChatUi {
@@ -100,6 +98,7 @@ void drawRoutes(QPainter &p, const RouteStatus &status, int left, int center, QC
 } // namespace
 
 void Wallpaper::setTheme(const Colors &c) {
+	ChatHide::plain(this);
 	const auto tile = TelegramUi::wallpaper(c.dark, devicePixelRatioF());
 	_brush = tile.isNull()
 		? QBrush(QColor(c.dark ? 0x0D1824 : 0xCDE3DD)) : QBrush(tile);
@@ -131,6 +130,13 @@ void Elided::setRoutes(RouteStatus routes, bool leading) {
 	update();
 }
 
+QRegion Elided::personal() const {
+	const auto kind = property("kind").toString();
+	const auto name = kind == u"title" || kind == u"name";
+	if (!name && !property("personal").toBool() && ChatHide::own(text())) return {};
+	return _painted.adjusted(-st::unit, 0, st::unit, 0) & rect();
+}
+
 void Elided::paintEvent(QPaintEvent *) {
 	auto painter = QPainter(this);
 	const auto ink = palette().windowText().color();
@@ -140,6 +146,7 @@ void Elided::paintEvent(QPaintEvent *) {
 	const auto content = fontMetrics().elidedText(text().simplified(), Qt::ElideRight, qMax(0, width()-reserved));
 	const auto box = _leading ? rect().adjusted(reserved,0,0,0) : rect().adjusted(0,0,-reserved,0);
 	painter.drawText(box, alignment(), content);
+	_painted = painter.boundingRect(box, alignment(), content);
 	if (icons) {
 		const auto dark = ink.lightness() > 140;
 		const auto x = _leading ? 0 : qMax(0, qMin(fontMetrics().horizontalAdvance(content) + st::unit, width()-icons));
@@ -151,7 +158,6 @@ Composer::Composer() {
 	setObjectName(u"composer"_q);
 	setAccessibleName(tr("Message"));
 	setTabChangesFocus(true);
-	setAcceptDrops(false);
 	setFrameShape(QFrame::NoFrame);
 	setMinimumHeight(st::entry);
 	setMaximumHeight(st::composerHeight);
@@ -172,7 +178,16 @@ void Composer::keyPressEvent(QKeyEvent *event) {
 	QPlainTextEdit::keyPressEvent(event);
 }
 
+bool Composer::canInsertFromMimeData(const QMimeData *data) const {
+	return (files && files(data, false)) || QPlainTextEdit::canInsertFromMimeData(data);
+}
+
+void Composer::insertFromMimeData(const QMimeData *data) {
+	if (!files || !files(data, true)) QPlainTextEdit::insertFromMimeData(data);
+}
+
 TabStrip::TabStrip() {
+	ChatHide::plain(this);
 	setObjectName(u"tabs"_q);
 	setAttribute(Qt::WA_StyledBackground);
 	setFixedHeight(st::tab);
@@ -238,27 +253,93 @@ void TabStrip::resizeEvent(QResizeEvent *event) {
 	select(_index, false);
 }
 
-class Tile final : public QAbstractButton {
+class FolderRow final : public QAbstractButton, public ChatHide::Personal {
 public:
-	Tile(ChatRow row, Colors c) : _row(std::move(row)), _c(std::move(c)) {
-		setObjectName(_row.key);
+	FolderRow(const QString &key, QString name, int unread, bool back, Colors c)
+	: _name(std::move(name)), _unread(unread), _back(back), _c(std::move(c)) {
+		setObjectName(key);
 		setCursor(Qt::PointingHandCursor);
-		setAccessibleName(_row.title + u", "_q + _row.detail);
-		setAccessibleDescription(_row.routes.accessible);
-		setToolTip(_row.routes.tooltip.toHtmlEscaped());
+		setAccessibleName(back ? QObject::tr("%1, back to all chats").arg(_name)
+			: unread ? QObject::tr("Folder %1, %2 unread").arg(_name).arg(unread) : QObject::tr("Folder %1").arg(_name));
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-		setFixedHeight(st::row);
+		setFixedHeight(st::button + st::gap);
 		setFocusPolicy(Qt::StrongFocus);
-		const auto avatar = new Avatar(_row.avatar, _row.title, st::avatar);
-		avatar->setParent(this);
-		avatar->move(st::inset, (st::row - st::avatar) / 2);
-		avatar->setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+
+	QRegion personal() const override {
+		return _written;
 	}
 
 protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = QPainter(this);
 		p.setRenderHint(QPainter::Antialiasing);
+		p.fillRect(rect(), underMouse() || hasFocus() ? _c.hover : _c.surface);
+		const auto middle = st::inset + st::avatar / 2;
+		TelegramUi::icon(_back ? u"back"_q : u"folder"_q, _c.accent).paint(&p,
+			QRect(middle - st::icon / 2, (height() - st::icon) / 2, st::icon, st::icon));
+		auto right = width() - st::inset;
+		if (_unread > 0 && !_back) {
+			const auto value = TelegramUi::unread(_unread);
+			p.setFont(ChatUi::font(st::meta, true));
+			const auto wide = qMax(st::title + st::line, p.fontMetrics().horizontalAdvance(value) + st::gap + st::line);
+			right -= wide;
+			const auto pill = QRect(right, (height() - st::title - st::line) / 2, wide, st::title + st::line);
+			p.setPen(Qt::NoPen);
+			p.setBrush(_c.accent);
+			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+			p.setPen(TelegramUi::contrastText(_c.accent));
+			p.drawText(pill, Qt::AlignCenter, value);
+			right -= st::gap;
+		}
+		const auto left = st::inset + st::avatar + st::gap + st::unit;
+		p.setFont(ChatUi::font(st::text, true));
+		p.setPen(_c.text);
+		const auto shown = p.fontMetrics().elidedText(_name.simplified(), Qt::ElideRight, right - left);
+		const auto box = QRect(left, 0, right - left, height());
+		p.drawText(box, Qt::AlignVCenter, shown);
+		_written = p.boundingRect(box, Qt::AlignVCenter, shown).adjusted(-1, 0, 2, 0);
+	}
+
+private:
+	QString _name;
+	int _unread = 0;
+	bool _back = false;
+	Colors _c;
+	QRegion _written;
+
+};
+
+class Tile final : public QAbstractButton, public ChatHide::Personal {
+public:
+	Tile(ChatRow row, Colors c) : _row(std::move(row)), _c(std::move(c)) {
+		setObjectName(_row.key);
+		setCursor(Qt::PointingHandCursor);
+		const auto linked = !_row.source.isEmpty() && !_row.appOnly;
+		setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
+			+ (_row.muted ? u", "_q + QObject::tr("Muted") : QString())
+			+ (_row.pinned ? u", "_q + QObject::tr("Pinned") : QString()));
+		setAccessibleDescription(_row.routes.accessible);
+		setToolTip((linked ? _row.app : _row.routes.tooltip).toHtmlEscaped());
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		setFixedHeight(st::row);
+		setFocusPolicy(Qt::StrongFocus);
+		const auto avatar = new Avatar(_row.avatar, _row.title, st::avatar);
+		if (!_row.source.isEmpty()) avatar->setApp(_row.source, _row.app, _row.appOnly);
+		avatar->setParent(this);
+		avatar->move(st::inset, (st::row - st::avatar) / 2);
+		avatar->setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+
+	QRegion personal() const override {
+		return _written;
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		_written = {};
 		const auto bg = _row.selected ? _c.selected
 			: (underMouse() || hasFocus()) ? _c.hover : _c.surface;
 		const auto fg = _row.selected ? QColor(Qt::white) : _c.text;
@@ -270,8 +351,10 @@ protected:
 				int size, int limit, bool bold = false) {
 			p.setFont(ChatUi::font(size, bold));
 			p.setPen(ink);
-			p.drawText(QRect(x, y, limit, st::margin), Qt::AlignVCenter,
-				p.fontMetrics().elidedText(value.simplified(), Qt::ElideRight, limit));
+			const auto shown = p.fontMetrics().elidedText(value.simplified(), Qt::ElideRight, limit);
+			const auto box = QRect(x, y, limit, st::margin);
+			p.drawText(box, Qt::AlignVCenter, shown);
+			if (value != _row.time) _written += p.boundingRect(box, Qt::AlignVCenter, shown).adjusted(-1, 0, 2, 0);
 		};
 		auto time = QFontMetrics(ChatUi::font(st::meta)).horizontalAdvance(_row.time);
 		if (time) {
@@ -284,13 +367,37 @@ protected:
 				QRect(left, st::inset, st::title, st::title));
 		}
 		const auto start = left + (_row.group ? st::icon : 0);
+		auto room = right - time - start;
+		if (_row.muted) {
+			room -= st::icon;
+			const auto wide = std::min(room, QFontMetrics(ChatUi::font(st::text, true)).horizontalAdvance(_row.title.simplified()));
+			TelegramUi::icon(u"mute"_q, muted).paint(&p, QRect(start + wide + st::unit, st::inset, st::title, st::title));
+		}
 		text(_row.title, fg, start, st::row/2 - st::margin,
-			st::text, right - time - start, true);
-		if (_row.unread) {
+			st::text, room, true);
+		if (_row.count > 0) {
+			const auto value = TelegramUi::unread(_row.count);
+			p.setFont(ChatUi::font(st::meta, true));
+			const auto wide = qMax(st::title + st::line, p.fontMetrics().horizontalAdvance(value) + st::gap + st::line);
+			right -= wide;
+			const auto fill = _row.selected ? fg : _row.muted ? _c.muted : _c.accent;
+			const auto pill = QRect(right, st::row/2 + st::line, wide, st::title + st::line);
+			p.setPen(Qt::NoPen);
+			p.setBrush(fill);
+			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+			p.setPen(_row.selected ? _c.selected : TelegramUi::contrastText(fill));
+			p.drawText(pill, Qt::AlignCenter, value);
+			right -= st::gap;
+		} else if (_row.unread) {
 			right -= st::dot;
 			p.setPen(Qt::NoPen);
 			p.setBrush(_row.selected ? fg : _c.accent);
 			p.drawEllipse(right, st::row/2 + st::unit, st::dot, st::dot);
+			right -= st::gap;
+		} else if (_row.pinned) {
+			right -= st::title;
+			TelegramUi::icon(u"pinned"_q, muted).paint(&p,
+				QRect(right, st::row/2 + st::unit, st::title, st::title));
 			right -= st::gap;
 		}
 		if (!_row.routes.icons.isEmpty()) {
@@ -313,172 +420,18 @@ protected:
 	}
 
 private:
+	QRegion _written; // The name and the line below it, where they were painted.
 	ChatRow _row;
 	Colors _c;
 
 };
 
+QAbstractButton *folderRow(const QString &key, const QString &name, int unread, bool back, const Colors &c) {
+	return new FolderRow(key, name, unread, back, c);
+}
+
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c) {
 	return new Tile(row, c);
-}
-
-QJsonObject groupItem(const QJsonObject &message) {
-	auto result = message;
-	const auto mine = flag(result, "outgoing");
-	const auto state = str(result, "state");
-	const auto status = !mine ? QString()
-		: state == u"accepted_by_owner" ? u"Accepted by creator"_q
-		: state == u"delivered" ? u"Delivered"_q
-		: state == u"failed" ? u"Failed"_q
-		: state == u"queued" ? u"Queued"_q : QString();
-	result.insert(u"kind"_q, u"message"_q);
-	result.insert(u"direction"_q, mine ? u"out"_q : u"in"_q);
-	result.insert(u"status_label"_q, status);
-	return result;
-}
-
-class MessageText final : public QLabel {
-public:
-	explicit MessageText(QString body) {
-		setTextFormat(Qt::PlainText);
-		setWordWrap(true);
-		setMinimumWidth(st::gap);
-		setText(body);
-	}
-
-	int heightForWidth(int width) const override {
-		if (width <= 0) return fontMetrics().height();
-		const auto area = QRect(0, 0, width, QWIDGETSIZE_MAX);
-		return fontMetrics().boundingRect(area,
-			Qt::TextWordWrap | Qt::TextWrapAnywhere, text()).height() + st::line;
-	}
-
-	void paintEvent(QPaintEvent *) override {
-		auto painter = QPainter(this);
-		painter.setPen(palette().windowText().color());
-		painter.drawText(rect(), Qt::TextWordWrap | Qt::TextWrapAnywhere, text());
-	}
-
-};
-
-class BubbleCard final : public QWidget {
-public:
-	BubbleCard(QString name, int limit) : _limit(limit) {
-		setObjectName(name);
-		setAttribute(Qt::WA_StyledBackground);
-		setMaximumWidth(limit);
-	}
-
-	QSize sizeHint() const override {
-		auto width = st::button;
-		for (const auto text : findChildren<QLabel*>()) {
-			const auto metrics = text->fontMetrics();
-			for (const auto &line : text->text().split(u'\n')) {
-				width = std::max(width, metrics.horizontalAdvance(line));
-			}
-		}
-		width = std::min(_limit, width + 2 * st::radius + st::unit);
-		return { width, layout()->heightForWidth(width) };
-	}
-
-private:
-	int _limit;
-
-};
-
-QWidget *bubble(
-		const QJsonObject &item,
-		int limit,
-		bool canReply,
-		bool canInspect,
-		std::function<void(QString, QJsonObject)> action) {
-	const auto root = new QWidget();
-	const auto line = new QHBoxLayout(root);
-	line->setContentsMargins(0, 0, 0, 0);
-	line->setSpacing(0);
-	const auto kind = str(item, "kind");
-	if (kind != u"message" && kind != u"transfer") {
-		const auto text = str(item, "label");
-		if (!text.isEmpty()) {
-			line->addWidget(label(text, u"day"_q, true), 0, Qt::AlignCenter);
-		}
-		return root;
-	}
-	const auto mine = str(item, "direction") == u"out";
-	const auto card = new BubbleCard(mine ? u"outgoing"_q : u"incoming"_q, limit);
-	card->setAccessibleName(str(item, "accessibility_label"));
-	const auto column = new QVBoxLayout(card);
-	column->setContentsMargins(st::radius, st::gap, st::radius, st::gap);
-	column->setSpacing(st::unit);
-	const auto sender = str(item, "sender");
-	if (!mine && !sender.isEmpty()) {
-		column->addWidget(label(sender, u"section"_q, true));
-	}
-	if (kind == u"transfer") {
-		const auto file = obj(item, "file");
-		column->addWidget(label(str(file, "name"), u"name"_q, true));
-		column->addWidget(label(str(item, "meta_label"), u"meta"_q, true));
-		const auto progress = obj(item, "progress");
-		if (flag(progress, "determinate")) {
-			const auto bar = new QProgressBar();
-			bar->setAccessibleName(str(progress, "accessibility_label"));
-			bar->setFixedHeight(st::unit);
-			bar->setTextVisible(false);
-			bar->setRange(0, 100);
-			bar->setValue(qRound(100 * progress[u"fraction"].toDouble()));
-			column->addWidget(bar);
-		}
-	} else {
-		auto body = str(item, "text");
-		const auto quote = body.indexOf(u"\n\n");
-		if (body.startsWith(u"> ") && quote > 0 && quote < 512) {
-			auto excerpt = body.left(quote).replace(u"\n> "_q, u"\n"_q).mid(2);
-			column->addWidget(label(excerpt, u"section"_q, true));
-			body = body.mid(quote + 2);
-		}
-		column->addWidget(new MessageText(body));
-	}
-	if ((canReply && kind == u"message") || canInspect) {
-		card->setContextMenuPolicy(Qt::CustomContextMenu);
-		QObject::connect(card, &QWidget::customContextMenuRequested, card, [=](QPoint pos) {
-			const auto menu = new QMenu(card);
-			menu->setAttribute(Qt::WA_DeleteOnClose);
-			if (canReply && kind == u"message") {
-				menu->addAction(u"Reply"_q, card, [=] { action(u"reply"_q, {}); });
-			}
-			if (canInspect) {
-				const auto info = menu->addAction(u"Info"_q, card, [=] { action(u"info"_q, {}); });
-				info->setObjectName(u"messageInfoAction"_q);
-			}
-			menu->popup(card->mapToGlobal(pos));
-		});
-	}
-	auto meta = str(item, "status_label");
-	if (meta.isEmpty()) meta = str(obj(item, "status"), "label");
-	const auto stamp = timeLabel(item);
-	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
-	if (!meta.isEmpty()) {
-		const auto footer = label(meta, u"meta"_q, true);
-		footer->setAlignment(Qt::AlignRight);
-		column->addWidget(footer);
-	}
-	for (const auto value : item[u"actions"].toArray()) {
-		const auto offer = value.toObject();
-		const auto command = str(offer, "action");
-		const auto preview = (command == u"open_file" && kind == u"transfer"
-			&& str(item, "state") == u"received" && !mine);
-		if (!preview && command != u"accept_offer" && command != u"decline_offer"
-			&& command != u"retry_item" && command != u"cancel_transfer"
-			&& command != u"cancel_message") continue;
-		const auto control = button(preview ? u"Preview"_q : str(offer, "label"), command);
-		QObject::connect(control, &QPushButton::clicked, card,
-			[=] { action(command, offer); });
-		column->addWidget(control);
-	}
-	if (mine) line->addStretch();
-	line->addWidget(card);
-	if (!mine) line->addStretch();
-	return root;
 }
 
 }

@@ -2,6 +2,7 @@ package org.telegram.friends
 
 import app.shenzhen.friends.plugin.FriendsHost
 import org.json.JSONObject
+import java.io.File
 
 private const val MAX_QUOTE = 240
 
@@ -35,27 +36,53 @@ internal fun splitReply(text: String): QuotedMessage? {
 internal fun replyExcerpt(item: JSONObject): String {
     val text = item.string("text")
     return when (item.string("kind")) {
-        "transfer" -> item.optJSONObject("file")?.string("name").orEmpty()
+        "transfer" -> item.string("caption").ifBlank { mediaName(item) }.ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }
         "message" -> splitReply(text)?.body?.takeIf { it.isNotBlank() } ?: text
         else -> ""
     }
 }
 
+/** What a message without words is called. Blank for a file, which has its own name. */
+internal fun mediaName(item: JSONObject) = when (item.string("media")) {
+    "photo" -> "Photo"
+    "video" -> "Video"
+    "voice" -> "Voice message"
+    else -> ""
+}
+
 // With the Android send.files capability drop_label is only offered for
 // accepted friends without a pending key change. A request or a link-only
 // contact must never appear as a forwarding target.
-internal fun forwardRecipients(list: JSONObject?, sourceId: String, query: String = "") =
+internal fun forwardRecipients(list: JSONObject?, sourceId: String, query: String = "", file: Boolean = false) =
     dialogs(list, null).filter {
         it.string("conversation_id") != sourceId && it.string("kind") != "you" &&
             it.string("title").isNotBlank() && it.string("title").contains(query.trim(), ignoreCase = true) &&
-            !it.optBoolean("blocked") && it.string("drop_label").isNotBlank()
+            !it.optBoolean("blocked") && (it.string("drop_label").isNotBlank() || !file && it.optBoolean("can_send"))
     }
 
-internal fun forwardText(item: JSONObject): String? =
-    item.string("text").takeIf { item.string("kind") == "message" && it.isNotBlank() }
+/** What a forwarded message takes along: its words, or its file. */
+internal data class Forwarded(val text: String = "", val file: File? = null, val name: String = "") {
+    fun draft() = Draft(text, listOfNotNull(file))
+}
+
+internal fun forwarded(item: JSONObject): Forwarded? = when (item.string("kind")) {
+    "message" -> item.string("text").takeIf { it.isNotBlank() }?.let { Forwarded(it) }
+    "transfer" -> item.optJSONObject("file")?.let { file ->
+        file.string("path").takeIf { it.isNotBlank() && FriendsHost.wasOffered(it) }
+            ?.let { Forwarded(item.string("caption"), File(it), mediaName(item).ifBlank { file.string("name") }) }
+    }
+    else -> null
+}
+
+/** The words of a message, as they can be copied. */
+internal fun copyText(item: JSONObject): String = when (item.string("kind")) {
+    "message" -> splitReply(item.string("text"))?.body ?: item.string("text")
+    "transfer" -> item.string("caption")
+    else -> ""
+}
 
 private val inline = setOf("accept_offer", "retry_item", "open", "open_file")
-private val destructive = setOf("decline_offer", "cancel_transfer", "cancel_message")
+private val destructive = setOf("decline_offer", "cancel_transfer", "cancel_message", "recall_message")
 
 private fun simpleAction(action: JSONObject) =
     action.isNull("confirm") && action.isNull("arm") && action.string("label").isNotBlank()
@@ -79,6 +106,7 @@ internal fun messageCommand(item: JSONObject, action: JSONObject): MessageComman
         "accept_offer", "decline_offer", "cancel_transfer" ->
             if (transfer) MessageCommand(name, "transfer_id", item.string("transfer_id")) else null
         "cancel_message" -> if (message) MessageCommand(name, "message_id", item.string("item_id")) else null
+        "recall_message", "edit_message" -> MessageCommand(name, "item_id", item.string("item_id"))
         "retry_item" -> MessageCommand(name, "item_id", item.string("item_id"))
         else -> null
     }

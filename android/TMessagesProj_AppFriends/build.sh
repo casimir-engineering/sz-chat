@@ -1,5 +1,5 @@
 #!/bin/bash
-# Uses the Friends package's pinned Gradle wrapper and actual checkout.
+# Uses this project's pinned Gradle wrapper and the actual Friends checkout.
 set -euo pipefail
 cd "$(dirname "$0")"
 friends=$(cd ../../stack/apps/pdf/portable/friends && pwd)
@@ -9,7 +9,7 @@ so=${FRIENDS_SO:-$friends/../build/friends/android/jniLibs/arm64-v8a/libszfriend
 # Cargo tracks changed Rust sources and protocol dependencies. A cached .so
 # alone is insufficient when Android and desktop are released together.
 if [[ -z "${FRIENDS_SO:-}" ]]; then
-  (cd "$friends/core-rs" && tools/android-so.sh arm64-v8a)
+  (cd "$friends/core-rs" && SZFRIENDS_FEEDBACK=1 tools/android-so.sh arm64-v8a)
 fi
 stage="$PWD/build/stage"
 mkdir -p "$stage"/{assets/friends-licenses,jniLibs/arm64-v8a}
@@ -32,6 +32,7 @@ for dependency in ("react", "react-dom", "scheduler"):
 PY
 # No home services, account sharing or guest IPC. App manifest opts into ISOLATED.
 sed '/<!-- home-only:begin -->/,/<!-- home-only:end -->/d' "$friends/tauri/android/src/main/AndroidManifest.xml" > "$stage/AndroidManifest.xml"
+sed -E '/^    id\("/s/ version "[^"]+"//' "$friends/android/package/build.gradle.kts" > "$stage/friends.gradle.kts"
 cp "$so" "$stage/jniLibs/arm64-v8a/"
 cp "$friends"/{LICENSE,NOTICE,ACKNOWLEDGEMENTS.txt} "$stage/assets/friends-licenses/"
 cp "$friends"/../../../3d/licenses/Tauri-plugins-LICENSE-* "$stage/assets/friends-licenses/"
@@ -45,4 +46,4 @@ for dir in "$friends"/core-rs/vendor/*; do
   done
 done
 if [[ $# == 0 ]]; then set -- assembleDebug; fi
-exec "$friends/android/package/gradlew" -p "$PWD" -PfriendsStage="$stage" "$@"
+exec ./gradlew -p "$PWD" -PfriendsStage="$stage" "$@"

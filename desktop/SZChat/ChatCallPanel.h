@@ -7,6 +7,7 @@
 #include <functional>
 
 class QCheckBox;
+class QHBoxLayout;
 
 class ChatCallPanel final : public QWidget {
 public:
@@ -35,6 +36,7 @@ public:
 	void setTileFrame(const QString &id, const QImage &frame);
 	void setRemoteFrame(const QImage &frame);
 	void setError(const QString &text);
+	void addTool(QWidget *tool);
 	bool active() const;
 	bool canCollapse() const;
 	QString peer() const;
@@ -54,6 +56,7 @@ private:
 	Stage *_stage;
 	QWidget *_header;
 	QWidget *_footer;
+	QHBoxLayout *_tools;
 	QPushButton *_hideControls;
 	QCheckBox *_textPriority;
 	bool _controlsHidden = false;

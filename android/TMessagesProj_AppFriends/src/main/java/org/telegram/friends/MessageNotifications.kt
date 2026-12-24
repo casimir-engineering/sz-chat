@@ -56,6 +56,8 @@ private fun account() = FriendsHost.list.value?.optJSONObject("footer")?.string(
 internal object MessageNotifications : NotificationPresenter {
     override val ownsBackgroundListener = true
     val target = MutableStateFlow<String?>(null)
+    /** The friend whose call question [target]'s chat opens with. */
+    val calling = MutableStateFlow<String?>(null)
     private val focus = NoticeFocus()
     private val focusUpdates = Mutex()
     var launcherVisible = false
@@ -102,7 +104,10 @@ internal object MessageNotifications : NotificationPresenter {
     fun open(intent: Intent?) {
         if (intent?.action != OPEN) return
         val tag = intent.data?.lastPathSegment ?: return
-        if (tag == "inbox" || tag.matches(Regex("[A-Za-z0-9_-]{43}"))) target.value = tag
+        if (tag == "inbox" || tag.matches(Regex("[A-Za-z0-9_-]{43}"))) {
+            calling.value = tag.takeIf { intent.data?.host == "call" }
+            target.value = tag
+        }
     }
 
     suspend fun focus(context: Context, thread: String) {
@@ -163,9 +168,9 @@ internal object MessageNotifications : NotificationPresenter {
 
     fun callTag(call: DirectCall) = noticeTag(account(), if (call.key.conference) "group:" + call.key.peer else call.key.peer)
 
-    fun openChat(context: Context, tag: String): PendingIntent {
+    fun openChat(context: Context, tag: String, call: Boolean = false): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).setAction(OPEN)
-            .setData(Uri.parse("szchat-notice://open/$tag"))
+            .setData(Uri.parse("szchat-notice://${if (call) "call" else "open"}/$tag"))
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
@@ -214,7 +219,10 @@ internal object MessageNotifications : NotificationPresenter {
         val old = children.firstOrNull { it.tag == tag }?.notification
         val latest = batch.last()
         val revision = UUID.randomUUID().toString()
-        val group = latest.kind == "group"
+        // A group of a linked app is an ordinary conversation to the library.
+        val linkedGroup = isAppRef(latest.thread) && FriendsHost.list.value?.entries("rows")
+            ?.firstOrNull { it.string("conversation_id") == latest.thread }?.optBoolean("group") == true
+        val group = latest.kind == "group" || linkedGroup
         val messages = latest.kind in setOf("message", "file", "group")
         val icon = avatar(context, latest.title)
         val count = (old?.number ?: 0) + batch.size
@@ -248,7 +256,7 @@ internal object MessageNotifications : NotificationPresenter {
                 style.addMessage(splitReply(text)?.body ?: text, timestamp, person)
             }
             builder.setStyle(style)
-            if (latest.reply != null || group) {
+            if (latest.reply != null || latest.kind == "group") {
                 val input = RemoteInput.Builder(INPUT).setLabel("Reply").build()
                 builder.addAction(NotificationCompat.Action.Builder(R.drawable.msg_reply_small, "Reply",
                     action(context, REPLY, tag, revision)).addRemoteInput(input)

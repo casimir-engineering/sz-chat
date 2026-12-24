@@ -26,7 +26,7 @@ class MessageOperationsTest {
         assertEquals(QuotedMessage(quote, "Here\nis my answer"), splitReply(wire))
         val item = JSONObject().put("kind", "message").put("text", wire)
         assertEquals("Here\nis my answer", replyExcerpt(item))
-        assertEquals(wire, forwardText(item))
+        assertEquals(wire, forwarded(item)?.text)
     }
 
     @Test fun capAvoidsSplittingSurrogatePairs() {
@@ -59,7 +59,7 @@ class MessageOperationsTest {
         val targets = list(row("a"), row("b"), row("c").put("blocked", true), row("d").put("kind", "you"),
             row("e").put("drop_label", JSONObject.NULL), row("f").put("title", ""))
         assertEquals(listOf("b"), forwardRecipients(targets, "a", "NAME").map { it.string("conversation_id") })
-        assertNull(forwardText(JSONObject().put("kind", "transfer").put("text", "private path")))
+        assertNull(forwarded(JSONObject().put("kind", "transfer").put("text", "private path")))
     }
 
     @Test fun confirmationsAreBoundToTheOriginalItemAndRecheckAvailability() {

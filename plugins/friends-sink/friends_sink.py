@@ -18,11 +18,20 @@ from typing import Any
 MARKER = ".friends-sink-profile"
 APP_ID = "app.shenzhen.szchat"
 MAX_LINE = 65536
+FLAGS = ("can_reply", "from_me", "history", "group", "update")
+RICH = ("origin", "sender_id", "media", "quote", "mentions", "mentions_me", "notice", "edited", "recalled",
+        "features", "picture", "member_count")
+MAX_MESSAGE = 32768
+RECHECK_SECONDS = 60
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
 class SinkError(RuntimeError):
     pass
+
+
+class Rejected(SinkError):
+    """Friends answered, and said no."""
 
 
 def private_dir(path: Path, create: bool = False) -> None:
@@ -99,7 +108,7 @@ class FriendsIpc:
             raise SinkError("friends-sink requires a Unix domain socket")
         if not helper.is_file() or not os.access(helper, os.X_OK):
             raise SinkError("helper binary is not executable")
-        self.profile = profile
+        self.helper, self.profile, self.mode = helper, profile, mode
         state = state_path(profile, mode)
         if mode == "local-only":
             network = state / "qa-network"
@@ -117,6 +126,7 @@ class FriendsIpc:
         self.socket.settimeout(10)
         self.buffer = bytearray()
         self.counter = 0
+        self.checked: dict[str, float] = {}
         self.snapshots: dict[str, dict[str, Any]] = {}
         deadline = time.monotonic() + 10
         try:
@@ -136,7 +146,7 @@ class FriendsIpc:
                 "client": {"app_id": APP_ID, "app_name": "Friends Sink", "app_version": "1.0",
                            "toolkit": "python", "reveal_in": "Files", "pid": os.getpid()},
                 "embedded_helper": None,
-                "capabilities": ["drop.files", "files.private", "groups"], "open_formats": [], "locale": "en",
+                "capabilities": ["drop.files", "files.private", "groups", "nearby.requests"], "open_formats": [], "locale": "en",
             })
             welcome = self.read_frame(deadline)
             if welcome.get("type") != "welcome":
@@ -185,7 +195,7 @@ class FriendsIpc:
                 continue
             if not frame.get("ok"):
                 error = frame.get("error") or {}
-                raise SinkError(f"Friends rejected {command} ({error.get('code', 'error')})")
+                raise Rejected(f"Friends rejected {command} ({error.get('code', 'error')})")
             result = frame.get("result")
             return result if isinstance(result, dict) else {}
 
@@ -200,6 +210,10 @@ class FriendsIpc:
         # generating updates while a streaming source is idle.
         self.call("unsubscribe", timeout=3, subscription=sub)
         return self.snapshots.pop(sub)
+
+    def restart(self) -> None:
+        self.close()
+        self.__init__(self.helper, self.profile, self.mode)
 
     def close(self) -> None:
         try:
@@ -258,31 +272,67 @@ def safe_text(value: Any, name: str, maximum: int, allow_newlines: bool = False)
 def validate_event(event: Any) -> dict[str, Any]:
     if not isinstance(event, dict):
         raise SinkError("event must be a JSON object")
-    required = {"source", "event_id", "thread_id", "thread", "sender", "text", "timestamp_ms"}
-    if not required <= set(event) <= required | {"app_name", "can_reply", "message_timestamp_ms"}:
+    record = "kind" in event
+    required = {"source", "event_id", "thread_id", "thread", "timestamp_ms"} | ({"kind"} if record else {"sender", "text"})
+    optional = {"app_name", "group", "can_reply"} if record else {"app_name", "message_timestamp_ms", "rev", "reply_id", *FLAGS}
+    if not required <= set(event) <= required | optional or event.get("kind", "thread") != "thread":
         raise SinkError("event must contain exactly the documented fields")
     for key in ("source", "event_id", "thread_id"):
         value = event[key]
         if not isinstance(value, str) or not SLUG.fullmatch(value):
             raise SinkError(f"invalid {key}")
     thread = safe_text(event["thread"], "thread", 120)
-    sender = safe_text(event["sender"], "sender", 120)
-    text = safe_text(event["text"], "text", 3000, allow_newlines=True)
     timestamp = event.get("message_timestamp_ms", event["timestamp_ms"])
     if isinstance(timestamp, bool) or not isinstance(timestamp, int) or not (0 <= timestamp <= 253402300799999):
         raise SinkError("invalid timestamp_ms")
-    if type(event.get("can_reply", False)) is not bool:
-        raise SinkError("invalid reply capability")
+    if any(type(event.get(flag, False)) is not bool for flag in FLAGS):
+        raise SinkError("invalid event flag")
+    if ("rev" in event) != event.get("update", False) or type(event.get("rev", 0)) is not int:
+        raise SinkError("invalid rev")
+    if "reply_id" in event and not (event.get("from_me") and isinstance(event["reply_id"], str)
+                                    and re.fullmatch("[0-9a-f]{32}", event["reply_id"])):
+        raise SinkError("invalid reply_id")
     name = safe_text(event.get("app_name", event["source"][:80]), "app_name", 80)
-    return {"source": event["source"], "event_id": event["event_id"], "thread_id": event["thread_id"],
-            "app_name": name, "can_reply": event.get("can_reply",False),
-            "thread": thread, "sender": sender, "text": text, "timestamp_ms": timestamp}
+    clean = {"source": event["source"], "event_id": event["event_id"], "thread_id": event["thread_id"],
+             "app_name": name, "can_reply": event.get("can_reply",False),
+             "thread": thread, "timestamp_ms": timestamp}
+    if record:
+        return dict(clean, kind="thread", group=event.get("group", False))
+    clean["sender"] = safe_text(event["sender"], "sender", 120)
+    clean["text"] = safe_text(event["text"], "text", 3000, allow_newlines=True)
+    clean.update((flag, True) for flag in FLAGS[1:] if event.get(flag))
+    clean.update((key, event[key]) for key in ("rev", "reply_id") if key in event)
+    return clean
+
+
+def plain(event: Any) -> Any:
+    """What an event says in text alone."""
+    return {key: value for key, value in event.items() if key not in RICH} if isinstance(event, dict) else event
+
+
+def full_event(event: dict[str, Any]) -> dict[str, Any]:
+    """For the hub, which checked every field: the same event with photos, mentions and the rest."""
+    if event.get("kind", "thread") != "thread":
+        return event
+    clean = {**validate_event(plain(event)), **{key: event[key] for key in RICH if key in event and key != "origin"}}
+    shorter = [lambda: clean["media"].pop("preview", None) and clean["media"].update(has_preview=True),
+               lambda: clean.pop("mentions", None), lambda: clean.get("quote", {}).pop("text", None)]
+    if "media" in clean:
+        clean["media"] = dict(clean["media"])
+    else:
+        shorter.pop(0)
+    while shorter and len(readable_message(clean).encode()) > MAX_MESSAGE:
+        shorter.pop(0)()
+    return clean
 
 
 def readable_message(event: dict[str, Any]) -> str:
-    meta = dict(event,kind="event")
-    text = meta.pop("text")
-    return f"{meta['thread']} · {meta['sender']}\n{text}\nSZP2 " + json.dumps(meta,ensure_ascii=False,separators=(",",":"))
+    meta = {"kind": "event", **event}
+    if meta["kind"] != "event":
+        visible = meta.get("thread") or meta.get("app_name") or "Update"
+    else:
+        visible = f"{meta['thread']} · {meta['sender']}\n{meta.pop('text')}"
+    return visible + "\nSZP2 " + json.dumps(meta,ensure_ascii=False,separators=(",",":"))
 
 
 def dispatch(ipc, recipient, raw, replies):
@@ -293,38 +343,76 @@ def dispatch(ipc, recipient, raw, replies):
         return ipc.call("plugin_requests",peer_id=recipient,source=command["source"])
     if command["op"] != "result":
         raise SinkError("Unexpected bridge action")
-    item = command["item"]
+    return send_result(ipc, recipient, command["item"])
+
+
+def send_result(ipc: FriendsIpc, recipient: str, item: dict[str, Any]) -> dict[str, Any]:
     status = item["status"]
-    if status not in ("failed","expired","submitted","sent"):
+    if status not in ("failed","expired","submitted","sent","gone"):
         raise SinkError("Unsupported result")
     meta = {key:item[key] for key in ("source","thread_id","event_id","reply_id")}
     meta.update(kind="result",status=status,timestamp_ms=int(time.time()*1000))
     message = f"Reply · {status}\n\nSZP2 " + json.dumps(meta,separators=(",",":"))
     ipc.call("send_message",conversation_id=recipient,text=message,
-             client_token=idempotency_token(meta["source"], "result/"+meta["reply_id"]))
+             client_token=idempotency_token(recipient, meta["source"], "result/"+meta["reply_id"]))
     return {"accepted":True, "reply_id":meta["reply_id"]}
 
 
-def idempotency_token(source: str, event_id: str) -> str:
-    raw = f"friends-sink\0{source}\0{event_id}".encode("ascii")
+def idempotency_token(recipient: str, source: str, event_id: str) -> str:
+    raw = f"friends-sink\0{recipient}\0{source}\0{event_id}".encode("ascii")
     return hashlib.sha256(raw).hexdigest()[:32]
+
+
+def event_key(event: dict[str, Any]) -> str:
+    if event.get("kind", "thread") != "thread":
+        return f"{event['kind']}/{event.get('thread_id', '')}/{event['event_id']}/{event.get('rev', event['timestamp_ms'])}"
+    # Every correction and every version of a conversation record is its own message.
+    if event.get("kind") == "thread":
+        return f"thread/{event['thread_id']}/{event['timestamp_ms']}"
+    key = f"event/{event['thread_id']}/{event['event_id']}"
+    return f"{key}/{event['rev']}" if "rev" in event else key
 
 
 def do_once(ipc: FriendsIpc, recipient: str, line: bytes, replies: bool=False) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", recipient):
         raise SinkError("recipient must be an explicit direct conversation ID")
     try:
-        event = validate_event(json.loads(line.decode("utf-8")))
+        event = validate_event(plain(json.loads(line.decode("utf-8"))))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SinkError("stdin must contain one UTF-8 JSON event line") from exc
-    active_contact(contacts(ipc), recipient)
+    # The helper itself refuses to send to anyone but an accepted friend. This
+    # reads the whole contact list, so not for every event.
+    if time.monotonic() - ipc.checked.get(recipient, -RECHECK_SECONDS) >= RECHECK_SECONDS:
+        active_contact(contacts(ipc), recipient)
+        ipc.checked[recipient] = time.monotonic()
     event["can_reply"] = event["can_reply"] and replies
+    return send_event(ipc, recipient, event)
+
+
+def send_event(ipc: FriendsIpc, recipient: str, event: dict[str, Any]) -> dict[str, Any]:
     text = readable_message(event)
-    if len(text.encode()) > 32768:
+    if len(text.encode()) > MAX_MESSAGE:
         raise SinkError("formatted event exceeds the supported message length")
     ipc.call("send_message", timeout=20, conversation_id=recipient, text=text,
-             client_token=idempotency_token(event["source"], "event/" + event["thread_id"] + "/" + event["event_id"]))
+             client_token=idempotency_token(recipient, event["source"], event_key(event)))
     return {"accepted": True, "event_id": event["event_id"]}
+
+
+def send_events(ipc: FriendsIpc, recipient: str, events: list[dict[str, Any]]) -> None:
+    """Many at once where the helper can, for an import. The same event never goes out twice."""
+    if len(events) > 1 and getattr(ipc, "bulk", True):
+        items = [{"text": readable_message(event), "client_token":
+                  idempotency_token(recipient, event["source"], event_key(event))} for event in events]
+        try:
+            ipc.call("plugin_send", timeout=30, peer_id=recipient, items=items)
+            ipc.bulk = True
+            return
+        except Rejected:
+            if getattr(ipc, "bulk", False):
+                raise
+            ipc.bulk = False  # a helper from before this call
+    for event in events:
+        send_event(ipc, recipient, event)
 
 
 def helper_mode(helper: Path) -> str:

@@ -1,0 +1,167 @@
+//! Messages that carry a linked app's events (the helper's `service/plugins.rs`): a line `SZP2 {json}` ends the text.
+//! What counts as unread must be the same in Rust and in SQL, and SQLite is built without its JSON functions, so both
+//! look for the same compact fields after the marker.
+
+use rusqlite::{params, Connection, OptionalExtension, Result};
+
+use super::sync_log::{set_state, states_with_prefix};
+use rusqlite::types::Value;
+
+/// How far a linked app's conversation was read, as the person's devices tell each other: this and a key only they
+/// can make, to a time in milliseconds. It only moves on.
+pub const READ: &str = "lr/";
+/// Whether it is muted, told the same way: the time it was said, even for sound and odd for none.
+pub const MUTE: &str = "lm/";
+
+/// What each device tells the person's others about linked conversations.
+pub(crate) fn shared_marks(conn: &Connection) -> Vec<(String, i64)> {
+    [READ, MUTE].into_iter().flat_map(|prefix| marks(conn, prefix)).collect()
+}
+
+pub fn read_marks(conn: &Connection) -> Vec<(String, i64)> {
+    marks(conn, READ)
+}
+fn marks(conn: &Connection, prefix: &str) -> Vec<(String, i64)> {
+    let marks = states_with_prefix(conn, prefix).unwrap_or_default();
+    marks.into_iter().filter_map(|(name, at)| if let Value::Integer(at) = at { Some((name, at)) } else { None }).collect()
+}
+
+pub fn is_muted(conn: &Connection, name: &str) -> bool {
+    matches!(super::sync_log::state(conn, name), Ok(Value::Integer(at)) if at & 1 == 1)
+}
+
+/// `name` with its prefix. Whether that was news.
+pub fn mark_read(conn: &Connection, name: &str, at: i64) -> super::Result<bool> {
+    let held = match super::sync_log::state(conn, name) {
+        Ok(Value::Integer(held)) => held,
+        _ => 0,
+    };
+    if at > held {
+        set_state(conn, name, at.into())?;
+    }
+    Ok(at > held)
+}
+
+/// A mark as an event carries it: older helpers take a setting of 32 bytes and leave one they don't know alone.
+pub(crate) fn mark_bytes(at: i64) -> [u8; 32] {
+    let mut bytes = [0; 32];
+    bytes[..8].copy_from_slice(&at.to_be_bytes());
+    bytes
+}
+pub(crate) fn mark_time(bytes: &[u8]) -> i64 {
+    bytes.get(..8).and_then(|b| b.try_into().ok()).map_or(0, i64::from_be_bytes)
+}
+
+
+const MARKER: &str = "\nSZP2 {";
+const QUIET: [&str; 15] = [
+    "\"from_me\":true",
+    "\"history\":true",
+    "\"update\":true",
+    "\"kind\":\"thread\"",
+    "\"kind\":\"result\"",
+    "\"kind\":\"pair\"",
+    "\"kind\":\"refused\"",
+    "\"notice\":true",
+    "\"kind\":\"members\"",
+    "\"kind\":\"reactions\"",
+    "\"kind\":\"app\"",
+    "\"kind\":\"request\"",
+    "\"kind\":\"media\"",
+    "\"kind\":\"action\"",
+    "\"kind\":\"hello\"",
+];
+/// Records about an app and its conversations, never a line of one.
+const RECORDS: [&str; 9] = [
+    "\"kind\":\"result\"",
+    "\"kind\":\"thread\"",
+    "\"kind\":\"members\"",
+    "\"kind\":\"reactions\"",
+    "\"kind\":\"app\"",
+    "\"kind\":\"request\"",
+    "\"kind\":\"media\"",
+    "\"kind\":\"action\"",
+    "\"kind\":\"hello\"",
+];
+
+/// Whether a message never counts as unread and never notifies: imports, the person's own messages from the other
+/// app, corrections, conversation records and reply results.
+pub fn is_quiet(body: &str) -> bool {
+    body.find(MARKER).is_some_and(|at| QUIET.iter().any(|field| body[at..].contains(field)))
+}
+
+/// Whether a sleeping device is worth waking for it: a message, or someone who asks to become a contact.
+pub fn is_news(body: &str) -> bool {
+    let asks = |at: usize| ["\"kind\":\"request\"", "\"state\":\"waiting\""].iter().all(|f| body[at..].contains(f));
+    !is_quiet(body) || body.find(MARKER).is_some_and(asks)
+}
+
+/// SQL over `messages.body`: the text after the marker holds one of `fields`.
+pub fn carries(fields: &[&str]) -> String {
+    let marker = "instr(coalesce(body,''),char(10)||'SZP2 {')";
+    let any: Vec<String> = fields.iter().map(|f| format!("instr(substr(body,{marker}),'{f}')>0")).collect();
+    format!("({marker}>0 AND ({}))", any.join(" OR "))
+}
+
+/// [`is_quiet`] as SQL over `messages.body`.
+pub fn quiet_sql() -> String {
+    carries(&QUIET)
+}
+
+/// SQL over a row of `messages`: never a bubble or a preview. The source reads what it sends and receives while
+/// pairing: the incoming pair message, and whether its own refusal was delivered.
+pub fn hidden_sql() -> String {
+    format!(
+        "({} OR (direction=1 AND {}) OR (direction=0 AND {}))",
+        carries(&RECORDS),
+        carries(&["\"kind\":\"pair\""]),
+        carries(&["\"kind\":\"refused\""])
+    )
+}
+
+/// SQL that leaves out, among the messages `m`, those shown in a linked app's chats and those shown nowhere.
+pub(crate) fn not_linked_sql(conn: &Connection) -> String {
+    let any = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='szp_items'";
+    if !conn.prepare(any).and_then(|mut q| q.exists([])).unwrap_or(false) {
+        return String::new();
+    }
+    " AND (instr(coalesce(m.body,''),char(10)||'SZP2 {')=0 OR (NOT EXISTS(SELECT 1 FROM szp_apps a
+     WHERE a.peer=m.conversation_id AND a.linked=1) AND EXISTS(SELECT 1 FROM szp_items i WHERE i.seq=m.seq
+     AND i.kind=i.outgoing)))".to_owned()
+}
+
+// Contacts that are only an app's sender. The device that scanned the app's code marks them, and its other devices note
+// it from the contact's own sync event (`sync/capture.rs`, `sync/apply.rs`).
+const SENDER: &str = "app_sender/";
+const NOTED: &str = "app_sender_noted/";
+
+fn set(conn: &Connection, key: String, source: &str) -> Result<()> {
+    conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", params![key, source]).map(drop)
+}
+
+/// `conversation` is only the sender of the app `source`.
+pub fn mark_sender(conn: &Connection, conversation: &str, source: &str) -> Result<()> {
+    set(conn, format!("{SENDER}{conversation}"), source)
+}
+
+/// The app `conversation` was marked as the sender of.
+pub fn marked_sender(conn: &Connection, conversation: &str) -> Option<String> {
+    let key = format!("{SENDER}{conversation}");
+    conn.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).optional().ok().flatten()
+}
+
+/// Another of the person's devices marked `conversation`.
+pub fn note_sender(conn: &Connection, conversation: &str, source: &str) -> Result<()> {
+    set(conn, format!("{NOTED}{conversation}"), source)
+}
+
+/// What [`note_sender`] noted: (conversation, source).
+pub fn noted_senders(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut find = conn.prepare("SELECT substr(key,?2),value FROM meta WHERE key>=?1 AND key<?1||x'7f'")?;
+    let rows = find.query_map(params![NOTED, NOTED.len() as i64 + 1], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+pub fn forget_noted_sender(conn: &Connection, conversation: &str) -> Result<()> {
+    conn.execute("DELETE FROM meta WHERE key=?1", [format!("{NOTED}{conversation}")]).map(drop)
+}

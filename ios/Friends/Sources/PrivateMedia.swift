@@ -2,7 +2,7 @@ import Foundation
 
 enum PrivateMedia {
     enum Kind: Equatable { case photo, voice, video, text }
-    static let photos = ["png", "jpg", "jpeg", "webp", "heic", "heif"]
+    static let photos = ["png", "jpg", "jpeg", "webp", "heic", "heif", "gif"]
     static let videos = ["mov", "mp4", "m4v"]
     static let texts = ["txt", "md", "csv", "json", "log"]
     static let formats = photos + videos + texts + ["m4a"]
@@ -11,6 +11,26 @@ enum PrivateMedia {
     static var root: URL {
         FileManager.default.urls(for:.applicationSupportDirectory, in:.userDomainMask)[0]
             .appendingPathComponent("Friends", isDirectory:true)
+    }
+
+    /// Copies of what is sent. The library has a folder “outgoing” of its own beside it, which the simulator’s disk
+    /// can’t tell from “Outgoing”.
+    #if targetEnvironment(simulator)
+    static let outgoing = "OutgoingCopies"
+    #else
+    static let outgoing = "Outgoing"
+    #endif
+
+    /// Folders with files of conversations. Nothing else in the app’s storage is ever shown or shared.
+    static func directory(of path: String) -> URL? {
+        let file = URL(fileURLWithPath:path).resolvingSymlinksInPath().path
+        return ["received", outgoing].map { root.appendingPathComponent($0) }.first {
+            file.hasPrefix($0.resolvingSymlinksInPath().path + "/")
+        }
+    }
+
+    static func shows(_ path: String) -> Bool {
+        directory(of:path).flatMap { inspect(URL(fileURLWithPath:path),below:$0) } != nil
     }
 
     static func inspect(_ file: URL, below directory: URL) -> Kind? {
@@ -68,7 +88,7 @@ final class PendingMedia: Identifiable, @unchecked Sendable {
 
     func commit() throws -> URL {
         guard PrivateMedia.inspect(url, below:Self.staging) != nil else { throw Failure.unsupported }
-        let destination = PrivateMedia.root.appendingPathComponent("Outgoing", isDirectory:true)
+        let destination = PrivateMedia.root.appendingPathComponent(PrivateMedia.outgoing, isDirectory:true)
         try FileManager.default.createDirectory(at:destination, withIntermediateDirectories:true)
         let folder = destination.appendingPathComponent(id.uuidString)
         try FileManager.default.moveItem(at:url.deletingLastPathComponent(), to:folder)

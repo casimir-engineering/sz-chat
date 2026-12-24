@@ -1,0 +1,571 @@
+"""What the bridge of one app keeps on disk, all sealed: its messages, how far each device got, answers on their way."""
+import base64
+import hashlib
+import os
+import secrets
+import shutil
+import sqlite3
+import threading
+
+import bridge
+from bridge import check, now
+
+KEEP = 200000              # messages kept for devices that connect later
+ECHO_WAIT = 60000          # for the source to publish a reply that went out
+PICTURES, PREVIEWS = 128 * 1024**2, 256 * 1024**2
+SENDING = 2 * bridge.CHUNK * 1024  # bytes of files on their way to a device, at most
+SPARE = 1024**3            # disk space never used up
+PRIVATE = {'origin', 'ref'}
+CARRIED = ('origin', 'sender_id', 'media', 'quote', 'notice')
+NEEDS = {'react': 'react', 'recall': 'recall', 'edit': 'edit', 'read': 'read'}
+
+
+class Store(bridge.Queue):
+    def __init__(self, folder, key, source, connection):
+        super().__init__(folder, key, source)
+        self.people, self.last, self.files = {}, 0, threading.Lock()
+        self.sending = folder / 'sending'
+        self.sending.mkdir(mode=0o700, exist_ok=True)
+        with self.lock, self.db:
+            for table in (
+                'log(seq INTEGER PRIMARY KEY AUTOINCREMENT, id BLOB UNIQUE, room BLOB, record BLOB, frame BLOB)',
+                # `start`: what came before is history to this device. `cursor`: the last message it was sent.
+                'devices(id TEXT PRIMARY KEY, conversation TEXT UNIQUE, name TEXT, connected INTEGER, seen INTEGER, '
+                'start INTEGER, cursor INTEGER)',
+                # A reply from `device`. echo 1: the source published it. 2: we did, for the other devices.
+                'asked(id BLOB PRIMARY KEY, device TEXT, frame BLOB, due INTEGER, echo INTEGER NOT NULL DEFAULT 0)',
+                # The message of the app that a reply became.
+                'own(id BLOB PRIMARY KEY, message BLOB, frame BLOB)',
+                'people(room BLOB PRIMARY KEY, frame BLOB)',
+                'images(id BLOB PRIMARY KEY, picture INTEGER, size INTEGER, used INTEGER, frame BLOB)'):
+                self.db.execute('CREATE TABLE IF NOT EXISTS ' + table)
+            version = self.db.execute('PRAGMA user_version').fetchone()[0]
+            if version < 2:
+                # `record`: content of what is replaced as a whole and kept, such as a chat's title. `message`: what it is
+                # about. `level`: what an app must understand to get it. `behind`: how far a device got with level 2.
+                for column in ('log ADD message BLOB', 'log ADD media BLOB', 'log ADD level INTEGER NOT NULL DEFAULT 1',
+                               'devices ADD level INTEGER NOT NULL DEFAULT 1', 'devices ADD behind INTEGER NOT NULL DEFAULT 0'):
+                    self.db.execute('ALTER TABLE ' + column)
+            for index in ('log_room ON log(room, seq)', 'log_message ON log(message, seq)', 'log_level ON log(level, seq)',
+                          'log_media ON log(media) WHERE media IS NOT NULL', 'own_message ON own(message)',
+                          'images_used ON images(picture, used, size)'):
+                self.db.execute('CREATE INDEX IF NOT EXISTS ' + index)
+            if version == 0:
+                # A folder with one recipient, from before devices: it keeps its place, and what waited for it.
+                if connection.get('recipient'):
+                    self.db.execute('INSERT INTO devices(id,conversation,name,connected,seen,start,cursor) VALUES (?,?,?,?,?,0,0)',
+                        (secrets.token_hex(8), connection['recipient'], '', connection.get('connected_at', now()), 0))
+                waiting = self.db.execute('SELECT id,frame FROM events WHERE frame IS NOT NULL ORDER BY created,rowid')
+                for eid, frame in waiting.fetchall():
+                    event = self._open(frame)
+                    self._take(event, self.event_tag(event))
+                self.db.execute('UPDATE events SET frame=NULL')
+            elif version == 1:
+                for seq, frame in self.db.execute('SELECT seq,frame FROM log').fetchall():
+                    event = self._open(frame)
+                    self.db.execute('UPDATE log SET message=? WHERE seq=?', (self._about(event), seq))
+            self.db.execute('PRAGMA user_version = 2')
+
+    # Names on disk
+
+    def _open(self, frame):
+        return bridge.unseal(self.key, frame, self.source, queued=True)
+
+    def _room(self, thread_id):
+        return self.tag(b'thread', self.source + '\0' + thread_id)
+
+    def _message(self, thread_id, event_id):
+        return self.tag(b'message', thread_id + '\0' + event_id)
+
+    def _about(self, event):
+        kind, thread = event.get('kind'), event.get('thread_id', '')
+        if kind == 'thread':
+            return self._room(thread)
+        if kind == 'request':
+            return self.tag(b'request', event['event_id'])
+        return self._message(thread, event['event_id']) if not kind else self.tag(
+            kind.encode(), thread if kind == 'members' else thread + '\0' + event['event_id'])
+
+    def _tick(self):
+        self.last = max(now(), self.last + 1)
+        return self.last
+
+    # Messages in
+
+    def push(self, frame):
+        event = bridge.unseal(self.key, frame, self.source)
+        check(event.get('kind') != 'members' and not event.get('recalled'))
+        eid = self.event_tag(event)
+        with self.lock, self.db:
+            if self.db.execute('SELECT 1 FROM log WHERE id=?', (eid,)).fetchone():
+                return False
+            return self._take(event, eid)
+
+    def _latest(self, thread_id, event_id):
+        row = self.db.execute('SELECT frame FROM log WHERE message=? AND frame IS NOT NULL ORDER BY seq DESC LIMIT 1',
+                              (self._message(thread_id, event_id),)).fetchone()
+        return row and self._open(row[0])
+
+    def _take(self, event, eid):
+        kind = event.get('kind')
+        if kind == 'recall':
+            old = self._latest(event['thread_id'], event['event_id'])
+            if not old or old.get('recalled'):
+                return False
+            for gone in ('media', 'quote', 'mentions', 'mentions_me', 'edited', 'history'):
+                old.pop(gone, None)
+            old.setdefault('message_timestamp_ms', old['timestamp_ms'])
+            event = dict(old, text='[Recalled message]', update=True, recalled=True, rev=event['rev'],
+                         timestamp_ms=event['timestamp_ms'], **({'history': True} if event.get('history') else {}))
+        elif kind == 'reactions':
+            self._names_in_reactions(event)
+        elif not kind and not self._fill(event):
+            return False
+        about, record = self._about(event), None
+        if event.get('kind'):
+            record = self.tag(b'content', bridge.encode({**event, 'timestamp_ms': 0, **({'rev': 0} if 'rev' in event else {})}).decode())
+            if event['kind'] != 'members':
+                last = self.db.execute('SELECT record FROM log WHERE message=? AND record IS NOT NULL', (about,)).fetchone()
+                if last and last[0] == record:
+                    return False  # it says nothing new
+                self.db.execute('DELETE FROM log WHERE message=? AND record IS NOT NULL', (about,))
+        media = event.get('media')
+        seq = self.db.execute('INSERT INTO log(id,room,record,frame,message,media,level) VALUES (?,?,?,?,?,?,?)', (
+            eid, self._room(event.get('thread_id', '')), record, bridge.seal(self.key, event), about,
+            media and self.tag(b'media', media['id']), 1 if event.get('kind', 'thread') == 'thread' else 2)).lastrowid
+        if event.get('update'):
+            # What it replaces is not needed any more, once every device had it.
+            had = self.db.execute('SELECT min(cursor) FROM devices').fetchone()[0]
+            self.db.execute('UPDATE log SET frame=NULL,media=NULL WHERE message=? AND seq<? AND seq<=?',
+                            (about, seq, seq if event.get('recalled') or had is None else had))
+        if seq % 256 == 0:
+            self.db.execute('DELETE FROM log WHERE seq<=? AND record IS NULL', (seq - KEEP,))
+        if 'reply_id' in event:
+            self._own(event['reply_id'], event['thread_id'], event['event_id'], event.get('origin'))
+            self.db.execute('UPDATE asked SET echo=1,frame=NULL WHERE id=? AND echo=0',
+                            (self.tag(b'reply', event['reply_id']),))
+        return True
+
+    def _fill(self, event):
+        """Completes a message with what is known here, so that every device gets it whole."""
+        thread = event['thread_id']
+        if event.get('update'):
+            old = self._latest(thread, event['event_id'])
+            if old:
+                if old.get('recalled') or old.get('rev', 0) > event['rev']:
+                    return False
+                carried = 'media' in old and 'media' not in event
+                for key in CARRIED:
+                    if key in old:
+                        event.setdefault(key, old[key])
+                if carried and event['text'] != old['text']:
+                    event['media'] = {k: v for k, v in old['media'].items() if k != 'caption'}
+                event.setdefault('message_timestamp_ms', old.get('message_timestamp_ms', old['timestamp_ms']))
+                if event.get('from_me') and 'reply_id' in old:
+                    event.setdefault('reply_id', old['reply_id'])
+        if event.get('from_me') and 'reply_id' not in event:
+            row = self.db.execute('SELECT frame FROM own WHERE message=?', (self._message(thread, event['event_id']),)).fetchone()
+            if row:
+                event['reply_id'] = bridge.unpack(self.key, row[0])['reply_id']
+        known = self._people(thread) if 'mentions' in event else {}
+        for person in event.get('mentions', []):
+            person.setdefault('name', known.get(person['id'], {}).get('name', person['id']))
+            if known.get(person['id'], {}).get('me'):
+                event['mentions_me'] = True
+        quote = event.get('quote')
+        if quote and 'event_id' in quote and 'text' not in quote:
+            quoted = self._latest(thread, quote['event_id'])
+            if quoted:
+                text = quoted['text'].strip()
+                quote.update(sender=quoted['sender'], text=text if len(text) <= 240 else text[:239].rstrip() + '…')
+        preview = event.get('media', {}).pop('preview', None)
+        if preview:
+            self._keep_image(event['media']['id'], 'preview', base64.b64decode(preview))
+            event['media']['has_preview'] = True
+        return True
+
+    def _names_in_reactions(self, event):
+        known = self._people(event['thread_id'])
+        for reaction in event['reactions']:
+            for person in reaction.get('by', []):
+                person.setdefault('name', known.get(person['id'], {}).get('name', person['id']))
+                if known.get(person['id'], {}).get('me'):
+                    reaction['me'] = True
+            reaction['by'] = reaction.get('by', [])[:20]
+        if len(bridge.encode(event)) > 24000:
+            for reaction in event['reactions']:
+                reaction['by'] = []
+
+    # Members, pictures
+
+    def _people(self, thread_id):
+        if thread_id not in self.people:
+            row = self.db.execute('SELECT frame FROM people WHERE room=?', (self._room(thread_id),)).fetchone()
+            if len(self.people) > 200:
+                self.people.clear()
+            self.people[thread_id] = bridge.open_binary(self.key, row[0])[0] if row else {}
+        return self.people[thread_id]
+
+    def take_binary(self, path, fields, data):
+        fields.pop('timestamp_ms')
+        if path == '/v1/files':
+            return self._piece(data, **fields)
+        if path == '/v1/pictures':
+            bridge.shape(fields, {'id'})
+            check(len(data) <= bridge.PICTURE_MAX and bridge.is_image(data))
+            check(hashlib.sha256(data).hexdigest()[:32] == fields['id'])
+            with self.lock, self.db:
+                return self._keep_image(fields['id'], 'original', data)
+        bridge.shape(fields, {'thread_id', 'members', 'complete', 'left'})
+        bridge.slug(fields['thread_id'])
+        bridge.people(fields['members'], 5000, optional=('name', 'picture', 'me'))
+        bridge.people([{'id': i} for i in fields['left']], 5000)
+        check(all('name' in m for m in fields['members']) and type(fields['complete']) is bool)
+        with self.lock, self.db:
+            self._set_members(**fields)
+
+    def _set_members(self, thread_id, members, complete, left):
+        people, changes = dict(self._people(thread_id)), []
+        for member in members:
+            about = {k: v for k, v in member.items() if k != 'id'}
+            if people.get(member['id']) != about:
+                people[member['id']] = about
+                changes.append(member)
+        ids = {m['id'] for m in members}
+        for i, about in list(people.items()):
+            if not about.get('left') and i not in ids and (complete or i in left):
+                people[i] = dict(name=about['name'], left=True)
+                changes.append(dict(id=i, **people[i]))
+        if not changes:
+            return
+        about = self.tag(b'members', thread_id)
+        if self.db.execute('SELECT count(*) FROM log WHERE message=?', (about,)).fetchone()[0] > 20 + len(people) // 50:
+            self.db.execute('DELETE FROM log WHERE message=?', (about,))
+            changes = [dict(id=i, **a) for i, a in people.items()]
+        self.db.execute('INSERT OR REPLACE INTO people VALUES (?,?)',
+                        (self._room(thread_id), bridge.seal_binary(self.key, people)))
+        self.people[thread_id] = people
+        while changes:
+            page = changes[:100]
+            while len(bridge.encode(page)) > 20000:
+                page = page[:len(page) // 2]
+            changes = changes[len(page):]
+            event = dict(kind='members', source=self.source, thread_id=thread_id, event_id=about.hex(),
+                         timestamp_ms=self._tick(), members=page)
+            self._take(event, self.event_tag(event))
+
+    def _keep_image(self, image, part, data):
+        tag, picture = self.tag(b'image', part + image), part == 'original'
+        self.db.execute('INSERT OR REPLACE INTO images VALUES (?,?,?,?,?)',
+                        (tag, picture, len(data), now(), bridge.seal_binary(self.key, {}, data)))
+        used = self.db.execute('SELECT total(size),count(*) FROM images WHERE picture=?', (picture,)).fetchone() \
+            if secrets.randbelow(64) == 0 else (0, 0)
+        most = PICTURES if picture else PREVIEWS
+        if used[0] > most:
+            self.db.execute('DELETE FROM images WHERE id IN (SELECT id FROM images WHERE picture=? ORDER BY used LIMIT ?)',
+                            (picture, max(1, used[1] // 10)))
+
+    def _image(self, image, part):
+        tag = self.tag(b'image', part + image)
+        row = self.db.execute('SELECT frame FROM images WHERE id=?', (tag,)).fetchone()
+        if row:
+            self.db.execute('UPDATE images SET used=? WHERE id=?', (now(), tag))
+            return bridge.open_binary(self.key, row[0])[1]
+
+    # Devices
+
+    def devices(self):
+        with self.lock:
+            rows = self.db.execute('SELECT id,conversation,name,connected,seen,level FROM devices ORDER BY connected,id')
+            return [dict(zip(('id', 'conversation', 'name', 'connected', 'seen', 'level'), row)) for row in rows]
+
+    def connect(self, conversation, name):
+        with self.lock, self.db:
+            top = self.db.execute('SELECT coalesce(max(seq),0) FROM log').fetchone()[0]
+            self.db.execute('INSERT INTO devices(id,conversation,name,connected,seen,start,cursor) VALUES (?,?,?,?,?,?,0) '
+                            'ON CONFLICT(conversation) DO UPDATE SET '
+                            'name=excluded.name,connected=excluded.connected,seen=excluded.seen',
+                            (secrets.token_hex(8), conversation, name, now(), now(), top))
+            return self.db.execute('SELECT id FROM devices WHERE conversation=?', (conversation,)).fetchone()[0]
+
+    def seen(self, conversation, name=None):
+        with self.lock, self.db:
+            self.db.execute('UPDATE devices SET seen=?,name=coalesce(?,name) WHERE conversation=?',
+                            (now(), name, conversation))
+
+    def understands(self, device, level):
+        with self.lock, self.db:
+            self.db.execute('UPDATE devices SET level=? WHERE id=?', (level, device))
+
+    def forget_device(self, device):
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM devices WHERE id=?', (device,))
+
+    def next(self, device, most=64):
+        """[(position, event)] that this device gets next. The event is None where there is nothing for it."""
+        with self.lock, self.db:
+            row = self.db.execute('SELECT start,cursor,level,behind FROM devices WHERE id=?', (device,)).fetchone()
+            if not row:
+                return []
+            start, cursor, level, behind = row
+            rows = 'SELECT seq,frame FROM log WHERE frame IS NOT NULL AND '
+            found = []
+            if level > 1 and behind < cursor:  # its app was updated: what the older one could not show
+                found = self.db.execute(rows + 'level=2 AND seq>? AND seq<=? ORDER BY seq LIMIT ?',
+                                        (behind, cursor, most)).fetchall()
+                if not found:
+                    self.db.execute('UPDATE devices SET behind=cursor WHERE id=?', (device,))
+            if not found:
+                found = self.db.execute(rows + 'seq>? AND level<=? ORDER BY seq LIMIT ?', (cursor, level, most)).fetchall()
+            if not found:
+                top = self.db.execute('SELECT max(seq) FROM log').fetchone()[0] or 0
+                if top > cursor:
+                    self._sent(device, top)
+            return [(seq, self._for_device(device, seq, self._open(frame), seq <= start, level)) for seq, frame in found]
+
+    def _for_device(self, device, seq, event, old, level):
+        if 'reply_id' in event:
+            asked = self.db.execute('SELECT device,echo FROM asked WHERE id=?',
+                                    (self.tag(b'reply', event['reply_id']),)).fetchone()
+            # Published by us for the others and later by the source for the device that wrote it: one each.
+            if asked and asked[1] == 2 and (event['event_id'] == self._echo_id(event['reply_id'])) == (asked[0] == device):
+                return None
+        if old and 'kind' not in event:
+            event['history'] = True
+        media = event.get('media')
+        if media:
+            media.pop('ref', None)
+            if media.get('has_preview') and level > 1 and not event.get('history'):
+                preview = self._image(media['id'], 'preview')
+                if preview:
+                    media['preview'] = base64.b64encode(preview).decode()
+        return {k: v for k, v in event.items() if k not in PRIVATE}
+
+    def _sent(self, device, seq):
+        self.db.execute('UPDATE devices SET behind=CASE WHEN level>1 THEN ?2 ELSE behind END,cursor=max(cursor,?2) WHERE id=?1',
+                        (device, seq))
+
+    def sent(self, device, seq):
+        with self.lock, self.db:
+            self._sent(device, seq)
+
+    # Answers
+
+    def _echo_id(self, reply_id):
+        return self.tag(b'echo', reply_id).hex()
+
+    def _own(self, reply_id, thread_id, event_id, origin=None):
+        fields = dict(reply_id=reply_id, event_id=event_id, **({'origin': origin} if origin else {}))
+        self.db.execute('INSERT OR REPLACE INTO own VALUES (?,?,?)', (
+            self.tag(b'reply', reply_id), self._message(thread_id, event_id), bridge.seal(self.key, fields)))
+
+    def _features(self, thread_id):
+        row = self.db.execute('SELECT frame FROM log WHERE message=? AND record IS NOT NULL', (self._room(thread_id),)).fetchone()
+        return self._open(row[0]).get('features', []) if row else []
+
+    def asked(self, item, device):
+        """An answer or a wish of a device. It goes to the source, unless the chat does not offer that."""
+        tag = self.tag(b'reply', item['reply_id'])
+        with self.lock, self.db:
+            if self.db.execute('SELECT 1 FROM replies WHERE id=?', (tag,)).fetchone():
+                return
+            action, state = item.get('action'), 'pending'
+            self.db.execute('INSERT OR IGNORE INTO asked(id,device,frame) VALUES (?,?,?)',
+                            (tag, device, None if action else bridge.seal(self.key, item)))
+            try:
+                item, state = self._look_up(item)
+            except (ValueError, KeyError, TypeError):
+                item = dict({k: item[k] for k in bridge.PLAIN}, action=action or 'message')
+                state = 'failed'
+        self.enqueue_reply(item, state)
+
+    def _look_up(self, item):
+        """With what the source needs to know: its own ID of the message meant, the reference of a file."""
+        if set(item) == bridge.PLAIN:
+            return item, 'pending'
+        action, thread = item.get('action'), item['thread_id']
+        was = [thread, item['event_id']]  # as the device said it: what the result is about
+        known = {'action', 'media', 'quote', 'mentions', 'emoji', 'on', 'target_reply_id', 'media_id', 'part'}
+        check(bridge.PLAIN <= set(item) <= bridge.PLAIN | known)
+        item = dict(item, was=was)
+        if action == 'fetch':
+            check(item['part'] in ('original', 'preview'))
+            bridge.token(item['media_id'])
+            image = self._image(item['media_id'], item['part'])
+            if image is not None:
+                with open(os.open(self._file(item['reply_id']), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as f:
+                    f.write(image)
+                return item, 'sending'
+            row = self.db.execute('SELECT frame FROM log WHERE media=? AND frame IS NOT NULL ORDER BY seq DESC LIMIT 1',
+                                  (self.tag(b'media', item['media_id']),)).fetchone()
+            event = row and self._open(row[0])
+            if not event:
+                return item, 'gone'
+            item.update(thread_id=event['thread_id'], event_id=event['event_id'], media={
+                k: v for k, v in event['media'].items() if k in ('kind', 'name', 'size', 'ref')})
+            if 'origin' in event:
+                item['message_id'] = event['origin']
+            return item, 'pending'
+        if action in ('accept', 'decline'):
+            return item, 'pending'
+        features = self._features(thread)
+        if action:
+            check(NEEDS[action] in features)
+            about = item['event_id']
+            if 'target_reply_id' in item:
+                bridge.token(item['target_reply_id'])
+                row = self.db.execute('SELECT frame FROM own WHERE id=?', (self.tag(b'reply', item['target_reply_id']),)).fetchone()
+                own = bridge.unpack(self.key, row[0]) if row else {}
+                item['event_id'] = about = own.get('event_id', '')
+                if 'origin' in own:
+                    item['message_id'] = own['origin']
+            if action == 'react':
+                bridge.line(item['emoji'], 32)
+                check(type(item['on']) is bool)
+            check(action != 'edit' or item['text'].strip())
+        else:
+            about = item.get('quote', {}).get('event_id')
+            check('quote' not in item or 'quote' in features and bridge.SLUG.fullmatch(about))
+            check('mentions' not in item or 'mention' in features)
+            bridge.people(item.get('mentions', []), 50)
+            media = item.get('media')
+            if media:
+                check({'video': 'photo'}.get(media['kind'], media['kind']) in features and type(media['path']) is str)
+                item['path'] = media['path']
+                item['media'] = {k: v for k, v in media.items() if k != 'path'}
+            check(media or item['text'].strip())
+        if about and 'message_id' not in item:
+            event = self._latest(thread, about)
+            if event and 'origin' in event:
+                item['message_id'] = event['origin']
+        return item, 'pending'
+
+    def asked_by(self, reply_id):
+        with self.lock:
+            row = self.db.execute('SELECT device FROM asked WHERE id=?', (self.tag(b'reply', reply_id),)).fetchone()
+        return row and row[0]
+
+    def complete(self, reply_id, status, message=None):
+        super().complete(reply_id, status)
+        with self.lock, self.db:
+            tag = self.tag(b'reply', reply_id)
+            if status in ('sent', 'submitted'):
+                self.db.execute('UPDATE asked SET due=? WHERE id=? AND echo=0 AND due IS NULL AND frame IS NOT NULL',
+                                (now() + ECHO_WAIT, tag))
+            if message:
+                bridge.shape(message, {'thread_id', 'event_id', 'origin'})
+                for key in ('thread_id', 'event_id'):
+                    bridge.slug(message[key])
+                check(type(message['origin']) is str and 0 < len(message['origin']) <= 1024)
+                self._own(reply_id, **message)
+                event = self._latest(message['thread_id'], message['event_id'])
+                if event and event.get('from_me') and 'reply_id' not in event:
+                    # Published before anyone knew that it is this reply.
+                    event.update(reply_id=reply_id, update=True, rev=self._tick(), timestamp_ms=now())
+                    self._take(event, self.event_tag(event))
+
+    def finish(self, reply_id):
+        super().finish(reply_id)
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM asked WHERE id=? AND frame IS NULL AND echo=0', (self.tag(b'reply', reply_id),))
+
+    def publish_echoes(self):
+        """A reply that went out and that the source did not publish: the other devices get it from us."""
+        with self.lock, self.db:
+            rows = self.db.execute('SELECT id,frame FROM asked WHERE echo=0 AND due<=? AND frame IS NOT NULL', (now(),))
+            for tag, frame in rows.fetchall():
+                reply = bridge.unpack(self.key, frame)
+                last = self.db.execute('SELECT frame FROM log WHERE room=? AND frame IS NOT NULL AND level=1 '
+                                       'ORDER BY seq DESC LIMIT 1', (self._room(reply['thread_id']),)).fetchone()
+                self.db.execute('UPDATE asked SET echo=2,frame=NULL WHERE id=?', (tag,))
+                if not last:
+                    continue
+                last, media = self._open(last[0]), reply.get('media')
+                event = dict(source=self.source, thread_id=reply['thread_id'], event_id=self._echo_id(reply['reply_id']),
+                             thread=last['thread'], sender='Me', text=reply['text'].strip() and reply['text'] or
+                             bridge.MEDIA.get(media and media['kind'], '[Message]'), from_me=True, can_reply=True,
+                             reply_id=reply['reply_id'], message_timestamp_ms=reply['timestamp_ms'], timestamp_ms=now())
+                event.update((k, last[k]) for k in ('app_name', 'group') if last.get(k))
+                if 'quote' in reply:
+                    event['quote'] = {'event_id': reply['quote']['event_id']}
+                self._take(bridge.validate(event, self.source), self.event_tag(event))
+
+    # Files. In plain only while they travel: from here to a device, and from a device until the source has them.
+
+    def _file(self, reply_id):
+        return self.sending / self.tag(b'file', reply_id).hex()
+
+    def _state(self, reply_id):
+        with self.lock:
+            row = self.db.execute('SELECT id,frame,state,lease FROM replies WHERE id=?', (self.tag(b'reply', reply_id),)).fetchone()
+        check(row and row[1] and row[3] > 0)
+        return self._reply(row[0], row[1]), row[2]
+
+    def _hold_on(self, reply_id):
+        with self.lock, self.db:
+            self.db.execute("UPDATE replies SET lease=? WHERE id=? AND state='pending' AND lease>0",
+                            (now()+bridge.REPLY_LEASE, self.tag(b'reply', reply_id)))
+
+    def _piece(self, data, reply_id, offset, size, mark):
+        """The next piece of a file asked for with `fetch`. Answers how much of it is here."""
+        for value in (reply_id, mark):
+            bridge.token(value)
+        bridge.number(size, 0, bridge.FILE_MAX)
+        item, state = self._state(reply_id)
+        check(item.get('action') == 'fetch' and state in ('pending', 'sending'))
+        if state == 'sending':
+            return {'have': size}
+        whole = self._file(reply_id)
+        with self.files:
+            for other in self.sending.glob(whole.name + '.*'):
+                if other.suffix != '.' + mark:
+                    other.unlink()  # the file changed since
+            fd = os.open(f'{whole}.{mark}', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'ab') as part:
+                have = os.fstat(fd).st_size
+                if data and offset == have:
+                    check(have + len(data) <= size)
+                    used = sum(f.stat().st_size for f in self.sending.iterdir())
+                    if used + size - have > SENDING or shutil.disk_usage(self.sending).free - (size - have) < SPARE:
+                        raise BufferError()
+                    part.write(data)
+                    have += len(data)
+            self._hold_on(reply_id)
+            if have == size:
+                os.replace(f'{whole}.{mark}', whole)
+                with self.lock, self.db:
+                    self.db.execute("UPDATE replies SET state='sending' WHERE id=? AND state='pending'", (self.tag(b'reply', reply_id),))
+                    self.available.notify_all()
+        return {'have': have}
+
+    def attachment(self, reply_id, offset):
+        item, state = self._state(reply_id)
+        check(state == 'pending' and 'path' in item)
+        with bridge.open_plain(item['path'], self.sender) as file:
+            size = os.fstat(file.fileno()).st_size
+            file.seek(offset)
+            piece = file.read(bridge.CHUNK)
+        self._hold_on(reply_id)
+        return {'size': size}, piece
+
+    def outgoing(self):
+        """[(item, path)] of files that a device gets now."""
+        with self.lock:
+            rows = self.db.execute("SELECT id,frame FROM replies WHERE state='sending' ORDER BY rowid LIMIT 64").fetchall()
+        return [(item, self._file(item['reply_id'])) for item in (self._reply(*row) for row in rows)]
+
+    def handed_over(self, item, ok):
+        with self.lock, self.db:
+            self.db.execute("UPDATE replies SET state=?,frame=CASE WHEN ? THEN NULL ELSE frame END WHERE id=? AND state='sending'",
+                            ('done' if ok else 'failed', ok, self.tag(b'reply', item['reply_id'])))
+            self.db.execute('DELETE FROM asked WHERE id=?' if ok else 'SELECT ?', (self.tag(b'reply', item['reply_id']),))
+        self._file(item['reply_id']).unlink(missing_ok=True)
+
+    def sweep(self):
+        """Files nobody waits for any more."""
+        with self.files, self.lock:
+            rows = self.db.execute("SELECT id,frame FROM replies WHERE state IN ('pending','sending') AND rich=1").fetchall()
+            keep = {self._file(self._reply(*row)['reply_id']).name for row in rows}
+            for file in self.sending.iterdir():
+                if file.stem not in keep:
+                    file.unlink()

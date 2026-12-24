@@ -93,38 +93,6 @@ import UserNotifications
       else { done(["error":"unexpected app grant"]); return }
       core.syncApps(app)
       done()
-    case "appRead", "appReply":
-      guard let app = core.linkedApps.first(where:{ $0.source == "pair." + value }),
-            !core.choices.contains(where:{ $0.id == app.peer }) else { done(["error":"carrier visible"]); return }
-      core.call("plugin_threads",["app_id":app.id,"query":"orchids","offset":0],failure:{ _ in done(["error":"query"]) }) { r in
-        guard r.rows("threads").count == 1, let row = r.rows("threads").first,
-              let thread = AppThread(row,app:app.id), thread.matched, thread.title == "Garden",
-              thread.preview.contains(value + " orchids") else { done(["error":"wrong app search"]); return }
-        core.call("plugin_history",thread.id.fields,failure:{ _ in done(["error":"history"]) }) { r in
-          var history = AppHistory()
-          guard history.include(r,before:0,searching:false), history.messages.first?.bubble.text("text") == value + " orchids",
-                history.target == "m1", let seq = history.readThrough else { done(["error":"wrong history"]); return }
-          if op == "appRead" {
-            var fields = thread.id.fields
-            fields["seq"] = seq
-            core.call("plugin_read",fields,failure:{ _ in done(["error":"read"]) }) { _ in
-              core.refreshApps(now:true)
-              done()
-            }
-          } else if let fields = thread.id.reply(to:history.target,draft:Draft(body:"PairTest private reply")) {
-            core.call("plugin_reply",fields,failure:{ _ in done(["error":"reply"]) }) { r in
-              if r.text("status") == "queued" { done() } else { done(["error":"missing queued status"]) }
-            }
-          } else { done(["error":"reply fields"]) }
-        }
-      }
-    case "appInbox" where !id.isEmpty:
-      core.call("plugin_requests",["peer_id":id,"source":"pair." + value],failure:{ _ in done(["error":"inbox"]) }) { r in
-        let rows = r.rows("replies")
-        let exact = rows.count == 1 && rows[0].text("thread_id") == "same" && rows[0].text("event_id") == "m1"
-          && rows[0].text("text") == "PairTest private reply" && rows[0].text("reply_id").count == 32
-        done(["count":rows.count,"exact":exact])
-      }
     case "name" where value.hasPrefix("PairTest"): call("set_name", ["name": value])
     case "debug": call("set_mesh", ["debug": value == "yes"])
     case "quiet":

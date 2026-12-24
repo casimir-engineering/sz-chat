@@ -1,12 +1,40 @@
+#import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
 #import <Vision/Vision.h>
 
 #include "ChatImageScan.h"
 
-namespace ChatImageScan {
+#include <QTransform>
 
-Result recognize(const QByteArray &data) {
+@interface SZChatCodeCamera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
+- (instancetype)initWithHandlers:(ChatImageScan::Camera::Handlers)handlers;
+- (void)start;
+- (void)stop;
+@end
+
+namespace ChatImageScan {
+namespace {
+
+VNDetectBarcodesRequest *codeRequest() {
+	auto *qr = [VNDetectBarcodesRequest new];
+	qr.symbologies = @[ VNBarcodeSymbologyQR, VNBarcodeSymbologyMicroQR ];
+	return qr;
+}
+
+void readCodes(VNDetectBarcodesRequest *qr, Result &result) {
+	for (VNBarcodeObservation *item in qr.results) {
+		auto *payload = item.payloadStringValue;
+		if (payload.length) result.codes.push_back(QString::fromNSString(payload));
+		else result.unreadable = true;
+	}
+	result.codes.removeDuplicates();
+}
+
+}
+
+Result recognize(const QByteArray &data, bool withText) {
 	@autoreleasepool {
 		Result result;
 		// Work from the same bounded, validated file snapshot as the preview.
@@ -24,19 +52,13 @@ Result recognize(const QByteArray &data) {
 		if (!image) return { {}, {}, true };
 		auto *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
 		CGImageRelease(image);
-		auto *qr = [VNDetectBarcodesRequest new];
-		qr.symbologies = @[ VNBarcodeSymbologyQR, VNBarcodeSymbologyMicroQR ];
+		auto *qr = codeRequest();
 		auto *ocr = [VNRecognizeTextRequest new];
 		ocr.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
 		ocr.automaticallyDetectsLanguage = YES;
 		ocr.usesLanguageCorrection = NO;
-		result.failed = ![handler performRequests:@[qr, ocr] error:nil];
-		for (VNBarcodeObservation *item in qr.results) {
-			auto *payload = item.payloadStringValue;
-			if (payload.length) result.codes.push_back(QString::fromNSString(payload));
-			else result.unreadable = true;
-		}
-		result.codes.removeDuplicates();
+		result.failed = ![handler performRequests:(withText ? @[qr, ocr] : @[qr]) error:nil];
+		readCodes(qr, result);
 		QStringList lines;
 		for (VNRecognizedTextObservation *item in ocr.results) {
 			bool insideQR = false;
@@ -63,4 +85,106 @@ bool copy(const QString &value) {
 	return [board setString:value.toNSString() forType:NSPasteboardTypeString];
 }
 
+struct Camera::Session {
+	SZChatCodeCamera *camera = nil;
+};
+
+Camera::Camera(Handlers handlers) : _session(std::make_unique<Session>()) {
+	_session->camera = [[SZChatCodeCamera alloc] initWithHandlers:std::move(handlers)];
+	auto *camera = _session->camera;
+	[AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL) {
+		dispatch_async(dispatch_get_main_queue(), ^{ [camera start]; });
+	}];
 }
+
+Camera::~Camera() {
+	[_session->camera stop];
+}
+
+}
+
+@implementation SZChatCodeCamera {
+	// Used on the main thread only.
+	ChatImageScan::Camera::Handlers _handlers;
+	BOOL _stopped;
+	// Used on the queue only.
+	dispatch_queue_t _queue;
+	AVCaptureSession *_session;
+	CFTimeInterval _last;
+}
+
+- (instancetype)initWithHandlers:(ChatImageScan::Camera::Handlers)handlers {
+	if ((self = [super init])) {
+		_handlers = std::move(handlers);
+		_queue = dispatch_queue_create("app.shenzhen.szchat.scan", DISPATCH_QUEUE_SERIAL);
+	}
+	return self;
+}
+
+- (void)report:(void (^)(void))block {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (!self->_stopped) block();
+	});
+}
+
+- (void)start {
+	if (_stopped) return;
+	if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized) {
+		_handlers.failed(true);
+		return;
+	}
+	dispatch_async(_queue, ^{
+		auto *session = [AVCaptureSession new];
+		auto *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+		auto *input = device ? [AVCaptureDeviceInput deviceInputWithDevice:device error:nil] : nil;
+		auto *output = [AVCaptureVideoDataOutput new];
+		output.alwaysDiscardsLateVideoFrames = YES;
+		output.videoSettings = @{ (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA) };
+		[output setSampleBufferDelegate:self queue:self->_queue];
+		if (input && [session canAddInput:input] && [session canAddOutput:output]) {
+			if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
+				session.sessionPreset = AVCaptureSessionPreset1280x720;
+			}
+			[session addInput:input];
+			[session addOutput:output];
+			self->_session = session;
+			[session startRunning];
+		}
+		if (!session.running) [self report:^{ self->_handlers.failed(false); }];
+	});
+}
+
+- (void)stop {
+	_stopped = YES;
+	_handlers = {};
+	dispatch_async(_queue, ^{
+		[self->_session stopRunning];
+		self->_session = nil;
+	});
+}
+
+- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample
+		fromConnection:(AVCaptureConnection *)connection {
+	const auto now = CACurrentMediaTime();
+	const auto pixels = CMSampleBufferGetImageBuffer(sample);
+	if (!pixels || now - _last < .08) return;
+	_last = now;
+	CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+	const auto frame = QImage(static_cast<const uchar*>(CVPixelBufferGetBaseAddress(pixels)),
+		int(CVPixelBufferGetWidth(pixels)), int(CVPixelBufferGetHeight(pixels)),
+		qsizetype(CVPixelBufferGetBytesPerRow(pixels)), QImage::Format_RGB32);
+	// Mirrored, so that moving the code to the left moves it to the left on screen.
+	const auto picture = frame.scaledToWidth(640, Qt::SmoothTransformation)
+		.transformed(QTransform::fromScale(-1, 1));
+	CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+	[self report:^{ self->_handlers.picture(picture); }];
+	auto *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:pixels options:@{}];
+	auto *request = ChatImageScan::codeRequest();
+	auto result = ChatImageScan::Result();
+	if ([handler performRequests:@[request] error:nil]) ChatImageScan::readCodes(request, result);
+	if (result.codes.isEmpty()) return;
+	const auto codes = result.codes;
+	[self report:^{ self->_handlers.codes(codes); }];
+}
+
+@end

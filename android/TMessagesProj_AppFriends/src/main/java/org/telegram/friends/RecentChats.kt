@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-// UI only. A short tail without actions, file paths or contact details paints
+// UI only. A short tail without actions, paths of files or contact details paints
 // while the real open_conversation subscription starts. Never persisted.
 internal class RecentChats {
     private var account = ""
@@ -57,18 +57,21 @@ internal class RecentChats {
         for (i in source.length() - 1 downTo maxOf(0, source.length() - 24)) {
             val item = source.optJSONObject(i) ?: continue
             val row = JSONObject()
-            for (name in listOf("kind", "item_id", "direction", "text", "time_label", "label", "meta_label", "status_label")) {
+            for (name in listOf("kind", "item_id", "direction", "text", "time_label", "label", "meta_label", "status_label",
+                "sender", "media", "state", "caption")) {
                 val value = item.string(name)
                 left -= value.length
                 if (value.isNotEmpty()) row.put(name, value)
             }
+            item.optJSONObject("thumbnail")?.let { row.put("thumbnail", it) }
             item.optJSONObject("file")?.let { row.put("file", JSONObject().put("name", it.string("name"))) }
             if (left < 0) break
             rows += row
         }
         rows.asReversed().forEach { tail.put(it) }
         if (tail.length() == 0) chats.remove(id)
-        else chats[id] = Tail(JSONObject().put("items", tail), summary(current))
+        else chats[id] = Tail(JSONObject().put("items", tail).put("group", data.optBoolean("group"))
+            .put("member_count", data.optInt("member_count")), summary(current))
         if (chats.size > 6) chats.remove(chats.keys.first())
     }
 }
@@ -77,7 +80,7 @@ internal val recentChats = RecentChats()
 
 private fun eligibleRows(list: JSONObject?) = list?.entries("rows").orEmpty().filter {
     it.string("conversation_id").isNotBlank() && !it.optBoolean("blocked") && it.isNull("waiting") &&
-        (it.string("drop_label").isNotBlank() || it.string("kind") == "you")
+        (it.string("drop_label").isNotBlank() || it.string("kind") == "you" || isAppRef(it.string("conversation_id")))
 }
 
 @Composable

@@ -236,6 +236,8 @@ pub struct PersonFacts {
     /// Every route up now with them, each once, in the route order, carrying or idle; empty when none is or the
     /// helper does not say.
     pub live_routes: Vec<LiveRoute>,
+    /// A linked app's conversation (`linked.rs`): its messages go through that app.
+    pub linked: bool,
 }
 
 impl Default for PersonFacts {
@@ -275,6 +277,7 @@ impl Default for PersonFacts {
             vpn: None,
             moving: RouteMoving::default(),
             live_routes: Vec::new(),
+            linked: false,
         }
     }
 }

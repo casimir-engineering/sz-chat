@@ -33,7 +33,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.svg.SvgDecoder
 import kotlinx.coroutines.delay
@@ -250,7 +249,8 @@ internal fun AppearanceScreen(back: () -> Unit, cities: () -> Unit) {
                 Column {
                     Row(Modifier.fillMaxWidth().clickable(onClick = cities).padding(horizontal = 20.dp, vertical = 16.dp)) {
                         Text("Follow the sun in", Modifier.weight(1f), fontSize = 16.sp)
-                        Text(style.city.name, color = colors.primary, fontSize = 16.sp)
+                        // Says where the person is.
+                        Text(style.city.name, color = colors.primary, fontSize = 16.sp, shown = false)
                     }
                     Text("Chat colors follow sunrise and sunset. Uses the city’s local sky without location access.",
                         Modifier.fillMaxWidth().background(colors.surfaceContainerHighest).padding(horizontal = 20.dp, vertical = 12.dp),
@@ -259,13 +259,13 @@ internal fun AppearanceScreen(back: () -> Unit, cities: () -> Unit) {
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
                 Text("Message text size", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = colors.primary)
-                Text(style.textSize.toString(), color = colors.primary)
+                Text(style.textSize.toString().asLabel(), color = colors.primary)
             }
             Slider(value = style.textSize.toFloat(), onValueChange = { style.resize(it.roundToInt()) },
                 valueRange = 12f..24f, steps = 11, modifier = Modifier.padding(horizontal = 20.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
                 Text("Message corners", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = colors.primary)
-                Text(style.radius.toString(), color = colors.primary)
+                Text(style.radius.toString().asLabel(), color = colors.primary)
             }
             Slider(value = style.radius.toFloat(), onValueChange = { style.corners(it.roundToInt()) },
                 valueRange = 4f..22f, steps = 17, modifier = Modifier.padding(horizontal = 20.dp))
@@ -304,7 +304,7 @@ internal fun CityScreen(back: () -> Unit) {
 private fun CityRow(title: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = onClick)
         .heightIn(min = 54.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), fontSize = 16.sp)
+        Text(title, Modifier.weight(1f), fontSize = 16.sp, shown = false)
         if (selected) Icon(painterResource(R.drawable.input_done), "Selected", tint = MaterialTheme.colorScheme.primary)
     }
 }

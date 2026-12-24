@@ -11,10 +11,10 @@ The upstream Telegram build and its original source remain separate.
 ## Build
 
 The build expects this repository and the Shenzhen stack under the same
-parent directory, named `android` and `stack`. Use JDK 17, Android SDK 36,
+parent directory, named `android` and `stack`. Use JDK 17, Android SDK 37,
 NDK with cargo-ndk, rustup stable with the aarch64-linux-android target,
 and Python 3. The helper script uses
-the stack's Gradle 8.13 wrapper. Run from this directory.
+the Gradle 9.9 wrapper in this directory. Run from this directory.
 
 ```sh
 ./build.sh :assemblePreview :assembleDebug :assembleDebugAndroidTest testDebugUnitTest lintDebug
@@ -39,6 +39,22 @@ A persisted daily network job checks the latest GitHub release. Android can dela
 Turn off **Auto-download** to download individual builds manually. Interrupted transfers resume across process restarts. The app verifies the release signature, size, hash, package, signer, SDK compatibility and increasing build number. Tap **Install update** to confirm with Android. If Android asks to allow installs from this app, return and tap **Install update** again. Finish any active call first.
 
 See [updater verification](../../updates/README.md) for the isolated phone and tablet tests.
+
+## Phone assistant
+
+On Android 16 and later SZ Chat offers its actions to the phone's assistant through [AppFunctions](https://developer.android.com/ai/appfunctions), Android's counterpart to MCP tools. All of them are off until the person turns them on under **Settings → Phone assistant**. The setting appears only where Android lists app functions.
+
+| Function | Does | Setting |
+| --- | --- | --- |
+| `findChats` | Finds friends and groups by name, or only unread chats | Find chats, message and call |
+| `sendMessage` | Sends a text at once | Find chats, message and call |
+| `openChat` | Opens a chat | Find chats, message and call |
+| `prepareVoiceCall` | Opens the call confirmation. The person starts the call | Find chats, message and call |
+| `readMessages` | Reads the latest messages. They stay unread | Read messages |
+
+The phone must be unlocked. Conversations of linked apps are not offered. Chat IDs are derived per account and reveal no Friends ID. Android lets only assistants with its `EXECUTE_APP_FUNCTIONS` permission call an app. Gemini also requires the app to be on Google Play and registered in Google's Connected Console, which SZ Chat is not yet.
+
+`PhoneAssistant.kt` holds the functions and `res/xml/app_metadata.xml` the description that assistants read.
 
 ## Scanning a Friends ID
 
@@ -80,17 +96,18 @@ and QR samples. It uses temporary files and leaves the camera closed.
   Profile, QR, device linking, notification preferences, data management,
   shared files and contact actions use native screens. The preview verifier
   rejects bundled panel assets and embedded panel loaders.
-- Open **Nearby** beside **Chats** to find visible people. **Invite** sends a
+- **Add friends** also shows friend requests and visible people nearby. Its
+  button carries the number of waiting requests. **Invite** sends a
   request. **Compare** shows the code from the private conversation preview
-  without marking any messages read. Accept, decline or withdraw in the tab.
-  **Chat** opens the native conversation. Back returns to Nearby.
+  without marking any messages read. Accept, decline or withdraw on this page.
+  **Chat** opens the native conversation. Back returns to Chats.
 - Requests can remain after discovery ends. **Friend requests** also includes
   requests by ID. An unverified ID carries a warning. Only accept if the
   codes on both screens match. The `nearby.requests` capability provides the
   request direction and warning directly from Friends.
-- Opening Nearby starts discovery. Your name and photo become visible to
+- Opening **Add friends** starts discovery. Your name and photo become visible to
   strangers only when you choose **Show for 5 min**. Visibility can continue
-  after you leave the tab. Select **Stop** to end it early.
+  after you leave the page. Select **Stop** to end it early.
 - Chat titles and excerpts, local message and file search, unread indicators,
   drafts during navigation, text and attachments, file
   acceptance, in-app previews, retry and more actions use the Friends helper.
@@ -105,6 +122,8 @@ and QR samples. It uses temporary files and leaves the camera closed.
   notifications can contain sender names and message previews.
   The isolated plugin rejects external file opening, sharing, locating and
   URL handoffs. The native viewer previews common images and text in process.
+  A picture leaves private storage only when the person taps **Save** or **Share**
+  in the viewer. A tap on a link in a message opens it in the phone's browser.
   Android, user clipboard actions,
   enabled accessibility services and keyboards remain trusted. Private storage is
   not a claim of separate database encryption.
@@ -127,8 +146,8 @@ and QR samples. It uses temporary files and leaves the camera closed.
 
 Hold a conversation, tap more friends or groups, then choose **Add to folder**.
 **Settings → Chat folders** lets you rename, reorder and delete folders on this
-device. Deleting a folder keeps its chats. Use the tabs above the inbox to switch
-folders. A chat can appear in more than one.
+device. Deleting a folder keeps its chats. Folders are rows at the top of
+Chats, each with its unread count. Tap one to see its chats. A chat can appear in more than one.
 
 Open **New message → Assistant** or select chats and tap **Ask Assistant**.
 Tap **Choose agent** to create, rename, switch or delete an agent. Each agent has
@@ -218,7 +237,7 @@ delivery does not control the call listener.
   registration follows the approach of the UnifiedPush project's embedded FCM
   distributor.
 - From build 37, a call also looks for the other phone on the local network, on
-  both sides, without opening Nearby. A woken phone can then ring when both share
+  both sides, without opening **Add friends**. A woken phone can then ring when both share
   a network but the Friends host is slow or out of its reach. Only friends can
   recognise the phone; it does not become visible to other people.
 - Without Google Play services, calling needs the live connection, which Android can suspend during

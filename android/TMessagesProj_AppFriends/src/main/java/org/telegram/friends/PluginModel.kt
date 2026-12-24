@@ -8,7 +8,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.UUID
+
+// Linked conversations in folders, connection codes and the calls behind them.
+internal fun appsInFolders() = "chat.plugins2" in FriendsHost.helperCapabilities()
+
+internal fun isAppRef(ref: String) = ref.startsWith("app:")
+
+/** The app a chat comes from: its id, name, source and icon. Null for the person's own chats. */
+internal fun chatApp(row: JSONObject): JSONObject? = row.optJSONObject("app").takeIf { isAppRef(row.string("conversation_id")) }
+
+/** A linked app among the inbox's folder tabs. */
+internal fun appTab(id: String) = "app:$id"
 
 internal data class PluginApp(
     val id: String,
@@ -18,75 +28,26 @@ internal data class PluginApp(
     val linked: Boolean,
     val unread: Int,
     val threadCount: Int,
+    val icon: String = "",
 ) {
     companion object {
         fun decode(row: JSONObject) = PluginApp(
             row.getString("app_id"), row.getString("peer_id"), row.getString("source"),
             row.getString("name"), row.optBoolean("linked"), row.optInt("unread").coerceAtLeast(0),
-            row.optInt("thread_count").coerceAtLeast(0),
+            row.optInt("thread_count").coerceAtLeast(0), row.string("icon"),
         )
     }
 }
 
-internal data class PluginThread(
-    val id: String,
-    val title: String,
-    val sender: String,
-    val text: String,
-    val timestamp: Long,
-    val unread: Int,
-    val canReply: Boolean,
-    val eventId: String,
-    val matchId: String,
-) {
+internal data class PluginConnection(val source: String, val name: String, val status: String,
+                                     val peerId: String = "", val appId: String = "") {
+    val waiting get() = status == "requested" || status == "accepted"
+    val failed get() = status == "expired" || status == "refused"
     companion object {
-        fun decode(row: JSONObject) = PluginThread(
-            row.getString("thread_id"), row.optString("title"), row.optString("sender"),
-            row.optString("text"), row.optLong("timestamp_ms"), row.optInt("unread").coerceAtLeast(0),
-            row.optBoolean("can_reply"), row.optString("event_id"), row.optString("match_id"),
-        )
+        fun decode(row: JSONObject) = PluginConnection(row.getString("source"),
+            row.optString("name").ifBlank { row.getString("source") }, row.optString("status"),
+            row.string("peer_id"), row.string("app_id"))
     }
-}
-
-internal data class PluginMessage(
-    val seq: Long,
-    val eventId: String,
-    val sender: String,
-    val text: String,
-    val timestamp: Long,
-    val outgoing: Boolean,
-    val status: String,
-) {
-    companion object {
-        fun decode(row: JSONObject) = PluginMessage(
-            row.getLong("seq"), row.optString("event_id"), row.optString("sender"), row.optString("text"),
-            row.optLong("timestamp_ms"), row.optBoolean("outgoing"), row.optString("status"),
-        )
-    }
-}
-
-internal data class PluginHistory(
-    val messages: List<PluginMessage>,
-    val more: Boolean,
-    val canReply: Boolean,
-    val eventId: String,
-    val title: String,
-) {
-    companion object {
-        fun decode(row: JSONObject) = PluginHistory(
-            row.array("messages").map(PluginMessage::decode), row.optBoolean("more"), row.optBoolean("can_reply"),
-            row.optString("event_id"), row.optString("title"),
-        )
-    }
-}
-
-// A refresh brings only the newest page. Keep earlier pages the person opened,
-// unless so much arrived that the pages no longer meet.
-internal fun PluginHistory.refreshed(newest: PluginHistory): PluginHistory {
-    val first = newest.messages.firstOrNull()?.seq ?: return newest
-    if (!newest.more || messages.none { it.seq >= first }) return newest
-    val earlier = messages.filter { it.seq < first }
-    return if (earlier.isEmpty()) newest else newest.copy(messages = earlier + newest.messages, more = more)
 }
 
 internal class PluginStore(private val dispatch: suspend (String, JSONObject) -> JSONObject = { kind, args ->
@@ -101,89 +62,89 @@ internal class PluginStore(private val dispatch: suspend (String, JSONObject) ->
         private set
     var failure by mutableStateOf<String?>(null)
         private set
-    var revision by mutableStateOf(0)
+    var connections by mutableStateOf<List<PluginConnection>>(emptyList())
         private set
-    private var carriers = emptyList<String>()
-    private data class Attempt(val eventId: String, val text: String, val token: String)
-    private val attempts = mutableMapOf<String, Attempt>()
-    private var drafts by mutableStateOf<Map<String, String>>(emptyMap())
-
-    fun draft(appId: String, threadId: String): String = drafts[draftKey(appId, threadId)].orEmpty()
-    fun saveDraft(appId: String, threadId: String, text: String) {
-        val key = draftKey(appId, threadId)
-        drafts = if (text.isEmpty()) drafts - key else drafts + (key to text)
-    }
-
-    private fun draftKey(appId: String, threadId: String) = "$appId\u0000$threadId"
-
+    // The first answer arrived, even if it was a failure.
+    var connectionsLoaded by mutableStateOf(false)
+        private set
+    // Seen waiting since the app started. An older failure is no news.
+    private var recent by mutableStateOf(emptySet<String>())
+    private var linkedBefore = emptySet<String>()
     // A timeout is an ordinary failure. Uncaught, it would silently cancel the screen's work.
     private suspend fun request(kind: String, args: JSONObject, late: String? = null): JSONObject =
         try { dispatch(kind, args) } catch (_: TimeoutCancellationException) { throw IllegalStateException(late) }
 
-    // The inbox also changes for other chats. Only the apps' own rows matter here.
-    suspend fun load(inbox: List<JSONObject>? = null, force: Boolean = false) {
+    /** Contacts that only carry an app's messages. They are no chats of their own. */
+    val carrierPeers get() = carriersOf(apps, connections)
+
+    suspend fun load() {
         loading = true
         try {
-            val result = request("plugin_apps", JSONObject())
-            val next = result.array("apps").map(PluginApp::decode)
-            val peers = next.mapTo(hashSetOf()) { it.peerId }
-            val rows = inbox?.filter { it.string("conversation_id") in peers }?.map { it.toString() } ?: carriers
-            val changed = force || !loaded || failure != null || next != apps || rows != carriers
-            apps = next
-            carriers = rows
-            val active = apps.filter { it.linked }.mapTo(hashSetOf()) { it.id }
-            drafts = drafts.filterKeys { key -> key.substringBefore('\u0000') in active }
+            apps = request("plugin_apps", JSONObject()).array("apps").map(PluginApp::decode)
             failure = null
-            loaded = true
-            if (changed) revision++
         } catch (cancel: CancellationException) { throw cancel }
-        catch (e: Exception) {
-            failure = e.message ?: "Couldn’t load app folders."
+        catch (e: Exception) { failure = e.message ?: "Couldn’t load apps." }
+        finally {
+            loading = false
             loaded = true
-        } finally { loading = false }
+        }
     }
 
     suspend fun link(app: PluginApp, linked: Boolean) {
         try {
             val result = request("plugin_link", JSONObject().put("app_id", app.id).put("linked", linked))
             apps = result.array("apps").map(PluginApp::decode)
-            if (!linked) drafts = drafts.filterKeys { key -> key.substringBefore('\u0000') != app.id }
             failure = null
-            revision++
         } catch (e: Exception) {
             failure = e.message ?: "Couldn’t update this app folder."
             throw e
         }
     }
 
-    suspend fun threads(appId: String, query: String = "", offset: Int = 0): JSONObject =
-        request("plugin_threads", JSONObject().put("app_id", appId).put("query", query)
-            .put("offset", offset.coerceAtLeast(0)))
+    /** False for a conversation whose app is unlinked. It stays in its folders, out of sight. */
+    fun shows(ref: String) = !isAppRef(ref) || apps.any { it.linked && ref.startsWith("app:${it.id}:") }
 
-    suspend fun history(appId: String, threadId: String, before: Long = 0, query: String = ""): PluginHistory = run {
-        val args = JSONObject().put("app_id", appId).put("thread_id", threadId).put("before", before.coerceAtLeast(0))
-        if (query.isNotBlank()) args.put("query", query)
-        PluginHistory.decode(request("plugin_history", args))
+    fun connection(source: String): PluginConnection? = connections.filter { it.source == source }
+        .let { found -> found.firstOrNull { it.waiting } ?: found.lastOrNull() }
+
+    /** What the person may still wait for, or has to scan again. */
+    val pending get() = connections.filter { it.waiting || it.failed && it.source in recent }
+        .distinctBy { it.source }
+
+    fun connectedApp(source: String): PluginApp? {
+        val link = connection(source)?.takeIf { it.status == "connected" } ?: return null
+        if (link.appId.isNotBlank()) return apps.firstOrNull { it.id == link.appId && it.linked }
+        val found = apps.filter { it.linked && it.source == source }
+        return found.firstOrNull { it.id !in linkedBefore } ?: found.firstOrNull()
     }
 
-    suspend fun read(appId: String, threadId: String, seq: Long) {
-        if (seq > 0) request("plugin_read", JSONObject().put("app_id", appId)
-            .put("thread_id", threadId).put("seq", seq))
-        // A message that arrived meanwhile can leave the unread count as it was.
-        load(force = true)
+    fun forget(source: String) { recent = recent - source }
+
+    suspend fun connect(code: ConnectionCode) {
+        val before = apps.filter { it.linked }.mapTo(hashSetOf()) { it.id }
+        request("plugin_connect", JSONObject().put("friends_id", code.id).put("source", code.source)
+            .put("name", code.name).put("code", code.code).put("key", code.key)
+            .putOpt("endpoint", code.endpoint).putOpt("relay", code.relay)
+            .putOpt("direct", code.direct?.let { JSONArray(it) }))
+        linkedBefore = before
+        recent = recent + code.source
+        connections = connections.filterNot { it.source == code.source } +
+            PluginConnection(code.source, code.name, "requested")
     }
 
-    suspend fun reply(appId: String, threadId: String, eventId: String, text: String): String {
-        // Sending the same draft again must not deliver it twice if only the confirmation was lost.
-        val key = draftKey(appId, threadId)
-        val attempt = attempts[key]?.takeIf { it.eventId == eventId && it.text == text }
-            ?: Attempt(eventId, text, UUID.randomUUID().toString().replace("-", "")).also { attempts[key] = it }
-        val result = request("plugin_reply", JSONObject().put("app_id", appId).put("thread_id", threadId)
-            .put("event_id", eventId).put("text", text).put("client_token", attempt.token),
-            "Couldn’t confirm that your reply was sent. Tap Send to try again.")
-        val status = result.optString("status")
-        if (status == "queued") attempts.remove(key)
-        return status
+    suspend fun loadConnections() {
+        val before = connections
+        try {
+            val next = request("plugin_connections", JSONObject()).array("connections").map(PluginConnection::decode)
+            // Asked before the newest connection began.
+            if (connections !== before) return
+            // Have the new folder at hand before saying that it is there.
+            if (before.any { old -> old.waiting && next.none { it.source == old.source && (it.waiting || it.failed) } }) load()
+            recent = recent + next.filter { it.waiting }.map { it.source }
+            if (connections === before) connections = next
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* Asked again while something is waiting. */ }
+        finally { connectionsLoaded = true }
     }
 }
 

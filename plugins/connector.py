@@ -1,0 +1,378 @@
+"""Connect another app to SZ Chat: its chats with photos, files, members and reactions, and what the person answers.
+
+README.md, "Write a connector", shows all of it on one page. One Connector per app; its calls may be made from any thread.
+OSError (BlockingIOError included) from a call means that the bridge is busy or not running: make the same call again.
+ValueError means that it will never be taken as it is.
+"""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass, field
+import hashlib
+import http.client
+import io
+import json
+import mimetypes
+import os
+from pathlib import Path
+import secrets
+import sys
+import tempfile
+import threading
+import time
+
+import bridge
+import pictures
+from bridge import check
+from source_api import AppSource
+
+FEATURES = bridge.FEATURES
+ENCODED = 'b64.'
+
+
+def _wire(own_id):
+    """An ID of the app in the letters the bridge allows, and back."""
+    check(type(own_id) is str and own_id)
+    if bridge.SLUG.fullmatch(own_id) and not own_id.startswith(ENCODED):
+        return own_id
+    encoded = ENCODED + base64.urlsafe_b64encode(own_id.encode()).decode().rstrip('=')
+    check(len(encoded) <= 128)
+    return encoded
+
+
+def _own(wire_id):
+    if not wire_id.startswith(ENCODED):
+        return wire_id
+    data = wire_id[len(ENCODED):]
+    return base64.urlsafe_b64decode(data + '=' * (-len(data) % 4)).decode()
+
+
+def _bytes(picture):
+    return picture if type(picture) is bytes else Path(picture).read_bytes()
+
+
+@dataclass(frozen=True)
+class Media:
+    """A photo, video, voice message or file. `ref` is your own note of where the original is: you get it back when
+    someone opens it. Nothing else of the original is needed now. Media.of(path) fills all of this from a file."""
+    kind: str                       # photo, video, voice or file
+    name: str
+    size: int                       # bytes, 0 if unknown
+    ref: str = field(repr=False)
+    mime: str | None = None
+    preview: bytes | None = field(default=None, repr=False)  # JPEG, PNG or WebP up to 12 KB
+    width: int | None = None
+    height: int | None = None
+    duration_ms: int | None = None
+
+    @classmethod
+    def of(cls, path, kind=None, *, name=None, ref=None, duration_ms=None):
+        name = name or Path(path).name
+        mime = mimetypes.guess_type(name)[0]
+        kind = kind or {'image': 'photo', 'video': 'video'}.get((mime or '').split('/')[0], 'file')
+        preview, size = pictures.small(path, bridge.PREVIEW_MAX) if kind == 'photo' else (None, None)
+        width, height = size or (None, None)
+        return cls(kind, name, os.stat(path).st_size, ref or str(path), mime, preview, width, height, duration_ms)
+
+
+@dataclass(frozen=True)
+class Member:
+    id: str
+    name: str
+    picture: object = field(default=None, repr=False)  # bytes or path
+    me: bool = False
+
+
+@dataclass(frozen=True)
+class Action:
+    """What the person did in SZ Chat. The IDs are yours, as you published them."""
+    kind: str                       # message, react, recall, edit, read, fetch, accept or decline
+    thread_id: str
+    message_id: str | None          # the message it is about: quoted, reacted to, recalled, edited, read up to, fetched
+    reply_id: str                   # unique, the same when it comes again: use it as idempotency key
+    text: str = field(repr=False)
+    again: bool = False             # you got it before, and did not finish it: see whether it went out already
+    media: Media | None = None      # message: a file to get with save(). fetch: what you published, with your `ref`
+    mentions: tuple = ()            # member IDs
+    emoji: str | None = None
+    on: bool = True                 # react: False takes it back
+    part: str = 'original'          # fetch: original or preview
+    event_id: str = ''              # what publish() returned for that message
+    timestamp_ms: int = 0
+
+
+class Connector(AppSource):
+    @classmethod
+    def open(cls, base):
+        """For the folder that run.py uses with --base."""
+        base = Path(base).expanduser()
+        about = json.loads((base / 'connection.json').read_text())
+        return cls(bridge.read_key(base / 'key'), about['source'], about['name'], about.get('port', bridge.PORT))
+
+    def __init__(self, key, source, app_name, port=bridge.PORT):
+        super().__init__(key, source, app_name, port)
+        self._sent_pictures, self._held, self._guard = set(), {}, threading.Lock()
+        self._session = secrets.token_hex(16)
+
+    # Out
+
+    def event_id(self, thread_id, message_id):
+        """The ID that publish() returns for this message."""
+        return hashlib.sha256(bridge.encode([self._source, thread_id, message_id])).hexdigest()
+
+    def _frame(self, **fields):
+        frame = {k: v for k, v in dict(fields, source=self._source).items() if v is not None and v is not False}
+        frame.setdefault('timestamp_ms', bridge.now())
+        bridge.post(self._port, self._key, bridge.validate(frame, self._source))
+
+    def publish(self, thread_id, message_id, *, thread, sender, text='', sender_id=None, media=None, quote=None,
+                mentions=(), mentions_me=False, notice=False, from_me=False, group=False, can_reply=False,
+                history=False, update=False, edited=False, reply_id=None, message_timestamp_ms=None):
+        check(type(message_id) is str and message_id and (text or media))
+        described = media and self._media(thread_id, message_id, media)
+        if media and not text:
+            text = f'[File] {media.name}' if media.kind == 'file' else bridge.MEDIA[media.kind]
+            described['caption'] = False
+        if quote is not None:
+            quote = {'event_id': self.event_id(thread_id, quote)} if type(quote) is str else dict(quote)
+        for flag in (mentions_me, notice, from_me, group, can_reply, history, update, edited):
+            check(type(flag) is bool)
+        self._frame(
+            app_name=self._name, thread_id=thread_id, event_id=self.event_id(thread_id, message_id), origin=message_id,
+            thread=thread, sender=sender, text=text, sender_id=sender_id and _wire(sender_id), media=described, quote=quote,
+            mentions=[{'id': _wire(i)} for i in mentions] or None, mentions_me=mentions_me, notice=notice, from_me=from_me,
+            group=group, can_reply=can_reply, history=history, update=update or edited, edited=edited, reply_id=reply_id,
+            rev=self._tick() if update or edited else None, message_timestamp_ms=message_timestamp_ms)
+        return self.event_id(thread_id, message_id)
+
+    def _media(self, thread_id, message_id, media):
+        described = dict(id=hashlib.sha256(bridge.encode([self._source, thread_id, message_id, media.ref, media.size])).hexdigest()[:32],
+                         kind=media.kind, name=media.name, size=media.size, ref=media.ref)
+        described.update((k, getattr(media, k)) for k in ('mime', 'width', 'height', 'duration_ms') if getattr(media, k) is not None)
+        if media.preview:
+            described['preview'] = base64.b64encode(media.preview).decode()
+        return described
+
+    def recall(self, thread_id, message_id, history=False):
+        """Someone took this message back. history: long ago, found during an import."""
+        check(type(history) is bool)
+        self._frame(kind='recall', thread_id=thread_id, event_id=self.event_id(thread_id, message_id), rev=self._tick(),
+                    history=history)
+
+    def reactions(self, thread_id, message_id, reactions):
+        """All reactions to a message now: {'👍': ['ada', 'bo']} with member IDs, or a number where nobody knows whose."""
+        listed = [dict(emoji=e, count=by) if type(by) is int else dict(emoji=e, count=len(by), by=[{'id': _wire(i)} for i in by[:100]])
+                  for e, by in reactions.items() if by]
+        self._frame(kind='reactions', thread_id=thread_id, event_id=self.event_id(thread_id, message_id),
+                    rev=self._tick(), reactions=listed)
+
+    def thread(self, thread_id, *, title, group=False, can_reply=False, features=(), picture=None, member_count=None):
+        """A chat, or what changed about it. features: what the person can do there besides text, of FEATURES."""
+        eid = hashlib.sha256(bridge.encode([self._source, thread_id])).hexdigest()
+        check(type(group) is bool and type(can_reply) is bool)
+        self._frame(kind='thread', app_name=self._name, thread_id=thread_id, event_id=eid, thread=title, group=group,
+                    can_reply=can_reply, features=sorted(features) or None, picture=self._picture(picture),
+                    member_count=member_count, timestamp_ms=self._tick())
+        return eid
+
+    def members(self, thread_id, members, *, complete=True, left=()):
+        """Who is in a chat. Whoever is missing from a complete list has left; with complete=False only `left` have."""
+        listed = [{k: v for k, v in dict(id=_wire(m.id), name=m.name, picture=self._picture(m.picture), me=m.me).items() if v}
+                  for m in members]
+        self._binary('/v1/members', dict(thread_id=thread_id, members=listed, complete=complete, left=[_wire(i) for i in left]))
+
+    def icon(self, picture):
+        """The app's own icon."""
+        data = _bytes(picture)
+        self._frame(kind='app', app_name=self._name, event_id='icon', icon=base64.b64encode(data).decode())
+
+    def request(self, request_id, *, name, text='', picture=None, state='waiting', can_decline=False, thread_id=None):
+        """Someone asks to become a contact, or what became of it: accepted (with the chat it opened), declined or expired."""
+        self._frame(kind='request', app_name=self._name, event_id=_wire(request_id), name=name, text=text, state=state,
+                    picture=self._picture(picture), can_decline=can_decline, thread_id=thread_id, rev=self._tick())
+
+    def _picture(self, picture):
+        if not picture:
+            return None
+        try:
+            data = _bytes(picture)
+            if len(data) > bridge.PICTURE_MAX or not bridge.is_image(data):
+                with tempfile.NamedTemporaryFile() as file:
+                    file.write(data)
+                    file.flush()
+                    data = pictures.small(file.name, bridge.PICTURE_MAX, 256)[0]
+        except OSError:  # not the bridge: the same call would fail for ever
+            return None
+        if not data:
+            return None  # goes without
+        image = hashlib.sha256(data).hexdigest()[:32]
+        if image not in self._sent_pictures:
+            self._binary('/v1/pictures', {'id': image}, data)
+            self._sent_pictures.add(image)
+        return image
+
+    def _binary(self, path, fields, data=b''):
+        return self._call(path, bridge.seal_binary(self._key, dict(fields, source=self._source, timestamp_ms=bridge.now()), data))
+
+    def _call(self, path, frame):
+        """The opened answer, or None. BlockingIOError: later. ValueError: no."""
+        conn = http.client.HTTPConnection(bridge.HOST, self._port, timeout=30)
+        try:
+            conn.request('POST', path, frame, {'Content-Type': 'application/octet-stream'})
+            response = conn.getresponse()
+            data = response.read(bridge.CHUNK + bridge.LIMIT + 1)
+        except http.client.HTTPException as problem:
+            raise ConnectionError(type(problem).__name__) from None
+        finally:
+            conn.close()
+        if response.status == 503:
+            raise BlockingIOError('The bridge is busy. Try again.')
+        check(response.status in (200, 204))
+        if response.status == 204:
+            return None
+        try:
+            return bridge.open_binary(self._key, data) if data[:4] == bridge.BINARY else bridge.unpack(self._key, data)
+        except bridge.InvalidTag:
+            raise ValueError('Invalid bridge response') from None
+
+    def _patiently(self, call, *args):
+        """For the pieces of a file: a bridge that restarts or has no room now gets a minute."""
+        end, wait = time.monotonic() + 60, 0.5
+        while True:
+            try:
+                return call(*args)
+            except (BlockingIOError, ConnectionError, TimeoutError):
+                if time.monotonic() > end:
+                    raise
+                time.sleep(wait)
+                wait = min(wait * 2, 10)
+
+    # Back
+
+    def next_action(self):
+        """Waits up to 14 seconds. Another one of the same chat only comes once this one is finished; other chats go on."""
+        poll = secrets.token_hex(16)
+        with self._guard:
+            holding = list(self._held)[:256]
+        asked = dict(source=self._source, poll_id=poll, rich=True, holding=holding)
+        try:
+            data = self._call('/v1/replies', bridge.seal(self._key, dict(asked, timestamp_ms=bridge.now(), session=self._session)))
+        except ValueError:  # a bridge from before `session`, still running
+            data = self._call('/v1/replies', bridge.seal(self._key, dict(asked, timestamp_ms=bridge.now())))
+        if data is None:
+            return None
+        check(data.get('poll_id') == poll and data.get('source') == self._source)
+        bridge.token(data['reply_id'])
+        media, kind = data.get('media'), data.get('action', 'message')
+        if media:
+            media = Media(**{'ref': '', **{k: v for k, v in media.items() if k in Media.__dataclass_fields__}})
+        about = _own(data['event_id']) if kind in ('accept', 'decline') else data.get('message_id')
+        action = Action(kind, data['thread_id'], about, data['reply_id'], data['text'], data.get('again', False), media,
+                        tuple(_own(m['id']) for m in data.get('mentions', [])), data.get('emoji'), data.get('on', True),
+                        data.get('part', 'original'), data.get('quote', {}).get('event_id', '') if kind == 'message' else data['event_id'],
+                        data['timestamp_ms'])
+        with self._guard:
+            self._held[action.reply_id] = action
+        return action
+
+    def finish(self, action, status='sent', message_id=None):
+        """sent, submitted (handed over, not confirmed), failed, expired, or gone for a file that no longer exists.
+        message_id: the ID the app gave to the message, so that you can publish it like any other."""
+        if not isinstance(action, Action):
+            return super().finish(action, status)
+        fields = dict(source=self._source, timestamp_ms=bridge.now(), reply_id=action.reply_id, status=status)
+        if message_id:
+            fields['message'] = dict(thread_id=action.thread_id, event_id=self.event_id(action.thread_id, message_id), origin=message_id)
+        self._call('/v1/results', bridge.seal(self._key, fields))
+        self._release(action)
+
+    def later(self, action):
+        """Not now: the same action comes again within 90 seconds."""
+        self._release(action)
+
+    def _release(self, action):
+        with self._guard:
+            self._held.pop(action.reply_id, None)
+
+    def save(self, action, folder):
+        """Gets the file of a message into `folder` and returns its path. Goes on where it stopped."""
+        name = ''.join(c for c in action.media.name.replace('/', '_').replace('\\', '_') if c.isprintable()).lstrip('.')[-120:] or 'file'
+        path = Path(folder) / f'{action.reply_id[:12]}-{name}'
+        part = path.with_name(path.name + '.part')
+        if path.is_file():
+            return path
+        with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600), 'ab') as out:
+            while True:
+                at = os.fstat(out.fileno()).st_size
+                fields, data = self._patiently(lambda: self._call('/v1/attachments', bridge.seal(self._key, dict(
+                    source=self._source, timestamp_ms=bridge.now(), reply_id=action.reply_id, offset=at))))
+                out.write(data)
+                out.flush()
+                if at + len(data) >= fields['size']:
+                    break
+                check(data)
+        os.replace(part, path)
+        return path
+
+    def give(self, action, file, root=None):
+        """Answers a `fetch` with a path, bytes or an open file. Goes on where it stopped, and finishes the action.
+        A path must not go through a link; with `root` it must also be inside that folder."""
+        if isinstance(file, (str, os.PathLike)):
+            with bridge.open_plain(file, root) as opened:
+                return self.give(action, opened)
+        if type(file) is bytes:
+            file = io.BytesIO(file)
+        size = file.seek(0, io.SEEK_END)
+        check(size <= bridge.FILE_MAX)
+        changed = os.fstat(file.fileno()).st_mtime_ns if hasattr(file, 'name') else 0
+        fields = dict(reply_id=action.reply_id, size=size, mark=hashlib.sha256(f'{size} {changed}'.encode()).hexdigest()[:32])
+        have = self._patiently(self._binary, '/v1/files', dict(fields, offset=0))['have']
+        while have < size:
+            file.seek(have)
+            data = file.read(min(bridge.CHUNK, size - have))
+            check(data)
+            have = self._patiently(self._binary, '/v1/files', dict(fields, offset=have), data)['have']
+        self._release(action)
+
+    def serve(self, handle, workers=16):
+        """Calls handle(action) for everything the person does, chats side by side, for ever. If handle() returns without
+        finish(), give() or later(), the action is finished as sent. If it fails with an error, as failed."""
+        free = threading.Semaphore(workers)
+
+        def work(action):
+            try:
+                status = 'gone' if action.kind == 'fetch' else 'sent'
+                try:
+                    handle(action)
+                except Exception as problem:  # its kind, never its words: they may hold a message
+                    print(f'{action.kind} failed: {type(problem).__name__}', file=sys.stderr, flush=True)
+                    status = 'gone' if isinstance(problem, FileNotFoundError) and action.kind == 'fetch' else 'failed'
+                wait = 1
+                while action.reply_id in self._held:
+                    try:
+                        self.finish(action, status)
+                    except ValueError:
+                        self._release(action)  # it was finished, or too old
+                    except OSError:
+                        time.sleep(wait)
+                        wait = min(wait * 2, 30)
+            finally:
+                free.release()
+
+        wait = 1
+        while True:
+            free.acquire()
+            try:
+                action = self.next_action()
+                wait = 1
+            except OSError:
+                action = None
+                time.sleep(wait)
+                wait = min(wait * 2, 30)
+            except BaseException:
+                free.release()
+                raise
+            if action:
+                threading.Thread(target=work, args=(action,), daemon=True).start()
+            else:
+                free.release()

@@ -511,6 +511,8 @@ impl HostClient {
             self.outcomes.push(HostOutcome::Mailbox(Some(
                 json!({"op":"ready","wake": message["wake"] == 1 &&
                     self.verifies(&json!({"host_sig":message.get("wake_sig")}), &["wake".into(),"1".into()]),
+                    "wake_own": message["wake_own"] == 1 &&
+                    self.verifies(&json!({"host_sig":message.get("wake_own_sig")}), &["wake_own".into(),"1".into()]),
                     "wake_key":wake_key,
                     "host":self.connected_entry().map(|e| &e.id), "generation":self.generation}),
             )));
@@ -592,10 +594,15 @@ impl HostClient {
 
     // Wake calls never touch the active mailbox upload's receipt binding.
     pub fn send_wake(&self, generation: u64, mut fields: Value) {
-        if !self.mailbox || generation != self.generation || fields["type"] != "mailbox_wake_call" {return}
+        if !self.mailbox || generation != self.generation {return}
+        let kind = match fields["type"].as_str() {
+            Some("mailbox_wake_call") => "mailbox_wake_call",
+            Some("mailbox_wake_own") => "mailbox_wake_own",
+            _ => return,
+        };
         if let Some(map)=fields.as_object_mut() {
             map.remove("type");
-            self.send("mailbox_wake_call", std::mem::take(map));
+            self.send(kind, std::mem::take(map));
         }
     }
 

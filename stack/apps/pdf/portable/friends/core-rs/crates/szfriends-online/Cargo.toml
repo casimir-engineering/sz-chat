@@ -10,6 +10,8 @@ publish.workspace = true
 # Friends protocol 3 online (ADR 0028 § 2): one iroh connection per attempt beside the data channels, direct or
 # through our iroh relay. The helper's `quic` feature turns it on.
 quic = ["dep:szfriends-iroh"]
+# Plain HTTPS calls to a relay (`host/https.rs`), for the helper's `feedback`.
+https = []
 
 [dependencies]
 szfriends-iroh = { path = "../szfriends-iroh", optional = true }

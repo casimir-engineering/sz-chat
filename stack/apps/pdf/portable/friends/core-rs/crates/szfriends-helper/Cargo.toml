@@ -18,6 +18,9 @@ path = "src/main.rs"
 # What the desktop helper ships with: online everywhere, and Bluetooth through BlueZ on Linux (the feature compiles
 # nothing elsewhere).
 default = ["online", "bluetooth", "quic"]
+# SZ Chat's feedback channel (`src/service/feedback.rs`). SZ Chat's own builds turn it on, never a default: the other
+# apps' helpers have neither its code nor its tables.
+feedback = ["online", "szfriends-online/https"]
 # Opted-in macOS hosts can restore Nearby after a signing identity change.
 # Only a previously activated profile with undetermined Bluetooth access may prompt.
 resume-macos-bluetooth = []

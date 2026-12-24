@@ -19,7 +19,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.doAfterTextChanged
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
@@ -311,7 +310,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                     session.clearContext()
                 } else TextButton({ context = true }, enabled = enabled) { Text("Access") }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 TelegramButton(R.drawable.input_attach, "Choose chats", colors.onSurfaceVariant, enabled) { context = true }
                 MessageEditor(session.draft, "Message", true, memoryOnly = true)
                 if (thinking) TelegramButton(R.drawable.msg_cancel, "Stop generating") {

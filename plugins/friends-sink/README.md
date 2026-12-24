@@ -6,7 +6,16 @@ The process never reads the normal SZ Chat profile. It requires a private profil
 
 ## Set up the dedicated profile
 
-Start in `plugins` after completing the [local bridge setup](../README.md#set-up-the-bridge). Use the same private OS account and shell. The commands below use the installed Mac helper. On other systems set `HELPER` to the online `szchat-helper` executable. Keep the profile path short enough for the Unix socket.
+[`run.py` and `connect.py`](../README.md#connect-an-app) do all of this with one code to scan, for up to 5 devices. By hand, for one contact, start in `plugins` and choose the source's ID and a private folder:
+
+~~~sh
+umask 077
+export SOURCE=demo.chat BASE="$HOME/.sz-demo"
+mkdir -p "$BASE"
+python3 -B bridge.py init --key "$BASE/key"
+~~~
+
+Keep using this shell. The commands below use the installed Mac helper. On other systems set `HELPER` to the online `szchat-helper` executable. Keep the profile path short enough for the Unix socket.
 
 ~~~sh
 cd friends-sink
@@ -41,15 +50,15 @@ After the first event arrives, open chat folders in SZ Chat. Verify the source I
 
 - `--pipe` alone forwards read-only events. `--once` processes a single read-only event.
 - `--pipe --replies` also exchanges requests and results through the configured Friends contact. Only an event marked `can_reply=true` can accept replies. An ordinary Friends text sent to the sender is never an app command.
-- The helper verifies the configured peer, source, thread and original event. The [adapter](../README.md#build-an-api-adapter) must verify its own upstream destination and permissions before acting. The Android listener requires a separate reply grant and an exact, active notification action.
+- The helper verifies the configured peer, source, thread and original event. The [connector](../README.md#write-a-connector) must verify its own upstream destination and permissions before acting. The Android listener requires a separate reply grant and an exact, active notification action.
 
 ## Delivery and history
 
-The local pipe reads UTF-8 JSON lines. A successful event acknowledgment includes `accepted` and `event_id`. It means the local Friends outbox owns the message. A failed event remains queued for retry. Stable client tokens derive from the source, conversation and event IDs. Upstream adapters must also deduplicate `reply_id` across restarts.
+The local pipe reads UTF-8 JSON lines. A successful event acknowledgment includes `accepted` and `event_id`. It means the local Friends outbox owns the message. A failed event remains queued for retry. Stable client tokens derive from the recipient, source, conversation and event IDs. Upstream adapters must also deduplicate `reply_id` across restarts.
 
-The optional `message_timestamp_ms` is the original UTC epoch time in milliseconds for a historical message. Keep `timestamp_ms` fresh for queue admission. The sink preserves the original time when present. Import history oldest first. The latest incoming event by message time controls reply availability.
+The optional `message_timestamp_ms` is the original UTC epoch time in milliseconds for a historical message. Keep `timestamp_ms` fresh for queue admission. The sink preserves the original time when present. The newest message, or the conversation record if there is one, controls reply availability.
 
-A reply starts as `queued`. The receiver delivers it to the source through an authenticated encrypted loopback poll. Requests expire after five minutes. The source reports `submitted` for a handoff, `sent` for upstream confirmation, `failed` for failure or `expired` for a stale target. Friends carries the result back to the original conversation. Neither the adapter nor the bridge can infer recipient delivery from Android accepting a Reply action.
+A reply starts as `queued`. The receiver delivers it to the source through an authenticated encrypted loopback poll. A request waits up to 24 hours for its source. The source reports `submitted` for a handoff, `sent` for upstream confirmation, `failed` for failure or `expired` for a stale target. Friends carries the result back to the original conversation. Neither the adapter nor the bridge can infer recipient delivery from Android accepting a Reply action.
 
 ## Local integration test
 

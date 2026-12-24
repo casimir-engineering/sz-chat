@@ -12,6 +12,7 @@ online = [
     "szfriends-helper/quic",
     "szfriends-helper/bluetooth",
     "szfriends-helper/resume-macos-bluetooth",
+    "szfriends-helper/feedback",
 ]
 
 [dependencies]

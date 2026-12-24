@@ -65,6 +65,20 @@ impl IntentState for Context<'_> {
 
 pub(crate) type Answer = Result<Value, IntentError>;
 
+/// Two answers to one search as one.
+fn join_results(mut first: Value, second: Value) -> Value {
+    if let (Some(all), Some(more)) = (first["results"].as_array_mut(), second["results"].as_array()) {
+        all.extend(more.iter().cloned());
+        if !all.is_empty() {
+            first["empty_label"] = Value::Null;
+        }
+    }
+    if second["more"] == true {
+        first["more"] = json!(true);
+    }
+    first
+}
+
 fn refused(code: &'static str) -> Answer {
     Err(IntentError::new(code))
 }
@@ -87,6 +101,14 @@ impl State {
             return reply.error("not_ready", None, json!({}));
         };
         let kind = frame["type"].as_str().unwrap_or_default().to_owned();
+        #[cfg(feature = "feedback")]
+        let Some(reply) = self.feedback_intent(connection, &kind, frame, reply) else {
+            return;
+        };
+        #[cfg(feature = "feedback")]
+        if kind == "push_refresh" {
+            self.feedback_woke();
+        }
         #[cfg(feature="online")]
         if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister" | "push_key") {
             return self.push_intent(connection, frame, reply);
@@ -95,7 +117,7 @@ impl State {
             if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
                 return reply.error("not_allowed", None, json!({}));
             }
-            return match super::plugins::handle(self, &kind, frame) {
+            return match super::plugins::handle(self, &kind, frame, &Strings::new(audience)) {
                 Ok(data) => reply.ok(data),
                 Err(e) => reply.error(e.code, None, json!({})),
             };
@@ -127,6 +149,30 @@ impl State {
                 Ok(v) => reply.ok(v),
                 Err(error) => reply.error(error.code, None, json!({})),
             };
+        }
+        if let Some(answer) = super::plugins::chats::intent(self, client, &kind, frame) {
+            return match answer {
+                Ok(data) => reply.ok(data),
+                Err(e) => {
+                    let message = error_message(&e, &Strings::new(audience));
+                    reply.error(e.code, message.as_deref(), Value::Object(e.details))
+                }
+            };
+        }
+        let linked = audience.has(super::plugins::chats::CAPABILITY);
+        if kind == "search_messages" && linked && frame["app_id"].is_string() {
+            return match super::plugins::chats::search_all(self, client, frame) {
+                Ok(data) => reply.ok(data),
+                Err(e) => reply.error(e.code, None, json!({})),
+            };
+        }
+        if kind == "load_earlier" && linked {
+            let id = frame["subscription"].as_str().unwrap_or_default().to_owned();
+            let list = self.clients.get(&client).and_then(|c| c.subscriptions.get(&id)).is_some_and(|s| s.view == ViewKind::List);
+            if list {
+                let _ = self.with_subscription(client, &id, |s| s.limit += super::facts::PAGE);
+                return reply.ok(json!({}));
+            }
         }
         let gate = Admission {
             has_store: true,
@@ -182,6 +228,16 @@ impl State {
             Ok(intent) => self.act(client, intent),
             Err(error) => Err(error),
         };
+        let answer = match answer {
+            Ok(result) if kind == "search_messages" && linked && frame["conversation_id"].is_null() && frame["group_id"].is_null() => {
+                // The linked apps' messages, by the same page.
+                Ok(match super::plugins::chats::search_all(self, client, frame) {
+                    Ok(more) => join_results(result, more),
+                    Err(_) => result,
+                })
+            }
+            answer => answer,
+        };
         match answer {
             Ok(result) => reply.ok(result),
             Err(error) => {
@@ -191,7 +247,7 @@ impl State {
         }
     }
 
-    fn act(&mut self, client: u64, intent: Intent) -> Answer {
+    pub(super) fn act(&mut self, client: u64, intent: Intent) -> Answer {
         match intent {
             Intent::Ping | Intent::Disable => Ok(json!({})),
             Intent::ApproveJoin { join_id } => self.device_intent(|s| s.approve_join(&join_id)),
@@ -624,6 +680,13 @@ impl State {
     /// A message to a friend, as send_message sends one (and a reply from a notification): queued, then delivered
     /// when a route is up.
     pub(crate) fn send_text(&mut self, conversation_id: &str, text: String, client_token: String) -> Answer {
+        let sent = self.queue_text(conversation_id, text, client_token)?;
+        self.after_send(conversation_id);
+        Ok(sent)
+    }
+
+    /// As [`Self::send_text`], for the caller to deliver.
+    pub(super) fn queue_text(&mut self, conversation_id: &str, text: String, client_token: String) -> Answer {
         self.friend(conversation_id)?;
         let message_id = new_identifier();
         let now = unix_now();
@@ -640,7 +703,6 @@ impl State {
         };
         let entry = outbox_entry(conversation_id, OutboxKind::Message, Some(message_id.clone()), Some(client_token));
         self.store.enqueue(&entry, Some(&item)).map_err(|_| IntentError::new("internal"))?;
-        self.after_send(conversation_id);
         Ok(json!({"message_id": message_id, "transfer_ids": []}))
     }
 

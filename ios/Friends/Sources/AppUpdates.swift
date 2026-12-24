@@ -1,20 +1,14 @@
 import Foundation
 
 enum UpdateChannel: Equatable {
-    case development, beta, store
+    case development, store
     #if SZ_ADHOC
     case adHoc
     #endif
 
     static func detect(id: String?, embeddedProfile: Bool, receipt: String?) -> Self {
         guard id == "app.shenzhen.messenger", !embeddedProfile else { return .development }
-        return receipt == "sandboxReceipt" ? .beta : .store
-    }
-
-    static func betaLink(_ token: String?) -> URL? {
-        guard let token, token.range(of: #"^[A-Za-z0-9]{8}$"#, options: .regularExpression) != nil,
-              token.utf8.count == 8 else { return nil }
-        return URL(string: "https://testflight.apple.com/join/" + token)
+        return receipt == "sandboxReceipt" ? .development : .store
     }
 }
 
@@ -249,7 +243,7 @@ struct AppUpdateRow: View {
         NavigationLink {
             AppUpdateSettings(updates: updates)
         } label: {
-            Label("App updates", systemImage: "arrow.down.circle")
+            Label("App updates", systemImage: "arrow.down.circle").shown()
             #if SZ_ADHOC
             if let next = updates.upgrade { Spacer(); Text(next.label).foregroundStyle(.tint) }
             #endif
@@ -274,7 +268,7 @@ struct AppUpdateSettings: View {
                 case .adHoc:
                     if let next = updates.upgrade {
                         LabeledContent("Available", value: next.label)
-                        Button("Update now") {
+                        Button(words:"Update now") {
                             handoff = Task {
                                 guard let link = await updates.installLink(), !Task.isCancelled else { return }
                                 openURL(link) { accepted in
@@ -283,16 +277,16 @@ struct AppUpdateSettings: View {
                             }
                         }.disabled(updates.preparing || updates.checking)
                     } else if updates.lastCheck != nil && !updates.failed && !updates.checking {
-                        Text("Up to date").foregroundStyle(.secondary)
+                        Words("Up to date").foregroundStyle(.secondary)
                     }
                     if updates.unavailable {
-                        Text("Couldn’t open the installer. Try again later.").foregroundStyle(.secondary)
+                        Words("The update isn’t ready to install yet. Try again later.").foregroundStyle(.secondary)
                     } else if updates.failed {
-                        Text("Couldn’t check for updates. Check your internet connection and try again.").foregroundStyle(.secondary)
+                        Words("Couldn’t check for updates. Try again later.").foregroundStyle(.secondary)
                     }
                     Button { updates.check(manual: true) } label: {
                         HStack {
-                            Text("Check for updates")
+                            Words("Check for updates")
                             if updates.checking || updates.preparing { Spacer(); ProgressView() }
                         }
                     }.disabled(updates.preparing || updates.checking)
@@ -301,17 +295,12 @@ struct AppUpdateSettings: View {
                     if let release = updates.release, let link = release.link {
                         Link("Update to \(release.version)", destination: link)
                     } else if updates.lastCheck != nil && !updates.failed && !updates.checking {
-                        Text("Up to date").foregroundStyle(.secondary)
+                        Words("Up to date").foregroundStyle(.secondary)
                     }
-                    if updates.failed { Text("Couldn’t check for updates.").foregroundStyle(.secondary) }
+                    if updates.failed { Words("Couldn’t check for updates.").foregroundStyle(.secondary) }
                     Button { updates.check(manual: true) } label: {
-                        if updates.checking { ProgressView() } else { Text("Check for updates") }
+                        if updates.checking { ProgressView() } else { Words("Check for updates") }
                     }.disabled(updates.checking)
-                case .beta:
-                    LabeledContent("Updates", value: "TestFlight")
-                    if let url = UpdateChannel.betaLink(Bundle.main.infoDictionary?["SZTestFlightCode"] as? String) {
-                        Link("Open TestFlight", destination: url)
-                    }
                 case .development:
                     LabeledContent("Build", value: "Development")
                 }
@@ -319,18 +308,18 @@ struct AppUpdateSettings: View {
                 switch updates.channel {
                 #if SZ_ADHOC
                 case .adHoc:
-                    Text("SZ Chat checks GitHub daily. To update, open the installer and confirm in iOS. Keep SZ Chat installed to preserve your chats.")
+                    Words("Update now opens a page in Safari. Tap Install on iPhone there, then confirm. Your chats stay as they are. Don’t delete SZ Chat first: that deletes them.")
                 #endif
-                case .store: Text("SZ Chat checks daily when you open the app. Turn on App Updates in App Store settings for automatic installation.")
-                case .beta: Text("In TestFlight, select SZ Chat and turn on Automatic Updates.")
-                case .development: Text("Install new development builds from your Mac. Keep SZ Chat installed to preserve your chats.")
+                case .store: Words("SZ Chat checks daily when you open the app. Turn on App Updates in App Store settings for automatic installation.")
+                case .development: Words("New versions of this build are installed from your Mac. Don’t delete SZ Chat first: that deletes your chats.")
                 }
             }
         }
         #if SZ_ADHOC
         .onDisappear { handoff?.cancel() }
         #endif
-        .navigationTitle("App updates").navigationBarTitleDisplayMode(.inline)
+        .screen("App updates").navigationBarTitleDisplayMode(.inline)
+        .scanButton()
     }
 }
 #endif

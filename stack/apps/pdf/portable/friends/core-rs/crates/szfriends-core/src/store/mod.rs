@@ -16,6 +16,7 @@ pub mod devices;
 pub mod disk;
 mod friend_links;
 pub mod groups;
+pub mod linked;
 pub mod links;
 pub mod media;
 mod memo;

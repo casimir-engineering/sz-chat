@@ -7,7 +7,6 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.os.Build
 import android.os.PersistableBundle
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -44,12 +43,13 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 private val documents = listOf("txt", "log", "csv", "md", "json")
 private val audio = listOf("m4a", "aac", "ogg", "mp3", "wav")
-private val images = listOf("jpg", "jpeg", "png", "webp", "heic")
+private val images = listOf("jpg", "jpeg", "png", "webp", "heic", "gif")
 val privateFormats = documents + audio + images
 
 @Composable
@@ -105,7 +105,7 @@ fun PrivatePreview(path: String, close: () -> Unit) {
 
 private data class ImageRecognition(val text: String?, val qrCodes: List<String>)
 
-private fun copyPrivateText(context: android.content.Context, label: String, value: String) {
+internal fun copyPrivateText(context: android.content.Context, label: String, value: String) {
     val clip = ClipData.newPlainText(label, value)
     if (Build.VERSION.SDK_INT >= 33) {
         clip.description.extras = PersistableBundle().apply {
@@ -148,6 +148,8 @@ internal fun PrivateImageViewer(file: File, close: () -> Unit) {
     var scanError by remember(file) { mutableStateOf(false) }
     var result by remember(file) { mutableStateOf<ImageRecognition?>(null) }
     var copied by remember(file) { mutableStateOf<String?>(null) }
+    var handing by remember(file) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(copied) {
         if (copied != null) {
@@ -245,7 +247,7 @@ internal fun PrivateImageViewer(file: File, close: () -> Unit) {
             } else CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
 
             if (chrome && !showingResults) {
-                Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().keepClear()
                     .background(Color(0xCC101820)).padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { if (showingResults) showingResults = false else close() },
@@ -261,19 +263,40 @@ internal fun PrivateImageViewer(file: File, close: () -> Unit) {
                         .semantics { contentDescription = "Rotate image" }) { Text("Rotate", color = Color.White) }
                 }
                 if (image != null) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.Center) {
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                    val calm = ButtonDefaults.buttonColors(containerColor = Color(0xCC152431), contentColor = Color.White)
+                    fun hand(failure: String, done: String? = null, run: suspend () -> Unit) {
+                        if (handing) return
+                        handing = true
+                        scope.launch {
+                            val said = try { run(); done }
+                                catch (cancel: CancellationException) { throw cancel }
+                                catch (_: Exception) { failure }
+                                finally { handing = false }
+                            said?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                    Button({ hand("Couldn’t save this picture. Try again.", "Saved to your photos") { savePicture(context, file) } },
+                        Modifier.heightIn(min = 48.dp), enabled = !handing, shape = RoundedCornerShape(24.dp), colors = calm) {
+                        Text("Save", fontSize = 16.sp)
+                    }
+                    Button({ hand("Couldn’t share this picture. Try again.") { sharePicture(context, file) } },
+                        Modifier.heightIn(min = 48.dp), enabled = !handing, shape = RoundedCornerShape(24.dp), colors = calm) {
+                        Text("Share", fontSize = 16.sp)
+                    }
                     Button(onClick = {
                         result = null; scanError = false; scanning = true; showingResults = true; scanGeneration++
                     }, enabled = !scanning,
                         modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(24.dp),
                         contentPadding = PaddingValues(horizontal = 22.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC152431), contentColor = Color.White)) {
+                        colors = calm) {
                         Icon(painterResource(R.drawable.msg_qrcode), null, Modifier.size(20.dp), tint = Color.White)
                         Text("Text & QR", Modifier.padding(start = 8.dp), fontSize = 16.sp)
                     }
                 }
             }
 
+            if (chrome && !showingResults) FeedbackEdge("Picture")
             if (showingResults) {
                 Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable { showingResults = false })
                 val matches = result?.takeIf { it.qrCodes.isNotEmpty() || !it.text.isNullOrBlank() }

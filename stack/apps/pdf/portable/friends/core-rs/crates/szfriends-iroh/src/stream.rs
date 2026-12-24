@@ -30,6 +30,10 @@ pub struct QuicStream {
     connection: Connection,
     send: SendStream,
     recv: RecvStream,
+    /// What the peer sent together with its opening byte ([`Self::peer_spoke`]).
+    head: Vec<u8>,
+    /// This side's opening byte still to go, with its first bytes.
+    opening: Option<u8>,
 }
 
 impl std::fmt::Debug for QuicStream {
@@ -38,27 +42,51 @@ impl std::fmt::Debug for QuicStream {
     }
 }
 
-/// The connection's first selected path (it sends on every open one: `select.rs`), else its first open one.
-pub(crate) fn via_of(connection: &Connection) -> Option<Via> {
+/// The addresses the connection's data takes now (`select.rs`), iroh's selected one first: every direct path that
+/// answers, else the relay, else whatever is open.
+fn carrying(connection: &Connection) -> Vec<TransportAddr> {
     let paths = connection.paths();
-    let mut chosen = None;
-    for path in paths.iter() {
-        let via = match path.remote_addr() {
-            TransportAddr::Ip(address) => Via::Direct(*address),
-            TransportAddr::Relay(_) => Via::Relay,
-            _ => continue,
-        };
-        if path.is_selected() {
-            return Some(via);
-        }
-        chosen.get_or_insert(via);
+    let mut open: Vec<_> = paths
+        .iter()
+        .filter(|path| matches!(path.remote_addr(), TransportAddr::Ip(_) | TransportAddr::Relay(_)))
+        .map(|path| {
+            let (relay, quiet) = (path.is_relay(), path.stats().szf_quiet);
+            let rank = if relay { 1 } else if quiet { 2 } else { 0 };
+            (rank, !path.is_selected(), path.remote_addr().clone())
+        })
+        .collect();
+    open.sort_by_key(|(rank, unselected, _)| (*rank, *unselected));
+    let Some(best) = open.first().map(|(rank, ..)| *rank) else { return Vec::new() };
+    open.into_iter().filter(|(rank, ..)| *rank == best).map(|(.., address)| address).collect()
+}
+
+/// The path the connection's data takes now, the first when it takes several.
+pub(crate) fn via_of(connection: &Connection) -> Option<Via> {
+    match carrying(connection).first()? {
+        TransportAddr::Ip(address) => Some(Via::Direct(*address)),
+        _ => Some(Via::Relay),
     }
-    chosen
 }
 
 impl QuicStream {
     pub(crate) fn new(handle: Handle, connection: Connection, send: SendStream, recv: RecvStream) -> Self {
-        Self { handle, connection, send, recv }
+        Self { handle, connection, send, recv, head: Vec::new(), opening: None }
+    }
+
+    /// The peer's first bytes, read with its opening.
+    pub(crate) fn with_head(self, head: Vec<u8>) -> Self {
+        Self { head, ..self }
+    }
+
+    /// The opening byte goes with this side's first bytes, in one packet.
+    pub(crate) fn with_opening(self, opening: u8) -> Self {
+        Self { opening: Some(opening), ..self }
+    }
+
+    /// Whether the peer spoke first, in the packet that opened its stream: a dial of its own to an address it knew
+    /// (`connect_direct`), never the connection an online attempt of ours as the initiator waits for.
+    pub(crate) fn peer_spoke(&self) -> bool {
+        !self.head.is_empty()
     }
 
     /// The peer's iroh endpoint id, which iroh's handshake proved.
@@ -91,12 +119,12 @@ impl QuicStream {
         move || via_of(&connection)
     }
 
-    /// Selected transports at the time a frame arrives. Multiple selected paths
-    /// are parallel alternatives, so they must never be counted as serial hops.
+    /// The transports that carry at the time a frame arrives. Several are
+    /// parallel alternatives, so they must never be counted as serial hops.
     pub fn selected_destinations(&self) -> impl Fn() -> Vec<(bool,String)> + Send + Sync + 'static {
         let connection=self.connection.clone();
         move || {
-            connection.paths().iter().filter(|p|p.is_selected()).filter_map(|p| match p.remote_addr() {
+            carrying(&connection).iter().filter_map(|address| match address {
                 TransportAddr::Ip(addr)=>Some((false,addr.to_string())),
                 TransportAddr::Relay(url)=>Some((true,url.to_string())),
                 _=>None
@@ -148,9 +176,16 @@ impl QuicStream {
             recv: self.recv,
             ended: ended.clone(),
             buffer: vec![0; READ_MAX],
+            head: self.head,
         };
         let writer =
-            QuicWriter { handle: self.handle, connection: self.connection, send: self.send, peer_ended: ended };
+            QuicWriter {
+                handle: self.handle,
+                connection: self.connection,
+                send: self.send,
+                peer_ended: ended,
+                opening: self.opening,
+            };
         (reader, writer)
     }
 }
@@ -165,6 +200,7 @@ pub struct QuicReader {
     recv: RecvStream,
     ended: Arc<AtomicBool>,
     buffer: Vec<u8>,
+    head: Vec<u8>,
 }
 
 impl std::fmt::Debug for QuicReader {
@@ -177,6 +213,9 @@ impl QuicReader {
     /// The next bytes in order, as they arrived; `None` once the peer finished, reset the stream, or the connection
     /// ended (closed, timed out, lost).
     pub fn read(&mut self) -> Option<Vec<u8>> {
+        if !self.head.is_empty() {
+            return Some(std::mem::take(&mut self.head));
+        }
         match self.handle.block_on(self.recv.read(&mut self.buffer)) {
             Ok(Some(n)) if n > 0 => Some(self.buffer[..n].to_vec()),
             _ => {
@@ -199,6 +238,7 @@ pub struct QuicWriter {
     connection: Connection,
     send: SendStream,
     peer_ended: Arc<AtomicBool>,
+    opening: Option<u8>,
 }
 
 impl std::fmt::Debug for QuicWriter {
@@ -210,6 +250,8 @@ impl std::fmt::Debug for QuicWriter {
 impl QuicWriter {
     /// Writes all of `bytes`, waiting while flow or congestion control hold them.
     pub fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let opened = self.opening.take().map(|opening| [&[opening], bytes].concat());
+        let bytes = opened.as_deref().unwrap_or(bytes);
         self.handle.block_on(self.send.write_all(bytes)).map_err(|error| match error {
             WriteError::ConnectionLost(why) => io::Error::other(format!("connection lost: {why}")),
             other => io::Error::other(other.to_string()),

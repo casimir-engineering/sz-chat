@@ -10,13 +10,14 @@ mod act;
 mod bluetooth_wait;
 mod inputs;
 mod local;
+mod relay_hold;
 mod status;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use szfriends_core::routes::status::NetworkFacts;
-use szfriends_core::routes::{evaluate, Plan};
+use szfriends_core::routes::{evaluate, Plan, Work};
 use szfriends_core::wire::status::Status;
 use szfriends_core::wire::RouteMethod;
 
@@ -72,6 +73,8 @@ pub(crate) struct Pair {
     relay_asked_at: Option<Instant>,
     /// Bluetooth held back while it cannot work (`bluetooth_wait.rs`).
     bluetooth_wait: Option<bluetooth_wait::Wait>,
+    /// A file moves with nothing faster than Bluetooth, so the relay may carry it (ADR 0032).
+    pub(crate) heavy: bool,
 }
 
 impl Pair {
@@ -86,6 +89,7 @@ impl Pair {
             alive_at: now,
             relay_asked_at: None,
             bluetooth_wait: None,
+            heavy: false,
         }
     }
 }
@@ -138,6 +142,8 @@ pub(crate) struct RoutesArea {
     lan_refreshed_at: Option<Instant>,
     bluetooth_refreshed_at: Option<Instant>,
     next_due: Option<Instant>,
+    /// What waits for a direct route while only the relay carries (`relay_hold.rs`).
+    hold: relay_hold::RelayHold,
 }
 
 impl Default for RoutesArea {
@@ -168,6 +174,7 @@ impl Default for RoutesArea {
             lan_refreshed_at: None,
             bluetooth_refreshed_at: None,
             next_due: None,
+            hold: relay_hold::RelayHold::default(),
         }
     }
 }
@@ -175,6 +182,11 @@ impl Default for RoutesArea {
 impl RoutesArea {
     fn ms(&self, at: Instant) -> i64 {
         at.saturating_duration_since(self.epoch).as_millis() as i64
+    }
+
+    /// Which network this device is on, by count: every network change bumps it.
+    pub(crate) fn generation(&self) -> u64 {
+        self.network_generation
     }
 
     /// Whether the online driver says a direct try to any device runs now.
@@ -187,6 +199,7 @@ impl RoutesArea {
         self.system_network_at = Some(Instant::now());
         self.network_dirty = true;
         self.network_generation += 1;
+        self.hold.restart();
         self.events += 1;
     }
 }
@@ -229,6 +242,7 @@ impl State {
         {
             self.follow_online_paths();
         }
+        self.relay_hold_pass();
         self.send_statuses(now);
         let signature = self.routes_signature();
         let event = signature != self.routes.signature;
@@ -243,7 +257,9 @@ impl State {
     pub(crate) fn routes_wakeup(&self) -> Option<Duration> {
         let now = Instant::now();
         let status = self.routes.sent.values().filter_map(|s| s.due).min();
-        [self.routes.next_due, status].into_iter().flatten().min().map(|at| at.saturating_duration_since(now))
+        let hold = self.relay_hold_wakeup();
+        let next = [self.routes.next_due, status].into_iter().flatten().min().map(|at| at.saturating_duration_since(now));
+        next.into_iter().chain(hold).min()
     }
 
     /// What changes plans at once: sightings, sessions and lanes, STATUS, online tries, the host, the network.
@@ -338,6 +354,7 @@ impl State {
         self.sample_rate(key, &context, now);
         let work = self.pair_work(key, &context);
         self.pace_holepunching(key, &context, work);
+        self.note_heavy(key, &context);
         let mut input = self.planner_input(key, &context, work, now);
         if let Some(peer) = &input.peer {
             self.routes.last_peer.retain(|_, (_, at)| now.duration_since(*at) < LAST_STATUS_FOR);
@@ -367,16 +384,9 @@ impl State {
         }
     }
 
-    /// iroh's hole punching toward the pair's devices while its relay alone carries them, at the planner's pace:
-    /// every second while work moves, every 5 s while their conversation is open, iroh's own minute otherwise (a
-    /// friend behind a NAT that never opens must not keep a phone awake).
-    fn pace_holepunching(&mut self, key: &str, context: &inputs::Context, work: szfriends_core::routes::Work) {
-        use szfriends_core::routes::Work;
-        let every = match work {
-            Work::Moving => Some(Duration::from_secs(1)),
-            Work::Open => Some(Duration::from_secs(5)),
-            Work::Idle => None,
-        };
+    /// iroh's hole punching toward the pair's devices while its relay alone carries them (`relay_hold.rs`).
+    fn pace_holepunching(&mut self, key: &str, context: &inputs::Context, work: Work) {
+        let every = Some(self.punch_pace(key, work));
         for id in self.pair_sessions(key, context) {
             if let Some(peer) = self.sessions.map.get(&id).and_then(|s| s.meta.iroh_peer) {
                 crate::nearby::quic::set_holepunch_pace(&peer, every);

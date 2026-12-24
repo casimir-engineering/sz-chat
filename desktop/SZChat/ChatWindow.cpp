@@ -13,12 +13,14 @@
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSplitter>
+#include <QtWidgets/QTabBar>
 
 using namespace ChatUi;
 
 ChatWindow::ChatWindow(FriendsClient *client, QWidget *parent)
 : QMainWindow(parent)
-, _state(std::make_unique<State>(this, client)) {
+, _state((ChatHide::install(), std::make_unique<State>(this, client))) {
+	ChatHide::plain(this);
 }
 
 ChatWindow::~ChatWindow() = default;
@@ -49,8 +51,11 @@ void ChatWindow::changeEvent(QEvent *event) {
 		_state->suspendCallVideo();
 	}
 	QMainWindow::changeEvent(event);
-	if (_state && (event->type() == QEvent::ActivationChange || event->type() == QEvent::WindowStateChange))
+	if (_state && (event->type() == QEvent::ActivationChange || event->type() == QEvent::WindowStateChange)) {
 		_state->focusAlerts();
+		_state->watchChannels();
+		_state->markChannelRead();
+	}
 }
 
 ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
@@ -91,7 +96,10 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	buildBody(body);
 	buildAssistantPage();
 	setupPlugins();
+	setupChannels();
 	buildMessageSearch();
+	call->addTool(feedbackButton());
+	w->installEventFilter(this);
 	installAlerts();
 	sunset.setInterval(60000);
 	connect(&sunset, &QTimer::timeout, this, [this] {
@@ -131,13 +139,21 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 			search->setFocus();
 			search->selectAll();
 		});
+	const auto copying = new QShortcut(QKeySequence::Copy, thread);
+	copying->setContext(Qt::WidgetWithChildrenShortcut);
+	copying->setEnabled(false);
+	copying->setObjectName(u"copyPicked"_q);
+	connect(copying, &QShortcut::activated, this, [this] { copyItems(picked.keys); });
 	connect(new QShortcut(QKeySequence(Qt::Key_Escape), w),
 		&QShortcut::activated, this, [this] {
 			if (!currentCall.isEmpty() && !compact) {
 				call->showControls();
 				return;
 			}
-			if (sidebar->currentIndex()) closeSearch(true);
+			if (mentions.box->isVisible()) mentions.box->hide();
+			else if (!picked.keys.isEmpty()) stopPicking();
+			else if (sidebar->currentIndex()) closeSearch(true);
+			else if (thread->isVisible() && extraBar->isVisible()) stopExtras();
 			else if (!search->text().isEmpty()) search->clear();
 			else if (pages->currentWidget() != welcomePage) closeConversation();
 			else changeTab(0);
@@ -188,35 +204,53 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	search->setMaxLength(200);
 	connect(search, &QLineEdit::textChanged, this, &State::refreshList);
 	connect(search, &QLineEdit::returnPressed, this, [this] {
-		if (tab == 0 && sourceApp().isEmpty() && !search->text().trimmed().isEmpty()) findMessages(true);
+		if (tab == 0 && !search->text().trimmed().isEmpty()) findMessages(true);
 	});
 	top->addWidget(search, 1);
 	createButton = iconButton(u"newGroup"_q, tr("New group"), u"new"_q);
 	connect(createButton, &QPushButton::clicked, this, &State::newGroup);
 	top->addWidget(createButton);
+	if (const auto scan = scanButton()) top->addWidget(scan);
 	left->addLayout(top);
 	tabs = new TabStrip();
 	tabs->changed = [this](int index) { changeTab(index); };
 	left->addWidget(tabs);
+	appTabs = new QTabBar();
+	appTabs->setObjectName(u"appTabs"_q);
+	appTabs->setAccessibleName(tr("Chats and linked apps"));
+	appTabs->setDrawBase(false);
+	appTabs->setExpanding(false);
+	appTabs->setElideMode(Qt::ElideRight);
+	appTabs->setIconSize({ st::title, st::title });
+	appTabs->hide();
+	connect(appTabs, &QTabBar::currentChanged, this, [this](int index) {
+		if (index >= 0) chooseFolder(appTabs->tabData(index).toString());
+	});
+	appTabs->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(appTabs, &QWidget::customContextMenuRequested, this, [this](QPoint pos) {
+		const auto index = appTabs->tabAt(pos);
+		if (index <= 0) return;
+		const auto app = linkedApp(appTabs->tabData(index).toString().mid(4));
+		if (app.isEmpty()) return;
+		const auto menu = new QMenu(appTabs);
+		menu->setObjectName(u"appMenu"_q);
+		menu->setAttribute(Qt::WA_DeleteOnClose);
+		menu->addAction(tr("Unlink %1…").arg(str(app, "name")), this, [=, this] { linkApp(app); })
+			->setObjectName(u"unlinkAction"_q);
+		menu->popup(appTabs->mapToGlobal(pos));
+	});
+	left->addWidget(appTabs);
 	const auto folderRow = new QHBoxLayout();
 	folderRow->setContentsMargins(st::gap, st::gap, st::gap, st::gap);
-	folderFilter = new QComboBox();
-	folderFilter->setObjectName(u"folderFilter"_q);
-	folderFilter->setAccessibleName(tr("Chat folder"));
-	folderFilter->addItem(tr("All chats"), QString());
-	folderFilter->hide();
-	connect(folderFilter, &QComboBox::currentIndexChanged, this, [this](int) {
-		chooseFolder();
-	});
-	folderRow->addWidget(folderFilter, 1);
 	folderButton = button(tr("Folders"), u"manageFolders"_q);
 	folderButton->hide();
-	connect(folderButton, &QPushButton::clicked, this, &State::manageFolders);
+	connect(folderButton, &QPushButton::clicked, this, [this] { manageFolders(); });
 	folderRow->addWidget(folderButton);
 	assistantButton = button(tr("Assistant"), u"assistant"_q);
 	assistantButton->hide();
 	connect(assistantButton, &QPushButton::clicked, this, &State::assistant);
 	folderRow->addWidget(assistantButton);
+	folderRow->addStretch();
 	left->addLayout(folderRow);
 	list = scroll(u"list"_q, &rows);
 	left->addWidget(list, 1);
@@ -249,6 +283,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	bottom->addWidget(user, 1);
 	themeButton = iconButton(u"theme"_q, tr("Appearance"), u"moon"_q);
 	connect(themeButton, &QPushButton::clicked, this, &State::chooseTheme);
+	bottom->addWidget(feedbackButton());
 	bottom->addWidget(themeButton);
 	left->addWidget(bar);
 }
@@ -317,39 +352,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	});
 	latest->hide();
 	chat->addWidget(latest, 0, Qt::AlignHCenter);
-	attachmentBar = panel();
-	const auto files = new QHBoxLayout(attachmentBar);
-	attachmentNames = new Elided({}, u"section"_q);
-	files->addWidget(attachmentNames, 1);
-	const auto clearFiles = iconButton(u"clearFiles"_q, tr("Remove files"), u"close"_q);
-	connect(clearFiles, &QPushButton::clicked, this, [this] {
-		auto &draft = drafts[draftKey];
-		draft.paths.clear();
-		draft.nonce.clear();
-		refreshComposer();
-	});
-	files->addWidget(clearFiles);
-	chat->addWidget(attachmentBar);
-	composerBar = panel(u"composerBar"_q);
-	const auto inputs = new QHBoxLayout(composerBar);
-	inputs->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
-	attach = iconButton(u"attach"_q, tr("Attach files"), u"attach"_q);
-	connect(attach, &QPushButton::clicked, this, &State::attachFiles);
-	inputs->addWidget(attach);
-	composer = new Composer();
-	composer->submit = [this] { sendDraft(); };
-	inputs->addWidget(composer, 1);
-	sendButton = iconButton(u"send"_q, tr("Send message"), u"send"_q);
-	connect(sendButton, &QPushButton::clicked, this, &State::sendDraft);
-	inputs->addWidget(sendButton);
-	connect(composer, &QPlainTextEdit::textChanged, this, [this] {
-		if (filling || draftKey.isEmpty()) return;
-		auto &draft = drafts[draftKey];
-		draft.text = composer->toPlainText();
-		draft.nonce.clear();
-		refreshComposer();
-	});
-	chat->addWidget(composerBar);
+	buildComposer(chat);
 	showProfile();
 }
 
@@ -382,6 +385,7 @@ void ChatWindow::State::theme() {
 	applyTheme(w, palette);
 	welcomePage->setTheme(palette);
 	wall->setTheme(palette);
+	channel.wall->setTheme(palette);
 	if (sidebar->currentIndex()) showMatches();
 	tabs->setTheme(palette);
 	refreshList();
@@ -411,8 +415,9 @@ void ChatWindow::State::stop(QString &subscription) {
 }
 
 void ChatWindow::State::dropDrafts() {
+	saveDrafts();
+	draftAccount.clear();
 	drafts.clear();
-	plugin.drafts.clear();
 	replyThreads.clear();
 	sendingReplies.clear();
 	if (assistantComposer) assistantComposer->clear();
@@ -462,27 +467,32 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	pendingAssistantActions = {};
 	pendingAssistantControls = {};
 	if (assistantMessages) clear(assistantMessages);
+	channel.refresh.stop();
+	channel.list = {};
+	channel.revision = -1;
 	plugin.refresh.stop();
-	plugin.find.stop();
 	plugin.appsRequest.clear();
-	plugin.listRequest.clear();
+	plugin.connectionsRequest.clear();
+	plugin.poll.stop();
 	plugin.apps = {};
-	plugin.threads = {};
-	resetPluginThread();
+	plugin.rows = {};
+	plugin.more = false;
+	drawnList = {};
+	kept = {};
+	plugin.connections = {};
+	plugin.carriers.clear();
+	plugin.revision = -1;
+	if (!keepDrafts) {
+		plugin.connecting.clear();
+		plugin.awaited = {};
+	}
 	folderState = {};
 	folderRevision = 0;
 	currentFolder.clear();
-	if (folderFilter) {
-		folderFilter->blockSignals(true);
-		folderFilter->clear();
-		folderFilter->addItem(tr("All chats"), QString());
-		folderFilter->blockSignals(false);
-		folderFilter->hide();
-	}
+	if (appTabs) updateTabs();
 	if (keepDrafts) {
 		// No answer will come for these. Their tokens stay, so sending again cannot post twice.
 		for (auto &draft : drafts) draft.sending = false;
-		for (auto &draft : plugin.drafts) draft.sending = false;
 	} else {
 		dropDrafts();
 	}
@@ -504,6 +514,12 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	supportsMesh = capabilities.contains(u"mesh.relay"_q);
 	groups = capabilities.contains(u"groups"_q);
 	plugin.enabled = capabilities.contains(u"chat.plugins"_q);
+	feedback.supported = capabilities.contains(u"feedback.v1"_q);
+	showFeedbackButtons();
+	channel.watched = false;
+	watchChannels();
+	channel.refresh.start(0);
+	plugin.extended = plugin.enabled && capabilities.contains(u"chat.plugins2"_q);
 	supportsFolders = capabilities.contains(u"chat.folders"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
@@ -581,10 +597,38 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 			// A different profile came back. These drafts belong to the previous one.
 			if (!draftAccount.isEmpty()) dropDrafts();
 			draftAccount = next;
+			loadDrafts();
 		}
-		account = next;
+		if (account != next) {
+			account = next;
+			loadKept();
+		}
+		auto people = QJsonArray();
+		plugin.rows = {};
+		for (const auto value : data[u"rows"].toArray()) {
+			(value[u"conversation_id"].toString().startsWith(u"app:"_q) ? plugin.rows : people).append(value);
+		}
+		data[u"rows"_q] = people;
+		plugin.more = flag(data, "more_linked");
 		inbox = data;
-		if (plugin.enabled && !plugin.refresh.isActive()) plugin.refresh.start(100);
+		const auto revision = data.value(u"plugins_revision"_q).toInteger(-1);
+		if (plugin.enabled && !plugin.refresh.isActive()
+			&& (revision < 0 || revision != plugin.revision)) plugin.refresh.start(100);
+		plugin.revision = revision;
+		const auto feedbackRevision = data.value(u"feedback_revision"_q).toInteger(-1);
+		if (feedbackRevision != channel.revision) channel.refresh.start(100);
+		channel.revision = feedbackRevision;
+		// Pictures and counts of a linked app arrive in many small steps. Draw only what changed.
+		auto drawn = data;
+		drawn.remove(u"plugins_revision"_q);
+		drawn.remove(u"feedback_revision"_q);
+		drawn.insert(u"linked"_q, plugin.rows);
+		if (drawn == drawnList) return;
+		drawnList = drawn;
+		for (const auto value : plugin.rows) {
+			const auto app = value[u"app"].toObject();
+			setAppPicture(str(app, "source"), str(app, "icon"));
+		}
 		updateBadge();
 		openDeferredAlert();
 		refreshHeaderRoutes();

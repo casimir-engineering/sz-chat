@@ -2,11 +2,6 @@ package org.telegram.friends
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
 internal const val GROUP_BYTES = 4096
 internal const val GROUP_DEVICE_LIMIT = "People who use their account on more than one device can’t join."
@@ -72,15 +67,7 @@ internal fun groupState(data: JSONObject) = when (data.string("state")) {
 internal fun canSendGroup(data: JSONObject?) =
     data?.string("state") == "active" && !groupUnavailable(data) && data.optBoolean("can_send")
 
-private fun groupTime(seconds: Long): String {
-    if (seconds <= 0) return ""
-    return runCatching {
-        val moment = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
-        val format = if (moment.toLocalDate() == LocalDate.now())
-            DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) else DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
-        moment.format(format)
-    }.getOrDefault("")
-}
+private fun groupTime(seconds: Long) = chatTime(seconds * 1000)
 
 // Namespaced IDs are local UI keys only. Native protocol operations always
 // use group_id, never one of these synthetic conversation identifiers.
@@ -97,7 +84,8 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
             .put("group_id", id).put("group_state", state).put("title", group.string("title"))
             .put("subtitle", if (groupUnavailable(group)) GROUP_DEVICE_NOTICE else preview.ifBlank { groupState(group) })
             .put("latest_history_id", group.string("latest_history_id"))
-            .put("unread_count", unread).put("unread", state == "invited" || unread > 0).put("time_label", groupTime(group.optLong("updated_at"))))
+            .put("unread_count", unread).put("unread", state == "invited" || unread > 0)
+            .put("timestamp_ms", group.optLong("updated_at") * 1000).put("time_label", groupTime(group.optLong("updated_at"))))
     }
     inbox.entries("rows").forEach { rows.put(it) }
     return JSONObject().put("rows", rows)

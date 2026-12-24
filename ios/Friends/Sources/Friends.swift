@@ -21,7 +21,7 @@ final class Friends: ObservableObject {
     var folderAccount: String { device }
     var choices: [ChatChoice] { ChatChoice.available(groupRows + personRows) }
     var agentChoices: [ChatChoice] {
-        let excluded = Set(apps.map(\.peer))
+        let excluded = Set(apps.map(\.peer)).union(carrierIDs)
         return choices.filter { $0.canShare && !excluded.contains($0.id) }
     }
     @Published var supportsPlugins = false
@@ -31,16 +31,51 @@ final class Friends: ObservableObject {
     @Published var appRevision = 0
     @Published var appLaunch: String?
     @Published var linking = false
+    @Published var supportsLinkedChats = false
+    @Published var connections = [AppConnection]()
+    @Published var dismissedConnections = Set(UserDefaults.standard.stringArray(forKey:"dismissedConnections") ?? []) {
+        didSet { UserDefaults.standard.set(dismissedConnections.sorted(),forKey:"dismissedConnections") }
+    }
+    @Published var connectionsLoaded = false
+    var connectionsRequest = UUID()
+    var pluginsRevision: Int?
+    var connectionsRefresh: DispatchWorkItem?
+    @Published var scanning = false
+    @Published var supportsFeedback = false
+    @Published var channels = [FeedbackChannel]()
+    @Published var feedbackRevision: Int?
+    /// A szchat:// link from another app. It is asked about like a scanned code.
+    @Published var openedLink: OpenedLink?
+    @Published var openedTarget: ScanTarget?
     var appsRefresh: DispatchWorkItem?
     var appsRequest = UUID()
     var linkedApps: [LinkedApp] { apps.filter(\.linked) }
-    var carrierIDs: Set<String> { Set(linkedApps.map(\.peer)) }
+    /// Until then an app's own contact could show up among the chats.
+    var appsReady: Bool { !supportsPlugins || (appsLoaded && (connectionsLoaded || !supportsLinkedChats)) }
+    var connectedPeers: Set<String> { Set(connections.map(\.peer).filter { !$0.isEmpty }) }
+    var carrierIDs: Set<String> { Set(linkedApps.map(\.peer)).union(connectedPeers) }
     var personRows: [JSON] {
         let raw = list.rows("rows")
         guard supportsPlugins else { return raw }
-        guard appsLoaded else { return [] }
+        guard appsReady else { return [] }
         let hidden = carrierIDs
-        return hidden.isEmpty ? raw : raw.filter { !hidden.contains($0.text("conversation_id")) }
+        return raw.filter { !hidden.contains($0.text("conversation_id")) && !LinkedChat.isRef($0.text("conversation_id")) }
+    }
+    /// Chats of linked apps, private and groups.
+    var linkedRows: [JSON] {
+        guard appsReady else { return [] }
+        return list.rows("rows").filter { LinkedChat.isRef($0.text("conversation_id")) && shows($0.text("conversation_id")) }
+    }
+    var linkedChoices: [ChatChoice] { ChatChoice.available(linkedRows) }
+    private var listSubscription = ""
+    private var loadingChats = false
+    var moreChats: Bool { list.flag("more_linked") }
+
+    func loadMoreChats() {
+        guard ready, moreChats, !loadingChats, !listSubscription.isEmpty else { return }
+        loadingChats = true
+        call("load_earlier",["subscription":listSubscription],showResultMessage:false,
+             failure:{ [weak self] _ in self?.loadingChats = false }) { [weak self] _ in self?.loadingChats = false }
     }
     var canUndoAssistant: Bool { folderBook?.canUndo == true || local.assistantUndo != nil }
 
@@ -76,7 +111,7 @@ final class Friends: ObservableObject {
             guard let self else { return }
             let key = result.text("subscription")
             if self.nearbySession == session { self.nearbySubscription = key }
-            else if !key.isEmpty { self.call("unsubscribe", ["subscription":key]) }
+            else if !key.isEmpty { self.forget(key) }
         }
     }
 
@@ -101,13 +136,14 @@ final class Friends: ObservableObject {
     private let saves = DispatchQueue(label: "app.shenzhen.messenger.cache")
     private var saveTask: DispatchWorkItem?
     private var selected: String?
-    private var sceneActive = false
+    private(set) var sceneActive = false
     private var canSetFocus = false
     private(set) var focusedThread: String?
 
     func sceneChanged(active: Bool) {
         sceneActive = active
         if active { refreshApps(); openVault() }
+        watchChannels()
         reconcileRelay()
         publishFocus()
     }
@@ -164,9 +200,9 @@ final class Friends: ObservableObject {
         focusedThread = next
         if let next {
             PrivateNotifications.shared.clear(next)
-            call("set_focus", ["conversation_id": next])
+            call("set_focus", ["conversation_id": next], failure: { _ in }, done: nil)
         } else {
-            call("set_focus", ["conversation_id": NSNull()])
+            call("set_focus", ["conversation_id": NSNull()], failure: { _ in }, done: nil)
         }
     }
     private var conversation: String?
@@ -223,6 +259,7 @@ final class Friends: ObservableObject {
                 guard self.device == next, self.vault == nil else { return }
                 switch opened {
                 case .success((let storage, var state)):
+                    state.adoptLinkedDrafts()
                     let fresh = self.local
                     state.merge(fresh)
                     self.local = state
@@ -311,17 +348,21 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "chat.plugins", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "chat.plugins", "chat.plugins2", "chats.linked", "feedback.v1", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"],
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
             supportsPlugins = (frame["capabilities"] as? [String] ?? []).contains("chat.plugins")
+            supportsLinkedChats = supportsPlugins && (frame["capabilities"] as? [String] ?? []).contains("chat.plugins2")
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
+            supportsFeedback = (frame["capabilities"] as? [String] ?? []).contains("feedback.v1")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
             canSetFocus = (frame["capabilities"] as? [String] ?? []).contains("notifications")
             canPreview = (frame["capabilities"] as? [String] ?? []).contains("conversation.preview")
             ready = true
+            watchChannels()
+            refreshChannels()
             for view in ["list", "profile", "join", "settings"] { call("subscribe", ["view": view]) }
             supportsCalls = (frame["capabilities"] as? [String] ?? []).contains("calls.direct")
             supportsGroups = (frame["capabilities"] as? [String] ?? []).contains("groups")
@@ -343,6 +384,10 @@ final class Friends: ObservableObject {
             savingRelay = false
             supportsMesh = false
             supportsPlugins = false
+            supportsLinkedChats = false
+            supportsFeedback = false
+            channels = []
+            feedbackRevision = nil
             resetApps()
             supportsFolders = false
             reconcileRelay()
@@ -366,6 +411,8 @@ final class Friends: ObservableObject {
             loadLocal([:])
             profile = [:]
             list = [:]
+            listSubscription = ""
+            loadingChats = false
             chat = [:]
             join = [:]
             settings = [:]
@@ -380,7 +427,18 @@ final class Friends: ObservableObject {
             case "details": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
             case "list":
                 list = data
-                refreshApps()
+                listSubscription = frame.text("subscription")
+                // Older libraries have no revision, so any change may concern the apps.
+                let revision = data["plugins_revision"] as? Int
+                if revision == nil || revision != pluginsRevision {
+                    pluginsRevision = revision
+                    if connections.contains(where:\.pending) { refreshConnections() }
+                    refreshApps()
+                }
+                if let revision = data["feedback_revision"] as? Int, revision != feedbackRevision {
+                    feedbackRevision = revision
+                    refreshChannels()
+                }
                 warmRows(data.rows("rows"))
                 PrivateNotifications.shared.deliver()
                 PushWake.shared.sync()
@@ -425,6 +483,11 @@ final class Friends: ObservableObject {
         }
     }
 
+    /// What is no longer shown. The library may have ended it already, for example after a request was accepted.
+    private func forget(_ subscription: String) {
+        call("unsubscribe", ["subscription": subscription], failure: { _ in }, done: nil)
+    }
+
     // Read-only subscriptions never mark anything read. Bound memory and keep room for active views.
     private func warmRows(_ rows: [JSON]) {
         guard canPreview else { return }
@@ -432,17 +495,18 @@ final class Friends: ObservableObject {
         let keys = local.ordered(eligible.map { $0.text("conversation_id") }, archive: false)
         let top = Set(keys.prefix(6))
         for (id, key) in warm where !top.contains(id) {
-            if !key.isEmpty { call("unsubscribe", ["subscription": key]) }
+            if !key.isEmpty { forget(key) }
             warm.removeValue(forKey: id)
             previews.removeValue(forKey: id)
         }
         for id in top where warm[id] == nil {
             warm[id] = ""
-            call("subscribe", ["view": "conversation_preview", "params": ["conversation_id": id]]) { [weak self] result in
+            call("subscribe", ["view": "conversation_preview", "params": ["conversation_id": id]],
+                 failure: { [weak self] _ in self?.warm.removeValue(forKey: id) }) { [weak self] result in
                 guard let self else { return }
                 let key = result.text("subscription")
                 if self.warm[id] != nil { self.warm[id] = key }
-                else { self.call("unsubscribe", ["subscription": key]) }
+                else { self.forget(key) }
             }
         }
     }
@@ -454,20 +518,25 @@ final class Friends: ObservableObject {
         let route = row.object("route")
         let header: JSON = ["title":row.text("title"), "route":route,
                             "subtitle":GroupChat.rawID(id) == nil ? route.text("label") : row.text("group_summary")]
-        return ["header":header, "composer":["visible":!row.text("drop_label").isEmpty, "enabled":false]]
+        let writable = LinkedChat.isRef(id) ? row.flag("can_send") : !row.text("drop_label").isEmpty
+        return ["header":header, "composer":["visible":writable, "enabled":false]]
     }
 
-    func open(_ id: String, at message: String? = nil) {
+    /// The screen that shows the open chat. iOS can build it again before the first one is gone.
+    private var shownBy: UUID?
+
+    func open(_ id: String, at message: String? = nil, by screen: UUID? = nil) {
         PrivateNotifications.shared.clear(id)
         if selected == id {
             // Keep the previous page on screen while the helper locates a hit.
-            if ready, let conversation { call("unsubscribe", ["subscription": conversation]) }
+            if ready, let conversation { forget(conversation) }
             selection = UUID()
             conversation = nil
             chat.removeValue(forKey: "highlight_item_id")
         } else if let selected {
             close(selected)
         }
+        if let screen { shownBy = screen }
         selected = id
         publishFocus()
         let request = selection
@@ -490,16 +559,16 @@ final class Friends: ObservableObject {
                 }
             }) { [weak self] result in
                 if self?.selection != request && self?.conversation != result.text("subscription") {
-                    self?.call("unsubscribe", ["subscription": result.text("subscription")])
+                    self?.forget(result.text("subscription"))
                 }
             }
         }
     }
 
     /// A chat that leaves the screen late must not close the one opened after it.
-    func close(_ id: String) {
-        guard selected == id else { return }
-        if ready, let conversation { call("unsubscribe", ["subscription": conversation]) }
+    func close(_ id: String, by screen: UUID? = nil) {
+        guard selected == id, screen == nil || screen == shownBy else { return }
+        if ready, let conversation { forget(conversation) }
         selection = UUID()
         selected = nil
         publishFocus()
@@ -511,22 +580,33 @@ final class Friends: ObservableObject {
         if let conversation { call("load_earlier", ["subscription": conversation]) }
     }
 
-    func send(_ media: PendingMedia, to conversation: String) {
+    func send(_ media: [PendingMedia], to conversation: String) {
+        guard let first = media.first else { return }
         guard ready, chat.text("conversation_id") == conversation, chat.object("composer").flag("enabled"),
               GroupChat.rawID(conversation) == nil else { notice = "This conversation is unavailable."; return }
         do {
-            let target = try media.commit()
-            let file = ["path":target.path, "display_name":target.lastPathComponent]
-            call("send_files", ["conversation_id":conversation, "files":[file], "client_token":media.id.uuidString])
+            let files = try media.map { item -> JSON in
+                let target = try item.commit()
+                return ["path":target.path, "display_name":target.lastPathComponent]
+            }
+            call("send_files", ["conversation_id":conversation, "files":files, "client_token":first.id.uuidString])
         } catch { notice = "This attachment could not be saved." }
     }
 
     func attach(_ urls: [URL], to conversation: String) {
+        copyOut(urls) { files in
+            guard let files else { self.notice = "The selected files could not be copied."; return }
+            self.call("send_files", ["conversation_id": conversation, "files": files, "client_token": UUID().uuidString])
+        }
+    }
+
+    /// Files are sent from a copy of their own, which stays while they are on their way.
+    func copyOut(_ urls: [URL], done: @escaping ([JSON]?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
-            do {
+            let copied = try? { () throws -> [JSON] in
                 let root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil,
-                                      create: true).appendingPathComponent("Friends/Outgoing", isDirectory: true)
+                                      create: true).appendingPathComponent("Friends/" + PrivateMedia.outgoing, isDirectory: true)
                 var files: [JSON] = []
                 for source in urls.prefix(100) {
                     let scoped = source.startAccessingSecurityScopedResource()
@@ -540,12 +620,9 @@ final class Friends: ObservableObject {
                     try fm.copyItem(at: source, to: target)
                     files.append(["path": target.path, "display_name": name])
                 }
-                DispatchQueue.main.async {
-                    self.call("send_files", ["conversation_id": conversation, "files": files, "client_token": UUID().uuidString])
-                }
-            } catch {
-                DispatchQueue.main.async { self.notice = "The selected files could not be copied." }
-            }
+                return files
+            }()
+            DispatchQueue.main.async { done(copied) }
         }
     }
 }

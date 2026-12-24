@@ -11,11 +11,15 @@ import org.json.JSONObject
 // Group drafts have a different namespace on Android. Never infer a group from its display name.
 internal fun chatRef(row: JSONObject): String {
     val key = row.string("conversation_id")
-    return if (row.string("kind") == "group") {
-        val id = row.string("group_id")
-        require(validGroupId(id) && key == groupKey(id))
-        "group:$id"
-    } else key.also { require(it.isNotBlank() && !it.startsWith("group:") && !it.startsWith("group/")) }
+    if (isAppRef(key)) return key
+    return when (row.string("kind")) {
+        "group" -> {
+            val id = row.string("group_id")
+            require(validGroupId(id) && key == groupKey(id))
+            "group:$id"
+        }
+        else -> key.also { require(it.isNotBlank() && !it.startsWith("group:") && !it.startsWith("group/")) }
+    }
 }
 
 internal fun localChatId(ref: String): String =
@@ -24,6 +28,12 @@ internal fun localChatId(ref: String): String =
 internal fun chatDirectory(inbox: JSONObject?, groups: JSONObject?): Map<String, JSONObject> =
     dialogs(inboxWithGroups(inbox, groups), null).filterNot(::incomingRequest)
         .mapNotNull { row -> runCatching { chatRef(row) to row }.getOrNull() }.toMap()
+
+// Pinned chats first, then by time.
+internal fun newestFirst(rows: List<JSONObject>, pins: List<String>): List<JSONObject> {
+    val (pinned, others) = rows.partition { it.string("conversation_id") in pins }
+    return pinned + others.sortedByDescending { it.optLong("timestamp_ms") }
+}
 
 internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>)
 internal data class Folders(val revision: Long, val items: List<ChatFolder>, val canUndo: Boolean) {
@@ -59,7 +69,11 @@ internal fun editFolder(folder: ChatFolder?, name: String, chats: Set<String>): 
     if (folder == null) add(folderAction("create", name = name, chats = chats))
     else {
         if (folder.name != name.trim()) add(folderAction("rename", folder.id, name = name))
-        if (folder.chats != chats) add(folderAction("set", folder.id, chats))
+        // The conversations of an unlinked app stay in the folder unseen. Name only what the person changed.
+        if (folder.chats.any(::isAppRef)) {
+            (chats - folder.chats).takeIf { it.isNotEmpty() }?.let { add(folderAction("add", folder.id, it)) }
+            (folder.chats - chats).takeIf { it.isNotEmpty() }?.let { add(folderAction("remove", folder.id, it)) }
+        } else if (folder.chats != chats) add(folderAction("set", folder.id, chats))
     }
 }
 
@@ -92,8 +106,12 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
         private set
     var tab by mutableStateOf<String?>(null)
     var search by mutableStateOf<String?>(null)
-    var nearby by mutableStateOf(false)
     var archive by mutableStateOf(false)
+
+    fun openApp(id: String) {
+        tab = appTab(id)
+        archive = false
+    }
 
     private suspend fun request(kind: String, fields: JSONObject): Boolean {
         if (busy) return false
@@ -101,7 +119,8 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
         failure = null
         try {
             state = Folders.read(dispatch(kind, fields))
-            if (state?.named(tab) == null) tab = null
+            // The tab of a linked app is no folder of the library.
+            if (tab?.let(::isAppRef) != true && state?.named(tab) == null) tab = null
             return true
         } catch (_: TimeoutCancellationException) {
             failure = "Check your folders before trying again."

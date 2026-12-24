@@ -297,7 +297,12 @@ pub fn evaluate(input: &PlannerInput) -> Plan {
             Some(t) => match t.ended_ms {
                 _ if t.changed => true,
                 Some(ended) => {
-                    let at = ended + input.work.retry_gap_ms(route, t.failures);
+                    // While the relay carries and the conversation is in use, once a second (ADR 0032).
+                    let work = match input.work {
+                        Work::Open if live_route == Some(RouteMethod::Relay) => Work::Moving,
+                        work => work,
+                    };
+                    let at = ended + work.retry_gap_ms(route, t.failures);
                     if at > input.now_ms {
                         retry_at = Some(retry_at.map_or(at, |r: i64| r.min(at)));
                     }

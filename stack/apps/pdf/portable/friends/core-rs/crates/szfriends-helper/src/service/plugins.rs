@@ -1,11 +1,22 @@
 //! A linked app is identified by both the authenticated Friends peer and
 //! source. Local labels are never used as routing keys. The projection is
 //! derived from the direct history and follows deletion of those messages.
+mod address;
+pub(super) mod chats;
+mod connect;
+mod media;
+mod more;
+
 use super::{hex, intents::Answer, State};
-use rusqlite::{params, Connection, OptionalExtension};
+pub(super) use connect::{pass, put_away, resume, silent, Connects};
+use rusqlite::{params, Connection, OptionalExtension, Statement};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use szfriends_core::{intents::IntentError, store::unix_now};
+use szfriends_core::{
+    intents::IntentError,
+    presentation::Strings,
+    store::{linked, unix_now},
+};
 
 type Result<T> = std::result::Result<T, IntentError>;
 fn invalid() -> IntentError {
@@ -63,7 +74,9 @@ pub(super) fn display_text(body: &str) -> &str {
     if !data.is_object() {
         return body;
     }
-    data["text"] = json!(visible.split_once('\n').map_or("", |(_, s)| s));
+    if !(data["kind"] == "request" || data["kind"] == "action") || !data["text"].is_string() {
+        data["text"] = json!(visible.split_once('\n').map_or("", |(_, s)| s));
+    }
     if Item::parse(&data).is_ok() {
         visible
     } else {
@@ -89,6 +102,82 @@ CREATE TRIGGER szp_cancel AFTER UPDATE OF cancelled ON messages WHEN new.cancell
  BEGIN DELETE FROM szp_items WHERE seq=new.seq; DELETE FROM szp_pending WHERE seq=new.seq; END;
 INSERT INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND instr(body,char(10)||'SZP2 ')>0;";
 
+// Version 2: conversation records, the person's own messages from the other
+// app, corrections. `twin` joins an own message to the reply sent from here:
+// the reply's ID on a message, the message's ID on a reply.
+const UPGRADE: &str = "
+ALTER TABLE szp_items ADD COLUMN mine INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE szp_items ADD COLUMN grp INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE szp_items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE szp_items ADD COLUMN twin TEXT NOT NULL DEFAULT '';
+CREATE TABLE szp_threads(app TEXT NOT NULL REFERENCES szp_apps(app) ON DELETE CASCADE,thread TEXT NOT NULL,
+ outgoing INTEGER NOT NULL,seq INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,event TEXT NOT NULL,
+ title TEXT NOT NULL,grp INTEGER NOT NULL,replyable INTEGER NOT NULL,ts INTEGER NOT NULL,
+ PRIMARY KEY(app,thread,outgoing));
+CREATE INDEX szp_threads_seq ON szp_threads(seq);
+CREATE TRIGGER szp_cancel_thread AFTER UPDATE OF cancelled ON messages WHEN new.cancelled=1
+ BEGIN DELETE FROM szp_threads WHERE seq=new.seq; END;";
+
+// Version 3: conversations as ordinary chats (`chats.rs`), what else an app says (`more.rs`), its media (`media.rs`).
+const CHATS: &str = "
+ALTER TABLE szp_items ADD COLUMN extra TEXT NOT NULL DEFAULT '';
+ALTER TABLE szp_threads ADD COLUMN extra TEXT NOT NULL DEFAULT '';
+ALTER TABLE szp_apps ADD COLUMN level INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE szp_apps ADD COLUMN told INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE szp_apps ADD COLUMN icon TEXT NOT NULL DEFAULT '';
+ALTER TABLE szp_apps ADD COLUMN icon_ts INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE szp_chats(app TEXT NOT NULL REFERENCES szp_apps(app) ON DELETE CASCADE,thread TEXT NOT NULL,
+ muted INTEGER NOT NULL DEFAULT 0,hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(app,thread));
+CREATE TABLE szp_members(app TEXT NOT NULL REFERENCES szp_apps(app) ON DELETE CASCADE,thread TEXT NOT NULL,
+ member TEXT NOT NULL,name TEXT NOT NULL,picture TEXT NOT NULL,me INTEGER NOT NULL,gone INTEGER NOT NULL,
+ ts INTEGER NOT NULL,PRIMARY KEY(app,thread,member));
+CREATE TABLE szp_reactions(app TEXT NOT NULL REFERENCES szp_apps(app) ON DELETE CASCADE,thread TEXT NOT NULL,
+ event TEXT NOT NULL,rev INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(app,thread,event));
+CREATE TABLE szp_requests(app TEXT NOT NULL REFERENCES szp_apps(app) ON DELETE CASCADE,event TEXT NOT NULL,
+ name TEXT NOT NULL,picture TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL,declines INTEGER NOT NULL,
+ thread TEXT NOT NULL,rev INTEGER NOT NULL,ts INTEGER NOT NULL,said INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(app,event));
+CREATE TABLE szp_actions(app TEXT NOT NULL REFERENCES szp_apps(app) ON DELETE CASCADE,reply TEXT NOT NULL,
+ seq INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,outgoing INTEGER NOT NULL,thread TEXT NOT NULL,
+ event TEXT NOT NULL,action TEXT NOT NULL,data TEXT NOT NULL,ts INTEGER NOT NULL,result TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(app,reply));
+CREATE INDEX szp_actions_event ON szp_actions(app,event);
+CREATE TABLE szp_media(app TEXT NOT NULL REFERENCES szp_apps(app) ON DELETE CASCADE,media TEXT NOT NULL,
+ part TEXT NOT NULL,state TEXT NOT NULL,path TEXT NOT NULL DEFAULT '',reply TEXT NOT NULL DEFAULT '',
+ transfer TEXT NOT NULL DEFAULT '',ts INTEGER NOT NULL,PRIMARY KEY(app,media,part));
+CREATE INDEX szp_media_reply ON szp_media(reply);";
+
+/// A number that rises with every change to what the plugin calls answer.
+fn revision_schema() -> String {
+    String::from("CREATE TABLE szp_rev(n INTEGER NOT NULL);INSERT INTO szp_rev VALUES(1);")
+        + &counted(&["szp_apps", "szp_items", "szp_threads"])
+}
+fn counted(tables: &[&str]) -> String {
+    let mut sql = String::new();
+    for table in tables {
+        for change in ["INSERT", "UPDATE", "DELETE"] {
+            sql += &format!("CREATE TRIGGER {table}_{change} AFTER {change} ON {table} BEGIN {CHANGED}; END;");
+        }
+    }
+    sql
+}
+const CHANGED: &str = "UPDATE szp_rev SET n=n+1";
+fn revision(c: &Connection) -> Result<i64> {
+    c.query_row("SELECT n FROM szp_rev", [], |r| r.get(0)).map_err(internal)
+}
+
+/// A linked app `a` of friend `f` that has sent a conversation or a message.
+const USABLE: &str = "f.relation=2 AND f.key_change_pending=0
+ AND (EXISTS(SELECT 1 FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0)
+  OR EXISTS(SELECT 1 FROM szp_threads WHERE app=a.app AND outgoing=0))";
+const CONVERSATIONS: &str = "SELECT thread FROM (SELECT thread FROM szp_items WHERE app=?1 AND kind=0 AND outgoing=0
+ UNION SELECT thread FROM szp_threads WHERE app=?1 AND outgoing=0) t
+ WHERE NOT EXISTS(SELECT 1 FROM szp_chats h WHERE h.app=?1 AND h.thread=t.thread AND h.hidden=1)";
+
+fn exists(c: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<bool> {
+    c.query_row(&format!("SELECT EXISTS({sql})"), args, |r| r.get(0)).map_err(internal)
+}
+
 pub(super) fn sync(c: &Connection) -> Result<()> {
     let tx = c.unchecked_transaction().map_err(internal)?;
     if !tx
@@ -96,6 +185,29 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         .map_err(internal)?
     {
         tx.execute_batch(SCHEMA).map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_threads'", [])? {
+        tx.execute_batch(UPGRADE).map_err(internal)?;
+        // What an earlier version read without knowing these fields is read again.
+        let again = linked::carries(&[
+            "\"from_me\":true",
+            "\"history\":true",
+            "\"update\":true",
+            "\"group\":true",
+            "\"kind\":\"thread\"",
+        ]);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_rev'", [])? {
+        tx.execute_batch(&revision_schema()).map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_chats'", [])? {
+        let tables = ["szp_chats", "szp_members", "szp_reactions", "szp_requests", "szp_actions", "szp_media"];
+        tx.execute_batch(&(CHATS.to_owned() + &counted(&tables))).map_err(internal)?;
+        let again = linked::carries(more::NEWER);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
     }
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
         return tx.commit().map_err(internal);
@@ -110,19 +222,27 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
             if !data.is_object() {
                 continue;
             }
-            data["text"] = json!(visible.split_once('\n').map_or("", |(_, s)| s));
+            if !(data["kind"] == "request" || data["kind"] == "action") || !data["text"].is_string() {
+        data["text"] = json!(visible.split_once('\n').map_or("", |(_, s)| s));
+    }
+            let seq = r.get(0).map_err(internal)?;
+            let peer: String = r.get(1).map_err(internal)?;
+            let outgoing = r.get(2).map_err(internal)?;
+            if more::take(&tx, seq, &peer, outgoing, &data)? {
+                continue;
+            }
             let Ok(item) = Item::parse(&data) else { continue };
-            item.insert(
-                &tx,
-                r.get(0).map_err(internal)?,
-                &r.get::<_, String>(1).map_err(internal)?,
-                r.get(2).map_err(internal)?,
-            )?;
+            item.insert(&tx, seq, &peer, outgoing)?;
         }
     }
     tx.execute("DELETE FROM szp_pending", []).map_err(internal)?;
     tx.commit().map_err(internal)
 }
+
+const EVENT: i32 = 0;
+const REPLY: i32 = 1;
+const RESULT: i32 = 2;
+const RECORD: i32 = 3;
 
 struct Item<'a> {
     source: &'a str,
@@ -137,51 +257,75 @@ struct Item<'a> {
     replyable: bool,
     target: &'a str,
     status: &'a str,
+    mine: bool,
+    group: bool,
+    history: bool,
+    /// A correction's version, or 0.
+    rev: i64,
+    /// The reply this own message is, or empty.
+    reply: String,
+    /// What newer apps show besides, as JSON, or empty.
+    extra: String,
+    /// The reply that this one sends again, or empty.
+    again: String,
+    notice: bool,
 }
 impl<'a> Item<'a> {
     fn parse(v: &'a Value) -> Result<Self> {
         let source = ident(v, "source")?;
         let kind = match v["kind"].as_str() {
-            Some("event") => 0,
-            Some("reply") => 1,
-            Some("result") => 2,
+            Some("event") => EVENT,
+            Some("reply") => REPLY,
+            Some("result") => RESULT,
+            Some("thread") => RECORD,
             _ => return Err(invalid()),
         };
-        if kind != 0 {
-            let reply = token(v, "reply_id")?;
-            if reply.bytes().any(|b| b.is_ascii_uppercase()) {
-                return Err(invalid());
-            }
+        let sent = matches!(kind, EVENT | RECORD);
+        let reply_id = |v| match token(v, "reply_id") {
+            Ok(id) if !id.bytes().any(|b| b.is_ascii_uppercase()) => Ok(id),
+            _ => Err(invalid()),
+        };
+        if !sent {
+            reply_id(v)?;
         }
-        let title = if kind == 0 { field(v, "thread", 120)? } else { "" };
-        let sender = if kind == 0 { field(v, "sender", 120)? } else { "" };
-        let name = if kind == 0 && v.get("app_name").is_some() { field(v, "app_name", 80)? } else { source };
-        let ts = v["timestamp_ms"].as_i64().filter(|t| *t > 0 && *t <= now() + 300_000).ok_or_else(invalid)?;
-        let status = if kind == 2 {
+        let title = if sent { field(v, "thread", 120)? } else { "" };
+        let sender = if kind == EVENT { field(v, "sender", 120)? } else { "" };
+        let name = if sent && v.get("app_name").is_some() { field(v, "app_name", 80)? } else { source };
+        let time = |key| v[key].as_i64().filter(|t| *t > 0 && *t <= now() + 300_000).ok_or_else(invalid);
+        let status = if kind == RESULT {
             match v["status"].as_str() {
-                Some(s @ ("failed" | "submitted" | "expired" | "sent")) => s,
+                Some(s @ ("failed" | "submitted" | "expired" | "sent" | "gone")) => s,
                 _ => return Err(invalid()),
             }
         } else {
             ""
         };
+        let mine = kind == EVENT && v["from_me"] == true;
         Ok(Self {
             source,
             name,
             thread: ident(v, "thread_id")?,
-            event: ident(v, if kind == 0 { "event_id" } else { "reply_id" })?,
+            event: ident(v, if sent { "event_id" } else { "reply_id" })?,
             kind,
             title,
             sender,
-            body: if kind == 2 { "" } else { field(v, "text", 3000)? },
-            ts,
-            replyable: kind == 0 && v["can_reply"] == true,
-            target: if kind == 0 { "" } else { ident(v, "event_id")? },
+            body: if matches!(kind, RESULT | RECORD) { "" } else { field(v, "text", 3000)? },
+            ts: time("timestamp_ms")?,
+            replyable: sent && v["can_reply"] == true,
+            target: if sent { "" } else { ident(v, "event_id")? },
             status,
+            mine,
+            group: sent && v["group"] == true,
+            history: kind == EVENT && v["history"] == true,
+            rev: if kind == EVENT && v["update"] == true { time("rev")? } else { 0 },
+            reply: if mine && v.get("reply_id").is_some() { reply_id(v)? } else { String::new() },
+            extra: more::extra(v, kind),
+            again: if kind == REPLY { token(v, "again").unwrap_or_default() } else { String::new() },
+            notice: kind == EVENT && v["notice"] == true,
         })
     }
     fn insert(&self, c: &Connection, seq: i64, peer: &str, outgoing: bool) -> Result<()> {
-        let app = hex(&Sha256::digest(format!("szp2\0{peer}\0{}", self.source).as_bytes()));
+        let app = app_id(peer, self.source);
         // Only incoming source events can suggest a folder. The server-side
         // copy of a sent event is also indexed to authenticate reply targets.
         c.execute(
@@ -189,18 +333,85 @@ impl<'a> Item<'a> {
             params![app, peer, self.source, self.name],
         )
         .map_err(internal)?;
-        if self.kind == 0 {
+        if matches!(self.kind, EVENT | RECORD) {
             c.execute("UPDATE szp_apps SET name=?1 WHERE app=?2 AND name=source", params![self.name, app])
                 .map_err(internal)?;
         }
+        if self.kind == RECORD {
+            c.execute(
+                "INSERT INTO szp_threads(app,thread,outgoing,seq,event,title,grp,replyable,ts,extra)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(app,thread,outgoing) DO UPDATE SET seq=excluded.seq,
+                event=excluded.event,title=excluded.title,grp=excluded.grp,replyable=excluded.replyable,ts=excluded.ts,
+                extra=excluded.extra WHERE excluded.ts>ts OR (excluded.ts=ts AND excluded.seq=seq)",
+                params![
+                    app,
+                    self.thread,
+                    outgoing,
+                    seq,
+                    self.event,
+                    self.title,
+                    self.group,
+                    self.replyable,
+                    self.ts,
+                    self.extra
+                ],
+            )
+            .map_err(internal)?;
+            return Ok(());
+        }
         let search = format!("{}\n{}\n{}", self.title, self.sender, self.body).to_lowercase();
-        c.execute("INSERT OR IGNORE INTO szp_items(seq,app,thread,event,kind,outgoing,title,sender,body,ts,replyable,target,status,search,seen)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            params![seq,app,self.thread,self.event,self.kind,outgoing,self.title,self.sender,self.body,self.ts,
-            self.replyable,self.target,self.status,search,self.kind!=0||outgoing]).map_err(internal)?;
+        if self.kind == EVENT && self.settled(c, &app, outgoing, &search)? {
+            return Ok(());
+        }
+        let seen = self.kind != EVENT || outgoing || self.mine || self.history || self.rev > 0 || self.notice;
+        if !self.history && self.rev == 0 && matches!(self.kind, EVENT | REPLY) {
+            c.execute("UPDATE szp_chats SET hidden=0 WHERE app=?1 AND thread=?2 AND hidden=1", params![app, self.thread])
+                .map_err(internal)?;
+        }
+        if !self.again.is_empty() {
+            c.execute(
+                "DELETE FROM szp_items WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=?3 AND event=?4",
+                params![app, self.thread, outgoing, self.again],
+            )
+            .map_err(internal)?;
+        }
+        // The same message read again by a newer version only gains what that version knows.
+        c.execute(
+            "INSERT INTO szp_items(seq,app,thread,event,kind,outgoing,title,sender,body,ts,replyable,target,status,
+            search,seen,mine,grp,rev,twin,extra)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
+            ON CONFLICT DO UPDATE SET mine=excluded.mine,grp=excluded.grp,twin=excluded.twin,extra=excluded.extra,
+            seen=max(seen,excluded.seen) WHERE seq=excluded.seq",
+            params![
+                seq,
+                app,
+                self.thread,
+                self.event,
+                self.kind,
+                outgoing,
+                self.title,
+                self.sender,
+                self.body,
+                self.ts,
+                self.replyable,
+                self.target,
+                self.status,
+                search,
+                seen,
+                self.mine,
+                self.group,
+                self.rev,
+                self.reply,
+                self.extra
+            ],
+        )
+        .map_err(internal)?;
+        if self.kind == REPLY && outgoing {
+            self.absorb(c, &app)?;
+        }
         // A consumed notification action must disappear only in the room
         // it belonged to. API-backed threads can accept subsequent messages.
-        if self.kind == 2 && !outgoing && matches!(self.status, "submitted" | "expired") {
+        if self.kind == RESULT && !outgoing && matches!(self.status, "submitted" | "expired") {
             c.execute(
                 "UPDATE szp_items SET replyable=0 WHERE app=?1 AND thread=?2 AND event=?3
                 AND kind=0 AND outgoing=0 AND EXISTS(SELECT 1 FROM szp_items WHERE app=?1
@@ -211,24 +422,109 @@ impl<'a> Item<'a> {
         }
         Ok(())
     }
+
+    /// An event about a message already here: a correction, or the person's own reply seen in the other app.
+    fn settled(&self, c: &Connection, app: &str, outgoing: bool, search: &str) -> Result<bool> {
+        if !outgoing {
+            if !self.reply.is_empty() {
+                c.execute(
+                    "UPDATE szp_items SET twin=?1 WHERE app=?2 AND thread=?3 AND kind=1 AND outgoing=1 AND event=?4",
+                    params![self.event, app, self.thread, self.reply],
+                )
+                .map_err(internal)?;
+            }
+            let reply = "FROM szp_items WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND twin=?3";
+            if exists(c, &format!("SELECT 1 {reply}"), params![app, self.thread, self.event])? {
+                // The reply is the one message kept.
+                c.execute(
+                    "DELETE FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND event=?3",
+                    params![app, self.thread, self.event],
+                )
+                .map_err(internal)?;
+                c.execute(
+                    "UPDATE szp_items SET body=?4,search=?5,rev=?6,extra=?7 WHERE app=?1 AND thread=?2 AND kind=1
+                    AND outgoing=1 AND twin=?3 AND rev<?6",
+                    params![app, self.thread, self.event, self.body, search, self.rev, self.extra],
+                )
+                .map_err(internal)?;
+                return Ok(true);
+            }
+        }
+        if self.rev == 0 {
+            return Ok(false);
+        }
+        let changed = c
+            .execute(
+                "UPDATE szp_items SET title=?5,sender=?6,body=?7,search=?8,rev=?9,extra=?10 WHERE app=?1 AND thread=?2
+                AND kind=0 AND outgoing=?3 AND event=?4 AND rev<?9",
+                params![
+                    app,
+                    self.thread,
+                    outgoing,
+                    self.event,
+                    self.title,
+                    self.sender,
+                    self.body,
+                    search,
+                    self.rev,
+                    self.extra
+                ],
+            )
+            .map_err(internal)?;
+        Ok(changed > 0
+            || exists(
+                c,
+                "SELECT 1 FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=?3 AND event=?4",
+                params![app, self.thread, outgoing, self.event],
+            )?)
+    }
+
+    /// A reply whose own message from the other app came first: one message stays, the reply.
+    fn absorb(&self, c: &Connection, app: &str) -> Result<()> {
+        let args = params![app, self.thread, self.event];
+        let own = "FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 AND mine=1 AND twin=?3";
+        let found: Option<(String, String, String, i64)> = c
+            .query_row(&format!("SELECT event,body,search,rev {own}"), args, |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()
+            .map_err(internal)?;
+        let Some((event, body, search, rev)) = found else { return Ok(()) };
+        c.execute(&format!("DELETE {own}"), args).map_err(internal)?;
+        c.execute(
+            "UPDATE szp_items SET twin=?4,body=CASE WHEN ?7>0 THEN ?5 ELSE body END,
+            search=CASE WHEN ?7>0 THEN ?6 ELSE search END,rev=?7
+            WHERE app=?1 AND thread=?2 AND kind=1 AND outgoing=1 AND event=?3",
+            params![app, self.thread, self.event, event, body, search, rev],
+        )
+        .map_err(internal)?;
+        Ok(())
+    }
 }
 
-fn apps(c: &Connection) -> Answer {
-    let mut q = c
-        .prepare(
+fn app_id(peer: &str, source: &str) -> String {
+    hex(&Sha256::digest(format!("szp2\0{peer}\0{source}").as_bytes()))
+}
+
+fn apps(state: &State) -> Answer {
+    let mut q = state.store.connection()
+        .prepare(&format!(
             "SELECT a.app,a.peer,a.source,a.name,a.linked,
         (SELECT count(*) FROM szp_items WHERE app=a.app AND seen=0),
-        (SELECT count(DISTINCT thread) FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0)
-        FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE f.relation=2 AND f.key_change_pending=0
-        AND EXISTS(SELECT 1 FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0)
-        ORDER BY a.linked DESC,a.name,a.app",
-        )
+        (SELECT count(*) FROM (SELECT thread FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0
+          UNION SELECT thread FROM szp_threads WHERE app=a.app AND outgoing=0)),
+        a.icon,a.icon_ts
+        FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE {USABLE}
+        ORDER BY a.linked DESC,a.name,a.app"
+        ))
         .map_err(internal)?;
     let mut rows = q.query([]).map_err(internal)?;
     let mut apps = vec![];
     while let Some(r) = rows.next().map_err(internal)? {
+        let app: String = r.get(0).map_err(internal)?;
+        let icon = chats::icon(state, &app, r.get(7).map_err(internal)?, r.get(8).map_err(internal)?);
         apps.push(
-            json!({"app_id":r.get::<_,String>(0).map_err(internal)?,"peer_id":r.get::<_,String>(1).map_err(internal)?,
+            json!({"icon":icon,"app_id":app,"peer_id":r.get::<_,String>(1).map_err(internal)?,
          "source":r.get::<_,String>(2).map_err(internal)?,"name":r.get::<_,String>(3).map_err(internal)?,
          "linked":r.get::<_,bool>(4).map_err(internal)?,"unread":r.get::<_,i64>(5).map_err(internal)?,
          "thread_count":r.get::<_,i64>(6).map_err(internal)?}),
@@ -237,50 +533,183 @@ fn apps(c: &Connection) -> Answer {
     Ok(json!({"apps":apps}))
 }
 
+/// What a conversation is called and what a reply to it targets.
+struct Head {
+    title: String,
+    event: String,
+    replyable: bool,
+    group: bool,
+}
+
+/// The reads behind one conversation's row, prepared once for a whole list.
+struct Threads<'c> {
+    record: Statement<'c>,
+    event: Statement<'c>,
+    newest: Statement<'c>,
+    unread: Statement<'c>,
+}
+impl<'c> Threads<'c> {
+    fn new(c: &'c Connection) -> Result<Self> {
+        let prepare = |sql| c.prepare(sql).map_err(internal);
+        Ok(Self {
+            record: prepare(
+                "SELECT title,event,replyable,grp FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0",
+            )?,
+            event: prepare(
+                "SELECT title,event,replyable,grp FROM szp_items WHERE app=?1 AND thread=?2
+                AND kind=0 AND outgoing=0 ORDER BY ts DESC,seq DESC LIMIT 1",
+            )?,
+            newest: prepare(
+                "SELECT sender,body,ts,event,outgoing OR mine,seq FROM szp_items WHERE app=?1 AND thread=?2
+                AND kind=outgoing AND (?3='' OR instr(search,?3)>0) ORDER BY ts DESC,seq DESC LIMIT 1",
+            )?,
+            unread: prepare("SELECT count(*) FROM szp_items WHERE app=?1 AND thread=?2 AND seen=0")?,
+        })
+    }
+    fn head(&mut self, app: &str, thread: &str) -> Result<Option<Head>> {
+        let read = |r: &rusqlite::Row| {
+            Ok(Head { title: r.get(0)?, event: r.get(1)?, replyable: r.get(2)?, group: r.get(3)? })
+        };
+        let record = self.record.query_row([app, thread], read).optional().map_err(internal)?;
+        let event = self.event.query_row([app, thread], read).optional().map_err(internal)?;
+        Ok(match (record, event) {
+            (Some(record), Some(event)) => Some(Head { event: event.event, ..record }),
+            (record, event) => record.or(event),
+        })
+    }
+    /// A conversation's row with the place it sorts at, if it exists and matches.
+    fn row(&mut self, app: &str, thread: &str, term: &str) -> Result<Option<((i64, i64), Value)>> {
+        let Some(head) = self.head(app, thread)? else { return Ok(None) };
+        let mut find = |term: &str| {
+            self.newest
+                .query_row([app, thread, term], |r| {
+                    let text: String = r.get(1)?;
+                    Ok((
+                        (r.get::<_, i64>(2)?, r.get::<_, i64>(5)?),
+                        r.get::<_, String>(3)?,
+                        json!({"sender":r.get::<_,String>(0)?,"text":text.chars().take(320).collect::<String>(),
+                            "timestamp_ms":r.get::<_,i64>(2)?,"outgoing":r.get::<_,bool>(4)?}),
+                    ))
+                })
+                .optional()
+                .map_err(internal)
+        };
+        let mut found = find(term)?;
+        let mut hit = !term.is_empty() && found.is_some();
+        if found.is_none() && !term.is_empty() {
+            // A conversation is also found by a title that no message carries.
+            if !head.title.to_lowercase().contains(term) {
+                return Ok(None);
+            }
+            hit = false;
+            found = find("")?;
+        }
+        let (at, event, mut row) = found.unwrap_or_else(|| {
+            ((0, 0), String::new(), json!({"sender":"","text":"","timestamp_ms":0,"outgoing":false}))
+        });
+        row["ref"] = json!(format!("app:{app}:{thread}"));
+        row["thread_id"] = json!(thread);
+        row["title"] = json!(head.title);
+        row["event_id"] = json!(head.event);
+        row["can_reply"] = json!(head.replyable);
+        row["group"] = json!(head.group);
+        row["match_id"] = json!(if hit { event } else { String::new() });
+        row["unread"] = json!(self.unread.query_row([app, thread], |r| r.get::<_, i64>(0)).map_err(internal)?);
+        Ok(Some((at, row)))
+    }
+}
+
 fn threads(c: &Connection, app: &str, req: &Value) -> Answer {
     let term = query(req)?;
-    let offset = req["offset"].as_i64().unwrap_or(0).max(0);
-    let mut q = c
-        .prepare(
-            "WITH latest AS (
-       SELECT thread,MAX(seq) AS n FROM szp_items WHERE app=?1 AND kind=outgoing
-       AND (?2='' OR instr(search,?2)>0) GROUP BY thread)
-       SELECT i.thread,h.title,h.event,h.replyable,i.sender,i.body,i.ts,i.event,
-       (SELECT count(*) FROM szp_items u WHERE u.app=?1 AND u.thread=i.thread AND u.seen=0), i.outgoing
-       FROM latest JOIN szp_items i ON i.seq=latest.n
-       JOIN szp_items h ON h.seq=(SELECT seq FROM szp_items WHERE app=?1 AND thread=i.thread AND kind=0 AND outgoing=0
-        ORDER BY ts DESC,seq DESC LIMIT 1) ORDER BY i.ts DESC, i.seq DESC LIMIT 101 OFFSET ?3",
-        )
-        .map_err(internal)?;
-    let mut rows = q.query(params![app, term, offset]).map_err(internal)?;
-    let mut threads = vec![];
-    while let Some(r) = rows.next().map_err(internal)? {
-        let text: String = r.get(5).map_err(internal)?;
-        threads.push(json!({"thread_id":r.get::<_,String>(0).map_err(internal)?,"title":r.get::<_,String>(1).map_err(internal)?,
-         "event_id":r.get::<_,String>(2).map_err(internal)?,"can_reply":r.get::<_,bool>(3).map_err(internal)?,
-         "sender":r.get::<_,String>(4).map_err(internal)?,"text":text.chars().take(320).collect::<String>(),
-         "timestamp_ms":r.get::<_,i64>(6).map_err(internal)?,"match_id":if term.is_empty(){String::new()}else{r.get::<_,String>(7).map_err(internal)?},
-         "unread":r.get::<_,i64>(8).map_err(internal)?,"outgoing":r.get::<_,bool>(9).map_err(internal)?}));
+    let offset = req["offset"].as_i64().unwrap_or(0).max(0) as usize;
+    let mut q = c.prepare(CONVERSATIONS).map_err(internal)?;
+    let names: Vec<String> =
+        q.query_map([app], |r| r.get(0)).map_err(internal)?.collect::<rusqlite::Result<_>>().map_err(internal)?;
+    let mut read = Threads::new(c)?;
+    let mut rows = vec![];
+    for name in &names {
+        rows.extend(read.row(app, name, &term)?);
     }
-    let more = threads.len() > 100;
-    threads.truncate(100);
+    // Newest first, then those without messages by title.
+    rows.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x["title"].as_str().cmp(&y["title"].as_str())));
+    let more = rows.len() > offset.saturating_add(100);
+    let threads: Vec<Value> = rows.into_iter().skip(offset).take(100).map(|(_, row)| row).collect();
     Ok(json!({"threads":threads,"more":more}))
 }
 
-fn history(c: &Connection, app: &str, thread: &str, req: &Value, head: &(String, String, bool)) -> Answer {
+pub(super) const REF: &str = "app:";
+
+/// The app and conversation a folder entry names, if that app is linked.
+fn linked_ref<'r>(find: &mut Statement, id: &'r str) -> Result<Option<(&'r str, &'r str, String, String)>> {
+    let Some((app, thread)) = id.strip_prefix(REF).and_then(|rest| rest.split_once(':')) else { return Ok(None) };
+    let row = find.query_row([app], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(internal)?;
+    Ok(row.map(|(source, name)| (app, thread, source, name)))
+}
+fn linked_app(c: &Connection) -> Result<Statement<'_>> {
+    c.prepare(&format!(
+        "SELECT a.source,a.name FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer
+        WHERE a.app=?1 AND a.linked=1 AND {USABLE}"
+    ))
+    .map_err(internal)
+}
+
+/// Those of `ids` that name a conversation of a linked app. The caller has synced.
+pub(super) fn shown_refs<'r>(
+    c: &Connection,
+    ids: impl IntoIterator<Item = &'r String>,
+) -> Result<std::collections::HashSet<&'r str>> {
+    let mut find = linked_app(c)?;
+    let mut read = Threads::new(c)?;
+    let mut shown = std::collections::HashSet::new();
+    for id in ids {
+        if let Some((app, thread, ..)) = linked_ref(&mut find, id)? {
+            if read.head(app, thread)?.is_some() {
+                shown.insert(id.as_str());
+            }
+        }
+    }
+    Ok(shown)
+}
+
+fn rows(c: &Connection, req: &Value) -> Answer {
+    let refs = req["refs"].as_array().filter(|refs| refs.len() <= 2000).ok_or_else(invalid)?;
+    let mut find = linked_app(c)?;
+    let mut read = Threads::new(c)?;
+    let mut rows = vec![];
+    for id in refs {
+        let id = id.as_str().ok_or_else(invalid)?;
+        let Some((app, thread, source, name)) = linked_ref(&mut find, id)? else { continue };
+        let Some((_, mut row)) = read.row(app, thread, "")? else { continue };
+        row["app_id"] = json!(app);
+        row["source"] = json!(source);
+        row["app_name"] = json!(name);
+        rows.push(row);
+    }
+    Ok(json!({"rows":rows}))
+}
+
+fn history(c: &Connection, app: &str, thread: &str, req: &Value, head: &Head) -> Answer {
     let term = query(req)?;
     let before = req["before"].as_i64().unwrap_or(0);
+    // Messages are placed by their time. `before` names one by its seq.
+    let place: Option<i64> = c
+        .query_row("SELECT ts FROM szp_items WHERE seq=?1 AND app=?2 AND thread=?3", params![before, app, thread], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(internal)?;
     let mut q = c
         .prepare(
-            "SELECT i.seq,i.event,i.sender,i.body,i.ts,i.outgoing,
-       CASE WHEN i.outgoing=0 THEN 'received' ELSE COALESCE(
+            "SELECT i.seq,i.event,i.sender,i.body,i.ts,i.outgoing OR i.mine,
+       CASE WHEN i.mine THEN '' WHEN i.outgoing=0 THEN 'received' WHEN i.twin<>'' THEN 'sent' ELSE COALESCE(
        (SELECT status FROM szp_items WHERE app=i.app AND thread=i.thread AND event=i.event AND target=i.target
        AND kind=2 AND outgoing=0),'queued') END
-       FROM szp_items i WHERE app=?1 AND thread=?2 AND kind=outgoing AND (?3=0 OR seq<?3)
-       AND (?4='' OR instr(search,?4)>0) ORDER BY seq DESC LIMIT 51",
+       FROM szp_items i WHERE app=?1 AND thread=?2 AND kind=outgoing
+       AND (?3=0 OR CASE WHEN ?5 IS NULL THEN seq<?3 ELSE (ts,seq)<(?5,?3) END)
+       AND (?4='' OR instr(search,?4)>0) ORDER BY ts DESC,seq DESC LIMIT 51",
         )
         .map_err(internal)?;
-    let mut rows = q.query(params![app, thread, before, term]).map_err(internal)?;
+    let mut rows = q.query(params![app, thread, before, term, place]).map_err(internal)?;
     let mut messages = vec![];
     while let Some(r) = rows.next().map_err(internal)? {
         messages.push(
@@ -293,50 +722,177 @@ fn history(c: &Connection, app: &str, thread: &str, req: &Value, head: &(String,
     let more = messages.len() > 50;
     messages.truncate(50);
     messages.reverse();
-    Ok(json!({"messages":messages,"more":more,"title":head.0,"event_id":head.1,"can_reply":head.2}))
+    Ok(json!({"messages":messages,"more":more,"title":head.title,"event_id":head.event,"can_reply":head.replyable,
+        "group":head.group}))
 }
 
 // Only the dedicated source profile can consume replies to its own emitted
 // events, and only from its explicitly configured peer.
-fn requests(c: &Connection, req: &Value) -> Answer {
+fn requests(state: &State, req: &Value) -> Answer {
+    let c = state.store.connection();
     let peer = field(req, "peer_id", 256)?;
     let source = ident(req, "source")?;
     let mut q = c
         .prepare(
-            "SELECT i.thread,i.target,i.event,i.body,i.ts FROM szp_items i
+            "SELECT i.thread,i.target,i.event,i.body,i.ts,i.extra,i.seq FROM szp_items i
        JOIN szp_apps a ON a.app=i.app JOIN friends f ON f.conversation_id=a.peer
-       JOIN szp_items e ON e.app=i.app AND e.thread=i.thread AND e.event=i.target AND e.kind=0 AND e.outgoing=1
-       WHERE a.peer=?1 AND a.source=?2 AND f.relation=2 AND f.key_change_pending=0 AND e.replyable=1
+       LEFT JOIN szp_items e ON e.app=i.app AND e.thread=i.thread AND e.event=i.target AND e.kind=0 AND e.outgoing=1
+       LEFT JOIN szp_threads t ON t.app=i.app AND t.thread=i.thread AND t.outgoing=1
+       WHERE a.peer=?1 AND a.source=?2 AND f.relation=2 AND f.key_change_pending=0
+       AND (e.seq IS NOT NULL OR t.event=i.target) AND COALESCE(t.replyable,e.replyable)=1
        AND i.kind=1 AND i.outgoing=0 AND NOT EXISTS(SELECT 1 FROM szp_items r WHERE r.app=i.app
        AND r.thread=i.thread AND r.event=i.event AND r.target=i.target AND r.kind=2 AND r.outgoing=1)
-       ORDER BY i.seq LIMIT 32",
+       ORDER BY i.seq LIMIT 256",
         )
         .map_err(internal)?;
     let mut rows = q.query(params![peer, source]).map_err(internal)?;
     let mut items = vec![];
     while let Some(r) = rows.next().map_err(internal)? {
-        items.push(json!({"source":source,"thread_id":r.get::<_,String>(0).map_err(internal)?,"event_id":r.get::<_,String>(1).map_err(internal)?,
+        let extra: String = r.get(5).map_err(internal)?;
+        let mut one = json!({"source":source,"thread_id":r.get::<_,String>(0).map_err(internal)?,"event_id":r.get::<_,String>(1).map_err(internal)?,
             "reply_id":r.get::<_,String>(2).map_err(internal)?,"text":r.get::<_,String>(3).map_err(internal)?,
-            "timestamp_ms":r.get::<_,i64>(4).map_err(internal)?}));
+            "timestamp_ms":r.get::<_,i64>(4).map_err(internal)?});
+        if !extra.is_empty() {
+            let extra: Value = serde_json::from_str(&extra).map_err(internal)?;
+            if extra["quote"].is_object() {
+                one["quote"] = json!({"event_id":extra["quote"]["event_id"]});
+            }
+            if extra["mentions"].is_array() {
+                one["mentions"] = extra["mentions"].clone();
+            }
+            if extra["media"].is_object() {
+                // Only once the file is whole.
+                let file = state.store.transfer(extra["media"]["id"].as_str().unwrap_or("")).ok().flatten();
+                let Some(path) = file.and_then(|t| t.received_path).filter(|p| p.is_file()) else { continue };
+                one["media"] = extra["media"].clone();
+                one["media"]["path"] = json!(path.to_string_lossy());
+                if extra["media"]["caption"] == false {
+                    one["text"] = json!("");
+                }
+            }
+        }
+        items.push((r.get::<_, i64>(6).map_err(internal)?, one));
     }
-    Ok(json!({"replies":items}))
+    let mut q = c
+        .prepare(
+            "SELECT x.thread,x.event,x.reply,x.action,x.data,x.ts,x.seq FROM szp_actions x
+            JOIN szp_apps a ON a.app=x.app JOIN friends f ON f.conversation_id=a.peer
+            WHERE a.peer=?1 AND a.source=?2 AND f.relation=2 AND f.key_change_pending=0
+            AND x.outgoing=0 AND x.result='' ORDER BY x.seq LIMIT 256",
+        )
+        .map_err(internal)?;
+    let mut rows = q.query(params![peer, source]).map_err(internal)?;
+    while let Some(r) = rows.next().map_err(internal)? {
+        let mut one: Value =
+            serde_json::from_str(&r.get::<_, String>(4).map_err(internal)?).unwrap_or_else(|_| json!({}));
+        if one["text"].is_null() {
+            one["text"] = json!("");
+        }
+        one["source"] = json!(source);
+        one["thread_id"] = json!(r.get::<_, String>(0).map_err(internal)?);
+        one["event_id"] = json!(r.get::<_, String>(1).map_err(internal)?);
+        one["reply_id"] = json!(r.get::<_, String>(2).map_err(internal)?);
+        one["action"] = json!(r.get::<_, String>(3).map_err(internal)?);
+        one["timestamp_ms"] = json!(r.get::<_, i64>(5).map_err(internal)?);
+        if one["target_reply_id"].is_string() {
+            one["event_id"] = json!("");
+        }
+        items.push((r.get::<_, i64>(6).map_err(internal)?, one));
+    }
+    items.sort_by_key(|(seq, _)| *seq);
+    let level: i64 = c
+        .query_row("SELECT level FROM szp_apps WHERE app=?1", [app_id(peer, source)], |r| r.get(0))
+        .optional()
+        .map_err(internal)?
+        .unwrap_or(1);
+    Ok(json!({"level":level,"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
 }
 
-pub(super) fn handle(state: &mut State, kind: &str, req: &Value) -> Answer {
+/// Up to 64 messages of a source in one step.
+fn send_all(state: &mut State, req: &Value) -> Answer {
+    let peer = field(req, "peer_id", 256)?.to_owned();
+    let items = req["items"].as_array().filter(|all| all.len() <= 64).ok_or_else(invalid)?;
+    let mut all = vec![];
+    for item in items {
+        let text = item["text"].as_str().filter(|t| !t.is_empty() && t.len() <= 32768).ok_or_else(invalid)?;
+        let press = item["client_token"].as_str().filter(|t| (16..=64).contains(&t.len())).ok_or_else(invalid)?;
+        all.push((text.to_owned(), press.to_owned()));
+    }
+    let accepted = all.len();
+    let _ = state.store.begin_batch();
+    let mut outcome = Ok(());
+    for (text, press) in all {
+        if state.store.outbox_entries_with_client_token(&press).unwrap_or_default().is_empty() {
+            outcome = state.queue_text(&peer, text, press).map(|_| ());
+            if outcome.is_err() {
+                break;
+            }
+        }
+    }
+    state.end_store_batch();
+    outcome?;
+    state.after_send(&peer);
+    Ok(json!({"accepted":accepted}))
+}
+
+// Clear the dedicated carrier badge only after its last unread
+// room. An ordinary chat on that peer must keep its own badge.
+fn settle_carrier(state: &mut State, peer: &str) -> Result<()> {
+    let c = state.store.connection();
+    let quiet = linked::quiet_sql();
+    if c.execute(
+        &format!("UPDATE friends SET unread_count=0 WHERE conversation_id=?1 AND unread_count>0
+        AND NOT EXISTS(SELECT 1 FROM szp_items i JOIN szp_apps a ON i.app=a.app
+          WHERE a.peer=?1 AND i.seen=0)
+        AND NOT EXISTS(SELECT 1 FROM (SELECT m.seq FROM messages m WHERE m.conversation_id=?1
+          AND m.direction=0 AND m.body IS NOT NULL AND m.cancelled=0 AND NOT {quiet} ORDER BY seq DESC
+          LIMIT (SELECT unread_count FROM friends WHERE conversation_id=?1)) AS recent
+          LEFT JOIN szp_items i ON i.seq=recent.seq WHERE i.seq IS NULL)"),
+        [peer],
+    )
+    .map_err(internal)?
+        > 0
+    {
+        state.notify_read(peer);
+        state.changed();
+    }
+    Ok(())
+}
+
+pub(super) fn handle(state: &mut State, kind: &str, req: &Value, strings: &Strings) -> Answer {
+    if kind == "plugin_connect" {
+        return connect::start(state, req, strings);
+    }
     let c = state.store.connection();
     sync(c)?;
+    if kind == "plugin_source" {
+        return address::own(state, req);
+    }
+    if kind == "plugin_connections" {
+        return connect::list(state);
+    }
     if kind == "plugin_apps" {
-        return apps(c);
+        return apps(state);
+    }
+    if kind == "plugin_rows" {
+        return rows(c, req);
     }
     if kind == "plugin_requests" {
-        return requests(c, req);
+        return requests(state, req);
+    }
+    if kind == "plugin_send" {
+        return send_all(state, req);
+    }
+    if kind.starts_with("plugin_media_") {
+        return media::source_call(state, kind, req);
     }
     let app = ident(req, "app_id")?;
     let (peer, source, linked): (String, String, bool) = c
         .query_row(
-            "SELECT a.peer,a.source,a.linked FROM szp_apps a
-       JOIN friends f ON a.peer=f.conversation_id WHERE a.app=?1 AND f.relation=2 AND f.key_change_pending=0
-       AND EXISTS(SELECT 1 FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0)",
+            &format!(
+                "SELECT a.peer,a.source,a.linked FROM szp_apps a
+       JOIN friends f ON a.peer=f.conversation_id WHERE a.app=?1 AND {USABLE}"
+            ),
             [app],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -347,7 +903,7 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value) -> Answer {
         let enable = req["linked"].as_bool().ok_or_else(invalid)?;
         c.execute("UPDATE szp_apps SET linked=?1 WHERE app=?2", params![enable, app]).map_err(internal)?;
         state.assistant_tickets = Default::default();
-        return apps(c);
+        return apps(state);
     }
     if !linked {
         return Err(IntentError::new("not_allowed"));
@@ -356,16 +912,7 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value) -> Answer {
         return threads(c, app, req);
     }
     let thread = ident(req, "thread_id")?;
-    let head: (String, String, bool) = c
-        .query_row(
-            "SELECT title,event,replyable FROM szp_items WHERE app=?1 AND thread=?2
-        AND kind=0 AND outgoing=0 ORDER BY ts DESC,seq DESC LIMIT 1",
-            params![app, thread],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(internal)?
-        .ok_or_else(conflict)?;
+    let head = Threads::new(c)?.head(app, thread)?.ok_or_else(conflict)?;
     match kind {
         "plugin_history" => history(c, app, thread, req, &head),
         "plugin_read" => {
@@ -375,48 +922,33 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value) -> Answer {
                 params![app, thread, seq],
             )
             .map_err(internal)?;
-            // Clear the dedicated carrier badge only after its last unread
-            // room. An ordinary chat on that peer must keep its own badge.
-            if c.execute(
-                "UPDATE friends SET unread_count=0 WHERE conversation_id=?1 AND unread_count>0
-                AND NOT EXISTS(SELECT 1 FROM szp_items i JOIN szp_apps a ON i.app=a.app
-                  WHERE a.peer=?1 AND i.seen=0)
-                AND NOT EXISTS(SELECT 1 FROM (SELECT m.seq FROM messages m WHERE m.conversation_id=?1
-                  AND m.direction=0 AND m.body IS NOT NULL AND m.cancelled=0 ORDER BY seq DESC
-                  LIMIT (SELECT unread_count FROM friends WHERE conversation_id=?1)) AS recent
-                  LEFT JOIN szp_items i ON i.seq=recent.seq WHERE i.seq IS NULL)",
-                [&peer],
-            )
-            .map_err(internal)?
-                > 0
-            {
-                state.notify_read(&peer);
-                state.changed();
-            }
+            settle_carrier(state, &peer)?;
             Ok(json!({}))
         }
         "plugin_reply" => {
             let id = token(req, "client_token")?.to_ascii_lowercase();
-            let target = ident(req, "event_id")?;
             let text = field(req, "text", 3000)?;
-            let prior: Option<(String, String, String, String)> = c
+            let prior: Option<(String, String, String)> = c
                 .query_row(
-                    "SELECT app,thread,target,body FROM szp_items WHERE kind=1 AND outgoing=1 AND event=?1",
+                    "SELECT app,thread,body FROM szp_items WHERE kind=1 AND outgoing=1 AND event=?1",
                     [&id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
                 .map_err(internal)?;
-            if let Some((a, t, e, b)) = prior {
-                if a != app || t != thread || e != target || b != text {
+            if let Some((a, t, b)) = prior {
+                if a != app || t != thread || b != text {
                     return Err(conflict());
                 }
             } else {
-                if !head.2 || head.1 != target {
+                // The person writes to the conversation. A message that came in meanwhile (the client's `event_id` is
+                // then an older one) must not stop them.
+                if !head.replyable || head.event.is_empty() {
                     return Err(conflict());
                 }
+                let target = &head.event;
                 let meta = json!({"kind":"reply","source":source,"thread_id":thread,"event_id":target,"reply_id":id,"timestamp_ms":now()});
-                let wire = format!("Reply · {}\n{text}{MARK}{meta}", head.0);
+                let wire = format!("Reply · {}\n{text}{MARK}{meta}", head.title);
                 if wire.len() > 32768 {
                     return Err(invalid());
                 }

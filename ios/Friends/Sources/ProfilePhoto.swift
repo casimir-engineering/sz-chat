@@ -122,7 +122,7 @@ struct ProfilePhotoPicker: View {
         VStack(spacing: 6) {
             ProfileAvatar(avatar: avatar)
             PhotosPicker(selection: $selection, matching: .images) {
-                Label("Set photo", systemImage: "camera")
+                Label("Set photo", systemImage: "camera").shown()
             }.disabled(busy || !core.ready || account.isEmpty)
             if busy { ProgressView() }
         }
@@ -156,20 +156,20 @@ struct ProfilePhotoPicker: View {
                 core.notice = "Couldn’t prepare that photo. Choose a different image."
             }
         }
-        .sheet(item: $pending) { photo in
+        .coveredSheet(item: $pending) { photo in
             NavigationStack {
                 VStack(spacing: 20) {
                     if let image = photo.image {
                         Image(uiImage: image).resizable().scaledToFit().clipShape(Circle())
                             .frame(maxWidth: 240).accessibilityLabel("Profile photo preview")
                     }
-                    Button("Use photo") { upload(photo) }.buttonStyle(.borderedProminent).disabled(busy)
+                    Button(words:"Use photo") { upload(photo) }.buttonStyle(.borderedProminent).disabled(busy)
                     if busy { ProgressView() }
                 }
                 .padding(24)
-                .navigationTitle("Profile photo")
+                .screen("Profile photo")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { pending = nil }.disabled(busy) } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(words:"Cancel") { pending = nil }.disabled(busy) } }
                 .interactiveDismissDisabled(busy)
             }
         }

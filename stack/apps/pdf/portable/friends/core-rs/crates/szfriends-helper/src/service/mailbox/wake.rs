@@ -8,10 +8,25 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(in crate::service) struct Wakes {
     pub(super) registration: Option<(u64, Instant, Value, Reply)>,
-    refresh: Option<(u64, Instant, (i64, i64), Reply)>,
+    refresh: Option<Refresh>,
     /// Who a call wake named: reached at once, so their call finds a route however long they had given up on us.
     caller: Option<(Key, Instant)>,
+    pub(super) siblings: siblings::Siblings,
 }
+
+struct Refresh {
+    client: u64,
+    start: Instant,
+    /// The history when the wake came, as last looked at, and since when it is that.
+    before: (i64, i64),
+    now: (i64, i64),
+    since: Instant,
+    reply: Reply,
+}
+
+/// The app may stop again as soon as it is told. What came needs this long to be announced, and what was read on
+/// another device often follows it.
+const SETTLED: Duration = Duration::from_millis(1500);
 
 const CALLER_WAIT: Duration = Duration::from_secs(30);
 
@@ -94,12 +109,18 @@ impl State {
             return reply.ok(json!({"key":self.mailbox.wake_key}));
         }
         if frame["type"] == "push_refresh" && uuid(&frame["event"]) {
-            self.expect_call(key(&frame["from"]));
+            let from = key(&frame["from"]);
+            self.expect_call(from);
+            // Whoever wrote may be on this very network: their known addresses, without the LAN's discovery, which only a
+            // call starts (ADR 0032).
+            self.last_known_wake(from.is_some());
             if self.wakes.refresh.is_some() {
                 return reply.error("busy", None, json!({}));
             }
-            self.wakes.refresh = Some((client, Instant::now(), self.wake_cursor(), reply));
+            let (start, cursor) = (Instant::now(), self.wake_cursor());
+            self.wakes.refresh = Some(Refresh { client, start, before: cursor, now: cursor, since: start, reply });
             self.mailbox.prompt(0.0);
+            self.reach_siblings();
             self.reach_online();
             self.mailbox_step(None);
         } else if let Some(request) = registration(frame) {
@@ -135,6 +156,21 @@ impl State {
         }
     }
 
+    /// What this device was woken for may be on another one of the person's (siblings.rs).
+    fn reach_siblings(&self) {
+        let Some(online) = self.online.as_ref().filter(|_| !self.mobile_data_off()) else { return };
+        let others = self.devices.engine.other_device_keys(&self.store);
+        let missing: Vec<_> = others.into_iter().filter(|d| !self.devices.links.contains_key(d)).collect();
+        if missing.is_empty() {
+            return;
+        }
+        // The waits and the host connection from before this device slept say nothing now.
+        online.network_changed();
+        for device in missing {
+            online.online.reach_now(device);
+        }
+    }
+
     /// Every device of theirs, now: a call on either side must not wait out what earlier tries left.
     pub(in crate::service) fn reach_caller(&self, person: &Person) {
         let Some(online) = self.online.as_ref().filter(|o| o.is_available()) else { return };
@@ -155,14 +191,20 @@ impl State {
     }
 
     pub(in crate::service) fn wake_tick(&mut self) {
-        if let Some((client, start, cursor, reply)) = self.wakes.refresh.take() {
-            let changed = self.wake_cursor() != cursor;
-            if !self.clients.contains_key(&client) || self.removed_computer() {
-                reply.error("not_allowed", None, json!({}));
-            } else if changed || start.elapsed() >= Duration::from_secs(13) {
-                reply.ok(json!({"changed":changed}));
+        self.siblings_tick();
+        if let Some(mut refresh) = self.wakes.refresh.take() {
+            let cursor = self.wake_cursor();
+            if cursor != refresh.now {
+                (refresh.now, refresh.since) = (cursor, Instant::now());
+            }
+            let changed = cursor != refresh.before;
+            if !self.clients.contains_key(&refresh.client) || self.removed_computer() {
+                refresh.reply.error("not_allowed", None, json!({}));
+            } else if changed && refresh.since.elapsed() >= SETTLED || refresh.start.elapsed() >= Duration::from_secs(13)
+            {
+                refresh.reply.ok(json!({"changed":changed}));
             } else {
-                self.wakes.refresh = Some((client, start, cursor, reply))
+                self.wakes.refresh = Some(refresh);
             }
         }
         if let Some((client, start, request, reply)) = self.wakes.registration.take() {

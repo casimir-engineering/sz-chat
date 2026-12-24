@@ -238,6 +238,10 @@ pub(super) struct PathData {
     pub(super) szf_acked_at: Option<Instant>,
     /// szf: when a datagram last came in on this path.
     pub(super) szf_heard_at: Option<Instant>,
+    /// szf: when the first probe timeout went by with no ACK for this path since (`None`: it answers).
+    pub(super) szf_silent_since: Option<Instant>,
+    /// szf: a standby (`Backup`) path was asked something and answers on itself, whichever path carries.
+    pub(super) szf_answer: bool,
     /// Queue of data that must be sent over this specific [`PathData::generation`] path.
     pub(super) pending: PathRetransmits,
     /// Observed address frame with the largest sequence number received from the peer on this
@@ -356,6 +360,8 @@ impl PathData {
             in_flight: InFlight::new(),
             szf_acked_at: None,
             szf_heard_at: None,
+            szf_silent_since: None,
+            szf_answer: false,
             pending: PathRetransmits::default(),
             last_observed_addr_report: None,
             status: Default::default(),
@@ -406,6 +412,8 @@ impl PathData {
             in_flight: InFlight::new(),
             szf_acked_at: None,
             szf_heard_at: None,
+            szf_silent_since: None,
+            szf_answer: false,
             pending: PathRetransmits::default(),
             last_observed_addr_report: None,
             status: prev.status.clone(),

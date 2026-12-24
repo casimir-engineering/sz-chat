@@ -7,8 +7,10 @@ source = Path("Sources/Privacy.swift").read_text()
 commands = Path("Generated/Commands.swift").read_text()
 notifier = Path("Generated/Notifications.swift").read_text()
 info = plistlib.loads(Path("Generated/Info.plist").read_bytes())
-for key in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace", "CFBundleURLTypes"):
+for key in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"):
     assert not info.get(key), key
+# Only szchat:// links, which ask before anything happens (Sources/Messenger.swift).
+assert [t["CFBundleURLSchemes"] for t in info["CFBundleURLTypes"]] == [["szchat"]]
 for command in ("openUrl", "share", "pickFiles"):
     assert f'case "{command}"' not in commands
 assert 'case "notifyPost": try PrivateNotifications.shared.post(invoke)' in commands

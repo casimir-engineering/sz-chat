@@ -1,7 +1,11 @@
 #pragma once
 
 #include <QByteArray>
+#include <QImage>
 #include <QStringList>
+
+#include <functional>
+#include <memory>
 
 namespace ChatImageScan {
 
@@ -12,7 +16,24 @@ struct Result {
 	bool unreadable = false;
 };
 
-Result recognize(const QByteArray &data);
+Result recognize(const QByteArray &data, bool withText = true);
 bool copy(const QString &value);
+
+// Shows the camera and reports the QR codes it sees, on the main thread, until destroyed.
+class Camera final {
+public:
+	struct Handlers {
+		std::function<void(QImage)> picture;
+		std::function<void(QStringList)> codes;
+		std::function<void(bool denied)> failed;
+	};
+	explicit Camera(Handlers handlers);
+	~Camera();
+
+private:
+	struct Session;
+	std::unique_ptr<Session> _session;
+
+};
 
 }

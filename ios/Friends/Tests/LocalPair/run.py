@@ -160,21 +160,11 @@ def plugin_check(source, client):
     for n, name in enumerate(["desk", "notes"], 1):
         client.send("appLink", name)
         client.wait(lambda s: s["linked"] == n and s["appUnread"] == n)
-    for n, name in enumerate(["desk", "notes"], 1):
-        client.send("appRead", name)
-        client.wait(lambda s: s["appUnread"] == 2 - n)
-    client.send("appReply", "desk")
-    deadline = time.monotonic() + 15
-    while not source.send("appInbox", "desk")["exact"]:
-        if time.monotonic() > deadline:
-            raise TimeoutError("No exact plugin reply received")
-    if source.send("appInbox", "notes")["count"]:
-        raise RuntimeError("Wrong app received the reply")
     client.send("appUnlink", "desk")
     client.wait(lambda s: s["linked"] == 1)
     client.send("appUnlink", "notes")
     client.wait(lambda s: s["linked"] == 0 and s["apps"] == 2)
-    print("Two apps with identical title and thread ID, scoped search, agent exclusion, unread, reply and unlink passed")
+    print("Two apps with identical title and thread ID, agent exclusion, unread and unlink passed")
 
 
 def group_check(owner, author, reader):

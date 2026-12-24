@@ -1,5 +1,8 @@
 #include "ChatWindowState.h"
 
+#include <QtGui/QClipboard>
+#include <QtWidgets/QApplication>
+
 #include <QtCore/QJsonDocument>
 #include <QtNetwork/QNetworkReply>
 #include <QtWidgets/QCheckBox>
@@ -187,8 +190,12 @@ void ChatWindow::State::appendAssistantTurn(const QString &role, const QString &
 	if (content.isEmpty()) return;
 	const auto width = std::clamp(assistantHistoryView->viewport()->width() * 3 / 4,
 		st::sideMin, st::messageLimit);
-	const auto row = bubble(messageItem(role, content), width, false, false,
-		[](QString, QJsonObject) {});
+	auto options = Bubble();
+	options.limit = width;
+	options.action = [=](QString command, QJsonObject) {
+		if (command == u"copy") QApplication::clipboard()->setText(content);
+	};
+	const auto row = bubble(messageItem(role, content), options);
 	row->setObjectName(role == u"user"_q ? u"assistantUserBubble"_q : u"assistantReplyBubble"_q);
 	assistantMessages->addWidget(row);
 	assistantMessages->activate();
@@ -930,8 +937,7 @@ void ChatWindow::State::runAssistantControl(const QJsonObject &action) {
 	const auto chats = action[u"chat_ids"_q].toArray();
 	const auto target = chats.isEmpty() ? QString() : chats.first().toString();
 	if (id == u"chats") {
-		currentFolder.clear();
-		folderFilter->setCurrentIndex(0);
+		chooseFolder();
 		pages->setCurrentWidget(welcomePage);
 		changeTab(0);
 	} else if (id == u"groups") {
@@ -956,7 +962,7 @@ void ChatWindow::State::runAssistantControl(const QJsonObject &action) {
 		search->selectAll();
 	} else if (id == u"drafts") {
 		if (target.startsWith(u"group:"_q)) open(target.mid(6), true, group(target.mid(6)));
-		else if (!target.isEmpty()) open(target, false, contact(target));
+		else if (!target.isEmpty() && !target.startsWith(u"app:"_q)) open(target, false, contact(target));
 	} else if (id == u"calls") {
 		if (target.startsWith(u"group:"_q) || target.isEmpty()) {
 			notify(tr("Choose a direct chat before starting a call."));

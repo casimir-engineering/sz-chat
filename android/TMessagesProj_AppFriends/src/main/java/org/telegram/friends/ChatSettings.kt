@@ -22,7 +22,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.home.FriendsHome
-import app.shenzhen.friends.plugin.FriendsAvatar
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -76,7 +75,9 @@ internal suspend fun watchNativeView(view: String, account: String, accept: (JSO
 
 @Composable
 internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
-                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, assistant: () -> Unit) {
+                          devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, assistant: () -> Unit,
+                          phoneAssistant: () -> Unit) {
+    val context = LocalContext.current
     val list by FriendsHost.list.collectAsState()
     val footer = list?.optJSONObject("footer")
     val id = footer?.string("friends_id").orEmpty()
@@ -104,6 +105,14 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             if ("chat.folders" in FriendsHost.helperCapabilities()) {
                 SettingsLink(R.drawable.msg_folders, "Chat folders", folders)
                 SettingsLink(R.drawable.msg_bot, "Assistant", assistant)
+            }
+            val assistantAvailable by produceState(false) { value = PhoneAssistant.available(context.applicationContext) }
+            if (assistantAvailable) SettingsLink(R.drawable.msg_bot, "Phone assistant", phoneAssistant)
+            if (Feedback.available) {
+                val view = androidx.compose.ui.platform.LocalView.current
+                val button = FeedbackButton.of(context)
+                SettingsLink(R.drawable.feedback, "Send feedback", { Feedback.open(view, "Settings") })
+                Preference("Feedback button", button.shown, "A small tab at the edge of the screen", button::show)
             }
             if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
         }
@@ -181,7 +190,7 @@ internal fun AlertSettings(settings: JSONObject?, back: () -> Unit) {
                     "mobile_data" -> "Allow mobile data even when Wi-Fi is connected."
                     else -> option.string("note")
                 }
-                Preference(option.string("label"), option.optBoolean("value"), note) {
+                Preference(option.string("label").asLabel(), option.optBoolean("value"), note) {
                     run("set_notifications", JSONObject().put(field, it))
                 }
             }
@@ -191,6 +200,40 @@ internal fun AlertSettings(settings: JSONObject?, back: () -> Unit) {
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
             })
+        }
+    }
+}
+
+/** What the assistant built into the phone may do here. */
+@Composable
+internal fun PhoneAssistantSettings(account: String, back: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    val access = PhoneAssistant.access(context, account)
+    fun set(next: AssistantAccess) {
+        if (saving || account.isBlank()) return
+        saving = true
+        scope.launch {
+            try { PhoneAssistant.set(context.applicationContext, account, next) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { Toast.makeText(context, "Couldn’t save changes", Toast.LENGTH_SHORT).show() }
+            finally { saving = false }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Header("Phone assistant", back = back)
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("Choose what the assistant on your phone can do in SZ Chat when you ask it. Not every assistant works with SZ Chat yet.",
+                Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+            Preference("Find chats, message and call", access.use,
+                "It sees the names of your friends and groups, and sends messages without asking you again. You confirm each call.") {
+                set(AssistantAccess(it, it && access.read))
+            }
+            if (access.use) Preference("Read messages", access.read,
+                "It can read your chats. The company behind the assistant may receive what it reads.") {
+                set(AssistantAccess(true, it))
+            }
         }
     }
 }
@@ -210,7 +253,7 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
                 }
             }
             if (auto != null) {
-                item { Text(auto.string("label"), Modifier.padding(18.dp), color = MaterialTheme.colorScheme.primary,
+                item { Text(auto.string("label").asLabel(), Modifier.padding(18.dp), color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold) }
                 val friends = auto.entries("friends")
                 if (friends.isEmpty()) item { Text("Manage this in Contact info.", Modifier.padding(horizontal = 18.dp)) }

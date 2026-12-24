@@ -347,8 +347,7 @@ fn replies_in_the_presentations_words() {
     let online = strings.add_by_id_sent_message("willow-breeze", true);
     assert_eq!(
         online,
-        "Request sent to willow\u{2011}breeze. They’ll get it while ShenzhenPDF, Shenzhen Files or \
-         Shenzhen 3D is open for both of you, and you’ll be friends once they accept."
+        "Request sent to willow\u{2011}breeze. We’ll tell you when they accept."
     );
     let mention = fixture("replies/add_from_mention.json");
     let fields = json!({"friends_id": "bonfire-otter", "identity_key": KEY_LEO, "name": "Leo Park"});

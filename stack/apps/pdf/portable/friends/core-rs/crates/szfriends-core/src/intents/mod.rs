@@ -9,6 +9,7 @@
 
 mod compose;
 mod content;
+pub use content::files as content_files;
 mod gate;
 mod links;
 mod profile;

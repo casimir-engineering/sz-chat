@@ -12,12 +12,12 @@ struct RelaySettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("SZ Chat", isOn: value("friends", default: false))
-                Toggle("BitChat", isOn: value("bitchat", default: false))
+                Toggle(words:"SZ Chat", isOn: value("friends", default: false))
+                Toggle(words:"BitChat", isOn: value("bitchat", default: false))
             } footer: {
-                Text("Help nearby devices pass on encrypted messages. BitChat forwarding runs while SZ Chat is open and skips public chat.")
+                Words("Help nearby devices pass on encrypted messages. BitChat forwarding runs while SZ Chat is open and skips public chat.")
             }
-            Section("Limits") {
+            Section(words:"Limits") {
                 Picker("Maximum hops", selection: value("hops", default: 4)) {
                     ForEach(1...7, id: \.self) { Text(String($0)) }
                 }
@@ -27,7 +27,8 @@ struct RelaySettings: View {
             }
         }
         .disabled(core.savingRelay || !core.ready || !core.supportsMesh)
-        .navigationTitle("Bluetooth relays")
+        .screen("Bluetooth relays")
+        .scanButton()
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -37,7 +38,7 @@ struct RelaySettings: View {
         let amounts = Set(choices + [selected.wrappedValue]).sorted()
         return Picker(title, selection: selected) {
             ForEach(amounts, id: \.self) { kib in
-                if kib == 0 { Text("Off") }
+                if kib == 0 { Words("Off") }
                 else if kib % 1024 == 0 { Text("\(kib / 1024) MiB") }
                 else { Text("\(kib) KiB") }
             }

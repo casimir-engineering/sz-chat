@@ -31,20 +31,10 @@ void ChatWindow::State::showProfile() {
 			return false;
 		}
 		for (const auto &draft : std::as_const(drafts)) {
-			if (draft.sending || !draft.text.isEmpty() || !draft.paths.isEmpty()) {
-				notify(tr("Send or clear your drafts before restarting."));
+			if (draft.sending) {
+				notify(tr("A message is still being sent. Try again in a moment."));
 				return false;
 			}
-		}
-		for (auto i = plugin.drafts.cbegin(); i != plugin.drafts.cend(); ++i) {
-			if (!i->sending && i->text.isEmpty()) continue;
-			auto source = tr("a linked app");
-			for (const auto value : std::as_const(plugin.apps)) {
-				const auto app = value.toObject();
-				if (i.key().startsWith(str(app, "app_id") + u"/"_q)) source = str(app, "name");
-			}
-			notify(tr("Send or clear your unsent reply in %1 before restarting.").arg(source));
-			return false;
 		}
 		if (assistantComposer && !assistantComposer->toPlainText().isEmpty()) {
 			notify(tr("Send or clear your message to the assistant before restarting."));
@@ -150,12 +140,13 @@ bool eligible(const QJsonObject &row) {
 
 QString consent(bool direct, const QString &creator = {}) {
 	if (direct) {
-		return u"Everyone must be friends and accept. The creator can then go offline. One original device per member."_q;
+		return QObject::tr("Everyone must be friends and accept. The creator can then go offline. One original device per member.");
 	}
 	const auto who = creator.isEmpty()
-		? u"Your device forwards messages as friends join. Delivery pauses when you’re offline."_q
+		? QObject::tr("Your device forwards messages as friends join. Delivery pauses when you’re offline.")
 		: u"Only %1 needs to be your friend. Their device forwards messages as people join. Delivery pauses when they’re offline."_q.arg(creator);
-	return who + u"\nMembers see who wrote each message. No past messages are shared. One original device per member."_q;
+	return who + u'\n'
+		+ QObject::tr("Members see who wrote each message. No past messages are shared. One original device per member.");
 }
 
 }
@@ -311,6 +302,7 @@ void ChatWindow::State::renderGroup(QVBoxLayout *inside) {
 }
 
 void ChatWindow::State::groupInfo() {
+	if (linkedChat()) return chatMembers();
 	if (!grouped || dialog || conversation.isEmpty()) return;
 	const auto popup = new QDialog(w);
 	dialog = popup;

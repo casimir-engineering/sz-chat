@@ -60,6 +60,7 @@ impl State {
             }
         }
         if let Some(conversation) = &conversation {
+            self.known_session_ended(conversation, meta.live_at);
             if !meta.probe
                 && !meta.superseded
                 && !meta.rule_closed

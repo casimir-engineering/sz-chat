@@ -52,7 +52,7 @@ impl State {
             && !devices::is_revoked_device(self.store.connection(), key).unwrap_or(true)
     }
 
-    fn sync_active(&self) -> bool {
+    pub(super) fn sync_active(&self) -> bool {
         self.devices.engine.is_active(&self.store)
     }
 

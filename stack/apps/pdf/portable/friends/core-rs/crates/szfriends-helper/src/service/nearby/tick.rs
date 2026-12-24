@@ -34,6 +34,9 @@ impl State {
         }
         self.enforce_limits(now);
         self.start_staged_dials(now);
+        if self.nearby.last_known.due.is_some() {
+            self.last_known_tick(now);
+        }
         if self.nearby.reconsider_at.is_some_and(|at| at <= now) {
             self.nearby.reconsider_at = None;
             self.reconsider();
@@ -63,7 +66,7 @@ impl State {
     /// The next moment nearby has something to do.
     pub fn nearby_wakeup(&self) -> Option<f64> {
         let staged = self.nearby.staged.iter().map(|(due, _)| *due).min_by(f64::total_cmp);
-        [self.nearby.reconsider_at, staged, self.nearby.merger.next_expiry()]
+        [self.nearby.reconsider_at, staged, self.nearby.merger.next_expiry(), self.nearby.last_known.due]
             .into_iter()
             .flatten()
             .min_by(f64::total_cmp)

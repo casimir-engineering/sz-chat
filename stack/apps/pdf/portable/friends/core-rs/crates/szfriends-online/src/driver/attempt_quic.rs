@@ -7,8 +7,8 @@
 //! - One connection covers every IP path: iroh tries the direct addresses and the relay together, punches holes
 //!   through the relay, and moves the connection between paths as they come and go.
 //! - The client is the phone when exactly one side is one (its network changes most), the offerer otherwise. The
-//!   server takes the client's connection by its endpoint id (`szfriends_iroh::claim`); when either side has no
-//!   relay, the server also dials once, so its own NAT lets the client's packets in.
+//!   server takes the client's connection by its endpoint id (`szfriends_iroh::claim`) and also dials the client's
+//!   addresses once, so its own NAT lets the client's packets in.
 //! - A direct data channel never waits for iroh and never gives way to iroh's relay: its stream carries at once.
 //!   iroh's connection that comes while a data channel carries stands by: on the relay it is held aside, carrying
 //!   nothing; once its path is direct (at once, or when it moves) it joins as a session of its own beside the data
@@ -129,7 +129,7 @@ impl Attempt {
     /// The Hello's `QUIC` for this side.
     pub(super) fn quic_version(&self, ctx: &Ctx<'_>) -> u8 {
         if Self::iroh_on(ctx) {
-            quic_versions::IROH
+            quic_versions::IROH | quic_versions::TELLS_DIALS
         } else {
             0
         }
@@ -146,11 +146,28 @@ impl Attempt {
 
     /// After every input: the offerer's first Iroh item, once the friend's Hello said iroh.
     pub(super) fn quic_poll(&mut self, ctx: &mut Ctx<'_>) {
+        self.quic_say_connecting(ctx);
         if self.ended || self.quic.started || self.role != Role::Offerer || !self.answered || !self.quic_peer(ctx) {
             return;
         }
         self.quic.started = true;
         self.quic_offer(ctx);
+    }
+
+    /// Whether another dial of ours to that device would break the attempt (`szfriends_iroh::connecting`): on a phone
+    /// answering a computer that does not tell the two apart. The computer's attempt serves, takes the first connection
+    /// for its own and starts the session on it, as our dial does too, and neither side answers the other. From the
+    /// computer's Hello until iroh's connection came or was given up. In every other pair the peer's attempt dials, or
+    /// waits for us to start the session, which such a dial does as well.
+    fn quic_say_connecting(&self, ctx: &Ctx<'_>) {
+        let pending = self.role == Role::Answerer
+            && ctx.context.quic.phone
+            && !self.quic.given_up
+            && !self.quic.connection.as_ref().is_some_and(|c| c.remote_phone);
+        let tells = self.session.as_ref().is_some_and(|s| s.remote_quic & quic_versions::TELLS_DIALS != 0);
+        let on = pending && !tells && !self.ended && self.quic_peer(ctx) && !self.quic_carries() && !self.quic_beside();
+        let within = Duration::from_secs_f64(START_WITHIN);
+        szfriends_iroh::set_connecting(self.id, on.then(|| (self.peer(), within)));
     }
 
     /// The order tries direct again (a retry, a network change): a new connection, when none is pending or carries.
@@ -241,6 +258,7 @@ impl Attempt {
     }
 
     pub(super) fn quic_close_all(&mut self) {
+        szfriends_iroh::set_connecting(self.id, None);
         self.quic_remove();
         if let Some(held) = self.quic.held.take() {
             held.stream.writer.close();
@@ -394,9 +412,12 @@ impl Attempt {
                 Box::new(move |result| sink(Input::Quic(id, QuicInput::Connected(result)))),
             );
         } else {
-            szfriends_iroh::claim(remote.id, Box::new(move |stream| sink(Input::Quic(id, QuicInput::Incoming(stream)))));
-            if remote.relay.is_none() || szfriends_iroh::relay().is_none() {
-                szfriends_iroh::punch(&remote, PUNCH_WITHIN);
+            // The offerer starts the session's handshake, whoever dials.
+            let speaks = role == Role::Answerer;
+            szfriends_iroh::claim(remote.id, speaks, Box::new(move |stream| sink(Input::Quic(id, QuicInput::Incoming(stream)))));
+            // The way opens from here too, whatever the relay does meanwhile (ADR 0032).
+            if !remote.direct.is_empty() {
+                szfriends_iroh::punch(&PeerAddr { relay: None, ..remote.clone() }, PUNCH_WITHIN);
             }
         }
         szfriends_iroh::expected(id);
@@ -652,8 +673,17 @@ impl Attempt {
             }
             return;
         }
-        let Some((kind, route)) = connection.carries else { return self.quic_failed(ctx) };
+        if connection.carries.is_none() {
+            return self.quic_failed(ctx);
+        }
         connection.deadline = now + WATCH_EVERY;
+        self.quic_moved(ctx);
+    }
+
+    /// Tells the order when the connection that carries runs on another path than at the last look.
+    pub(super) fn quic_moved(&mut self, ctx: &mut Ctx<'_>) {
+        let Some(connection) = self.quic.connection.as_mut() else { return };
+        let Some((kind, route)) = connection.carries else { return };
         let moved = connection.watcher.as_ref().map(|watch| route_of(watch()).1).filter(|r| *r != route);
         if let Some(moved) = moved.filter(|r| r.technique != Technique::None) {
             connection.carries = Some((kind, moved));
@@ -662,7 +692,7 @@ impl Attempt {
                 self.id,
                 moved.technique as u8
             ));
-            let random = ctx.context.random();
+            let (now, random) = (ctx.context.now(), ctx.context.random());
             let actions = self.order.route_changed(kind, moved, now, random);
             self.perform(ctx, actions);
         }

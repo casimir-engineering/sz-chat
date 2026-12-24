@@ -3,13 +3,15 @@ import SwiftUI
 struct AddFriend: View {
     @EnvironmentObject var core: Friends
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var id = ""
+    @State private var id: String
     @State private var directory = NearbyDirectory()
     @State private var busy = Set<String>()
     @State private var chat: String?
     @State private var account = ""
     @State private var requestStatus = ""
     @State private var query = ""
+
+    init(id: String = "") { _id = State(initialValue: id) }
 
     private func send(_ intent: String, _ fields: JSON, key: String) {
         let owner = core.list.object("footer").text("friends_id")
@@ -59,18 +61,18 @@ struct AddFriend: View {
         let discovered = visible(people, matching: filter)
         let trimmed = FriendsID.typed(id)
         Form {
-            Section("Friends ID") {
+            Section(words:"Friends ID") {
                 HStack {
                     TextField("Friends ID", text:$id).autocorrectionDisabled().textInputAutocapitalization(.never)
                         .submitLabel(.send).onSubmit { sendID() }
                         .disabled(busy.contains("id"))
-                    Button("Send request", action: sendID)
+                    Button(words:"Send request", action: sendID)
                         .buttonStyle(.borderless).disabled(trimmed.isEmpty || trimmed.utf8.count > 128 || busy.contains("id"))
                 }
                 FriendsIDScanControls(id: $id).disabled(busy.contains("id"))
                 if !requestStatus.isEmpty { Text(requestStatus).font(.footnote).foregroundStyle(.secondary) }
             }
-            Section("Nearby") {
+            Section(words:"Nearby") {
                 let visibility = data.object("visibility")
                 let action = visibility.object("action").text("action")
                 let visible = action == "stop_visibility"
@@ -87,7 +89,7 @@ struct AddFriend: View {
                         }
                             .buttonStyle(.borderless).disabled(busy.contains("visibility"))
                     }
-                    Text("People nearby can see your name and picture while you’re visible.").font(.footnote).foregroundStyle(.secondary)
+                    Words("People nearby can see your name and picture while you’re visible.").font(.footnote).foregroundStyle(.secondary)
                 }
                 ForEach(["alert", "note"], id:\.self) { key in
                     let notice = data.object(key)
@@ -109,31 +111,34 @@ struct AddFriend: View {
             if people.count + directory.pending.count + directory.accepted.count > 7 || !query.isEmpty {
                 TextField("Search people", text: $query).autocorrectionDisabled()
             }
-            if !requests.isEmpty { Section("Requests") { entries(requests) } }
-            if !accepted.isEmpty { Section("New friends") { entries(accepted) } }
+            if !requests.isEmpty { Section(words:"Requests") { entries(requests) } }
+            if !accepted.isEmpty { Section(words:"New friends") { entries(accepted) } }
             if !discovered.isEmpty {
-                Section("People nearby") { entries(discovered) }
+                Section(words:"People nearby") { entries(discovered) }
             } else if !filter.isEmpty && requests.isEmpty && accepted.isEmpty {
-                Text("No matches").foregroundStyle(.secondary)
+                Words("No matches").foregroundStyle(.secondary)
             } else if directory.pending.isEmpty && directory.accepted.isEmpty && !data.object("empty").text("title").isEmpty {
                 Text(data.object("empty").text("title")).foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("Add a friend").navigationBarTitleDisplayMode(.inline)
+        .screen("Add a friend").navigationBarTitleDisplayMode(.inline)
+        .scanButton()
         .navigationDestination(item:$chat) { Chat(id:$0) }
         .animation(reduced ? nil : .smooth(duration:0.24), value:(directory.pending + directory.accepted + people).map { $0.id + $0.kind.rawValue })
         .disabled(!core.ready)
         .onReceive(core.$list) { snapshot in
             let owner = snapshot.object("footer").text("friends_id")
             if account != owner {
+                // A scanned ID is already in the field when this screen opens.
+                if !account.isEmpty { id = "" }
                 account = owner
                 directory = NearbyDirectory()
                 busy.removeAll()
-                id = ""
                 query = ""
                 requestStatus = ""
             }
-            directory.update(snapshot.rows("rows"))
+            let apps = core.carrierIDs
+            directory.update(snapshot.rows("rows").filter { !apps.contains($0.text("conversation_id")) })
         }
         .task(id:core.ready) {
             guard core.ready else { busy.removeAll(); return }
@@ -168,34 +173,34 @@ struct AddFriend: View {
                     Spacer(minLength:2)
                     if busy.contains(entry.id) { ProgressView() }
                     else if entry.canRequest {
-                        Button("Invite") { respond("send_request",to:entry) }
+                        Button(words:"Invite") { respond("send_request",to:entry) }
                             .buttonStyle(.borderedProminent).accessibilityLabel("Invite \(name)")
                     } else if entry.kind == .outgoing {
-                        Button("Cancel") { respond("cancel_request",to:entry) }
+                        Button(words:"Cancel") { respond("cancel_request",to:entry) }
                             .buttonStyle(.bordered).accessibilityLabel("Cancel request to \(name)")
                     } else if entry.kind == .friend {
-                        Button("Chat") { chat = entry.conversation }
+                        Button(words:"Chat") { chat = entry.conversation }
                             .buttonStyle(.bordered).accessibilityLabel("Chat with \(name)")
                     }
                 }
                 if request {
                     if warning {
-                        Text("Compare the verification code with your friend before accepting.").font(.footnote).foregroundStyle(.secondary)
+                        Words("Compare the verification code with your friend before accepting.").font(.footnote).foregroundStyle(.secondary)
                     }
                     HStack {
                         if warning {
-                            Button("Review request") { chat = entry.conversation }
+                            Button(words:"Review request") { chat = entry.conversation }
                                 .buttonStyle(.borderedProminent).accessibilityLabel("Review request from \(name)")
                         } else if entry.allows("accept_request") {
-                            Button("Accept") { respond("accept_request",to:entry) }
+                            Button(words:"Accept") { respond("accept_request",to:entry) }
                                 .buttonStyle(.borderedProminent).accessibilityLabel("Accept \(name)’s request")
                         }
                         if entry.allows("decline_request") {
-                            Button("Decline") { respond("decline_request",to:entry) }
+                            Button(words:"Decline") { respond("decline_request",to:entry) }
                                 .buttonStyle(.bordered).accessibilityLabel("Decline \(name)’s request")
                         }
                         if !warning {
-                            Button("Details") { chat = entry.conversation }
+                            Button(words:"Details") { chat = entry.conversation }
                                 .buttonStyle(.borderless).accessibilityLabel("View request from \(name)")
                         }
                     }

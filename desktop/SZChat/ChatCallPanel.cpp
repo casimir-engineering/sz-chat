@@ -24,10 +24,10 @@ namespace {
 
 QString directRoute(const QJsonObject &call) {
 	const auto method = str(call, "route");
-	if (method == u"lan") return u"Local network"_q;
-	if (method == u"p2p_wifi") return u"Wi-Fi Direct"_q;
-	if (method == u"bluetooth") return u"Bluetooth"_q;
-	if (method == u"internet") return u"Internet"_q;
+	if (method == u"lan") return QObject::tr("Local network");
+	if (method == u"p2p_wifi") return QObject::tr("Wi-Fi Direct");
+	if (method == u"bluetooth") return QObject::tr("Bluetooth");
+	if (method == u"internet") return QObject::tr("Internet");
 	return {};
 }
 
@@ -62,6 +62,7 @@ QLabel *centered(const QString &name, const QString &style) {
 class ChatCallPanel::Button final : public QAbstractButton {
 public:
 	explicit Button(QString name) {
+		ChatHide::plain(this);
 		setObjectName(name);
 		setFixedSize(st::callButton, st::callCircle + st::button);
 		setFocusPolicy(Qt::StrongFocus);
@@ -388,6 +389,7 @@ private:
 };
 
 ChatCallPanel::ChatCallPanel(QWidget *parent) : QWidget(parent) {
+	ChatHide::plain(this);
 	setObjectName(u"callPanel"_q);
 	setAccessibleName(tr("Direct call"));
 	setStyleSheet(uR"(
@@ -418,6 +420,7 @@ ChatCallPanel::ChatCallPanel(QWidget *parent) : QWidget(parent) {
 	connect(_hideControls, &QPushButton::clicked, this, [this] { setControlsHidden(true); });
 	_chats = button(tr("Back to chats"), u"callChats"_q);
 	top->addWidget(_chats);
+	_tools = top;
 	header->addLayout(top);
 	_peer = new Elided({}, {}, Qt::AlignCenter);
 	_peer->setObjectName(u"callPeer"_q);
@@ -804,6 +807,10 @@ void ChatCallPanel::updateButtons() {
 	_hint->setWordWrap(true);
 	_hint->setText(note);
 	_hint->setVisible(!note.isEmpty());
+}
+
+void ChatCallPanel::addTool(QWidget *tool) {
+	_tools->addWidget(tool);
 }
 
 void ChatCallPanel::paintEvent(QPaintEvent *) {

@@ -117,7 +117,7 @@ fn whole(value: Option<&Value>) -> Option<f64> {
 }
 
 /// Standard base64 with padding, nothing else accepted (`initWithBase64EncodedString:options:0`).
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub(super) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if bytes.len() % 4 != 0 {
         return None;

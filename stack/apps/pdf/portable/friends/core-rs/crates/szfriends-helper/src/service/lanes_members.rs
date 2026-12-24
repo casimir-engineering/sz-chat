@@ -123,6 +123,7 @@ impl State {
             self.queue_group_link(head);
         }
         log!("session #{id} joins #{head}'s group as {route} (index {index})");
+        self.retry_on_new_path(head);
         self.changed();
         true
     }

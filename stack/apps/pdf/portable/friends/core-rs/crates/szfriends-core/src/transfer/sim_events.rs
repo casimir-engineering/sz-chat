@@ -277,7 +277,7 @@ impl Sim {
                 let Some(part) = self.lanes[i].current.take() else { return };
                 let id = self.lanes[i].id;
                 let direct_works = self.lanes.iter().any(|l| {
-                    l.profile.route != RouteMethod::Relay && l.state == State::Up && !l.profile.silent_at(self.now)
+                    !matches!(l.profile.route, RouteMethod::Relay | RouteMethod::Bluetooth) && l.state == State::Up && !l.profile.silent_at(self.now)
                 });
                 if self.lanes[i].profile.route == RouteMethod::Relay && direct_works {
                     self.out.relay_beside_direct_bytes += part.to - part.from;

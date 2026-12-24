@@ -579,7 +579,6 @@ private struct CallPanel: View {
             do { try await Task.sleep(for:.seconds(2.5)) } catch { return }
             if !Task.isCancelled { handoffWarning = true }
         }
-        .privacySensitive()
         .overlay { if phone.covered { Color.black.ignoresSafeArea() } }
     }
 

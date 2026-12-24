@@ -121,7 +121,7 @@ final class PrivateNotifications {
         case "message": return "New message"
         case "group": return "New group message"
         case "file": return "New file"
-        case "request": return "Friend request update"
+        case "request": return post.thread.hasPrefix("request:") ? "New friend request" : "Friend request update"
         case "join": return "A device is asking to use your profile"
         default: return "Open SZ Chat to see what’s new"
         }
@@ -213,9 +213,9 @@ final class PrivateNotifications {
             let group = GroupChat.rawID(id)
             let finish = item.completion.finish
             if group == nil, core.supportsPlugins {
-                guard core.appsLoaded else { pending.append(item); continue }
+                guard core.appsReady else { pending.append(item); continue }
                 let apps = core.linkedApps.filter { $0.peer == id }
-                if !apps.isEmpty {
+                if core.carrierIDs.contains(id) {
                     // Raw notification IDs identify only the sending peer, never a reply target.
                     if !item.completion.finished {
                         core.alertDestination.send("")
@@ -276,20 +276,20 @@ struct NotificationsSettings: View {
         let options = core.settings.object("notifications")
         Form {
             Section {
-                Toggle("Message notifications", isOn: Binding(
+                Toggle(words:"Message notifications", isOn: Binding(
                     get: { options.object("enabled").flag("value") },
                     set: { core.call("set_notifications", ["enabled": $0, "preview": false]) }
                 )).disabled(options.isEmpty)
                 if options.object("action").text("action") == "allow_notifications" {
-                    Button("Allow notifications") { core.call("allow_notifications") }
+                    Button(words:"Allow notifications") { core.call("allow_notifications") }
                 }
                 if options.object("action").text("settings_target") == "notifications" {
-                    Text("Allow notifications in iPhone Settings → Notifications → SZ Chat.").foregroundStyle(.secondary)
+                    Words("Allow notifications in iPhone Settings → Notifications → SZ Chat.").foregroundStyle(.secondary)
                 }
-                Toggle("Sound", isOn: $sounds)
-            } footer: { Text("Notifications hide names, messages and file details.") }
+                Toggle(words:"Sound", isOn: $sounds)
+            } footer: { Words("Notifications hide names, messages and file details.") }
             Section {
-                Toggle("Ring while locked", isOn: $ringing)
+                Toggle(words:"Ring while locked", isOn: $ringing)
             } footer: {
                 Text(!ringing ? "Calls ring only while SZ Chat is open."
                      : wake.callsRegistered && core.supportsPushWake
@@ -297,7 +297,8 @@ struct NotificationsSettings: View {
                      : "Calls may not ring when SZ Chat isn’t open. Open it when you expect a call.")
             }
         }
-        .navigationTitle("Notifications and sounds")
+        .screen("Notifications and sounds")
+        .scanButton()
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: ringing) { PushWake.shared.sync() }
     }

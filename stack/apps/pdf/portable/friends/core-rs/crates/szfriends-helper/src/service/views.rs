@@ -8,6 +8,7 @@ use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::unix_now;
 
 use super::facts::PAGE;
+use super::plugins::chats;
 use super::State;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +139,10 @@ impl State {
     /// One subscription's data now, or None when what it shows is gone (a conversation whose person was removed
     /// from the store).
     pub fn render(&self, builder: &SnapshotBuilder, subscription: &Subscription, world: &World) -> Option<Value> {
+        if subscription.conversation_id.as_deref().is_some_and(chats::is_linked) {
+            let elsewhere = Self::waiting_elsewhere(world, None);
+            return chats::view(self, builder, subscription, elsewhere, world.now);
+        }
         let person = || {
             let id = subscription.conversation_id.as_deref()?;
             world.people.iter().chain(&world.you).find(|p| p.conversation_id == id)
@@ -162,6 +167,9 @@ impl State {
                     if let Some([android, macos]) = self.szchat_update() {
                         list["szchat_update"] = json!({"android": android, "macos": macos});
                     }
+                }
+                if builder.audience().has(chats::CAPABILITY) && !self.removed_computer() {
+                    chats::list(self, builder, subscription, &mut list, world.now);
                 }
                 list
             }
@@ -193,7 +201,14 @@ impl State {
         let mut builder =
             SnapshotBuilder::new(client.audience.clone(), szfriends_core::presentation::AnimalSet::bundled().cloned());
         builder.devices = world.devices.clone();
-        let Some(data) = self.render(&builder, subscription, world) else { return false };
+        let Some(mut data) = self.render(&builder, subscription, world) else { return false };
+        if subscription.view == ViewKind::List && client.is_chat_app() {
+            data["plugins_revision"] = json!(self.connects.revision());
+            #[cfg(feature = "feedback")]
+            if client.audience.has(super::feedback::CAPABILITY) && self.feedback.is_on() {
+                data["feedback_revision"] = json!(self.feedback.revision());
+            }
+        }
         if self.devices.missing_seen.take() {
             self.schedule_sync_capture(); // a file moved or deleted here: our other devices hear it is gone
         }
@@ -235,6 +250,8 @@ impl State {
         let id = format!("s_{}", self.next_subscription);
         let client = self.clients.get_mut(&client_id)?;
         client.subscriptions.insert(id.clone(), subscription);
+        // What came in just now is in its chat already.
+        let _ = super::plugins::sync(self.store.connection());
         let world = self.world();
         self.refresh(client_id, &id, &world);
         Some(id)

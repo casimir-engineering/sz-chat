@@ -102,7 +102,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		if (seenAlerts.size() > 512) seenAlerts.removeFirst();
 	}
 	focusAlerts();
-	if (kind != "call" && (!notifications.enabled || target == focusThread)) return;
+	if (kind != "call" && (!notifications.enabled || target == focusThread || (kind != u"missed" && muted(target)))) return;
 	// Like Telegram Desktop's notification tokens, only random identifiers
 	// reach the OS. The destination and call id stay in this session.
 	auto group = token();
@@ -213,6 +213,10 @@ void ChatWindow::State::readAlert(const Alert &alert) {
 		send(u"mark_group_read"_q, fields);
 		return;
 	}
+	if (target.startsWith(u"app:")) {
+		send(u"mark_read"_q, {{ u"conversation_id"_q, target }});
+		return;
+	}
 	// Friends marks a conversation read on open. Cancel the temporary
 	// subscription immediately without replacing the user's current chat.
 	host->unsubscribe(host->subscribe("conversation", {{ "conversation_id", target }}));
@@ -231,10 +235,16 @@ bool ChatWindow::State::openAlertThread(const QString &target) {
 		for (const auto value : plugin.apps) {
 			const auto a = value.toObject();
 			if (!flag(a,"linked") || str(a,"peer_id") != key) continue;
-			folderFilter->setCurrentIndex(folderFilter->findData(u"app:"_q + str(a,"app_id")));
+			chooseFolder(u"app:"_q + str(a,"app_id"));
 			clearAlerts(target);
 			return true;
 		}
+	}
+	const auto app = str(obj(row, "app"), "id");
+	if (target.startsWith(u"app:") && sourceApp() != app) {
+		if (!folder(currentFolder)[u"chat_ids"].toArray().contains(target)) chooseFolder(u"app:"_q + app);
+	} else if (!room && app != sourceApp() && !sourceApp().isEmpty()) {
+		chooseFolder();
 	}
 	open(key, room, row);
 	if (flag(conversation, "has_later")) jumpToMessage();

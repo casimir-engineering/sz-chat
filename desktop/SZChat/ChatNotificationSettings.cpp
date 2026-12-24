@@ -19,10 +19,14 @@ void ChatWindow::State::updateBadge() {
 	auto count = 0;
 	if (notifications.badge) {
 		for (const auto row : inbox[u"rows"].toArray()) {
-			if (row[u"unread"].toBool() && !row[u"blocked"].toBool()) ++count;
+			if (row[u"unread"].toBool() && !row[u"blocked"].toBool() && !muted(row[u"conversation_id"].toString())) ++count;
+		}
+		for (const auto row : plugin.rows) {
+			if (row[u"unread"].toBool() && !row[u"muted"].toBool()) ++count;
 		}
 		for (const auto row : groupList[u"groups"].toArray()) {
-			if (row[u"unread"].toBool() || row[u"unread_count"].toInt() > 0) ++count;
+			if ((row[u"unread"].toBool() || row[u"unread_count"].toInt() > 0)
+				&& !muted(u"group:"_q + row[u"group_id"].toString())) ++count;
 		}
 	}
 	if (std::exchange(badgeCount, count) != count) Q_EMIT w->unreadBadge(count);

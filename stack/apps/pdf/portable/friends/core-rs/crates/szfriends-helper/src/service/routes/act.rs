@@ -164,6 +164,37 @@ impl State {
         }
     }
 
+    /// A file starts or stops moving with nothing faster than Bluetooth between the two: the online driver hears that
+    /// Bluetooth does not do for it, so the relay opens beside it once direct failed, and closes after (ADR 0032).
+    pub(super) fn note_heavy(&mut self, key: &str, context: &Context) {
+        let heavy = context.head.is_some_and(|head| {
+            let moving = self.pair_sessions(key, context).iter().filter_map(|id| self.sessions.map.get(id)).any(|s| {
+                !s.senders.is_empty()
+                    || !s.receivers.is_empty()
+                    || !s.block_senders.is_empty()
+                    || !s.block_receivers.is_empty()
+            });
+            let faster = [RouteMethod::Lan, RouteMethod::PeerToPeerWifi, RouteMethod::Internet]
+                .into_iter()
+                .any(|route| self.group_has_route(head, route));
+            moving && !faster
+        });
+        let Some(pair) = self.routes.pairs.get_mut(key) else { return };
+        if std::mem::replace(&mut pair.heavy, heavy) != heavy {
+            #[cfg(feature = "online")]
+            self.reach_online();
+        }
+    }
+
+    /// Whether a file moves between this device and the one session `id` is with, with nothing faster than Bluetooth.
+    #[cfg_attr(not(feature = "online"), allow(dead_code))]
+    pub(crate) fn heavy_on(&self, id: u64) -> bool {
+        let head = self.head_of(id);
+        self.routes.pairs.iter().any(|(key, pair)| {
+            pair.heavy && self.pair_context(key).is_some_and(|context| context.head == Some(head))
+        })
+    }
+
     /// A direct online try now: the attempt standing by tries at once, or a new one starts.
     fn planner_try_online(&mut self, context: &Context) {
         if let (Some(online), Some(device)) = (self.online.as_ref(), context.device) {

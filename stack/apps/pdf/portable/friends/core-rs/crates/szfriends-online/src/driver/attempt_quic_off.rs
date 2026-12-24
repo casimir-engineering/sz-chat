@@ -52,6 +52,8 @@ impl Attempt {
 
     pub(super) fn quic_timers(&mut self, _ctx: &mut Ctx<'_>) {}
 
+    pub(super) fn quic_moved(&mut self, _ctx: &mut Ctx<'_>) {}
+
     pub(super) fn quic_network_changed(&mut self, _ctx: &mut Ctx<'_>) {}
 
     pub(super) fn quic_defers_failure(&mut self, _kind: Kind) -> bool {

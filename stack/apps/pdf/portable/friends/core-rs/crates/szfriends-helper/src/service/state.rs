@@ -36,6 +36,12 @@ impl State {
             #[cfg(all(feature = "online", any(target_os = "ios", target_os = "android")))]
             capabilities.push("push.wake.v1".to_owned());
         }
+        #[cfg(feature = "feedback")]
+        let feedback = feedback::Feedback::load(&store);
+        #[cfg(feature = "feedback")]
+        if feedback.is_on() {
+            capabilities.push(feedback::CAPABILITY.to_owned());
+        }
         let fast_transfers =
             fast_setting && !(test_home && std::env::var_os(ENV_TEST_FAST_TRANSFERS).is_some_and(|v| v == "0"));
         let switched_off = |name: &str| test_home && std::env::var_os(name).is_some_and(|v| v == "0");
@@ -79,6 +85,9 @@ impl State {
         }
         Self {
             assistant_tickets: Default::default(),
+            connects: plugins::Connects::load(&store),
+            #[cfg(feature = "feedback")]
+            feedback,
             mesh: mesh::Relay::load(&store),
             identity,
             store,
@@ -165,11 +174,14 @@ impl State {
                     let audience = audience(&client, &self.capabilities);
                     let id = connection.id();
                     self.clients.insert(id, Client { connection, audience, subscriptions: HashMap::new() });
+                    self.schedule_reconsider();
                 }
             }
             Input::Intent(connection, frame, reply) => self.intent(&connection, &frame, reply),
             Input::Disconnected(id) => {
                 self.calls_disconnected(id);
+                #[cfg(feature = "feedback")]
+                self.channels_unwatch(id);
                 self.clients.remove(&id);
                 self.notify.disconnected(id);
             }
@@ -206,7 +218,10 @@ impl State {
                 if event == SystemEvent::NetworkChanged {
                     crate::log!("network changed: local status read again, LAN restarted, routes raced again");
                 }
+                #[cfg(feature = "feedback")]
+                self.feedback_woke();
                 self.routes.network_changed();
+                self.last_known_soon();
                 if let Some(online) = &self.online {
                     online.network_changed();
                 }

@@ -126,6 +126,8 @@ pub const STATE_PRESENCE_RETELL: &str = "presence_retell";
 pub(crate) const TAG_CONVERSATION: u8 = 1;
 /// FILE HELD: u64 1, the author no longer holds the bytes (ADR 0016). Absent: it holds them.
 pub(crate) const TAG_RELEASED: u8 = 2;
+/// PERSON relation: the contact is only the sender of this linked app (`store/linked.rs`). Older helpers skip it.
+pub(crate) const TAG_APP: u8 = 7;
 
 fn keyed_secret(key: &[u8], domain: &str, device: &[u8]) -> Option<[u8; 32]> {
     (key.len() == 32 && device.len() == 32)
@@ -186,11 +188,15 @@ pub(crate) fn read_key(conversation: &str) -> String {
 /// Whether the profile's read marker for `conversation` (the latest any of the person's devices set) covers an item
 /// received at `received_at` with id `item_id`: read on one of them. False where no marker was ever synced.
 pub fn read_marker_covers(conn: &rusqlite::Connection, conversation: &str, received_at: f64, item_id: &str) -> bool {
-    let marker = crate::store::sync_log::register(conn, &read_key(conversation)).ok().flatten();
-    let Some(fields) = marker.and_then(|m| m.value).and_then(|v| Fields::decode(&v)) else { return false };
-    let Some(at) = fields.date(2) else { return false };
-    let id = fields.string(3).unwrap_or_default();
-    received_at < at || (received_at == at && item_id <= id.as_str())
+    read_marker(conn, conversation)
+        .is_some_and(|(at, id)| received_at < at || (received_at == at && item_id <= id.as_str()))
+}
+
+/// The profile's read marker for `conversation`: the received time and id of the last item read.
+pub fn read_marker(conn: &rusqlite::Connection, conversation: &str) -> Option<(f64, String)> {
+    let marker = crate::store::sync_log::register(conn, &read_key(conversation)).ok().flatten()?;
+    let fields = Fields::decode(&marker.value?)?;
+    Some((fields.date(2)?, fields.string(3).unwrap_or_default()))
 }
 
 /// Last writer wins: whether (lamport, author) is later than what the register holds (absent: always).

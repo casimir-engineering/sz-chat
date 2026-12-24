@@ -113,7 +113,7 @@ impl Scheduler {
     }
 
     /// Lanes that may take blocks now: every working one, Bluetooth and slow ones too (each by its rate, [`pick`]);
-    /// the relay only when no direct lane reaches the peer (ADR 0020).
+    /// the relay only when no direct lane but Bluetooth reaches the peer (ADR 0032).
     ///
     /// [`pick`]: Self::pick
     pub(super) fn eligible(&self, now: Duration) -> Vec<LaneId> {
@@ -344,12 +344,12 @@ impl Scheduler {
         }
     }
 
-    /// A lane other than the relay reaches the peer (ADR 0020).
+    /// A direct lane fit for a file reaches the peer: any but the relay and Bluetooth (ADR 0032).
     pub(super) fn direct_reaches(&self, now: Duration) -> bool {
-        self.lanes.values().any(|l| l.route != RouteMethod::Relay && l.reaches(now))
+        self.lanes.values().any(|l| !matches!(l.route, RouteMethod::Relay | RouteMethod::Bluetooth) && l.reaches(now))
     }
 
-    /// The relay carries the transfer: it works and no direct lane reaches the peer (ADR 0020).
+    /// The relay carries the transfer: it works and no such lane reaches the peer.
     pub(super) fn relayed(&self, now: Duration) -> bool {
         self.lanes.values().any(|l| l.route == RouteMethod::Relay && l.working()) && !self.direct_reaches(now)
     }
@@ -391,7 +391,7 @@ impl Scheduler {
         }
     }
 
-    /// The owner's relay rule (ADR 0020): while a direct lane works, the relay carries nothing. What it holds goes
+    /// The owner's relay rule (ADR 0020, 0032): while a direct lane but Bluetooth works, the relay carries nothing. What it holds goes
     /// back at once to be sent on the direct lanes (its parts not yet written are dropped); it keeps its session, for
     /// when every direct lane is gone again.
     pub(super) fn relay_steps_aside(&mut self, now: Duration) {

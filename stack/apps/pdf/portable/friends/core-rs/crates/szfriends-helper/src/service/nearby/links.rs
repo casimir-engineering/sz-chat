@@ -173,7 +173,16 @@ impl State {
 
     /// A dial's stream arrived (or did not).
     pub(crate) fn dialed(&mut self, dial: u64, stream: Option<LinkStream>) {
-        let Some(plan) = self.nearby.dials.remove(&dial) else { return };
+        let Some(mut plan) = self.nearby.dials.remove(&dial) else { return };
+        let known = plan.endpoint == super::last_known::ENDPOINT;
+        if known && !self.last_known_dialed(&mut plan, stream.as_ref()) {
+            self.nearby.dialing.remove(&plan.dial_key);
+            self.trace_dial(&plan, Some(dial), if stream.is_some() { "not needed" } else { "no answer" });
+            if let Some(stream) = stream {
+                drop(stream);
+            }
+            return;
+        }
         let Some(stream) = stream.filter(|_| !self.nearby.shut_down) else {
             self.nearby.dialing.remove(&plan.dial_key);
             if let Some(adapter) = self.nearby.adapters.iter_mut().find(|a| a.method() == plan.method) {
@@ -193,7 +202,7 @@ impl State {
             purpose: plan.purpose,
             dialed_route: plan.route,
             endpoint: Some((plan.method, plan.endpoint.clone())),
-            probe: plan.probe,
+            probe: plan.probe && !known,
             dial_key: Some(plan.dial_key.clone()),
             request_token: plan.request_token,
             attempt_key: plan.attempt_key.clone(),

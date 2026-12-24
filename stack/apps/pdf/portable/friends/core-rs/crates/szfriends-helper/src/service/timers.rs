@@ -113,6 +113,8 @@ impl State {
         self.wake_tick();
         #[cfg(feature="online")]
         self.radio_tick();
+        #[cfg(feature = "feedback")]
+        self.feedback_tick();
         self.probes_tick();
         self.boost_tick();
         self.direct_wifi_tick();

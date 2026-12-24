@@ -31,8 +31,9 @@
 //!   finish it last, when it would finish it sooner; the first copy to complete wins and the other is cancelled. The
 //!   fastest lane takes such copies whatever it expects to gain, so it never waits on another lane: a transfer is
 //!   never slower with more lanes than on its fastest lane alone (the owner's rule).
-//! - The owner's relay rule (ADR 0020): the relay is a standby. The moment a direct lane reaches the peer (open, heard
-//!   from within its 2.5 s, 3.5 s on Bluetooth: slow or silent for a moment still counts), the relay's blocks go back
+//! - The owner's relay rule (ADR 0020, 0032): the relay is a standby. It carries beside Bluetooth, which is too slow for
+//!   a file alone. The moment another direct lane reaches the peer (open, heard
+//!   from within its 2.5 s: slow or silent for a moment still counts), the relay's blocks go back
 //!   to be sent on the direct lanes (its parts not yet written are dropped) and the relay gets nothing more while one
 //!   reaches; while the relay carries the transfer, Bluetooth and direct Wi-Fi are asked for every
 //!   [`REQUEST_WHILE_RELAYED`].

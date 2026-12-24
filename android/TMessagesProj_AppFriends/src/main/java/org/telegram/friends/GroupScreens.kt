@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
-import app.shenzhen.friends.plugin.FriendsAvatar
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -132,7 +131,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     var members by remember { mutableStateOf(false) }
     var decline by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var forward by remember { mutableStateOf<String?>(null) }
+    var forward by remember { mutableStateOf<Forwarded?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
@@ -228,7 +227,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                         if (data.optBoolean("has_later")) feed.seek(null)
                         scope.launch { list.animateScrollToItem(0) }
                     },
-                        Modifier.align(Alignment.BottomEnd).padding(8.dp), shape = CircleShape,
+                        Modifier.align(Alignment.BottomEnd).keepClear().padding(8.dp), shape = CircleShape,
                         containerColor = MaterialTheme.colorScheme.surface) {
                         Icon(painterResource(R.drawable.msg_arrow_back), "Newest messages", Modifier.size(24.dp).rotate(-90f))
                     }
@@ -237,7 +236,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             if (search.list) SearchList(search)
         }
         error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-        if (invited) Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (invited) Row(Modifier.fillMaxWidth().keepClear().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { decline = true }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Decline") }
             Button(onClick = { perform { feed.answer(true) } }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Join group") }
         }

@@ -41,7 +41,14 @@ struct FolderBook: Equatable {
         guard let original else { return [["op":"create", "name":title, "chat_ids":ids.sorted()]] }
         var actions: [JSON] = []
         if original.name != title { actions.append(["op":"rename", "folder_id":original.id, "name":title]) }
-        if original.ids != ids { actions.append(["op":"set", "folder_id":original.id, "chat_ids":ids.sorted()]) }
+        if original.ids.union(ids).contains(where:LinkedChat.isRef) {
+            // Chats of an app that isn't linked now stay in the folder, so send only what changed.
+            let added = ids.subtracting(original.ids), removed = original.ids.subtracting(ids)
+            if !added.isEmpty { actions.append(["op":"add", "folder_id":original.id, "chat_ids":added.sorted()]) }
+            if !removed.isEmpty { actions.append(["op":"remove", "folder_id":original.id, "chat_ids":removed.sorted()]) }
+        } else if original.ids != ids {
+            actions.append(["op":"set", "folder_id":original.id, "chat_ids":ids.sorted()])
+        }
         return actions
     }
 }
@@ -55,14 +62,14 @@ struct ChatChoice: Identifiable {
         var seen = Set<String>()
         return rows.compactMap { row in
             let id = row.text("conversation_id")
-            guard id != "you", !id.isEmpty, !row.flag("blocked"), seen.insert(id).inserted else { return nil }
+            guard id != "you", !id.isEmpty, !id.hasPrefix("request:"), !row.flag("blocked"), seen.insert(id).inserted else { return nil }
             let title = row.text("title")
             return ChatChoice(id: id, title: title.isEmpty ? "Untitled chat" : title, row: row)
         }
     }
 
     func matches(_ query: String) -> Bool {
-        query.isEmpty || title.localizedCaseInsensitiveContains(query)
+        query.isEmpty || title.localizedCaseInsensitiveContains(query) || row.object("app").text("name").localizedCaseInsensitiveContains(query)
     }
 
     var isGroup: Bool { GroupChat.rawID(id) != nil }

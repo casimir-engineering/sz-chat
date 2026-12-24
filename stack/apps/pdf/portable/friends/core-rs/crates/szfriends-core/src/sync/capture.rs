@@ -13,8 +13,9 @@ use super::codec::Fields;
 use super::engine::SyncEngine;
 use super::files::holds_transfer;
 use super::{person_key, read_key, ref_for_person, Kind, BODY_MAX, PERSON_GROUPS, SETTING_DEVICES, SETTING_PRESENCE};
-use super::{SETTING_RENEWED, STATE_RENEWED, TAG_CONVERSATION, TAG_RELEASED};
+use super::{GROUP_RELATION, SETTING_RENEWED, STATE_RENEWED, TAG_APP, TAG_CONVERSATION, TAG_RELEASED};
 use crate::store::devices;
+use crate::store::linked;
 use crate::store::sync_files::{self, SyncFile};
 use crate::store::sync_log::{self, atomically, Register, CAPTURE_ROW_KEY, YOU};
 use crate::store::sync_records::{self, Picture, SyncPerson};
@@ -60,7 +61,7 @@ impl SyncEngine {
         let mut list = Vec::new();
         for person in sync_records::sync_people(conn, "", None).unwrap_or_default() {
             if person.conversation_id != YOU {
-                add_person_changes(&person, &registers, &mut list);
+                add_person_changes(conn, &person, &registers, &mut list);
             }
             people.insert(person.conversation_id.clone(), person);
         }
@@ -151,6 +152,17 @@ impl SyncEngine {
             event.register = Some((key, fields.encode()));
             list.push(event);
         }
+        for (name, at) in linked::shared_marks(conn) {
+            let mut fields = Fields::new();
+            fields.set_data(2, Some(&linked::mark_bytes(at)));
+            let key = format!("s/{name}");
+            if same_value(sync_log::register(conn, &key).ok().flatten().as_ref(), &fields.encode()) {
+                continue;
+            }
+            let mut event = pending(Kind::Setting, "", &name, fields.encode());
+            event.register = Some((key, fields.encode()));
+            list.push(event);
+        }
         list
     }
 
@@ -238,7 +250,12 @@ impl SyncEngine {
     }
 }
 
-fn add_person_changes(person: &SyncPerson, registers: &BTreeMap<String, Register>, list: &mut Vec<Pending>) {
+fn add_person_changes(
+    conn: &rusqlite::Connection,
+    person: &SyncPerson,
+    registers: &BTreeMap<String, Register>,
+    list: &mut Vec<Pending>,
+) {
     let scope = ref_for_person(person);
     for group in PERSON_GROUPS {
         let key = person_key(&person.conversation_id, group);
@@ -246,7 +263,13 @@ fn add_person_changes(person: &SyncPerson, registers: &BTreeMap<String, Register
         if same_value(registers.get(&key), &value) {
             continue;
         }
-        let mut event = pending(Kind::Person, &scope, group, person_group_body(person, group, true));
+        let mut body = person_group_body(person, group, true);
+        let app = (group == GROUP_RELATION).then(|| linked::marked_sender(conn, &person.conversation_id)).flatten();
+        if let Some((app, mut fields)) = app.zip(Fields::decode(&body)) {
+            fields.set_string(TAG_APP, Some(&app));
+            body = fields.encode();
+        }
+        let mut event = pending(Kind::Person, &scope, group, body);
         event.register = Some((key, value));
         list.push(event);
     }

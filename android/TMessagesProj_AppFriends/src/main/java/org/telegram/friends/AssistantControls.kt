@@ -18,7 +18,7 @@ internal enum class Tool(val description: String, val opens: Boolean = false) {
     UPDATES("Open the app updater", true),
     FOLDERS("Open folder editor", true),
     ADD_FRIENDS("Open Add friends and QR scanner options", true),
-    NEARBY("Open Nearby", true),
+    NEARBY("Open Add friends to find people nearby and answer friend requests", true),
     NEW_GROUP("Open new group picker", true),
     CHATS("Open inbox", true),
     ARCHIVED("Open archived chats", true),

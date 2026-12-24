@@ -1,9 +1,9 @@
-//! Which paths of a connection carry its data: all of them (ADR 0028 § 2). Every open path, its LAN, direct Internet
-//! and relay ones alike, is selected, so noq sends on each up to its congestion window and the data is striped by what
-//! each path delivers; when one dies, its share moves to the others within a round trip or two, on the same
-//! connection and the same session (`vendor/iroh/src/szf.rs`, change 1). The first selected, the one iroh reports as
-//! the connection's path, has the shortest round trip: a working direct path before the relay, and the relay before a
-//! direct path not yet validated (whose round trip is still noq's first guess).
+//! Which paths of a connection carry its data (ADR 0032): every direct one, and the relay only while there is none.
+//! Every open direct path, its LAN and Internet ones alike, is selected, so noq sends on each up to its congestion
+//! window and the data is striped by what each path delivers; when one dies, its share moves to the others within a
+//! round trip or two, on the same connection and the same session (`vendor/iroh/src/szf.rs`, change 1). The relay stays
+//! open beside them and carries nothing, until every direct path stops answering (change 9). The first selected, the
+//! one iroh reports as the connection's path, has the shortest round trip.
 
 use iroh::endpoint::transports::{PathSelection, PathSelectionContext, PathSelector};
 
@@ -16,12 +16,13 @@ impl PathSelector for EveryPath {
             .paths()
             .filter_map(|path| {
                 let rtt = path.stats()?.rtt;
-                Some((rtt, path))
+                Some((path.network_path().is_relay(), rtt, path))
             })
             .collect();
-        paths.sort_by_key(|(rtt, _)| *rtt);
+        paths.sort_by_key(|(relay, rtt, _)| (*relay, *rtt));
+        let direct = paths.iter().any(|(relay, ..)| !relay);
         let mut selection = PathSelection::none();
-        for (_, path) in &paths {
+        for (_, _, path) in paths.iter().filter(|(relay, ..)| !(direct && *relay)) {
             selection.add(path);
         }
         selection

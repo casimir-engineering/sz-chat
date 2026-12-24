@@ -18,7 +18,12 @@
 #include <algorithm>
 #include <utility>
 #include <QBuffer>
+#include <QDateTime>
+#include <QDesktopServices>
 #include <QDialog>
+#include <QPixmapCache>
+#include <QSaveFile>
+#include <QUrl>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
@@ -34,6 +39,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#ifdef Q_OS_MACOS
+#include <sys/xattr.h>
 #endif
 
 namespace ChatPreview {
@@ -56,12 +64,19 @@ QByteArray readPrivate(const QString &path, int limit) {
 	const auto app = QByteArray("SZChat");
 #endif
 	const auto name = QFileInfo(path).fileName();
-	const auto directory = QFileInfo(path).dir().dirName();
-	if (name.isEmpty() || (directory != "Downloads" && directory != "received")) {
+	const auto home = "/" + QString::fromLatin1(app) + "/Friends/";
+	const auto start = path.startsWith(base + home) ? base.size() : path.startsWith(real + home) ? real.size() : -1;
+	if (name.isEmpty() || start < 0) {
 		return {};
 	}
-	const auto suffix = "/" + QString::fromLatin1(app) + "/Friends/" + directory + "/" + name;
-	if (path != base + suffix && path != real + suffix) {
+	auto folders = path.mid(start + home.size()).split('/');
+	folders.removeLast();
+	// The files of a linked chat are one folder deeper, each in its own.
+	const auto own = !folders.isEmpty() && (folders[0] == "received" || folders[0] == "thumbnails");
+	const auto files = (folders.size() == 1 && (own || folders[0] == "Downloads" || folders[0] == "avatars"))
+		|| (own && folders[1] == "linked" && folders.size() <= 3);
+	const auto feedback = folders.size() == 3 && folders[0] == "feedback" && folders[1] == "in";
+	if (!files && !feedback) {
 		return {};
 	}
 	constexpr auto flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
@@ -69,8 +84,8 @@ QByteArray readPrivate(const QString &path, int limit) {
 	if (fd < 0) {
 		return {};
 	}
-	for (const auto &part : { app, QByteArray("Friends"), directory.toLatin1() }) {
-		const auto next = ::openat(fd, part.constData(), flags);
+	for (const auto &part : QStringList{ QString::fromLatin1(app), "Friends" } + folders) {
+		const auto next = ::openat(fd, QFile::encodeName(part).constData(), flags);
 		::close(fd);
 		if (next < 0) {
 			return {};
@@ -104,8 +119,9 @@ bool fits(QSize size) {
 		&& qint64(size.width()) * size.height() <= 16000000;
 }
 
-QImage decode(QByteArray &bytes, bool png) {
-	if (png ? !bytes.startsWith("\x89PNG\r\n\x1a\n") : !bytes.startsWith("\xff\xd8\xff")) {
+QImage decode(QByteArray &bytes) {
+	const auto png = bytes.startsWith("\x89PNG\r\n\x1a\n");
+	if (!png && !bytes.startsWith("\xff\xd8\xff")) {
 		return {};
 	}
 	auto buffer = QBuffer(&bytes);
@@ -245,7 +261,7 @@ void addResult(QVBoxLayout *list, const QString &title, const QString &value, bo
 	auto *row = new QHBoxLayout();
 	row->addWidget(new QLabel(title));
 	row->addStretch();
-	auto *button = new QPushButton(qr ? "Copy QR content" : "Copy text");
+	auto *button = new QPushButton(qr ? QObject::tr("Copy QR content") : QObject::tr("Copy text"));
 	button->setObjectName(qr ? "copyQR" : "copyText");
 	button->setAutoDefault(false);
 	row->addWidget(button);
@@ -264,7 +280,7 @@ void addResult(QVBoxLayout *list, const QString &title, const QString &value, bo
 }
 
 void addRecognition(QDialog *dialog, QHBoxLayout *body, QHBoxLayout *toolbar, QByteArray bytes) {
-	auto *scan = new QPushButton("Text && QR");
+	auto *scan = new QPushButton(QObject::tr("Text && QR"));
 	scan->setObjectName("scanImage");
 	scan->setCheckable(true);
 	scan->setAutoDefault(false);
@@ -283,7 +299,7 @@ void addRecognition(QDialog *dialog, QHBoxLayout *body, QHBoxLayout *toolbar, QB
 	status->setWordWrap(true);
 	results->addWidget(status);
 	panel->setWidget(content);
-	auto *retry = new QPushButton("Retry");
+	auto *retry = new QPushButton(QObject::tr("Retry"));
 	retry->setAutoDefault(false);
 	retry->hide();
 	results->addWidget(retry);
@@ -349,16 +365,73 @@ void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const Q
 		QObject::connect(new QShortcut(key, dialog), &QShortcut::activated, view, action);
 	};
 	button("−", "Zoom out", QKeySequence::ZoomOut, [=] { view->zoom(1. / 1.4); });
-	button("Fit", "Fit photo", QKeySequence("Ctrl+0"), [=] { view->fit(); });
+	button(QObject::tr("Fit"), "Fit photo", QKeySequence("Ctrl+0"), [=] { view->fit(); });
 	button("+", "Zoom in", QKeySequence::ZoomIn, [=] { view->zoom(1.4); });
 	toolbar->addStretch();
 #ifdef Q_OS_MACOS
 	addRecognition(dialog, body, toolbar, bytes);
 #endif
-	button("Close", "Close", QKeySequence::Close, [=] { dialog->reject(); });
+	button(QObject::tr("Close"), "Close", QKeySequence::Close, [=] { dialog->reject(); });
 }
 
 }
+
+QImage picture(const QString &path) {
+	auto bytes = readPrivate(path, kImageBytes);
+	return bytes.isEmpty() ? QImage() : decode(bytes);
+}
+
+QPixmap thumbnail(const QString &path, QSize box, bool fill) {
+	if (path.isEmpty() || box.isEmpty()) return {};
+	const auto info = QFileInfo(path);
+	const auto key = QString("szchat/thumb/%1/%2x%3/%4/%5/%6").arg(fill).arg(box.width()).arg(box.height())
+		.arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch()).arg(path);
+	auto result = QPixmap();
+	if (QPixmapCache::find(key, &result)) return result;
+	auto image = picture(path);
+	if (image.isNull()) return {};
+	if (fill) {
+		image = image.scaled(box, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+		image = image.copy((image.width() - box.width()) / 2, (image.height() - box.height()) / 2, box.width(), box.height());
+	} else if (image.width() > box.width() || image.height() > box.height()) {
+		image = image.scaled(box, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+	}
+	result = QPixmap::fromImage(image);
+	QPixmapCache::insert(key, result);
+	return result;
+}
+
+bool open(const QString &path) {
+	static const auto known = QStringList{ "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "pages",
+		"numbers", "key", "md", "gif", "heic", "webp", "tif", "tiff", "bmp", "png", "jpg", "jpeg", "txt", "mp4", "mov", "m4v",
+		"m4a", "mp3", "aac", "wav", "caf", "aiff", "ogg", "opus", "zip" };
+	const auto info = QFileInfo(path);
+	return info.isFile() && !info.isSymLink() && known.contains(info.suffix().toLower())
+		&& QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+bool save(const QString &path, const QString &target) {
+	auto from = QFile(path);
+	auto to = QSaveFile(target);
+	if (!from.open(QIODevice::ReadOnly) || !to.open(QIODevice::WriteOnly)) return false;
+	while (!from.atEnd()) {
+		const auto part = from.read(1 << 20);
+		if (part.isEmpty() || to.write(part) != part.size()) return false;
+	}
+	if (!to.commit()) return false;
+#ifdef Q_OS_MACOS
+	// As for any file that came from someone else, the Mac asks before running it.
+	const auto mark = QByteArray("0081;") + QByteArray::number(QDateTime::currentSecsSinceEpoch(), 16) + ";SZ Chat;";
+	setxattr(QFile::encodeName(target).constData(), "com.apple.quarantine", mark.constData(), size_t(mark.size()), 0, 0);
+#endif
+	return true;
+}
+
+#ifndef Q_OS_MACOS
+bool share(QWidget *, const QString &path) {
+	return QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+}
+#endif
 
 bool show(QWidget *parent, const QString &path) {
 	const auto extension = QFileInfo(path).suffix().toLower();
@@ -370,7 +443,7 @@ bool show(QWidget *parent, const QString &path) {
 	if (bytes.isEmpty() || (text && (!bytes.isValidUtf8() || bytes.contains('\0')))) {
 		return false;
 	}
-	const auto image = text ? QImage() : decode(bytes, extension == "png");
+	const auto image = text ? QImage() : decode(bytes);
 	if (!text && image.isNull()) {
 		return false;
 	}

@@ -44,7 +44,7 @@ internal data class ChatIndex(
     fun encode(): ByteArray {
         val draftRows = JSONArray()
         fun row(draft: Draft) = JSONObject().put("text", draft.text).put("token", draft.token)
-            .put("files", JSONArray(draft.files.map { it.absolutePath }))
+            .put("files", JSONArray(draft.files.map { it.absolutePath })).putOpt("quoted", draft.quoted)
         for ((id, draft) in drafts) {
             val record = row(draft).put("id", id)
             if (draft.pending.isNotEmpty()) record.put("pending", JSONArray(draft.pending.map(::row)))
@@ -70,7 +70,7 @@ internal data class ChatIndex(
                 val paths = strings(row, "files")
                 val files = paths.map { File(it).canonicalFile }.filter { it.isFile && it.toPath().startsWith(root) }
                 val token = if (files.size == paths.size) row.getString("token") else UUID.randomUUID().toString()
-                return Draft(row.getString("text"), files, token, pending)
+                return Draft(row.getString("text"), files, token, pending, row.string("quoted").ifEmpty { null })
             }
             for (row in json.entries("drafts")) {
                 val pending = row.entries("pending").map { read(it) }.filterNot { it.empty }

@@ -94,10 +94,22 @@ fn unsafe_text(s: &str, multiline: bool) -> bool {
     })
 }
 
+fn is_ref(id: &str) -> bool {
+    id.starts_with(super::plugins::REF)
+}
+
+/// The linked apps' chats that are in a folder.
+pub(super) fn linked_chats(conn: &Connection) -> HashSet<String> {
+    let raw: Option<String> =
+        conn.query_row("SELECT value FROM meta WHERE key=?1", [KEY], |row| row.get(0)).optional().ok().flatten();
+    let book: Book = raw.and_then(|data| serde_json::from_str(&data).ok()).unwrap_or_default();
+    book.folders.into_iter().flat_map(|folder| folder.chat_ids).filter(|id| is_ref(id)).collect()
+}
+
 fn check_chats(conn: &Connection, ids: &[String], joined: bool) -> Result<()> {
     let mut direct = conn
         .prepare(if joined {
-            "SELECT 1 FROM friends WHERE conversation_id=?1 AND relation=2 AND key_change_pending=0 AND NOT EXISTS(SELECT 1 FROM szp_apps a WHERE a.peer=?1 AND EXISTS(SELECT 1 FROM szp_items i WHERE i.app=a.app AND i.kind=0 AND i.outgoing=0))"
+            "SELECT 1 FROM friends WHERE conversation_id=?1 AND relation=2 AND key_change_pending=0 AND NOT EXISTS(SELECT 1 FROM szp_apps a WHERE a.peer=?1 AND (EXISTS(SELECT 1 FROM szp_items i WHERE i.app=a.app AND i.kind=0 AND i.outgoing=0) OR EXISTS(SELECT 1 FROM szp_threads t WHERE t.app=a.app AND t.outgoing=0)))"
         } else {
             "SELECT 1 FROM friends WHERE conversation_id=?1"
         })
@@ -115,9 +127,18 @@ fn check_chats(conn: &Connection, ids: &[String], joined: bool) -> Result<()> {
         None
     };
     let mut seen = HashSet::new();
+    // `joined` is what Assistant may work with: never a linked app's conversation.
+    let refs = ids.iter().filter(|id| !joined && is_ref(id));
+    let shown = if refs.clone().next().is_some() { super::plugins::shown_refs(conn, refs)? } else { HashSet::new() };
     for id in ids {
         if id.is_empty() || id.len() > 256 || !seen.insert(id) {
             return Err(invalid());
+        }
+        if is_ref(id) {
+            if !shown.contains(id.as_str()) {
+                return Err(invalid());
+            }
+            continue;
         }
         let exists = match id.strip_prefix("group:") {
             Some(gid) => groups.as_mut().ok_or_else(invalid)?.exists([gid]),
@@ -240,13 +261,17 @@ fn edit(
             }
         }
         Add { chat_ids, .. } | Remove { chat_ids, .. } | Set { chat_ids, .. } => {
+            // Conversations of an app that is not linked now are never listed,
+            // so an editor's selection cannot hold them. They stay members.
+            let hidden = if matches!(action, Set { .. }) { hidden_refs(conn, &current.chat_ids)? } else { vec![] };
             if !matches!(action, Remove { .. }) {
-                check_chats(conn, chat_ids, false)?
+                let new: Vec<_> = chat_ids.iter().filter(|id| !hidden.contains(id)).cloned().collect();
+                check_chats(conn, &new, false)?
             }
             if chat_ids.is_empty() && !matches!(action, Set { .. }) {
                 return Err(invalid());
             }
-            let replacement: BTreeSet<_> = chat_ids.iter().cloned().collect();
+            let replacement: BTreeSet<_> = chat_ids.iter().cloned().chain(hidden).collect();
             if let Some(f) = prior {
                 match action {
                     Add { .. } => f.chat_ids.extend(replacement.iter().cloned()),
@@ -272,9 +297,23 @@ fn edit(
     Ok(())
 }
 
+fn hidden_refs(conn: &Connection, ids: &BTreeSet<String>) -> Result<Vec<String>> {
+    let refs = ids.iter().filter(|id| is_ref(id));
+    if refs.clone().next().is_none() {
+        return Ok(vec![]);
+    }
+    let shown = super::plugins::shown_refs(conn, refs.clone())?;
+    Ok(refs.filter(|id| !shown.contains(id.as_str())).cloned().collect())
+}
+
 impl Book {
-    fn snapshot(&self) -> Value {
-        json!({"revision":self.revision,"folders":self.folders,"can_undo":self.manual.is_some(),"undo_count":self.undo_count})
+    fn snapshot(&self, conn: &Connection) -> Result<Value> {
+        let mut folders = self.folders.clone();
+        for folder in &mut folders {
+            let hidden = hidden_refs(conn, &folder.chat_ids)?;
+            folder.chat_ids.retain(|id| !hidden.contains(id));
+        }
+        Ok(json!({"revision":self.revision,"folders":folders,"can_undo":self.manual.is_some(),"undo_count":self.undo_count}))
     }
     fn apply(&mut self, conn: &Connection, actions: &[Action], agent: bool, current: &Value) -> Result<Value> {
         if actions.is_empty() || actions.len() > 512 {
@@ -305,9 +344,7 @@ impl Book {
 
 pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> Answer {
     let conn = state.store.connection();
-    if matches!(kind, "assistant_prepare" | "assistant_plan") || request["agent"] == true {
-        super::plugins::sync(conn)?;
-    }
+    super::plugins::sync(conn)?;
     let tx = conn.unchecked_transaction().map_err(internal)?;
     if matches!(kind, "assistant_agents" | "assistant_agent_save" | "assistant_agent_delete") {
         return agents::manage(tx, &mut state.assistant_tickets, kind, request);
@@ -319,7 +356,7 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
         None => Book::default(),
     };
     if kind == "chat_folders" {
-        return Ok(book.snapshot());
+        return book.snapshot(&tx);
     }
     if request["revision"].as_u64() != Some(book.revision) {
         return Err(IntentError::new("conflict"));
@@ -335,7 +372,7 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
             if agent {
                 state.assistant_tickets.approve(&tx, request, book.revision)?;
                 if actions.is_empty() {
-                    return Ok(book.snapshot());
+                    return book.snapshot(&tx);
                 }
             }
             book.apply(&tx, &actions, agent, &current)?
@@ -357,5 +394,5 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
     tx.commit().map_err(internal)?;
     state.assistant_tickets = Default::default();
     settings::refresh(state, next, &patch);
-    Ok(book.snapshot())
+    book.snapshot(state.store.connection())
 }

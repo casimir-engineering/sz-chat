@@ -1,0 +1,254 @@
+import AVFoundation
+import PhotosUI
+import SwiftUI
+import VisionKit
+
+extension View {
+    func scanButton() -> some View {
+        toolbar {
+            ToolbarItem(placement:.topBarTrailing) {
+                Button { Friends.shared.scanning = true } label: {
+                    Label("Scan QR code",systemImage:"qrcode.viewfinder").shown()
+                }
+            }
+        }
+    }
+}
+
+enum ScanTarget: Equatable {
+    case friend(String), app(String), channel(String)
+}
+
+struct OpenedLink: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+}
+
+/// Reads any code SZ Chat understands. Nothing is sent or opened until the person taps.
+struct Scanner: View {
+    var opened: OpenedLink?
+    let finish: (ScanTarget) -> Void
+    @EnvironmentObject private var core: Friends
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
+    @State private var reading = ScanReading()
+    @State private var unavailable = false
+    @State private var code: ScanCode?
+    @State private var photo: PhotosPickerItem?
+    @State private var problem = ""
+    @State private var connecting = false
+    @State private var failed = false
+    @State private var known = Set<String>()
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch code {
+                case .app, .channel: if core.ready { question } else { ProgressView() }
+                case .link(let url): link(url)
+                case .unknown(let text): unknown(text)
+                case .friend, nil: if opened == nil { camera }
+                }
+            }
+            .screen("Scan QR code",title:opened == nil ? ScreenCover.own("Scan QR code") : "").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button(words:"Close") { dismiss() } } }
+        }
+        .onChange(of:reading) { _,next in
+            let codes = Set(next.codes)
+            if code == nil, codes.count == 1, let text = codes.first { take(text) }
+        }
+        .onAppear {
+            // Another app may only ask for these two.
+            guard code == nil, let opened else { return }
+            switch ScanCode(opened.text) {
+            case .app(let app): code = .app(app)
+            case .channel(let channel): code = .channel(channel)
+            default: code = .unknown("")
+            }
+        }
+        .onChange(of:phase) { _,value in if value == .background && code == nil { dismiss() } }
+        .onChange(of:core.appRevision) { _,_ in openConnected() }
+        .task(id:photo) { await readPhoto() }
+    }
+
+    private func take(_ text: String) {
+        let next = ScanCode(text)
+        if case .friend(let id) = next { finish(.friend(id)) }
+        code = next
+    }
+
+    private func restart() {
+        reading = ScanReading()
+        problem = ""
+        connecting = false
+        failed = false
+        copied = false
+        code = nil
+    }
+
+    private func readPhoto() async {
+        guard let item = photo else { return }
+        problem = ""
+        let data = try? await item.loadTransferable(type:Data.self)
+        var result: ScanReading?
+        if let data, data.count <= 40 * 1024 * 1024 {
+            result = await Task.detached(priority:.userInitiated) { ScanReading(image:data) }.value
+        }
+        guard !Task.isCancelled, photo == item, code == nil else { return }
+        photo = nil
+        guard let result else { problem = "Couldn’t open that photo."; return }
+        let codes = Set(result.codes)
+        if codes.count == 1, let text = codes.first { take(text) }
+        else if codes.count > 1 { problem = "This photo has more than one code. Crop it to the one you want." }
+        else if let id = result.friendsID { finish(.friend(id)) }
+        else { problem = "No code found in this photo." }
+    }
+
+    @ViewBuilder private var camera: some View {
+        if !unavailable && DataScannerViewController.isSupported {
+            CameraRecognition(reading:$reading,unavailable:$unavailable)
+                .safeAreaInset(edge:.bottom) {
+                    VStack(spacing:12) {
+                        let printed = reading.codes.isEmpty ? reading.friendsID : nil
+                        Text(verbatim:printed ?? (Set(reading.codes).count > 1 ? "Move closer to the code you want." :
+                                "Point the camera at a QR code or a printed Friends ID."))
+                            .multilineTextAlignment(.center)
+                        if let printed {
+                            Button(words:"Use Friends ID") { finish(.friend(printed)) }.buttonStyle(.borderedProminent)
+                        }
+                        photoPicker
+                    }
+                    .padding().frame(maxWidth:.infinity).background(.regularMaterial)
+                }
+        } else {
+            let denied = AVCaptureDevice.authorizationStatus(for:.video) == .denied
+            ContentUnavailableView {
+                Label("Camera unavailable",systemImage:"camera").shown()
+            } description: {
+                Text(denied ? "Allow the camera for SZ Chat in iPhone Settings, or choose a photo of the code." :
+                        "Choose a photo of the code.")
+            } actions: {
+                if denied, let settings = URL(string:UIApplication.openSettingsURLString) {
+                    Button(words:"Open Settings") { openURL(settings) }.buttonStyle(.borderedProminent)
+                }
+                photoPicker
+            }
+        }
+    }
+
+    @ViewBuilder private var photoPicker: some View {
+        PhotosPicker(selection:$photo,matching:.images) { Label("Choose photo",systemImage:"photo.on.rectangle").shown() }
+            .disabled(photo != nil)
+        if !problem.isEmpty { Text(problem).font(.footnote).multilineTextAlignment(.center) }
+    }
+
+    @ViewBuilder private var question: some View {
+        if case .app(let app) = code { connection(app) }
+        if case .channel(let channel) = code { reading(channel) }
+    }
+
+    private func reading(_ channel: ChannelCode) -> some View {
+        ContentUnavailableView {
+            VStack(spacing:14) {
+                ChannelIcon(size:72)
+                Text(verbatim:!core.supportsFeedback ? "Update SZ Chat to read \(channel.name)" :
+                        failed ? "Couldn’t add \(channel.name)" : "Read \(channel.name)?")
+            }
+        } description: {
+            if core.supportsFeedback && !failed { Text("The feedback people send will appear in your chats.") }
+        } actions: {
+            if core.supportsFeedback {
+                Button(failed ? "Try again" : "Read") {
+                    connecting = true
+                    core.call("channel_add",["link":channel.link],showResultMessage:false,failure:{ _ in
+                        connecting = false
+                        failed = true
+                    }) { finish(.channel($0.text("id"))) }
+                }.buttonStyle(.borderedProminent).disabled(connecting)
+                Button(words:"Cancel") { dismiss() }
+            }
+        }
+    }
+
+    @ViewBuilder private func connection(_ app: AppCode) -> some View {
+        let current = core.connections.first { $0.source == app.source }
+        let status = current?.status
+        let ended = connecting && current?.ended == true
+        ContentUnavailableView {
+            VStack(spacing:14) {
+                AppIcon(name:app.name,size:72)
+                Text(verbatim:!core.supportsLinkedChats ? "Update SZ Chat to connect \(app.name)" :
+                        failed || ended ? "Couldn’t connect \(app.name)" :
+                        connecting ? "Connecting \(app.name)…" : "Connect \(app.name)?")
+            }
+        } description: {
+            if core.supportsLinkedChats {
+                if ended { Text(opened == nil ? "Show a new code there, then scan it." : "Get a new code there.") }
+                else if opened == nil && connecting && status != .accepted && status != .connected { Words("Keep its code on screen until this finishes.") }
+                else if !connecting && !failed { Words("Its chats will appear in SZ Chat.") }
+            }
+        } actions: {
+            if core.supportsLinkedChats {
+                if ended && opened != nil {
+                    Button(words:"Close") { dismiss() }
+                } else if ended {
+                    Button(words:"Scan again") { restart() }.buttonStyle(.borderedProminent)
+                } else if connecting {
+                    ProgressView()
+                } else {
+                    Button(failed ? "Try again" : "Connect") { connect(app) }.buttonStyle(.borderedProminent)
+                    Button(words:"Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func connect(_ app: AppCode) {
+        guard !connecting else { return }
+        connecting = true
+        failed = false
+        known = Set(core.linkedApps.map(\.id))
+        core.connect(app) {
+            connecting = false
+            failed = true
+        }
+    }
+
+    private func openConnected() {
+        guard connecting, case .app(let app) = code,
+              let connection = core.connections.first(where:{ $0.source == app.source && $0.status == .connected }) else { return }
+        if !connection.app.isEmpty {
+            if core.linkedApps.contains(where:{ $0.id == connection.app }) { finish(.app(connection.app)) }
+            return
+        }
+        let matches = core.linkedApps.filter { $0.source == app.source }
+        if let linked = matches.first(where:{ !known.contains($0.id) }) ?? matches.first { finish(.app(linked.id)) }
+    }
+
+    private func link(_ url: URL) -> some View {
+        List {
+            Text(verbatim:url.absoluteString).textSelection(.enabled)
+            Button(words:"Open") { openURL(url); dismiss() }
+            copyButton(url.absoluteString)
+        }
+    }
+
+    private func unknown(_ text: String) -> some View {
+        ContentUnavailableView {
+            Label(opened == nil ? "SZ Chat can’t use this code." : "SZ Chat can’t open this link.",
+                  systemImage:opened == nil ? "qrcode" : "link").shown()
+        } actions: {
+            if !text.isEmpty { copyButton(text) }
+            if opened == nil { Button(words:"Scan again") { restart() } }
+        }
+    }
+
+    private func copyButton(_ text: String) -> some View {
+        Button(copied ? "Copied for 1 minute" : "Copy") {
+            ScanClipboard.copy(.text(text))
+            copied = true
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # SZ Chat releases
 
-SZ Chat checks the latest public [GitHub release](https://github.com/casimir-engineering/sz-chat/releases/latest) for signed update manifests. The release includes the Android ARM64 APK and Apple Silicon macOS ZIP. Android build 30 and Mac build 32 add HTTPS fallback for update checks and downloads. iOS has a separate [ad hoc channel for registered devices](#private-iphone-releases). Keep raw IPAs, access links, provisioning profiles and private keys out of GitHub. Development, TestFlight and App Store builds keep their [own installation paths](../ios/Friends/README.md#iphone-updates).
+SZ Chat checks the latest public [GitHub release](https://github.com/casimir-engineering/sz-chat/releases/latest) for signed update manifests. The release includes the Android ARM64 APK and Apple Silicon macOS ZIP. Android build 30 and Mac build 32 add HTTPS fallback for update checks and downloads. iOS has a separate [ad hoc channel for registered devices](#private-iphone-releases). Keep raw IPAs, access links, provisioning profiles and private keys out of GitHub. Development builds keep their [own installation path](../ios/Friends/README.md#iphone-updates).
 
 ## Upgrade path
 
@@ -122,8 +122,8 @@ The ad hoc channel is for a limited set of registered test devices. Prepare it o
 
 ### Signing and packaging
 
-1. In Apple Developer, register the test devices and [create a manual ad hoc profile](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/) for the explicit ID `app.shenzhen.messenger` and the Apple Distribution identity installed on the Mac. Install the profile locally. Include production push for APNs. For full screen sharing, also register `app.shenzhen.messenger.ScreenBroadcast` with the same team, certificate and devices. Give both profiles the `group.app.shenzhen.messenger.screen` App Group.
-2. From the repository root, run `python3 -B ios/Friends/adhoc.py --check`. Use `--push on --broadcast on` on both the check and build commands if both features are required. The default auto mode includes only provisioned features. The check is local and does not register devices.
+1. Run `python3 -B ios/Friends/profiles.py --list` to see the registered devices, then `python3 -B ios/Friends/profiles.py --device "NAME"` with `--device` repeated for every iPhone that should get the app. It makes and installs the two ad hoc profiles, for `app.shenzhen.messenger` with production push and hotspot joining and for `app.shenzhen.messenger.ScreenBroadcast`, both with the `group.app.shenzhen.messenger.screen` App Group. `--add "NAME" UDID` registers a new iPhone first. The profiles end with the distribution certificate at the latest.
+2. From the repository root, run `python3 -B ios/Friends/adhoc.py --check --push on --broadcast on`. Without the two options, the auto mode includes only provisioned features. The check is local and does not register devices.
 3. Use Python 3.9 or newer with `cryptography>=42` for release packaging and the mirrors. Initialize two independent, private files once outside the checkout. Keep them across updates. Back them up securely. Never place them in the web root or release stage.
 
 ~~~sh
@@ -135,10 +135,12 @@ export ENC="$PRIVATE/package.key"
 python3 -B updates/ios_adhoc.py init --access-file "$ACCESS" --encryption-key "$ENC"
 ~~~
 
-4. Increment `CURRENT_PROJECT_VERSION` in `ios/Friends/project.yml` for every changed IPA. Use the existing offline P-256 release key matching `updates/release-public.pem` through the `RELEASE_KEY` path. It must be a private owner-only PEM file used on the signing machine. With the signing environment and iOS toolchain configured, run the following commands in the same shell.
+4. Increment `CURRENT_PROJECT_VERSION` in `ios/Friends/project.yml` for every changed IPA. The first release needs a higher number than any build already on the iPhones. Then `python3 -B updates/release-ios.py` builds, signs, encrypts and checks it and publishes nothing. With `--publish TAG --notes FILE` it also makes the GitHub release, with the current Android and Mac files carried forward, and waits for both mirrors. The packed files stay in `~/.sz-chat-adhoc/releases/BUILD`.
+
+The same by hand: use the existing offline P-256 release key matching `updates/release-public.pem` through the `RELEASE_KEY` path. It must be a private owner-only PEM file used on the signing machine. With the signing environment and iOS toolchain configured, run the following commands in the same shell.
 
 ~~~sh
-python3 -B ios/Friends/adhoc.py --access-file "$ACCESS"
+python3 -B ios/Friends/adhoc.py --access-file "$ACCESS" --push on --broadcast on
 IPA=ios/Friends/DerivedData/AdHoc/SZChat-adhoc.ipa
 STAGE=$(mktemp -d "$PRIVATE/release.XXXXXX")
 python3 -B updates/ios_adhoc.py pack --ipa "$IPA" --key "$RELEASE_KEY" \
@@ -153,7 +155,7 @@ The public JSON contains the signed bundle, platform, version, build, size, SHA-
 
 ### Serving the installer
 
-Use the same two HTTPS origins as the public mirrors. Provision the access file and package decryption key privately on each mirror with owner-only permissions. The mirror account must be able to read them. Keep the release signing key exclusively on the signing Mac. Set `MIRROR_ROOT` to the directory mapped to `/sz-chat/` and `ORIGIN` to that mirror's HTTPS origin without a trailing slash. Run the pull on a timer under the unprivileged mirror account. Use a dedicated primary group shared with the web server. The feed creates directories with mode 0710 and files with mode 0640. Supply a writable staging directory outside the web root on the same filesystem through `--staging` if the root's parent is unsuitable. Keep the timer running even when GitHub is unreachable so expired installations are withdrawn.
+Use the same two HTTPS origins as the public mirrors. Provision the access file and package decryption key privately on each mirror with owner-only permissions. The mirror account must be able to read them. Keep the release signing key exclusively on the signing Mac. Set `MIRROR_ROOT` to the directory mapped to `/sz-chat/` and `ORIGIN` to that mirror's HTTPS origin without a trailing slash. Run the pull on a timer under the unprivileged mirror account. Use a dedicated primary group shared with the web server. The feed creates directories with mode 0710 and files with mode 0640. Supply a writable staging directory outside the web root on the same filesystem through `--staging` if the root's parent is unsuitable. Keep the timer running even when GitHub is unreachable so expired installations are withdrawn. The owner’s script `~/FriendsKeys/deploy-ios-adhoc.sh` sets all of this up on both mirrors, checks it and puts the old web configuration back if anything fails. `--dry-run` only shows the change.
 
 ~~~sh
 python3 -B updates/ios_adhoc.py pull --root "$MIRROR_ROOT" --origin "$ORIGIN" \
@@ -180,7 +182,7 @@ python3 -B updates/ios_adhoc.py invite --stage "$STAGE" --access-file "$ACCESS" 
   --encryption-key "$ENC" --output "$PRIVATE/invite-$(basename "$STAGE").txt"
 ~~~
 
-Share one of the two private links with a registered tester. Open it in Safari, tap **Install on iPhone** and confirm the system prompt. The other link works if one mirror is unreachable. For subsequent updates, open **Settings → App updates → Update now** in the ad hoc app. It checks which private installer is available and opens its HTTPS page. A new build replaces the old one through iOS. Do not delete the existing app. For an existing development install, the distribution team and application identifier must be compatible. Back up important data before changing distribution channels.
+Share one of the two private links with a registered tester. Open it in Safari, tap **Install on iPhone** and confirm the system prompt. The other link works if one mirror is unreachable. For subsequent updates, open **Settings → App updates → Update now** in the ad hoc app. It checks which private installer is available and opens its HTTPS page. A new build replaces the old one through iOS. Do not delete the existing app. An existing development install from the same team has the same application identifier and is replaced in the same way.
 
 SZ Chat verifies the signed catalog locally, then checks the build and expiry. The mirror verifies both the signed catalog and the decrypted package digest. iOS handles the actual package download, verifies its Apple signature and provisioning, and controls installation. The app does not read back the bytes downloaded by the iOS installer. Keep the HTTPS servers trusted. Check the installed version from Settings after installation.
 

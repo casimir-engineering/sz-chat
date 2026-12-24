@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What an assistant reads first: what SZ Chat is for, and how its functions work together. The library reads
+     the instructions as plain text, so they cannot be a string resource. -->
+<AppFunctionAppMetadata xmlns:appfn="http://schemas.android.com/apk/res-auto"
+    appfn:instructions="SZ Chat is a private messenger for talking with friends and groups. It can find chats, send text messages, read the latest messages of a chat, open a chat and prepare a voice call. A chat ID comes from findChats and works in every other function. If a name matches several chats, their names tell them apart. The user turns these functions on in SZ Chat under Settings, Phone assistant, and reading messages separately. They need an unlocked phone."
+    appfn:displayDescription="@string/assistant_description" />

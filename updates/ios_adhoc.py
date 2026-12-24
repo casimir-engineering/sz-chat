@@ -149,7 +149,7 @@ def profile(path, work):
 
 def signed_bundle(bundle, work):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
-        "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.4] exists",
+        "=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.4] exists",
         bundle)
     ent = plistlib.loads(run("/usr/bin/codesign", "-d", "--extract-certificates=" + str(work / "leaf"),
                              "--entitlements", "-", "--xml", bundle))

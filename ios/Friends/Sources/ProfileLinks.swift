@@ -8,7 +8,7 @@ struct ProfileLinks: View {
     var body: some View {
         let downloads = core.profile.object("links").rows("downloads")
         if !downloads.isEmpty {
-            Section("Download links") {
+            Section(words:"Download links") {
                 ForEach(downloads.indices, id: \.self) { i in
                     let link = downloads[i]
                     HStack {
@@ -20,7 +20,7 @@ struct ProfileLinks: View {
                         }
                         Spacer()
                         if link.object("revoke").text("action") == "revoke_link" {
-                            Button("Revoke", role: .destructive) {
+                            Button(words:"Revoke", role: .destructive) {
                                 owner = core.profile.object("id").text("friends_id")
                                 pending = link.text("link_id").nonempty
                             }.buttonStyle(.borderless)
@@ -30,15 +30,15 @@ struct ProfileLinks: View {
             }
             .alert("Revoke download link?", isPresented: Binding(
                 get: { pending != nil }, set: { if !$0 { pending = nil } }
-            )) {
+            ), presenting: pending) { id in
                 Button("Revoke", role: .destructive) {
-                    guard core.ready, let id = pending, !owner.isEmpty,
+                    guard core.ready, !owner.isEmpty,
                           owner == core.profile.object("id").text("friends_id"),
                           core.profile.object("links").rows("downloads").contains(where: { $0.text("link_id") == id }) else { return }
                     core.call("revoke_link", ["link_id": id])
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("People with this link will no longer be able to download the file.") }
+            } message: { _ in Text("People with this link will no longer be able to download the file.") }
         }
     }
 }

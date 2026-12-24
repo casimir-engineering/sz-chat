@@ -10,6 +10,55 @@ extension Friends {
         apps = []
         linking = false
         appLaunch = nil
+        connectionsRefresh?.cancel()
+        connectionsRequest = UUID()
+        connections = []
+        connectionsLoaded = false
+        pluginsRevision = nil
+    }
+
+    /// Folders keep the chats of an unlinked app without showing them.
+    func shows(_ id: String) -> Bool {
+        !LinkedChat.isRef(id) || linkedApps.contains { LinkedChat.inApp(id,$0.id) }
+    }
+
+    var openConnections: [AppConnection] {
+        connections.filter { $0.pending || ($0.ended && !dismissedConnections.contains($0.source)) }
+    }
+
+    func connect(_ code: AppCode, failure: @escaping () -> Void) {
+        call("plugin_connect",code.fields,showResultMessage:false,failure:{ _ in failure() }) { _ in
+            self.dismissedConnections.remove(code.source)
+            self.connections = self.connections.filter { !$0.pending && $0.source != code.source } + [AppConnection(code)]
+            self.refreshConnections()
+        }
+    }
+
+    private func connectionsReady() {
+        guard !connectionsLoaded else { return }
+        connectionsLoaded = true
+        PrivateNotifications.shared.deliver()
+    }
+
+    func refreshConnections() {
+        connectionsRefresh?.cancel()
+        guard ready, supportsLinkedChats else { return }
+        let token = UUID()
+        connectionsRequest = token
+        call("plugin_connections",[:],showResultMessage:false,failure:{ _ in
+            if self.connectionsRequest == token { self.connectionsReady() }
+        }) { reply in
+            guard self.connectionsRequest == token else { return }
+            let waiting = Set(self.connections.filter(\.pending).map(\.source))
+            let next = reply.rows("connections").compactMap(AppConnection.init)
+            if self.connections != next { self.connections = next }
+            self.connectionsReady()
+            if next.contains(where:{ $0.status == .connected && waiting.contains($0.source) }) { self.refreshApps(now:true) }
+            guard next.contains(where:\.pending), UIApplication.shared.applicationState == .active else { return }
+            let refresh = DispatchWorkItem { [weak self] in self?.refreshConnections() }
+            self.connectionsRefresh = refresh
+            DispatchQueue.main.asyncAfter(deadline:.now() + .seconds(self.pluginsRevision == nil ? 2 : 15),execute:refresh)
+        }
     }
 
     func refreshApps(now: Bool = false) {
@@ -37,6 +86,7 @@ extension Friends {
         func failed() {
             guard appsRequest == token else { return }
             linking = false
+            pluginsRevision = nil
             if app == nil { appsFailed = true }
             if app != nil { notice = "Couldn’t update this app. Check Chat folders." }
         }
@@ -47,13 +97,15 @@ extension Friends {
             self.appsLoaded = true
             self.appsFailed = false
             self.appRevision &+= 1
+            self.refreshConnections()
             PrivateNotifications.shared.deliver()
         }
     }
 
-    func carrierName(_ app: LinkedApp) -> String {
-        let peer = list.rows("rows").first { $0.text("conversation_id") == app.peer }
-        return peer?.text("title").nonempty ?? app.peer
+    /// The friend who shares the app, if that isn’t the app itself.
+    func carrierName(_ app: LinkedApp) -> String? {
+        let name = list.rows("rows").first { $0.text("conversation_id") == app.peer }?.text("title").nonempty
+        return name == app.name ? nil : name
     }
 }
 
@@ -62,20 +114,22 @@ struct PluginSettings: View {
     @State private var pending: LinkedApp?
 
     var body: some View {
-        Section("Linked apps") {
+        Section(words:"Linked apps") {
             if core.appsFailed {
-                Button("Reload apps") { core.refreshApps(now:true) }
+                Button(words:"Reload apps") { core.refreshApps(now:true) }
             } else if core.apps.isEmpty {
-                Text("Apps appear here when a friend shares an app conversation.").foregroundStyle(.secondary)
+                Text(core.supportsLinkedChats ? "To add an app, scan the QR code it shows." :
+                        "Apps appear here when a friend shares an app conversation.").foregroundStyle(.secondary)
             }
             ForEach(core.apps) { app in
                 Button { pending = app } label: {
                     HStack(spacing:12) {
-                        Image(systemName:"square.stack.fill").foregroundStyle(.tint)
+                        AppIcon(name:app.name,size:32,icon:app.icon)
                         VStack(alignment:.leading,spacing:3) {
                             Text(verbatim:app.name).foregroundStyle(.primary)
-                            Text(verbatim:app.source).font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim:"From " + core.carrierName(app)).font(.subheadline).foregroundStyle(.secondary)
+                            if let friend = core.carrierName(app) {
+                                Text(verbatim:"From " + friend).font(.subheadline).foregroundStyle(.secondary)
+                            }
                         }
                         Spacer()
                         Text(app.linked ? "Unlink" : "Link").font(.subheadline.weight(.semibold))
@@ -86,25 +140,69 @@ struct PluginSettings: View {
         }.disabled(core.linking)
             .alert(pending?.linked == true ? "Unlink app?" : "Link app?",
                    isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),presenting:pending) { app in
-                Button(app.linked ? "Unlink" : "Link") { core.syncApps(app) }
+                Button(app.linked ? "Unlink" : "Link",role:app.linked ? .destructive : nil) { core.syncApps(app) }
                 Button("Cancel",role:.cancel) {}
             } message: { app in
-                let detail = app.linked ? "Keep app data and show the original chat again." :
-                    "Show these conversations in a separate folder and hide the original chat."
-                Text(verbatim:"\(app.name) · \(app.source)\nFrom \(core.carrierName(app))\n\n\(detail)")
+                let detail = app.linked ? "Its conversations disappear from SZ Chat on this device. Link it again to bring them back." :
+                    "Its conversations will appear in SZ Chat, in their own tab."
+                Text(verbatim:app.linked ? detail : core.carrierName(app).map { "\(detail)\nFrom \($0)" } ?? detail)
             }
+    }
+}
+
+/// The icon an app brings itself, or its first letter.
+struct AppIcon: View {
+    let name: String
+    let size: CGFloat
+    var icon = ""
+
+    var body: some View {
+        ZStack {
+            if let image = ChatPictures.image(icon) {
+                Image(uiImage:image).resizable().scaledToFill()
+            } else {
+                Circle().fill(Color.accentColor)
+                Text(verbatim:String(name.prefix(1)).uppercased())
+                    .font(.system(size:size * 0.5,weight:.semibold)).foregroundStyle(.white)
+            }
+        }.frame(width:size,height:size).clipShape(Circle()).accessibilityHidden(true)
+    }
+}
+
+/// Apps being connected, and those that need a new code.
+struct ConnectionRows: View {
+    @EnvironmentObject var core: Friends
+    var body: some View {
+        ForEach(core.openConnections) { item in
+            HStack(spacing:12) {
+                AppIcon(name:item.name,size:52)
+                VStack(alignment:.leading,spacing:4) {
+                    Text(verbatim:item.name).font(.headline).lineLimit(1)
+                    Text(item.ended ? "Not connected. Show a new code and scan it." :
+                            item.status == .requested ? "Connecting… Keep its code on screen." : "Connecting…")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if item.ended {
+                    Button { core.dismissedConnections.insert(item.source) } label: {
+                        Image(systemName:"xmark").shown().foregroundStyle(.secondary).frame(width:44,height:44)
+                    }.buttonStyle(.borderless).accessibilityLabel("Remove \(item.name)")
+                } else { ProgressView() }
+            }.listRowBackground(Color.clear)
+        }
     }
 }
 
 struct UnreadBadge: View {
     let count: Int
+    var quiet = false
     var body: some View {
         if count > 0 {
-            Text(count > 999 ? "999+" : String(count))
+            Text(count > 999 ? "999+" : String(count)).shown()
                 .font(.caption.bold().monospacedDigit()).fixedSize()
                 .foregroundStyle(.white).padding(.horizontal,6)
                 .frame(minWidth:21,minHeight:21)
-                .background(.tint,in:Capsule())
+                .background(quiet ? AnyShapeStyle(Color.gray) : AnyShapeStyle(.tint),in:Capsule())
                 .accessibilityLabel("\(count) unread")
         }
     }
@@ -113,30 +211,13 @@ struct UnreadBadge: View {
 struct AppDirectoryRows: View {
     @EnvironmentObject var core: Friends
     let query: String
-    let choose: (String) -> Void
     @Binding var manage: Bool
 
     var body: some View {
         if core.appsFailed {
-            Button("Reload apps and chats") { core.refreshApps(now:true) }
+            Button(words:"Reload apps and chats") { core.refreshApps(now:true) }
         } else if query.isEmpty && core.apps.contains(where:{ !$0.linked }) {
-            Button { manage = true } label: { Label("Apps available to link",systemImage:"square.stack.3d.up") }
-        }
-        ForEach(core.linkedApps.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { app in
-            Button { choose(app.id) } label: {
-                HStack(spacing:12) {
-                    Image(systemName:"folder.fill").font(.title2).foregroundStyle(.white)
-                        .frame(width:52,height:52).background(Color.accentColor.gradient,in:Circle())
-                    VStack(alignment:.leading,spacing:4) {
-                        Text(verbatim:app.name).font(.headline).lineLimit(1)
-                        Text(verbatim:"\(app.count) \(app.count == 1 ? "chat" : "chats") · \(core.carrierName(app))")
-                            .foregroundStyle(.secondary).font(.subheadline).lineLimit(1)
-                    }
-                    Spacer()
-                    UnreadBadge(count:app.unread)
-                    Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            Button { manage = true } label: { Label("Apps available to link",systemImage:"square.stack.3d.up").shown() }
         }
     }
 }

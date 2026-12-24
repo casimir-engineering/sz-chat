@@ -1,0 +1,250 @@
+//! What newer apps say besides text: the fields that go with an event or a conversation record, and the records of
+//! members, reactions, requests, media and actions.
+use super::*;
+
+/// Fields and kinds that an earlier version read past.
+pub(super) const NEWER: &[&str] = &[
+    "\"sender_id\":",
+    "\"media\":",
+    "\"quote\":",
+    "\"mentions\":",
+    "\"notice\":true",
+    "\"features\":",
+    "\"picture\":",
+    "\"kind\":\"members\"",
+    "\"kind\":\"reactions\"",
+    "\"kind\":\"app\"",
+    "\"kind\":\"request\"",
+    "\"kind\":\"media\"",
+    "\"kind\":\"action\"",
+    "\"kind\":\"hello\"",
+];
+const FEATURES: [&str; 9] = ["photo", "file", "voice", "quote", "mention", "react", "recall", "edit", "read"];
+/// Base64 of 12 KiB, and of 16 KiB.
+const PREVIEW: usize = 16_400;
+const ICON: usize = 21_900;
+
+pub(super) fn picture_id(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+fn time(v: &Value, key: &str) -> Option<i64> {
+    v[key].as_i64().filter(|t| *t > 0 && *t <= now() + 300_000)
+}
+fn line(v: &Value, key: &str, most: usize) -> Option<String> {
+    v[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+        s.chars()
+            .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c })
+            .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            .take(most)
+            .collect()
+    })
+}
+
+fn media(v: &Value) -> Option<Value> {
+    let kind = v["kind"].as_str().filter(|k| ["photo", "video", "voice", "file"].contains(k))?;
+    let name = line(v, "name", 200)?.replace(['/', '\\'], "_");
+    let mut out = json!({"id":picture_id(&v["id"])?,"kind":kind,"name":name,"size":v["size"].as_u64().unwrap_or(0)});
+    for key in ["width", "height", "duration_ms"] {
+        if let Some(n) = v[key].as_u64().filter(|n| *n > 0) {
+            out[key] = json!(n);
+        }
+    }
+    if let Some(mime) = line(v, "mime", 100) {
+        out["mime"] = json!(mime);
+    }
+    if let Some(data) = v["preview"].as_str().filter(|d| !d.is_empty() && d.len() <= PREVIEW) {
+        out["preview"] = json!(data);
+    } else if v["has_preview"] == true || v["preview"].is_string() {
+        out["has_preview"] = json!(true);
+    }
+    if v["caption"] == false {
+        out["caption"] = json!(false);
+    }
+    Some(out)
+}
+
+/// The checked fields of an event, a reply or a conversation record, as JSON; empty when there are none.
+pub(super) fn extra(v: &Value, kind: i32) -> String {
+    let mut out = json!({});
+    if kind == RECORD {
+        if let Some(all) = v["features"].as_array() {
+            let known: Vec<&str> = FEATURES.into_iter().filter(|f| all.iter().any(|x| x == f)).collect();
+            out["features"] = json!(known);
+        }
+        if let Some(id) = picture_id(&v["picture"]) {
+            out["picture"] = json!(id);
+        }
+        if let Some(n) = v["member_count"].as_u64() {
+            out["member_count"] = json!(n);
+        }
+    }
+    if matches!(kind, EVENT | REPLY) {
+        if let Ok(id) = ident(v, "sender_id") {
+            out["sender_id"] = json!(id);
+        }
+        if let Some(media) = media(&v["media"]) {
+            out["media"] = media;
+        }
+        if v["quote"].is_object() {
+            let quote = &v["quote"];
+            out["quote"] = json!({"event_id":ident(quote,"event_id").unwrap_or(""),
+                "sender":line(quote,"sender",120).unwrap_or_default(),"text":line(quote,"text",240).unwrap_or_default()});
+        }
+        if let Some(all) = v["mentions"].as_array() {
+            let known: Vec<Value> = all
+                .iter()
+                .take(50)
+                .filter_map(|m| Some(json!({"id":ident(m,"id").ok()?,"name":line(m,"name",120)?})))
+                .collect();
+            out["mentions"] = json!(known);
+        }
+        for key in ["mentions_me", "notice", "edited", "recalled", "history"] {
+            if v[key] == true {
+                out[key] = json!(true);
+            }
+        }
+    }
+    if out.as_object().is_some_and(|o| o.is_empty()) {
+        String::new()
+    } else {
+        out.to_string()
+    }
+}
+
+/// Takes a record that is no message. False: a message, or a result of one.
+pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Value) -> Result<bool> {
+    let kind = v["kind"].as_str().unwrap_or("");
+    let Ok(source) = ident(v, "source") else { return Ok(false) };
+    let app = app_id(peer, source);
+    if kind == "result" {
+        let status = v["status"].as_str().unwrap_or("");
+        return match token(v, "reply_id") {
+            Ok(reply) if ["failed", "submitted", "expired", "sent", "gone"].contains(&status) => {
+                settle(c, &app, &reply, status, outgoing)
+            }
+            _ => Ok(false),
+        };
+    }
+    if !["members", "reactions", "app", "request", "media", "action", "hello"].contains(&kind) {
+        return Ok(false);
+    }
+    c.execute(
+        "INSERT OR IGNORE INTO szp_apps(app,peer,source,name) VALUES(?1,?2,?3,?4)",
+        params![app, peer, source, line(v, "app_name", 80).unwrap_or_else(|| source.to_owned())],
+    )
+    .map_err(internal)?;
+    let thread = ident(v, "thread_id").unwrap_or("");
+    let event = ident(v, "event_id").unwrap_or("");
+    let ts = time(v, "timestamp_ms");
+    match kind {
+        "hello" if !outgoing => {
+            let level = v["level"].as_i64().unwrap_or(1).clamp(1, 1000);
+            c.execute("UPDATE szp_apps SET level=max(level,?2) WHERE app=?1 AND level<?2", params![app, level])
+                .map_err(internal)?;
+        }
+        "members" if !outgoing && !thread.is_empty() => {
+            let Some(ts) = ts else { return Ok(true) };
+            for m in v["members"].as_array().into_iter().flatten().take(200) {
+                let (Ok(id), Some(name)) = (ident(m, "id"), line(m, "name", 120)) else { continue };
+                c.execute(
+                    "INSERT INTO szp_members(app,thread,member,name,picture,me,gone,ts) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                    ON CONFLICT DO UPDATE SET name=excluded.name,picture=excluded.picture,me=excluded.me,
+                    gone=excluded.gone,ts=excluded.ts WHERE excluded.ts>=ts",
+                    params![app, thread, id, name, picture_id(&m["picture"]).unwrap_or(""), m["me"] == true, m["left"] == true, ts],
+                )
+                .map_err(internal)?;
+            }
+        }
+        "reactions" if !outgoing && !thread.is_empty() && !event.is_empty() => {
+            let Some(rev) = time(v, "rev") else { return Ok(true) };
+            let all: Vec<Value> = v["reactions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(50)
+                .filter_map(|r| {
+                    let count = r["count"].as_u64().filter(|n| *n > 0)?;
+                    Some(json!({"emoji":line(r,"emoji",32)?,"count":count,"mine":r["me"]==true}))
+                })
+                .collect();
+            c.execute(
+                "INSERT INTO szp_reactions(app,thread,event,rev,data) VALUES(?1,?2,?3,?4,?5)
+                ON CONFLICT DO UPDATE SET rev=excluded.rev,data=excluded.data WHERE excluded.rev>rev",
+                params![app, thread, event, rev, json!(all).to_string()],
+            )
+            .map_err(internal)?;
+        }
+        "app" if !outgoing => {
+            let icon = v["icon"].as_str().filter(|d| !d.is_empty() && d.len() <= ICON);
+            if let (Some(icon), Some(ts)) = (icon, ts) {
+                c.execute("UPDATE szp_apps SET icon=?2,icon_ts=?3 WHERE app=?1 AND icon_ts<?3", params![app, icon, ts])
+                    .map_err(internal)?;
+            }
+        }
+        "request" if !outgoing && !event.is_empty() => {
+            let state = v["state"].as_str().filter(|s| ["waiting", "accepted", "declined", "expired"].contains(s));
+            let (Some(state), Some(rev), Some(ts), Some(name)) = (state, time(v, "rev"), ts, line(v, "name", 120)) else {
+                return Ok(true);
+            };
+            let text: String = v["text"].as_str().unwrap_or("").trim().chars().take(500).collect();
+            c.execute(
+                "INSERT INTO szp_requests(app,event,name,picture,body,state,declines,thread,rev,ts)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT DO UPDATE SET name=excluded.name,
+                picture=excluded.picture,body=excluded.body,state=excluded.state,declines=excluded.declines,
+                thread=excluded.thread,rev=excluded.rev,ts=excluded.ts,
+                said=said AND state=excluded.state WHERE excluded.rev>rev",
+                params![app, event, name, picture_id(&v["picture"]).unwrap_or(""), text, state, v["can_decline"] == true, thread, rev, ts],
+            )
+            .map_err(internal)?;
+        }
+        "action" => {
+            let action = v["action"].as_str().unwrap_or("");
+            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch"].contains(&action);
+            let (true, Ok(reply), Some(ts)) = (known, token(v, "reply_id"), ts) else { return Ok(true) };
+            let mut data = json!({});
+            for key in ["emoji", "on", "text", "target_reply_id", "media_id", "part"] {
+                if !v[key].is_null() {
+                    data[key] = v[key].clone();
+                }
+            }
+            c.execute(
+                "INSERT OR IGNORE INTO szp_actions(app,reply,seq,outgoing,thread,event,action,data,ts)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![app, reply, seq, outgoing, thread, event, action, data.to_string(), ts],
+            )
+            .map_err(internal)?;
+        }
+        "media" => {
+            let part = v["part"].as_str().filter(|p| ["original", "preview"].contains(p));
+            let (Some(id), Some(part), Some(transfer), Ok(reply)) =
+                (picture_id(&v["media_id"]), part, picture_id(&v["transfer"]), token(v, "reply_id"))
+            else {
+                return Ok(true);
+            };
+            c.execute(
+                "INSERT INTO szp_media(app,media,part,state,reply,transfer,ts) VALUES(?1,?2,?3,'',?4,?5,?6)
+                ON CONFLICT DO UPDATE SET reply=excluded.reply,transfer=excluded.transfer,ts=excluded.ts
+                WHERE state<>'done'",
+                params![app, id, part, reply, transfer, ts.unwrap_or_else(now)],
+            )
+            .map_err(internal)?;
+            settle(c, &app, &reply, "sent", outgoing)?;
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+/// The answer to an action. False: no action has this ID.
+fn settle(c: &Connection, app: &str, reply: &str, status: &str, outgoing: bool) -> Result<bool> {
+    let known = exists(c, "SELECT 1 FROM szp_actions WHERE app=?1 AND reply=?2 AND outgoing<>?3", params![app, reply, outgoing])?;
+    if known {
+        c.execute("UPDATE szp_actions SET result=?3 WHERE app=?1 AND reply=?2 AND result<>?3", params![app, reply, status])
+            .map_err(internal)?;
+        if matches!(status, "gone" | "failed" | "expired") {
+            c.execute("UPDATE szp_media SET state=?3 WHERE app=?1 AND reply=?2 AND state='wanted'", params![app, reply, status])
+                .map_err(internal)?;
+        }
+    }
+    Ok(known)
+}

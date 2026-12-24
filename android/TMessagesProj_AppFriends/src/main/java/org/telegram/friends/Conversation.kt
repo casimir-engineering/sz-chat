@@ -17,7 +17,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -43,7 +42,9 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     }
     var pending by remember(id, ownerId, ready) { mutableStateOf<PendingAction?>(null) }
     var advancedItem by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
-    var forward by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
+    var forward by remember(id, ownerId, ready) { mutableStateOf<Forwarded?>(null) }
+    var editing by remember(id, ownerId, ready) { mutableStateOf<JSONObject?>(null) }
+    var deleting by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var sent by remember { mutableIntStateOf(0) }
     LaunchedEffect(notice) {
@@ -82,6 +83,27 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     val route = header?.optJSONObject("route")
     val request = data?.optJSONObject("request")
     val composer = data?.optJSONObject("composer")
+    // A chat of a linked app says what can be done in it. The person's own chats can do everything.
+    val linked = isAppRef(id)
+    val features = remember(data, linked) { if (linked) data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() else null }
+    fun can(feature: String) = features == null || feature in features
+    fun run(kind: String, fields: JSONObject, failure: String) {
+        scope.launch {
+            try { FriendsHost.call(kind, fields.put("conversation_id", id)) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { error = failure }
+        }
+    }
+    editing?.let { item ->
+        EditMessage(copyText(item), composer?.optInt("max_text_bytes", 32768) ?: 32768, { editing = null }) { text ->
+            FriendsHost.call("edit_message", JSONObject().put("conversation_id", id).put("item_id", item.string("item_id")).put("text", text))
+        }
+    }
+    deleting?.let { item ->
+        DeleteHere({ deleting = null }) {
+            run("delete_message_here", JSONObject().put("item_id", item), "Couldn’t delete this message. Try again.")
+        }
+    }
     pending?.let { operation ->
         ActionConfirmation(operation, { pending = null }) {
             if (pending == operation) {
@@ -89,7 +111,9 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                 scope.launch {
                     try {
                         check(operation.stillOffered(snapshot)) { "This action is no longer available." }
-                        FriendsHost.call(operation.command.name, operation.command.arguments())
+                        FriendsHost.call(operation.command.name, operation.command.arguments().apply {
+                            if (operation.command.name == "recall_message") put("conversation_id", id)
+                        })
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -123,12 +147,14 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     Column(Modifier.fillMaxSize()) {
         SearchHeader(search) {
             Header(header?.string("title") ?: "Chat",
-                data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() },
+                display?.optInt("member_count")?.takeIf { linked && it > 0 && display.optBoolean("group") }?.let(::peopleLabel)
+                    ?: data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() },
                 home, connection(route, firstRow?.optJSONObject("found")),
                 onTitleClick = if (ready && header != null) ({ more(request) }) else null) {
                 if (ready && request == null) TelegramButton(R.drawable.msg_search, "Search messages",
                     enabled = draft.value.pending.isEmpty()) { search.edit("") }
                 if (ready) DirectCallButton(firstRow)
+                if (linked && can("members") && data?.optBoolean("group") == true) TelegramButton(R.drawable.msg_groups, "Group members") { more(null) }
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
@@ -146,14 +172,26 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                         contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { item ->
                             MessageBubble(
-                                item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true,
+                                item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
-                                onInfo = if (data != null) messageInfoAction(HistoryScope(direct = id), item) else null,
-                                onReply = { draft.value = draft.value.replyingTo(it) },
+                                onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
+                                onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id").takeIf { linked }) },
                                 onForward = { forward = it },
+                                onQuote = { anchor = it },
+                                onReact = if (!linked || !can("react") || data == null) null else { emoji ->
+                                    run("react", JSONObject().put("item_id", item.string("item_id")).put("emoji", emoji), "Couldn’t react. Try again.")
+                                },
+                                onDelete = if (!linked || data == null) null else ({ deleting = item.string("item_id") }),
                                 onAction = { action ->
                                     val command = messageCommand(item, action)
                                     when {
+                                        action.string("action") == "edit_message" -> editing = item
+                                        // Only fetches what the person tapped.
+                                        linked && command?.name == "accept_offer" -> scope.launch {
+                                            try { FriendsHost.call(command.name, command.arguments()) }
+                                            catch (cancel: CancellationException) { throw cancel }
+                                            catch (_: Exception) { error = "Couldn’t download this. Try again." }
+                                        }
                                         command != null && needsConfirmation(action) ->
                                             pending = PendingAction(item.string("item_id"), command)
                                         action.string("action") in setOf("open", "open_file") ->
@@ -173,17 +211,9 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                             }) { Text("Show earlier messages") }
                         }
                     }
-                    if (away || display.optBoolean("has_later")) SmallFloatingActionButton(
-                        onClick = {
-                            if (display.optBoolean("has_later")) anchor = null
-                            scope.launch { list.animateScrollToItem(0) }
-                        },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
-                        shape = androidx.compose.foundation.shape.CircleShape,
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ) {
-                        Icon(painterResource(R.drawable.msg_arrow_back), "Newest messages",
-                            Modifier.size(24.dp).rotate(-90f), tint = MaterialTheme.colorScheme.primary)
+                    if (away || display.optBoolean("has_later")) NewestMessages {
+                        if (display.optBoolean("has_later")) anchor = null
+                        scope.launch { list.animateScrollToItem(0) }
                     }
                 }
             }
@@ -197,12 +227,26 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
         else if (composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
             anchor = null
             sent++
-        }) { error = it }
+        }, features = features) { error = it }
     }
 }
 
 @Composable
-internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit, group: GroupSession? = null, report: (String?) -> Unit) {
+internal fun BoxScope.NewestMessages(show: () -> Unit) {
+    SmallFloatingActionButton(
+        onClick = show,
+        modifier = Modifier.align(Alignment.BottomEnd).keepClear().padding(8.dp),
+        shape = androidx.compose.foundation.shape.CircleShape,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Icon(painterResource(R.drawable.msg_arrow_back), "Newest messages",
+            Modifier.size(24.dp).rotate(-90f), tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit, group: GroupSession? = null,
+                      features: Set<String>? = null, report: (String?) -> Unit) {
     var draft by draftState
     var picking by remember(id) { mutableStateOf(false) }
     var sending by remember(id) { mutableStateOf(false) }
@@ -214,6 +258,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     val bytes = remember(draft.text) { draft.text.toByteArray().size }
     val overLimit = bytes > state.optInt("max_text_bytes", 32768)
     var editor by remember { mutableStateOf<EditText?>(null) }
+    val attaches = features == null || "photo" in features || "file" in features
     LaunchedEffect(draft.reply?.quote) {
         if (draft.reply != null) {
             editor?.let { field ->
@@ -283,6 +328,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
     }
+    if (features != null && "mention" in features) MentionChoices(id, draft.body) { draft = draft.withBody(it) }
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
     if (draft.files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp)) {
         draft.files.forEach { file ->
@@ -290,8 +336,8 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
                 label = { Text(file.name + "  ×") })
         }
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (group != null) Spacer(Modifier.width(12.dp)) else TelegramButton(R.drawable.input_attach, "Attach files", colors.onSurfaceVariant,
+    Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (group != null || !attaches) Spacer(Modifier.width(12.dp)) else TelegramButton(R.drawable.input_attach, "Attach files", colors.onSurfaceVariant,
             enabled && !picking) {
             if (!picking) {
                 picking = true
@@ -299,7 +345,8 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
                 scope.launch {
                     try {
                         val files = attachments()
-                        if (draft.files.size + files.size > 20) report("Attach up to 20 files at once.")
+                        if (features != null && "file" !in features && files.any { !isPicture(it) }) report("Only photos can be sent here.")
+                        else if (draft.files.size + files.size > 20) report("Attach up to 20 files at once.")
                         else if (files.isNotEmpty()) draft = draft.withFiles(draft.files + files)
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { failure(e) }
@@ -308,10 +355,35 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
         MessageEditor(draftState, state.string("placeholder"), enabled) { editor = it }
-        if (draft.empty && group == null) VoiceRecorder(enabled && !picking && !sending && !paused,
+        if (draft.empty && group == null && (features == null || "voice" in features)) VoiceRecorder(enabled && !picking && !sending && !paused,
             { file -> draft = draft.withFiles(listOf(file)) }, report)
         else TelegramButton(R.drawable.msg_send, state.string("send_label").ifBlank { "Send" },
             enabled = enabled && !picking && !paused && !overLimit && !draft.empty, sendOnRelease = true, onClick = ::submit)
+    }
+}
+
+private fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
+
+private val mention = Regex("""(?:^|\s)@([^\s@]{0,40})$""")
+
+/** The members whose name begins like what is written after @. */
+@Composable
+private fun MentionChoices(id: String, body: String, choose: (String) -> Unit) {
+    val typed = mention.find(body)?.groupValues?.get(1) ?: return
+    val members = remember(id) { ChatMembers(id) }
+    LaunchedEffect(members) { while (members.more && !members.failed) members.load() }
+    val matches = remember(members.people, typed) {
+        members.people.filter { !it.optBoolean("self") && it.string("name").contains(typed, ignoreCase = true) }.take(30)
+    }
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
+        items(matches, key = { it.string("id") }) { person ->
+            val name = person.string("name")
+            Row(Modifier.fillMaxWidth().clickable { choose(body.dropLast(typed.length) + name + " ") }
+                .padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                FriendsAvatar(person.optJSONObject("avatar") ?: remember(name) { initialsAvatar(name) }, 32.dp)
+                Text(name, Modifier.padding(start = 12.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
@@ -349,7 +421,7 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
         it.setHintTextColor(colors.onSurfaceVariant.toArgb())
         editor(it)
         if (it.text.toString() != draft.body) it.replaceBody(draft.body)
-    }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+    }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shown = { draft.body.isEmpty() && isLabel(placeholder) })
 }
 
 private fun EditText.replaceBody(value: String) {

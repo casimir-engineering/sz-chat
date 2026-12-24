@@ -1,0 +1,411 @@
+//! A linked app's conversations and friend requests, drawn by the same code as people's: the row, the conversation
+//! and the request card have the ordinary shapes, with what only these have added.
+
+use serde_json::{json, Map, Value};
+
+use super::avatar::Picture;
+use super::facts::{ItemFacts, ItemKind, PersonFacts, Relation, RouteKind, RouteMethod, SearchHitFacts};
+use super::SnapshotBuilder;
+
+/// [`ItemFacts::event_kind`] of a line about a conversation that says its own text ("Mei added Leo").
+pub const NOTICE: &str = "linked_notice";
+
+#[derive(Clone, Debug, Default)]
+pub struct LinkedApp {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LinkedChat {
+    /// What the ordinary calls name it by.
+    pub id: String,
+    pub app: LinkedApp,
+    pub title: String,
+    pub picture: Option<String>,
+    pub group: bool,
+    pub can_send: bool,
+    pub features: Vec<String>,
+    pub member_count: Option<i64>,
+    pub unread: i64,
+    pub muted: bool,
+    pub mentioned: bool,
+    /// The newest message's time in milliseconds, or 0.
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LinkedItem {
+    pub facts: ItemFacts,
+    pub sender: String,
+    pub sender_id: String,
+    pub sender_picture: Option<String>,
+    /// Fields the item has besides the ordinary ones.
+    pub more: Map<String, Value>,
+    /// Actions besides the ordinary ones: (name, label).
+    pub actions: Vec<(&'static str, String)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LinkedRequest {
+    pub id: String,
+    pub app: LinkedApp,
+    pub name: String,
+    pub picture: Option<String>,
+    pub text: String,
+    pub at: i64,
+    pub can_decline: bool,
+    pub busy: bool,
+    /// The action that failed: `accept` or `decline`.
+    pub failed: Option<&'static str>,
+    pub opened: Option<String>,
+}
+
+/// A message that a search found.
+#[derive(Clone, Debug)]
+pub struct LinkedHit {
+    pub chat: LinkedChat,
+    pub item_id: String,
+    pub sender: String,
+    pub text: String,
+    pub outgoing: bool,
+    pub at: i64,
+    /// The words looked for, in lower case.
+    pub words: Vec<String>,
+}
+
+/// Where `words` stand in `text`, as UTF-16 ranges.
+fn matches(text: &str, words: &[String]) -> Vec<(usize, usize)> {
+    let folded: Vec<(usize, char)> = text.char_indices().flat_map(|(at, c)| c.to_lowercase().map(move |l| (at, l))).collect();
+    let units = |end: usize| text[..end].encode_utf16().count();
+    let mut found = Vec::new();
+    for word in words {
+        let word: Vec<char> = word.chars().collect();
+        if word.is_empty() {
+            continue;
+        }
+        for (start, window) in folded.windows(word.len()).enumerate() {
+            if window.iter().map(|(_, c)| *c).eq(word.iter().copied()) {
+                let from = folded[start].0;
+                let to = folded.get(start + word.len()).map_or(text.len(), |(at, _)| *at);
+                found.push((units(from), units(to) - units(from)));
+            }
+        }
+    }
+    found
+}
+
+fn picture(path: &Option<String>) -> Picture {
+    path.clone().map_or(Picture::Placeholder, |path| Picture::Image { path })
+}
+
+fn person(id: &str, name: &str, path: &Option<String>, can_send: bool) -> PersonFacts {
+    PersonFacts {
+        conversation_id: id.to_owned(),
+        name: Some(name.to_owned()),
+        picture: picture(path),
+        relation: if can_send { Relation::Friend } else { Relation::Removed },
+        route_kind: RouteKind::None,
+        route_method: RouteMethod::None,
+        linked: true,
+        ..PersonFacts::default()
+    }
+}
+
+fn app(app: &LinkedApp) -> Value {
+    json!({"id": app.id, "name": app.name, "source": app.source, "icon": app.icon})
+}
+
+impl SnapshotBuilder {
+    /// The chat as a person, for the words that name one.
+    pub fn linked_person(chat: &LinkedChat) -> PersonFacts {
+        person(&chat.id, &chat.title, &chat.picture, chat.can_send)
+    }
+
+    pub fn linked_avatar(&self, path: &Option<String>, id: &str, name: &str) -> Value {
+        self.avatar_for_picture(&picture(path), id, name)
+    }
+
+    pub fn linked_recalled(&self, own: bool, first: &str) -> String {
+        match own {
+            true => self.strings.text("linked.recalled.out"),
+            false => self.strings.text_with("linked.recalled.in", &[("first", first)]),
+        }
+    }
+    pub fn linked_recall_label(&self) -> String {
+        self.strings.text("linked.recall")
+    }
+    pub fn linked_edit_label(&self) -> String {
+        self.strings.text("linked.edit")
+    }
+
+    /// What an item says in a line: its words without what it answers, or what kind of file it is.
+    pub fn linked_said(&self, item: &LinkedItem) -> String {
+        let text = item.facts.text.clone().unwrap_or_default();
+        if item.facts.kind == ItemKind::Transfer {
+            if let Some(caption) = item.more.get("caption").and_then(Value::as_str) {
+                return caption.to_owned();
+            }
+            return match item.more.get("media").and_then(Value::as_str) {
+                Some(kind @ ("photo" | "video" | "voice")) => self.strings.text(&format!("linked.said.{kind}")),
+                _ => item.facts.file_name.clone().unwrap_or_default(),
+            };
+        }
+        match item.more.contains_key("quote") {
+            true => text.split_once("\n\n").map_or(text.clone(), |(_, body)| body.to_owned()),
+            false => text,
+        }
+    }
+
+    pub fn linked_results(&self, hits: &[LinkedHit], more: bool, now: f64) -> Value {
+        let s = &self.strings;
+        let results: Vec<Value> = hits
+            .iter()
+            .map(|hit| {
+                let sender = if hit.outgoing {
+                    s.text("search.sender.you")
+                } else if hit.sender.is_empty() {
+                    hit.chat.title.clone()
+                } else {
+                    hit.sender.clone()
+                };
+                let facts = SearchHitFacts {
+                    conversation_id: hit.chat.id.clone(),
+                    item_id: hit.item_id.clone(),
+                    sent_at: hit.at as f64 / 1000.0,
+                    outgoing: hit.outgoing,
+                    text: hit.text.clone(),
+                    match_ranges: matches(&hit.text, &hit.words),
+                };
+                json!({
+                    "conversation_id": hit.chat.id,
+                    "message_id": hit.item_id,
+                    "conversation_title": hit.chat.title,
+                    "avatar": self.linked_avatar(&hit.chat.picture, &hit.chat.id, &hit.chat.title),
+                    "sender_label": sender,
+                    "time_label": s.time_label(facts.sent_at, now),
+                    "timestamp_ms": hit.at,
+                    "excerpt": self.excerpt(&facts),
+                    "app": app(&hit.chat.app),
+                })
+            })
+            .collect();
+        let empty = results.is_empty().then(|| s.text("search.empty"));
+        json!({"results": results, "more": more, "empty_label": empty})
+    }
+
+    pub fn linked_row(&self, chat: &LinkedChat, newest: Option<&LinkedItem>, now: f64) -> Value {
+        let s = &self.strings;
+        let from = match newest {
+            Some(item) if chat.group && !item.sender.is_empty() => {
+                person(&item.sender_id, &item.sender, &None, true)
+            }
+            _ => person(&chat.id, &chat.title, &chat.picture, true),
+        };
+        let notice = newest.filter(|item| item.facts.event_kind.as_deref() == Some(NOTICE));
+        let (subtitle, said) = match (notice.and_then(|item| item.facts.text.clone()), newest) {
+            (Some(text), _) => (text.clone(), text),
+            (None, Some(item)) => {
+                let facts = ItemFacts {
+                    kind: ItemKind::Message,
+                    text: Some(self.linked_said(item)),
+                    transfer_id: None,
+                    transfer_state: None,
+                    ..item.facts.clone()
+                };
+                let shown = self.preview(Some(&facts), &from, None);
+                (shown.visual, shown.spoken)
+            }
+            (None, None) => {
+                let shown = self.preview(None, &from, None);
+                (shown.visual, shown.spoken)
+            }
+        };
+        let time = if chat.at > 0 { json!(s.time_label(chat.at as f64 / 1000.0, now)) } else { Value::Null };
+        let mut spoken = vec![chat.title.clone(), said];
+        if chat.unread > 0 {
+            spoken.push(s.text("list.spoken.unread"));
+        }
+        let takes = chat.can_send && chat.features.iter().any(|f| f == "photo" || f == "file") && self.rows_take_files();
+        json!({
+            "conversation_id": chat.id,
+            "avatar": self.avatar_for_picture(&picture(&chat.picture), &chat.id, &chat.title),
+            "title": chat.title,
+            "subtitle": subtitle,
+            "time_label": time,
+            "timestamp_ms": chat.at,
+            "route": self.route_for_kind(RouteKind::None, RouteMethod::None),
+            "unread": chat.unread > 0,
+            "unread_count": chat.unread,
+            "waiting": Value::Null,
+            "blocked": false,
+            "id_confirmed": false,
+            "id_confirmed_label": Value::Null,
+            "style": "normal",
+            "drop_label": takes.then(|| s.text_with("list.drop", &[("first", &chat.title)])),
+            "drop_refusal": Value::Null,
+            "accessibility_label": spoken.join(", "),
+            "actions": [],
+            "group": chat.group,
+            "can_send": chat.can_send,
+            "muted": chat.muted,
+            "mentioned": chat.mentioned,
+            "app": app(&chat.app),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn linked_conversation(
+        &self,
+        chat: &LinkedChat,
+        items: &[LinkedItem],
+        has_earlier: bool,
+        has_later: bool,
+        highlight: Option<&str>,
+        waiting_elsewhere: i64,
+        now: f64,
+    ) -> Value {
+        let this = person(&chat.id, &chat.title, &chat.picture, chat.can_send);
+        let mut data = self.build_conversation(&this, &[], has_earlier, None, waiting_elsewhere, now);
+        let friend = person(&chat.id, &chat.title, &chat.picture, true);
+        let senders: Vec<PersonFacts> = items
+            .iter()
+            .map(|item| match chat.group && !item.sender.is_empty() {
+                true => person(&item.sender_id, &item.sender, &None, true),
+                false => friend.clone(),
+            })
+            .collect();
+        let index: std::collections::HashMap<&str, usize> =
+            items.iter().enumerate().map(|(i, item)| (item.facts.item_id.as_str(), i)).collect();
+        let from = |facts: &ItemFacts| index.get(facts.item_id.as_str()).map_or(&friend, |i| &senders[*i]);
+        let facts: Vec<ItemFacts> = items.iter().map(|item| item.facts.clone()).collect();
+        let mut rendered = self.items_from(&from, &facts, highlight, now);
+        for entry in &mut rendered {
+            let Some(item) = entry["item_id"].as_str().and_then(|id| index.get(id)).map(|i| &items[*i]) else {
+                continue;
+            };
+            if chat.group && !item.facts.outgoing && entry["kind"] != "event" && !item.sender.is_empty() {
+                entry["sender"] = json!(item.sender);
+                entry["sender_id"] = json!(item.sender_id);
+                entry["sender_avatar"] =
+                    self.avatar_for_picture(&picture(&item.sender_picture), &item.sender, &item.sender);
+            }
+            for (name, value) in &item.more {
+                entry[name.as_str()] = value.clone();
+            }
+            if let Some(actions) = entry["actions"].as_array_mut() {
+                actions.extend(
+                    item.actions.iter().map(|(name, label)| Value::Object(self.action(name, label.clone(), "link"))),
+                );
+            }
+        }
+        let shown = rendered.iter().any(|item| item["highlighted"] == true);
+        data["highlight_item_id"] = if shown { json!(highlight) } else { Value::Null };
+        data["items"] = Value::Array(rendered);
+        if has_later {
+            data["has_later"] = json!(true);
+        }
+        data["header"]["details_available"] = json!(false);
+        data["header"]["accessibility_label"] = json!(chat.title);
+        data["composer"]["note"] = Value::Null;
+        if !chat.features.iter().any(|f| f == "photo" || f == "file") {
+            data["composer"]["accepts_drops"] = json!(false);
+        }
+        data["group"] = json!(chat.group);
+        data["member_count"] = json!(chat.member_count);
+        data["muted"] = json!(chat.muted);
+        data["features"] = json!(chat.features);
+        data["app"] = app(&chat.app);
+        data
+    }
+
+    pub fn linked_request_row(&self, request: &LinkedRequest, now: f64) -> Value {
+        let s = &self.strings;
+        let subtitle = self.linked_request_subtitle(request);
+        let waiting = s.text("list.waiting");
+        json!({
+            "conversation_id": request.id,
+            "avatar": self.avatar_for_picture(&picture(&request.picture), &request.id, &request.name),
+            "title": request.name,
+            "subtitle": subtitle,
+            "time_label": s.time_label(request.at as f64 / 1000.0, now),
+            "timestamp_ms": request.at,
+            "route": self.route_for_kind(RouteKind::None, RouteMethod::None),
+            "unread": false,
+            "waiting": {"kind": "request", "label": waiting},
+            "request_direction": "incoming",
+            "unconfirmed_answer": false,
+            "blocked": false,
+            "id_confirmed": false,
+            "id_confirmed_label": Value::Null,
+            "style": "normal",
+            "drop_label": Value::Null,
+            "drop_refusal": Value::Null,
+            "accessibility_label": format!("{}, {subtitle}, {}", request.name, s.text("list.spoken.waiting")),
+            "actions": self.linked_request_actions(request),
+            "app": app(&request.app),
+        })
+    }
+
+    pub fn linked_request_subtitle(&self, request: &LinkedRequest) -> String {
+        self.strings.text_with("linked.request.subtitle", &[("app", &request.app.name)])
+    }
+
+    fn linked_request_actions(&self, request: &LinkedRequest) -> Vec<Value> {
+        let s = &self.strings;
+        if request.busy || request.opened.is_some() {
+            return Vec::new();
+        }
+        let mut actions = vec![Value::Object(self.action("accept_request", s.text("action.accept"), "primary"))];
+        if request.can_decline {
+            actions.push(Value::Object(self.action("decline_request", s.text("action.decline"), "secondary")));
+        }
+        actions
+    }
+
+    pub fn linked_request_view(&self, request: &LinkedRequest, waiting_elsewhere: i64, now: f64) -> Value {
+        let s = &self.strings;
+        let this = person(&request.id, &request.name, &request.picture, false);
+        let mut data = self.build_conversation(&this, &[], false, None, waiting_elsewhere, now);
+        let values = [("app", request.app.name.as_str()), ("first", request.name.as_str())];
+        let error = request.failed.map(|action| s.text_with(&format!("linked.request.failed.{action}"), &values));
+        data["header"]["details_available"] = json!(false);
+        data["header"]["subtitle"] = Value::Null;
+        data["composer"]["visible"] = json!(false);
+        data["composer"]["note"] = Value::Null;
+        data["app"] = app(&request.app);
+        data["open_conversation_id"] = json!(request.opened);
+        data["request"] = json!({
+            "direction": "incoming",
+            "avatar": self.avatar_for_picture(&picture(&request.picture), &request.id, &request.name),
+            "title": request.name,
+            "subtitle": self.linked_request_subtitle(request),
+            "text": request.text,
+            "code_prompt": Value::Null,
+            "comparison_code": Value::Null,
+            "comparison_code_accessibility_label": Value::Null,
+            "actions": self.linked_request_actions(request),
+            "busy": request.busy,
+            "error": error,
+            "footnote": s.text_with("linked.request.footnote", &values),
+        });
+        data
+    }
+
+    /// Ordinary rows, newest first, with a linked app's among them by time. Neither list's own order changes.
+    pub fn with_linked_rows(&self, rows: Vec<Value>, linked: Vec<Value>) -> Vec<Value> {
+        let at = |row: &Value| row["timestamp_ms"].as_i64().unwrap_or(0);
+        let mut all = Vec::with_capacity(rows.len() + linked.len());
+        let mut linked = linked.into_iter().peekable();
+        for row in rows {
+            while linked.peek().is_some_and(|next| at(next) > at(&row)) {
+                all.extend(linked.next());
+            }
+            all.push(row);
+        }
+        all.extend(linked);
+        all
+    }
+}

@@ -31,13 +31,13 @@ struct RouteBadge: View {
                         }
                         .stroke(lineWidth: 1.4).frame(width: 9, height: 14)
                     } else {
-                        Image(systemName: spec.0)
+                        Image(systemName: spec.0).shown()
                     }
                 }
                 .font(.system(size: 12, weight: .semibold))
                 .overlay(alignment: .bottomTrailing) {
                     if indicator.vpn {
-                        Image(systemName: "shield.fill").font(.system(size: 8))
+                        Image(systemName: "shield.fill").shown().font(.system(size: 8))
                             .background(.background, in: Circle()).offset(x: 2, y: 2)
                     }
                 }

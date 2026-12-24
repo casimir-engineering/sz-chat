@@ -1,5 +1,6 @@
 #include "ChatWindowState.h"
 
+#include <QtCore/QFileInfo>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
 #include <QtWidgets/QScrollBar>
@@ -51,7 +52,11 @@ QVBoxLayout *personCard(const QJsonObject &row, QVBoxLayout *parent) {
 	box->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
 	const auto line = new QHBoxLayout();
 	const auto name = str(row, "title");
-	line->addWidget(new Avatar(obj(row, "avatar"), name, st::smallAvatar));
+	const auto app = obj(row, "app");
+	const auto face = new Avatar(obj(row, "avatar"), name, st::smallAvatar);
+	face->setApp(str(app, "source"), str(app, "name"));
+	face->setToolTip(str(app, "name").toHtmlEscaped());
+	line->addWidget(face);
 	const auto info = new QVBoxLayout();
 	info->setSpacing(st::line);
 	info->addWidget(new Elided(name, u"name"_q));
@@ -79,6 +84,9 @@ QJsonObject ChatWindow::State::contact(QString id) const {
 	for (const auto value : inbox[u"rows"].toArray()) {
 		if (value[u"conversation_id"].toString() == id) return value.toObject();
 	}
+	for (const auto value : plugin.rows) {
+		if (value[u"conversation_id"].toString() == id) return value.toObject();
+	}
 	return {};
 }
 
@@ -102,9 +110,8 @@ void ChatWindow::State::changeTab(int index) {
 	stop(nearbyToken);
 	nearby = {};
 	requested.clear();
-	folderFilter->setVisible(supportsFolders && index == 0);
-	folderButton->setVisible(supportsFolders && index == 0);
-	assistantButton->setVisible(supportsFolders && index == 0);
+	folderButton->setVisible(supportsFolders && index == 0 && sourceApp().isEmpty());
+	assistantButton->setVisible(supportsFolders && index == 0 && sourceApp().isEmpty());
 	if (index == 1 && online) {
 		send(u"activate"_q, {});
 		nearbyToken = host->subscribe(u"nearby"_q);
@@ -135,9 +142,9 @@ void ChatWindow::State::refreshList() {
 	}
 	tabs->updateCounts(requests, invitations);
 	createButton->setEnabled(online && groups);
-	folderFilter->setVisible(supportsFolders && tab == 0);
-	folderButton->setVisible(supportsFolders && tab == 0);
-	assistantButton->setVisible(supportsFolders && tab == 0);
+	updateTabs();
+	folderButton->setVisible(supportsFolders && tab == 0 && sourceApp().isEmpty());
+	assistantButton->setVisible(supportsFolders && tab == 0 && sourceApp().isEmpty());
 	if (!online) {
 		rows->addWidget(heading(retries ? tr("Offline. Reconnecting…") : tr("Connecting…")));
 		if (retries > 1) {
@@ -154,41 +161,32 @@ void ChatWindow::State::refreshList() {
 	} else if (tab == 1) {
 		renderNearby();
 	} else {
+		if (tab == 0) renderConnections();
 		renderChats();
 	}
 	rows->addStretch();
+	showAll(rows);
 	rows->activate();
 	list->verticalScrollBar()->setValue(pos);
 }
 
 void ChatWindow::State::renderChats() {
-	if (tab == 0 && !sourceApp().isEmpty()) {
-		renderPluginThreads();
-		return;
-	}
+	const auto app = tab == 0 ? sourceApp() : QString();
 	const auto query = search->text().trimmed();
 	QSet<QString> folderMembers;
-	if (tab == 0 && !currentFolder.isEmpty()) {
-		for (const auto &value : folderState[u"folders"_q].toArray()) {
-			const auto folder = value.toObject();
-			if (str(folder, "id") != currentFolder) continue;
-			for (const auto &member : folder[u"chat_ids"_q].toArray()) folderMembers.insert(member.toString());
-			break;
-		}
+	if (tab == 0 && !currentFolder.isEmpty() && app.isEmpty()) {
+		for (const auto &member : folder(currentFolder)[u"chat_ids"_q].toArray()) folderMembers.insert(member.toString());
 	}
+	if (tab == 0 && app.isEmpty()) renderFolders(query);
 	auto count = 0;
 	if (tab == 0 && currentFolder.isEmpty()) {
+		renderChannels(query);
 		for (const auto value : plugin.apps) {
 			const auto app = value.toObject();
-			if (!str(app,"name").contains(query, Qt::CaseInsensitive)) continue;
-			const auto linked = flag(app,"linked");
-			const auto key = str(app,"app_id");
-			const auto text = linked ? tr("%1 · %2 chats").arg(str(app,"name")).arg(app["thread_count"].toInt())
-				: tr("Link %1…").arg(str(app,"name"));
-			const auto source = control(u"app-"_q + key, text, [=,this] {
-				if (!linked) linkApp(app);
-				else folderFilter->setCurrentIndex(folderFilter->findData(u"app:"_q + key));
-			});
+			if (flag(app,"linked") || !str(app,"name").contains(query, Qt::CaseInsensitive)) continue;
+			const auto source = control(u"app-"_q + str(app,"app_id"), tr("Link %1…").arg(str(app,"name")),
+				[=, this] { linkApp(app); });
+			ChatHide::personal(source)->setIcon(appIcon(str(app,"source"), str(app,"name")));
 			rows->addWidget(source);
 			++count;
 		}
@@ -199,13 +197,27 @@ void ChatWindow::State::renderChats() {
 		setIcon(find, u"search"_q, palette);
 		rows->addWidget(find);
 	}
+	struct Line {
+		qint64 moment = 0;
+		QWidget *tile = nullptr;
+		int pin = 0;
+	};
+	QList<Line> lines;
+	const auto pins = kept.pins.size();
+	auto timed = !folderMembers.isEmpty() || !app.isEmpty() || !query.isEmpty();
 	const auto add = [&](QJsonObject summary, bool isGroup) {
 		if (!matches(summary, query)) return;
 		const auto key = str(summary, isGroup ? "group_id" : "conversation_id");
 		if (key.isEmpty() || (!isGroup && carrier(key))) return;
-		if (tab == 0 && !currentFolder.isEmpty()) {
-			const auto member = isGroup ? u"group:"_q + key : key;
-			if (!folderMembers.contains(member)) return;
+		const auto ref = isGroup ? u"group:"_q + key : key;
+		const auto from = obj(summary, "app");
+		const auto linked = ref.startsWith(u"app:"_q);
+		if (tab == 0 && !app.isEmpty()) {
+			if (str(from, "id") != app) return;
+		} else if (tab == 0 && !currentFolder.isEmpty()) {
+			if (!folderMembers.contains(ref)) return;
+		} else if (linked && query.isEmpty()) {
+			return; // They have their app’s tab. Searching finds them here too.
 		}
 		const auto invited = isGroup && str(summary, "state") == u"invited";
 		auto detail = str(summary, isGroup ? "preview" : "subtitle");
@@ -215,18 +227,37 @@ void ChatWindow::State::renderChats() {
 		}
 		const auto draft = drafts.value((isGroup ? u"g/"_q : u"p/"_q) + key);
 		if (!draft.text.isEmpty()) detail = tr("Draft · %1").arg(draft.text);
-		const auto routes = routeStatus(obj(summary, "route"), obj(summary, "found"));
-		const auto tile = rowButton({
+		else if (!draft.paths.isEmpty()) detail = tr("Draft · %1").arg(QFileInfo(draft.paths.first()).fileName());
+		auto view = ChatRow{
 			(isGroup ? u"group-"_q : u"chat-"_q) + key,
 			str(summary, "title"), detail, str(summary, "time_label"),
-			obj(summary, "avatar"), routes, invited || flag(summary, "unread") || summary[u"unread_count"].toInt() > 0,
-			grouped == isGroup && id == key, isGroup
-		}, palette);
+			obj(summary, "avatar"), linked ? RouteStatus() : routeStatus(obj(summary, "route"), obj(summary, "found")),
+			invited || flag(summary, "unread") || summary[u"unread_count"].toInt() > 0,
+			grouped == isGroup && id == key, isGroup || flag(summary, "group")
+		};
+		if (linked) view.count = summary[u"unread_count"].toInt();
+		if (app.isEmpty()) {
+			view.source = str(from, "source");
+			view.app = str(from, "name");
+		}
+		const auto pin = kept.pins.indexOf(ref);
+		view.pinned = pin >= 0;
+		view.muted = muted(ref);
+		const auto tile = rowButton(view, palette);
 		connect(tile, &QAbstractButton::clicked, this, [=, this] {
-			const auto live = isGroup ? group(key) : contact(key);
+			const auto live = row(ref);
 			if (!live.isEmpty()) open(key, isGroup, live);
 		});
-		rows->addWidget(tile);
+		if (key != u"you" && !invited && !pending(summary)) {
+			tile->setContextMenuPolicy(Qt::CustomContextMenu);
+			connect(tile, &QWidget::customContextMenuRequested, this, [=, this](QPoint position) {
+				chatMenu(ref, tile->mapToGlobal(position));
+			});
+		}
+		const auto when = summary.value(isGroup ? u"updated_at"_q : u"timestamp_ms"_q);
+		if (!when.isDouble()) timed = false;
+		const auto moment = qint64(when.toDouble() * (isGroup ? 1000 : 1));
+		lines.append({ moment, tile, pin < 0 ? int(pins) : int(pin) });
 		++count;
 	};
 	if (tab == 2 && groups) {
@@ -236,10 +267,22 @@ void ChatWindow::State::renderChats() {
 	for (const auto value : groupList[u"groups"].toArray()) add(value.toObject(), true);
 	if (tab == 0) {
 		for (const auto value : inbox[u"rows"].toArray()) add(value.toObject(), false);
+		for (const auto value : plugin.rows) add(value.toObject(), false);
+	}
+	std::stable_sort(lines.begin(), lines.end(), [=](const Line &a, const Line &b) {
+		return a.pin != b.pin ? a.pin < b.pin : timed && a.moment > b.moment;
+	});
+	for (const auto &line : lines) rows->addWidget(line.tile);
+	if (!app.isEmpty() && plugin.more) {
+		rows->addWidget(control(u"moreChats"_q, tr("Earlier chats"), [this] {
+			send(u"load_earlier"_q, {{ u"subscription"_q, listToken }});
+		}));
 	}
 	if (count || inbox.isEmpty()) return;
 	if (!query.isEmpty()) {
 		rows->addWidget(heading(tab == 0 ? tr("No matching chats") : tr("No matching groups")));
+	} else if (!app.isEmpty() || !currentFolder.isEmpty()) {
+		rows->addWidget(heading(tr("No chats here yet")));
 	} else if (tab == 2) {
 		rows->addWidget(heading(groups ? tr("No groups yet")
 			: tr("Update Friends to use groups.")));
@@ -260,7 +303,7 @@ void ChatWindow::State::renderNearby() {
 	for (const auto value : inbox[u"rows"].toArray()) {
 		const auto row = value.toObject();
 		const auto key = str(row, "conversation_id");
-		if (key.isEmpty() || flag(row, "blocked")) continue;
+		if (key.isEmpty() || flag(row, "blocked") || carrier(key)) continue;
 		people.insert(key, row);
 		if (!pending(row)) continue;
 		requested.insert(key);
@@ -310,6 +353,7 @@ void ChatWindow::State::addRequest(const QJsonObject &entry) {
 		box->addWidget(label(tr("Unverified ID. Compare codes before accepting."),
 			u"warning"_q, true));
 	}
+	const auto linked = !obj(entry, "app").isEmpty();
 	const auto actions = new QHBoxLayout();
 	box->addLayout(actions);
 	const auto add = [&](QString command, QString text, bool primary = false) {
@@ -321,13 +365,15 @@ void ChatWindow::State::addRequest(const QJsonObject &entry) {
 					return;
 				}
 				busy.insert(key);
+				// The page of the request leads on to the new chat.
+				if (linked && command == u"accept_request") open(key, false, entry);
 				send(command, {{ u"conversation_id"_q, key }},
 					[=, this](bool, QJsonObject) { busy.remove(key); });
 			}, primary);
 		button->setAccessibleName(text + u" "_q + str(entry, "title"));
 		actions->addWidget(button);
 	};
-	actions->addWidget(control(u"compare-"_q + key, tr("Compare"),
+	actions->addWidget(control(u"compare-"_q + key, linked ? tr("View") : tr("Compare"),
 		[=, this] { open(key, false, entry); }));
 	if (!incoming(entry)) {
 		add(u"cancel_request"_q, tr("Withdraw"));

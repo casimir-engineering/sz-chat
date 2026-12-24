@@ -41,7 +41,7 @@ internal fun UpdateLink(open: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(R.drawable.msg_download), null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
         Text("App updates", Modifier.weight(1f).padding(start = 20.dp), fontSize = 17.sp)
-        Text(if (state.ready) "Install" else if (state.release != null) "Available" else "Build ${BuildConfig.VERSION_CODE}",
+        Text(if (state.ready) "Install" else if (state.release != null) "Available" else "Build ${BuildConfig.VERSION_CODE}".asLabel(),
             color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
     }
     HorizontalDivider(Modifier.padding(start = 64.dp), thickness = 0.5.dp)
@@ -58,7 +58,7 @@ internal fun UpdateScreen(back: (() -> Unit)? = null) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(24.dp))
             Text("SZ Chat", fontWeight = FontWeight.Medium, fontSize = 21.sp)
-            Text("Build ${BuildConfig.VERSION_CODE}", color = colors.onSurfaceVariant, fontSize = 15.sp)
+            Text("Build ${BuildConfig.VERSION_CODE}".asLabel(), color = colors.onSurfaceVariant, fontSize = 15.sp)
             Spacer(Modifier.height(22.dp))
             if (state.message != "Check for updates") {
                 Text(state.message, color = colors.primary, fontSize = 17.sp, fontWeight = FontWeight.Medium)

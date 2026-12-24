@@ -104,7 +104,7 @@ for line in sys.stdin:
 
     def test_return_queue_expiry_and_reopen(self):
         item = dict(source="ux-review", thread_id="desktop", event_id="issue-1",
-                    reply_id="a"*32, timestamp_ms=b.now()-301000, text="Private reply")
+                    reply_id="a"*32, timestamp_ms=b.now()-b.REPLY_AGE-1000, text="Private reply")
         self.assertTrue(self.queue.enqueue_reply(item))
         self.assertFalse(self.queue.enqueue_reply(item))
         self.assertIsNone(self.queue.poll("a"*32, seconds=0))

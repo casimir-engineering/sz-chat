@@ -23,6 +23,8 @@ void ChatWindow::State::buildMessageSearch() {
 	finder.field->setMinimumHeight(st::button);
 	finder.field->setMaxLength(200);
 	top->addWidget(finder.field, 1);
+	if (const auto scan = scanButton()) top->addWidget(scan);
+	top->addWidget(feedbackButton());
 	layout->addLayout(top);
 	const auto scope = new QHBoxLayout();
 	scope->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
@@ -243,7 +245,7 @@ void ChatWindow::State::replaceHistory(QString key, QJsonObject data) {
 			return;
 		}
 		if (jump.group != grouped || jump.chat != id) {
-			showThread(jump.chat, jump.group, jump.group ? group(jump.chat) : contact(jump.chat));
+			showThread(jump.chat, jump.group, row((jump.group ? u"group:"_q : QString()) + jump.chat));
 		} else {
 			stop(chatToken);
 		}
@@ -252,6 +254,7 @@ void ChatWindow::State::replaceHistory(QString key, QJsonObject data) {
 		jump = {};
 		if (sidebar->currentIndex()) showMatches();
 	}
+	if (!jumping && data == conversation) return;
 	conversation = data;
 	refreshThread(jumping);
 }

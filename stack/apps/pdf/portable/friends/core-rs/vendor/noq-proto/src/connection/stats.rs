@@ -280,6 +280,8 @@ pub struct PathStats {
     pub black_holes_detected: u64,
     /// Largest UDP payload size the path currently supports.
     pub current_mtu: u16,
+    /// szf: the path answers nothing while another one answers, so it carries nothing now.
+    pub szf_quiet: bool,
 }
 
 /// Connection statistics.
@@ -343,6 +345,7 @@ impl core::ops::Add<PathStats> for ConnectionStats {
             lost_plpmtud_probes: _,
             black_holes_detected: _,
             current_mtu: _,
+            szf_quiet: _,
         } = rhs;
         Self {
             udp_tx: self.udp_tx + udp_tx,
@@ -381,6 +384,7 @@ impl core::ops::AddAssign<PathStats> for ConnectionStats {
             lost_plpmtud_probes: _,
             black_holes_detected: _,
             current_mtu: _,
+            szf_quiet: _,
         } = rhs;
         let Self {
             udp_tx,

@@ -18,8 +18,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.shenzhen.friends.plugin.FriendsAvatar
-import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -27,7 +25,7 @@ import java.util.UUID
 
 @Composable
 internal fun NewGroup(groups: GroupFeed?, home: () -> Unit, find: () -> Unit, created: (String) -> Unit) {
-    val inbox by FriendsHost.list.collectAsState()
+    val inbox = ordinaryChats()
     val friends = remember(inbox) { groupMembers(inbox) }
     GroupPicker(friends, groups != null, groups?.supportsOwner == true, home, find) { title, ids, token, direct ->
         created(requireNotNull(groups).create(title, ids, token, direct))
@@ -127,7 +125,7 @@ internal fun GroupPicker(
                             TextButton(enabled = !busy, onClick = {
                                 for (row in matches) selected[row.string("conversation_id")] = Unit
                                 selectionVersion++
-                            }) { Text(if (filter.isBlank()) "Select all (${matches.size})" else "Select matches (${matches.size})") }
+                            }) { Text(if (filter.isBlank()) "Select all (${matches.size})".asLabel() else "Select matches (${matches.size})".asLabel()) }
                             TextButton(enabled = !busy && selected.isNotEmpty(), onClick = {
                                 selected.clear()
                                 selectionVersion++
@@ -170,7 +168,7 @@ internal fun GroupPicker(
                 Text(if (direct) "Everyone sees the list and must be friends. Once all accept, you can go offline."
                     else "Your friends can join independently. Your device forwards messages while online. Members see who wrote each message. No past messages are shared.")
                 Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 8.dp))
-                Text("${ids.size} invitations", Modifier.padding(vertical = 12.dp),
+                Text("${ids.size} invitations".asLabel(), Modifier.padding(vertical = 12.dp),
                     color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
             }
             items(ids, key = { it }) { id ->

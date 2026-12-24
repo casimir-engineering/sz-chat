@@ -51,8 +51,7 @@ impl RelayCase {
             "relay-then-p2p" => (RelayStory::LateSession, INTERNET, vec![4 * MIB]),
             "relay+lan-late" => (RelayStory::LateLane, LAN, vec![8 * MIB]),
             "relay+p2p_wifi-late" => (RelayStory::LateLane, P2P_WIFI, vec![8 * MIB]),
-            // 1 MiB: Bluetooth then holds three slices and a stale one behind them, the case where the relay took the
-            // file back from a Bluetooth lane that was only slow (ADR 0020).
+            // 1 MiB: Bluetooth joins the relay and both carry (ADR 0032).
             "relay+bt-late" => (RelayStory::LateLane, BLUETOOTH, vec![MIB]),
             "lan+relay-cut-lan-back" => (RelayStory::DirectLostAndBack, LAN, vec![8 * MIB]),
             _ => return None,
@@ -72,7 +71,8 @@ impl RelayCase {
             return None;
         }
         let beside = result["relay_bytes_beside_direct"].as_u64().unwrap_or(u64::MAX);
-        if beside > RELAY_BESIDE_DIRECT_MAX {
+        // Bluetooth is too slow for a file alone: the relay may carry beside it (ADR 0032).
+        if result["case"] != "relay+bt-late" && beside > RELAY_BESIDE_DIRECT_MAX {
             return Some(format!("the relay carried {beside} bytes while a direct route worked"));
         }
         let first = result["first_part_ms"].as_f64().unwrap_or(f64::INFINITY);

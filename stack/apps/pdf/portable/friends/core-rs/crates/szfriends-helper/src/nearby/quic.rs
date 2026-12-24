@@ -55,6 +55,10 @@ const QUIC_TIMEOUT: Duration = Duration::from_secs(4);
 pub const KEY_FILE: &str = "iroh.key";
 /// What the book keeps, in the state directory.
 const BOOK_FILE: &str = "iroh-peers";
+/// The endpoint's UDP port of the last run, taken again when it is free: the addresses others know this device at stay
+/// right (ADR 0032), a code's too ([`keep_port`]).
+#[cfg(feature = "quic")]
+const PORT_FILE: &str = "iroh.port";
 
 /// Whether this helper speaks protocol 3: built with it, not switched off in a test home, and, on Windows, where a
 /// firewall rule admits UDP for it (the installer's, ADR 0015 § 15): without one, a UDP listener could meet a
@@ -234,7 +238,11 @@ fn nearby_route(stream: &QuicStream) -> (RouteMethod, Option<String>) {
         SocketAddr::V4(_) => 0,
     };
     let peer_to_peer = on_direct_link(from) || peer_to_peer_interface(&from);
-    let route = if peer_to_peer { RouteMethod::PeerToPeerWifi } else { RouteMethod::Lan };
+    let route = match stream.via() {
+        Some(Via::Relay) => RouteMethod::Relay,
+        _ if peer_to_peer => RouteMethod::PeerToPeerWifi,
+        _ => RouteMethod::Lan,
+    };
     (route, Some(admission_key(from.ip(), scope)))
 }
 
@@ -293,18 +301,24 @@ pub fn start(state_dir: &Path, loopback: bool, sink: Arc<Sink>) -> Option<u16> {
         crate::log!("iroh: this network's firewall admits no UDP port for Friends: the endpoint waits");
         return None;
     }
+    let kept = std::fs::read_to_string(state_dir.join(PORT_FILE)).ok().and_then(|p| p.trim().parse::<u16>().ok());
     let mut last = None;
     for port in ports {
+        // Any port will do: the last run's, while it is free.
+        let (port, fixed) = if port == 0 { (kept.unwrap_or(0), false) } else { (port, true) };
         let sink = sink.clone();
         let on_stream: szfriends_iroh::OnStream = Box::new(move |stream| {
             let (route, address) = nearby_route(&stream);
             let listener = "iroh".to_owned();
             sink(Event::Accepted { stream: LinkStream::Quic(stream), route, public: false, listener, address });
         });
-        let config = szfriends_iroh::Config { secret, port, fixed: port != 0, loopback, relay: None };
+        let config = szfriends_iroh::Config { secret, port, fixed, loopback, relay: None };
         match szfriends_iroh::start(config, on_stream) {
             Ok(port) => {
                 crate::log!("iroh endpoint on UDP port {port}");
+                if !fixed && kept != Some(port) {
+                    let _ = std::fs::write(state_dir.join(PORT_FILE), port.to_string());
+                }
                 return Some(port);
             }
             Err(error) => last = Some(error),
@@ -331,7 +345,7 @@ fn test_relay() -> Option<String> {
     std::env::var(ENV_TEST_IROH_RELAY)
         .ok()
         .or_else(|| option_env!("SZFRIENDS_TEST_IROH_RELAY").map(str::to_owned))
-        .filter(|url| url.starts_with("https://"))
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://127.0.0.1:"))
 }
 
 /// The relay the signed host list names for protocol 3 (or none), for the endpoint now and when it starts again.
@@ -346,6 +360,14 @@ pub fn set_relays(relays: &[&str]) {
     szfriends_iroh::set_relays(relays);
     #[cfg(not(feature = "quic"))]
     let _ = relays;
+}
+
+/// This device's address goes out in a code: it takes the same UDP port at its next start.
+pub fn keep_port() {
+    #[cfg(feature = "quic")]
+    if let Some(((state_dir, ..), port)) = lock(&STARTED_WITH).as_ref().zip(port()) {
+        let _ = std::fs::write(state_dir.join(PORT_FILE), port.to_string());
+    }
 }
 
 /// The endpoint's UDP port, while it runs (the entries' `q=`).
@@ -432,6 +454,42 @@ pub fn connect_quic(peer: &PeerAddr, label: &str) -> Option<LinkStream> {
 
 #[cfg(not(feature = "quic"))]
 pub fn connect_quic(_peer: &PeerAddr, _label: &str) -> Option<LinkStream> {
+    None
+}
+
+/// The relay this device is reachable through, once it has one.
+pub fn relay() -> Option<String> {
+    #[cfg(feature = "quic")]
+    return szfriends_iroh::home_relay();
+    #[cfg(not(feature = "quic"))]
+    None
+}
+
+/// Dials an address given outside any session: directly first, then through its relay as well.
+#[cfg(feature = "quic")]
+pub fn reach(peer: &PeerAddr) -> Option<(LinkStream, RouteMethod)> {
+    const DIRECT_FIRST: Duration = Duration::from_secs(2);
+    const WITH_RELAY: Duration = Duration::from_secs(10);
+    let relay = peer.relay.is_some();
+    let straight = PeerAddr { relay: None, ..peer.clone() };
+    let within = if relay { DIRECT_FIRST } else { QUIC_TIMEOUT };
+    let direct = (!peer.direct.is_empty()).then(|| szfriends_iroh::connect(&straight, within).ok()).flatten();
+    let stream = direct.or_else(|| relay.then(|| szfriends_iroh::connect(peer, WITH_RELAY).ok()).flatten());
+    let Some(stream) = stream else {
+        crate::log!("iroh: nobody answered at {} address(es){}", peer.direct.len(), [""," or the relay"][relay as usize]);
+        return None;
+    };
+    let route = match stream.via() {
+        Some(Via::Direct(address)) if on_direct_link(address) => RouteMethod::PeerToPeerWifi,
+        Some(Via::Direct(address)) if is_local(address.ip()) => RouteMethod::Lan,
+        Some(Via::Direct(_)) => RouteMethod::Internet,
+        _ => RouteMethod::Relay,
+    };
+    Some((LinkStream::Quic(stream), route))
+}
+
+#[cfg(not(feature = "quic"))]
+pub fn reach(_peer: &PeerAddr) -> Option<(LinkStream, szfriends_core::wire::RouteMethod)> {
     None
 }
 

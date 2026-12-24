@@ -16,20 +16,20 @@ struct LinkedDevices: View {
         let requests = core.list.rows("join_requests")
         Form {
             if !requests.isEmpty {
-                Section("Link requests") {
+                Section(words:"Link requests") {
                     ForEach(requests.map { DeviceEntry(id: $0.text("join_id"), row: $0) }) { item in
                         DeviceApproval(item: item, account: identity)
                     }
                 }
             }
-            Section("Your devices") {
+            Section(words:"Your devices") {
                 if rows.isEmpty {
                     Text(core.ready ? "No linked devices." : "Loading devices…").foregroundStyle(.secondary)
                 }
                 ForEach(rows.map { DeviceEntry(id: $0.text("device_id"), row: $0) }) { item in
                     let row = item.row
                     HStack {
-                        Image(systemName: row.flag("this_computer") ? "iphone" : "laptopcomputer")
+                        Image(systemName: row.flag("this_computer") ? "iphone" : "laptopcomputer").shown()
                             .foregroundStyle(.tint).frame(width: 30)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(row.text("name")).font(.headline)
@@ -38,14 +38,14 @@ struct LinkedDevices: View {
                         Spacer()
                         RouteBadge(row.object("route"))
                         if row.flag("this_computer"), !row.object("rename").isEmpty {
-                            Button("Rename") {
+                            Button(words:"Rename") {
                                 account = identity
                                 name = row.text("name")
                                 renameID = item.id
                                 rename = true
                             }.buttonStyle(.borderless)
                         } else if row.object("remove").text("action") == "revoke_device" {
-                            Button("Remove", role: .destructive) {
+                            Button(words:"Remove", role: .destructive) {
                                 account = identity
                                 removal = row.object("remove")
                             }.buttonStyle(.borderless)
@@ -54,16 +54,17 @@ struct LinkedDevices: View {
                 }
             }
             Section {
-                NavigationLink { Join() } label: { Label("Link a device", systemImage: "plus.circle") }
+                NavigationLink { Join() } label: { Label("Link a device", systemImage: "plus.circle").shown() }
                 if !identity.isEmpty {
-                    NavigationLink { MyFriendsQR() } label: { Label("My QR code", systemImage: "qrcode") }
+                    NavigationLink { MyFriendsQR() } label: { Label("My QR code", systemImage: "qrcode").shown() }
                 }
             } footer: {
-                Text("On your other device, open SZ Chat and go to Settings → Devices. Choose Link a device on iPhone or iPad, or Use my existing profile on Android. Then enter this profile’s Friends ID.")
+                Words("On your other device, open SZ Chat and go to Settings → Devices. Choose Link a device on iPhone or iPad, or Use my existing profile on Android. Then enter this profile’s Friends ID.")
             }
         }
         .disabled(busy)
-        .navigationTitle("Devices")
+        .screen("Devices")
+        .scanButton()
         .onChange(of: identity) { rename = false; removal = [:] }
         .alert("Rename this device", isPresented: $rename) {
             TextField("Device name", text: $name)
@@ -79,7 +80,7 @@ struct LinkedDevices: View {
         }
         .alert(removal.object("confirm").text("title"), isPresented: Binding(
             get: { !removal.isEmpty }, set: { if !$0 { removal = [:] } }
-        )) {
+        ), presenting: removal) { removal in
             Button("Remove", role: .destructive) {
                 let id = removal.text("device_id")
                 guard !id.isEmpty, core.profile.object("devices").rows("rows").contains(where: {
@@ -89,7 +90,7 @@ struct LinkedDevices: View {
                 submit("revoke_device", ["device_id": id])
             }
             Button("Cancel", role: .cancel) {}
-        } message: { Text(removal.object("confirm").text("body")) }
+        } message: { removal in Text(removal.object("confirm").text("body")) }
     }
 
     private func submit(_ intent: String, _ fields: JSON) {
