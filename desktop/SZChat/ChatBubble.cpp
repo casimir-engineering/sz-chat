@@ -28,7 +28,7 @@ QJsonObject groupItem(const QJsonObject &message) {
 		: state == u"delivered" ? QObject::tr("Delivered")
 		: state == u"failed" ? QObject::tr("Failed")
 		: state == u"queued" ? QObject::tr("Queued") : QString();
-	result.insert(u"kind"_q, u"message"_q);
+	if (str(result, "kind") != u"event") result.insert(u"kind"_q, u"message"_q);
 	result.insert(u"direction"_q, mine ? u"out"_q : u"in"_q);
 	result.insert(u"status_label"_q, status);
 	return result;
@@ -360,10 +360,9 @@ private:
 bool isPicture(const QJsonObject &item) {
 	const auto media = str(item, "media");
 	if (!media.isEmpty()) return media == u"photo";
-	static const auto known = QStringList{ u"png"_q, u"jpg"_q, u"jpeg"_q };
 	const auto file = obj(item, "file");
 	const auto kind = str(file, "extension");
-	return known.contains((kind.isEmpty() ? str(file, "name").section(u'.', -1) : kind).toLower());
+	return ChatPreview::isPicture(kind.isEmpty() ? str(file, "name").section(u'.', -1) : kind);
 }
 
 QWidget *picture(const QJsonObject &item, int limit) {

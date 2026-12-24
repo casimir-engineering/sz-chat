@@ -14,8 +14,8 @@ From the root of this desktop checkout run
 ./SZChat/build.sh
 ```
 
-- On macOS the resulting `out/szchat/SZ Chat.app` includes the helper, Qt frameworks, plugins and dependent libraries. The current Apple Silicon package requires macOS 26 because of its Qt SVG framework. It uses Developer ID Application signing without notarization or a secure timestamp.
-- The normal Mac build requires a valid Developer ID Application identity in the keychain. With multiple identities, run `security find-identity -v -p codesigning` and set `SZCHAT_SIGN_IDENTITY` to the desired certificate’s SHA-1 fingerprint. The app and helper must retain their respective signing requirements across builds. Packaging compares both with the last output and the copy in Applications. Only the isolated test build uses ad hoc signing.
+- On macOS the resulting `out/szchat/SZ Chat.app` includes the helper, Qt frameworks, plugins and dependent libraries. The current Apple Silicon package requires macOS 26 because of its Qt SVG framework. It uses Developer ID Application signing with the hardened runtime and Apple’s secure timestamp, so packaging needs a network connection. The build is not notarized; [the release script](../../updates/README.md) does that.
+- The normal Mac build requires a valid Developer ID Application identity in the keychain. With multiple identities, run `security find-identity -v -p codesigning` and set `SZCHAT_SIGN_IDENTITY` to the desired certificate’s SHA-1 fingerprint. The app and helper must retain their respective signing requirements across builds. Packaging compares both with the last output and the copy in Applications. Only the isolated test build uses ad hoc signing. That build alone may load libraries without a team signature, because macOS would otherwise refuse its own Qt. The app’s entitlements are the microphone and the camera, in `SZChat.entitlements`; the helper has none.
 - On Linux keep `out/szchat/szchat` and `out/szchat/szchat-helper` together. The executable uses installed Qt libraries and plugins.
 - For IDE builds configure the checkout with `-DSZCHAT_DESKTOP=ON`. The `SZChat` target compiles the app, and the default build places the helper beside it. The macOS native development bundle lives under `native/`. The build script deploys its dependencies into the final bundle.
 
@@ -49,7 +49,7 @@ The speech bubble beside the appearance button, in the message search, in a call
 
 With **Hide messages and names** on, `ChatHide.cpp` paints over everything except the app’s own texts, times and counts. A text stays visible only if it came out of `tr()` word for word, and a view only if its type is listed there, so a new view is hidden until someone lists it. Views that paint names or messages themselves implement `ChatHide::Personal`.
 
-Whoever has the reader code of a feedback channel can scan it to read the channel in the chat list. The contract is `../feedback/PROTOCOL.md`.
+Whoever has the reader code of a feedback channel can scan it to read the channel in the chat list and to write in it. An open channel borrows the message field of the chats, with one picture at a time and without voice messages. The contract is `../feedback/PROTOCOL.md`.
 
 ## Mac updates
 
@@ -98,9 +98,9 @@ Open **My profile** and select the bell to change message notifications, names a
 
 While SZ Chat is running, direct messages and group posts arrive in Notification Center. Select a banner to open the chat, reply inline, or choose **Mark as Read**. Messages in the chat you are reading stay quiet. Closing the window or minimizing it allows notifications again. A reply that can’t be sent moves to that chat’s draft. The system controls permissions, previews, Focus and sound. Dismissing a call alert leaves the invitation available in the app.
 
-## Direct calls on macOS
+## Calls on macOS
 
-Open a private chat and select the phone. Both people need a direct connection and a running client. The microphone starts after acceptance. The call uses Opus and tries encrypted UDP, with direct TCP or ICE fallback. A direct Bluetooth LE L2CAP session can also carry calls. If a direct path is unavailable, the call fails. Linux calls are disabled.
+Open a private chat and select the phone. Both people need SZ Chat running and online. The microphone starts after acceptance. The call uses Opus. It takes the best connection there is: the local network, Bluetooth, the internet, or a relay server when nothing else works. If your friend's version is too old to take the call over the connection there is, the app says so. Linux calls are disabled.
 
 - Allow notifications when macOS asks. Incoming alerts show the caller or group name unless you hide names. Answer and Decline work directly from the notification. Clicking the banner only opens the call panel. macOS controls the sound, visual alerts and Focus restrictions. Check **System Settings → Notifications → SZ Chat** if you miss alerts.
 - Clicking the red close button ends the current call. SZ Chat stays running for the next call. Click the Dock icon or an incoming call notification to reopen it. You can also **Answer** or **Decline** in the app. Use **Quit SZ Chat** to stop receiving calls.

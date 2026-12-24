@@ -93,6 +93,28 @@ def check_macho(binary, contents):
     return max((tuple(map(int, v.split("."))) for v in re.findall(r"\bminos ([\d.]+)", commands)), default=(0,))
 
 
+def sign(bundle, identity):
+    # The hardened runtime refuses libraries that this team did not sign. Nested code comes first.
+    # Only the app opens the microphone and the camera; the helper gets no entitlement.
+    contents = bundle / "Contents"
+    helper = contents / "MacOS/szchat-helper"
+    code = sorted((contents / "Frameworks").glob("*.dylib")) + sorted((contents / "Frameworks").glob("*.framework"))
+    code += sorted((contents / "PlugIns").glob("*/*.dylib"))
+    base = ["codesign", "--force", "--sign", identity, "--options", "runtime",
+            "--timestamp=none" if identity == "-" else "--timestamp"]
+    run(*base, *code)
+    run(*base, *(["--identifier", "app.shenzhen.szchat.helper"] if identity != "-" else []), helper)
+    entitlements = plistlib.loads(Path(__file__).with_name("SZChat.entitlements").read_bytes())
+    if identity == "-":
+        # An ad hoc signature has no team, so macOS would refuse the app's own Qt. Only for the isolated test build.
+        entitlements["com.apple.security.cs.disable-library-validation"] = True
+    with tempfile.NamedTemporaryFile(suffix=".plist") as file:
+        file.write(plistlib.dumps(entitlements))
+        file.flush()
+        run(*base, "--entitlements", file.name, bundle)
+    run("codesign", "--verify", "--strict", "--deep", bundle)
+
+
 def deploy(output, tool, stage):
     target = output / "SZ Chat.app"
     bundle = stage / target.name
@@ -117,10 +139,7 @@ def deploy(output, tool, stage):
     identity = "-" if local else signing_identity(
         run("security", "find-identity", "-v", "-p", "codesigning"),
         os.environ.get("SZCHAT_SIGN_IDENTITY"))
-    for path in dylibs + frameworks + plugins + [helper, bundle]:
-        args = ["--identifier", "app.shenzhen.szchat.helper"] if path == helper and not local else []
-        run("codesign", "--force", "--sign", identity, "--timestamp=none", *args, path)
-    run("codesign", "--verify", "--strict", "--deep", bundle)
+    sign(bundle, identity)
     if not local:
         verify_update(bundle, [target, Path("/Applications/SZ Chat.app")])
     if target.exists():

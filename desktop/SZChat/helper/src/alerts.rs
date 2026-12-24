@@ -23,6 +23,11 @@ impl Notifier for Parent {
         self.0.send(&json!({"type":"szchat.withdraw", "thread":thread}));
     }
 
+    fn withdraw_some(&self, thread: &str, keys: &[String], left: &[Request]) {
+        let left: Vec<Value> = left.iter().map(Request::to_json).collect();
+        self.0.send(&json!({"type":"szchat.withdraw", "thread":thread, "keys":keys, "left":left}));
+    }
+
     // The parent application owns authorization and the OS notification center.
     fn permission(&self) -> Permission { Permission::NotNeeded }
     fn ask(&self) {}

@@ -5,9 +5,32 @@ Signing changes the helper's bytes but preserves its Mach-O UUID.
 """
 from pathlib import Path
 import plistlib
+import re
 import shlex
 import subprocess
 import sys
+
+
+MACHO = {bytes.fromhex(magic) for magic in ("cffaedfe", "cafebabe", "cafebabf")}
+ENTITLEMENTS = {"com.apple.security.device.audio-input": True, "com.apple.security.device.camera": True}
+
+
+def verify_hardening(app, helper, local):
+    """Every program and library has the hardened runtime and, outside the test build, Apple's timestamp."""
+    for path in app.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as file:
+            if file.read(4) not in MACHO:
+                continue
+        output = subprocess.check_output(["codesign", "-dv", "--verbose=4", path], stderr=subprocess.STDOUT, text=True)
+        if not re.search(r"flags=\S*\bruntime\b", output) or not (local or "\nTimestamp=" in output):
+            raise SystemExit(f"{path} lacks the hardened runtime or a secure timestamp")
+    expected = ENTITLEMENTS | ({"com.apple.security.cs.disable-library-validation": True} if local else {})
+    for path, wanted in [(app, expected), (helper, {})]:
+        found = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", path], check=True, capture_output=True).stdout
+        if (plistlib.loads(found) if found else {}) != wanted:
+            raise SystemExit(f"Unexpected entitlements on {path}")
 
 
 def verify_signatures(app, helper, identifier):
@@ -53,6 +76,7 @@ def verify(output, app):
         raise SystemExit(f"{app} contains a different helper from the current Cargo build")
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     verify_signatures(app, helper, info["CFBundleIdentifier"])
+    verify_hardening(app, helper, info["CFBundleIdentifier"] == "app.shenzhen.szchat.local")
     version = info["CFBundleShortVersionString"].encode("ascii")
     build = int(info["CFBundleVersion"])
     # Same fixed-width record as szfriends-helper/build.rs.

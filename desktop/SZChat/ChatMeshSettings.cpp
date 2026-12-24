@@ -27,7 +27,7 @@ void ChatWindow::State::meshSettings() {
 	box->setSpacing(st::inset);
 	box->addWidget(label(tr("Mesh relay"), u"section"_q));
 	box->addWidget(label(tr("Forward encrypted messages for nearby devices."), u"meta"_q, true));
-	const auto friends = settingCheck(box, u"friends"_q, tr("SZ Friends"), flag(initial, "friends"));
+	const auto friends = settingCheck(box, u"friends"_q, tr("SZ Chat"), flag(initial, "friends"));
 	const auto bitChat = settingCheck(box, u"bitchat"_q, tr("BitChat over Bluetooth"), flag(initial, "bitchat"));
 #if !defined(SZCHAT_MAC_MESH) && !defined(SZCHAT_LOCAL_ONLY)
 	bitChat->hide();

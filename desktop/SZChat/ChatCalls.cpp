@@ -245,7 +245,7 @@ void ChatWindow::State::beginCall() {
 		room && flag(engine->state(), "group_media_available")
 			? tr("Invite joined members? Anyone can share a camera or screen. Others can continue over a direct connection when you leave.")
 			: room ? tr("This Mac mixes audio. Only you can share your camera or screen.")
-			: tr("Direct connection only. Your microphone starts when they answer and stays on when minimized."),
+			: tr("Your microphone starts when they answer and stays on when minimized."),
 		tr("Call"));
 	waitingForDial = false;
 	updateDial();

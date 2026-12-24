@@ -50,6 +50,7 @@ void ChatWindow::State::showThread(
 		bool groupMode,
 		const QJsonObject &summary) {
 	stopVoice(true);
+	leaveChannel();
 	highlighted.clear();
 	latest->hide();
 	findButton->hide();

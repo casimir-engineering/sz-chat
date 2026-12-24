@@ -50,9 +50,12 @@ private:
 		QString call;
 		bool reply = false;
 		QString through;
+		// What each notification of the helper in this alert says, by its key.
+		QList<std::pair<QString, QString>> lines = {};
+		QJsonObject content = {};
 	};
 	QHash<QString, Alert> alerts;
-	QHash<QString, QStringList> pendingPreviews;
+	QSet<QString> pendingAlerts;
 	QStringList seenAlerts;
 	struct Reply {
 		QString thread;
@@ -91,6 +94,9 @@ private:
 	void updateBadge();
 	void installAlerts();
 	void incomingAlert(QJsonObject request);
+	QString alertText(const QJsonObject &request) const;
+	QString alertBody(const Alert &alert) const;
+	void withdrawAlerts(const QJsonObject &what);
 	void clearAlerts(QString thread = {}, bool includeCalls = false, quint64 through = 0);
 	void finishRing(bool missed);
 	void readAlert(const Alert &alert);
@@ -217,6 +223,8 @@ private:
 		QListWidget *box = nullptr;
 	} mentions;
 	QWidget *extraBar = nullptr;
+	QLabel *extraNote = nullptr;
+	QPushButton *extraChat = nullptr;
 	ChatUi::Elided *extraTitle = nullptr;
 	ChatUi::Elided *extraText = nullptr;
 	QHBoxLayout *attachmentPictures = nullptr;
@@ -239,19 +247,31 @@ private:
 	void openChannel(const QString &key, const QString &name);
 	void channelPage(bool older);
 	void showChannel(const QJsonArray &items, bool more);
+	QJsonObject channelRow() const;
+	QWidget *channelPost(const QJsonObject &item, int limit);
+	QWidget *channelFeedback(const QJsonObject &item, int width);
+	static QString answerTitle(const QJsonObject &person);
+	void channelAnswer(const QJsonObject &person);
+	void deleteFromChannel(const QString &item, const QString &title);
+	void leaveChannel();
+	void sendPost();
+	static QString storedPicture(const QImage &image);
 	void addChannel(const QString &link, const QString &name);
 	struct {
 		QJsonArray list, items;
 		QString id, request;
 		qint64 revision = -1;
 		bool more = false, loading = false, deeper = false, watched = false;
+		bool writable = false, follow = false;
 		QTimer refresh;
 		QWidget *page = nullptr;
 		QLabel *title = nullptr;
 		ChatUi::Wallpaper *wall = nullptr;
 		QScrollArea *history = nullptr;
-		QVBoxLayout *rows = nullptr;
+		QVBoxLayout *rows = nullptr, *layout = nullptr;
 	} channel;
+	QWidget *writer = nullptr; // The message field with all that belongs to it. An open channel borrows it.
+	QVBoxLayout *writerHome = nullptr;
 	QPushButton *scanButton();
 	void scanCode(QByteArray picture = {});
 	void useCodes(const QStringList &codes);

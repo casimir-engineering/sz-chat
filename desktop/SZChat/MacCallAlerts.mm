@@ -86,7 +86,8 @@ NSSet<UNNotificationCategory *> *categories() {
 }
 
 - (void)post:(NSString *)token content:(const QJsonObject &)info {
-	if ([_active containsObject:token]) return;
+	const auto update = info.value("update").toBool();
+	if ([_active containsObject:token] != update) return;
 	[_active addObject:token];
 	const auto content = [UNMutableNotificationContent new];
 	content.title = info.value("title").toString().toNSString();
@@ -109,9 +110,11 @@ NSSet<UNNotificationCategory *> *categories() {
 			if (photo) content.attachments = @[photo];
 		}
 	}
+	// An update changes what the list says, without a banner.
+	if (update) content.interruptionLevel = UNNotificationInterruptionLevelPassive;
 	const auto request = [UNNotificationRequest requestWithIdentifier:token content:content trigger:nil];
 	__weak SZChatAlerts *weakSelf = self;
-	[_center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+	const auto done = ^(NSError *error) {
 		dispatch_async(dispatch_get_main_queue(), ^{
 			(void)temp;
 			SZChatAlerts *owner = weakSelf;
@@ -124,6 +127,19 @@ NSSet<UNNotificationCategory *> *categories() {
 			// macOS was still processing the asynchronous request.
 			if (![owner->_active containsObject:token]) [owner withdraw:token];
 		});
+	};
+	if (!update) {
+		[_center addNotificationRequest:request withCompletionHandler:done];
+		return;
+	}
+	const auto center = _center;
+	[center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *shown) {
+		// One that is no longer in the list does not come back.
+		for (UNNotification *one in shown) {
+			if (![one.request.identifier isEqual:token]) continue;
+			[center addNotificationRequest:request withCompletionHandler:done];
+			return;
+		}
 	}];
 }
 
@@ -139,8 +155,9 @@ NSSet<UNNotificationCategory *> *categories() {
 			&& self->_window->isActiveWindow() && self->_window->isVisible() && !self->_window->isMinimized();
 		const auto sound = notification.request.content.sound
 			? UNNotificationPresentationOptionSound : UNNotificationPresentationOptionNone;
-		complete(inPanel ? sound : sound | UNNotificationPresentationOptionBanner
-			| UNNotificationPresentationOptionList);
+		const auto quiet = notification.request.content.interruptionLevel == UNNotificationInterruptionLevelPassive;
+		complete(inPanel ? sound : quiet ? UNNotificationPresentationOptionList
+			: sound | UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
 	});
 }
 

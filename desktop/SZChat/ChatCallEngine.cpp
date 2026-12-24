@@ -15,10 +15,6 @@
 
 namespace {
 
-bool direct(const QString &route) {
-	return route == "lan" || route == "p2p_wifi" || route == "internet" || route == "bluetooth";
-}
-
 bool videoSource(const QString &kind) {
 	return kind == "camera" || kind == "screen";
 }
@@ -237,7 +233,7 @@ struct ChatCallEngine::Session final : QObject {
 			const auto notify = request != Request::Poll || !id().isEmpty();
 			end();
 			if (enabled) next.start(800);
-			if (notify) Q_EMIT owner->error(tr("Couldn’t establish a direct call."));
+			if (notify) Q_EMIT owner->error(tr("Couldn’t connect the call. Try again."));
 			return;
 		}
 		if (type == "idle") {
@@ -246,8 +242,15 @@ struct ChatCallEngine::Session final : QObject {
 				return;
 			}
 			const auto connecting = call.value("connecting").toBool();
+			const auto name = call.value("name").toString();
 			reset();
-			if (connecting) Q_EMIT owner->error(tr("Couldn’t connect directly. Ask your friend to open SZ Chat."));
+			if (result.value("reason").toString() == "needs_update") {
+				Q_EMIT owner->error(name.isEmpty()
+					? tr("Your friend needs a newer version of SZ Chat to take this call.")
+					: tr("%1 needs a newer version of SZ Chat to take this call.").arg(name));
+			} else if (connecting) {
+				Q_EMIT owner->error(tr("Couldn’t connect. Ask your friend to open SZ Chat."));
+			}
 			return;
 		}
 		const auto incoming = type == "incoming";
@@ -280,13 +283,11 @@ struct ChatCallEngine::Session final : QObject {
 		if (!matches || !expected || incomingId.isEmpty() || conversation.isEmpty()
 			|| !roleMatches || (full && (!multi || !conference))
 			|| (continuing && (!handoff || phase() != "active"))
-			|| (result.value("reconnecting").toBool() && !handoff)
-			|| (host ? route != "mixed" : !connecting && !direct(route) && !(handoff && route == "mixed"))
-			|| result.value("transport").toString() == "relay") {
+			|| (result.value("reconnecting").toBool() && !handoff)) {
 			release(incomingId);
 			if (incomingId != id()) release(id());
 			reset();
-			Q_EMIT owner->error(tr("This call requires a direct Friends connection."));
+			Q_EMIT owner->error(tr("Couldn’t connect the call. Try again."));
 			return;
 		}
 		if (incoming && id().isEmpty()) {

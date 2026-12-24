@@ -107,7 +107,7 @@ void collect(const QWidget *view, const QWidget *root, QRegion clip, QRegion &co
 		for (auto i = 0; i < list->count(); ++i) {
 			const auto item = list->item(i);
 			if (item->isHidden()) continue;
-			const auto left = (item->flags() & Qt::ItemIsUserCheckable) ? st::inset + st::radius - st::line : 0;
+			const auto left = item->data(Qt::CheckStateRole).isValid() ? st::inset + st::radius - st::line : 0;
 			cover(list->visualItemRect(item).adjusted(left, st::unit, -st::unit, -st::unit).translated(offset));
 		}
 		return;
