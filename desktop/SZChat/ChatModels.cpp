@@ -1,0 +1,214 @@
+#include "ChatModels.h"
+#include "ChatWindowState.h"
+
+#include <QtCore/QJsonDocument>
+#include <QtCore/QLocale>
+#include <QtCore/QRegularExpression>
+#include <QtGui/QPainter>
+#include <QtNetwork/QNetworkReply>
+#include <QtWidgets/QStyledItemDelegate>
+
+#include <algorithm>
+#include <cmath>
+
+using namespace ChatUi;
+
+namespace {
+
+constexpr auto kDetail = Qt::UserRole + 1;
+constexpr auto kNow = Qt::UserRole + 2;
+constexpr auto kLargest = 16 * 1024 * 1024;
+
+// What our own request asks for (assistant.rs). Without it the list would offer models that refuse it.
+constexpr auto kModels = "https://openrouter.ai/api/v1/models?output_modalities=text"
+	"&supported_parameters=structured_outputs&endpoints=/api/v1/chat/completions&zdr=true";
+
+// Dollars for a million tokens. Empty if it isn’t known.
+QString price(const QJsonValue &value) {
+	auto ok = false;
+	const auto amount = value.toString().toDouble(&ok) * 1000000.;
+	if (!ok || amount < 0.) return {};
+	auto digits = 2;
+	if (amount > 0. && amount < .01) {
+		while (digits < 8 && qRound64(amount * std::pow(10., digits)) < 1) ++digits;
+	}
+	auto text = QString::number(amount, 'f', digits);
+	if (text.endsWith(u".00"_q)) text.chop(3);
+	return u"$"_q + text;
+}
+
+struct Model {
+	QString id, name, maker, cost;
+};
+
+QList<Model> read(const QJsonArray &data) {
+	auto result = QList<Model>();
+	auto makers = QHash<QString, QString>();
+	for (const auto &value : data) {
+		const auto entry = value.toObject();
+		if (obj(entry, "architecture")[u"output_modalities"_q].toArray() != QJsonArray{ u"text"_q }) continue;
+		auto model = Model{ .id = str(entry, "id"), .name = str(entry, "name").simplified() };
+		if (!modelName(model.id)) continue;
+		const auto gap = model.name.indexOf(u": "_q);
+		if (gap > 0) {
+			model.maker = model.name.left(gap);
+			model.name = model.name.mid(gap + 2);
+			makers.insert(model.id.section(u'/', 0, 0), model.maker);
+		}
+		if (model.name.isEmpty()) model.name = model.id;
+		const auto costs = obj(entry, "pricing");
+		const auto in = price(costs[u"prompt"_q]), out = price(costs[u"completion"_q]);
+		if (in == u"$0"_q && out == u"$0"_q) model.cost = QObject::tr("Free");
+		else if (!in.isEmpty() && !out.isEmpty()) model.cost = QObject::tr("%1 to read, %2 to write").arg(in, out);
+		result.append(model);
+	}
+	for (auto &model : result) {
+		if (model.maker.isEmpty()) model.maker = makers.value(model.id.section(u'/', 0, 0));
+	}
+	std::sort(result.begin(), result.end(), [](const Model &a, const Model &b) {
+		const auto maker = QString::localeAwareCompare(a.maker, b.maker);
+		// Those without a maker come last.
+		if (a.maker.isEmpty() != b.maker.isEmpty()) return b.maker.isEmpty();
+		return maker ? maker < 0 : QString::localeAwareCompare(a.name, b.name) < 0;
+	});
+	return result;
+}
+
+class Rows final : public QStyledItemDelegate {
+public:
+	Rows(QObject *parent, Colors colors) : QStyledItemDelegate(parent), _colors(colors) {}
+
+private:
+	QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
+		const auto lines = QFontMetrics(font(st::text)).height()
+			+ (index.data(kDetail).toString().isEmpty() ? 0 : QFontMetrics(font(st::small)).height());
+		return { 1, lines + 2 * st::unit };
+	}
+	void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+		p->save();
+		if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) p->fillRect(option.rect, _colors.hover);
+		auto area = option.rect.adjusted(st::gap, st::unit, -st::gap, -st::unit);
+		if (index.data(kNow).toBool()) {
+			const auto side = st::icon;
+			TelegramUi::icon(u"check"_q, _colors.ink).paint(p, QRect(area.right() - side,
+				area.center().y() - side / 2, side, side));
+			area.setRight(area.right() - side - st::gap);
+		}
+		const auto line = [&](const QString &text, const QFont &face, const QColor &color) {
+			const auto metrics = QFontMetrics(face);
+			p->setFont(face);
+			p->setPen(color);
+			p->drawText(QRect(area.left(), area.top(), area.width(), metrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
+				metrics.elidedText(text, Qt::ElideRight, area.width()));
+			area.setTop(area.top() + metrics.height());
+		};
+		line(index.data().toString(), font(st::text), _colors.text);
+		line(index.data(kDetail).toString(), font(st::small), _colors.muted);
+		p->restore();
+	}
+
+	Colors _colors;
+
+};
+
+}
+
+bool ChatUi::modelName(const QString &text) {
+	static const auto known = QRegularExpression(u"\\A[A-Za-z0-9_.:-]+(?:/[A-Za-z0-9_.:-]+)+\\z"_q);
+	return text.size() <= 128 && known.match(text).hasMatch();
+}
+
+// Loaded only when someone opens it, without the key and with nothing about the person.
+void ChatWindow::State::chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done) {
+	const auto popup = new QDialog(over);
+	popup->setObjectName(u"modelDialog"_q);
+	popup->setAttribute(Qt::WA_DeleteOnClose);
+	popup->setWindowTitle(tr("Choose a model"));
+	popup->setWindowModality(Qt::WindowModal);
+	popup->resize(st::columnWidth, st::dialogHeight);
+	const auto box = new QVBoxLayout(popup);
+	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
+	box->setSpacing(st::gap);
+	const auto state = label(tr("Loading…"), u"meta"_q, true);
+	state->setObjectName(u"modelState"_q);
+	box->addWidget(state);
+	const auto again = button(tr("Retry"), u"modelRetry"_q);
+	again->hide();
+	box->addWidget(again, 0, Qt::AlignLeft);
+	const auto list = new QListWidget();
+	list->setObjectName(u"modelList"_q);
+	list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+	list->setMouseTracking(true);
+	list->setItemDelegate(new Rows(list, palette));
+	box->addWidget(list, 1);
+	const auto search = ListSearch::above(list, box);
+	const auto foot = new QHBoxLayout();
+	foot->addStretch();
+	foot->addWidget(control(u"cancelModel"_q, tr("Cancel"), [popup] { popup->reject(); }));
+	box->addLayout(foot);
+	const auto fill = [=, this] {
+		state->setText(tr("Prices are for a million tokens, about 750,000 words. Long requests can cost more."));
+		again->hide();
+		const auto add = [=](const Model &model, bool current) {
+			const auto item = new QListWidgetItem(model.name);
+			item->setData(Qt::UserRole, model.id);
+			item->setData(kNow, current);
+			auto parts = QStringList{ model.maker, model.cost };
+			parts.removeAll(QString());
+			item->setData(kDetail, parts.join(u" · "_q));
+			setSearchWords(item, model.maker + u' ' + model.id);
+			if (current) list->insertItem(0, item);
+			else list->addItem(item);
+		};
+		auto found = now.isEmpty();
+		for (const auto &model : read(assistantModels)) {
+			add(model, model.id == now);
+			found |= model.id == now;
+		}
+		if (!found) add(Model{ .id = now, .name = now }, true);
+		search->refresh();
+		if (search->isVisible()) search->setFocus();
+	};
+	const auto load = [=, this] {
+		if (!assistantModels.isEmpty()) return fill();
+		again->hide();
+		state->setText(tr("Loading…"));
+		auto http = QNetworkRequest(QUrl(QString::fromLatin1(kModels)));
+		http.setTransferTimeout(60000);
+		http.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+		http.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+		http.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+		http.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+		http.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+		const auto reply = assistantNetwork->get(http);
+		connect(popup, &QObject::destroyed, reply, &QNetworkReply::abort);
+		connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+			if (reply->bytesAvailable() > kLargest) reply->abort();
+		});
+		connect(reply, &QNetworkReply::finished, this, [=, this, guard = QPointer<QDialog>(popup)] {
+			reply->deleteLater();
+			if (!guard) return;
+			const auto fine = reply->error() == QNetworkReply::NoError
+				&& reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
+			const auto data = fine ? QJsonDocument::fromJson(reply->readAll()).object()[u"data"_q].toArray() : QJsonArray();
+			if (read(data).isEmpty()) {
+				state->setText(tr("Couldn’t load the models. You can still type a name."));
+				again->show();
+				return;
+			}
+			assistantModels = data;
+			fill();
+		});
+	};
+	connect(again, &QPushButton::clicked, popup, load);
+	const auto take = [=](QListWidgetItem *item) {
+		const auto id = item->data(Qt::UserRole).toString();
+		popup->accept();
+		done(id);
+	};
+	connect(list, &QListWidget::itemClicked, popup, take);
+	connect(list, &QListWidget::itemActivated, popup, take);
+	popup->show();
+	load();
+}

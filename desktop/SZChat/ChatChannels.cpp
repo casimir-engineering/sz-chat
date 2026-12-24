@@ -16,6 +16,7 @@ namespace {
 
 constexpr auto kPage = 30;
 constexpr auto kPictureSide = 4096;
+constexpr auto kMarkText = 200;
 
 QString moment(qint64 ms) {
 	if (ms <= 0) return {};
@@ -34,6 +35,29 @@ QString writerName(const QJsonObject &author) {
 	if (!name.isEmpty()) return name;
 	const auto id = str(author, "friends_id");
 	return id.isEmpty() ? QObject::tr("No name") : id;
+}
+
+// Says that an item is done. Pressing it says who marked it, and when.
+QWidget *doneNote(const QJsonObject &item) {
+	const auto done = obj(item, "done");
+	if (done.isEmpty()) return nullptr;
+	const auto root = panel();
+	root->setObjectName(u"doneNote"_q);
+	const auto box = new QVBoxLayout(root);
+	box->setContentsMargins(0, 0, 0, 0);
+	box->setSpacing(st::line);
+	const auto words = str(done, "text").simplified();
+	const auto line = label(u"✅ "_q + (words.isEmpty() ? QObject::tr("Done") : words), u"name"_q, true);
+	if (!words.isEmpty()) ChatHide::personal(line);
+	box->addWidget(line);
+	const auto who = ChatHide::personal(label(joined({ writerName(obj(done, "author")),
+		flag(done, "sending") ? QObject::tr("Sending") : moment(done[u"timestamp_ms"].toInteger()) }), u"meta"_q, true));
+	who->setObjectName(u"doneBy"_q);
+	who->hide();
+	box->addWidget(who);
+	line->setFocusPolicy(Qt::TabFocus);
+	tappable(line, [] { return true; }, [=] { who->setVisible(who->isHidden()); });
+	return root;
 }
 
 QJsonArray ordered(const QJsonArray &items) {
@@ -75,6 +99,12 @@ void ChatWindow::State::setupChannels() {
 	top->addWidget(icon);
 	c.title = ChatHide::personal(label({}, u"title"_q));
 	top->addWidget(c.title, 1);
+	c.filter = button(tr("Open"), u"channelOpen"_q);
+	c.filter->setCheckable(true);
+	c.filter->setToolTip(tr("Show only what isn’t done yet"));
+	c.filter->hide();
+	connect(c.filter, &QPushButton::clicked, this, &State::showOpenOnly);
+	top->addWidget(c.filter);
 	box->addWidget(header);
 	c.wall = new Wallpaper();
 	const auto backdrop = new QVBoxLayout(c.wall);
@@ -96,6 +126,8 @@ void ChatWindow::State::leaveChannel() {
 	channel.id.clear();
 	channel.items = {};
 	channel.request.clear();
+	channel.open = false;
+	channel.filter->setChecked(false);
 	clear(channel.rows);
 	draftKey.clear();
 	composer->clear();
@@ -205,6 +237,7 @@ void ChatWindow::State::channelPage(bool older) {
 	auto fields = QJsonObject{ { u"channel_id"_q, key }, { u"limit"_q,
 		older ? kPage : qBound(kPage, int(channel.items.size()) + (channel.deeper ? kPage : 5), 100) } };
 	if (before) fields.insert(u"before"_q, before);
+	if (channel.open) fields.insert(u"open"_q, true);
 	const auto request = host->send(u"channel_items"_q, fields);
 	channel.request = request;
 	callbacks.insert(request, [=, this](bool ok, QJsonObject result) {
@@ -260,6 +293,83 @@ void ChatWindow::State::deleteFromChannel(const QString &item, const QString &ti
 	});
 }
 
+// What can be chosen for an item: done, open again, or nothing.
+QString ChatWindow::State::channelMark(const QJsonObject &item) const {
+	if (!flag(channelRow(), "can_mark") || flag(item, "mark") || item[u"n"].toInteger() <= 0) return {};
+	return obj(item, "done").isEmpty() ? u"mark_done"_q : u"mark_open"_q;
+}
+
+void ChatWindow::State::showOpenOnly(bool on) {
+	if (channel.id.isEmpty() || channel.open == on) return;
+	channel.open = on;
+	channel.filter->setChecked(on);
+	channel.deeper = false;
+	channel.loading = true;
+	showChannel({}, false);
+	channelPage(false);
+}
+
+void ChatWindow::State::sendMark(const QString &item, bool done, const QString &text) {
+	const auto key = channel.id;
+	auto fields = QJsonObject{ { u"channel_id"_q, key }, { u"item"_q, item }, { u"done"_q, done } };
+	if (!text.isEmpty()) fields.insert(u"text"_q, text);
+	send(u"channel_done"_q, fields, [=, this](bool ok, QJsonObject) {
+		if (!ok || channel.id != key) return;
+		if (channel.open && done) {
+			auto left = QJsonArray();
+			for (const auto other : std::as_const(channel.items)) {
+				if (other[u"id"_q].toString() != item) left.append(other);
+			}
+			showChannel(left, channel.more);
+		}
+		refreshChannels();
+	});
+}
+
+void ChatWindow::State::markInChannel(const QJsonObject &item) {
+	const auto entry = str(item, "id");
+	const auto key = channel.id;
+	if (channelMark(item) == u"mark_open") return sendMark(entry, false, {});
+	if (channelMark(item).isEmpty() || dialog) return;
+	const auto popup = new QDialog(w);
+	dialog = popup;
+	popup->setObjectName(u"doneDialog"_q);
+	popup->setWindowTitle(tr("Mark as done"));
+	popup->setAttribute(Qt::WA_DeleteOnClose);
+	popup->setWindowModality(Qt::WindowModal);
+	popup->setFixedWidth(st::columnWidth);
+	const auto box = new QVBoxLayout(popup);
+	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
+	box->setSpacing(st::inset);
+	const auto text = new QLineEdit();
+	text->setObjectName(u"doneText"_q);
+	text->setPlaceholderText(tr("In which version? (optional)"));
+	text->setAccessibleName(tr("In which version? (optional)"));
+	box->addWidget(text);
+	box->addWidget(label(tr("Everyone in this channel sees this."), u"meta"_q, true));
+	const auto row = new QHBoxLayout();
+	row->addStretch();
+	row->addWidget(control(u"cancelDone"_q, tr("Cancel"), [popup] { popup->reject(); }));
+	const auto go = button(tr("Mark as done"), u"confirmDone"_q, u"primary"_q);
+	row->addWidget(go);
+	box->addLayout(row);
+	const auto words = [=] { return text->text().simplified(); };
+	connect(text, &QLineEdit::textChanged, popup, [=] {
+		// As long as the text is too long, it can’t be sent.
+		go->setEnabled(words().toUcs4().size() <= kMarkText);
+	});
+	const auto finish = [=, this] {
+		if (!go->isEnabled()) return;
+		const auto said = words();
+		popup->accept();
+		if (channel.id == key) sendMark(entry, true, said);
+	};
+	connect(go, &QPushButton::clicked, popup, finish);
+	connect(text, &QLineEdit::returnPressed, popup, finish);
+	popup->show();
+	text->setFocus();
+}
+
 // What a member wrote, drawn as a message of an ordinary chat.
 QWidget *ChatWindow::State::channelPost(const QJsonObject &item, int limit) {
 	const auto key = channel.id;
@@ -306,9 +416,12 @@ QWidget *ChatWindow::State::channelPost(const QJsonObject &item, int limit) {
 	options.limit = limit;
 	// One that isn’t sent yet has nothing the others could see quoted.
 	options.reply = channel.writable && item[u"n"].toInteger() > 0;
+	options.mark = channelMark(item);
+	options.note = doneNote(item);
 	options.action = [=, this](QString command, QJsonObject offer) {
 		if (channel.id != key) return;
 		if (command == u"reply") return startReply(shown);
+		if (command == u"mark_done" || command == u"mark_open") return markInChannel(item);
 		if (command == u"copy") {
 			const auto words = str(item, "text");
 			if (!words.isEmpty()) return QApplication::clipboard()->setText(words);
@@ -375,7 +488,10 @@ void ChatWindow::State::sendPost() {
 		if (!drafts.contains(key)) return;
 		if (ok) drafts.remove(key);
 		else drafts[key].sending = false;
-		if (ok && channel.id == target) channel.follow = true;
+		if (ok && channel.id == target) {
+			channel.follow = true;
+			showOpenOnly(false); // An answer isn’t in there.
+		}
 		showDraft(key);
 		refreshList();
 		if (ok) refreshChannels();
@@ -419,6 +535,7 @@ QWidget *ChatWindow::State::channelFeedback(const QJsonObject &item, int width) 
 	const auto system = str(item, "system");
 	column->addWidget(label(joined({ version, system.isEmpty() ? str(app, "platform") : system, str(item, "device"),
 		str(item, "screen"), moment(item[u"received_at_ms"].toInteger()) }), u"meta"_q, true));
+	if (const auto note = doneNote(item)) column->addWidget(note);
 	const auto actions = new QHBoxLayout();
 	if (channel.writable) {
 		actions->addWidget(control(u"replyFeedback"_q, tr("Reply"), [=, this] {
@@ -428,6 +545,10 @@ QWidget *ChatWindow::State::channelFeedback(const QJsonObject &item, int width) 
 			answered.insert(u"sender"_q, tr("Feedback"));
 			startReply(answered);
 		}));
+	}
+	if (const auto mark = channelMark(item); !mark.isEmpty()) {
+		actions->addWidget(control(u"markFeedback"_q, mark == u"mark_open" ? tr("Mark as open") : tr("Mark as done…"),
+			[=, this] { markInChannel(item); }));
 	}
 	const auto person = obj(item, "reply_to");
 	if (!str(person, "friends_id").isEmpty()) {
@@ -451,11 +572,12 @@ void ChatWindow::State::showChannel(const QJsonArray &items, bool more) {
 	c.items = items;
 	c.more = more;
 	c.writable = flag(channelRow(), "can_post");
+	c.filter->setVisible(flag(channelRow(), "can_mark"));
 	clear(c.rows);
 	if (more) {
 		c.rows->addWidget(control(u"channelOlder"_q, tr("Earlier messages"), [this] { channelPage(true); }));
 	}
-	if (items.isEmpty()) c.rows->addWidget(label(c.loading ? tr("Loading…") : tr("Nothing here yet"), u"day"_q), 0, Qt::AlignCenter);
+	if (items.isEmpty()) c.rows->addWidget(label(c.loading ? tr("Loading…") : c.open ? tr("Everything is done") : tr("Nothing here yet"), u"day"_q), 0, Qt::AlignCenter);
 	const auto view = c.history->viewport()->width() * 3 / 4;
 	for (const auto value : items) {
 		const auto item = value.toObject();
@@ -483,7 +605,7 @@ void ChatWindow::State::markChannelRead() {
 	auto newest = qint64();
 	for (const auto item : c.items) newest = std::max(newest, item[u"n"].toInteger());
 	const auto scroll = c.history->verticalScrollBar();
-	if (!online || !w->isActiveWindow() || !c.page->isVisible() || c.items.isEmpty()
+	if (!online || !w->isActiveWindow() || !c.page->isVisible() || c.items.isEmpty() || c.open
 		|| scroll->value() != scroll->maximum()) return;
 	for (const auto row : c.list) {
 		if (row[u"id"].toString() != c.id || row[u"unread"].toInt() <= 0) continue;

@@ -3,6 +3,7 @@ package org.telegram.friends
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,7 +33,8 @@ import org.json.JSONObject
 
 
 @Composable
-private fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String) {
+private fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, leave: () -> Unit = {}) {
+    val showPerson = LocalShowPerson.current
     val inbox by FriendsHost.list.collectAsState()
     val contacts = remember(inbox) { inbox?.entries("rows")?.associateBy { it.string("conversation_id") }.orEmpty() }
     val guest = distributed(data) && !data.optBoolean("is_creator")
@@ -48,7 +50,27 @@ private fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String) {
         var failed by remember { mutableStateOf(false) }
         val rows = remember(first, extra.size, filter) {
             val people = first + extra
-            if (filter.isBlank()) people else people.filter { it.string("name").contains(filter.trim(), true) }
+            people.filter { found(filter, if (it.optBoolean("self")) "You" else it.string("name").ifBlank { "Member" }) }
+        }
+        suspend fun load() {
+            if (loading) return
+            loading = true
+            try {
+                val offset = first.size + extra.size
+                val page = feed.members(offset)
+                val next = groupPageOffset(page, offset)
+                val entries = page.entries("members")
+                check(next - offset == entries.size)
+                extra.addAll(entries)
+                more = page.optBoolean("has_more_members") && entries.isNotEmpty()
+                failed = false
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { failed = true }
+            finally { loading = false }
+        }
+        // A search covers everyone, so it loads the members not shown yet.
+        LaunchedEffect(filter.isNotBlank(), loading) {
+            if (filter.isNotBlank() && more && !failed && !loading) scope.launch { load() }
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
             item {
@@ -57,47 +79,31 @@ private fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String) {
                 if (data.string("state") == "invited") Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 6.dp), fontSize = 14.sp)
                 if (guest) Text("Only the creator sees the full list.", Modifier.padding(top = 4.dp),
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = .78f), fontSize = 14.sp)
-                if (first.size + extra.size > 12) {
-                    OutlinedTextField(filter, { filter = it.take(120) },
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp), label = { Text("Search loaded members") },
-                        singleLine = true, shape = CircleShape)
-                    Text("${first.size + extra.size} of ${data.optInt("member_count")} loaded", fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (rows.isEmpty() && filter.isNotBlank()) Text("No matches in loaded members", Modifier.padding(top = 8.dp))
+                ListSearch(filter, if (more) maxOf(data.optInt("member_count"), first.size + extra.size) else first.size + extra.size,
+                    Modifier.padding(vertical = 6.dp), "Search members") { filter = it }
+                if (rows.isEmpty() && filter.isNotBlank() && (!more || failed)) NothingFound()
             }
             items(rows) { member ->
-                GroupMember(member, contacts[member.string("conversation_id")], inbox)
+                val row = contacts[member.string("conversation_id")]
+                GroupMember(member, row, inbox) {
+                    leave()
+                    showPerson(PersonRef("group:" + data.string("group_id"), if (member.optBoolean("self")) "you" else member.string("conversation_id"),
+                        if (member.optBoolean("self")) "You" else member.string("name").ifBlank { "Member" }, it))
+                }
             }
             if (more) item {
-                TextButton(enabled = !loading, onClick = {
-                    loading = true
-                    scope.launch {
-                        try {
-                            val offset = first.size + extra.size
-                            val page = feed.members(offset)
-                            val next = groupPageOffset(page, offset)
-                            val entries = page.entries("members")
-                            check(next - offset == entries.size)
-                            extra.addAll(entries)
-                            more = page.optBoolean("has_more_members")
-                            failed = false
-                        } catch (cancel: CancellationException) { throw cancel }
-                        catch (_: Exception) { failed = true }
-                        finally { loading = false }
-                    }
-                }) { Text(when { loading -> "Loading members…"; failed -> "Retry loading members"; else -> "Load more members" }) }
+                TextButton(enabled = !loading, onClick = { scope.launch { load() } }) { Text(when { loading -> "Loading members…"; failed -> "Retry loading members"; else -> "Load more members" }) }
             }
         }
     }
 }
 
 @Composable
-private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?) {
+private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?, open: (JSONObject?) -> Unit) {
     val self = member.optBoolean("self")
     val name = if (self) "You" else member.string("name").ifBlank { "Member" }
     val avatar = if (self) inbox?.optJSONObject("footer")?.optJSONObject("avatar") else row?.optJSONObject("avatar")
-    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Show profile") { open(avatar) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         FriendsAvatar(avatar ?: remember(name) { initialsAvatar(name) }, 40.dp)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(name, maxLines = 2,
@@ -137,6 +143,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val showPerson = LocalShowPerson.current
     val list = rememberLazyListState()
     var sent by remember(id) { mutableIntStateOf(0) }
     val history = remember(data) { data?.let(::groupBubbles).orEmpty() }
@@ -235,6 +242,9 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                             MessageBubble(item, { members = true }, true, send,
                                 onInfo = messageInfoAction(HistoryScope(group = id), item),
                                 onReply = { draft.value = draft.value.replyingTo(it) },
+                                onSender = item.string("sender_id").takeIf { it.isNotBlank() }?.let { member ->
+                                    ({ showPerson(PersonRef("group:$id", member, item.string("sender"), null)) })
+                                },
                                 onForward = { forward = listOf(it) },
                                 onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
                                     change("react", item.string("item_id"), JSONObject().put("emoji", emoji), "Couldn’t react. Try again.")
@@ -277,7 +287,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed) { error = it }
     }
     if (members && data != null) AlertDialog(onDismissRequest = { members = false }, title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = { GroupRoster(data, feed, groupSummary(data)) },
+        text = { GroupRoster(data, feed, groupSummary(data)) { members = false } },
         confirmButton = { TextButton(onClick = { members = false }) { Text("Done") } })
     if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },
         confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },

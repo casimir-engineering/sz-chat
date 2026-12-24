@@ -426,6 +426,22 @@ impl State {
         Ok(json!({}))
     }
 
+    /// A photo the person chose for something of theirs, a group or a folder: cropped and re-encoded like their own.
+    /// `None`: `{"kind":"none"}`, take the picture away.
+    pub(crate) fn chosen_photo(&self, picture: &Value) -> Result<Option<StoredPicture>, IntentError> {
+        match picture["kind"].as_str() {
+            Some("none") => Ok(None),
+            Some("image") => self.chosen_picture(picture).map(Some).map_err(Failure::error),
+            _ => Err(IntentError::field("invalid_field", "picture.kind")),
+        }
+    }
+
+    /// The same as another device sent it: never trusted, but checked and re-encoded.
+    pub(crate) fn photo_received(&self, jpeg: &[u8]) -> Option<StoredPicture> {
+        let small = (1..=MAX_OUTPUT_BYTES).contains(&jpeg.len());
+        store_jpeg(&small.then(|| normalized_received(jpeg)).flatten()?, &self.picture_directory())
+    }
+
     fn chosen_picture(&self, picture: &Value) -> Result<StoredPicture, Failure> {
         match parse_choice(picture)? {
             Choice::Animal(set, index) => {

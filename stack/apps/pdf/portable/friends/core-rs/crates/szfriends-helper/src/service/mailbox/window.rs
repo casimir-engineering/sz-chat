@@ -59,7 +59,7 @@ impl Mailbox {
                 self.front(cancel);
                 return None;
             }
-            if state.sessions.live_for(&upload.entry.conversation_id).is_some() {
+            if state.goes_directly(&upload.entry) {
                 return None;
             }
         }

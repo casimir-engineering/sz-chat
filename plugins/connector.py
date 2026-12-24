@@ -14,12 +14,14 @@ import io
 import json
 import mimetypes
 import os
+import re
 from pathlib import Path
 import secrets
 import sys
 import tempfile
 import threading
 import time
+from urllib.parse import quote as percent, urlsplit
 
 import bridge
 import pictures
@@ -51,6 +53,43 @@ def _bytes(picture):
     return picture if type(picture) is bytes else Path(picture).read_bytes()
 
 
+def _short(text, most):
+    """One line of at most `most` characters, or None."""
+    text = ' '.join(''.join(c if c.isprintable() else ' ' for c in text or '').split())
+    return (text if len(text) <= most else text[:most - 1].rstrip() + '…') or None
+
+
+def _address(url, inner=False):
+    """An https address, or a link into the app, in the letters that may travel. None: a card can't have this one."""
+    try:
+        url = url.strip()
+        if inner:
+            begin, colon, rest = url.partition(':')
+        else:
+            parts = urlsplit(url)
+            server = parts.netloc if parts.netloc.isascii() else parts.netloc.encode('idna').decode()
+            begin, colon, rest = parts.scheme, ':', parts._replace(scheme='', netloc=server.lower()).geturl()
+        url = begin.lower() + colon + percent(rest, safe="!#$%&'()*+,-./:;=?@[]_~")
+        bridge.validate_card({'kind': 'other', 'title': '-', 'open' if inner else 'url': url})
+        return url
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class Card:
+    """A link, an article, a mini app, a place or a contact that someone shared. Texts are shortened to what fits. An
+    address that a card can't have is left out: see README.md."""
+    title: str
+    kind: str = 'link'              # link, app, place, contact, record (a saved piece of a chat) or other
+    description: str | None = field(default=None, repr=False)
+    site: str | None = None         # the name of the site or the mini app; if you have none, what it is ("Mini app")
+    url: str | None = field(default=None, repr=False)      # https; an http address shows above the card instead
+    open: str | None = field(default=None, repr=False)     # where there is no web address: a link into the app, or only `scheme://` to start it
+    picture: object = field(default=None, repr=False)      # bytes or path, made small
+    resolve: bool = False           # no address yet, but you can look for it: you get `resolve` when the person wants it
+
+
 @dataclass(frozen=True)
 class Media:
     """A photo, video, voice message or file. `ref` is your own note of where the original is: you get it back when
@@ -64,15 +103,16 @@ class Media:
     width: int | None = None
     height: int | None = None
     duration_ms: int | None = None
+    sticker: bool = False           # kind photo: a sticker or an animated picture, shown small; GIF and animated WebP play
 
     @classmethod
-    def of(cls, path, kind=None, *, name=None, ref=None, duration_ms=None):
+    def of(cls, path, kind=None, *, name=None, ref=None, duration_ms=None, sticker=False):
         name = name or Path(path).name
         mime = mimetypes.guess_type(name)[0]
         kind = kind or {'image': 'photo', 'video': 'video'}.get((mime or '').split('/')[0], 'file')
         preview, size = pictures.small(path, bridge.PREVIEW_MAX) if kind == 'photo' else (None, None)
         width, height = size or (None, None)
-        return cls(kind, name, os.stat(path).st_size, ref or str(path), mime, preview, width, height, duration_ms)
+        return cls(kind, name, os.stat(path).st_size, ref or str(path), mime, preview, width, height, duration_ms, sticker)
 
 
 @dataclass(frozen=True)
@@ -81,12 +121,15 @@ class Member:
     name: str
     picture: object = field(default=None, repr=False)  # bytes or path
     me: bool = False
+    username: str | None = None     # as the person could show it, up to 64 characters
+    phone: str | None = None        # as one could dial it, up to 32
+    chat: str | None = None         # thread_id of the chat of two with them
 
 
 @dataclass(frozen=True)
 class Action:
     """What the person did in SZ Chat. The IDs are yours, as you published them."""
-    kind: str                       # message, react, recall, edit, read, fetch, accept or decline
+    kind: str                       # message, react, recall, edit, read, fetch, resolve, accept or decline
     thread_id: str
     message_id: str | None          # the message it is about: quoted, reacted to, recalled, edited, read up to, fetched
     reply_id: str                   # unique, the same when it comes again: use it as idempotency key
@@ -123,15 +166,41 @@ class Connector(AppSource):
     def _frame(self, **fields):
         frame = {k: v for k, v in dict(fields, source=self._source).items() if v is not None and v is not False}
         frame.setdefault('timestamp_ms', bridge.now())
-        bridge.post(self._port, self._key, bridge.validate(frame, self._source))
+        bridge.validate(frame, self._source)
+        try:
+            bridge.post(self._port, self._key, frame)
+        except ValueError:  # a bridge from before `person`, `sticker`, `card` and `scheme`, still running
+            older = {k: v for k, v in frame.items() if k not in ('person', 'card', 'scheme')}
+            if 'sticker' in frame.get('media', {}):
+                older['media'] = {k: v for k, v in frame['media'].items() if k != 'sticker'}
+            if older == frame:
+                raise
+            bridge.post(self._port, self._key, older)
 
-    def publish(self, thread_id, message_id, *, thread, sender, text='', sender_id=None, media=None, quote=None,
+    def publish(self, thread_id, message_id, *, thread, sender, text='', sender_id=None, media=None, card=None, older=None, quote=None,
                 mentions=(), mentions_me=False, notice=False, from_me=False, group=False, can_reply=False,
                 history=False, update=False, edited=False, reply_id=None, message_timestamp_ms=None):
-        check(type(message_id) is str and message_id and (text or media))
+        """older: with a card and no text, what apps that know no cards show in place of its title ("🧧 Red packet").
+        media with a card: a photo that is the card's picture, if you have more than Card.picture."""
+        check(type(message_id) is str and message_id and (text or media or card))
         described = media and self._media(thread_id, message_id, media)
-        if media and not text:
-            text = f'[File] {media.name}' if media.kind == 'file' else bridge.MEDIA[media.kind]
+        about = card and self._card(card)
+        if card:
+            # An address that a card can't have is in the words, for all apps.
+            left = '' if 'url' in about else ''.join(c for c in card.url or '' if c.isprintable() and not c.isspace())
+            left = left if re.match('https?://.', left) and len(left) <= 2048 else ''
+            if text:
+                text += f'\n{left}' if left and left not in text else ''
+            else:  # for apps that know no cards
+                text = '\n'.join(filter(None, (_short(older, 200) or about['title'], about.get('url') or left)))
+                about['caption'] = left or False
+            if media:
+                check(media.kind == 'photo' and not media.sticker)
+                about = {k: v for k, v in about.items() if k not in ('id', 'preview')}
+            elif 'id' in about:
+                described = self._beside(about)
+        elif media and not text:
+            text = media.name if media.kind == 'file' else 'Sticker' if media.sticker else bridge.MEDIA[media.kind]
             described['caption'] = False
         if quote is not None:
             quote = {'event_id': self.event_id(thread_id, quote)} if type(quote) is str else dict(quote)
@@ -139,7 +208,7 @@ class Connector(AppSource):
             check(type(flag) is bool)
         self._frame(
             app_name=self._name, thread_id=thread_id, event_id=self.event_id(thread_id, message_id), origin=message_id,
-            thread=thread, sender=sender, text=text, sender_id=sender_id and _wire(sender_id), media=described, quote=quote,
+            thread=thread, sender=sender, text=text, sender_id=sender_id and _wire(sender_id), media=described, card=about, quote=quote,
             mentions=[{'id': _wire(i)} for i in mentions] or None, mentions_me=mentions_me, notice=notice, from_me=from_me,
             group=group, can_reply=can_reply, history=history, update=update or edited, edited=edited, reply_id=reply_id,
             rev=self._tick() if update or edited else None, message_timestamp_ms=message_timestamp_ms)
@@ -151,7 +220,37 @@ class Connector(AppSource):
         described.update((k, getattr(media, k)) for k in ('mime', 'width', 'height', 'duration_ms') if getattr(media, k) is not None)
         if media.preview:
             described['preview'] = base64.b64encode(media.preview).decode()
+        if media.sticker:
+            described['sticker'] = True
         return described
+
+    def _card(self, card):
+        title = _short(card.title, 200) or _short(card.site, 80) or 'Link'
+        preview = card.picture and self._small(card.picture)
+        found = dict(kind=card.kind, title=title, description=_short(card.description, 500), site=_short(card.site, 80),
+                     url=card.url and _address(card.url), open=card.open and _address(card.open, inner=True), resolve=card.resolve,
+                     id=preview and hashlib.sha256(self._source.encode() + b'\0' + preview).hexdigest()[:32],
+                     preview=preview and base64.b64encode(preview).decode())
+        return {k: v for k, v in found.items() if v}
+
+    @staticmethod
+    def _beside(card):
+        """The picture of a card as a photo beside it: apps that know no cards show that, the others the card."""
+        data, name = card.pop('preview'), card.pop('id')
+        raw = base64.b64decode(data)
+        kind = 'png' if raw.startswith(b'\x89PNG') else 'webp' if raw.startswith(b'RIFF') else 'jpg'
+        return dict(id=name, kind='photo', name=f'picture.{kind}', size=len(raw), ref=bridge.SMALL, preview=data)
+
+    def _small(self, picture):
+        """The picture of a card, or None: the card goes without."""
+        try:
+            data = _bytes(picture)
+            with tempfile.NamedTemporaryFile() as file:
+                file.write(data)
+                file.flush()
+                return pictures.small(file.name, bridge.PREVIEW_MAX)[0]
+        except OSError:
+            return None
 
     def recall(self, thread_id, message_id, history=False):
         """Someone took this message back. history: long ago, found during an import."""
@@ -166,25 +265,37 @@ class Connector(AppSource):
         self._frame(kind='reactions', thread_id=thread_id, event_id=self.event_id(thread_id, message_id),
                     rev=self._tick(), reactions=listed)
 
-    def thread(self, thread_id, *, title, group=False, can_reply=False, features=(), picture=None, member_count=None):
-        """A chat, or what changed about it. features: what the person can do there besides text, of FEATURES."""
+    def thread(self, thread_id, *, title, group=False, can_reply=False, features=(), picture=None, member_count=None,
+               username=None, phone=None):
+        """A chat, or what changed about it. features: what the person can do there besides text, of FEATURES.
+        username, phone: of the other person in a chat of two."""
         eid = hashlib.sha256(bridge.encode([self._source, thread_id])).hexdigest()
         check(type(group) is bool and type(can_reply) is bool)
         self._frame(kind='thread', app_name=self._name, thread_id=thread_id, event_id=eid, thread=title, group=group,
                     can_reply=can_reply, features=sorted(features) or None, picture=self._picture(picture),
-                    member_count=member_count, timestamp_ms=self._tick())
+                    member_count=member_count, timestamp_ms=self._tick(),
+                    person={k: v for k, v in (('username', username), ('phone', phone)) if v} or None)
         return eid
 
     def members(self, thread_id, members, *, complete=True, left=()):
         """Who is in a chat. Whoever is missing from a complete list has left; with complete=False only `left` have."""
-        listed = [{k: v for k, v in dict(id=_wire(m.id), name=m.name, picture=self._picture(m.picture), me=m.me).items() if v}
+        listed = [{k: v for k, v in dict(id=_wire(m.id), name=m.name, picture=self._picture(m.picture), me=m.me,
+                                               username=m.username, phone=m.phone, chat=m.chat).items() if v}
                   for m in members]
-        self._binary('/v1/members', dict(thread_id=thread_id, members=listed, complete=complete, left=[_wire(i) for i in left]))
+        bridge.people(listed, 5000, optional=bridge.MEMBER)
+        fields = dict(thread_id=thread_id, complete=complete, left=[_wire(i) for i in left])
+        try:
+            self._binary('/v1/members', dict(fields, members=listed))
+        except ValueError:  # a bridge from before `username`, `phone` and `chat`, still running
+            older = [{k: v for k, v in m.items() if k not in ('username', 'phone', 'chat')} for m in listed]
+            if older == listed:
+                raise
+            self._binary('/v1/members', dict(fields, members=older))
 
-    def icon(self, picture):
-        """The app's own icon."""
+    def icon(self, picture, scheme=None):
+        """The app's own icon. scheme: how links into the app begin, without the colon, if cards have an `open`."""
         data = _bytes(picture)
-        self._frame(kind='app', app_name=self._name, event_id='icon', icon=base64.b64encode(data).decode())
+        self._frame(kind='app', app_name=self._name, event_id='icon', icon=base64.b64encode(data).decode(), scheme=scheme)
 
     def request(self, request_id, *, name, text='', picture=None, state='waiting', can_decline=False, thread_id=None):
         """Someone asks to become a contact, or what became of it: accepted (with the chat it opened), declined or expired."""
@@ -276,7 +387,7 @@ class Connector(AppSource):
         return action
 
     def finish(self, action, status='sent', message_id=None):
-        """sent, submitted (handed over, not confirmed), failed, expired, or gone for a file that no longer exists.
+        """sent, submitted (handed over, not confirmed), failed, expired, or gone for a file or an address that can't be had.
         message_id: the ID the app gave to the message, so that you can publish it like any other."""
         if not isinstance(action, Action):
             return super().finish(action, status)
@@ -336,12 +447,13 @@ class Connector(AppSource):
 
     def serve(self, handle, workers=16):
         """Calls handle(action) for everything the person does, chats side by side, for ever. If handle() returns without
-        finish(), give() or later(), the action is finished as sent. If it fails with an error, as failed."""
+        finish(), give() or later(), the action is finished as sent, a `fetch` or `resolve` as gone. If it fails with
+        an error, as failed."""
         free = threading.Semaphore(workers)
 
         def work(action):
             try:
-                status = 'gone' if action.kind == 'fetch' else 'sent'
+                status = 'gone' if action.kind in ('fetch', 'resolve') else 'sent'
                 try:
                     handle(action)
                 except Exception as problem:  # its kind, never its words: they may hold a message

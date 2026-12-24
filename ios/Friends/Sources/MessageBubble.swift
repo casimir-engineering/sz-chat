@@ -116,6 +116,7 @@ struct MessageContent {
     let isFile: Bool
     let name: String
     let media: String
+    let sticker: Bool
     private let ext: String
 
     init(_ item: JSON) {
@@ -127,6 +128,7 @@ struct MessageContent {
         name = file.text("name")
         ext = (path.map { URL(fileURLWithPath:$0).pathExtension } ?? URL(fileURLWithPath:file.text("name")).pathExtension).lowercased()
         media = item.text("media").nonempty ?? (!isFile ? "" : PrivateMedia.photos.contains(ext) ? "photo" : PrivateMedia.videos.contains(ext) ? "video" : "file")
+        sticker = isFile && item.flag("sticker")
         let original = item.object("quote")
         if original.isEmpty && !isFile {
             let parsed = Draft.parse(item.text("text"))
@@ -137,19 +139,24 @@ struct MessageContent {
             quoted = original.text("sender")
             quote = Self.plain(original.text("text"))
             // The text can also carry the quote for apps that know no other form.
-            body = isFile ? item.text("caption") : quote.isEmpty ? item.text("text") : Draft.parse(item.text("text")).body
+            let caption = item.text("caption")
+            body = isFile ? (Self.words[caption] == nil ? caption : "") : quote.isEmpty ? item.text("text") : Draft.parse(item.text("text")).body
         }
     }
 
-    /// Apps name what isn’t text in brackets.
+    /// Apps name what isn’t text in brackets. Under the picture itself the name says nothing.
+    private static let words = ["[Photo]":"Photo", "[Sticker]":"Sticker", "[Video]":"Video", "[Voice]":"Voice message"]
+
     private static func plain(_ text: String) -> String {
-        if text == "[Photo]" { return "Photo" }
-        return text.hasPrefix("[File] ") ? String(text.dropFirst(7)) : text
+        if let word = words[text] { return word }
+        for kind in ["[File] ", "[Link] "] where text.hasPrefix(kind) { return String(text.dropFirst(kind.count)) }
+        return text
     }
 
     /// How the message is named where it can’t be shown: in a quote or before forwarding.
     var title: String {
         if !body.isEmpty { return body }
+        if sticker { return "Sticker" }
         switch media {
         case "photo": return "Photo"
         case "video": return "Video"
@@ -181,6 +188,9 @@ struct MessageBubble: View {
     let item: JSON
     var react: ((String) -> Void)?
     var openQuote: ((String) -> Void)?
+    var openSender: (() -> Void)?
+    /// Asks for the address of something shared.
+    var resolveCard: (() -> Void)?
     @State private var preview = false
     private var outgoing: Bool { item.text("direction") == "out" }
 
@@ -210,24 +220,41 @@ struct MessageBubble: View {
                 if outgoing { Spacer(minLength: 38) }
                 VStack(alignment: .leading, spacing: 4) {
                     if !outgoing && !message.sender.isEmpty {
-                        Text(verbatim:message.sender).font(.subheadline.bold()).foregroundStyle(.tint)
+                        let name = Text(verbatim:message.sender).font(.subheadline.bold()).foregroundStyle(.tint)
+                            .padding(.horizontal,message.sticker ? 8 : 0).padding(.vertical,message.sticker ? 3 : 0)
+                            .background { if message.sticker { Capsule().fill(.regularMaterial).shown() } }
+                        if let openSender {
+                            Button(action:openSender) { name.contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityHint("Opens the profile")
+                        } else { name }
                     }
-                    if !message.quote.isEmpty { quote(message) }
+                    if !message.quote.isEmpty {
+                        if message.sticker { quote(message).padding(.trailing,9).background(.regularMaterial,in:RoundedRectangle(cornerRadius:6)) }
+                        else { quote(message) }
+                    }
                     if message.isFile { attachment(message) }
-                    if !message.body.isEmpty { Text(MessageLinks.text(message.body)) }
+                    if let card = SharedCard(item) {
+                        if !card.caption.isEmpty { Text(MessageLinks.text(card.caption)) }
+                        MessageCard(card:card,resolve:resolveCard)
+                    } else if !message.body.isEmpty { Text(MessageLinks.text(message.body)) }
                     if !item.rows("actions").isEmpty {
                         Actions(item: item, key: message.isFile ? "transfer_id" : "item_id")
                     }
                     if !item.rows("reactions").isEmpty { reactions }
-                    if item.flag("edited") || !item.text("time_label").isEmpty || !state(message).isEmpty { footer(message) }
+                    if item.flag("edited") || !item.text("time_label").isEmpty || !state(message).isEmpty {
+                        // Without a bubble the time stands on the wallpaper.
+                        if message.sticker { footer(message).padding(.horizontal,8).padding(.vertical,3).background(.regularMaterial,in:Capsule()) }
+                        else { footer(message) }
+                    }
                 }
-                .padding(.horizontal, 17).padding(.vertical, 9)
+                .padding(.horizontal, message.sticker ? 6 : 17).padding(.vertical, message.sticker ? 2 : 9)
                 .background {
+                    if !message.sticker {
                     let image = bubble
                     let inset = image.capInsets
                     Image(uiImage: image).resizable(capInsets: EdgeInsets(top: inset.top, leading: inset.left,
                                                                           bottom: inset.bottom, trailing: inset.right))
                         .shown()
+                    }
                 }
                 if !outgoing { Spacer(minLength: 38) }
             }
@@ -284,7 +311,9 @@ struct MessageBubble: View {
     @ViewBuilder private func attachment(_ message: MessageContent) -> some View {
         let thumbnail = item.object("thumbnail")
         let progress = item.object("progress")
-        if let path = message.picture, let size = BubblePictures.size(path) {
+        if message.sticker {
+            Sticker(path:message.path,thumbnail:thumbnail)
+        } else if let path = message.picture, let size = BubblePictures.size(path) {
             Button { preview = true } label: { BubblePicture(path:path,size:size) }
                 .buttonStyle(.plain).accessibilityLabel("Photo")
         } else if message.path == nil, ["photo","video"].contains(message.media), let size = BubblePictures.place(thumbnail) {

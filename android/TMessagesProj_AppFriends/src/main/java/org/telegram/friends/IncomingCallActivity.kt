@@ -48,7 +48,12 @@ class IncomingCallActivity : ComponentActivity() {
             if (client?.call == null || !BackgroundCalls.matches(token)) {
                 SideEffect { if (!isFinishing) finishAndRemoveTask() }
             } else key(token) {
-                TelegramTheme { IncomingCallContent(client, answer, locked) }
+                TelegramTheme {
+                    IncomingCallContent(client, answer, locked)
+                    // Nobody writes in this person's name while the phone is locked.
+                    if (!locked) FeedbackEdge("Call")
+                    FeedbackSheet()
+                }
             }
         }
     }

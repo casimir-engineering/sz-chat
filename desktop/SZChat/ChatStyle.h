@@ -9,6 +9,8 @@
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 
+#include <functional>
+
 class QCheckBox;
 class QVBoxLayout;
 
@@ -43,6 +45,8 @@ void showAll(QLayout *layout);
 void setAppPicture(const QString &source, const QString &path);
 QIcon appIcon(const QString &source, const QString &name);
 void reveal(QWidget *view);
+// Makes a picture or a name open something, by click and by keyboard, while this says it can.
+void tappable(QWidget *view, std::function<bool()> can, std::function<void()> open);
 void clear(QLayout *layout);
 
 class Avatar final : public QWidget, public ChatHide::Personal {

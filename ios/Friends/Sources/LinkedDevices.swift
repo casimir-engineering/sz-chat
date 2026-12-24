@@ -8,11 +8,13 @@ struct LinkedDevices: View {
     @State private var removal: JSON = [:]
     @State private var account = ""
     @State private var busy = false
+    @State private var query = ""
 
     var body: some View {
         let identity = core.profile.object("id").text("friends_id")
         let devices = core.profile.object("devices")
         let rows = devices.rows("rows")
+        let shown = rows.filter { PickMatch.matches(query,$0.text("name"),$0.text("detail")) }
         let requests = core.list.rows("join_requests")
         Form {
             if !requests.isEmpty {
@@ -26,7 +28,9 @@ struct LinkedDevices: View {
                 if rows.isEmpty {
                     Text(core.ready ? "No linked devices." : "Loading devices…").foregroundStyle(.secondary)
                 }
-                ForEach(rows.map { DeviceEntry(id: $0.text("device_id"), row: $0) }) { item in
+                PickSearch(query:$query,count:rows.count)
+                if shown.isEmpty && !query.isEmpty { NothingFound() }
+                ForEach(shown.map { DeviceEntry(id: $0.text("device_id"), row: $0) }) { item in
                     let row = item.row
                     HStack {
                         Image(systemName: row.flag("this_computer") ? "iphone" : "laptopcomputer").shown()
@@ -51,6 +55,24 @@ struct LinkedDevices: View {
                             }.buttonStyle(.borderless)
                         }
                     }
+                }
+            }
+            let elsewhere = devices.object("files"), kept = devices.object("only_here").text("label")
+            if !elsewhere.isEmpty || !kept.isEmpty {
+                Section {
+                    if !elsewhere.isEmpty {
+                        let action = elsewhere.object("action")
+                        HStack {
+                            Text(verbatim:elsewhere.text("label"))
+                            Spacer()
+                            if elsewhere.flag("copying") { ProgressView() }
+                            Button(action.text("label")) {
+                                account = identity
+                                submit("copy_from_devices",action.flag("stop") ? ["stop":true] : [:])
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                    if !kept.isEmpty { Text(verbatim:kept).foregroundStyle(.secondary) }
                 }
             }
             Section {
@@ -88,6 +110,10 @@ struct LinkedDevices: View {
                     $0.object("remove").text("action") == "revoke_device"
                 }) else { return }
                 submit("revoke_device", ["device_id": id])
+            }
+            let copy = removal.object("confirm").object("files").object("action")
+            if copy.text("action") == "copy_from_devices" {
+                Button(copy.text("label")) { submit("copy_from_devices",["device_id":copy.text("device_id")]) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { removal in Text(removal.object("confirm").text("body")) }

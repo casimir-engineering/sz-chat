@@ -99,8 +99,11 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	setupPlugins();
 	setupChannels();
 	buildMessageSearch();
-	call->addTool(feedbackButton());
-	w->installEventFilter(this);
+	const auto callFeedback = feedbackButton();
+	callFeedback->setProperty("onCall", true);
+	setIcon(callFeedback, u"feedback"_q, palette);
+	call->addTool(callFeedback);
+	setupFeedback();
 	installAlerts();
 	sunset.setInterval(60000);
 	connect(&sunset, &QTimer::timeout, this, [this] {
@@ -329,10 +332,16 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	info->addWidget(title);
 	info->addWidget(subtitle);
 	top->addLayout(info, 1);
+	const auto two = [this] {
+		return !grouped && !conversation.isEmpty() && !flag(conversation, "group") && obj(conversation, "request").isEmpty();
+	};
+	for (const auto view : std::initializer_list<QWidget*>{ avatar, title }) {
+		tappable(view, two, [this] { showPerson(); });
+	}
 	findButton = iconButton(u"findMessages"_q, tr("Search this chat"), u"search"_q);
 	connect(findButton, &QPushButton::clicked, this, [this] { findMessages(); });
 	top->addWidget(findButton);
-	dial = iconButton(u"call"_q, tr("Start a voice call"), u"call"_q);
+	dial = iconButton(u"call"_q, tr("Call"), u"call"_q);
 	dial->hide();
 	connect(dial, &QPushButton::clicked, this, &State::beginCall);
 	top->addWidget(dial);
@@ -407,13 +416,20 @@ void ChatWindow::State::notify(QString message) {
 }
 
 bool ChatWindow::State::confirm(QString title, QString body, QString action) {
+	return confirm(title, body, action, {}, nullptr);
+}
+
+bool ChatWindow::State::confirm(QString title, QString body, QString action, const QString &other, bool *instead) {
 	auto box = QMessageBox(w);
+	box.setOption(QMessageBox::Option::DontUseNativeDialog); // It couldn’t have the feedback button.
 	box.setTextFormat(Qt::PlainText);
 	box.setText(title);
 	box.setInformativeText(body);
 	const auto ok = box.addButton(action, QMessageBox::AcceptRole);
+	const auto third = other.isEmpty() ? nullptr : box.addButton(other, QMessageBox::ActionRole);
 	box.setDefaultButton(box.addButton(QMessageBox::Cancel));
 	box.exec();
+	if (instead) *instead = third && box.clickedButton() == third;
 	return box.clickedButton() == ok;
 }
 

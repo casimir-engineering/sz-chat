@@ -353,6 +353,7 @@ struct AssistantSettings: View {
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var model = ""
+    @State private var opened = false
     @State private var problem: String?
     @EnvironmentObject private var core: Friends
     var body: some View {
@@ -361,6 +362,7 @@ struct AssistantSettings: View {
                 Section {
                     SecureField("API key",text:$key).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Model",text:$model).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    NavigationLink(words:"Choose a model") { ModelPicker(model:$model) }
                 } header: { Words("OpenRouter") } footer: {
                     Words("The key stays in memory until you clear this chat, change profiles or quit. Each request needs your approval.")
                 }
@@ -370,7 +372,13 @@ struct AssistantSettings: View {
                     Button(words:"Forget key",role:.destructive) { session.key = ""; dismiss() }
                 }
             }.screen("Assistant settings").navigationBarTitleDisplayMode(.inline)
-                .onAppear { key = session.key; model = session.model }
+                .onAppear {
+                    // Not again on the way back from the list of models.
+                    guard !opened else { return }
+                    opened = true
+                    key = session.key
+                    model = session.model
+                }
                 .toolbar {
                     ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } }
                     ToolbarItem(placement:.confirmationAction) {

@@ -4,7 +4,6 @@ import json
 import os
 import pathlib
 import secrets
-import sqlite3
 import subprocess
 import sys
 import time
@@ -45,20 +44,7 @@ bo = Peer(helper, work, "bo")
 bo.ask("set_name", name="Bo Lindgren")
 box = bo.sub("list")
 early = bo.wait(box, lambda d: d.get("footer", {}).get("friends_id"))["footer"]["friends_id"]
-
-
-def reserved(state):
-    base = sqlite3.connect(f"file:{(state / 'friends.sqlite').as_posix()}?mode=ro", uri=True)
-    try:
-        return (base.execute("SELECT friends_id FROM profile WHERE friends_id_state = 1").fetchone() or [None])[0]
-    finally:
-        base.close()
-
-
-until = time.monotonic() + 60
-while not (bo_id := reserved(bo.state)):
-    assert time.monotonic() < until, "the host never confirmed Bo's ID"
-    time.sleep(0.3)
+bo_id = bo.friends_id()
 say("Bo is there; the host kept the ID first shown:", bo_id == early)
 
 sidebar = screen.tree()
@@ -186,6 +172,33 @@ laptop.wait(seen, lambda d: any("To both your devices" in t for t in texts(d)), 
 say("Bo's next message is on both of Ada's devices")
 time.sleep(1)
 shot("devices")
+
+other = work / "Only on the laptop.zip"
+other.write_bytes(secrets.token_bytes(4_000_000))
+laptop.ask("send_files", conversation_id=there, client_token=secrets.token_hex(16), files=[{"path": str(other), "display_name": other.name}])
+click(text="Bo Lindgren")
+find(text="Only on the laptop", seconds=60)
+click("menu")
+click("devices")
+click("copyFromDevices", seconds=60)
+time.sleep(1)
+shot("copying")
+until = time.monotonic() + 60
+while time.monotonic() < until and "Everything is copied" not in screen.tree(400):
+    time.sleep(1)
+shot("copied")
+say("all copied here:", "Everything is copied" in screen.tree(400))
+low = find("devicesDone").element_info.rectangle.top
+beside = [b for b in screen.window().descendants(control_type="Button") if b.element_info.automation_id.endswith("feedback") and abs(b.element_info.rectangle.top - low) < 20]
+say("feedback buttons in the dialog:", len(beside))
+beside[0].click_input()
+time.sleep(1.5)
+shot("feedback-over-dialog")
+keyboard.send_keys("{ESC}")
+time.sleep(1)
+click("devicesDone")
+click("closeProfile")
+click(text="Bo Lindgren")
 
 say("in the background")
 screen.window().close()

@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 extension Friends {
@@ -117,8 +118,7 @@ struct FolderRows: View {
         ForEach(folders) { folder in
             NavigationLink(value:ChatDestination(folder:folder.id)) {
                 HStack(spacing:12) {
-                    Image(systemName:"folder.fill").shown().font(.title2).foregroundStyle(.tint)
-                        .frame(width:52,height:52).background(Color.accentColor.opacity(0.14),in:Circle())
+                    FolderIcon(folder:folder,size:52)
                     Text(verbatim:folder.name).font(.headline).lineLimit(1)
                     Spacer()
                     UnreadBadge(count:unread(folder))
@@ -144,15 +144,19 @@ struct FolderManager: View {
     @State private var editor: FolderEdit?
     @State private var deleting: ChatFolder?
     @State private var problem: String?
+    @State private var query = ""
     var body: some View {
         List {
             if let book = core.folderBook {
+                let shown = book.folders.filter { PickMatch.matches(query,$0.name) }
                 Section {
                     Button { editor = FolderEdit(book:book) } label: { Label("New folder", systemImage:"folder.badge.plus").shown() }
-                    ForEach(book.folders) { folder in
+                    PickSearch(query:$query,count:book.folders.count)
+                    if shown.isEmpty && !query.isEmpty { NothingFound() }
+                    ForEach(shown) { folder in
                         Button { editor = FolderEdit(book:book, folder:folder, selected:folder.ids) } label: {
                             HStack {
-                                Image(systemName:"folder").shown()
+                                FolderIcon(folder:folder,size:32)
                                 Text(verbatim:folder.name).foregroundStyle(.primary)
                                 Spacer()
                                 Text(folder.ids.filter(core.shows).count.formatted()).foregroundStyle(.secondary)
@@ -169,8 +173,11 @@ struct FolderManager: View {
                         guard index != from else { return }
                         core.updateFolders(book, actions:[["op":"move","folder_id":book.folders[from].id,"index":index]]) { problem = $0 }
                     }
+                    // Places in a searched list are not places in the whole one.
+                    .moveDisabled(!query.isEmpty)
                 } footer: {
-                    Words("Folders organize chats on this device. Deleting a folder keeps its chats.")
+                    if core.sharesFolders { Words("Your folders are the same on all your devices. Deleting a folder keeps its chats.") }
+                    else { Words("Folders organize chats on this device. Deleting a folder keeps its chats.") }
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
             } else {
@@ -228,7 +235,7 @@ struct ChatSelectionRows: View {
     var body: some View {
         let matches = choices.filter { $0.matches(query) }
         Section {
-            TextField("Search chats", text:$query).autocorrectionDisabled().textInputAutocapitalization(.never)
+            PickSearch(query:$query,count:choices.count,prompt:"Search chats")
             if !matches.isEmpty {
                 let ids = Set(matches.map(\.id))
                 let all = ids.isSubset(of:selected)
@@ -250,8 +257,39 @@ struct ChatSelectionRows: View {
                     }.contentShape(Rectangle())
                 }.accessibilityAddTraits(selected.contains(chat.id) ? .isSelected : [])
             }
-            if matches.isEmpty { Words("No matching chats").foregroundStyle(.secondary) }
+            if matches.isEmpty && !query.isEmpty { NothingFound() }
         } header: { Text("Chats · \(selected.filter(core.shows).count) selected") }
+    }
+}
+
+struct FolderPick: Identifiable {
+    let id = UUID()
+    let book: FolderBook
+    let chats: Set<String>
+}
+
+/// Calls back without a folder for a new one.
+struct FolderChooser: View {
+    let folders: [ChatFolder]
+    let choose: (ChatFolder?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    var body: some View {
+        NavigationStack {
+            List {
+                let shown = folders.filter { PickMatch.matches(query,$0.name) }
+                PickSearch(query:$query,count:folders.count,prompt:"Search folders")
+                Button { choose(nil); dismiss() } label: { Label("New folder",systemImage:"folder.badge.plus").shown() }
+                if shown.isEmpty { NothingFound() }
+                ForEach(shown) { folder in
+                    Button { choose(folder); dismiss() } label: {
+                        Label { Text(verbatim:folder.name).foregroundStyle(.primary) } icon: { FolderIcon(folder:folder,size:28) }
+                    }
+                }
+            }
+            .screen("Add to folder").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button(words:"Cancel") { dismiss() } }
+        }
     }
 }
 
@@ -262,6 +300,10 @@ struct FolderEditor: View {
     @State private var name: String
     @State private var selected: Set<String>
     @State private var problem: String?
+    @State private var picked: PhotosPickerItem?
+    @State private var photo: ProfilePhoto?
+    @State private var bare = false
+    @State private var saving = false
 
     init(edit: FolderEdit) {
         self.edit = edit
@@ -272,9 +314,56 @@ struct FolderEditor: View {
         guard let cleaned = ChatFolder.title(name) else { return false }
         return edit.book.folders.contains { $0.id != edit.folder?.id && $0.name.lowercased() == cleaned.lowercased() }
     }
+    private var edits: [JSON] { FolderBook.edits(edit.folder,name:name,ids:selected) }
+    private var repainted: Bool { photo != nil || bare }
+
+    private func save() {
+        saving = true
+        guard !edits.isEmpty else { paint(edit.folder); return }
+        core.updateFolders(edit.book, actions:edits) { error in
+            if let error { problem = error; saving = false; return }
+            let title = ChatFolder.title(name)
+            paint(core.folderBook?.folders.first { edit.folder == nil ? $0.name == title : $0.id == edit.folder?.id })
+        }
+    }
+
+    private func paint(_ folder: ChatFolder?) {
+        guard repainted else { dismiss(); return }
+        guard let folder else { lost(); return }
+        core.setPicture(photo,of:["folder_id":folder.id]) { $0 ? dismiss() : lost() }
+    }
+
+    /// The name and the chats are saved by now, or did not change.
+    private func lost() {
+        guard edits.isEmpty else { dismiss(); core.notice = "The folder is saved, but not its picture. Edit the folder to try again."; return }
+        saving = false
+        problem = "Couldn’t save the picture. Try again."
+    }
+
+    @ViewBuilder private var picture: some View {
+        let has = photo != nil || (!bare && edit.folder?.picture.isEmpty == false)
+        VStack(spacing:8) {
+            FolderIcon(folder:bare ? nil : edit.folder,size:84,draft:photo)
+            HStack(spacing:20) {
+                PhotosPicker(selection:$picked,matching:.images) { Words(has ? "Change picture" : "Choose picture") }
+                if has {
+                    Button(words:"Remove picture") { photo = nil; bare = edit.folder?.picture.isEmpty == false }
+                }
+            }.buttonStyle(.borderless)
+        }.frame(maxWidth:.infinity).listRowBackground(Color.clear)
+        .task(id:picked) {
+            guard let item = picked else { return }
+            let next = await item.portrait()
+            guard !Task.isCancelled else { return }
+            picked = nil
+            if let next { photo = next; bare = false; problem = nil } else { problem = "Couldn’t open that picture. Choose another one." }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                if core.sharesFolders { Section { picture } }
                 Section {
                     TextField("Folder name", text:$name).submitLabel(.done)
                     if duplicate { Words("Choose a different name.").foregroundStyle(.red) }
@@ -290,11 +379,8 @@ struct FolderEditor: View {
                 ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
                     Button(words:"Save") {
-                        let changes = FolderBook.edits(edit.folder,name:name,ids:selected)
-                        core.updateFolders(edit.book, actions:changes) { error in
-                            if let error { problem = error } else { dismiss() }
-                        }
-                    }.disabled(duplicate || FolderBook.edits(edit.folder,name:name,ids:selected).isEmpty || core.editingFolders)
+                        save()
+                    }.disabled(duplicate || saving || ChatFolder.title(name) == nil || (edits.isEmpty && !repainted) || core.editingFolders)
                 }
             }
         }

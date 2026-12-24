@@ -5,6 +5,7 @@ struct GalleryStage: View {
     @ObservedObject var player: GalleryPlayer
     var clean = false
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var picking = false
 
     private var layout: VideoGallery.Layout { video.gallery.layout }
     private var focused: Bool { video.gallery.presenter != nil }
@@ -16,7 +17,7 @@ struct GalleryStage: View {
                     menu
                     if focused {
                         Button { video.layout(.grid) } label: {
-                            Label("Grid",systemImage:"square.grid.2x2.fill")
+                            Label("Grid",systemImage:"square.grid.2x2.fill").shown()
                         }.accessibilityHint("Keep cameras and screens side by side")
                     } else if layout == .grid {
                         Button("Auto") { video.layout(.automatic) }
@@ -29,7 +30,7 @@ struct GalleryStage: View {
                             .accessibilityLabel("Your camera")
                     }
                     Button { video.hide() } label: {
-                        Image(systemName:"eye.slash.fill").frame(width:38,height:40)
+                        Image(systemName:"eye.slash.fill").shown().frame(width:38,height:40)
                     }.accessibilityLabel("Hide group video")
                 }
                 .font(.subheadline.weight(.semibold))
@@ -63,33 +64,43 @@ struct GalleryStage: View {
         .background(clean ? Color.black : Color(uiColor:UIColor(rgb:0x101c2d)))
     }
 
+    private var pinned: String {
+        if case .pin(let id) = layout { return id }
+        return ""
+    }
+
     private var menu: some View {
         Menu {
             Button { video.layout(.automatic) } label: {
-                Label("Automatic",systemImage:layout == .automatic ? "checkmark" : "sparkles.rectangle.stack")
+                Label("Automatic",systemImage:layout == .automatic ? "checkmark" : "sparkles.rectangle.stack").shown()
             }
             Button { video.layout(.grid) } label: {
-                Label("Grid",systemImage:layout == .grid ? "checkmark" : "square.grid.2x2")
+                Label("Grid",systemImage:layout == .grid ? "checkmark" : "square.grid.2x2").shown()
             }
-            Section("Pin video") {
+            if PickSearch.needed(video.gallery.catalog.count) {
+                Button { picking = true } label: { Label("Pin video…",systemImage:pinned.isEmpty ? "pin" : "checkmark").shown() }
+            } else { Section("Pin video") {
                 ForEach(video.gallery.catalog) { source in
                     Button { video.layout(.pin(source.id)) } label: {
                         Label(source.label,systemImage:layout == .pin(source.id) ? "checkmark"
                               : source.kind == .screen ? "rectangle.on.rectangle" : "video")
                     }
                 }
-            }
+            } }
         } label: {
             HStack(spacing:5) {
                 switch layout {
-                case .automatic: Label("Automatic",systemImage:focused ? "rectangle.on.rectangle" : "square.grid.2x2.fill")
-                case .grid: Label("Grid",systemImage:"square.grid.2x2.fill")
-                case .pin: Label("Pinned",systemImage:"pin.fill")
+                case .automatic: Label("Automatic",systemImage:focused ? "rectangle.on.rectangle" : "square.grid.2x2.fill").shown()
+                case .grid: Label("Grid",systemImage:"square.grid.2x2.fill").shown()
+                case .pin: Label("Pinned",systemImage:"pin.fill").shown()
                 }
-                Image(systemName:"chevron.down").font(.caption.bold())
+                Image(systemName:"chevron.down").shown().font(.caption.bold())
             }.lineLimit(1).minimumScaleFactor(0.8).frame(height:40)
         }
         .accessibilityHint("Choose a layout or pin a participant")
+        .coveredSheet(isPresented:$picking) {
+            VideoPicker(sources:video.gallery.catalog,chosen:pinned) { video.layout(.pin($0.id)) }
+        }
     }
 }
 
@@ -106,15 +117,15 @@ private struct GalleryCell: View {
                     if let image = tile.image {
                         Image(decorative:image,scale:1).resizable().scaledToFit()
                     } else {
-                        Image(systemName:"video").foregroundStyle(.white.opacity(0.65))
+                        Image(systemName:"video").shown().foregroundStyle(.white.opacity(0.65))
                     }
                 }
                 if !clean {
                     HStack(spacing:5) {
-                        Image(systemName:tile.source.kind == .screen ? "rectangle.on.rectangle" : "video.fill")
+                        Image(systemName:tile.source.kind == .screen ? "rectangle.on.rectangle" : "video.fill").shown()
                         Text(verbatim:tile.source.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength:0)
-                        Image(systemName:pin ? "pin" : "pin.slash.fill").opacity(0.85)
+                        Image(systemName:pin ? "pin" : "pin.slash.fill").shown().opacity(0.85)
                     }
                     .font(.caption.weight(.medium)).foregroundStyle(.white)
                     .padding(.horizontal,8).frame(height:26).background(.white.opacity(0.08))

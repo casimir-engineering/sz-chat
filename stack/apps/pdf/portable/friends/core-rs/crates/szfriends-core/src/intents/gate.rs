@@ -6,7 +6,7 @@ use super::{IntentError, Wording};
 
 /// Every intent of protocol 1.0 this helper implements. The assistant_* family needs `assistant.scopes`, which no
 /// helper announces yet, so those are unknown_intent.
-pub const KNOWN_INTENTS: [&str; 67] = [
+pub const KNOWN_INTENTS: [&str; 68] = [
     "ping",
     "activate",
     "subscribe",
@@ -61,6 +61,7 @@ pub const KNOWN_INTENTS: [&str; 67] = [
     "revoke_device",
     "rename_device",
     "fetch_from_device",
+    "copy_from_devices",
     "fetch_from_friend",
     "boost_transfer",
     "skip_boost",
@@ -85,7 +86,8 @@ const NOTIFICATIONS_INTENTS: [&str; 4] =
     ["set_focus", "set_notifications", "allow_notifications", "test_notification_response"];
 
 /// One profile on several computers: only while the helper announces `devices`.
-const DEVICES_INTENTS: [&str; 8] = [
+const DEVICES_INTENTS: [&str; 9] = [
+    "copy_from_devices",
     "revoke_device",
     "rename_device",
     "fetch_from_device",

@@ -138,7 +138,8 @@ enum GroupChat {
                     "highlighted":!history.isEmpty && history == highlight, "edited":message.flag("edited"),
                     "reactions":message.rows("reactions"), "actions":message.rows("actions"),
                     "time_label":time(message["sent_at"], includeDate:true), "status":["label":outgoing ? label : ""],
-                    "direction":outgoing ? "out" : "in", "group_sender":outgoing ? "" : message.text("sender")]
+                    "direction":outgoing ? "out" : "in", "group_sender":outgoing ? "" : message.text("sender"),
+                    "sender_id":outgoing ? "" : sender]
         }
         return ["conversation_id":row.text("conversation_id"), "header":header, "items":items,
                 "features":data["features"] as? [String] ?? [],
@@ -168,19 +169,14 @@ struct InviteDirectory {
         for row in rows where ChatState.canForward(row,from:"") {
             let id = row.text("conversation_id")
             guard included.insert(id).inserted else { continue }
-            friends.append(Friend(id:id,row:row,searchable:Self.fold(row.text("title"))))
+            friends.append(Friend(id:id,row:row,searchable:PickMatch.fold(row.text("title"))))
         }
         entries = friends
         ids = included
     }
 
-    private static func fold(_ value: String) -> String {
-        value.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:.current)
-    }
-
     func matching(_ query: String) -> [Friend] {
-        let term = Self.fold(query.trimmingCharacters(in:.whitespacesAndNewlines))
-        return term.isEmpty ? entries : entries.filter { $0.searchable.contains(term) }
+        entries.filter { PickMatch.matches(query,folded:$0.searchable) }
     }
 }
 

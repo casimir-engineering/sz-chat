@@ -39,9 +39,13 @@ import java.io.File
 /** Where someone may answer: their Friends ID and the name they gave, and the chat with them if they are a friend. */
 internal data class FeedbackContact(val id: String, val name: String, val chat: String)
 
+/** Somebody in the channel marked an item as done, perhaps with a few words. */
+internal class DoneMark(val text: String, val author: String, val at: Long, val sending: Boolean)
+
 /** One item of a channel: feedback, or what somebody in the channel wrote. Drawn like any message. */
 internal class ChannelItem(val id: String, val n: Long, val post: Boolean, val mine: Boolean, val state: String, val image: String,
-                           val source: String, val screen: String, val contact: FeedbackContact?, val message: JSONObject) {
+                           val source: String, val screen: String, val contact: FeedbackContact?, val message: JSONObject,
+                           val done: DoneMark? = null, val mark: Boolean = false) {
     val waiting get() = state == "sending" || state == "failed"
 
     companion object {
@@ -78,7 +82,12 @@ internal class ChannelItem(val id: String, val n: Long, val post: Boolean, val m
             return ChannelItem(row.getString("id"), row.optLong("n"), post, mine, state, image,
                 if (post) "" else source(row), if (post) "" else row.string("screen"),
                 row.optJSONObject("reply_to")?.let { FeedbackContact(it.string("friends_id"), it.string("name"), it.string("conversation_id")) }
-                    ?.takeIf { !post && it.id.isNotBlank() }, message)
+                    ?.takeIf { !post && it.id.isNotBlank() }, message,
+                row.optJSONObject("done")?.let { done ->
+                    val by = done.optJSONObject("author")
+                    DoneMark(done.string("text"), if (by?.optBoolean("mine") == true) "you" else by?.let(::authorName).orEmpty(),
+                        done.optLong("timestamp_ms"), done.optBoolean("sending"))
+                }, row.optBoolean("mark"))
         }
 
         /** "SZ Chat 0.5 (55) · Android 16 · Google Pixel 9". */
@@ -120,7 +129,7 @@ internal class ChannelStore {
                     channel.optBoolean("can_post") -> "No messages yet"
                     else -> "No feedback yet"
                 })
-                .put("can_post", channel.optBoolean("can_post"))
+                .put("can_post", channel.optBoolean("can_post")).put("can_mark", channel.optBoolean("can_mark"))
                 .put("timestamp_ms", time).put("time_label", chatTime(time)).put("unread_count", channel.optInt("unread"))
         }.sortedByDescending { it.optLong("timestamp_ms") }
     }
@@ -136,9 +145,10 @@ internal class ChannelStore {
 
     class Items(val items: List<ChannelItem>, val more: Boolean, val loading: Boolean)
 
-    /** Newest first. */
-    suspend fun items(id: String, before: Long?, limit: Int): Items {
-        val answer = request("channel_items", JSONObject().put("channel_id", id).put("limit", limit).putOpt("before", before))
+    /** Newest first. [open]: only what isn't done. */
+    suspend fun items(id: String, before: Long?, limit: Int, open: Boolean = false): Items {
+        val answer = request("channel_items", JSONObject().put("channel_id", id).put("limit", limit).putOpt("before", before)
+            .putOpt("open", true.takeIf { open }))
         return Items(answer.entries("items").map(ChannelItem::decode).asReversed(),
             answer.optBoolean("more"), answer.optBoolean("loading"))
     }
@@ -162,6 +172,12 @@ internal class ChannelStore {
 
     suspend fun retry(id: String, item: String) { request("channel_retry", JSONObject().put("channel_id", id).put("item", item)) }
     suspend fun discard(id: String, item: String) { request("channel_discard", JSONObject().put("channel_id", id).put("item", item)); load() }
+
+    /** For everybody in the channel. */
+    suspend fun mark(id: String, item: String, done: Boolean, text: String = "") {
+        request("channel_done", JSONObject().put("channel_id", id).put("item", item).put("done", done).putOpt("text", text.trim().ifEmpty { null }))
+        load()
+    }
 
     /** New feedback arrives at once while this runs. */
     suspend fun watch() {
@@ -235,10 +251,13 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, d
                            back: () -> Unit, answer: (FeedbackContact) -> Unit) {
     val scope = rememberCoroutineScope()
     val row = channels.rows.firstOrNull { it.string("channel_id") == id }
-    var items by remember(id) { mutableStateOf<List<ChannelItem>?>(null) }
-    var wanted by remember(id) { mutableIntStateOf(50) }
-    var more by remember(id) { mutableStateOf(false) }
-    var loading by remember(id) { mutableStateOf(true) }
+    val marks = row?.optBoolean("can_mark") == true
+    var openOnly by remember(id) { mutableStateOf(false) }
+    var items by remember(id, openOnly) { mutableStateOf<List<ChannelItem>?>(null) }
+    var wanted by remember(id, openOnly) { mutableIntStateOf(50) }
+    var more by remember(id, openOnly) { mutableStateOf(false) }
+    var loading by remember(id, openOnly) { mutableStateOf(true) }
+    var marking by remember(id) { mutableStateOf<ChannelItem?>(null) }
     var read by remember(id) { mutableLongStateOf(0) }
     var busy by remember(id) { mutableStateOf(false) }
     var error by remember(id) { mutableStateOf<String?>(null) }
@@ -262,18 +281,19 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, d
     }
     // Asked again with every change. Older feedback can arrive after it was asked for.
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(id, revision, changed, wanted, owner) { owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    LaunchedEffect(id, openOnly, revision, changed, wanted, owner) { owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
         try {
             val all = mutableListOf<ChannelItem>()
             do {
-                val page = channels.items(id, all.lastOrNull { it.n > 0 }?.n, minOf(100, wanted - all.size))
+                val page = channels.items(id, all.lastOrNull { it.n > 0 }?.n, minOf(100, wanted - all.size), openOnly)
                 all += page.items.filter { item -> all.none { it.id == item.id } }
                 more = page.more
                 loading = page.loading
             } while (page.more && page.items.any { it.n > 0 } && all.size < wanted)
             items = all
             if (error == notLoaded) error = null
-            all.maxOfOrNull { it.n }?.takeIf { it > read }?.let {
+            // What is only listed as open hasn't all been seen.
+            if (!openOnly) all.maxOfOrNull { it.n }?.takeIf { it > read }?.let {
                 channels.read(id, it)
                 read = it
             }
@@ -301,6 +321,12 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, d
             }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } })
     }
+    marking?.let { item ->
+        MarkDone(item.done?.text.orEmpty(), { marking = null }) { text ->
+            marking = null
+            perform("Couldn’t mark it. Please try again.") { channels.mark(id, item.id, true, text); changed++ }
+        }
+    }
     if (leaving) AlertDialog(onDismissRequest = { leaving = false }, title = { Text("Remove ${row?.string("title").orEmpty()} from your chats?") },
         text = { Text("The others in the channel keep it.") },
         confirmButton = { TextButton({
@@ -310,13 +336,14 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, d
         dismissButton = { TextButton({ leaving = false }) { Text("Cancel") } })
     Column(Modifier.fillMaxSize()) {
         Header(row?.string("title").orEmpty(), back = back) {
+            if (marks) FilterChip(openOnly, { openOnly = !openOnly }, { Text("Open") }, Modifier.padding(horizontal = 4.dp))
             TelegramButton(R.drawable.msg_delete, "Remove from chats") { leaving = true }
         }
         Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
             ChatPattern()
             val shown = items
             if (loading && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if (shown?.isEmpty() == true) Text(if (writes) "No messages yet" else "No feedback yet", Modifier.align(Alignment.Center),
+            else if (shown?.isEmpty() == true) Text(if (openOnly) "Everything is done" else if (writes) "No messages yet" else "No feedback yet", Modifier.align(Alignment.Center),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             val list = rememberLazyListState()
             val away = followMessages(list, remember(shown) { shown.orEmpty().map { it.message } }, sent)
@@ -334,7 +361,17 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, d
                             if (place >= 0) scope.launch { list.animateScrollToItem(place) }
                         },
                         onDelete = { deleting = item },
-                        footer = if (item.post) null else ({ FeedbackOrigin(item, answer) }))
+                        extra = when {
+                            !marks || item.mark || item.waiting || item.n <= 0 -> emptyList()
+                            item.done == null -> listOf(MenuChoice("Mark as done", R.drawable.input_done) { marking = item })
+                            else -> listOf(MenuChoice("Mark as open", R.drawable.chats_undo) {
+                                perform("Couldn’t mark it. Please try again.") { channels.mark(id, item.id, false); changed++ }
+                            })
+                        },
+                        footer = if (item.post && item.done == null) null else ({
+                            if (!item.post) FeedbackOrigin(item, answer)
+                            item.done?.let { DoneLine(it) }
+                        }))
                 }
                 if (more && !loading) item {
                     TextButton({ wanted = shown.orEmpty().size + 50 }) { Text("Show earlier messages") }
@@ -353,6 +390,32 @@ internal fun ChannelScreen(id: String, channels: ChannelStore, revision: Any?, d
             Composer("channel:$id", draft, composer, { sent++ }, features = setOf("photo"), most = 1,
                 deliver = { channels.post(id, it) }) { error = it }
         }
+    }
+}
+
+@Composable
+private fun MarkDone(before: String, close: () -> Unit, mark: (String) -> Unit) {
+    var text by remember { mutableStateOf(before) }
+    AlertDialog(onDismissRequest = close, title = { Text("Mark as done") },
+        text = {
+            OutlinedTextField(text, { text = it.replace('\n', ' ').takeCodePoints(200) }, Modifier.fillMaxWidth(),
+                label = { Text("Note (optional)") }, placeholder = { Text("In Android 41") }, singleLine = true)
+        },
+        dismissButton = { TextButton(close) { Text("Cancel") } },
+        confirmButton = { TextButton({ mark(text) }) { Text("Mark as done") } })
+}
+
+/** That it is done, with the words of whoever marked it. A tap shows who, and when. */
+@Composable
+private fun DoneLine(done: DoneMark) {
+    var who by remember(done.at) { mutableStateOf(false) }
+    Column(Modifier.clickable(onClickLabel = "Show who marked it") { who = !who }.padding(vertical = 5.dp)) {
+        if (done.text.isBlank()) Text("✅ Done", fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
+        else Text("✅ ${done.text}", fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
+        if (done.sending) Text("Sending…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else if (who) Text("Marked by ${done.author.ifBlank { "someone" }}, " +
+            listOf(chatDay(done.at)?.let(::dayLabel).orEmpty(), clockLabel(done.at)).filter { it.isNotBlank() }.joinToString(" "),
+            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

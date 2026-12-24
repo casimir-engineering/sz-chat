@@ -125,6 +125,11 @@ void ChatWindow::State::updateStrip() {
 void ChatWindow::State::showCall(bool full) {
 	compact = !full && !currentCall.isEmpty() && call->canCollapse();
 	if (!compact && !currentCall.isEmpty()) {
+		// A form opened during the call stays. One that was open before waits with its text.
+		if (feedback.sheet && feedback.sheet->isVisible() && layers->currentWidget() != call) {
+			feedback.held = true;
+			feedback.sheet->hide();
+		}
 		if (dialog && dialog->isVisible()) {
 			heldDialog = dialog;
 			dialog->hide();
@@ -136,6 +141,7 @@ void ChatWindow::State::showCall(bool full) {
 			heldDialog->show();
 			heldDialog.clear();
 		}
+		if (std::exchange(feedback.held, false) && feedback.sheet) feedback.sheet->show();
 	}
 	strip->setVisible(compact);
 	if (compact) {

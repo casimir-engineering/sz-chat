@@ -4,11 +4,11 @@ This standalone SwiftUI app compiles `Sources/AppUpdates.swift` and
 `Sources/AdHocUpdates.swift` with `SZ_ADHOC` into a disposable simulator target.
 It creates `AppUpdates(fixture: true)`, which supplies installed build 23 and
 signed-like update 0.5.1 (24). The updater's simulated `installLink()` returns
-the deterministic landing URL. The app replaces SwiftUI's `openURL` handler and
+the deterministic landing URL, from which `install` makes the link for iOS. The app replaces SwiftUI's `openURL` handler and
 renders the captured URL; it does not open a browser or make a network request.
 
 The UI test opens **App updates**, checks **Check for updates**, taps **Update
-now**, and verifies the exact HTTPS URL assembled from the fixture access value,
+now**, and verifies the exact link assembled from the fixture access value,
 build number, and digest.
 
 Run with:
@@ -25,6 +25,6 @@ directory. It never targets an existing simulator.
 
 The expected frames are the fixture list with a single **App updates** row,
 followed by settings showing **0.5.0 (23)** and **0.5.1 (24)**, then the
-intercepted HTTPS landing URL after **Update now**. The default navigation
+intercepted `itms-services` link after **Update now**. The default navigation
 transition should not clip the row or settings title, expose a system browser,
 or show a partially drawn URL.

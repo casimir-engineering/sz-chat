@@ -26,11 +26,11 @@ On IP links, video can fall to 32 or 48 kbps, pause for speech and return to hig
 
 ## Chat folders
 
-Available from Android build 33, Mac build 35 and iOS development build 21. Open **Folders** in Chats and select multiple conversations. A folder can contain direct chats and groups. The same conversation can appear in several folders. Select **All chats** to clear the filter. Deleting a folder keeps its chats. Folders and the assistant’s undo history belong to the current profile on this device.
+Open **Folders** in Chats and select multiple conversations. A folder can contain private chats, groups and chats from connected apps, and can have its own picture. The same conversation can appear in several folders. Select **All chats** to clear the filter. Deleting a folder keeps its chats. From Android 41, Mac 42 and iPhone 28, folders are the same on all devices of your profile. The assistant’s undo history stays on this device.
 
 ## Assistant
 
-Open **Assistant** from Chats, then enter your OpenRouter API key in the assistant’s settings. The key stays in memory for the session. The default model is `openai/gpt-4.1-mini`. A different model must support [structured responses](https://openrouter.ai/docs/guides/features/structured-outputs) and the requested [provider routing options](https://openrouter.ai/docs/guides/routing/provider-selection).
+Open **Assistant** from Chats, then enter your OpenRouter API key in the assistant’s settings. The key stays in memory for the session. The default model is `openai/gpt-4.1-mini`. Choose another one from the list, which shows prices, or type its name. It must support [structured responses](https://openrouter.ai/docs/guides/features/structured-outputs) and the requested [provider routing options](https://openrouter.ai/docs/guides/routing/provider-selection).
 
 New agents have no chat access. Give each agent access to selected chats, folders or all eligible conversations for one prompt or until revoked. A saved folder grant follows its current membership. All chats includes newly added friends and joined groups. Blocked chats and pending invitations are excluded. Titles, latest-message previews and folder names are separate choices. Sharing folder names includes the names of all folders and shows which of the selected chats belong to them. The agent sees anonymous references when titles and previews are off.
 
@@ -54,7 +54,7 @@ See your chats and groups from another app in SZ Chat, and answer them there. A 
 2. Tap **Scan QR code** at the top of SZ Chat and scan it, or choose a picture of it. On a phone, you can also open the code’s link.
 3. Check the app’s name, then choose **Connect**.
 
-The app gets its own tab with its icon. Its chats open and work like your other chats, and you can also add them to your own folders. Photos, files, quoted replies, members, reactions and taking a message back appear where that app offers them. Friend requests from it are listed with your other requests. Assistant can’t see these chats.
+The app gets its own tab with its icon. Its chats open and work like your other chats, and you can also add them to your own folders. Photos, files, stickers, quoted replies, members, reactions and taking a message back appear where that app offers them. Links, places and contacts show as cards. Nothing opens until you tap it. Friend requests from it are listed with your other requests. Assistant can’t see these chats.
 
 A code works once, for 10 minutes. One scan covers every device that uses the same SZ Chat profile, including devices you add later. A device with its own profile needs its own code.
 
@@ -66,11 +66,11 @@ An [authorized adapter](plugins/README.md#build-an-api-adapter) can import avail
 
 ## Feedback
 
-Tap the small tab at the edge of the screen, or the speech bubble on Mac, to tell the people who make SZ Chat what went wrong or what you would like. You see the picture of your screen before it is sent. Messages, names, pictures and typed text are covered in it, unless you turn off **Hide messages and names**. You can leave the picture out. Your name and Friends ID are only sent if you choose **You can answer me**.
+Tap the small tab at the edge of the screen, or the speech bubble on Mac, also over an open menu, a dialog or a call, to tell the people who make SZ Chat what went wrong or what you would like. You see the picture of your screen before it is sent. Messages, names, pictures and typed text are covered in it, unless you turn off **Hide messages and names**. You can leave the picture out. Your name and Friends ID are only sent if you choose **You can answer me**.
 
 Feedback is encrypted on your device. Only people with the channel’s code can read it, not the relay that stores it. To read the channel, scan its code with **Scan QR code**: feedback then appears in your chats.
 
-You can also write in the channel: answer a message, add a photo, and delete what you wrote. Everyone with the channel’s code can read it. The person who sent the feedback can’t see answers there, unless they have the code too.
+You can also write in the channel: answer a message, add a photo, and delete what you wrote. Everyone with the channel’s code can read it. The person who sent the feedback can’t see answers there, unless they have the code too. Mark an entry as done, with a few words if you like, and use **Open** to see only what is left.
 
 To hide the tab, turn off **Settings → Feedback button**. **Settings → Send feedback** always works.
 

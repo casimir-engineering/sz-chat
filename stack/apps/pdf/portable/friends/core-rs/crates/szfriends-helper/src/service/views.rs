@@ -210,6 +210,7 @@ impl State {
         let Some(mut data) = self.render(&builder, subscription, world) else { return false };
         if subscription.view == ViewKind::List && client.is_chat_app() {
             data["plugins_revision"] = json!(self.connects.revision());
+            data["folders_revision"] = json!(self.carry.revision);
             #[cfg(feature = "feedback")]
             if client.audience.has(super::feedback::CAPABILITY) && self.feedback.is_on() {
                 data["feedback_revision"] = json!(self.feedback.revision());

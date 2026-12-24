@@ -96,6 +96,9 @@ struct Bubble {
 	bool select = false;
 	bool picking = false;
 	bool picked = false;
+	bool person = false; // The sender’s name opens their profile.
+	QString mark; // “mark_done” or “mark_open”, where that can be chosen.
+	QWidget *note = nullptr; // Below the words.
 	std::function<void(QString, QJsonObject)> action;
 };
 // A line about the chat itself, in the middle.

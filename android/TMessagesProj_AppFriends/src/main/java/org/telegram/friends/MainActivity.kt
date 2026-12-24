@@ -132,6 +132,7 @@ private sealed interface Page {
     data class Group(val account: String, val id: String, val highlight: String? = null) : Page
     data class Chat(val id: String, val highlight: String? = null) : Page
     data class Details(val chat: Chat, val account: String, val request: JSONObject?) : Page
+    data class Person(val account: String, val from: Page, val person: PersonRef) : Page
     data class SharedFiles(val arrival: FriendsHost.OpenRequest) : Page
     data class Channel(val id: String) : Page
 
@@ -154,7 +155,7 @@ private sealed interface Page {
         is NewGroup -> "New group"
         is Group -> "Group chat"
         is Chat -> "Chat"
-        is Details -> "Contact info"
+        is Details, is Person -> "Contact info"
         is SharedFiles -> "Send files"
         is Channel -> "Feedback channel"
     }
@@ -264,7 +265,14 @@ private fun MessengerScreens() {
     }
     val directory = remember(visibleList, groupList?.data) { chatDirectory(visibleList, groupList?.data) }
     val supportsFolders = ready && account.isNotBlank() && "chat.folders" in FriendsHost.helperCapabilities()
-    LaunchedEffect(folders, supportsFolders) { if (supportsFolders) folders.load() }
+    // Counts what changed on any of the person's devices. Only libraries that keep folders the same everywhere have it.
+    val folderChanges = list?.opt("folders_revision")
+    LaunchedEffect(folders, supportsFolders, folderChanges) {
+        if (supportsFolders) {
+            while (folders.busy) kotlinx.coroutines.delay(100)
+            folders.load()
+        }
+    }
     LaunchedEffect(assistant, supportsFolders) { if (supportsFolders) assistant.load() }
     fun launchAssistant(from: Page, selection: Set<String>) {
         assistant.clearContext()
@@ -305,11 +313,12 @@ private fun MessengerScreens() {
         if ((current is Page.Group && current.account != account) ||
             (current is Page.NewGroup && current.account != account) ||
             (current is Page.Folders && current.account != account) ||
+            (current is Page.Person && current.account != account) ||
             (current is Page.Details && current.account != account)) page = Page.Chats
     }
     // Its app was unlinked, here or on another device.
     LaunchedEffect(page, plugins.apps) {
-        val open = (page as? Page.Chat)?.id ?: (page as? Page.Details)?.chat?.id ?: return@LaunchedEffect
+        val open = (page as? Page.Chat)?.id ?: (page as? Page.Details)?.chat?.id ?: (page as? Page.Person)?.person?.chat ?: return@LaunchedEffect
         if (plugins.loaded && plugins.failure == null && !plugins.shows(open)) page = Page.Chats
     }
     val target by MessageNotifications.target.collectAsState()
@@ -401,6 +410,7 @@ private fun MessengerScreens() {
     val back = {
         when (val current = page) {
             is Page.Details -> page = current.chat
+            is Page.Person -> page = current.from
             is Page.Devices -> page = current.from
             is Page.Assistant -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
@@ -416,11 +426,13 @@ private fun MessengerScreens() {
         page == Page.Notifications || page == Page.Storage || page == Page.Mesh
     val profileData = if (accountPages) nativeView("profile") else null
     val settingsData = if (accountPages) nativeView("settings") else null
-    CompositionLocalProvider(LocalScan provides scan, LocalCarriers provides carriers, LocalGroups provides groupList?.data) { Surface(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalScan provides scan, LocalCarriers provides carriers, LocalGroups provides groupList?.data,
+        LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         Box(Modifier.safeDrawingPadding().imePadding()) {
             AnimatedContent(page, transitionSpec = {
                 val back = targetState == Page.Chats || initialState == Page.Cities ||
                     (initialState is Page.Details && targetState is Page.Chat) ||
+                    (targetState == (initialState as? Page.Person)?.from) ||
                     (targetState == (initialState as? Page.Devices)?.from) ||
                     (targetState == (initialState as? Page.Folders)?.from) ||
                     (targetState == (initialState as? Page.Assistant)?.from) ||
@@ -441,7 +453,7 @@ private fun MessengerScreens() {
                             id, highlight -> page = Page.Chat(id, highlight)
                         }
                     }
-                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins) }
+                    is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, shared = folderChanges != null) }
                     is Page.Channel -> key(account, current.id) {
                         DraftScreen("channel:" + current.id, library) { draft ->
                             ChannelScreen(current.id, channels, feedback, draft, back) {
@@ -483,6 +495,9 @@ private fun MessengerScreens() {
                                 { page = current.chat }, home, { preview = it })
                         }
                     }
+                    is Page.Person -> if (current.account == account) key(account, current.person) {
+                        PersonScreen(current.person, ready, back) { page = Page.Chat(it) }
+                    }
                     is Page.NewGroup -> if (current.account == account) {
                         NewGroup(groupList, home, { page = Page.AddFriends }) { page = Page.Group(account, it) }
                     }
@@ -501,7 +516,7 @@ private fun MessengerScreens() {
                     }
                 }
             }
-            FeedbackEdge(page.label)
+            FeedbackEdge(if (inCall) "Call" else page.label)
         }
     } }
     FeedbackSheet()

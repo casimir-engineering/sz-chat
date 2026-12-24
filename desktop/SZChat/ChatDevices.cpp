@@ -113,7 +113,8 @@ void ChatWindow::State::devicesPage() {
 	linking.rows->setContentsMargins(0, 0, st::inset, 0);
 	box->addWidget(view, 1);
 	box->addWidget(control(u"devicesDone"_q, tr("Done"), [this] { if (linking.page) linking.page->reject(); }));
-	linking.renaming = false;
+	linking.renaming = linking.copied = false;
+	linking.copying = 0;
 	linking.armed.clear();
 	linking.error.clear();
 	linking.drawnPage = {};
@@ -217,9 +218,13 @@ QWidget *ChatWindow::State::deviceCard(const QJsonObject &device) {
 			const auto owner = account;
 			const auto ask = obj(remove, "confirm");
 			const auto key = str(remove, "device_id");
-			if (!confirm(str(ask, "title"), str(ask, "body"), tr("Remove"))) return;
+			const auto copy = obj(obj(ask, "files"), "action");
+			auto first = false;
+			const auto sure = confirm(str(ask, "title"), str(ask, "body"), tr("Remove"), str(copy, "label"), &first);
 			// The list may have changed while the question was open.
 			if (!online || account != owner) return;
+			if (first) return linkingSend(u"copy_from_devices"_q, {{ u"device_id"_q, key }});
+			if (!sure) return;
 			for (const auto value : obj(profileData, "devices")[u"rows"].toArray()) {
 				if (str(obj(value.toObject(), "remove"), "device_id") != key) continue;
 				return linkingSend(u"revoke_device"_q, {{ u"device_id"_q, key }});
@@ -264,6 +269,34 @@ void ChatWindow::State::renderDevices() {
 	rows->addWidget(label(tr("Your devices"), u"section"_q));
 	if (devices.isEmpty()) rows->addWidget(label(tr("Loading devices…"), u"meta"_q));
 	for (const auto value : devices[u"rows"].toArray()) rows->addWidget(deviceCard(value.toObject()));
+	const auto files = obj(devices, "files");
+	const auto count = int(devices[u"rows"].toArray().size());
+	// Nothing left to copy. With a device gone, its files may be gone too.
+	if (!files.isEmpty()) linking.copied = false;
+	else if (linking.copying == count && count > 0) linking.copied = true;
+	linking.copying = flag(files, "copying") ? count : 0;
+	if (!files.isEmpty()) {
+		const auto line = new QWidget();
+		const auto place = new QHBoxLayout(line);
+		place->setContentsMargins(0, 0, 0, 0);
+		const auto about = label(str(files, "label"), u"meta"_q, true);
+		about->setObjectName(u"deviceFiles"_q);
+		place->addWidget(about, 1);
+		const auto copy = obj(files, "action");
+		if (!copy.isEmpty()) {
+			place->addWidget(control(u"copyFromDevices"_q, str(copy, "label"), [=, this] {
+				linkingSend(u"copy_from_devices"_q, flag(copy, "stop") ? QJsonObject{ { u"stop"_q, true } } : QJsonObject());
+			}));
+		}
+		rows->addWidget(line);
+	} else if (linking.copied) {
+		const auto about = label(tr("Everything is copied. You’ll find the files in their chats on this Mac."), u"meta"_q, true);
+		about->setObjectName(u"deviceFiles"_q);
+		rows->addWidget(about);
+	}
+	if (const auto only = str(obj(devices, "only_here"), "label"); !only.isEmpty()) {
+		rows->addWidget(label(only, u"meta"_q, true));
+	}
 	const auto friends = str(obj(devices, "add"), "friends_id");
 	if (!friends.isEmpty()) {
 		rows->addWidget(label(tr("Link another device"), u"section"_q));

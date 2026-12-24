@@ -20,8 +20,11 @@ impl SnapshotBuilder {
         person: &PersonFacts,
     ) -> Map<String, Value> {
         let transfer_id = transfer.get("transfer_id").and_then(Value::as_str).unwrap_or("");
-        let on_another_computer = self.devices.as_ref().is_some_and(|facts| facts.files.contains_key(transfer_id));
-        if !item.file_missing || on_another_computer {
+        // On a device not heard of for weeks, a friend's file is offered from that friend.
+        let friends_own = !item.outgoing && person.relation == Relation::Friend && !self.is_you(person);
+        let elsewhere = self.devices.as_ref().and_then(|facts| facts.files.get(transfer_id));
+        let away = friends_own && elsewhere.is_some_and(|file| file.away && !file.fetching);
+        if !(item.file_missing || away) || elsewhere.is_some() && !away {
             return self.transfer_with_devices(transfer, item, person);
         }
         let s = &self.strings;

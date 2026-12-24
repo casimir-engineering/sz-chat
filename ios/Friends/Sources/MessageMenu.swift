@@ -8,7 +8,7 @@ struct MessageMenu: View {
     let canWrite: Bool
     let act: (Action) -> Void
 
-    enum Action { case info, reply, forward, copy, select, save, react(String), edit, recall, delete }
+    enum Action { case info, reply, forward, copy, copyLink(String), select, save, react(String), edit, recall, delete }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -34,6 +34,7 @@ struct MessageMenu: View {
             if canWrite && features.quote && !message.title.isEmpty { button("Reply","arrowshape.turn.up.left",.reply) }
             if ForwardBatch([item]) != nil { button("Forward","arrowshape.turn.up.right",.forward) }
             if !message.body.isEmpty || message.picture != nil { button("Copy","doc.on.doc",.copy) }
+            if SharedCard(item)?.url != nil { button("Copy link","link",.copyLink(item.object("card").text("url"))) }
             if let path = message.path, PrivateMedia.directory(of:path) != nil {
                 if ["photo","video"].contains(message.media) { button("Save to Photos","square.and.arrow.down",.save) }
                 ShareLink(item:URL(fileURLWithPath:path)) { Label("Share",systemImage:"square.and.arrow.up").shown() }
@@ -61,6 +62,8 @@ enum MessageClipboard {
         }
         UIPasteboard.general.string = messages.map(\.title).filter { !$0.isEmpty }.joined(separator:"\n")
     }
+
+    static func copy(_ text: String) { UIPasteboard.general.string = text }
 
     static func save(_ path: String, done: @escaping (Bool) -> Void) {
         guard PrivateMedia.shows(path) else { done(false); return }
@@ -107,6 +110,7 @@ final class ChatMembers: ObservableObject {
 struct ChatMembersSheet: View {
     let id: String
     @ObservedObject var members: ChatMembers
+    let message: (String) -> Void
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -115,17 +119,24 @@ struct ChatMembersSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                let people = members.people.filter { query.isEmpty || $0.text("name").localizedCaseInsensitiveContains(query) }
+                let people = members.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
                 let total = core.chat["member_count"] as? Int ?? 0
                 Section(core.chat.object("header").text("title")) {
                     if total > 0 { Text(verbatim:"\(total.formatted()) members") }
                 }
                 Section("Members") {
+                    PickSearch(query:$query,count:max(total,members.people.count))
+                    if people.isEmpty && !query.isEmpty && !members.loading && !members.more { NothingFound() }
                     ForEach(people.indices,id:\.self) { index in
                         let person = people[index]
-                        HStack(spacing:12) {
-                            Avatar(row:["avatar":person.object("avatar")],size:36)
-                            Text(verbatim:person.flag("self") ? "You" : person.text("name"))
+                        NavigationLink {
+                            PersonProfile(person:PersonRef(conversation:id,member:person.text("id"),name:person.text("name"),
+                                                           avatar:person.object("avatar")),message:message)
+                        } label: {
+                            HStack(spacing:12) {
+                                Avatar(row:["avatar":person.object("avatar")],size:36)
+                                Text(verbatim:person.flag("self") ? "You" : person.text("name"))
+                            }
                         }
                     }
                     if members.loading { ProgressView().frame(maxWidth:.infinity) }
@@ -136,8 +147,6 @@ struct ChatMembersSheet: View {
             .onAppear { if !members.loaded { members.load(id,core:core) } }
             .onChange(of:query) { _,_ in members.load(id,core:core,all:true) }
             .screen("Group members",title:ScreenCover.own("Members"))
-            .searchable(text:$query,prompt:"Search")
-            .autocorrectionDisabled()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(words:"Done") { dismiss() } }
         }

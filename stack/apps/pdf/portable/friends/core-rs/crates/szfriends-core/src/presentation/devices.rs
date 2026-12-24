@@ -43,6 +43,10 @@ pub struct DeviceFacts {
     pub moving: super::facts::RouteMoving,
     /// Every route up now with it, carrying or idle, as a friend's.
     pub live_routes: Vec<super::facts::LiveRoute>,
+    /// It is connected and what is on it is still arriving here.
+    pub sends_more: bool,
+    /// Files sent from it that a friend has not taken yet: only it can deliver them.
+    pub undelivered: i64,
 }
 
 /// A file one of the person's other computers holds and this one does not have yet.
@@ -58,6 +62,17 @@ pub struct DeviceFileFacts {
     pub fraction: f64,
     /// The live session with that computer; None without one.
     pub route: RouteMethod,
+    pub file_name: String,
+    pub size: u64,
+    /// The person asked for it together with others ([`super::devices_keep`]).
+    pub with_others: bool,
+    /// Its bytes were never on this computer, and no other device but the person's own can give them.
+    pub never_here: bool,
+    /// The one computer that has it, by its device_id; None when several do.
+    pub only_on: Option<String>,
+    /// No computer that has it was connected for so long that it may be gone; and when the last one was.
+    pub away: bool,
+    pub last_seen_at: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,6 +101,8 @@ pub struct DevicesFacts {
     pub you_copying: BTreeMap<String, f64>,
     /// Files on another computer and not here, by transfer id.
     pub files: BTreeMap<String, DeviceFileFacts>,
+    /// Files whose bytes no other computer of the person has.
+    pub only_here: super::devices_keep::FilesCount,
 }
 
 impl SnapshotBuilder {
@@ -195,7 +212,8 @@ impl SnapshotBuilder {
         }
     }
 
-    fn device_row(&self, device: &DeviceFacts, removed: bool, now: f64) -> Value {
+    fn device_row(&self, facts: &DevicesFacts, device: &DeviceFacts, now: f64) -> Value {
+        let removed = facts.removed;
         let s = &self.strings;
         let mut spoken: Option<String> = None;
         let (last, state, spoken_key) = if device.this_computer {
@@ -226,13 +244,18 @@ impl SnapshotBuilder {
         let remove = if !device.this_computer && !removed {
             let mut action = self.action("revoke_device", s.text("devices.remove"), "destructive");
             action.insert("device_id".into(), json!(device.device_id));
-            let confirm = self.confirm(
+            let mut confirm = self.confirm(
                 "devices.remove.confirm.title",
                 "devices.remove.confirm.body",
                 "devices.remove.confirm.button",
                 &values,
                 true,
             );
+            let (lost, files) = self.lost_with_device(facts, device, &last);
+            if !lost.is_empty() {
+                confirm["body"] = json!(format!("{lost}\n\n{}", confirm["body"].as_str().unwrap_or_default()));
+            }
+            confirm["files"] = files;
             action.insert("confirm".into(), confirm);
             Value::Object(action)
         } else {
@@ -265,7 +288,7 @@ impl SnapshotBuilder {
 
     /// profile.devices.
     pub(crate) fn devices_section(&self, facts: &super::DevicesFacts, now: f64) -> Value {
-        let rows: Vec<Value> = facts.computers.iter().map(|d| self.device_row(d, facts.removed, now)).collect();
+        let rows: Vec<Value> = facts.computers.iter().map(|d| self.device_row(facts, d, now)).collect();
         // "Your computers and phones" once one of them is a phone (on a phone itself, "Your devices").
         let phones = facts.computers.iter().any(|d| super::join_offer::phone_system_key(&d.system).is_some());
         let key = match (self.on_phone(), phones) {
@@ -274,7 +297,13 @@ impl SnapshotBuilder {
             (false, false) => "devices.title",
         };
         let title = self.strings.text(key);
-        json!({"title": title, "add": self.add_device(facts), "rows": rows})
+        json!({
+            "title": title,
+            "add": self.add_device(facts),
+            "rows": rows,
+            "files": self.files_elsewhere(facts),
+            "only_here": self.files_only_here(facts),
+        })
     }
 
     fn removed_block(&self) -> Value {

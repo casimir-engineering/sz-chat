@@ -37,18 +37,29 @@ DAY = 86400000
 SLUG = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
 FIELDS = {'source','event_id','thread_id','thread','sender','text','timestamp_ms'}
 FLAGS = ('can_reply','from_me','history','group','update','mentions_me','notice','edited','recalled')
-RICH = {'origin','sender_id','media','quote','mentions'}
+RICH = {'origin','sender_id','media','card','quote','mentions'}
 RECORD = {'kind','source','event_id','timestamp_ms'}
 KINDS = {  # besides RECORD: required, optional
-    'thread': ({'thread_id','thread'}, {'app_name','group','can_reply','features','picture','member_count'}),
+    'thread': ({'thread_id','thread'}, {'app_name','group','can_reply','features','picture','member_count','person'}),
     'reactions': ({'thread_id','rev','reactions'}, set()),
     'recall': ({'thread_id','rev'}, {'history'}),
     'members': ({'thread_id','members'}, set()),
-    'app': ({'app_name','icon'}, set()),
+    'app': ({'app_name','icon'}, {'scheme'}),
     'request': ({'app_name','name','text','state','rev'}, {'picture','can_decline','thread_id'})}
 # What the person can do in a chat, besides text.
 FEATURES = ('photo','file','voice','quote','mention','react','recall','edit','read')
-MEDIA = {'photo': '[Photo]', 'video': '[Video]', 'voice': '[Voice message]', 'file': '[File]'}
+MEDIA = {'photo': 'Photo', 'video': 'Video', 'voice': 'Voice message', 'file': 'File'}
+SMALL = 'card'             # the `ref` of a card's picture that is only here: the source is never asked for it
+CARDS = ('link','app','place','contact','record','other')
+ADDRESS_MAX = 2048
+# Schemes that an app may not call its own: they belong to the system, the web or a kind of app. As in PROTOCOL.md.
+NEVER = (
+    'about addressbook afp aim applescript bitcoin blob callto calshow cid content data dav davs dict ed2k '
+    'ethereum facetime feed file filesystem ftp ftps geo git help http https im intent itms jar javascript '
+    'ldap ldaps lightning magnet mailto maps market message mms mmsto nfs openvpn otpauth package prefs rdp '
+    'resource rtsp shortcuts sip sips smb sms smsto ssh svn szchat szfriends tel telnet telprompt upi '
+    'vbscript view-source vnc webcal wifi wireguard workflow ws wss xmpp ymsgr').split()
+FAMILIES = ('android', 'app-', 'chrome', 'com.apple', 'edge', 'facetime-', 'itms-', 'macappstore', 'moz-', 'ms-', 'otpauth-', 'safari-', 'x-')
 PLAIN = {'source','reply_id','event_id','thread_id','timestamp_ms','text'}
 REPLY_LEASE = 90000
 REPLY_AGE = 86400000     # an answer waits this long for its source, as in any chat app
@@ -96,6 +107,17 @@ def image(text, largest):
     check(len(data) <= largest and is_image(data))
 
 
+MEMBER = ('name','picture','me','username','phone','chat')
+
+
+def contact(about):
+    """What a person is known by in the app, as they could show or dial it."""
+    if 'username' in about:
+        line(about['username'], 64)
+    if 'phone' in about:
+        line(about['phone'], 32)
+
+
 def people(items, most, *, optional=('name',)):
     check(type(items) is list and len(items) <= most)
     for item in items:
@@ -105,11 +127,14 @@ def people(items, most, *, optional=('name',)):
             line(item['name'], 120)
         if 'picture' in item:
             token(item['picture'])
+        contact(item)
+        if 'chat' in item:
+            slug(item['chat'])
         check(all(item.get(flag, True) is True for flag in ('me', 'left')))
 
 
 def validate_media(media):
-    shape(media, {'id','kind','name','size'}, {'mime','width','height','duration_ms','preview','has_preview','caption','ref'})
+    shape(media, {'id','kind','name','size'}, {'mime','width','height','duration_ms','preview','has_preview','caption','ref','sticker'})
     token(media['id'])
     check(media['kind'] in MEDIA)
     line(media['name'], 255)
@@ -120,10 +145,61 @@ def validate_media(media):
         if key in media:
             number(media[key], 1 if key != 'duration_ms' else 0, most)
     check(media.get('has_preview', True) is True and media.get('caption', False) is False)
+    check('sticker' not in media or media['sticker'] is True and media['kind'] == 'photo')
     if 'preview' in media:
         image(media['preview'], PREVIEW_MAX)
     if 'ref' in media:
         check(type(media['ref']) is str and 0 < len(media['ref']) <= 1024)
+
+
+def host(url):
+    """The server that an https address leads to. ValueError: not an address that a card may have."""
+    check(type(url) is str and len(url) <= ADDRESS_MAX and re.fullmatch(r'https://[!#-;=?-\[\]_a-z~]+', url))
+    place = re.split('[/?#]', url[8:], maxsplit=1)[0].lower()
+    name, colon, port = place.partition(':')
+    check(re.fullmatch('[0-9]{1,5}', port) if colon else True)
+    parts = name.split('.')
+    check(len(name) <= 253 and len(parts) > 1 and all(re.fullmatch('(?!-)[a-z0-9_-]{1,63}(?<!-)', part) for part in parts))
+    check(parts[-1][0].isalpha() and parts[-1] not in ('arpa','home','internal','lan','local','localhost'))
+    return place
+
+
+def scheme(name):
+    """What links into the app begin with."""
+    check(type(name) is str and re.fullmatch('[a-z][a-z0-9+.-]{1,31}', name))
+    check(name not in NEVER and not name.startswith(FAMILIES))
+
+
+def plain_words(text):
+    """What earlier versions wrote in brackets for a message without words."""
+    for mark in ('[File] ', '[Link] '):
+        if text.startswith(mark):
+            return text[len(mark):]
+    return {'[Voice]': MEDIA['voice'], '[Sticker]': 'Sticker', **{f'[{word}]': word for word in MEDIA.values()}}.get(text, text)
+
+
+def validate_card(card):
+    shape(card, {'kind','title'}, {'description','site','url','open','id','preview','has_preview','resolve','caption'})
+    check(card['kind'] in CARDS)
+    line(card['title'], 200)
+    if 'description' in card:
+        line(card['description'], 500, several=True)
+    if 'site' in card:
+        line(card['site'], 80)
+    if 'url' in card:
+        host(card['url'])
+    if 'open' in card:
+        check(type(card['open']) is str and len(card['open']) <= ADDRESS_MAX)
+        check(re.fullmatch(r'[a-z0-9+.-]+:[!#-;=?-\[\]_a-z~]+', card['open']) and '#intent;' not in card['open'].lower())
+        scheme(card['open'].partition(':')[0])
+    check(('id' in card) == ('preview' in card or 'has_preview' in card))
+    if 'id' in card:
+        token(card['id'])
+    if 'preview' in card:
+        image(card['preview'], PREVIEW_MAX)
+    check(all(card.get(flag, True) is True for flag in ('has_preview', 'resolve')))
+    if card.get('caption', False) is not False:
+        line(card['caption'], ADDRESS_MAX)
 
 
 def validate_rich(event):
@@ -134,6 +210,10 @@ def validate_rich(event):
         slug(event['sender_id'])
     if 'media' in event:
         validate_media(event['media'])
+    if 'card' in event:
+        validate_card(event['card'])
+        # A photo beside a card is the card's picture. Apps that know no cards show it with the text.
+        check('media' not in event or event['media']['kind'] == 'photo' and 'sticker' not in event['media'] and 'id' not in event['card'])
     if 'quote' in event:
         shape(event['quote'], (), {'event_id','sender','text'})
         check(event['quote'])
@@ -185,6 +265,10 @@ def validate(event, source, *, queued=False):
             token(event['picture'])
         if 'member_count' in event:
             number(event['member_count'], 0, 1000000)
+        if 'person' in event:
+            shape(event['person'], (), {'username','phone'})
+            check(event['person'] and not event.get('group'))
+            contact(event['person'])
     elif kind == 'reactions':
         check(type(event['reactions']) is list and len(event['reactions']) <= 50)
         for reaction in event['reactions']:
@@ -194,7 +278,7 @@ def validate(event, source, *, queued=False):
             people(reaction.get('by', []), 100)
             check(reaction.get('me', True) is True)
     elif kind == 'members':
-        people(event['members'], 100, optional=('name','picture','me','left'))
+        people(event['members'], 100, optional=(*MEMBER,'left'))
     elif kind == 'request':
         line(event['name'], 120)
         check(event['text'] == '' or not line(event['text'], 500, several=True))
@@ -203,6 +287,8 @@ def validate(event, source, *, queued=False):
             token(event['picture'])
     elif kind == 'app':
         image(event['icon'], ICON_MAX)
+        if 'scheme' in event:
+            scheme(event['scheme'])
     return event
 
 
@@ -377,8 +463,8 @@ class Queue:
             state = 'expired'
         # A chat keeps its order. What only reads never waits for what is being sent.
         action = item.get('action', '')
-        lane = self.tag(b'lane', '\0'.join([action if action in ('read', 'fetch') else '', item['thread_id'], item['reply_id']
-                                            if action == 'fetch' else item['event_id'] if action in ('accept', 'decline') else '']))
+        lane = self.tag(b'lane', '\0'.join([action if action in ('read', 'fetch', 'resolve') else '', item['thread_id'], item['reply_id']
+                                            if action in ('fetch', 'resolve') else item['event_id'] if action in ('accept', 'decline') else '']))
         with self.available, self.db:
             self.db.execute("DELETE FROM replies WHERE state='done' AND created<?",(now()-8*DAY,))
             if self.db.execute("SELECT 1 FROM replies WHERE id=?",(tag,)).fetchone():

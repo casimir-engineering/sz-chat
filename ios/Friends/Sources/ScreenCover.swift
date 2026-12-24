@@ -104,13 +104,14 @@ enum ScreenCover {
     /// Fields and dialogs name these themselves.
     private static var words: Set<String> = ["Search", "Message", "Cancel", "Done", "OK", "Edit", "Remove", "Delete",
         "Delete folder", "Delete agent", "Apply and delete folders", "Call group", "Decline", "Revoke", "Save", "Start video",
-        "Add friends", "Add to folder", "Assistant settings", "Chat access", "Chat folders", "Clear chat and key", "Copy", "Edit folder",
-        "Files", "Forward", "Info", "Manage agents", "Mark as read", "Mute", "New group", "Photo", "Photo or video", "React",
-        "Remove from chats", "Remove from folder", "Reply", "Save to Photos", "Select", "Select chats", "Share", "Undo all assistant changes", "Unmute"]
+        "Add friends", "Add to folder", "Assistant settings", "Chat access", "Chat folders", "Choose picture", "Choose video…", "Clear chat and key", "Copy", "Copy link", "Edit folder",
+        "Files", "Forward", "Info", "Manage agents", "Mark as done", "Mark as open", "Mark as read", "Mute", "New group", "Photo", "Photo or video", "Pin video", "Pin video…",
+        "React", "Remove from chats", "Remove from folder", "Reply", "Save to Photos", "Select", "Select chats", "Share",
+        "Undo all assistant changes", "Unmute", "Use the app’s own picture"]
 
     static let fixed: Set<String> = [
         "Accept", "Accepted", "Cancel", "Cancelled", "Cancel request", "Decline", "Declined", "Delivered", "Download here",
-        "Get again", "Not delivered", "Open", "Received", "Retry", "Sending…", "Sent", "Try again", "Waiting…",
+        "Get again", "Get link", "Not delivered", "Open", "Received", "Retry", "Sending…", "Sent", "Try again", "Waiting…",
         "Nearby", "Nearby, on your network", "Nearby, over Bluetooth", "Online", "Online, direct",
         "Online, through the relay", "Not connected right now", "Not nearby right now", "Couldn’t connect just now",
         "Queued", "Failed", "Not sent", "Download",
@@ -129,7 +130,25 @@ enum ScreenCover {
         var ready = true
     }
 
-    static func read(_ window: UIWindow) -> Reading {
+    /// From the lowest to the highest.
+    static func read(_ windows: [UIWindow]) -> Reading {
+        var all = Reading()
+        for window in windows {
+            let next = read(window)
+            // Only the bar shows of a call while the app is shared.
+            if (window as? CallWindow)?.sharing != false, window !== windows.first {
+                all.covers += next.covers
+                all.ready = all.ready && next.ready
+            } else {
+                all.covers = next.covers
+                all.ready = next.ready
+            }
+            if !next.screen.isEmpty { all.screen = next.screen }
+        }
+        return all
+    }
+
+    private static func read(_ window: UIWindow) -> Reading {
         var reading = Reading()
         var screens = [UIView]()
         var controller = window.rootViewController

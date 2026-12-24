@@ -6,7 +6,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,6 +27,7 @@ internal fun FolderSheet(store: FolderStore, selection: Set<String>, close: () -
     val base = store.state ?: return
     val scope = rememberCoroutineScope()
     val current = base.named(store.tab)
+    var query by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = close, title = { Text("Add to folder") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -38,9 +38,12 @@ internal fun FolderSheet(store: FolderStore, selection: Set<String>, close: () -
                 if (current != null && current.chats.containsAll(selection)) {
                     FolderRow(R.drawable.msg_removefolder, "Remove from ${current.name}") { save("remove", current) }
                 }
-                for (folder in base.items) {
+                ListSearch(query, base.items.size, Modifier.padding(vertical = 4.dp)) { query = it }
+                val shown = base.items.filter { found(query, it.name) }
+                if (shown.isEmpty() && base.items.isNotEmpty()) NothingFound(Modifier.padding(horizontal = 6.dp))
+                for (folder in shown) {
                     val full = folder.chats.containsAll(selection)
-                    FolderRow(R.drawable.msg_folders, folder.name, if (full) "Added" else "", !full && !store.busy) {
+                    FolderRow(R.drawable.msg_folders, folder.name, if (full) "Added" else "", !full && !store.busy, folder.picture) {
                         save("add", folder)
                     }
                 }
@@ -50,21 +53,32 @@ internal fun FolderSheet(store: FolderStore, selection: Set<String>, close: () -
 }
 
 @Composable
-private fun FolderRow(icon: Int, label: String, detail: String = "", enabled: Boolean = true, open: () -> Unit) {
+private fun FolderRow(icon: Int, label: String, detail: String = "", enabled: Boolean = true, picture: String = "", open: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = open)
         .heightIn(min = 50.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+        if (picture.isNotBlank()) FolderPicture(picture, 24.dp)
+        else Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
         Text(label, Modifier.weight(1f).padding(horizontal = 12.dp), fontSize = 16.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
         if (detail.isNotEmpty()) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
     }
 }
 
+private suspend fun changePicture(context: android.content.Context, change: suspend () -> Unit) {
+    try { change() }
+    catch (_: kotlinx.coroutines.TimeoutCancellationException) { pictureNotice(context) }
+    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+    catch (_: Exception) { pictureNotice(context) }
+}
+
+private fun pictureNotice(context: android.content.Context) =
+    android.widget.Toast.makeText(context, "Couldn’t change the picture. Try again.", android.widget.Toast.LENGTH_SHORT).show()
+
 private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val selected: Set<String>)
 
 @Composable
 internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>, initial: Set<String>?,
-                         open: () -> Unit, back: () -> Unit, plugins: PluginStore) {
+                         open: () -> Unit, back: () -> Unit, plugins: PluginStore, shared: Boolean = false) {
     val scope = rememberCoroutineScope()
     val base = store.state
     if (base == null) {
@@ -73,11 +87,12 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
         }
         return
     }
+    var query by remember { mutableStateOf("") }
     var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it) }) }
     fun cancel() { if (initial != null) back() else edit = null }
     BackHandler(edit != null) { cancel() }
     AnimatedContent(edit, label = "Folder editor") { editing ->
-        if (editing != null) EditFolder(store, editing, directory, plugins, ::cancel) { saved ->
+        if (editing != null) EditFolder(store, editing, directory, plugins, shared, ::cancel) { saved ->
             if (initial != null) {
                 store.tab = saved?.id
                 open()
@@ -85,23 +100,29 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
         } else Column {
             Header("Chat folders", back = back)
             LazyColumn(Modifier.padding(horizontal = 12.dp)) {
-                item { PluginAppsPanel(plugins) }
+                item { PluginAppsPanel(plugins, shared) }
                 item {
                     FolderRow(R.drawable.msg_addfolder, "New folder") { edit = FolderEdit(base, null, emptySet()) }
-                    Text("Folders organize chats on this device. A chat can be in several folders.",
+                    Text(if (shared) "Your folders are the same on all your devices. A chat can be in several folders."
+                        else "Folders organize chats on this device. A chat can be in several folders.",
                         Modifier.padding(horizontal = 6.dp, vertical = 10.dp), fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     store.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
-                itemsIndexed(base.items, key = { _, item -> item.id }) { index, item ->
+                item { ListSearch(query, base.items.size, Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) { query = it } }
+                val shown = base.items.filter { found(query, it.name) }
+                if (shown.isEmpty() && base.items.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 6.dp)) }
+                items(shown, key = { it.id }) { item ->
+                    val index = base.items.indexOf(item)
                     Row(Modifier.fillMaxWidth().animateItem(), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
-                            FolderRow(R.drawable.msg_folders, item.name, item.chats.count(plugins::shows).toString()) {
+                            FolderRow(R.drawable.msg_folders, item.name, item.chats.count(plugins::shows).toString(), picture = item.picture) {
                                 edit = FolderEdit(base, item, item.chats)
                             }
                         }
                         fun move(to: Int) { scope.launch { store.apply(base, listOf(folderAction("move", item.id, index = to))) } }
-                        if (base.items.size > 1) {
+                        // Moving one makes no sense while others are hidden.
+                        if (base.items.size > 1 && query.isBlank()) {
                             TelegramButton(R.drawable.msg_go_up, "Move ${item.name} up", enabled = !store.busy && index > 0) { move(index - 1) }
                             TelegramButton(R.drawable.msg_go_down, "Move ${item.name} down",
                                 enabled = !store.busy && index < base.items.lastIndex) { move(index + 1) }
@@ -115,7 +136,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
 }
 
 @Composable
-private fun PluginAppsPanel(store: PluginStore) {
+private fun PluginAppsPanel(store: PluginStore, pictures: Boolean) {
     val list by app.shenzhen.friends.plugin.FriendsHost.list.collectAsState()
     // The friend whose chat carries the app. Null for an app that was connected by its own code.
     fun sender(app: PluginApp): String? {
@@ -125,7 +146,11 @@ private fun PluginAppsPanel(store: PluginStore) {
     }
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<Pair<PluginApp, Boolean>?>(null) }
+    var query by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pictured by remember { mutableStateOf<PluginApp?>(null) }
+    val choosePicture = rememberPicturePicker { image -> pictured?.let { store.setPicture(it, image) } }
     val action = pending
     if (action != null) {
         val (app, linked) = action
@@ -158,8 +183,16 @@ private fun PluginAppsPanel(store: PluginStore) {
             Text(if (appsInFolders()) "No apps yet. To add one, scan the QR code it shows." else "No apps have sent messages yet.", Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        store.apps.forEach { app ->
+        ListSearch(query, store.apps.size, Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) { query = it }
+        val shown = store.apps.filter { found(query, it.name, sender(it).orEmpty()) }
+        if (shown.isEmpty() && store.apps.isNotEmpty()) NothingFound(Modifier.padding(horizontal = 6.dp))
+        shown.forEach { app ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (pictures && app.linked) Box(Modifier.padding(start = 6.dp, end = 12.dp)) {
+                    ChangeablePicture(app.ownIcon, "Use original picture", !busy, { pictured = app; choosePicture() }, {
+                        scope.launch { changePicture(context) { store.setPicture(app, null) } }
+                    }) { AppIcon(app.source, app.name, 42.dp, icon = app.icon) }
+                }
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(app.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     sender(app)?.let {
@@ -181,7 +214,7 @@ private fun PluginAppsPanel(store: PluginStore) {
 
 @Composable
 private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<String, JSONObject>,
-                       plugins: PluginStore, back: () -> Unit, saved: (ChatFolder?) -> Unit) {
+                       plugins: PluginStore, pictures: Boolean, back: () -> Unit, saved: (ChatFolder?) -> Unit) {
     val scope = rememberCoroutineScope()
     val old = edit.folder
     var name by remember { mutableStateOf(old?.name.orEmpty()) }
@@ -189,20 +222,34 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
     var deleting by remember { mutableStateOf(false) }
     val valid = validGroupTitle(name)
     val changed = name.trim() != old?.name || chats != old.chats
-    val stale = edit.base.revision != store.state?.revision
+    // A change elsewhere doesn't matter here while this folder is as it was.
+    val base = store.state?.takeIf { now -> old == null || now.named(old.id)?.let { it.name == old.name && it.chats == old.chats } == true } ?: edit.base
+    val stale = base.revision != store.state?.revision
     Column(Modifier.fillMaxSize()) {
         Header(if (old == null) "New folder" else "Edit folder", "${chats.count(plugins::shows)} selected", back) {
             if (old != null) TelegramButton(R.drawable.msg_delete, "Delete folder", enabled = !store.busy && !stale) { deleting = true }
             TelegramButton(R.drawable.input_done, "Save folder", enabled = changed && valid && !store.busy && !stale) {
                 scope.launch {
-                    if (store.apply(edit.base, editFolder(old, name, chats))) {
-                        saved(store.state?.items?.find { if (old == null) edit.base.named(it.id) == null else it.id == old.id })
+                    if (store.apply(base, editFolder(old, name, chats))) {
+                        saved(store.state?.items?.find { if (old == null) base.named(it.id) == null else it.id == old.id })
                     }
                 }
             }
         }
-        OutlinedTextField(name, { name = it.take(160) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            label = { Text("Folder name") }, singleLine = true, enabled = !store.busy, isError = name.isNotEmpty() && !valid)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (pictures && old != null) {
+                val picture = store.state?.named(old.id)?.picture.orEmpty()
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val choose = rememberPicturePicker { store.setPicture(old.id, it) }
+                Box(Modifier.padding(end = 12.dp)) {
+                    ChangeablePicture(picture.isNotBlank(), "Remove photo", !store.busy, choose, {
+                        scope.launch { changePicture(context) { store.setPicture(old.id, null) } }
+                    }) { FolderPicture(picture, 52.dp) }
+                }
+            }
+            OutlinedTextField(name, { name = it.take(160) }, Modifier.weight(1f),
+                label = { Text("Folder name") }, singleLine = true, enabled = !store.busy, isError = name.isNotEmpty() && !valid)
+        }
         val error = when {
             stale -> "Folders changed. Reopen the folder to edit it."
             name.isNotEmpty() && !valid -> "Use 1–80 letters or symbols."
@@ -227,7 +274,7 @@ internal fun ChatPicker(directory: Map<String, JSONObject>, selected: Set<String
     var query by remember { mutableStateOf("") }
     var selectedOnly by remember { mutableStateOf(false) }
     val matches = remember(query, directory) {
-        directory.filterValues { it.string("title").contains(query.trim(), ignoreCase = true) }
+        directory.filterValues { found(query, it.string("title")) }
     }
     val visible = remember(matches, selectedOnly, selected) {
         matches.filterKeys { !selectedOnly || it in selected }.entries.toList()
@@ -235,8 +282,7 @@ internal fun ChatPicker(directory: Map<String, JSONObject>, selected: Set<String
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(query, { query = it.take(120) }, Modifier.weight(1f), shape = CircleShape,
-                placeholder = { Text("Search chats") }, singleLine = true)
+            ListSearch(query, directory.size, Modifier.weight(1f), "Search chats") { query = it }
             FilterChip(selectedOnly, { selectedOnly = !selectedOnly }, label = { Text("Selected") })
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -246,7 +292,7 @@ internal fun ChatPicker(directory: Map<String, JSONObject>, selected: Set<String
             TextButton({ change(emptySet()) }, enabled = enabled && selected.isNotEmpty()) { Text("Clear selection") }
         }
         LazyColumn(Modifier.weight(1f)) {
-            if (visible.isEmpty()) item { Text("No matching chats", Modifier.padding(16.dp)) }
+            if (visible.isEmpty()) item { NothingFound(Modifier.padding(horizontal = 16.dp)) }
             items(visible, key = { it.key }) { (ref, row) ->
                 val checked = ref in selected
                 Row(Modifier.fillMaxWidth().toggleable(checked, enabled, Role.Checkbox) { change(selected.toggleChat(ref)) }

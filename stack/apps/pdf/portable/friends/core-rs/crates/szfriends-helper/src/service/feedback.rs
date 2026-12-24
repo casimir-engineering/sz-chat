@@ -3,13 +3,15 @@
 //! ([`reader`]) and write in it ([`post`]). Compiled in with the `feedback` feature only, which SZ Chat's builds turn on, and answered to SZ Chat
 //! alone. Nothing here is logged but the outcome of a call, and no other part of the service reads these tables: what
 //! strangers wrote never reaches the Assistant, agents, search or notifications.
+mod carry;
 mod channel;
-mod picture;
+mod done;
 mod post;
 mod reader;
 pub(super) mod seal;
 mod send;
 
+use super::picture_facts as picture;
 use super::{hex, intents::Answer, Input, State};
 use crate::server::{Connection, Reply};
 use rusqlite::{params, OptionalExtension};
@@ -136,6 +138,8 @@ pub(crate) struct Feedback {
     watching: HashSet<u64>,
     grant: Option<Running>,
     grant_at: Option<Instant>,
+    /// The store as `carry.rs` last read it.
+    carried: Option<u64>,
 }
 
 const SCHEMA: &str = "
@@ -163,6 +167,19 @@ fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
             UPDATE feedback_items SET state=0 WHERE state=1 AND info LIKE '%\"system\":\"\"%'
             AND info LIKE '%\"device\":\"\"%' AND info LIKE '%\"screen\":\"\"%';",
         )?;
+        tx.commit()?;
+    }
+    // Marks came later too (`done.rs`); one that an app from before keeps as a post is read again.
+    let sql = "SELECT count(*) FROM pragma_table_info('feedback_items') WHERE name='done'";
+    if db.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE feedback_items ADD COLUMN done INTEGER; ALTER TABLE feedback_items ADD COLUMN about TEXT;
+            ALTER TABLE feedback_posts ADD COLUMN done INTEGER; ALTER TABLE feedback_posts ADD COLUMN about TEXT;",
+        )?;
+        let sql = "UPDATE feedback_items SET state=0 WHERE state=1 AND writer IS NOT NULL AND image IS NULL
+            AND (text=?1 OR text LIKE ?1||' %' OR text=?2)";
+        tx.execute(sql, [done::SIGN, done::OPEN_AGAIN])?;
         tx.commit()?;
     }
     Ok(())
@@ -246,6 +263,7 @@ impl State {
                 | "channel_read"
                 | "channel_delete"
                 | "channel_post"
+                | "channel_done"
                 | "channel_retry"
                 | "channel_discard"
         ) {
@@ -272,6 +290,11 @@ impl State {
             "channel_post" => {
                 let version = connection.client().map(|c| c.app_version).unwrap_or_default();
                 self.channel_post(req, &version, reply);
+                return None;
+            }
+            "channel_done" => {
+                let version = connection.client().map(|c| c.app_version).unwrap_or_default();
+                self.channel_done(req, &version, reply);
                 return None;
             }
             "channel_delete" => {

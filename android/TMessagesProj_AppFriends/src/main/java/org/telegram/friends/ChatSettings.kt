@@ -113,9 +113,9 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             val assistantAvailable by produceState(false) { value = PhoneAssistant.available(context.applicationContext) }
             if (assistantAvailable) SettingsLink(R.drawable.msg_bot, "Phone assistant", phoneAssistant)
             if (Feedback.available) {
-                val view = androidx.compose.ui.platform.LocalView.current
+                val activity = androidx.activity.compose.LocalActivity.current
                 val button = FeedbackButton.of(context)
-                SettingsLink(R.drawable.feedback, "Send feedback", { Feedback.open(view, "Settings") })
+                SettingsLink(R.drawable.feedback, "Send feedback", { activity?.let { Feedback.open(it, "Settings") } })
                 Preference("Feedback button", button.shown, "A small tab at the edge of the screen", button::show)
             }
             if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
@@ -246,6 +246,7 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
     val run = settingsAction()
     val auto = settings?.optJSONObject("auto_accept")
     var pending by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
         Header("Data and storage", back = back)
         LazyColumn {
@@ -260,7 +261,10 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
                     fontWeight = FontWeight.SemiBold) }
                 val friends = auto.entries("friends")
                 if (friends.isEmpty()) item { Text("Manage this in Contact info.", Modifier.padding(horizontal = 18.dp)) }
-                items(friends, key = { it.string("conversation_id") }) { friend ->
+                item { ListSearch(query, friends.size, Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) { query = it } }
+                val shown = friends.filter { found(query, it.string("title")) }
+                if (shown.isEmpty() && friends.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
+                items(shown, key = { it.string("conversation_id") }) { friend ->
                     Preference(friend.string("title"), friend.optBoolean("enabled")) {
                         run("set_auto_accept", JSONObject().put("conversation_id", friend.string("conversation_id")).put("enabled", it))
                     }

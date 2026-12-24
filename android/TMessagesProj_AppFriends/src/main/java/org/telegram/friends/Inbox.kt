@@ -439,7 +439,7 @@ private class ListPlace(private val list: LazyListState, private var before: Lis
 private fun folderRow(folder: ChatFolder, chats: List<JSONObject>, index: ChatIndex): JSONObject {
     val inside = chats.filter { !incomingRequest(it) && runCatching { chatRef(it) in folder.chats }.getOrDefault(false) }
     val unread = inside.filter { it.optInt("unread_count") > 0 || it.optBoolean("unread") || it.string("conversation_id") in index.reminders }
-    return JSONObject().put("kind", "folder").put("title", folder.name)
+    return JSONObject().put("kind", "folder").put("title", folder.name).put("picture", folder.picture)
         .put("subtitle", inside.joinToString(limit = 6) { it.string("title") }.ifEmpty { "No chats" })
         .put("unread_count", unread.sumOf { it.optInt("unread_count").coerceAtLeast(1) })
         // Grey, without a bell: the chats are muted, not the folder.
@@ -473,9 +473,8 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
         verticalAlignment = Alignment.CenterVertically) {
         if (checked) Box(Modifier.size(54.dp).background(tint, CircleShape), Alignment.Center) {
             Icon(painterResource(R.drawable.msg_check_s), "Selected", Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onPrimary)
-        } else if (row.string("kind") == "folder") Box(Modifier.size(54.dp).background(tint.copy(alpha = .14f), CircleShape), Alignment.Center) {
-            Icon(painterResource(R.drawable.msg_folders), null, Modifier.size(28.dp), tint = tint)
-        } else if (row.string("kind") == "channel") ChannelAvatar(54.dp)
+        } else if (row.string("kind") == "folder") FolderPicture(row.string("picture"), 54.dp)
+        else if (row.string("kind") == "channel") ChannelAvatar(54.dp)
         else ChatAvatar(row, 54.dp, badge)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(row.string("title"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,

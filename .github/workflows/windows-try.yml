@@ -25,7 +25,7 @@ jobs:
           gh run download "$id" -n installer -D out/release
           gh run download "$id" -n trial -D out/trial
           gh run download "$id" -n helper -D out/helper
-          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - name: A sound cable instead of loudspeaker and microphone
         uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
       - name: Let programs use the microphone
@@ -43,6 +43,7 @@ jobs:
           python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
           python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
           python desktop/SZChat/windows/try/more.py out/helper/szchat-helper.exe out/people
+          python desktop/SZChat/windows/try/linked.py out/helper/szchat-helper.exe out/people
           python desktop/SZChat/windows/try/call.py out/helper/szchat-helper.exe out/people tree
           python desktop/SZChat/windows/try/feedback.py
           python desktop/SZChat/windows/try/update.py out/trial

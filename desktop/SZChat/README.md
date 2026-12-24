@@ -27,7 +27,7 @@ Chats and groups are in one list, the newest first. A folder is a row above it. 
 
 ## Messages and files
 
-Right-click a message to reply, copy, forward, select, save or share. Escape ends a selection. Drop files on a chat or paste them, a copied picture too. The microphone beside the message box records a voice message. Received files are saved in the Downloads folder. macOS asks once whether SZ Chat may use it. Until then, or after a no, they stay in SZ Chat and **Save as…** copies them out. Files received up to build 39 are in `SZChat/Friends/Downloads` under Application Support. Pasted pictures and recordings are kept in `SZChat/Outgoing` under Application Support for 30 days. Unsent messages are kept in `SZChat/Drafts`. Received pictures show in the chat. Other files open with their usual app when the kind is known to be safe. **Save as…** keeps a copy of any file.
+Right-click a message to reply, copy, forward, select, save or share. Escape ends a selection. Drop files on a chat or paste them, a copied picture too. The microphone beside the message box records a voice message. Received files are saved in the Downloads folder. macOS asks once whether SZ Chat may use it. Until then, or after a no, they stay in SZ Chat and **Save as…** copies them out. Files received up to build 39 are in `SZChat/Friends/Downloads` under Application Support. Pasted pictures and recordings are kept in `SZChat/Outgoing` under Application Support for 30 days. Unsent messages are kept in `SZChat/Drafts`. Received pictures show in the chat. Stickers show without a bubble. Animated GIF stickers move, unless **Reduce motion** is on in System Settings. Animated WebP stickers show their first picture. Other files open with their usual app when the kind is known to be safe. **Save as…** keeps a copy of any file.
 
 Right-click a chat to pin it, mute it, put it in a folder or delete it. Pins, and mutes of chats that aren't linked, stay on this computer.
 
@@ -41,15 +41,15 @@ Review changes before applying. **Folders → Undo assistant changes** restores 
 
 A new Mac offers **Use my existing profile…** under the ways to start a chat. Type the Friends ID from the other device, choose **Approve** there and enter the code it shows. A Mac that already has a profile offers the same in **My profile → Devices**. It first says what is deleted from this Mac and does nothing without a yes. A Mac whose profile is also on another device doesn’t offer it.
 
-**My profile → Devices** also lists the devices of the profile, renames this one, removes another, and approves or declines a device that wants to join. A request stands above the chats until it is answered. `ChatDevices.cpp` has both pages.
+**My profile → Devices** also lists the devices of the profile, renames this one, removes another, and approves or declines a device that wants to join. A file that is only on another device has **Download here** in its chat and then arrives in Downloads. **Copy all here** brings files that are only on another device to this Mac. They stay with their chats and are not put in Downloads. The question before removing a device offers to copy its files first. A request stands above the chats until it is answered. `ChatDevices.cpp` has both pages.
 
 ## Feedback
 
-The speech bubble beside the appearance button, in the message search, in a call and in every dialog (not in yes-or-no questions) takes a picture of SZ Chat’s own window and opens the feedback sheet. It never records the screen. **My profile → Settings** can hide the button and also opens the sheet.
+The speech bubble beside the appearance button, in the message search, in a call, and above every dialog, menu and full-screen picture takes a picture of SZ Chat’s own window with everything that is open, and opens the feedback sheet. What was open and typed is still there afterwards. Only the Mac’s own panels, such as the file chooser, have no button. It never records the screen. **My profile → Settings** can hide the button and also opens the sheet.
 
 With **Hide messages and names** on, `ChatHide.cpp` paints over everything except the app’s own texts, times and counts. A text stays visible only if it came out of `tr()` word for word, and a view only if its type is listed there, so a new view is hidden until someone lists it. Views that paint names or messages themselves implement `ChatHide::Personal`.
 
-Whoever has the reader code of a feedback channel can scan it to read the channel in the chat list and to write in it. An open channel borrows the message field of the chats, with one picture at a time and without voice messages. The contract is `../feedback/PROTOCOL.md`.
+Whoever has the reader code of a feedback channel can scan it to read the channel in the chat list and to write in it. An open channel borrows the message field of the chats, with one picture at a time and without voice messages. Where the reader code allows it, right-click a report to mark it as done, with a note if you like. **Open** hides the reports that are done. The contract is `../feedback/PROTOCOL.md`.
 
 ## Mac updates
 

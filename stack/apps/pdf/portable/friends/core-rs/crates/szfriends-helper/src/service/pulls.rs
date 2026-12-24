@@ -135,7 +135,7 @@ const PREEMPT_CHECK: Duration = Duration::from_millis(250);
 enum Running {
     /// Get again, or a copy the person asked for with Get.
     Asked,
-    /// A copy between own devices that runs by itself.
+    /// One of many the person asked for together.
     Background,
 }
 
@@ -148,12 +148,12 @@ enum Decision {
     StartOwn,
 }
 
-/// The order people wait in: a Get again they asked for first, then copies from their own devices (asked for before
-/// those that copy by themselves, which `files_wanted` already orders); a Get again asked while a copy runs by
-/// itself pre-empts it. `own` is `Some(asked)` when an own-device copy waits.
+/// The order people wait in: a Get again they asked for first, then copies from their own devices (one asked for by
+/// itself before those asked for together, which `files_wanted` already orders); what they ask for by itself
+/// pre-empts one of many. `own` is `Some(by itself)` when an own-device copy waits.
 fn decide(running: Option<Running>, again_waiting: bool, own: Option<bool>) -> Decision {
     match running {
-        Some(Running::Background) if again_waiting => Decision::Preempt,
+        Some(Running::Background) if again_waiting || own == Some(true) => Decision::Preempt,
         Some(_) => Decision::Keep,
         None if again_waiting => Decision::StartAgain,
         None if own.is_some() => Decision::StartOwn,
@@ -232,8 +232,8 @@ impl State {
                     .any(|(id, e)| self.pulls_copies(*id) && file.holders.contains(e.peer_key()))
         });
         let own = own.map(|file| {
-            let asked = self.devices.engine.is_file_requested(&self.store, &file.transfer_id);
-            (file, asked)
+            let with_others = self.devices.engine.is_file_requested_with_others(&self.store, &file.transfer_id);
+            (file, !with_others)
         });
         (again, own)
     }
@@ -243,7 +243,9 @@ impl State {
     fn preempt_for_asked(&mut self) {
         let Some(current) = self.pulls.current.as_ref() else { return };
         let running = match &current.origin {
-            Origin::Own(file) if !self.devices.engine.is_file_requested(&self.store, &file.transfer_id) => {
+            Origin::Own(file)
+                if self.devices.engine.is_file_requested_with_others(&self.store, &file.transfer_id) =>
+            {
                 Running::Background
             }
             _ => Running::Asked,
@@ -254,8 +256,8 @@ impl State {
             return;
         }
         self.pulls.checked_at = Some(now);
-        let (again, _) = self.candidates();
-        if decide(Some(running), again.is_some(), None) != Decision::Preempt {
+        let (again, own) = self.candidates();
+        if decide(Some(running), again.is_some(), own.map(|(_, by_itself)| by_itself)) != Decision::Preempt {
             return;
         }
         self.stop_pull();

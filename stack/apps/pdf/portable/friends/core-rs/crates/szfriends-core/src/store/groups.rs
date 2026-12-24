@@ -4,6 +4,7 @@
 pub mod changes;
 mod owner;
 mod views;
+pub mod person;
 mod search;
 pub(super) use search::prepare_search;
 

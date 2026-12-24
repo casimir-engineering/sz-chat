@@ -15,6 +15,10 @@ use crate::store::sync_log;
 use crate::store::sync_records::SyncTransfer;
 use crate::store::{modified_ns, sanitized_file_name, Store};
 
+/// How the person asked for a file: by itself, or with all the others.
+const ONE: i64 = 1;
+const ALL: i64 = 3;
+
 fn want_key(transfer_id: &str) -> String {
     format!("want/{transfer_id}")
 }
@@ -68,12 +72,12 @@ impl SyncEngine {
         local_path_of_transfer(store, &transfer)
     }
 
-    /// Records whose bytes are on another device and not here that the person asked for (Download here), oldest
-    /// first. Nothing copies by itself.
+    /// Records whose bytes are on another device and not here that the person asked for: one by one (Download here)
+    /// oldest first, then those asked for together, newest first. Nothing copies by itself.
     pub fn files_wanted(&self, store: &Store) -> Vec<SyncFile> {
         let conn = &store.conn;
         let me = self.device_key();
-        let mut asked = Vec::new();
+        let (mut asked, mut together) = (Vec::new(), Vec::new());
         for file in sync_files::sync_files(conn).unwrap_or_default() {
             let here = sync_files::transfer(conn, &file.transfer_id).ok().flatten();
             if here.as_ref().is_some_and(|t| holds_transfer(store, t)) {
@@ -83,13 +87,17 @@ impl SyncEngine {
                 continue;
             }
             // Only what the person asked for here: a file another computer has is listed, never pulled.
-            if sync_log::state(conn, &want_key(&file.transfer_id)).is_ok_and(|v| v != Value::Null) {
-                asked.push(file);
+            match sync_log::state(conn, &want_key(&file.transfer_id)) {
+                Ok(Value::Integer(ALL)) => together.push(file),
+                Ok(Value::Null) | Err(_) => {}
+                Ok(_) => asked.push(file),
             }
         }
         let older =
             |a: &SyncFile, b: &SyncFile| a.created_at.total_cmp(&b.created_at).then(a.transfer_id.cmp(&b.transfer_id));
         szfriends_wire::order::sort_by(&mut asked, older);
+        szfriends_wire::order::sort_by(&mut together, |a, b| older(b, a));
+        asked.append(&mut together);
         asked
     }
 
@@ -101,6 +109,20 @@ impl SyncEngine {
         sync_log::set_state(&store.conn, &want_key(transfer_id), Value::Integer(1))?;
         self.note_new_events();
         Ok(())
+    }
+
+    /// Copies these here one after the other; a file asked for by itself meanwhile goes first.
+    pub fn request_files(&mut self, store: &Store, transfer_ids: &[String]) -> Result<(), SyncError> {
+        for id in transfer_ids.iter().filter(|id| !self.is_file_requested(store, id)) {
+            sync_log::set_state(&store.conn, &want_key(id), Value::Integer(ALL))?;
+        }
+        self.note_new_events();
+        Ok(())
+    }
+
+    /// Whether this file was asked for with others ([`Self::request_files`]), not by itself.
+    pub fn is_file_requested_with_others(&self, store: &Store, transfer_id: &str) -> bool {
+        sync_log::state(&store.conn, &want_key(transfer_id)).is_ok_and(|v| v == Value::Integer(ALL))
     }
 
     pub fn is_file_requested(&self, store: &Store, transfer_id: &str) -> bool {
@@ -120,7 +142,10 @@ impl SyncEngine {
         let file =
             sync_files::sync_file(&store.conn, transfer_id)?.ok_or(SyncError::Malformed("no such file record"))?;
         let name = sanitized_file_name(&file.file_name);
-        let (stored, _) = store.places().publish(path, &name, &mut |_| Ok(()))?;
+        // Many at once stay with the app: they would fill the folder the person's own downloads go to.
+        let together = self.is_file_requested_with_others(store, transfer_id);
+        let places = if together { store.own_places() } else { store.places() };
+        let (stored, _) = places.publish(path, &name, &mut |_| Ok(()))?;
         let recorded = sync_files::insert_copied_transfer(&store.conn, &file, &stored)
             .and_then(|()| mark_published(&store.conn, transfer_id, Some(ReceivedSource::Device)));
         if let Err(error) = recorded {

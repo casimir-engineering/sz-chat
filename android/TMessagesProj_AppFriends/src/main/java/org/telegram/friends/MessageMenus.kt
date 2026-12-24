@@ -36,6 +36,8 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 
+internal class MenuChoice(val title: String, val icon: Int, val run: () -> Unit)
+
 @Composable
 internal fun ActionMenu(
     expanded: Boolean,
@@ -49,6 +51,7 @@ internal fun ActionMenu(
     react: ((String) -> Unit)? = null,
     delete: (() -> Unit)? = null,
     select: (() -> Unit)? = null,
+    extra: List<MenuChoice> = emptyList(),
 ) {
     if (!expanded) return
     val context = LocalContext.current
@@ -69,6 +72,9 @@ internal fun ActionMenu(
         if (reply != null) MenuEntry("Reply", R.drawable.msg_reply_small) { close(); reply() }
         if (forward != null) MenuEntry("Forward", R.drawable.msg_forward) { close(); forward() }
         if (words.isNotBlank()) MenuEntry("Copy", null) { close(); copyPrivateText(context, "Message", words) }
+        val address = sharedCard(item)?.let(::cardAddress).orEmpty()
+        if (address.isNotEmpty()) MenuEntry("Copy link", R.drawable.msg_link) { close(); copyPrivateText(context, "Link", address) }
+        for (choice in extra) MenuEntry(choice.title, choice.icon) { close(); choice.run() }
         if (select != null) MenuEntry("Select", R.drawable.msg_select) { close(); select() }
         if (info != null) MenuEntry("Info", R.drawable.msg_info) { close(); info() }
         for (entry in supportedActions(item).sortedBy { it.string("action") == "recall_message" }) {
@@ -162,7 +168,7 @@ internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () 
     fun targets(list: JSONObject?, search: String = ""): List<JSONObject> {
         val open = if (files) emptyList() else inboxWithGroups(JSONObject(), groups)?.entries("rows").orEmpty().filter {
             it.string("kind") == "group" && it.string("group_state") == "active" &&
-                it.string("conversation_id") != source && it.string("title").contains(search.trim(), ignoreCase = true)
+                it.string("conversation_id") != source && found(search, it.string("title"))
         }
         return newestFirst(open + forwardRecipients(list, source, search, files), emptyList())
     }
@@ -173,6 +179,7 @@ internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () 
     var failure by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val targets = remember(chats, groups, source, query) { targets(chats, query) }
+    val total = remember(chats, groups, source) { targets(chats).size }
     val destination = targets.firstOrNull { it.string("conversation_id") == selected }
     // One attempt per destination, including retry after a lost acknowledgment.
     val attempts = remember(messages) { mutableMapOf<String, List<Draft>>() }
@@ -186,14 +193,8 @@ internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () 
         text = {
             Column {
                 if (destination == null) {
-                    OutlinedTextField(
-                        query, { query = it.take(200) }, singleLine = true,
-                        label = { Text("Search chats") }, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    if (targets.isEmpty()) {
-                        Text(if (query.isBlank()) "No other chats available." else "No matching chats.")
-                    }
+                    ListSearch(query, total, Modifier.padding(bottom = 8.dp), "Search chats") { query = it }
+                    if (targets.isEmpty()) if (query.isBlank()) Text("No other chats available.") else NothingFound()
                     LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(targets, key = { it.string("conversation_id") }) { row ->
                             Row(Modifier.fillMaxWidth().clickable(enabled = !sending && ready) {

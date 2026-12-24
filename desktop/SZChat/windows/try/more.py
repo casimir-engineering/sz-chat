@@ -88,10 +88,8 @@ def _():
 def _():
     cy = Peer(pathlib.Path(sys.argv[1]).resolve(), work, "cy")
     cy.ask("set_name", name="Cy")
-    time.sleep(8)
     friends = cy.sub("list")
-    asked = cy.wait(friends, lambda d: d.get("footer", {}).get("friends_id"))["footer"]["friends_id"]
-    bo.ask("add_by_id", friends_id=asked)
+    bo.ask("add_by_id", friends_id=cy.friends_id())
     asking = lambda d: [r for r in d.get("rows", []) + d.get("requests", []) for a in r.get("actions", []) if a.get("action") == "accept_request"]
     cy.ask("accept_request", conversation_id=asking(cy.wait(friends, asking, 60))[0]["conversation_id"])
     third = lambda d: [r["conversation_id"] for r in d.get("rows", []) if '"Cy"' in json.dumps(r) and not r.get("actions")]
@@ -101,6 +99,7 @@ def _():
     click(text="周末 Weekend", seconds=60)
     time.sleep(2)
     shot("invited")
+    time.sleep(1)
     names = [w for w in screen.window().descendants(control_type="Button") if w.element_info.name == "Join group"]
     names[0].click_input()
     seen = bo.sub("group_conversation", group_id=group)

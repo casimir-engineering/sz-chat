@@ -219,6 +219,11 @@ pub enum Intent {
     FetchFromDevice {
         transfer_id: String,
     },
+    /// Every file that is only on the person's other devices, or on that one; or stop copying them.
+    CopyFromDevices {
+        device_id: Option<String>,
+        stop: bool,
+    },
     FetchFromFriend {
         transfer_id: String,
     },
@@ -497,6 +502,13 @@ pub fn parse(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
         "deny_join" => Intent::DenyJoin { join_id: required(frame, "join_id", 64)? },
         "revoke_device" => Intent::RevokeDevice { device_id: required(frame, "device_id", 64)? },
         "fetch_from_device" => Intent::FetchFromDevice { transfer_id: required(frame, "transfer_id", 64)? },
+        "copy_from_devices" => Intent::CopyFromDevices {
+            device_id: match frame.get("device_id") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(required(frame, "device_id", 64)?),
+            },
+            stop: optional_bool(frame, "stop")?.unwrap_or(false),
+        },
         "fetch_from_friend" => Intent::FetchFromFriend { transfer_id: required(frame, "transfer_id", 64)? },
         "boost_transfer" => Intent::BoostTransfer { transfer_id: required(frame, "transfer_id", 64)? },
         "skip_boost" => Intent::SkipBoost { transfer_id: required(frame, "transfer_id", 64)? },

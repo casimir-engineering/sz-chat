@@ -98,6 +98,13 @@ struct AdHocFeed {
         }
         throw URLError(.resourceUnavailable)
     }
+
+    /// Has iOS ask right away whether to install what the page offers.
+    static func question(_ page: URL) -> URL? {
+        let manifest = page.deletingLastPathComponent().appendingPathComponent("manifest.plist").absoluteString
+        guard let value = manifest.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
+        return URL(string: "itms-services://?action=download-manifest&url=" + value)
+    }
 }
 
 final class AdHocTransport: NSObject, URLSessionTaskDelegate {

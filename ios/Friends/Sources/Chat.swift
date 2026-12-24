@@ -44,6 +44,7 @@ struct Chat: View {
     @Environment(\.scenePhase) private var phase
     private var group: String? { GroupChat.rawID(id) }
     @State private var members = false
+    @State private var person: PersonRef?
     @State private var confirmGroupCall = false
     @State private var searching = false
     @State private var showingContact = false
@@ -122,6 +123,15 @@ struct Chat: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Shows the members")
+                } else if features.person && !header.text("title").isEmpty {
+                    Button {
+                        let row = core.list.rows("rows").first { $0.text("conversation_id") == id } ?? [:]
+                        person = PersonRef(conversation:id,name:header.text("title"),avatar:row.object("avatar"))
+                    } label: {
+                        chatTitle(data).modifier(FeedbackCover())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the profile")
                 } else {
                     chatTitle(data).modifier(FeedbackCover())
                 }
@@ -172,8 +182,9 @@ struct Chat: View {
         .coveredSheet(item: $info) { MessageInfoSheet(request: $0) }
         .coveredSheet(isPresented:$voice) { VoiceNote(conversation:id) }
         .coveredSheet(isPresented:$members) {
-            if group == nil { ChatMembersSheet(id:id,members:roster) } else { GroupMembers() }
+            if group == nil { ChatMembersSheet(id:id,members:roster,message:write) } else { GroupMembers(message:write) }
         }
+        .coveredSheet(item:$person) { PersonSheet(person:$0,message:write) }
         .coveredSheet(item: $forwarding) { ForwardSheet(source: id, batch: $0) }
         .alert(deleting.count > 1 ? "Delete \(deleting.count) messages from this device?" : "Delete this message from this device?",
                isPresented:Binding(get:{ !deleting.isEmpty },set:{ if !$0 { deleting = [] } }),
@@ -225,8 +236,16 @@ struct Chat: View {
 
     private func visibleUnread(_ data: JSON) -> String? {
         guard phase == .active, atBottom, !draggingHistory, core.ready, core.supportsMesh,
-              !searching, !members, info == nil, forwarding == nil, !confirmGroupCall else { return nil }
+              !searching, !members, person == nil, info == nil, forwarding == nil, !confirmGroupCall else { return nil }
         return GroupChat.readThrough(data, id: id)
+    }
+
+    /// To the chat with somebody whose profile is open.
+    private func write(_ chat: String) {
+        members = false
+        person = nil
+        guard chat != id else { return }
+        Task { await ScreenCover.settled(); core.alertDestination.send(chat) }
     }
 
     private func run(_ call: String, _ item: String, _ more: JSON = [:]) {
@@ -251,6 +270,7 @@ struct Chat: View {
             focused = true
         case .forward: forwarding = ForwardBatch([item])
         case .copy: MessageClipboard.copy([item])
+        case .copyLink(let address): MessageClipboard.copy(address)
         case .select: focused = false; picks = [key]
         case .save:
             guard let path = message.path else { return }
@@ -285,7 +305,12 @@ struct Chat: View {
     @ViewBuilder private func row(_ item: JSON, _ features: ChatFeatures) -> some View {
         let key = item.text("item_id")
         let bubble = MessageBubble(item:item,react:features.react ? { run("react",key,["emoji":$0]) } : nil,
-                                   openQuote:{ core.open(id,at:$0) })
+                                   openQuote:{ core.open(id,at:$0) },
+                                   openSender:item.text("sender_id").isEmpty ? nil : {
+                                       person = PersonRef(conversation:id,member:item.text("sender_id"),name:MessageContent(item).sender,
+                                                          avatar:item.object("sender_avatar"))
+                                   },
+                                   resolveCard:{ run("resolve_card",key) })
         if let picks, ["message","transfer"].contains(item.text("kind")) {
             let active = picks.contains(key)
             Button { if active { self.picks?.remove(key) } else { self.picks?.insert(key) } } label: {
@@ -306,7 +331,7 @@ struct Chat: View {
     private static func lines(_ item: JSON) -> [String] {
         [item.text("text"), item.object("status").text("label"), String(item.rows("actions").count),
          String(item.rows("reactions").count), String(!item.object("progress").isEmpty),
-         String(item.object("thumbnail").text("path").isEmpty)]
+         String(item.object("thumbnail").text("path").isEmpty), SharedCard(item)?.shape ?? ""]
     }
 
     private func messageHistory(_ data: JSON, _ features: ChatFeatures) -> some View {

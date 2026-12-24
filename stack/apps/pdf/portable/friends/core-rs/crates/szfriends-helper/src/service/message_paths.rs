@@ -11,6 +11,10 @@ const CONFIRMED: Duration = Duration::from_secs(2);
 /// Unless their system still answers, or they confirm other messages: they have it, and only take their time (a phone
 /// with its screen off). Then after this.
 const SLOW: Duration = Duration::from_secs(10);
+/// A session that confirmed nothing for this long may be with a phone that sleeps: the host gets the message too, whose
+/// word or push wakes it.
+#[cfg(feature = "online")]
+const LATE: Duration = Duration::from_secs(1);
 /// A session that answers and confirms nothing at all for this long is still renewed once.
 const STUCK: Duration = Duration::from_secs(60);
 
@@ -18,11 +22,16 @@ pub(in crate::service) struct Receipt {
     sent: Instant,
     deadline: Instant,
     paths: Vec<u64>,
+    /// The host was given it as well.
+    #[cfg(feature = "online")]
+    late: bool,
 }
 
 impl Receipt {
     pub(super) fn new(path: u64) -> Self {
-        Self { sent: Instant::now(), deadline: Instant::now() + CONFIRMED, paths: vec![path] }
+        Self { sent: Instant::now(), deadline: Instant::now() + CONFIRMED, paths: vec![path],
+            #[cfg(feature = "online")]
+            late: false }
     }
 }
 
@@ -61,6 +70,45 @@ impl State {
             }
         }
         self.send_on(path, frame)
+    }
+
+    /// Messages sent and not confirmed within [`LATE`], on a session that confirmed nothing else either: to the mailbox
+    /// as well. Whichever arrives first counts.
+    #[cfg(feature = "online")]
+    pub(in crate::service) fn late_messages(&mut self) {
+        if !self.mailbox.takes_mail() {
+            return;
+        }
+        let mut late = Vec::new();
+        for s in self.sessions.map.values_mut() {
+            if s.meta.confirmed_at.is_some_and(|at| at.elapsed() < LATE) {
+                continue;
+            }
+            for (wire, receipt) in s.receipts.iter_mut().filter(|(_, r)| !r.late && r.sent.elapsed() >= LATE) {
+                receipt.late = true;
+                late.extend(s.expecting.get(wire).cloned());
+            }
+        }
+        for token in late {
+            let id = token.strip_prefix("owner:").unwrap_or(&token);
+            let Ok(Some(entry)) = self.store.outbox_entry(id) else { continue };
+            let Ok(Some(person)) = self.store.person_with_conversation(&entry.conversation_id) else { continue };
+            let mut mail = std::mem::take(&mut self.mailbox);
+            mail.also_send(self, &person, entry);
+            self.mailbox = mail;
+        }
+    }
+
+    /// Whether a live session carries `entry`, so that the mailbox need not: not once it waits there unconfirmed.
+    #[cfg(feature = "online")]
+    pub(in crate::service) fn goes_directly(&self, entry: &OutboxEntry) -> bool {
+        let head = self.sessions.live_for(&entry.conversation_id).and_then(|id| self.sessions.map.get(&id));
+        head.is_some_and(|s| {
+            !s.receipts.iter().any(|(wire, r)| {
+                let token = s.expecting.get(wire).map(|t| t.strip_prefix("owner:").unwrap_or(t));
+                r.late && token == Some(entry.entry_id.as_str())
+            })
+        })
     }
 
     /// Another link joined `head`'s group: what waits unconfirmed for a while on the others goes on it now.
@@ -168,6 +216,15 @@ impl State {
                 }
                 continue;
             }
+            // Another device of theirs is connected and passes it on: this one is not waited for.
+            if receipt.paths.len() >= 2 && !answers && !self.calls.using_media() && !self.sessions.moving() {
+                let silent = self.silent_beside_another_device(head, &conv, receipt.sent.elapsed());
+                if !silent.is_empty() {
+                    log!("messages: no answer from one of their devices, they go to another one of theirs");
+                    silent.into_iter().for_each(|id| self.close(id, CloseReason::Expired));
+                    continue;
+                }
+            }
             if receipt.paths.len() >= 3 {
                 if self.calls.using_media() || self.sessions.moving() {
                     receipt.deadline = now + Duration::from_secs(3);
@@ -195,6 +252,29 @@ impl State {
             self.sessions.map.get_mut(&head).unwrap().receipts.insert(wire, receipt);
         }
         self.end_store_batch();
+    }
+
+    /// Every session with `head`'s device that has said nothing for `quiet`, when a session with another device of the
+    /// same person is open; none otherwise.
+    fn silent_beside_another_device(&self, head: u64, conversation: &str, quiet: Duration) -> Vec<u64> {
+        let now = szfriends_core::session::monotonic_now();
+        let device = |id: u64| self.sessions.map.get(&id).and_then(|s| s.channel.remote_identity().copied());
+        let heard = |id: u64| {
+            self.sessions.map.get(&id).is_some_and(|s| now.saturating_sub(s.channel.last_heard()) < quiet)
+        };
+        let Some(this) = device(head) else { return Vec::new() };
+        let open = self.sessions.open_for(conversation);
+        // One at rest says nothing either; it only must not have left something of ours unanswered.
+        let there = |id: u64| heard(id) || self.reached(id) != Some(false);
+        if !open.iter().any(|&id| device(id).is_some_and(|d| d != this) && there(id)) {
+            return Vec::new();
+        }
+        let lanes = self.sessions.groups.by_head.get(&head).into_iter().flat_map(|g| g.lanes.live().map(|(id, ..)| id));
+        let all: std::collections::BTreeSet<u64> = open.into_iter().chain(lanes).collect();
+        let mut silent: Vec<u64> = all.into_iter().filter(|&id| device(id) == Some(this) && !heard(id)).collect();
+        // The one that waits goes last, so that no other of that device takes over from it.
+        silent.sort_by_key(|&id| id == head);
+        if silent.last() == Some(&head) { silent } else { Vec::new() }
     }
 
     fn retry_message(&mut self, head: u64, entry: &OutboxEntry, wire: &str, tried: &[u64]) -> Option<u64> {

@@ -16,7 +16,7 @@ PICTURES, PREVIEWS = 128 * 1024**2, 256 * 1024**2
 SENDING = 2 * bridge.CHUNK * 1024  # bytes of files on their way to a device, at most
 SPARE = 1024**3            # disk space never used up
 PRIVATE = {'origin', 'ref'}
-CARRIED = ('origin', 'sender_id', 'media', 'quote', 'notice')
+CARRIED = ('origin', 'sender_id', 'media', 'card', 'quote', 'notice')
 NEEDS = {'react': 'react', 'recall': 'recall', 'edit': 'edit', 'read': 'read'}
 
 
@@ -112,10 +112,10 @@ class Store(bridge.Queue):
             old = self._latest(event['thread_id'], event['event_id'])
             if not old or old.get('recalled'):
                 return False
-            for gone in ('media', 'quote', 'mentions', 'mentions_me', 'edited', 'history'):
+            for gone in ('media', 'card', 'quote', 'mentions', 'mentions_me', 'edited', 'history'):
                 old.pop(gone, None)
             old.setdefault('message_timestamp_ms', old['timestamp_ms'])
-            event = dict(old, text='[Recalled message]', update=True, recalled=True, rev=event['rev'],
+            event = dict(old, text='Message taken back', update=True, recalled=True, rev=event['rev'],
                          timestamp_ms=event['timestamp_ms'], **({'history': True} if event.get('history') else {}))
         elif kind == 'reactions':
             self._names_in_reactions(event)
@@ -154,12 +154,21 @@ class Store(bridge.Queue):
             if old:
                 if old.get('recalled') or old.get('rev', 0) > event['rev']:
                     return False
-                carried = 'media' in old and 'media' not in event
+                shown = [key for key in ('media', 'card') if key in event]
                 for key in CARRIED:
-                    if key in old:
+                    if key in old and not (shown and key in ('media', 'card')):
                         event.setdefault(key, old[key])
-                if carried and event['text'] != old['text']:
-                    event['media'] = {k: v for k, v in old['media'].items() if k != 'caption'}
+                if shown == ['card'] and 'id' not in event['card'] and 'media' in old:
+                    # It had a picture: that is the card's, and older apps go on showing it.
+                    if old['media']['kind'] == 'photo' and 'sticker' not in old['media']:
+                        event['media'] = {k: v for k, v in old['media'].items() if k != 'caption'}
+                if not shown and event['text'] != old['text']:
+                    for key in ('media', 'card'):
+                        if key in event:
+                            event[key] = {k: v for k, v in event[key].items() if k != 'caption'}
+                if 'card' in shown and 'card' in old:  # what became known since, on top of what was
+                    gone = {'caption', 'resolve', *(('id', 'has_preview') if 'media' in event else ())}
+                    event['card'] = {**{k: v for k, v in old['card'].items() if k not in gone}, **event['card']}
                 event.setdefault('message_timestamp_ms', old.get('message_timestamp_ms', old['timestamp_ms']))
                 if event.get('from_me') and 'reply_id' in old:
                     event.setdefault('reply_id', old['reply_id'])
@@ -176,12 +185,15 @@ class Store(bridge.Queue):
         if quote and 'event_id' in quote and 'text' not in quote:
             quoted = self._latest(thread, quote['event_id'])
             if quoted:
-                text = quoted['text'].strip()
+                text = bridge.plain_words(quoted['text'].strip())
+                if 'caption' in quoted.get('card', {}):
+                    text = quoted['card']['title']
                 quote.update(sender=quoted['sender'], text=text if len(text) <= 240 else text[:239].rstrip() + '…')
-        preview = event.get('media', {}).pop('preview', None)
-        if preview:
-            self._keep_image(event['media']['id'], 'preview', base64.b64decode(preview))
-            event['media']['has_preview'] = True
+        for key in ('media', 'card'):
+            preview = event.get(key, {}).pop('preview', None)
+            if preview:
+                self._keep_image(event[key]['id'], 'preview', base64.b64decode(preview))
+                event[key]['has_preview'] = True
         return True
 
     def _names_in_reactions(self, event):
@@ -218,7 +230,7 @@ class Store(bridge.Queue):
                 return self._keep_image(fields['id'], 'original', data)
         bridge.shape(fields, {'thread_id', 'members', 'complete', 'left'})
         bridge.slug(fields['thread_id'])
-        bridge.people(fields['members'], 5000, optional=('name', 'picture', 'me'))
+        bridge.people(fields['members'], 5000, optional=bridge.MEMBER)
         bridge.people([{'id': i} for i in fields['left']], 5000)
         check(all('name' in m for m in fields['members']) and type(fields['complete']) is bool)
         with self.lock, self.db:
@@ -332,7 +344,7 @@ class Store(bridge.Queue):
                 return None
         if old and 'kind' not in event:
             event['history'] = True
-        media = event.get('media')
+        media = event.get('media') or event.get('card')
         if media:
             media.pop('ref', None)
             if media.get('has_preview') and level > 1 and not event.get('history'):
@@ -401,12 +413,26 @@ class Store(bridge.Queue):
             event = row and self._open(row[0])
             if not event:
                 return item, 'gone'
+            if event['media'].get('ref') == bridge.SMALL:
+                image = self._image(item['media_id'], 'preview')
+                if image is None:
+                    return item, 'gone'
+                with open(os.open(self._file(item['reply_id']), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as f:
+                    f.write(image)
+                return item, 'sending'
             item.update(thread_id=event['thread_id'], event_id=event['event_id'], media={
                 k: v for k, v in event['media'].items() if k in ('kind', 'name', 'size', 'ref')})
             if 'origin' in event:
                 item['message_id'] = event['origin']
             return item, 'pending'
         if action in ('accept', 'decline'):
+            return item, 'pending'
+        if action == 'resolve':
+            event = self._latest(thread, item['event_id'])
+            if not event or not event.get('card', {}).get('resolve'):
+                return item, 'gone'
+            if 'origin' in event:
+                item['message_id'] = event['origin']
             return item, 'pending'
         features = self._features(thread)
         if action:

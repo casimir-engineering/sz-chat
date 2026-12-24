@@ -36,7 +36,7 @@ internal data class MessagePicture(val path: String, val width: Int, val height:
 internal val pictureForms = setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
 private val sizes = LruCache<String, MessagePicture>(400)
 
-private fun privateFile(path: String) = File(path).canonicalFile.also {
+internal fun privateFile(path: String) = File(path).canonicalFile.also {
     require(it.toPath().startsWith(FriendsHost.home.canonicalFile.toPath()) && it.isFile && it.length() <= 32L * 1024 * 1024)
 }
 
@@ -69,9 +69,10 @@ internal fun messagePicture(item: JSONObject): MessagePicture? {
 
 /** A small picture from this app's own storage. Null until it is read, or when it can't be. */
 @Composable
-internal fun rememberPicture(path: String): ImageBitmap? {
-    val picture = remember(path) { mutableStateOf(if (path.isBlank()) null else pictures.get(path)) }
-    LaunchedEffect(path) {
+internal fun rememberPicture(path: String, most: Int = LONGEST): ImageBitmap? {
+    val key = if (most == LONGEST) path else "$path|$most"
+    val picture = remember(key) { mutableStateOf(if (path.isBlank()) null else pictures.get(key)) }
+    LaunchedEffect(key) {
         if (path.isBlank() || picture.value != null ) return@LaunchedEffect
         picture.value = withContext(Dispatchers.IO) {
             runCatching {
@@ -79,12 +80,12 @@ internal fun rememberPicture(path: String): ImageBitmap? {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
                     val longest = maxOf(info.size.width, info.size.height)
                     require(longest in 1..32768)
-                    if (longest > LONGEST) decoder.setTargetSize((info.size.width * LONGEST / longest).coerceAtLeast(1),
-                        (info.size.height * LONGEST / longest).coerceAtLeast(1))
+                    if (longest > most) decoder.setTargetSize((info.size.width * most / longest).coerceAtLeast(1),
+                        (info.size.height * most / longest).coerceAtLeast(1))
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }.asImageBitmap()
             }.getOrNull()
-        }?.also { pictures.put(path, it) }
+        }?.also { pictures.put(key, it) }
     }
     return picture.value
 }

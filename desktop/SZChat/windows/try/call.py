@@ -37,6 +37,8 @@ click(text="Bo Lindgren")
 find(text="Online", seconds=60)
 if not click("call", seconds=20):
     print("no call button")
+time.sleep(1)
+[b for b in screen.window().descendants(control_type="Button") if b.element_info.name == "Call" and b.element_info.automation_id.endswith("QPushButton")][0].click_input()
 time.sleep(2)
 shot("calling")
 until = time.monotonic() + 30

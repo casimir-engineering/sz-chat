@@ -216,6 +216,13 @@ final class PrivateNotifications {
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
         if action == "reply" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completion(); return }
         let request = response.notification.request
+        #if SZ_ADHOC
+        if request.identifier == AppUpdates.refreshID {
+            if action == UNNotificationDefaultActionIdentifier { Task { @MainActor in AppUpdates.shared.wanted = true } }
+            completion()
+            return
+        }
+        #endif
         // “New message” doesn’t know its chat. The list shows which one has it.
         if request.content.categoryIdentifier == "request" || Self.isAnnouncement(response.notification) {
             Friends.shared.alertDestination.send("")

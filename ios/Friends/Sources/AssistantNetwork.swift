@@ -52,7 +52,19 @@ enum AssistantNetwork {
     }
 
     static func send(body: JSON, key: String) async throws -> String {
-        let request = try request(body:body,key:key)
+        try parse(try await fetch(try request(body:body,key:key)))
+    }
+
+    /// The models that can answer the assistant's requests: private ones that keep to a given form.
+    static func models() async throws -> Data {
+        var request = URLRequest(url:URL(string:"https://openrouter.ai/api/v1/models?output_modalities=text"
+            + "&supported_parameters=structured_outputs&endpoints=/api/v1/chat/completions&zdr=true")!,
+            cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
+        request.httpShouldHandleCookies = false
+        return try await fetch(request)
+    }
+
+    private static func fetch(_ request: URLRequest) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
@@ -70,6 +82,6 @@ enum AssistantNetwork {
             guard data.count < 1048576 else { throw Failure.invalidReply }
             data.append(byte)
         }
-        return try parse(data)
+        return data
     }
 }

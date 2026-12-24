@@ -48,6 +48,7 @@ struct StoreRelease: Decodable, Equatable {
 import SwiftUI
 #if SZ_ADHOC
 import BackgroundTasks
+import UserNotifications
 #endif
 
 private final class StoreLookup: NSObject, URLSessionTaskDelegate {
@@ -99,7 +100,11 @@ final class AppUpdates: ObservableObject {
     @Published private var candidate: AdHocRelease?
     @Published private(set) var preparing = false
     @Published private(set) var unavailable = false
-    static let refreshID = "app.shenzhen.messenger.update"
+    /// The notification about a new version was tapped.
+    @Published var wanted = false
+    /// A new version is announced, but can’t be installed yet.
+    private var early = false
+    nonisolated static let refreshID = "app.shenzhen.messenger.update"
     private var access: String = ""
     var upgrade: AdHocRelease? {
         guard let candidate, candidate.valid(at: Date()), candidate.build > (Int(build) ?? Int.max) else { return nil }
@@ -158,7 +163,7 @@ final class AppUpdates: ObservableObject {
     private func schedule() {
         #if !targetEnvironment(simulator)
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshID)
-        request.earliestBeginDate = (lastAttempt ?? Date()).addingTimeInterval(failed ? 3600 : 86400)
+        request.earliestBeginDate = (lastAttempt ?? Date()).addingTimeInterval(failed || early ? 3600 : 86400)
         // The foreground check remains available if Background App Refresh is off.
         try? BGTaskScheduler.shared.submit(request)
         #endif
@@ -166,13 +171,14 @@ final class AppUpdates: ObservableObject {
 
     func refresh(manual: Bool = false) async {
         guard channel == .adHoc, !checking, let installed = Int(build), installed > 0 else { return }
-        guard manual || StoreRelease.due(now: Date(), previous: lastAttempt, failed: failed) else {
+        guard manual || StoreRelease.due(now: Date(), previous: lastAttempt, failed: failed || early) else {
             schedule()
             return
         }
         checking = true
         lastAttempt = Date()
         unavailable = false
+        early = false
         defer { checking = false; schedule() }
         #if targetEnvironment(simulator)
         if simulated { lastCheck = Date(); return }
@@ -188,6 +194,36 @@ final class AppUpdates: ObservableObject {
             UserDefaults.standard.set(["build": build, "checked": date, "signed": raw] as [String: Any],
                                       forKey: "adHocCheck")
         } catch { failed = true }
+        await tell()
+    }
+
+    /// Once for each version, and only when it can be installed. In the open app, Settings shows it.
+    private func tell() async {
+        guard UIApplication.shared.applicationState == .background, let upgrade, let installed = Int(build),
+              UserDefaults.standard.integer(forKey: "adHocTold") < upgrade.build else { return }
+        guard (try? await AdHocFeed.landing(upgrade, access: access, installed: installed,
+                                            available: AdHocTransport().available)) != nil else { early = true; return }
+        let content = UNMutableNotificationContent()
+        content.title = "SZ Chat"
+        content.body = "A new version is ready. Tap to install it."
+        let center = UNUserNotificationCenter.current()
+        guard [.authorized, .provisional].contains(await center.notificationSettings().authorizationStatus),
+              (try? await center.add(UNNotificationRequest(identifier: Self.refreshID, content: content, trigger: nil))) != nil else { return }
+        UserDefaults.standard.set(upgrade.build, forKey: "adHocTold")
+    }
+
+    /// What the notification offered is installed by now.
+    func tidy() {
+        if upgrade == nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.refreshID]) }
+    }
+
+    /// iOS asks whether to install. If it can’t be asked from here, the page with the same version opens.
+    func install(_ open: OpenURLAction) async {
+        unavailable = false
+        guard let page = await installLink(), !Task.isCancelled else { return }
+        open(AdHocFeed.question(page) ?? page) { accepted in
+            if !accepted { open(page) { if !$0 { self.unavailable = true } } }
+        }
     }
 
     func installLink() async -> URL? {
@@ -207,7 +243,6 @@ final class AppUpdates: ObservableObject {
             return link
         } catch { unavailable = true; return nil }
     }
-    func handoffFailed() { unavailable = true }
     #endif
 
     func check(manual: Bool = false) {
@@ -269,12 +304,7 @@ struct AppUpdateSettings: View {
                     if let next = updates.upgrade {
                         LabeledContent("Available", value: next.label)
                         Button(words:"Update now") {
-                            handoff = Task {
-                                guard let link = await updates.installLink(), !Task.isCancelled else { return }
-                                openURL(link) { accepted in
-                                    if !accepted { updates.handoffFailed() }
-                                }
-                            }
+                            handoff = Task { await updates.install(openURL) }
                         }.disabled(updates.preparing || updates.checking)
                     } else if updates.lastCheck != nil && !updates.failed && !updates.checking {
                         Words("Up to date").foregroundStyle(.secondary)
@@ -309,7 +339,7 @@ struct AppUpdateSettings: View {
                 switch updates.channel {
                 #if SZ_ADHOC
                 case .adHoc:
-                    Words("Update now opens a page in Safari. Tap Install on iPhone there, then confirm. Your chats stay as they are. Don’t delete SZ Chat first: that deletes them.")
+                    Words("Your iPhone asks before it installs the new version. SZ Chat closes when it’s ready to use. Your chats stay as they are. Don’t delete SZ Chat first: that deletes them.")
                 #endif
                 case .store: Words("SZ Chat checks daily when you open the app. Turn on App Updates in App Store settings for automatic installation.")
                 case .testFlight: Words("New versions come through the TestFlight app. Don’t delete SZ Chat first: that deletes your chats.")

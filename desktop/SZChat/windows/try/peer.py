@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import queue
+import sqlite3
 import subprocess
 import threading
 import time
@@ -96,6 +97,19 @@ class Peer:
                 print(self.name, "still:", json.dumps(self.views.get(key), ensure_ascii=False)[:3000], flush=True)
                 raise
         return self.views[key]
+
+    def friends_id(self, seconds=60):
+        """The ID that the host keeps for this profile; the one shown before may still change."""
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            base = sqlite3.connect(f"file:{(self.state / 'friends.sqlite').as_posix()}?mode=ro", uri=True)
+            try:
+                if found := base.execute("SELECT friends_id FROM profile WHERE friends_id_state = 1").fetchone():
+                    return found[0]
+            finally:
+                base.close()
+            time.sleep(0.3)
+        raise TimeoutError("the host never confirmed the ID")
 
     def stop(self):
         self.loop.call_soon_threadsafe(self.pipe.transport.close)

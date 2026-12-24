@@ -15,6 +15,7 @@
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QMainWindow>
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QProgressBar>
@@ -96,6 +97,13 @@ void collect(const QWidget *view, const QWidget *root, QRegion clip, QRegion &co
 		return;
 	} else if (const auto field = qobject_cast<const QPlainTextEdit*>(view)) {
 		if (!field->document()->isEmpty() || !own(field->placeholderText())) cover(inside);
+		return;
+	} else if (const auto menu = qobject_cast<const QMenu*>(view)) {
+		for (const auto action : menu->actions()) {
+			if (!action->isSeparator() && action->isVisible() && (!own(action->text()) || !action->icon().isNull())) {
+				cover(menu->actionGeometry(action).adjusted(st::gap, st::unit, -st::gap, -st::unit));
+			}
+		}
 		return;
 	} else if (const auto choice = qobject_cast<const QComboBox*>(view)) {
 		if (marked || !own(choice->currentText())) cover(inside.adjusted(0, 0, -st::margin, 0));
@@ -189,19 +197,26 @@ Picture take(QWidget *window) {
 	struct Layer {
 		QWidget *view = nullptr;
 		QPoint place;
+		int depth = 0;
 	};
 	auto layers = QList<Layer>{ { window, {} } };
 	auto area = window->rect();
 	const auto origin = window->mapToGlobal(QPoint());
 	for (const auto top : QApplication::topLevelWidgets()) {
-		if (!top->isVisible() || !qobject_cast<QDialog*>(top)) continue;
+		if (!top->isVisible() || (!qobject_cast<QDialog*>(top) && top->windowType() != Qt::Popup)) continue;
 		auto parent = top->parentWidget();
-		while (parent && parent != window) parent = parent->parentWidget();
+		auto depth = 1;
+		while (parent && parent != window) {
+			depth += parent->isWindow() ? 1 : 0;
+			parent = parent->parentWidget();
+		}
 		if (!parent) continue;
 		const auto place = top->mapToGlobal(QPoint()) - origin;
-		layers.append({ top, place });
+		// A menu is in front of everything.
+		layers.append({ top, place, depth + (top->windowType() == Qt::Popup ? 100 : 0) });
 		area |= QRect(place, top->size());
 	}
+	std::stable_sort(layers.begin(), layers.end(), [](const Layer &a, const Layer &b) { return a.depth < b.depth; });
 	const auto ratio = window->devicePixelRatioF();
 	auto result = Picture();
 	for (const auto image : { &result.open, &result.hidden }) {

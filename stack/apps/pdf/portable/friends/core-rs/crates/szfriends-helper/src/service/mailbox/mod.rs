@@ -331,6 +331,17 @@ impl Mailbox {
             self.prompt(0.0);
         }
     }
+    pub(super) fn takes_mail(&self) -> bool {
+        self.generation.is_some() && self.registered
+    }
+    /// A message that a live session does not confirm.
+    pub(super) fn also_send(&mut self, state: &State, person: &Person, entry: OutboxEntry) {
+        let Some(root) = person.identity_key.filter(|_| trusted(person)) else { return };
+        let may = for_mailbox(state.store.connection(), &entry.conversation_id, unix_now()).unwrap_or_default();
+        if may.contains(&entry.entry_id) && !self.rechecks.contains_key(&entry.entry_id) {
+            self.queue.push_back(Job::Send(root, entry));
+        }
+    }
     pub(super) fn prompt(&mut self, delay: f64) {
         let at = unix_now() + delay;
         self.next = self.next.min(at);

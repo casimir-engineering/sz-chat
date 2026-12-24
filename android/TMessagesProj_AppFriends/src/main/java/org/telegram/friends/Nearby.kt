@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,7 +43,7 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, openChat: (St
         val contacts = people.filter { it.request || it.id in answered && it.state == NearbyState.Chat }.map { it.id }.toSet()
         if (contacts != answered) answered = contacts
     }
-    val shown = remember(people, query) { people.filter { it.name.contains(query.trim(), ignoreCase = true) } }
+    val shown = remember(people, query) { people.filter { found(query, it.name) } }
     val requests = people.filter { it.request }
     val others = shown.filterNot { it.request }
     fun run(person: NearbyPerson?, action: String, settings: String = "") {
@@ -102,10 +101,7 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, openChat: (St
                 if (feed.failure) TextButton(feed::retry, Modifier.padding(horizontal = 12.dp)) { Text("Look for people nearby again") }
                 if (nearby != null) DiscoveryControls(nearby, "control" !in pending, controls)
             }
-            if (people.size - requests.size > 7 || query.isNotEmpty()) item("search") {
-                OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().padding(12.dp),
-                    placeholder = { Text("Search people") }, singleLine = true, shape = CircleShape)
-            }
+            item("search") { ListSearch(query, people.size - requests.size, Modifier.padding(12.dp), "Search people") { query = it } }
             if (others.isNotEmpty()) item("nearby") {
                 Section(if (others.any { it.id in answered && it.found == null }) "People" else "People nearby",
                     nearby?.optJSONObject("status")?.string("label").orEmpty())
@@ -114,7 +110,7 @@ internal fun NearbyContent(inbox: JSONObject, feed: NearbySession, openChat: (St
                 PersonRow(person, feed, person.key !in pending, { run(person, it) }, open,
                     Modifier.animateItem(fadeInSpec = tween(115), placementSpec = tween(175), fadeOutSpec = tween(80)))
             }
-            if (shown.isEmpty() && query.isNotBlank()) item { Section("No matches") }
+            if (others.isEmpty() && query.isNotBlank()) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
             else if (others.isEmpty()) nearby?.optJSONObject("empty")?.let { empty ->
                 item("empty") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 20.dp)) {

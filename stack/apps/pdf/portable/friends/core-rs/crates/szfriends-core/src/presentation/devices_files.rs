@@ -164,6 +164,13 @@ impl SnapshotBuilder {
                 actions = transfer.get("actions").cloned().unwrap_or(json!([]));
                 ("delivered", s.text("you.transfer.status.changed"))
             }
+            // Not heard of for weeks: it may be erased or gone, so nothing is offered until it connects again.
+            Some(file) if !file.fetching && file.away => {
+                actions = json!([]);
+                let last = s.time_label(file.last_seen_at.unwrap_or(facts.now), facts.now);
+                let values = [("device", device.as_str()), ("last", last.as_str())];
+                ("on_device", s.text_with("transfer.status.on_device.away", &values))
+            }
             Some(file) if !file.fetching => {
                 actions = json!([self.action("fetch_from_device", s.text("transfer.action.fetch"), "primary")]);
                 ("on_device", s.text_with("transfer.status.on_device", &values))

@@ -108,7 +108,7 @@ struct NewGroup: View {
                     }
                 }
                 Section {
-                    TextField("Search friends",text:$query).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    PickSearch(query:$query,count:search.allowed.count,prompt:"Search friends")
                     let matches = contacts
                     if onlySelected && !selected.isEmpty {
                         Button(words:"Clear selection", role:.destructive) { selected.removeAll() }
@@ -116,7 +116,9 @@ struct NewGroup: View {
                         Button("Select all \(matches.count) shown") { selected.formUnion(matches.map(\.id)) }
                             .disabled(search.displayedTerm != query)
                     }
-                    if matches.isEmpty { Words("No matching friends").foregroundStyle(.secondary) }
+                    if matches.isEmpty {
+                        if query.isEmpty { Words("No friends to invite yet").foregroundStyle(.secondary) } else { NothingFound() }
+                    }
                     ForEach(matches) { person in
                         let chosen = selected.contains(person.id)
                         Button {
@@ -184,6 +186,7 @@ struct NewGroup: View {
 }
 
 struct GroupMembers: View {
+    let message: (String) -> Void
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -217,7 +220,7 @@ struct GroupMembers: View {
     var body: some View {
         NavigationStack {
             List {
-                let members = roster.people.filter { query.isEmpty || $0.text("name").localizedCaseInsensitiveContains(query) }
+                let members = roster.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
                 Section(core.chat.object("header").text("title")) {
                     Text(verbatim:core.chat.text("audience_label"))
                     if guest {
@@ -229,14 +232,22 @@ struct GroupMembers: View {
                     }
                 }
                 Section(guest ? "Creator and you" : "Members") {
+                    PickSearch(query:$query,count:roster.people.count)
+                    if members.isEmpty && !query.isEmpty { NothingFound() }
                     ForEach(members.indices, id:\.self) { i in
                         let member = members[i]
-                        Label {
+                        let label = Label {
                             VStack(alignment:.leading, spacing:4) {
                                 Text(verbatim:member.flag("self") ? "You" : member.text("name"))
                                 Text(member.flag("declined") ? "Declined" : member.flag("creator") ? "Creator" : member.flag("joined") ? "Joined" : "Invited").font(.caption).foregroundStyle(.secondary)
                             }
                         } icon: { Image(systemName:member.flag("joined") ? "person.fill.checkmark" : "person").shown() }
+                        if member.text("conversation_id").isEmpty { label } else {
+                            NavigationLink {
+                                PersonProfile(person:PersonRef(conversation:core.chat.text("conversation_id"),member:member.text("conversation_id"),
+                                                               name:member.text("name")),message:message)
+                            } label: { label }
+                        }
                     }
                 }
                 if roster.more {
@@ -259,8 +270,6 @@ struct GroupMembers: View {
             }
             .onDisappear { revision = UUID() }
             .screen("Group members",title:ScreenCover.own(guest ? "Group details" : "Members"))
-            .searchable(text:$query,prompt:"Search")
-            .autocorrectionDisabled()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(words:"Done") { dismiss() } }
         }

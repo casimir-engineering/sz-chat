@@ -599,6 +599,7 @@ private struct CallPanel: View {
             if !Task.isCancelled { handoffWarning = true }
         }
         .overlay { if phone.covered { Color.black.ignoresSafeArea() } }
+        .screenMark("Call")
     }
 
     private var conversation: some View {
@@ -610,47 +611,47 @@ private struct CallPanel: View {
             VStack(spacing:stage ? 10 : 16) {
                 if !stage {
                     Spacer()
-                    Image(systemName:call.conference ? "person.3.fill" : "person.fill").font(.system(size:50)).frame(width:112, height:112)
+                    Image(systemName:call.conference ? "person.3.fill" : "person.fill").shown().font(.system(size:50)).frame(width:112, height:112)
                         .background(.white.opacity(0.18), in:Circle()).accessibilityHidden(true)
                 }
                 if stage {
                     HStack(spacing:8) {
-                        Image(systemName:call.conference ? "person.3.fill" : "lock.fill")
+                        Image(systemName:call.conference ? "person.3.fill" : "lock.fill").shown()
                         Text(verbatim:call.name).font(.headline).lineLimit(1)
                         Spacer(minLength:0)
                         if call.conference {
-                            Text("\(call.participants) in call").font(.caption)
+                            Text("\(call.participants) in call").shown().font(.caption)
                         }
-                        Text(phone.since,style:.timer).monospacedDigit().font(.subheadline)
+                        Text(phone.since,style:.timer).shown().monospacedDigit().font(.subheadline)
                             .fixedSize(horizontal:true,vertical:false)
                         if video.viewing {
                             Button { clean = true } label: {
-                                Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)
+                                Image(systemName:"arrow.up.left.and.arrow.down.right").shown().frame(width:44,height:44)
                             }
                             .accessibilityLabel("Hide call controls")
                             .accessibilityHint("Tap the video to bring them back")
                         }
                     }
-                    if call.reconnecting { Text("Reconnecting…").font(.caption.bold()) }
+                    if call.reconnecting { Text("Reconnecting…").shown().font(.caption.bold()) }
                     else if call.needsContinuityHint && handoffWarning {
-                        Text("Some people may disconnect if you leave.").font(.caption)
-                    } else if call.continuing { Text("Host left · Call continues").font(.caption) }
+                        Text("Some people may disconnect if you leave.").shown().font(.caption)
+                    } else if call.continuing { Text("Host left · Call continues").shown().font(.caption) }
                 } else {
                     Text(verbatim:call.name).font(.largeTitle.bold()).lineLimit(2)
-                    if call.state == .active { Text(phone.since, style:.timer).monospacedDigit().font(.title3) }
-                    else { Text(call.state == .incoming ? "Incoming call" : call.connecting ? "Connecting…" : "Calling…").font(.title3) }
+                    if call.state == .active { Text(phone.since, style:.timer).shown().monospacedDigit().font(.title3) }
+                    else { Text(call.state == .incoming ? "Incoming call" : call.connecting ? "Connecting…" : "Calling…").shown().font(.title3) }
                 }
                 if call.conference && !stage {
                     if call.reconnecting {
-                        Label("Reconnecting…",systemImage:"arrow.triangle.2.circlepath").font(.subheadline.bold())
+                        Label("Reconnecting…",systemImage:"arrow.triangle.2.circlepath").shown().font(.subheadline.bold())
                     } else {
-                        Label(call.host ? "Group call · You’re hosting" : "Group call",systemImage:"person.3.fill")
+                        Label(call.host ? "Group call · You’re hosting" : "Group call",systemImage:"person.3.fill").shown()
                             .font(.subheadline.bold())
                     }
                     if call.state == .active {
-                        Text("\(call.participants) in call" + (call.continuing ? " · Host left" : "")).font(.caption)
+                        Text("\(call.participants) in call" + (call.continuing ? " · Host left" : "")).shown().font(.caption)
                         if call.needsContinuityHint && handoffWarning {
-                            Text("Some people may disconnect if you leave.").font(.caption)
+                            Text("Some people may disconnect if you leave.").shown().font(.caption)
                                 .foregroundStyle(.white.opacity(0.8)).transition(.opacity)
                         }
                     } else if !call.host {
@@ -660,9 +661,9 @@ private struct CallPanel: View {
                             : " mixes voices. Only the host can share video."))
                             .font(.footnote).fixedSize(horizontal:false,vertical:true)
                     }
-                } else if !stage { Label("Voice call", systemImage:"lock.fill").font(.subheadline) }
+                } else if !stage { Label("Voice call", systemImage:"lock.fill").shown().font(.subheadline) }
                 if !stage && !call.transport.isEmpty {
-                    Text(call.transport + " · Opus" + (call.bitrate > 0 ? " · \(call.bitrate / 1000) kbps" : ""))
+                    Text(call.transport + " · Opus" + (call.bitrate > 0 ? " · \(call.bitrate / 1000) kbps" : "")).shown()
                         .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
                 }
                 if let problem = phone.problem { Text(problem) }
@@ -691,8 +692,8 @@ private struct CallPanel: View {
     private func control(_ title: String, symbol: String, color: Color, action: @escaping () -> Void) -> some View {
         Button(action:action) {
             VStack {
-                Image(systemName:symbol).font(.title2).frame(width:64,height:64).background(color, in:Circle())
-                Text(title).font(.caption)
+                Image(systemName:symbol).shown().font(.title2).frame(width:64,height:64).background(color, in:Circle())
+                Text(title).shown().font(.caption)
             }
         }
         .accessibilityLabel(title)

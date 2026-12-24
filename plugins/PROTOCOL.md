@@ -48,7 +48,7 @@ A device whose app is older than this protocol shows the source as an ordinary c
 | `history: true` | event | Import of an older message. Never unread, no notification |
 | `group: true` | event | The conversation has several people |
 
-Older clients ignore the new fields. `text` stays required: a photo without text is `[Photo]`, a file is `[File] name`. Whether the source
+Older clients ignore the new fields. `text` stays required: a photo without text is `Photo`, a file is its name (`[Photo]` and `[File] name` until December 2026; libraries from then on show those without the brackets, also in quotes and search). Whether the source
 allows replies stays per event (`can_reply`), and a `from_me` or `history` event may carry it too, so that the newest
 message of a conversation decides.
 
@@ -100,6 +100,24 @@ conversation is always in its app's folder and can be in any number of other fol
 membership, so linking again restores it. The contact of an app connected by a code is never in the `list` view, and never
 notifies while the app is unlinked. Refs are never offered to Assistant or its agents, not through a folder grant either.
 In every list outside its own app folder a linked chat shows the app's icon; tapping opens the linked conversation.
+
+### Folders on every device of the person
+
+- Folders, their order, their chats and pictures are the same on all of the person's devices. Friends never get any of it.
+- The `list` view has `folders_revision` (integer) at the top level. Read `chat_folders` again when it differs: a folder
+  may have been changed on another device. Without the field (older helper) there are no pictures and nothing is shared.
+- A chat that has not arrived on this device yet is added to its folder by itself when it does.
+
+### Pictures
+
+- `set_folder_picture {folder_id, picture}` for a folder, `{app_id, picture}` for a linked app's tab. Answer `{}`.
+- `picture` is the object of `set_picture`: `{"kind":"image","data_base64":…}` or `{"kind":"image","path":…}`, with an
+  optional `crop {x,y,side}`. Phones send a finished 256 × 256 JPEG. `{"kind":"none"}` takes the picture away. Errors as for
+  `set_picture`, `invalid_field` (`picture.kind`) for any other kind, `not_found` (`folder_id`, `app_id`).
+- A folder of `chat_folders` has `avatar {"kind":"image","path":…}` when it has a picture. Without it, draw the folder as before.
+- For a linked app the picture replaces `icon` everywhere, for this person only. `plugin_apps` rows have `own_icon` (bool):
+  true when the person chose it, so that the screen can offer to go back to the app's own.
+- Groups have the same `picture` and `avatar` in `change_group`.
 
 ## Icon
 
@@ -161,7 +179,13 @@ New calls, for linked chats:
   `member_id` of the other person in a chat of two. `username` and `phone` only when the source gave them; `conversation_id` is the chat of two with
   them when there is one here. Clients open it from the member list, from a sender's name or picture in a group and from the title of a chat of two: large
   picture, name, `Username` and `Phone` with Copy on each, and Message where there is a `conversation_id`. A field that is missing has no row and no
-  placeholder. (Next version: a library without the call answers `unknown_command`, then members can't be tapped.)
+  placeholder. `name` is the chat of two's title where there is one; `group_name` is what the group calls them when that differs. `avatar.path` often has no file ending:
+  go by the content (JPEG, PNG, WebP), usually up to 256 px. (Next version: a library without the call answers `unavailable` or `unknown_command`, then members can't be tapped.)
+- The same `person` for SZ Chat's own chats: `{conversation_id: "group:<group_id>", member_id}`, where `member_id` is the `conversation_id` of a member row (`you` for the person)
+  or the `sender_conversation_id` of a message, and `{conversation_id}` for a private chat → `{name, group_name?, self, avatar, friends_id?, conversation_id?, requested?: true,
+  blocked?: true}`. Message with `conversation_id`; else Add friend (`add_by_id`) with `friends_id`, unless `requested` or `blocked`. A guest who is no friend has no `friends_id`:
+  a group does not tell its guests each other's.
+- `resolve_card {conversation_id, item_id}` → `{}`: asks the app for the address of a shared card, see **Cards**. Again while it is asked for: `{}`, and the app is not asked twice. `stale`: there is nothing to ask for. `unavailable`: the app has none.
 - `react {conversation_id, item_id, emoji}` (`""` takes it back), `recall_message {conversation_id, item_id}`,
   `edit_message {conversation_id, item_id, text}`.
 - `delete_message_here {conversation_id, item_id}`, `set_muted {conversation_id, muted}`.
@@ -245,7 +269,36 @@ a feature in the list, and nothing for one that is not. In SZ Chat's own private
   `caption`, `media: "photo"|"video"|"voice"|"file"`, `duration_ms`. Not here yet: `state: "waiting_for_you"` with the action
   `accept_offer`, labelled "Download". A photo or video always has `thumbnail: {path, width, height}`; `path` is `""` while no picture is here.
   Files are under `received/` (own ones where they were, or `Outgoing/`), pictures and icons under `thumbnails/`, in the helper's home. New photos and voice notes up to 10 MB come by themselves when the chat is open.
+- `card` on a `message`: something shared, such as a link, see **Cards** below.
 - Own messages may have the actions `recall_message` and `edit_message`, only while the connector allows them.
+
+**Cards.** A `message` item with `card` is a link, article, mini app, place or contact that someone shared. Draw the card in its bubble in place of
+`text`. `text` stays there for copying and for apps that know no cards.
+
+| Field | Meaning |
+|---|---|
+| `kind` | `link`, `app`, `place`, `contact`, `record` (a saved piece of a chat) or `other`. Choose a symbol by it; treat any other word as `other` |
+| `title` | Always there, up to 200 characters. `description` (up to 500) and `site` (the name of the site or mini app, up to 80) are strings or null |
+| `caption` | What the person wrote with it, or an address that can't be the card's `url` (such as `http://…`), or null. Show it above the card, like the caption of a photo |
+| `picture` | null, or `{path, width, height}`: a small JPEG, PNG or WebP. `path` is `""` while it is still coming: keep its place |
+| `url`, `host` | The https address and the server it leads to, or null |
+| `open` | null, or `{url, label, failed}`: a link into the app. `label` is "Open in <app>", or "Open <app>" when the link only starts the app and can't show this very thing; show `failed` when nothing on this device opens it |
+| `state`, `note` | null, or `asking`, `failed`, `none` with a line to show at the bottom of the card |
+
+What a tap on the card does: with `url` it opens that address in the browser. Else with `open` it does what the button `open.label` does. Else, with the action `resolve_card`
+in the item's `actions`, it calls `resolve_card {conversation_id, item_id}` → `{}`; the answer comes as a change of the item. Else nothing: draw it as something that can't be pressed.
+With both `url` and `open`, `open` is a second button. Message menu: Copy link where there is a `url`.
+
+Everything in a card was written by the source, which may be wrong or hostile. So every client keeps to this:
+
+- Nothing opens without a tap, and nothing opens late: when the address comes after `resolve_card`, the card changes and the person taps again.
+- Nothing is loaded from `url`: no preview, no site icon, no look-up, no DNS query ahead of the tap. That would tell the site who reads the chat, and when. `picture` is all there is.
+- Show `host` on every card that has a `url`, apart from `site` and `title`, in letters that the source can't imitate. If it is too long, cut its beginning, never its end.
+- Open `url` in the ordinary browser, never in a web view of the app. Open exactly the string given, and only `url` and `open.url`; never an address found in `title`, `site` or `description`.
+- `open.url` goes to the system as a plain address: `openURL` on Apple systems; on Android `ACTION_VIEW` with `Uri.parse` and `CATEGORY_BROWSABLE`, never `Intent.parseUri`, no
+  extras, no permissions granted, and never to SZ Chat itself. The first time for each linked app, ask with the name of the program that the system found for it, where the system does not
+  ask by itself (Mac, Android).
+- `picture` is decoded like any picture from someone else: at the size it is shown.
 
 **Notifications** have `thread` and `conversation_id` = the ref, the chat's name as title and, in a group, "sender: text". Read state is shared
 between the devices of one account, chat by chat. Pins, drafts and folders are kept by the client as for any chat, by `conversation_id`.
@@ -280,8 +333,9 @@ Source → app, fields:
 | `member_count` | thread | |
 | `person {username?, phone?}` | thread | In a chat of two: the other person's. Same limits as for a member |
 | `sender_id` | event | The member who wrote it |
-| `media {id, name, size, kind, mime?, width?, height?, duration_ms?, preview?, has_preview?, caption?}` | event | `kind`: `photo`, `video`, `voice`, `file`. `preview` up to 12 KiB before base64, never on `history`: `has_preview: true` there. `caption: false` when `text` is only the `[Photo]` or `[File] name` that older apps need |
-| `media.sticker: true` | event | With `kind: photo`: a sticker or an animated picture. Apps that know it draw it without a bubble, small (about 160 dp), and play GIF or animated WebP; the others show it as a photo. `text` stays `[Sticker]` with `caption: false` |
+| `media {id, name, size, kind, mime?, width?, height?, duration_ms?, preview?, has_preview?, caption?}` | event | `kind`: `photo`, `video`, `voice`, `file`. `preview` up to 12 KiB before base64, never on `history`: `has_preview: true` there. `caption: false` when `text` is only the `Photo` or file name that older apps need |
+| `media.sticker: true` | event | With `kind: photo`: a sticker or an animated picture. Apps that know it draw it without a bubble, small (about 160 dp), and play GIF or animated WebP; the others show it as a photo. The item has `sticker: true`, `media: "photo"`; its original (`file.path`, unchanged) is fetched by itself when it comes on screen up to 2 MB, else with Download as any photo. Clients keep it out of the photo gallery: it is not among the pictures one leafs through from a photo, nor in a chat's list of photos. The source gives `name` the ending of its format (`.gif`, `.webp`, `.png`, `.jpg`): `file.path` keeps it, and clients choose by it whether it moves. List, notification and spoken text say Sticker. `text` stays `Sticker` with `caption: false` |
+| `card {kind, title, description?, site?, url?, open?, id?, preview?, has_preview?, resolve?, caption?}` | event | Something shared, see **Cards on the wire**. With a picture, `media` (a `photo`, never a sticker) stands beside it |
 | `quote {event_id?, sender?, text?}` | event | `text` up to 240 characters |
 | `mentions: [{id, name}]`, `mentions_me: true` | event | `text` holds `@name` |
 | `notice: true` | event | About the chat, not by a person: "Mei added Leo". Never unread |
@@ -294,7 +348,7 @@ Source → app, kinds:
   member, newest `timestamp_ms` wins. `username` up to 64 characters and `phone` up to 32, as the person themself could show or dial them; `chat` is the `thread_id` of
   the chat of two with them.
 - `reactions {source, thread_id, event_id, rev, reactions: [{emoji, count, by?: [{id, name}], me?}]}`: all of that message's reactions, highest `rev` wins.
-- `app {source, app_name, event_id, icon, timestamp_ms}`: the app's icon, up to 16 KiB before base64.
+- `app {source, app_name, event_id, icon, scheme?, timestamp_ms}`: the app's icon, up to 16 KiB before base64. `scheme`: how links into the app begin, without the colon. The newest record counts.
 - `request {source, app_name, event_id, name, picture?, text, state: "waiting"|"accepted"|"declined"|"expired", can_decline?, thread_id?, rev, timestamp_ms}`: someone
   asks to become a contact. `event_id` is the request's stable id; highest `rev` wins; `text` is their greeting, up to 500 characters; `thread_id` once
   accepted. Requests from before the import: send only those still waiting.
@@ -302,6 +356,27 @@ Source → app, kinds:
 
 App → source: `reply` as today with `media`, `quote {event_id}`, `mentions`; `action`; `hello {source, level, timestamp_ms}`. The library writes and
 reads them, the source sees them as rows.
+
+**Cards on the wire**
+
+- `kind` as in the view, `title` up to 200 characters, `description` up to 500, `site` up to 80. `text` stays required: the title (or what the source gives as `older`) and, on a line of its own, the address.
+  `caption: false` says that `text` is only that; without it `text` is what the person wrote, and is shown with the card. `caption` as a string (up to 2,048) is shown in place of `text`: the
+  library's `http://` address, say.
+- The app's name for the kind ("Mini app", "Channels video") goes into `site` when there is no name of a site.
+- The picture stands in `media` of the same event, a `photo`: libraries that know cards take it as the card's picture and show no photo, the others show the photo with `text`. So one event fits all of
+  a person's devices. The original is answered by the bridge from the picture it keeps; the source is not asked.
+- A card of kind `app` is written `"kind": "app"`, with the space: libraries up to December 2026 take the text `"kind":"app"` anywhere in an event for the silent record of an app, and would not notify.
+- Words of a person that hold a line break and `SZP2 {` are sent with one more space before the `{`: the same libraries take the first such line for the event's own.
+- `id`, `preview` and `has_preview` in the card itself, without `media`, work too. They are those of `media`: up to 12 KiB before base64, never on `history`. Another picture has another `id`. At most 1,024 pixels a side, or it is not shown.
+- `url`: `https://` in lower case, up to 2,048 ASCII characters without spaces and ``"<>\^`{|}``. The server has a name with a dot, no user or password, and is no IP address and nothing
+  ending in `.local`, `.localhost`, `.lan`, `.home`, `.internal` or `.arpa`.
+- `open`: the same letters and length, and it begins with the `scheme` of the `app` record. It is shown only while the two agree, and never with `#Intent;` in it. Nothing but slashes after the colon (`demoapp://`): it only starts the app.
+  A card with `open` is not asked for an address, so leave `open` out with `resolve`.
+- `scheme`: 2 to 32 of `a-z 0-9 + . -`, beginning with a letter. One for each app. Refused: `about addressbook afp aim applescript bitcoin blob callto calshow cid content data dav davs dict ed2k ethereum facetime feed file filesystem ftp ftps geo git help http https im intent itms jar javascript ldap ldaps lightning magnet mailto maps market message mms mmsto nfs openvpn otpauth package prefs rdp resource rtsp shortcuts sip sips smb sms smsto ssh svn szchat szfriends tel telnet telprompt upi vbscript view-source vnc webcal wifi wireguard workflow ws wss xmpp ymsgr`; and all that begin with `android app- chrome com.apple edge facetime- itms- macappstore moz- ms- otpauth- safari- x-`.
+- `resolve: true`: there is no address, but the app can look for it. The person's wish comes as the action `resolve`. Publish the message again with `update`, `rev` and the card
+  with `url` or `open`, then finish with `sent`; or finish with `gone`: not available. `failed`: they may try again. Without an answer for two minutes the app says that it failed and may be tried again; until then a second tap asks nothing.
+- An `update` can add a card to a message, or an address or a picture to a card. What the new card leaves out stays, but for `caption` and `resolve`. A photo sent before becomes the picture of a card without one. As with every `update` there is no notification and nothing becomes unread.
+- What the library does not accept in a card is left out of it; a card without a usable title is no card, and `text` is shown.
 
 Previews and pictures are asked for only when they come on screen, originals when someone wants them. So importing old messages sends text only.
 
@@ -313,8 +388,10 @@ Previews and pictures are asked for only when they come on screen, originals whe
     and may be empty; the row appears once the file is complete at `path`.
   - `action: "react"` with `emoji`, `on`; `"recall"`; `"edit"` with `text`; `"read"`: they mean the message `event_id`, or `target_reply_id` for one sent from
     here whose event the app does not know yet.
+    `read` comes when the person opens the chat, once for each opening and also when nothing was unread, from the device it was opened on, and when they mark it read. With feature `read` only.
   - `action: "accept"` or `"decline"`: `event_id` is the request, `thread_id` is `requests`. Result `sent` or `failed`, and the `request` again with its new state.
     `submitted`: done, but the outcome could not be seen. The person is told to check in the app before trying again; a later `request` with its state clears that.
+  - `action: "resolve"`: the address of the card of message `event_id` is wanted.
   - `action: "fetch"` with `media_id`, `part: "original"|"preview"`. For a picture `part` is `original` and `event_id` is empty.
 - Up to 256 rows. Results as before, with the row's `event_id`, which may be empty: they are matched by `reply_id`. An edited or recalled own message changes
   in the app with its next event (`from_me`, `reply_id`, `update`, `edited` or `recalled`). `media.size` 0 means unknown. `gone` for a fetch whose file no longer exists. A `read` or `fetch` that is done needs no other result than `sent`.

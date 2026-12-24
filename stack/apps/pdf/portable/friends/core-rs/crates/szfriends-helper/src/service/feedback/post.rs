@@ -2,6 +2,7 @@
 //! go out until the relay has them. Until the channel's list names it, it is shown from its own table, under the id
 //! the relay will give it, so it never appears twice. A post is somebody's only when both its signatures hold; what
 //! does not hold is feedback, whatever it says.
+use super::done::{text_of, Marks, VISIBLE};
 use super::reader::{ask, count, pictures, unpack, Content};
 use super::seal::{Opened, Reader};
 use super::*;
@@ -17,7 +18,7 @@ const QUOTE_MAX: usize = 200;
 const SENDING: i64 = 0;
 const SENT: i64 = 1;
 /// The relay will never take it.
-const FAILED: i64 = 2;
+pub(super) const FAILED: i64 = 2;
 /// While a phone app rests, a try wakes a phone that is otherwise silent.
 const REST_PAUSE: Duration = Duration::from_secs(600);
 
@@ -127,8 +128,8 @@ pub(super) fn arrived(
     writer: &[u8; 32],
 ) -> rusqlite::Result<()> {
     db.execute(
-        "INSERT INTO feedback_items(channel,id,n,received,state,text,info,image,writer)
-        SELECT channel,id,?3,?4,1,text,info,image,?5 FROM feedback_posts WHERE channel=?1 AND id=?2
+        "INSERT INTO feedback_items(channel,id,n,received,state,text,info,image,writer,done,about)
+        SELECT channel,id,?3,?4,1,text,info,image,?5,done,about FROM feedback_posts WHERE channel=?1 AND id=?2
         ON CONFLICT DO NOTHING",
         params![channel, id, n, received, writer],
     )?;
@@ -188,7 +189,7 @@ impl State {
         })
     }
 
-    fn channel_author(&self, post: &Value, received: i64) -> Value {
+    pub(super) fn channel_author(&self, post: &Value, received: i64) -> Value {
         let key = key_of(post);
         let mine = key.is_some_and(|k| self.channel_mine(&k, received));
         let mut author = json!({"name":post["name"],"mine":mine});
@@ -210,9 +211,9 @@ impl State {
 
     /// The text of an item of this channel that is here, and its writer's name if it is a post.
     fn channel_quote(&self, channel: &str, id: &str) -> Option<Value> {
-        let sql = "SELECT text,info FROM feedback_items WHERE channel=?1 AND id=?2 AND state=1
-            UNION ALL SELECT text,info FROM feedback_posts WHERE channel=?1 AND id=?2 LIMIT 1";
-        let row = |r: &Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+        let sql = "SELECT text,info,done FROM feedback_items WHERE channel=?1 AND id=?2 AND state=1
+            UNION ALL SELECT text,info,done FROM feedback_posts WHERE channel=?1 AND id=?2 LIMIT 1";
+        let row = |r: &Row| Ok((text_of(r.get(2)?, r.get(0)?), r.get::<_, String>(1)?));
         let (text, info) = self.store.connection().query_row(sql, [channel, id], row).ok()?;
         let info: Value = serde_json::from_str(&info).ok()?;
         let mut quote = json!({"id":id,"text":quoted_text(&text)});
@@ -222,15 +223,30 @@ impl State {
         Some(quote)
     }
 
-    /// An item as the app gets it, without its place, from a row of id, time, text, info and picture.
-    pub(super) fn channel_entry(&self, channel: &str, row: &Row) -> Result<Value> {
+    /// An item as the app gets it, without its place, from a row of id, time, text, info, picture, something of the
+    /// caller's, and whether it is a mark that says done.
+    pub(super) fn channel_entry(&self, channel: &str, marks: &Marks, row: &Row) -> Result<Value> {
+        let id: String = row.get(0).map_err(internal)?;
+        let mark: Option<bool> = row.get(6).map_err(internal)?;
         let received: i64 = row.get(1).map_err(internal)?;
         let info: String = row.get(3).map_err(internal)?;
         let mut item: Value = serde_json::from_str(&info).map_err(internal)?;
         let post = item.as_object_mut().and_then(|item| item.remove("post"));
         item["kind"] = json!(if post.is_some() { "post" } else { "feedback" });
-        item["id"] = json!(row.get::<_, String>(0).map_err(internal)?);
-        item["text"] = json!(row.get::<_, String>(2).map_err(internal)?);
+        let text: String = row.get(2).map_err(internal)?;
+        if mark.is_some() {
+            // Its words lose the sign once another mark counts.
+            let about = post.as_ref().and_then(|post| post["quote"]["id"].as_str()).unwrap_or_default();
+            let counts = marks.get(about).is_some_and(|counting| counting.id == id);
+            item["text"] = json!(if counts || text.is_empty() { text_of(mark, text) } else { text });
+            item["mark"] = json!(true);
+        } else {
+            item["text"] = json!(text);
+            if let Some(done) = self.channel_done_of(marks, &id) {
+                item["done"] = done;
+            }
+        }
+        item["id"] = json!(id);
         item["received_at_ms"] = json!(received);
         if let Some(image) = row.get::<_, Option<String>>(4).map_err(internal)? {
             item["image_path"] = json!(pictures(&self.store, channel).join(image));
@@ -249,18 +265,25 @@ impl State {
     }
 
     /// Own posts the channel's list has not named yet, oldest first.
-    pub(super) fn channel_unsent(&self, channel: &str) -> Result<Vec<Value>> {
-        let sql = "SELECT id,made,text,info,image,state FROM feedback_posts WHERE channel=?1 ORDER BY made";
-        let mut read = self.store.connection().prepare(sql).map_err(internal)?;
+    pub(super) fn channel_unsent(&self, channel: &str, marks: &Marks) -> Result<Vec<Value>> {
+        // One that failed is shown in any case: the person decides what becomes of it.
+        let sql = format!(
+            "SELECT id,made,text,info,image,state,done FROM feedback_posts
+            WHERE channel=?1 AND (state={FAILED} OR {VISIBLE}) ORDER BY made"
+        );
+        let mut read = self.store.connection().prepare(&sql).map_err(internal)?;
         let mut rows = read.query([channel]).map_err(internal)?;
         let mut items = vec![];
         while let Some(row) = rows.next().map_err(internal)? {
-            let mut item = self.channel_entry(channel, row)?;
+            let mut item = self.channel_entry(channel, marks, row)?;
             item["state"] = json!(match row.get(5).map_err(internal)? {
                 SENDING => "sending",
                 SENT => "sent",
                 _ => "failed",
             });
+            if item["state"] == "failed" && item["mark"] == true {
+                item["text"] = json!(text_of(row.get(6).map_err(internal)?, row.get(2).map_err(internal)?));
+            }
             items.push(item);
         }
         Ok(items)
@@ -268,11 +291,12 @@ impl State {
 
     /// The newest item in short, for the list of chats.
     pub(super) fn channel_latest(&self, channel: &str) -> Result<Option<Value>> {
+        let marks = self.channel_marks(channel)?;
         let newest = |sql: &str, numbered: bool| -> Result<Option<Value>> {
             let mut read = self.store.connection().prepare(sql).map_err(internal)?;
             let mut rows = read.query([channel]).map_err(internal)?;
             let Some(row) = rows.next().map_err(internal)? else { return Ok(None) };
-            let item = self.channel_entry(channel, row)?;
+            let item = self.channel_entry(channel, &marks, row)?;
             let mut latest = json!({"text":cut(item["text"].as_str().unwrap_or_default(), 320),
                 "timestamp_ms":item["received_at_ms"],"image":!item["image_path"].is_null()});
             if numbered {
@@ -284,11 +308,17 @@ impl State {
             Ok(Some(latest))
         };
         let item = newest(
-            "SELECT id,received,text,info,image,n FROM feedback_items WHERE channel=?1 AND state=1 ORDER BY n DESC LIMIT 1",
+            &format!(
+                "SELECT id,received,text,info,image,n,done FROM feedback_items WHERE channel=?1 AND state=1 AND {VISIBLE}
+                ORDER BY n DESC LIMIT 1"
+            ),
             true,
         )?;
         let post = newest(
-            "SELECT id,made,text,info,image FROM feedback_posts WHERE channel=?1 ORDER BY made DESC LIMIT 1",
+            &format!(
+                "SELECT id,made,text,info,image,state,done FROM feedback_posts
+                WHERE channel=?1 AND (state={FAILED} OR {VISIBLE}) ORDER BY made DESC LIMIT 1"
+            ),
             false,
         )?;
         let time = |latest: &Option<Value>| latest.as_ref().and_then(|l| l["timestamp_ms"].as_i64());
@@ -302,7 +332,7 @@ impl State {
     }
 
     /// The post's content without its proof.
-    fn channel_content(&self, channel: &str, req: &Value, version: &str) -> Result<Value> {
+    pub(super) fn channel_content(&self, channel: &str, req: &Value, version: &str) -> Result<Value> {
         let mut content = send::content(req, version)?;
         let sql = "SELECT name FROM profile WHERE id=1";
         let name = self.store.connection().query_row(sql, [], |r| r.get::<_, Option<String>>(0)).optional();
@@ -331,12 +361,17 @@ impl State {
         let refuse = |reply: Reply, e: IntentError| reply.error(e.code, None, Value::Object(e.details));
         let read = self.channel_at(req).and_then(|at| {
             let id = self.feedback.channels[at].id.clone();
-            Ok((at, send::picture_named(req)?, self.channel_content(&id, req, version)?, id))
+            Ok((at, self.channel_content(&id, req, version)?, send::picture_named(req)?))
         });
-        let (at, picture, content, id) = match read {
-            Ok(read) => read,
-            Err(e) => return refuse(reply, e),
-        };
+        match read {
+            Ok((at, content, picture)) => self.channel_write(at, content, picture, reply),
+            Err(e) => refuse(reply, e),
+        }
+    }
+
+    /// Seals and signs what is written in the channel and answers with its id once it is safe on disk.
+    pub(super) fn channel_write(&mut self, at: usize, content: Value, picture: Option<(PathBuf, bool)>, reply: Reply) {
+        let refuse = |reply: Reply, e: IntentError| reply.error(e.code, None, Value::Object(e.details));
         let Ok(identity) = szfriends_core::identity::Identity::from_secret_item(&self.identity.secret_item()) else {
             return refuse(reply, error("internal"));
         };
@@ -345,6 +380,7 @@ impl State {
             return refuse(reply, error("busy"));
         }
         channel.posts.sealing += 1;
+        let id = channel.id.clone();
         let made = now_ms().max(channel.posts.last + 1);
         channel.posts.last = made;
         let reader = channel.reader.clone();
@@ -382,8 +418,10 @@ impl State {
             self.feedback.channels[at].posts.sealing -= 1;
         }
         let kept = sealed.and_then(|(id, content)| {
-            let sql = "INSERT INTO feedback_posts(channel,id,made,text,info,image) VALUES(?1,?2,?3,?4,?5,?6)";
-            let row = params![channel, id, made, content.text, content.info.to_string(), content.image];
+            let sql = "INSERT INTO feedback_posts(channel,id,made,text,info,image,done,about)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8)";
+            let (done, about) = content.mark.map(|m| (m.done, m.about)).unzip();
+            let row = params![channel, id, made, content.text, content.info.to_string(), content.image, done, about];
             match at.map(|_| self.store.connection().execute(sql, row)) {
                 Some(Ok(_)) => Ok(id),
                 failed => {

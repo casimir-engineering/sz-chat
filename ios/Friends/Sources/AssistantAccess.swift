@@ -8,12 +8,16 @@ struct AgentChooser: View {
     @State private var deleting: AssistantProfile?
     @State private var name = ""
     @State private var problem: String?
+    @State private var query = ""
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(session.agents) { agent in
+                    let shown = session.agents.filter { PickMatch.matches(query,$0.name) }
+                    PickSearch(query:$query,count:session.agents.count)
+                    if shown.isEmpty && !query.isEmpty { NothingFound() }
+                    ForEach(shown) { agent in
                         Button {
                             session.select(agent)
                             dismiss()
@@ -75,6 +79,7 @@ struct ContextPicker: View {
     @State private var draft: AssistantContext
     @State private var problem: String?
     @State private var confirm = false
+    @State private var folderQuery = ""
 
     init(context: Binding<AssistantContext>, session: AssistantSession, profile: AssistantProfile) {
         _context = context
@@ -120,7 +125,10 @@ struct ContextPicker: View {
                 if !draft.all {
                     if let book = core.folderBook, !book.folders.isEmpty {
                         Section(words:"Folders") {
-                            ForEach(book.folders) { folder in
+                            let shown = book.folders.filter { PickMatch.matches(folderQuery,$0.name) }
+                            PickSearch(query:$folderQuery,count:book.folders.count,prompt:"Search folders")
+                            if shown.isEmpty { NothingFound() }
+                            ForEach(shown) { folder in
                                 Button {
                                     if !draft.folderIDs.insert(folder.id).inserted { draft.folderIDs.remove(folder.id) }
                                 } label: {

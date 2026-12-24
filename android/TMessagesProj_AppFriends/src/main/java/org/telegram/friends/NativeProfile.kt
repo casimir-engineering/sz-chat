@@ -12,9 +12,6 @@ import android.net.Uri
 import android.os.PersistableBundle
 import android.util.Base64
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -70,7 +67,6 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
     val downloads = links?.entries("downloads").orEmpty()
     var editing by remember { mutableStateOf<String?>(null) }
     var choosing by remember { mutableStateOf(false) }
-    var photo by remember { mutableStateOf<Bitmap?>(null) }
     var resetting by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -98,16 +94,11 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
         val image = withContext(Dispatchers.Default) { value() }
         FriendsHost.call("set_picture", JSONObject().put("picture", image))
         choosing = false
-        photo = null
     }
-    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
-        if (uri != null) perform("Couldn’t open that image.") {
-            photo = withContext(Dispatchers.IO) { profileBitmap(context, uri) }
-        }
-    }
-    fun pickPhoto() {
-        try { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
-        catch (_: Exception) { notice("Couldn’t open the photo picker.") }
+    var query by remember { mutableStateOf("") }
+    val pickPhoto = rememberPicturePicker { image ->
+        check(id.isNotBlank() && id == FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id"))
+        FriendsHost.call("set_picture", JSONObject().put("picture", image))
     }
     Column(Modifier.fillMaxSize().background(colors.surface)) {
         Header("Edit profile", back = back)
@@ -117,7 +108,7 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
             item {
                 Column(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.clickable(enabled = !busy, role = Role.Button,
-                        onClickLabel = "Choose photo", onClick = ::pickPhoto)) {
+                        onClickLabel = "Choose photo", onClick = pickPhoto)) {
                         FriendsAvatar(picture?.optJSONObject("avatar") ?: initialsAvatar(name.ifBlank { id }), 92.dp)
                         Box(Modifier.align(Alignment.BottomEnd).size(32.dp).clip(CircleShape).background(colors.primary),
                             contentAlignment = Alignment.Center) {
@@ -125,7 +116,7 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
                         }
                     }
                     Row {
-                        TextButton(onClick = ::pickPhoto, enabled = !busy) { Text("Set photo") }
+                        TextButton(onClick = pickPhoto, enabled = !busy) { Text("Set photo") }
                         TextButton(onClick = { choosing = true }, enabled = !busy && picture != null) { Text("Choose animal") }
                     }
                 }
@@ -151,7 +142,10 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
             }
             if (downloads.isNotEmpty()) {
                 item { ProfileTitle("Download links") }
-                items(downloads, key = { it.string("link_id") }) { link ->
+                item { ListSearch(query, downloads.size, Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) { query = it } }
+                val shown = downloads.filter { found(query, it.string("file_name")) }
+                if (shown.isEmpty()) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
+                items(shown, key = { it.string("link_id") }) { link ->
                     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp).heightIn(min = 60.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -192,11 +186,6 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
         val set = picture.optInt("animal_set", 1)
         AnimalChooser(set, picture.optInt("selected_index", -1), busy, { choosing = false }) { index ->
             savePicture { JSONObject().put("kind", "animal").put("set", set).put("index", index) }
-        }
-    }
-    photo?.let { image ->
-        PhotoCrop(image, busy, { photo = null }) { crop ->
-            savePicture { JSONObject().put("kind", "image").put("data_base64", profileJpeg(image, crop)) }
         }
     }
     val link = revoking
@@ -257,14 +246,19 @@ private fun AnimalChooser(set: Int, selected: Int, busy: Boolean, close: () -> U
             }.getOrDefault(emptyList())
         }
     }
+    var query by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Choose animal") },
         text = {
             val choices = animals
             when {
                 choices == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 choices.isEmpty() -> Text("Animals unavailable.")
-                else -> LazyVerticalGrid(GridCells.Adaptive(56.dp), Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
-                    items(choices, key = { it.optInt("index") }) { item ->
+                else -> Column {
+                    val shown = choices.filter { found(query, it.string("name")) }
+                    ListSearch(query, choices.size, Modifier.padding(bottom = 8.dp)) { query = it }
+                    if (shown.isEmpty()) NothingFound()
+                    LazyVerticalGrid(GridCells.Adaptive(56.dp), Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
+                    items(shown, key = { it.optInt("index") }) { item ->
                         val index = item.optInt("index")
                         val avatar = remember(set, index) { JSONObject().put("kind", "animal").put("set", set)
                             .put("index", index).put("color", item.string("color")) }
@@ -274,14 +268,14 @@ private fun AnimalChooser(set: Int, selected: Int, busy: Boolean, close: () -> U
                             .semantics { contentDescription = item.string("name") },
                             contentAlignment = Alignment.Center) { FriendsAvatar(avatar, 48.dp) }
                     }
-                }
+                } }
             }
         }, confirmButton = { TextButton(onClick = close, enabled = !busy) { Text("Cancel") } })
 }
 
 // Decode only a bounded, orientation-correct preview. The original image and
 // its metadata never enter the helper, the clipboard or a temporary file.
-private fun profileBitmap(context: Context, uri: Uri): Bitmap {
+internal fun profileBitmap(context: Context, uri: Uri): Bitmap {
     require(uri.scheme == "content")
     return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
         val (width, height) = info.size.let { it.width to it.height }
@@ -293,7 +287,7 @@ private fun profileBitmap(context: Context, uri: Uri): Bitmap {
     }
 }
 
-private fun profileJpeg(image: Bitmap, crop: Rect): String {
+internal fun profileJpeg(image: Bitmap, crop: Rect): String {
     val output = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
     try {
         val canvas = android.graphics.Canvas(output)
@@ -330,7 +324,7 @@ internal fun profileCrop(width: Int, height: Int, zoom: Float, x: Float, y: Floa
 }
 
 @Composable
-private fun PhotoCrop(image: Bitmap, busy: Boolean, close: () -> Unit, use: (Rect) -> Unit) {
+internal fun PhotoCrop(image: Bitmap, busy: Boolean, close: () -> Unit, use: (Rect) -> Unit) {
     val bitmap = remember(image) { image.asImageBitmap() }
     var zoom by remember(image) { mutableFloatStateOf(1f) }
     var center by remember(image) { mutableStateOf(Offset(image.width * .5f, image.height * .5f)) }

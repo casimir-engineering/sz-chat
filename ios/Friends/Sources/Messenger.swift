@@ -14,6 +14,26 @@ struct Messenger: App {
     }
 }
 
+#if SZ_ADHOC
+/// A tap on “A new version is ready” leads straight to the question of iOS.
+private struct WantedUpdate: ViewModifier {
+    let active: Bool
+    @ObservedObject private var updates = AppUpdates.shared
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        content.task(id: active && updates.wanted) {
+            guard active, updates.wanted else { return }
+            while updates.checking && !Task.isCancelled { try? await Task.sleep(for:.milliseconds(100)) }
+            guard !Task.isCancelled else { return }
+            await updates.install(openURL)
+            updates.wanted = false
+            if updates.unavailable { Friends.shared.notice = "The update isn’t ready to install yet. Try again later." }
+        }
+    }
+}
+#endif
+
 /// The cover below hides everything while the app isn’t in front. `privacySensitive` must not be used for that, here or
 /// in a sheet: it builds the content again each time, so an open chat came back empty and typed text was lost.
 private struct Root: View {
@@ -70,6 +90,9 @@ private struct Root: View {
         .alert("SZ Chat", isPresented: Binding(get: { core.notice != nil }, set: { if !$0 { core.notice = nil } })) {
             Button("OK") { core.notice = nil }
         } message: { Text(core.notice ?? "") }
+        #if SZ_ADHOC
+        .modifier(WantedUpdate(active:phase == .active))
+        #endif
         .onChange(of:core.supportsCalls, initial:true) { _,_ in DirectCalls.shared.lifecycle(phase) }
         .onChange(of: phase, initial:true) { _, phase in
             DirectCalls.shared.lifecycle(phase)
@@ -80,6 +103,9 @@ private struct Root: View {
             if phase == .inactive { core.flush() }
             if phase == .active {
                 AppUpdates.shared.check()
+                #if SZ_ADHOC
+                AppUpdates.shared.tidy()
+                #endif
                 FriendsNotifications.shared.report()
                 PrivateNotifications.shared.deliver()
             }
@@ -134,6 +160,8 @@ struct ChatList: View {
     @State private var selecting = false
     @State private var selected: Set<String> = []
     @State private var editor: FolderEdit?
+    @State private var folderPick: FolderPick?
+    @State private var nextEditor: FolderEdit?
     @State private var assistantChats: [String]?
     @State private var manage = false
     @State private var deleting: ChatRow?
@@ -286,6 +314,12 @@ struct ChatList: View {
         // At the top: from the bottom it would slide over the message field of a chat being opened.
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
         .coveredSheet(item:$editor) { FolderEditor(edit:$0) }
+        .coveredSheet(item:$folderPick,onDismiss:{ editor = nextEditor; nextEditor = nil }) { pick in
+            FolderChooser(folders:pick.book.folders) { folder in
+                if let folder { add(pick.chats,to:folder,in:pick.book) }
+                else { nextEditor = FolderEdit(book:pick.book,selected:pick.chats); finishSelection() }
+            }
+        }
         .navigationDestination(isPresented:$manage) { FolderManager() }
         .navigationDestination(item:$assistantChats) { AssistantChat(session:core.assistant,selected:Set($0)) }
         .navigationBarTitleDisplayMode(showTabs || currentFolder != nil ? .inline : .large)
@@ -344,7 +378,7 @@ struct ChatList: View {
     private var selectionBar: some View {
         HStack {
             if let book = core.folderBook {
-                Menu { folderChoice(book,selected) } label: { Label("Add to folder",systemImage:"folder.badge.plus").shown() }
+                addToFolder(book,selected)
             }
             Spacer()
             if activeApp == nil && !selected.contains(where:LinkedChat.isRef) {
@@ -360,15 +394,27 @@ struct ChatList: View {
     @ViewBuilder private func folderChoice(_ book: FolderBook, _ ids: Set<String>) -> some View {
         Button(words:"New folder") { editor = FolderEdit(book:book, selected:ids); finishSelection() }
         ForEach(book.folders) { folder in
-            Button(folder.name) {
-                core.updateFolders(book, actions:[["op":"add","folder_id":folder.id,"chat_ids":ids.sorted()]]) { error in
-                    if let error { core.notice = error }
-                    else {
-                        finishSelection()
-                        if currentFolder == nil { openFolder(folder.id) }
-                    }
-                }
+            Button(folder.name) { add(ids,to:folder,in:book) }
+        }
+    }
+
+    private func add(_ ids: Set<String>, to folder: ChatFolder, in book: FolderBook) {
+        core.updateFolders(book, actions:[["op":"add","folder_id":folder.id,"chat_ids":ids.sorted()]]) { error in
+            if let error { core.notice = error }
+            else {
+                finishSelection()
+                if currentFolder == nil { openFolder(folder.id) }
             }
+        }
+    }
+
+    /// A menu can't be searched, so many folders open as a list.
+    @ViewBuilder private func addToFolder(_ book: FolderBook, _ ids: Set<String>) -> some View {
+        let label = Label("Add to folder",systemImage:"folder.badge.plus").shown()
+        if PickSearch.needed(book.folders.count) {
+            Button { folderPick = FolderPick(book:book,chats:ids) } label: { label }
+        } else {
+            Menu { folderChoice(book,ids) } label: { label }
         }
     }
 
@@ -376,7 +422,7 @@ struct ChatList: View {
         if core.supportsFolders {
             Button { selected = [id]; selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle").shown() }
             if let book = core.folderBook {
-                Menu { folderChoice(book,[id]) } label: { Label("Add to folder",systemImage:"folder.badge.plus").shown() }
+                addToFolder(book,[id])
                 removeButton(id)
             }
         }

@@ -62,7 +62,7 @@ void ChatWindow::State::copyItems(const QStringList &keys) {
 			const auto mine = str(item, "direction") == u"out";
 			auto who = mine ? tr("You") : str(item, "sender");
 			if (who.isEmpty()) who = title->text();
-			lines.append(who + u": "_q + (text.isEmpty() ? str(obj(item, "file"), "name") : text));
+			lines.append(who + u": "_q + plainText(item));
 		} else if (!text.isEmpty()) {
 			lines.append(text);
 		} else if (const auto image = ChatPreview::picture(filePath(item)); !image.isNull()) {
@@ -149,11 +149,6 @@ void ChatWindow::State::forward(const QStringList &keys) {
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
-	const auto filter = new QLineEdit();
-	filter->setObjectName(u"forwardFilter"_q);
-	filter->setPlaceholderText(tr("Find chats"));
-	filter->setClearButtonEnabled(true);
-	box->addWidget(filter);
 	const auto chats = new QListWidget();
 	chats->setObjectName(u"forwardChats"_q);
 	chats->setIconSize({ st::inset, st::inset });
@@ -191,6 +186,7 @@ void ChatWindow::State::forward(const QStringList &keys) {
 		item->setToolTip(str(app, "name").toHtmlEscaped());
 	}
 	box->addWidget(chats, 1);
+	const auto filter = ListSearch::above(chats, box, tr("Find chats"));
 	const auto foot = new QHBoxLayout();
 	foot->addStretch();
 	const auto cancel = button(tr("Cancel"), u"cancelForward"_q);
@@ -201,13 +197,6 @@ void ChatWindow::State::forward(const QStringList &keys) {
 	foot->addWidget(go);
 	box->addLayout(foot);
 	connect(chats, &QListWidget::itemSelectionChanged, popup, [=] { go->setEnabled(!chats->selectedItems().isEmpty()); });
-	connect(filter, &QLineEdit::textChanged, popup, [=](const QString &query) {
-		for (auto i = 0; i < chats->count(); ++i) {
-			const auto item = chats->item(i);
-			item->setHidden(!item->text().contains(query.trimmed(), Qt::CaseInsensitive));
-			if (item->isHidden()) item->setSelected(false);
-		}
-	});
 	// One token per message and chat, so that trying again can’t send anything twice.
 	const auto tokens = std::make_shared<QHash<QString, QString>>();
 	const auto pass = [=, this] {
@@ -245,7 +234,8 @@ void ChatWindow::State::forward(const QStringList &keys) {
 	connect(go, &QPushButton::clicked, popup, pass);
 	connect(chats, &QListWidget::itemDoubleClicked, popup, pass);
 	popup->show();
-	filter->setFocus();
+	if (filter->isVisible()) filter->setFocus();
+	else chats->setFocus();
 }
 
 void ChatWindow::State::loadMembers(const QString &chat, int offset, QJsonArray before,
@@ -275,21 +265,27 @@ void ChatWindow::State::chatMembers() {
 	const auto box = new QVBoxLayout(popup);
 	const auto count = label(subtitle->text(), u"section"_q, true);
 	box->addWidget(count);
-	const auto filter = new QLineEdit();
-	filter->setPlaceholderText(tr("Find members"));
-	filter->setClearButtonEnabled(true);
-	box->addWidget(filter);
 	auto inside = static_cast<QVBoxLayout*>(nullptr);
 	const auto list = scroll(u"memberList"_q, &inside);
 	box->addWidget(list, 1);
 	inside->addWidget(label(tr("Loading…"), u"meta"_q));
 	inside->addStretch();
-	connect(filter, &QLineEdit::textChanged, popup, [=](const QString &query) {
+	const auto filter = new ListSearch(list, [=](const QString &query) {
+		auto count = ListSearch::Count();
 		for (auto i = 0; i < inside->count(); ++i) {
 			const auto view = inside->itemAt(i)->widget();
-			if (view) view->setVisible(view->property("name").toString().contains(query.trimmed(), Qt::CaseInsensitive));
+			if (!view || !view->property("name").isValid()) continue;
+			const auto shown = ListSearch::matches(view->property("name").toString(), query);
+			view->setVisible(shown);
+			++count.all;
+			count.shown += shown ? 1 : 0;
 		}
+		return count;
 	});
+	filter->setPlaceholderText(tr("Find members"));
+	filter->setAccessibleName(tr("Find members"));
+	filter->expect(conversation[u"member_count"].toInt());
+	box->insertWidget(box->indexOf(list), filter);
 	loadMembers(id, 0, {}, [=, guard = QPointer<QDialog>(popup)](QJsonArray people, bool ok) {
 		if (!guard) return;
 		clear(inside);
@@ -305,9 +301,16 @@ void ChatWindow::State::chatMembers() {
 			line->setContentsMargins(0, st::unit, 0, st::unit);
 			line->addWidget(new Avatar(obj(person, "avatar"), name, st::smallAvatar));
 			line->addWidget(new Elided(flag(person, "self") ? tr("%1 (you)").arg(name) : name, u"name"_q), 1);
+			const auto member = str(person, "id");
+			if (!flag(person, "self") && !member.isEmpty()) {
+				tile->setFocusPolicy(Qt::TabFocus);
+				tile->setAccessibleName(name);
+				tappable(tile, [] { return true; }, [=, this] { if (guard) showPerson(member); });
+			}
 			inside->addWidget(tile);
 		}
 		inside->addStretch();
+		filter->expect(0);
 	});
 	popup->show();
 }

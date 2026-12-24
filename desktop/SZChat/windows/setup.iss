@@ -40,9 +40,6 @@ Name: "{userprograms}\{#App}"; Filename: "{app}\{#Exe}"; AppUserModelID: "Shenzh
 Filename: "{app}\{#Exe}"; Description: "Open SZ Chat"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\{#Exe}"; Flags: nowait; Check: Updating
 
-[UninstallRun]
-Filename: "{app}\{#Exe}"; Parameters: "--quit"; RunOnceId: "Quit"
-
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "SZ Chat"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Shenzhen.SZChat"; Flags: uninsdeletekey dontcreatekey
@@ -73,11 +70,11 @@ begin
   end;
 end;
 
-function Quit: Boolean;
+function Quit(Ask: Boolean): Boolean;
 var
   Code, Tries: Integer;
 begin
-  if not Updating and FileExists(ExpandConstant('{app}\{#Exe}')) then
+  if Ask and FileExists(ExpandConstant('{app}\{#Exe}')) then
     Exec(ExpandConstant('{app}\{#Exe}'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := False;
   for Tries := 1 to 120 do begin
@@ -96,7 +93,7 @@ begin
     and StrToVersion(Present, Found) and StrToVersion('{#Version}.{#Build}', Mine)
     and (ComparePackedVersion(Found, Mine) > 0) then
     Result := 'You already have a newer version of SZ Chat.'
-  else if not Quit then
+  else if not Quit(not Updating) then
     Result := 'SZ Chat is still open. Right-click its icon next to the clock, choose Quit SZ Chat, then try again.';
 end;
 
@@ -112,6 +109,14 @@ var
 begin
   if Updating and not Installed then
     Exec(ExpandConstant('{localappdata}\Programs\SZ Chat\{#Exe}'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+{ What still runs would stay behind. }
+function InitializeUninstall: Boolean;
+begin
+  Result := Quit(True);
+  if not Result and not UninstallSilent then
+    MsgBox('SZ Chat is still open. Right-click its icon next to the clock, choose Quit SZ Chat, then try again.', mbError, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

@@ -36,8 +36,8 @@ internal data class ChatIndex(
         return dialogs(data, null).filter {
             val id = it.string("conversation_id")
             if (needle.isEmpty()) (id in archived) == archive
-            else it.string("title").contains(needle, true) || it.string("subtitle").contains(needle, true) ||
-                drafts[id]?.text?.contains(needle, true) == true
+            else found(needle, it.string("title")) || found(needle, it.string("subtitle")) ||
+                found(needle, drafts[id]?.text.orEmpty())
         }.sortedBy { ranks[it.string("conversation_id")] ?: Int.MAX_VALUE }
     }
 

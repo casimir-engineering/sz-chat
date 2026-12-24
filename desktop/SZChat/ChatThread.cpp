@@ -216,6 +216,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.info = supportsMesh && !linkedChat() && !handle.isEmpty();
 			options.remove = linkedChat();
 			options.react = can("react");
+			options.person = !choosing && !senderKey(item).isEmpty();
 			options.picking = choosing;
 			options.picked = picked.keys.contains(handle);
 			options.action = [=, this](QString command, QJsonObject offer) {
@@ -267,6 +268,7 @@ void ChatWindow::State::onMessageAction(
 		const QJsonObject &offer) {
 	const auto handle = itemKey(item);
 	if (command == u"messageInfo") return messageInfo(item);
+	if (command == u"person") return showPerson(senderKey(item));
 	if (command == u"reply") return startReply(item);
 	if (command == u"copy") return copyItems({ handle });
 	if (command == u"forward") return forward({ handle });
@@ -280,6 +282,7 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"delete_item") return removeItems({ handle });
 	if (command == u"edit_message") return startEdit(item);
 	if (command == u"recall_message") return recall(item, offer);
+	if (command == u"open_card" || command == u"open_card_app" || command == u"resolve_card") return cardAction(item, command);
 	if (command == u"react") return react(item, str(offer, "emoji"));
 	if (command == u"open_quote") {
 		return jumpToMessage({ { u"message_id"_q, str(offer, "item_id") }, { u"conversation_id"_q, id } });
@@ -290,8 +293,9 @@ void ChatWindow::State::onMessageAction(
 	const auto title = confirmData.isEmpty() ? action : str(confirmData, "title");
 	const auto body = confirmData.isEmpty() ? str(obj(item, "file"), "name")
 		: str(confirmData, "body");
-	// Getting a picture or file that was sent to you needs no second question in a linked chat.
-	const auto direct = linkedChat() && confirmData.isEmpty();
+	// Getting a picture or file that was sent to you needs no second question in a linked chat,
+	// and one that is on another of your own devices needs none anywhere.
+	const auto direct = confirmData.isEmpty() && (linkedChat() || command == u"fetch_from_device");
 	if (!direct && (!confirm(title, body, action) || active != chatToken)) return;
 	const auto available = [&] {
 		for (const auto value : conversation[u"items"].toArray()) {

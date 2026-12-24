@@ -4,6 +4,7 @@ struct ChatFolder: Identifiable, Equatable {
     let id: String
     let name: String
     let ids: Set<String>
+    var picture = ""
 
     static func title(_ input: String) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -27,7 +28,8 @@ struct FolderBook: Equatable {
             let id = row.text("id")
             guard !id.isEmpty, seen.insert(id).inserted, !row.text("name").isEmpty,
                   let chats = row["chat_ids"] as? [String] else { return nil }
-            list.append(ChatFolder(id: id, name: row.text("name"), ids: Set(chats)))
+            list.append(ChatFolder(id: id, name: row.text("name"), ids: Set(chats),
+                                   picture: row.object("avatar").text("kind") == "image" ? row.object("avatar").text("path") : ""))
         }
         self.revision = revision
         folders = list
@@ -69,7 +71,7 @@ struct ChatChoice: Identifiable {
     }
 
     func matches(_ query: String) -> Bool {
-        query.isEmpty || title.localizedCaseInsensitiveContains(query) || row.object("app").text("name").localizedCaseInsensitiveContains(query)
+        PickMatch.matches(query,title,row.object("app").text("name"))
     }
 
     var isGroup: Bool { GroupChat.rawID(id) != nil }

@@ -13,6 +13,7 @@ import screen
 from screen import click, find, shot
 
 trial = pathlib.Path(sys.argv[1]).resolve()
+old, new = sorted(p.name for p in trial.iterdir() if p.name.isdigit())
 home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat"
 
 
@@ -46,12 +47,12 @@ def until(words, seconds):
 
 print("before", version())
 began = time.monotonic()
-code = subprocess.run([str(trial / "41" / "SZChat-windows-x64.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/LOG=shots/setup-over.txt"]).returncode
+code = subprocess.run([str(trial / old / "SZChat-windows-x64.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/LOG=shots/setup-over.txt"]).returncode
 print("installed over the running app:", code, round(time.monotonic() - began, 1), "s", version(), flush=True)
 
 bad = trial.parent / "bad"
 shutil.copytree(trial, bad)
-package = bad / "42" / "SZChat-windows-x64.exe"
+package = bad / new / "SZChat-windows-x64.exe"
 data = bytearray(package.read_bytes())
 data[len(data) // 2] ^= 1
 package.write_bytes(data)
@@ -83,7 +84,7 @@ began = time.monotonic()
 buttons[-1].click_input()
 time.sleep(4)
 end = time.monotonic() + 60
-while time.monotonic() < end and not (version().endswith(".42") and screen.windows()):
+while time.monotonic() < end and not (version().endswith("." + new) and screen.windows()):
     time.sleep(0.5)
 print("updated in", round(time.monotonic() - began, 1), "s to", version(), flush=True)
 time.sleep(5)

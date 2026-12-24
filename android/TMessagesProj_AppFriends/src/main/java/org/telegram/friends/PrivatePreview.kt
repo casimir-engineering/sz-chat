@@ -79,7 +79,7 @@ fun PrivatePreview(path: String, close: () -> Unit) {
     }
     val image = media?.takeIf { it.extension.lowercase() in images }
     if (image != null) {
-        PrivateImageViewer(image, close)
+        PrivateImageViewer(image, close = close)
     } else if (!validationDone && File(path).extension.lowercase() in images) {
         Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false)) {
@@ -129,8 +129,9 @@ private fun rotateBitmap(bitmap: Bitmap, degrees: Int): Bitmap {
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
+/** [title]: for a person's picture, which is only shown. */
 @Composable
-internal fun PrivateImageViewer(file: File, close: () -> Unit) {
+internal fun PrivateImageViewer(file: File, title: String? = null, close: () -> Unit) {
     val context = LocalContext.current.applicationContext
     var bitmap by remember(file) { mutableStateOf<Bitmap?>(null) }
     var loadError by remember(file) { mutableStateOf(false) }
@@ -250,7 +251,7 @@ internal fun PrivateImageViewer(file: File, close: () -> Unit) {
                         modifier = Modifier.size(48.dp).semantics { contentDescription = "Back" }) {
                         Icon(painterResource(R.drawable.msg_arrow_back), "Back", tint = Color.White)
                     }
-                    Text(file.name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White,
+                    Text(title ?: file.name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White,
                         maxLines = 1, fontWeight = FontWeight.Medium)
                     if (image != null) TextButton(onClick = {
                         rotation = (rotation + 90) % 360
@@ -258,7 +259,7 @@ internal fun PrivateImageViewer(file: File, close: () -> Unit) {
                     }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .semantics { contentDescription = "Rotate image" }) { Text("Rotate", color = Color.White) }
                 }
-                if (image != null) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
+                if (image != null && title == null) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                     val calm = ButtonDefaults.buttonColors(containerColor = Color(0xCC152431), contentColor = Color.White)
                     fun hand(failure: String, done: String? = null, run: suspend () -> Unit) {
@@ -292,7 +293,6 @@ internal fun PrivateImageViewer(file: File, close: () -> Unit) {
                 }
             }
 
-            if (chrome && !showingResults) FeedbackEdge("Picture")
             if (showingResults) {
                 Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable { showingResults = false })
                 val matches = result?.takeIf { it.qrCodes.isNotEmpty() || !it.text.isNullOrBlank() }

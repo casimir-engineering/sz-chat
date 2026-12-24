@@ -370,6 +370,7 @@ void ChatWindow::State::keepReply(const Reply &reply) {
 	w->reopen();
 	if (key.isEmpty() || flag(row, "blocked") || (online && row.isEmpty())) {
 		const auto box = new QMessageBox(w);
+		box->setOption(QMessageBox::Option::DontUseNativeDialog);
 		box->setAttribute(Qt::WA_DeleteOnClose);
 		box->setTextFormat(Qt::PlainText);
 		box->setTextInteractionFlags(Qt::TextSelectableByMouse);

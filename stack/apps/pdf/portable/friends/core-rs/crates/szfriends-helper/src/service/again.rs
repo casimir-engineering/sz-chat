@@ -429,7 +429,7 @@ impl State {
             None => record.as_ref().is_some_and(|r| r.state == 6),
         };
         // Another of our computers holds it: Get applies.
-        let elsewhere = record.is_some_and(|r| r.holders.iter().any(|h| self.is_own_device(h)));
+        let elsewhere = record.is_some_and(|r| r.holders.iter().any(|h| self.device_may_answer(h)));
         let person = self.store.person_with_conversation(&file.conversation_id).ok().flatten().ok_or("not_found")?;
         let friend = person.relation == Relation::Friend && file.conversation_id != YOU;
         if !received || elsewhere || !friend {
