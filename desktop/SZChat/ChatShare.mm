@@ -9,6 +9,11 @@
 namespace ChatPreview {
 
 // The Mac’s own sheet with AirDrop, Mail and the rest.
+// As its owner knows it, not the network’s form of it.
+QString computerName() {
+	return QString::fromNSString(NSHost.currentHost.localizedName).trimmed();
+}
+
 bool share(QWidget *parent, const QString &path) {
 	if (!QFileInfo(path).isFile()) return false;
 	NSView *view = (__bridge NSView*)reinterpret_cast<void*>(parent->window()->winId());

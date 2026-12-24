@@ -8,6 +8,16 @@ enum LinkedChat {
     static func inApp(_ id: String, _ app: String) -> Bool { id.hasPrefix("app:\(app):") }
 }
 
+extension LinkedChat {
+    /// Rows that can be muted and marked as read: linked chats, and those with a friend.
+    static func quiets(_ row: JSON) -> Bool {
+        let id = row.text("conversation_id")
+        if isRef(id) { return true }
+        return GroupChat.rawID(id) == nil && id != "you" && !id.hasPrefix("request:") && !row.flag("blocked") &&
+            row.text("request_direction").isEmpty && row.object("waiting").text("kind") != "request"
+    }
+}
+
 /// What can be done in one conversation. A control for anything else isn’t shown.
 struct ChatFeatures: Equatable {
     let photo: Bool
@@ -33,9 +43,9 @@ struct ChatFeatures: Equatable {
         quote = !linked || offered.contains("quote")
         members = linked ? offered.contains("members") && chat.flag("group") : !direct
         mention = linked && offered.contains("mention") && chat.flag("group")
-        react = linked && offered.contains("react")
+        react = offered.contains("react")
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")
-        deleteMessage = linked
+        deleteMessage = linked || (contact && chat.object("request").isEmpty)
     }
 }

@@ -10,6 +10,7 @@ use szfriends_core::presentation::{
     ItemKind, LinkedApp, LinkedChat, LinkedItem, LinkedRequest, OutboxState, SnapshotBuilder, NOTICE,
 };
 use szfriends_core::intents::Intent;
+use szfriends_core::store::changes::What;
 use szfriends_core::store::sync_history;
 use szfriends_core::sync::Kind;
 
@@ -187,13 +188,13 @@ impl Row {
     }
 }
 
-fn quoted(text: &str) -> String {
+pub(in crate::service) fn quoted(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     line.chars().take(240).collect()
 }
 
 /// `> quote`, an empty line, and the text: how the apps write an answer.
-fn split_quote(text: &str) -> Option<(String, &str)> {
+pub(in crate::service) fn split_quote(text: &str) -> Option<(String, &str)> {
     let (quote, body) = text.split_once("\n\n")?;
     let lines: Option<Vec<&str>> = quote.lines().map(|l| l.strip_prefix('>').map(str::trim)).collect();
     Some((quoted(&lines?.join(" ")), body)).filter(|(quote, body)| !quote.is_empty() && !body.trim().is_empty())
@@ -571,6 +572,9 @@ fn requests(state: &State, only: Option<&str>) -> Result<Vec<LinkedRequest>> {
                     let late = now() - at > ANSWERED_WITHIN;
                     if matches!(result.as_str(), "failed" | "expired" | "gone") || (result.is_empty() && late) {
                         request.failed = Some(if action == "accept" { "accept" } else { "decline" });
+                    } else if result == "submitted" || (result == "sent" && late) {
+                        // The app did it, but the request did not change: only the app itself can tell.
+                        request.failed = Some(if action == "accept" { "accept_unsure" } else { "decline_unsure" });
                     } else if !late {
                         request.busy = true;
                         let mut due = state.connects.due.borrow_mut();
@@ -905,7 +909,7 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
     };
     let new = ["conversation_members", "react", "recall_message", "edit_message", "delete_message_here", "set_muted", "mark_read"];
     if !is_linked(id) && by_item.is_none() {
-        return new.contains(&kind).then(|| Err(unknown()));
+        return new.contains(&kind).then(|| on_person(state, kind, id, req));
     }
     if !state.clients.get(&client).is_some_and(|c| c.is_chat_app()) {
         return if is_linked(id) { Some(Err(unknown())) } else { None };
@@ -922,6 +926,93 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
     }
     let id = id.to_owned();
     Some(if id.starts_with(REQUEST) { on_request(state, client, kind, &id, req) } else { on_chat(state, client, kind, &id, req) })
+}
+
+/// The same calls for a chat with a friend.
+fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
+    if state.removed_computer() {
+        return Err(IntentError::new("not_allowed"));
+    }
+    let person = state.store.person_with_conversation(id).map_err(internal)?.ok_or_else(unknown)?;
+    let c = state.store.connection();
+    match kind {
+        "mark_read" => {
+            c.execute("UPDATE friends SET unread_count=0 WHERE conversation_id=?1", [id]).map_err(internal)?;
+            state.notify_read(id);
+        }
+        "set_muted" => {
+            let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
+            let name = person_name(&person).ok_or_else(unavailable)?;
+            linked::mark_read(c, &name, (now() & !1) + i64::from(muted)).map_err(internal)?;
+        }
+        "delete_message_here" => {
+            let item = req["item_id"].as_str().unwrap_or("").to_owned();
+            if !exists(c, "SELECT 1 FROM messages WHERE conversation_id=?1 AND item_id=?2", [id, &item])? {
+                return Err(unknown());
+            }
+            forget_items(state, id, vec![item])?;
+        }
+        "react" | "recall_message" | "edit_message" => return change(state, kind, &person, req),
+        _ => return Err(unavailable()),
+    }
+    state.changed();
+    Ok(json!({}))
+}
+
+/// A reaction, an edit or taking back in a chat with a friend whose devices all take them.
+fn change(state: &mut State, kind: &str, person: &szfriends_core::store::Person, req: &Value) -> Answer {
+    let id = person.conversation_id.clone();
+    if !state.person_facts(person).changes {
+        return Err(unavailable());
+    }
+    let item = req["item_id"].as_str().unwrap_or("").to_owned();
+    let row = crate::service::facts::item_row(&state.store, &id, &item).ok_or_else(unknown)?;
+    let (said, kept) = (row.body.clone().unwrap_or_default(), row.direction == 1);
+    let facts = state.item_facts(row);
+    if facts.kind == ItemKind::Event {
+        return Err(IntentError::new("stale"));
+    }
+    if kind != "react" && !kept {
+        return Err(IntentError::new("not_allowed"));
+    }
+    let (what, text) = match kind {
+        "react" => {
+            let emoji = req["emoji"].as_str().filter(|e| e.chars().count() <= 32);
+            (What::React, emoji.ok_or_else(|| IntentError::field("invalid_field", "emoji"))?.to_owned())
+        }
+        "recall_message" if facts.may_recall() => (What::Recall, String::new()),
+        "edit_message" if facts.may_edit() => {
+            let words = req["text"].as_str().map(str::trim).filter(|t| !t.is_empty());
+            let words = words.ok_or_else(|| IntentError::field("invalid_field", "text"))?;
+            // What it answers stays in front of the new words.
+            let text = match split_quote(&said) {
+                Some((_, body)) if split_quote(words).is_none() => {
+                    format!("{}{words}", &said[..said.len() - body.len()])
+                }
+                _ => words.to_owned(),
+            };
+            if text.len() > 32_768 {
+                return Err(IntentError::field("invalid_field", "text"));
+            }
+            if text == said {
+                return Ok(json!({}));
+            }
+            (What::Edit, text)
+        }
+        _ => return Err(IntentError::new("stale")),
+    };
+    state.store.change_message(&id, what, &item, &text).map_err(internal)?;
+    state.after_send(&id);
+    Ok(json!({}))
+}
+
+fn person_name(person: &szfriends_core::store::Person) -> Option<String> {
+    let digest = Sha256::digest(format!("{}\0\0", hex(&person.identity_key?)).as_bytes());
+    Some(format!("{}{}", linked::MUTE, &hex(&digest)[..40]))
+}
+/// Whether the person wants no notifications from this friend, on any of their devices.
+pub(in crate::service) fn person_muted(state: &State, person: &szfriends_core::store::Person) -> bool {
+    person_name(person).is_some_and(|name| linked::is_muted(state.store.connection(), &name))
 }
 
 fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, item: &str) -> Answer {
@@ -1441,4 +1532,26 @@ pub(in crate::service) fn answer(state: &mut State, id: &str, text: &str) -> Ans
     read(state, &app, &thread)?;
     state.changed();
     Ok(json!({"message_id":message,"transfer_ids":[]}))
+}
+
+/// The muted chats: with friends (the conversation, nothing) and in linked apps (its sender's conversation, the app's
+/// and the chat's own name).
+pub(in crate::service) fn muted_chats(state: &State) -> Vec<(String, String)> {
+    let c = state.store.connection();
+    let marks = szfriends_core::store::sync_log::states_with_prefix(c, linked::MUTE).unwrap_or_default();
+    if !marks.iter().any(|(name, _)| linked::is_muted(c, name)) {
+        return vec![];
+    }
+    let people = state.store.people_by_latest_interaction().unwrap_or_default();
+    let mut muted: Vec<_> =
+        people.iter().filter(|p| person_muted(state, p)).map(|p| (p.conversation_id.clone(), String::new())).collect();
+    for app in linked_apps(state, None).unwrap_or_default() {
+        let threads: Vec<String> = c
+            .prepare("SELECT DISTINCT thread FROM szp_items WHERE app=?1")
+            .and_then(|mut q| q.query_map([&app.facts.id], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        let quiet = threads.into_iter().filter(|thread| is_muted(state, &app, thread));
+        muted.extend(quiet.map(|thread| (app.peer.clone(), format!("{}\0{thread}", app.facts.source))));
+    }
+    muted
 }

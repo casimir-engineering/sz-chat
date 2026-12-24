@@ -388,7 +388,7 @@ fn replies_in_the_presentations_words() {
         builder.link_receiving_message("Site photos.pdf", Some("Mei Wong")),
         "Receiving Site photos.pdf from Mei Wong. You’ll find it in your chat with Mei once it arrives."
     );
-    assert!(builder.link_request_sent_message("Leo Park", false).contains("as soon as Friends reaches them"));
+    assert!(builder.link_request_sent_message("Leo Park", false).contains("near each other or both online"));
 
     // Replies as frames.
     assert_eq!(ok_frame("2", None), json!({"type": "reply", "re": "2", "ok": true, "result": {}}));

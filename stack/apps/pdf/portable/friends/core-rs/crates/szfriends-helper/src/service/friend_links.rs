@@ -85,6 +85,10 @@ impl State {
                 if let Some(invite) = invite {
                     let _ = self.store.set_invite_token_for_id_request(&person.conversation_id, &invite);
                 }
+                #[cfg(feature = "online")]
+                if let Some(request) = pending.iter().find(|r| r.conversation_id == person.conversation_id) {
+                    self.request_by_id_online(&request.request_token);
+                }
                 return Ok(json!({"conversation_id": person.conversation_id, "message": message}));
             }
         }

@@ -60,21 +60,24 @@ class Draft(
 
     internal fun recover(): Draft = if (blank && pending.size == 1) pending.single() else this
 
-    fun fields(id: String): JSONObject {
+    /** [previews]: small pictures of the photos among the files, for the other side to see before a photo arrives. */
+    fun fields(id: String, previews: Map<File, File> = emptyMap()): JSONObject {
         require(id.isNotBlank() && !empty)
         return JSONObject().put("conversation_id", id).put("client_token", token).apply {
             if (text.isNotBlank()) put("text", text)
             if (reply != null && quoted != null) put("quote_item_id", quoted)
             if (files.isNotEmpty()) put(if (text.isBlank()) "files" else "attachments", JSONArray().apply {
-                files.forEach { put(JSONObject().put("path", it.absolutePath).put("display_name", it.name)) }
+                files.forEach { put(JSONObject().put("path", it.absolutePath).put("display_name", it.name)
+                    .putOpt("preview", previews[it]?.absolutePath)) }
             })
         }
     }
 
     suspend fun send(id: String) {
         check(SZFriends.role() == "standalone") { "Sending requires the local Friends account." }
-        val fields = fields(id)
-        FriendsHost.call(if (text.isBlank()) "send_files" else "send_message", fields)
+        withPreviews(files) { previews ->
+            FriendsHost.call(if (text.isBlank()) "send_files" else "send_message", fields(id, previews))
+        }
     }
 }
 

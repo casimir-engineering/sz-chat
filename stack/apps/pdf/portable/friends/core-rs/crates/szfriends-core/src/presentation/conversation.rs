@@ -218,7 +218,7 @@ impl SnapshotBuilder {
         let request = is_request(person);
         let rendered = if request { Vec::new() } else { self.items_for_person(person, items, highlight_item_id, now) };
         let highlight_shown = rendered.iter().any(|item| item["highlighted"] == true);
-        json!({
+        let mut view = json!({
             "conversation_id": person.conversation_id,
             "header": self.header(person),
             "back": self.back_to_friends(waiting_elsewhere, self.person_waits(person)),
@@ -228,6 +228,13 @@ impl SnapshotBuilder {
             "highlight_item_id": if highlight_shown { json!(highlight_item_id) } else { Value::Null },
             "request": self.request_card(person, now),
             "composer": self.composer(person),
-        })
+        });
+        if self.audience().has("chats.linked") {
+            view["muted"] = json!(person.muted);
+            if person.changes && !request {
+                view["features"] = json!(["react", "recall", "edit"]);
+            }
+        }
+        view
     }
 }

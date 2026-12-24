@@ -74,6 +74,8 @@ pub struct HostClient {
     pub(super) pending_id: String,
     pub(super) collisions: u32,
     pub(super) reserves: u32,
+    /// When the ID the host would not reserve is asked for again.
+    pub(super) reserve_at: f64,
     /// Who this computer checks in for (reservation.rs); its records are filed under `person_key`.
     pub membership: Option<Membership>,
     pub(super) person_key: [u8; 32],
@@ -146,6 +148,7 @@ impl HostClient {
             pending_id: String::new(),
             collisions: 0,
             reserves: 0,
+            reserve_at: f64::INFINITY,
             membership: None,
             person_key,
             checked_in_for: None,
@@ -326,7 +329,7 @@ impl HostClient {
 
     pub fn next_deadline(&self) -> f64 {
         let mut next = self.retry_at.min(self.connect_deadline).min(self.next_ping).min(self.pong_due);
-        next = next.min(self.online.next_deadline()).min(self.reset.as_ref().map_or(f64::INFINITY, |r| r.0));
+        next = next.min(self.reserve_at).min(self.online.next_deadline()).min(self.reset.as_ref().map_or(f64::INFINITY, |r| r.0));
         next
     }
 
@@ -360,6 +363,7 @@ impl HostClient {
             }
             self.next_ping = now + PING_INTERVAL;
         }
+        self.reserve_again(now);
         self.tick_online(now);
     }
 
@@ -438,6 +442,7 @@ impl HostClient {
         self.pending_id = friends_id.clone();
         self.collisions = 0;
         self.reserves = 0;
+        self.reserve_at = f64::INFINITY;
         let protocol = protocol_for_challenge(message);
         let (root, chain) = self.person_for(protocol);
         self.checking_in_for(protocol, root, chain.as_deref());
@@ -513,6 +518,8 @@ impl HostClient {
                     self.verifies(&json!({"host_sig":message.get("wake_sig")}), &["wake".into(),"1".into()]),
                     "wake_own": message["wake_own"] == 1 &&
                     self.verifies(&json!({"host_sig":message.get("wake_own_sig")}), &["wake_own".into(),"1".into()]),
+                    "wake_alert": message["wake_alert"] == 1 &&
+                    self.verifies(&json!({"host_sig":message.get("wake_alert_sig")}), &["wake_alert".into(),"1".into()]),
                     "wake_key":wake_key,
                     "host":self.connected_entry().map(|e| &e.id), "generation":self.generation}),
             )));

@@ -44,6 +44,8 @@ pub enum OutboxKind {
     Answer = 3,
     PresenceSecret = 4,
     Group = 5,
+    /// A reaction, an edit or taking back (`changes.rs`). No item: the payload names what it changes.
+    Change = 6,
 }
 
 impl OutboxKind {
@@ -54,6 +56,7 @@ impl OutboxKind {
             2 => Self::Offer,
             3 => Self::Answer,
             5 => Self::Group,
+            6 => Self::Change,
             _ => Self::PresenceSecret,
         }
     }
@@ -239,6 +242,9 @@ impl Store {
             let entry = entries(conn, "WHERE entry_id = ?1", &[&entry_id])?.pop().ok_or(StoreError::Stale)?;
             if !entry.state.live() {
                 return Err(StoreError::Stale);
+            }
+            if entry.kind == OutboxKind::Change {
+                return apply(conn, entry_id, OutboxEvent::Written, None, unix_now());
             }
             let id = entry.item_id.as_deref().ok_or(StoreError::Stale)?;
             match entry.kind {

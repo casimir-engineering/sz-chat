@@ -8,12 +8,13 @@ use std::collections::BTreeMap;
 use rusqlite::types::Value;
 
 use super::bodies::{file_body, file_from_transfer, file_state_is_final, item_body, outbox_body, person_group_body};
-use super::bodies::{profile_body, read_body};
+use super::bodies::{profile_body, read_body, ITEM_QUOTED};
 use super::codec::Fields;
 use super::engine::SyncEngine;
 use super::files::holds_transfer;
 use super::{person_key, read_key, ref_for_person, Kind, BODY_MAX, PERSON_GROUPS, SETTING_DEVICES, SETTING_PRESENCE};
 use super::{GROUP_RELATION, SETTING_RENEWED, STATE_RENEWED, TAG_APP, TAG_CONVERSATION, TAG_RELEASED};
+use crate::store::changes;
 use crate::store::devices;
 use crate::store::linked;
 use crate::store::sync_files::{self, SyncFile};
@@ -71,7 +72,23 @@ impl SyncEngine {
         self.add_file_changes(store, &people, &mut list);
         add_outbox_changes(store, &people, &mut list);
         add_read_changes(store, &people, &mut list);
-        count + self.commit(store, list)
+        count += self.commit(store, list);
+        let told = changes::unshared(conn);
+        if !told.is_empty() {
+            let event = |(name, value): &(String, Vec<u8>)| {
+                let mut fields = Fields::new();
+                fields.set_data(2, Some(value));
+                pending(Kind::Setting, "", name, fields.encode())
+            };
+            let recorded = self.commit(store, told.iter().map(event).collect());
+            if recorded > 0 {
+                for (name, _) in &told {
+                    let _ = changes::mark_shared(conn, name);
+                }
+            }
+            count += recorded;
+        }
+        count
     }
 
     fn commit(&mut self, store: &Store, list: Vec<Pending>) -> usize {
@@ -181,7 +198,13 @@ impl SyncEngine {
             let mut list = Vec::new();
             for item in items {
                 let Some(person) = people.get(&item.conversation_id) else { continue };
-                let mut event = pending(Kind::Item, &ref_for_person(person), &item.item_id, item_body(&item));
+                let mut body = item_body(&item);
+                let quoted = crate::store::quotes::of(conn, &item.item_id);
+                if let Some((quoted, mut fields)) = quoted.zip(Fields::decode(&body)) {
+                    fields.set_string(ITEM_QUOTED, Some(&quoted));
+                    body = fields.encode();
+                }
+                let mut event = pending(Kind::Item, &ref_for_person(person), &item.item_id, body);
                 event.origin = Some(item.conversation_id.clone());
                 list.push(event);
             }

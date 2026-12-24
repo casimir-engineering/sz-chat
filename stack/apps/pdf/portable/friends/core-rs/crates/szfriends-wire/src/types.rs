@@ -240,10 +240,14 @@ pub mod tag {
     /// SHARE (ADR 0029): a request or answer about shared folders, compact JSON; on an OFFER, which copy it belongs to.
     /// Sent only to a peer that set capability bit 12; a helper that does not know it skips it on an OFFER.
     pub const SHARE: u8 = 58;
+    /// MESSAGE: the ID of the message it answers. A helper that does not know it skips it: the text quotes it too.
+    pub const QUOTE: u8 = 59;
     /// MESSAGE for a small, fixed Friends group. Never interpreted as ordinary text.
     pub const GROUP: u8 = 60;
     // Tag 61 retired. Unknown fields are skipped on decode, including
     // previously emitted group ingress data. Never reuse it.
+    /// MESSAGE: what it changes about an earlier one (`store/changes.rs`). Only to a peer that set capability bit 22.
+    pub const CHANGE: u8 = 62;
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {

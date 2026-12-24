@@ -9,6 +9,8 @@ use szfriends_core::{store::linked, store::sync_history, sync::vector_covers};
 const SETTLE: Duration = Duration::from_millis(1500);
 /// The host counts these with a connection's few other requests.
 const APART: Duration = Duration::from_secs(4);
+/// Still unread here by then: the person is not at this device, and one whose app was closed for good says so visibly.
+const UNREAD: Duration = Duration::from_secs(20);
 /// A host out of reach for longer: the message is no news any more.
 const KEEP: Duration = Duration::from_secs(60);
 const SCAN: i64 = 500;
@@ -17,7 +19,10 @@ struct Arrived {
     at: Instant,
     seq: i64,
     conversation: String,
+    /// Empty for somebody's request to become friends.
     item: String,
+    /// The devices that were linked with this one since, and so have a request.
+    reached: HashSet<Key>,
 }
 
 #[derive(Default)]
@@ -26,6 +31,10 @@ pub(in crate::service) struct Siblings {
     seen: Option<(i64, u64)>,
     waiting: VecDeque<Arrived>,
     asked: Option<Instant>,
+    /// Asked for once, silently.
+    ringing: VecDeque<Arrived>,
+    /// The newest friend request looked at.
+    requests: Option<f64>,
 }
 
 impl State {
@@ -39,7 +48,12 @@ impl State {
         let mut area = std::mem::take(&mut self.wakes.siblings);
         area.scan(self);
         area.waiting.retain(|a| a.at.elapsed() < KEEP);
+        area.ringing.retain(|a| a.at.elapsed() < KEEP);
+        for arrived in area.ringing.iter_mut().filter(|a| a.item.is_empty()) {
+            arrived.reached.extend(others.iter().filter(|d| self.devices.links.contains_key(*d)));
+        }
         area.ask(self, &others);
+        area.ring(self, &others);
         self.wakes.siblings = area;
     }
 }
@@ -58,6 +72,7 @@ impl Siblings {
         if scanned == version {
             return;
         }
+        self.scan_requests(conn);
         let me = state.devices.engine.device_key().to_vec();
         let found = conn
             .prepare(
@@ -73,7 +88,7 @@ impl Siblings {
                 q.query_map(rusqlite::params![last, me, SCAN], |r| {
                     let body: Option<String> = r.get(3)?;
                     let news = r.get::<_, bool>(4)? && body.as_deref().is_none_or(linked::is_news);
-                    let row = Arrived { at: Instant::now(), seq: r.get(0)?, conversation: r.get(1)?, item: r.get(2)? };
+                    let row = Arrived { at: Instant::now(), seq: r.get(0)?, conversation: r.get(1)?, item: r.get(2)?, reached: HashSet::new() };
                     Ok((news, row))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -94,6 +109,21 @@ impl Siblings {
         }
     }
 
+    /// The host woke the person's phones for a request itself, silently.
+    fn scan_requests(&mut self, conn: &rusqlite::Connection) {
+        let since = *self.requests.get_or_insert_with(unix_now);
+        let found = conn
+            .prepare("SELECT conversation_id,request_at FROM friends WHERE relation=0 AND request_at>?1 LIMIT 20")
+            .and_then(|mut q| {
+                q.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, f64)>>>()
+            });
+        for (conversation, at) in found.unwrap_or_default() {
+            self.requests = Some(at.max(self.requests.unwrap_or(at)));
+            let (item, reached) = (String::new(), HashSet::new());
+            self.ringing.push_back(Arrived { at: Instant::now(), seq: 0, conversation, item, reached });
+        }
+    }
+
     fn ask(&mut self, state: &mut State, others: &[Key]) {
         if !self.waiting.front().is_some_and(|a| a.at.elapsed() >= SETTLE)
             || self.asked.is_some_and(|at| at.elapsed() < APART)
@@ -111,13 +141,11 @@ impl Siblings {
             if read_here(state, &arrived) {
                 continue;
             }
-            let origins =
-                sync_history::origins_of_item(state.store.connection(), &arrived.item, &arrived.conversation)
-                    .unwrap_or_default();
-            asleep.extend(held.iter().filter_map(|(device, vector)| {
-                let has = vector.as_ref().is_some_and(|v| origins.iter().any(|(a, seq)| vector_covers(v, a, *seq)));
-                (!has).then_some(**device)
-            }));
+            let lacking = lacking(state, &arrived, &held);
+            if !lacking.is_empty() && state.mailbox.wake_alert {
+                self.ringing.push_back(arrived);
+            }
+            asleep.extend(lacking);
         }
         if asleep.is_empty() {
             return;
@@ -127,6 +155,52 @@ impl Siblings {
         let request = json!({"type":"mailbox_wake_own","devices":devices});
         online.online.links(move |_, host| host.send_wake(generation, request));
     }
+
+    /// The silent wake brought nothing and nobody read it here: the host shows its "New message" on those devices.
+    fn ring(&mut self, state: &State, others: &[Key]) {
+        let due = |a: &Arrived| a.at.elapsed() >= UNREAD;
+        if !self.ringing.iter().any(due) || self.asked.is_some_and(|at| at.elapsed() < APART) || state.mobile_data_off()
+        {
+            return;
+        }
+        let (Some(generation), Some(online), true) =
+            (state.mailbox.generation, state.online.as_ref(), state.mailbox.wake_alert)
+        else {
+            return;
+        };
+        let held: Vec<_> = others.iter().map(|d| (d, state.devices.engine.vector_held_by(&state.store, d))).collect();
+        let mut asleep: HashSet<Key> = HashSet::new();
+        let (now, later) = std::mem::take(&mut self.ringing).into_iter().partition(due);
+        self.ringing = later;
+        let now: VecDeque<Arrived> = now;
+        for arrived in now {
+            if arrived.item.is_empty() {
+                let person = state.store.person_with_conversation(&arrived.conversation).ok().flatten();
+                if person.is_some_and(|p| p.relation == Relation::IncomingRequest) {
+                    asleep.extend(others.iter().filter(|d| !arrived.reached.contains(*d)));
+                }
+            } else if !read_here(state, &arrived) {
+                asleep.extend(lacking(state, &arrived, &held));
+            }
+        }
+        if asleep.is_empty() {
+            return;
+        }
+        self.asked = Some(Instant::now());
+        let devices: Vec<_> = asleep.iter().take(64).map(hex::encode).collect();
+        let request = json!({"type":"mailbox_wake_own","devices":devices,"alert":1});
+        online.online.links(move |_, host| host.send_wake(generation, request));
+    }
+}
+
+/// The devices that did not say they hold the message.
+fn lacking(state: &State, arrived: &Arrived, held: &[(&Key, Option<szfriends_core::store::sync_log::Vector>)]) -> Vec<Key> {
+    let origins = sync_history::origins_of_item(state.store.connection(), &arrived.item, &arrived.conversation)
+        .unwrap_or_default();
+    held.iter()
+        .filter(|(_, v)| !v.as_ref().is_some_and(|v| origins.iter().any(|(a, seq)| vector_covers(v, a, *seq))))
+        .map(|(device, _)| **device)
+        .collect()
 }
 
 /// The person read it on this device, has its chat in front of them, or muted it.
@@ -134,6 +208,10 @@ fn read_here(state: &State, arrived: &Arrived) -> bool {
     let conn = state.store.connection();
     if let Some(settled) = crate::service::plugins::chats::is_settled(state, arrived.seq) {
         return settled;
+    }
+    let person = state.store.person_with_conversation(&arrived.conversation).ok().flatten();
+    if person.is_some_and(|p| crate::service::plugins::chats::person_muted(state, &p)) {
+        return true;
     }
     let unread = conn
         .query_row("SELECT unread_count FROM friends WHERE conversation_id=?1", [&arrived.conversation], |r| {

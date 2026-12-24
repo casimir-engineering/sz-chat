@@ -164,11 +164,40 @@ impl SnapshotBuilder {
         message.insert("assistant_label".into(), json!(assistant));
         message.insert("actions".into(), Value::Array(actions));
         message.insert("accessibility_label".into(), json!(spoken));
+        if let Some((id, text, own)) = item.quote.as_ref().filter(|_| self.audience().has("chats.linked")) {
+            let sender = if *own { String::new() } else { self.title_for_person(person) };
+            message.insert("quote".into(), json!({"item_id": id, "text": text, "sender": sender}));
+        }
         // Only where a mention shows as a link: views match a click on one against `url`.
         if let Some(mentions) = resolved.mentions {
             message.insert("mentions".into(), Value::Array(mentions));
         }
         message
+    }
+
+    /// Reactions and edits, and what the person can still do about their own message.
+    fn add_changes(&self, entry: &mut Map<String, Value>, item: &ItemFacts, person: &PersonFacts) {
+        if !self.audience().has("chats.linked") || item.kind == ItemKind::Event {
+            return;
+        }
+        if item.edited {
+            entry.insert("edited".into(), json!(true));
+        }
+        if !item.reactions.is_empty() {
+            let one = |(emoji, count, mine): &(String, i64, bool)| json!({"emoji": emoji, "count": count, "mine": mine});
+            entry.insert("reactions".into(), item.reactions.iter().map(one).collect());
+        }
+        if !person.changes {
+            return;
+        }
+        if let Some(actions) = entry.get_mut("actions").and_then(Value::as_array_mut) {
+            if item.may_recall() {
+                actions.push(Value::Object(self.action("recall_message", self.linked_recall_label(), "link")));
+            }
+            if item.may_edit() {
+                actions.push(Value::Object(self.action("edit_message", self.linked_edit_label(), "link")));
+            }
+        }
     }
 
     /// The conversation's items: day separators, messages, transfers and the events the catalog has words for, in
@@ -229,6 +258,7 @@ impl SnapshotBuilder {
                     event
                 }
             };
+            self.add_changes(&mut entry, item, person);
             if new_day {
                 result.push(json!({
                     "kind": "day",

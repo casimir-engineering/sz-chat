@@ -3,6 +3,7 @@ package org.telegram.friends
 import android.text.InputType
 import android.view.Gravity
 import android.widget.EditText
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -42,9 +43,10 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     }
     var pending by remember(id, ownerId, ready) { mutableStateOf<PendingAction?>(null) }
     var advancedItem by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
-    var forward by remember(id, ownerId, ready) { mutableStateOf<Forwarded?>(null) }
+    var forward by remember(id, ownerId, ready) { mutableStateOf<List<Forwarded>?>(null) }
     var editing by remember(id, ownerId, ready) { mutableStateOf<JSONObject?>(null) }
-    var deleting by remember(id, ownerId, ready) { mutableStateOf<String?>(null) }
+    var deleting by remember(id, ownerId, ready) { mutableStateOf<Set<String>?>(null) }
+    var picked by remember(id, ownerId, ready) { mutableStateOf(emptySet<String>()) }
     var notice by remember { mutableStateOf<String?>(null) }
     var sent by remember { mutableIntStateOf(0) }
     LaunchedEffect(notice) {
@@ -57,6 +59,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     var error by remember { mutableStateOf<String?>(null) }
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(id, ready, owner, ownerId, anchor) {
         if (ready) owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
@@ -83,10 +86,12 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
     val route = header?.optJSONObject("route")
     val request = data?.optJSONObject("request")
     val composer = data?.optJSONObject("composer")
-    // A chat of a linked app says what can be done in it. The person's own chats can do everything.
+    // The chat says what can be done in it. Writing, files and quotes always work in the person's own chats.
     val linked = isAppRef(id)
-    val features = remember(data, linked) { if (linked) data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() else null }
-    fun can(feature: String) = features == null || feature in features
+    val features = remember(data) { data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() }
+    fun can(feature: String) = feature in features || !linked && feature == "quote"
+    val chosen = remember(picked, data) { data?.entries("items").orEmpty().filter { it.string("item_id") in picked } }
+    BackHandler(picked.isNotEmpty()) { picked = emptySet() }
     fun run(kind: String, fields: JSONObject, failure: String) {
         scope.launch {
             try { FriendsHost.call(kind, fields.put("conversation_id", id)) }
@@ -99,9 +104,11 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
             FriendsHost.call("edit_message", JSONObject().put("conversation_id", id).put("item_id", item.string("item_id")).put("text", text))
         }
     }
-    deleting?.let { item ->
-        DeleteHere({ deleting = null }) {
-            run("delete_message_here", JSONObject().put("item_id", item), "Couldn’t delete this message. Try again.")
+    deleting?.let { items ->
+        DeleteHere(items.size, { deleting = null }) {
+            picked = emptySet()
+            for (item in items) run("delete_message_here", JSONObject().put("item_id", item),
+                if (items.size == 1) "Couldn’t delete this message. Try again." else "Couldn’t delete every message. Try again.")
         }
     }
     pending?.let { operation ->
@@ -138,14 +145,24 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
             }
         }
     }
-    forward?.let { message ->
-        ForwardDialog(id, message, { forward = null }) { name ->
+    forward?.let { messages ->
+        ForwardDialog(id, messages, { forward = null }) { name ->
             forward = null
+            picked = emptySet()
             notice = "Forwarded to $name"
         }
     }
     Column(Modifier.fillMaxSize()) {
-        SearchHeader(search) {
+        if (chosen.isNotEmpty()) Header(chosen.size.toString(), back = { picked = emptySet() }) {
+            val words = chosen.map(::copyText).filter { it.isNotBlank() }
+            val messages = chosen.mapNotNull(::forwarded)
+            if (words.isNotEmpty()) TelegramButton(R.drawable.msg_copy, "Copy") {
+                copyPrivateText(context, "Messages", words.joinToString("\n"))
+                picked = emptySet()
+            }
+            if (messages.size == chosen.size) TelegramButton(R.drawable.msg_forward, "Forward") { forward = messages }
+            if (chosen.all(::canDeleteHere)) TelegramButton(R.drawable.msg_delete, "Delete") { deleting = picked }
+        } else SearchHeader(search) {
             Header(header?.string("title") ?: "Chat",
                 display?.optInt("member_count")?.takeIf { linked && it > 0 && display.optBoolean("group") }?.let(::peopleLabel)
                     ?: data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() },
@@ -175,13 +192,18 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                                 item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
-                                onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id").takeIf { linked }) },
-                                onForward = { forward = it },
+                                onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
+                                onForward = { forward = listOf(it) },
                                 onQuote = { anchor = it },
-                                onReact = if (!linked || !can("react") || data == null) null else { emoji ->
+                                onReact = if (!can("react") || data == null) null else { emoji ->
                                     run("react", JSONObject().put("item_id", item.string("item_id")).put("emoji", emoji), "Couldn’t react. Try again.")
                                 },
-                                onDelete = if (!linked || data == null) null else ({ deleting = item.string("item_id") }),
+                                onDelete = if (data == null || !canDeleteHere(item)) null else ({ deleting = setOf(item.string("item_id")) }),
+                                onSelect = if (data == null) null else ({
+                                    val key = item.string("item_id")
+                                    picked = if (key in picked) picked - key else picked + key
+                                }),
+                                selected = if (chosen.isEmpty()) null else item.string("item_id") in picked,
                                 onAction = { action ->
                                     val command = messageCommand(item, action)
                                     when {
@@ -227,7 +249,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
         else if (composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
             anchor = null
             sent++
-        }, features = features) { error = it }
+        }, features = features.takeIf { linked }) { error = it }
     }
 }
 

@@ -21,6 +21,10 @@ for source in sorted(plugin.glob("*.swift")):
         end = code.index("    completionHandler()", start) + len("    completionHandler()")
         code = code[:start] + """    DispatchQueue.main.async { PrivateNotifications.shared.respond(response, completion: completionHandler) }
 """ + code[end:]
+        # The app shows its own notifications while it is open, never the host's as well.
+        shown = "    completionHandler([.banner, .list, .sound])"
+        assert code.count(shown) == 1
+        code = code.replace(shown, """    completionHandler(PrivateNotifications.isAnnouncement(notification) ? [] : [.banner, .list, .sound])""")
         # Keep notification authorization private. The upstream simulator
         # harness logs both the prompt and the user's decision to the console.
         start = code.index("  @objc public func notifyAsk")

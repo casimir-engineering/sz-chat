@@ -366,7 +366,7 @@ impl SnapshotBuilder {
             ShownRoute::Unreachable => Some(s.text_with("composer.note.unreachable", &[("first", &first)])),
             ShownRoute::None | ShownRoute::Offline => {
                 let key = if s.reaches_online() { "static.queued_note.online" } else { "static.queued_note" };
-                Some(s.text_with(key, &[("first", &named), ("apps", &s.text("apps.with_friends"))]))
+                Some(s.text_with(key, &[("first", &named), ("apps", &s.apps())]))
             }
         }
     }

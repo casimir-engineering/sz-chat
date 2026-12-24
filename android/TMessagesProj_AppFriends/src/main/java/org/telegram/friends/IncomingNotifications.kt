@@ -77,11 +77,6 @@ internal object IncomingNotifications {
         }
     }
 
-    // Older releases defaulted to listening without writing a preference. Only
-    // a previously started listener or call created the status channel.
-    fun previouslyStarted(context: Context): Boolean =
-        manager(context).getNotificationChannel(SERVICE_CHANNEL) != null
-
     fun canNotify(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -196,13 +191,13 @@ internal object IncomingNotifications {
 
     /** Android ended the app in the background, or would not let it start: nothing arrives until it is opened. */
     @SuppressLint("MissingPermission")
-    fun stopped(context: Context, calls: Boolean) {
+    fun stopped(context: Context) {
         ensureChannels(context)
         if (!canNotify(context)) return
         manager(context).notify(STOPPED_ID, NotificationCompat.Builder(context, MISSED_CHANNEL)
             .setSmallIcon(R.drawable.msg_calls)
-            .setContentTitle(if (calls) "You may miss calls" else "You may miss messages")
-            .setContentText("SZ Chat stopped. Open it to receive ${if (calls) "calls" else "messages"} again.")
+            .setContentTitle("You may miss messages")
+            .setContentText("SZ Chat stopped. Open it to receive messages and calls again.")
             .setContentIntent(openInbox(context))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
@@ -226,16 +221,15 @@ internal object IncomingNotifications {
             .setShowWhen(false)
     }
 
-    fun ongoing(context: Context, connecting: Boolean = false, calls: Boolean = true,
-                messages: Boolean = false): Notification = status(context, LISTENER_CHANNEL)
+    fun ongoing(context: Context, connecting: Boolean = false, calls: Boolean = true): Notification = status(context, LISTENER_CHANNEL)
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setContentTitle(when {
-            connecting -> "Connecting…"
-            calls && messages -> "Listening for messages and calls"
-            messages -> "Listening for messages"
-            else -> "Listening for calls"
+        .setContentTitle(if (connecting) "Connecting…" else "SZ Chat is running")
+        .setContentText(when {
+            connecting -> null
+            calls -> "So messages and calls reach you."
+            else -> "So messages reach you."
         })
         .setContentIntent(openInbox(context))
         .setVisibility(NotificationCompat.VISIBILITY_SECRET)

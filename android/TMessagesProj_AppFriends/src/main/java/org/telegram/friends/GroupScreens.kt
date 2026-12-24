@@ -252,6 +252,6 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },
         dismissButton = { TextButton(onClick = { decline = false }) { Text("Cancel") } })
     forward?.let { message ->
-        ForwardDialog(groupKey(id), message, { forward = null }) { forward = null }
+        ForwardDialog(groupKey(id), listOf(message), { forward = null }) { forward = null }
     }
 }

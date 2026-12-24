@@ -21,10 +21,11 @@ use szfriends_core::wire::{tag, CloseReason, Frame, FrameType, Pattern};
 use super::inbound::clean_name;
 use super::Purpose;
 use crate::log;
+use crate::service::devices::JOIN_CODE_WINDOW;
 use crate::service::{hex, State};
 
-/// How long a code's dial to one device is not repeated.
-const CODE_ATTEMPT_SECONDS: f64 = 60.0;
+/// When a device that a code did not reach is dialled again.
+const CODE_REDIAL_SECONDS: f64 = 5.0;
 
 /// The welcome's profile part: tag-length-value fields as sync's bodies encode them.
 const WELCOME_PROFILE_FRAME: u8 = 1;
@@ -36,6 +37,9 @@ const WELCOME_CLOCK: u8 = 4;
 pub(crate) fn join_frame(message: Vec<u8>) -> Frame {
     Frame::new(FrameType::Join).with(tag::JOIN, message)
 }
+
+/// A request that nobody answered for this long may have gone to a wrong ID.
+const JOIN_QUIET: f64 = 60.0;
 
 impl State {
     /// One JOIN message on a leg: a nearby NN session, or a pipe through the host (`join_online.rs`).
@@ -83,7 +87,7 @@ impl State {
     }
 
     /// Like Add by ID: every device we cannot recognise, hidden or public, gets an NN session; the request once per
-    /// presence window, each code once.
+    /// presence window, each code once, and again where it did not arrive.
     pub(crate) fn offer_join_nearby(&mut self) {
         let phase = self.devices.phase;
         let Some(joiner) = &self.devices.joiner else { return };
@@ -105,10 +109,13 @@ impl State {
             } else {
                 format!("join|{request}|{}|{}", sighting.endpoint, window(now))
             };
-            if self.nearby.attempts.contains_key(&key) {
+            if let Some(until) = self.nearby.attempts.get(&key).copied().filter(|until| !code || *until > now) {
+                if code {
+                    self.schedule_reconsider_after(until - now);
+                }
                 continue;
             }
-            self.nearby.attempts.insert(key.clone(), if code { now + CODE_ATTEMPT_SECONDS } else { window_end(now) });
+            self.nearby.attempts.insert(key.clone(), if code { now + JOIN_CODE_WINDOW } else { window_end(now) });
             let options = HandshakeOptions::new(Pattern::NN, sighting.route);
             let mut plan = self.plan(&sighting, Purpose::Join, options);
             plan.attempt_key = Some(key);
@@ -118,9 +125,10 @@ impl State {
 
     /// The new computer's NN session went live: the request, or a run of the code.
     pub(crate) fn join_leg_live(&mut self, id: u64) {
-        self.close_after(id, BY_ID_SESSION_LIFE_SECONDS);
         let Some(session) = self.sessions.map.get(&id) else { return };
         let key = session.meta.attempt_key.clone().unwrap_or_default();
+        self.close_after(id, if key.starts_with("joincode|") { JOIN_CODE_WINDOW } else { BY_ID_SESSION_LIFE_SECONDS });
+        let Some(session) = self.sessions.map.get(&id) else { return };
         let hash = session.channel.handshake_hash().copied();
         let area = &self.devices;
         let code_leg = format!("joincode|{}|", area.generation);
@@ -154,6 +162,7 @@ impl State {
         }
         let initiator = session.channel.is_initiator();
         let Some(message) = frame.get(tag::JOIN).map(<[u8]>::to_vec) else {
+            self.devices.attempts.remove(&id); // it has the code, and nothing to say to it
             self.close(id, CloseReason::Normal);
             return true;
         };
@@ -211,6 +220,10 @@ impl State {
                     Ok(approval) => {
                         let reply = approval.reply_message.clone();
                         self.devices.approvals.insert(id, approval);
+                        // It holds the approval's code, so it may take as long as the new computer waits.
+                        if let Some(session) = self.sessions.map.get_mut(&id) {
+                            session.meta.close_at = Some(now + JOIN_CODE_WINDOW);
+                        }
                         self.join_send(id, reply);
                         return;
                     }
@@ -304,6 +317,7 @@ impl State {
         };
         let step = attempt.receive(message);
         if let Step::Send(reply) = step {
+            self.join_code_once(id);
             self.join_send(id, reply);
             return;
         }
@@ -387,9 +401,32 @@ impl State {
         }
     }
 
+    /// The dial of a code ended before the device had it: soon again, for as long as the code waits.
+    pub(crate) fn join_code_unsent(&mut self, key: &str) {
+        if key.starts_with(&format!("joincode|{}|", self.devices.generation)) {
+            self.nearby.attempts.insert(key.to_owned(), unix_now() + CODE_REDIAL_SECONDS);
+            self.schedule_reconsider();
+        }
+    }
+
+    /// Whether the device `id` reaches may get this code a second time; asked once. The approving device counts every
+    /// run it begins and allows three, so a code goes at most twice, and never again once it was answered.
+    fn join_code_once(&mut self, id: u64) -> Option<String> {
+        let key = self.sessions.map.get(&id)?.meta.attempt_key.clone()?;
+        self.nearby.attempts.insert(format!("joinagain|{key}"), unix_now() + 3600.0).is_none().then_some(key)
+    }
+
     /// A session ended: an approval nobody confirmed was spent, a run of the code is over.
     pub(crate) fn join_session_closed(&mut self, id: u64) {
-        self.devices.attempts.remove(&id);
+        if self.devices.attempts.remove(&id).is_some() {
+            if let Some(key) = self.join_code_once(id) {
+                self.join_code_unsent(&key);
+            }
+        } else if let Some(meta) = self.sessions.map.get(&id).map(|s| &s.meta).filter(|m| !m.live) {
+            if let (Purpose::Join, Some(key)) = (&meta.purpose, meta.attempt_key.clone()) {
+                self.join_code_unsent(&key);
+            }
+        }
         if let Some(mut approval) = self.devices.approvals.remove(&id) {
             self.devices.approver.abandon(&mut approval, unix_now());
             self.changed();
@@ -405,6 +442,11 @@ impl State {
                 self.end_join_legs();
                 self.changed();
             }
+        }
+        let unanswered = self.devices.phase == JoiningState::Waiting && now - self.devices.joining_since >= JOIN_QUIET;
+        if unanswered && !self.devices.joining_quiet {
+            self.devices.joining_quiet = true;
+            self.changed();
         }
         if self.devices.refresh_at.is_some_and(|at| at <= now) {
             self.devices.refresh_at = None;

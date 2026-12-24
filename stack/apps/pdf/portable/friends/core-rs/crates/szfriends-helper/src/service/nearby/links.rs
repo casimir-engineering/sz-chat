@@ -56,6 +56,8 @@ pub struct LinkMeta {
     pub adopted: bool,
     /// A pending group event requires an IK friend session instead of the XX introduction.
     pub group_upgrade: bool,
+    /// It is written down that this device takes reactions, edits and taking back.
+    pub changes_noted: bool,
     pub superseded: bool,
     pub creates_friendship: bool,
     pub code_started: bool,

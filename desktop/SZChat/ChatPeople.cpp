@@ -78,43 +78,22 @@ void ChatWindow::State::showProfile() {
 	naming->addWidget(save);
 	connect(name, &QLineEdit::returnPressed, save, &QPushButton::click);
 	info->addLayout(naming);
-	info->addSpacing(st::inset);
-	info->addWidget(label(tr("Add a friend"), u"section"_q));
-	const auto adding = new QHBoxLayout();
-	friendsId = new QLineEdit();
-	friendsId->setAccessibleName(tr("Friends ID"));
-	friendsId->setObjectName(u"friendsId"_q);
-	friendsId->setPlaceholderText(tr("Friends ID"));
-	friendsId->setMaxLength(120);
-	adding->addWidget(friendsId, 1);
-	const auto invite = control(u"add_by_id"_q, tr("Send request"), [this] {
-		const auto value = friendsId->text().trimmed();
-		if (value.isEmpty() || busy.contains(u"add_by_id"_q)) return;
-		busy.insert(u"add_by_id"_q);
-		send(u"add_by_id"_q, {{ u"friends_id"_q, value }},
-			[=, this](bool ok, QJsonObject result) {
-				busy.remove(u"add_by_id"_q);
-				if (!ok) return;
-				if (friendsId->text().trimmed() == value) friendsId->clear();
-				const auto message = str(result, "message");
-				notify(message.isEmpty() ? tr("Request sent") : message);
-			});
-	}, true);
-	connect(friendsId, &QLineEdit::returnPressed, invite, &QPushButton::click);
-	adding->addWidget(invite);
-	info->addLayout(adding);
 	const auto links = new QHBoxLayout();
-	links->addWidget(control(u"findPeople"_q, tr("Find people nearby"),
-		[this] { changeTab(1); }));
+	links->addWidget(control(u"profileAdd"_q, tr("Add friends"), [this] { addFriends(); }));
+	links->addWidget(control(u"devices"_q, tr("Devices"), [this] { devicesPage(); }));
 	meshButton = control(u"meshSettings"_q, tr("Settings"), [this] { meshSettings(); });
 	meshButton->hide();
 	links->addWidget(meshButton);
 	info->addLayout(links);
-	column->addWidget(card, 0, Qt::AlignHCenter);
+	const auto across = new QHBoxLayout();
+	across->addStretch(1);
+	across->addWidget(card, 100);
+	across->addStretch(1);
+	column->addLayout(across);
 	column->addStretch();
 }
 
-void ChatWindow::State::profile(bool adding) {
+void ChatWindow::State::profile() {
 	if (!online) return;
 	if (profileToken.isEmpty()) {
 		closeConversation();
@@ -126,8 +105,7 @@ void ChatWindow::State::profile(bool adding) {
 		profileToken = host->subscribe(u"profile"_q);
 		reveal(profilePage);
 	}
-	if (adding) friendsId->setFocus(Qt::OtherFocusReason);
-	else name->setFocus(Qt::OtherFocusReason);
+	name->setFocus(Qt::OtherFocusReason);
 }
 
 namespace {

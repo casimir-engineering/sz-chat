@@ -138,7 +138,7 @@ and QR samples. It uses temporary files and leaves the camera closed.
 
 - Open Settings → Appearance. Day and Night override the system setting. Sunset uses the SZ Launcher sky model and city list, with a time-zone default and manual city picker. Sunset changes the wallpaper through dawn and dusk. Its light and dark threshold matches the launcher. It never reads launcher preferences or requests location. The toolbar toggle chooses Day or Night directly.
 - Adjust message text size, bubble corners and wallpaper pattern in the same screen. The sample uses the active wallpaper and bubble settings. The app retains Telegram easing, spring animations on replies and animated message placement.
-- Tap and hold a chat to pin, archive, mark unread locally or discard a draft. Tap and hold a message to reply or forward. Swipe a bubble left to quote it. Quotes are plain text inside the encrypted message. The receiver cannot prove the quoted author or content. Forwarding requires an explicit destination and confirmation.
+- Tap and hold a chat to pin, archive, mark unread locally or discard a draft. Tap and hold a message to reply, forward, copy or delete it on this phone, or choose **Select** to copy, forward or delete several. **Mute** a chat there or in its contact info, for all your devices. Swipe a bubble left to quote it. Quotes are plain text inside the encrypted message. The receiver cannot prove the quoted author or content. Forwarding requires an explicit destination and confirmation.
 - The microphone records an AAC voice attachment after a permission prompt. Stop, preview, attach and send separately. A recording stops if the app loses focus. Attachments stay in app-private storage. Physical microphone capture has not been tested.
 - The local draft index, retry tokens, pins and archive use an Android Keystore AES-GCM key. Staging copies of attachments and the underlying Friends database use private app storage. Account ID changes isolate old drafts. Up to three read-only previews are subscribed while foregrounded, with a bounded, memory-only cache. Preloading does not open chats or mark messages read. Opening Nearby can prompt for discovery access.
 
@@ -204,15 +204,15 @@ path may take time to connect. The call cannot use a relay. Answering requires
 a separate action and microphone permission. The microphone starts only after
 the app resumes with permission and both parties accept the call.
 
-**Background calls** is on by default. Open SZ Chat once and allow
-notifications. While SZ Chat is open there is no idle service notification.
-Away from the app, Android requires a status for the direct listener. To hide
+Messages, files, friend requests and calls arrive while SZ Chat is closed, after a restart of the phone and after an
+update. There is no switch for it. With Android's notifications off for SZ Chat, messages still arrive but nothing is
+shown, and calls are not taken. While SZ Chat is open there is no idle service notification.
+Away from the app, Android requires the notification **SZ Chat is running**. To hide
 it, open **Settings → Notifications and sounds → Connection status** and
 turn off only that channel. Incoming calls and active call controls use
-separate channels. **Connecting…** indicates that the app is reconnecting. Change the ringtone, vibration and importance
+separate channels. Change the ringtone, vibration and importance
 in Android’s **Incoming calls** channel. Android controls volume and Do
-Not Disturb. The separate Friends setting for background file and message
-delivery does not control the call listener.
+Not Disturb.
 
 - When another app is open, answer or decline in the Android notification.
   With full-screen alerts enabled, an incoming call wakes the locked screen.
@@ -224,16 +224,15 @@ delivery does not control the call listener.
 - Android 12 and newer can show the system call style. Older versions and
   devices that reject it use separate Answer and Decline buttons. The active
   call notification has an End call action.
-- Under **Settings → Notifications and sounds → Background calls**, follow any prompt to enable
-  notifications or full-screen calls. **Allow calls in deep sleep** is
-  optional and opens Android’s battery permission dialog. It can increase
-  battery use, and is offered only on phones without Google Play services.
+- Under **Settings → Notifications and sounds**, follow any prompt to enable
+  notifications or full-screen calls. **Get messages while the phone sleeps** is
+  optional and opens Android’s battery permission dialog. It is offered, once above the chats and
+  then only here, where Google's push does not work and Android restricts the app's battery use.
 - From build 36, a call reaches a phone with Google Play services even while it
   sleeps or after Android has stopped the app. The Friends host sends an encrypted
   hint through Google's push service. The hint carries no name, message or audio.
   Google can see that a push was sent and when. The app then connects directly to
-  the caller, as before. Messages use the same path once **Stay reachable in the
-  background** is on. The app includes no Google or Firebase library. Its
+  the caller, as before. Messages use the same path. The app includes no Google or Firebase library. Its
   registration follows the approach of the UnifiedPush project's embedded FCM
   distributor.
 - From build 37, a call also looks for the other phone on the local network, on
@@ -242,7 +241,7 @@ delivery does not control the call listener.
   recognise the phone; it does not become visible to other people.
 - Without Google Play services, calling needs the live connection, which Android can suspend during
   [Doze](https://developer.android.com/training/monitoring-device-state/doze-standby).
-- After a phone restart or update, SZ Chat tries to restore previously enabled listeners once the phone is unlocked. Reopen the app after **Force stop** in Android settings, which also blocks pushes, or if Android prevents automatic startup. Network
+- After a phone restart or update, SZ Chat starts receiving again by itself once the phone is unlocked. Reopen the app after **Force stop** in Android settings, which also blocks pushes, or if Android prevents automatic startup. Network
   loss, manufacturer power restrictions or a stopped listener can prevent
   ringing. The listener never restores microphone consent after process death.
 

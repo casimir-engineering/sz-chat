@@ -53,6 +53,7 @@ pub fn audience() -> Audience {
         time_zone: TimeZone::fixed(8 * 3600),
         helper_capabilities: set(&["received.folder"]),
         home_app: None,
+        one_app: false,
     }
 }
 

@@ -33,14 +33,22 @@ for swift in Path("Sources").glob("*.swift"):
         assert "view.dataDetectorTypes = []" in code and "view.textDragInteraction?.isEnabled = false" in code
         for api in ("URLSession", "UIApplication", "FileManager", "UserDefaults", "print("):
             assert api not in code, api
-    for api in ("ShareLink(", "UIActivityViewController(", "UIPasteboard.", "UIApplication.shared.open("):
+    if swift.name == "MessageMenu.swift":
+        # Copy in a message's menu: the picture, or the words. Nothing reads the clipboard.
+        for write in ("UIPasteboard.general.image = image", "UIPasteboard.general.string = messages.map("):
+            assert code.count(write) == 1
+            code = code.replace(write, "")
+    # Sharing is only by the Share button of a photo or file.
+    if swift.name not in ("Media.swift", "MessageMenu.swift"):
+        assert "ShareLink(" not in code, swift
+    for api in ("UIActivityViewController(", "UIPasteboard.", "UIApplication.shared.open("):
         assert api not in code, (swift, api)
 client = Path("Sources/Friends.swift").read_text()
 for capability in ("files.private", "notifications.focus", "notifications.ask", "szchat.notifications"):
     assert f'"{capability}"' in client
 assert 'core.sceneChanged(active: phase == .active)' in Path("Sources/Messenger.swift").read_text()
 assert 'let next = sceneActive ? selected : nil' in client
-assert 'call("set_focus", ["conversation_id": NSNull()])' in client
+assert 'call("set_focus", ["conversation_id": NSNull()]' in client
 assert 'options: [.authenticationRequired, .foreground]' in source
 assert info["CFBundleDisplayName"] == "SZ Chat"
 assert not any(k.startswith("NSLocation") for k in info)

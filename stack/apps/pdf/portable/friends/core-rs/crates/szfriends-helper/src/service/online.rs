@@ -383,7 +383,14 @@ impl IdRetries {
         Some(number)
     }
 
-    fn complete(&mut self, number: u64, received: bool, now: Instant) {
+    /// Asked for again by the person: the wait is over.
+    fn hurry(&mut self, token: &[u8; 16], now: Instant) {
+        if let Some(IdProgress::Waiting { until, .. }) = self.requests.get_mut(token) {
+            *until = now;
+        }
+    }
+
+    fn complete(&mut self, number: u64, received: bool, lost: bool, now: Instant) {
         let Some(progress) = self.requests.values_mut().find(|progress| {
             matches!(progress, IdProgress::InFlight { number: active, .. } if *active == number)
         }) else {
@@ -392,6 +399,10 @@ impl IdRetries {
         let IdProgress::InFlight { misses, .. } = *progress else { return };
         *progress = if received {
             IdProgress::Received
+        } else if lost {
+            // It never went: with the connection it goes at once, and the budget is untouched.
+            self.opens.pop_back();
+            IdProgress::Waiting { until: now, misses }
         } else {
             let seconds = [30, 90, 300, 900, 3600][misses.min(4)];
             IdProgress::Waiting { until: now + Duration::from_secs(seconds), misses: misses + 1 }
@@ -410,13 +421,13 @@ mod id_retry_tests {
         let mut attempts = IdRetries::default();
         let first = attempts.begin(token, now).unwrap();
         assert!(attempts.begin(token, now + Duration::from_secs(45)).is_none());
-        attempts.complete(first, false, now);
+        attempts.complete(first, false, false, now);
         assert!(attempts.begin(token, now + Duration::from_secs(29)).is_none());
         let retry = attempts.begin(token, now + Duration::from_secs(30)).unwrap();
         assert_ne!(first, retry);
-        attempts.complete(first, false, now + Duration::from_secs(30));
+        attempts.complete(first, false, false, now + Duration::from_secs(30));
         assert!(attempts.begin(token, now + Duration::from_secs(120)).is_none());
-        attempts.complete(retry, true, now + Duration::from_secs(31));
+        attempts.complete(retry, true, false, now + Duration::from_secs(31));
         assert!(attempts.begin(token, now + Duration::from_secs(7200)).is_none());
     }
 
@@ -426,7 +437,7 @@ mod id_retry_tests {
         let mut attempts = IdRetries::default();
         for id in 0..OPENS_PER_HOUR as u8 {
             let number = attempts.begin([id; 16], now).unwrap();
-            attempts.complete(number, false, now);
+            attempts.complete(number, false, false, now);
         }
         attempts.retain(|_| false);
         assert!(attempts.requests.is_empty());
@@ -511,6 +522,9 @@ impl State {
 
     /// Add by ID online: our pending request `token` to whoever holds its Friends ID, signed over that NN session.
     pub(crate) fn request_by_id_online(&mut self, token: &[u8; 16]) {
+        if let Some(online) = self.online.as_mut() {
+            online.id_requests.hurry(token, Instant::now());
+        }
         self.offer_id_requests(Some(token));
     }
 
@@ -588,6 +602,8 @@ impl State {
                     online.available = available;
                 }
                 if available {
+                    self.devices.request_online_at = 0.0;
+                    self.offer_join_online();
                     self.reach_online();
                 }
             }
@@ -601,6 +617,10 @@ impl State {
             #[cfg(not(feature = "quic"))]
             OnlineEvent::QuicStream { stream, .. } => match stream {},
             OnlineEvent::Reserved(id, attestation) => self.friends_id_reserved(&id, attestation),
+            OnlineEvent::ReservationWaits => {
+                self.devices.id_waits = true;
+                self.changed();
+            }
             OnlineEvent::DirectTry { friend, trying, direct } => self.routes_direct_try(friend, trying, direct),
             OnlineEvent::PreJoinReleased(released) => self.pre_join_released(released),
             OnlineEvent::HostList(list) => {
@@ -633,9 +653,13 @@ impl State {
                     self.received_request_by_id(&frame, &handshake_hash);
                 }
             }
-            OnlineEvent::ById(IdEvent::Sent { request, received }) => {
+            OnlineEvent::ById(IdEvent::Sent { request, received, lost }) => {
                 if let Some(online) = self.online.as_mut() {
-                    online.id_requests.complete(request, received, Instant::now());
+                    online.id_requests.complete(request, received, lost, Instant::now());
+                }
+                if lost {
+                    log!("online: an Add by ID request waits for the host connection");
+                    return;
                 }
                 log!("online: an Add by ID request {}", if received { "reached its holder" } else { "found nobody" });
             }

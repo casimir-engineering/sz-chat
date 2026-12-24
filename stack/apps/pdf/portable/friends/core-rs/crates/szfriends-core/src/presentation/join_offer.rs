@@ -25,6 +25,7 @@ impl SnapshotBuilder {
     pub(crate) fn device_system_label(&self, system: &str) -> String {
         match phone_system_key(system) {
             Some(key) => self.strings.text(key),
+            None if system == "macos" => "macOS".to_owned(),
             None => system.to_owned(),
         }
     }

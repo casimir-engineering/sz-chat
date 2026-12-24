@@ -2,6 +2,8 @@
 //! received, and the acknowledgements both ways.
 
 use super::*;
+use szfriends_core::store::changes::Change;
+use szfriends_core::store::{linked, quotes};
 
 impl State {
     pub fn deliver_pending(&mut self, id: u64) {
@@ -31,6 +33,7 @@ impl State {
                 !(is_request_answer(e) && answer_kind(e) == "accept")
             });
         }
+        self.note_changes(id);
         let mut needs_group_link = false;
         let mut groups_sent = 0;
         for entry in pending {
@@ -44,7 +47,7 @@ impl State {
             if target != Some(id) {
                 continue;
             }
-            let message = matches!(entry.kind, OutboxKind::Message | OutboxKind::Group);
+            let message = matches!(entry.kind, OutboxKind::Message | OutboxKind::Group | OutboxKind::Change);
             let small = message || entry.kind == OutboxKind::Offer;
             let path = if message {
                 let Some(path) = self.message_path(id, entry.kind == OutboxKind::Group, &[]) else {
@@ -112,10 +115,13 @@ impl State {
                 }
                 let wire = unhex(&item.item_id)?;
                 let millis = (item.sent_at * 1000.0).max(0.0) as u64;
-                let frame = Frame::new(FrameType::Message)
+                let mut frame = Frame::new(FrameType::Message)
                     .with(tag::ID, wire)
                     .with(tag::SENT_AT, millis.to_be_bytes())
                     .with(tag::TEXT, item.body.unwrap_or_default().into_bytes());
+                if let Some(quoted) = quotes::of(self.store.connection(), &item.item_id).and_then(|q| unhex(&q)) {
+                    frame = frame.with(tag::QUOTE, quoted);
+                }
                 Some((item.item_id, frame))
             }
             OutboxKind::Group => {
@@ -127,6 +133,19 @@ impl State {
                     return None;
                 }
                 Some((entry.item_id.clone()?, frame))
+            }
+            OutboxKind::Change => {
+                // To a device that does not know the field it would be a message like any other.
+                if id != 0 && !self.sessions.map.get(&id)?.channel.changes() {
+                    return None;
+                }
+                let change = self.store.queued_change(entry)?;
+                let frame = Frame::new(FrameType::Message)
+                    .with(tag::ID, entry_wire?)
+                    .with(tag::SENT_AT, (change.at as u64).to_be_bytes())
+                    .with(tag::CHANGE, change.head()?)
+                    .with(tag::TEXT, change.text.into_bytes());
+                Some((entry.entry_id.clone(), frame))
             }
             OutboxKind::Offer => self.offer_frame(entry),
             OutboxKind::Answer => self.answer_frame(id, entry),
@@ -155,6 +174,12 @@ impl State {
             self.receive_group(id, conversation, frame);
             return;
         }
+        if frame.get(tag::CHANGE).is_some() {
+            if self.receive_change(conversation, frame) {
+                self.send_ack(id, &unhex(&wire).unwrap_or_default());
+            }
+            return;
+        }
         let sent_at = frame.integer(tag::SENT_AT).map_or_else(unix_now, |ms| ms as f64 / 1000.0);
         let item = Item {
             item_id: wire.clone(),
@@ -167,10 +192,44 @@ impl State {
             received_at: unix_now(),
             via_assistant: frame.integer(tag::VIA_ASSISTANT) == Some(1),
         };
+        if let Some(quoted) = frame.get(tag::QUOTE) {
+            let _ = quotes::set(self.store.connection(), &wire, &hex::encode(quoted));
+        }
         if let Ok(fresh)=self.store.insert_item(&item) {
             if fresh {self.live_path(id,conversation,&wire);}
             self.send_ack(id, &unhex(&wire).unwrap_or_default());
             self.changed();
+        }
+    }
+
+    /// Whether this device of a friend takes changes, remembered for when it sleeps.
+    fn note_changes(&mut self, id: u64) {
+        let Some(session) = self.sessions.map.get_mut(&id) else { return };
+        if session.meta.changes_noted || !session.channel.changes() {
+            return;
+        }
+        session.meta.changes_noted = true;
+        if let Some(device) = session.channel.remote_identity().copied() {
+            if linked::note_changes(self.store.connection(), &device).unwrap_or(false) {
+                self.changed();
+            }
+        }
+    }
+
+    /// A friend's reaction, edit or taking back. False: not kept, so they send it again.
+    pub(in crate::service) fn receive_change(&mut self, conversation: &str, frame: &Frame) -> bool {
+        let head = frame.get(tag::CHANGE).unwrap_or_default();
+        // One this version cannot read is acknowledged: it will never be able to.
+        let Some(change) = Change::read(head, frame.text(tag::TEXT).unwrap_or_default()) else { return true };
+        match self.store.changed_by_friend(conversation, &change) {
+            Ok(news) => {
+                if news {
+                    self.notify_revised(conversation, &change);
+                    self.changed();
+                }
+                true
+            }
+            Err(_) => false,
         }
     }
 

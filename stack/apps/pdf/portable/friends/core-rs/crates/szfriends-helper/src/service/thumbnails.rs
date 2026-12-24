@@ -5,7 +5,7 @@
 //! two at a time off the service's thread; the codecs, limits and files are the core's
 //! (`szfriends_core::transfer::thumbnail`).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -34,6 +34,8 @@ pub(crate) struct ThumbnailArea {
     /// Received files that finished after this, not yet looked at, get our own preview.
     received_since: f64,
     looked_at: HashSet<String>,
+    /// Small JPEGs the app made of the files it is sending now, where nothing here draws one: file to picture.
+    pub(super) supplied: HashMap<PathBuf, PathBuf>,
 }
 
 impl Default for ThumbnailArea {
@@ -43,6 +45,7 @@ impl Default for ThumbnailArea {
             renderers: 0,
             received_since: unix_now(),
             looked_at: HashSet::new(),
+            supplied: HashMap::new(),
         }
     }
 }
@@ -116,6 +119,14 @@ impl State {
             .or_else(|| szfriends_helper_sys::macos::media::type_identifier(&record.file_name));
         #[cfg(not(target_os = "macos"))]
         let uniform_type = record.uniform_type.clone();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let picture = record.source_path.as_ref().and_then(|file| self.thumbnails.supplied.get(file));
+            let made = picture.and_then(|jpeg| super::pictures::small_jpeg(jpeg));
+            let job = Job { transfer_id: transfer_id.to_owned(), path, uniform_type, outgoing: true };
+            return self.thumbnail_drawn(job, made);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.draw_thumbnail(Job { transfer_id: transfer_id.to_owned(), path, uniform_type, outgoing: true });
     }
 

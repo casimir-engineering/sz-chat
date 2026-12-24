@@ -164,6 +164,44 @@ New calls, for linked chats:
 
 A chat whose app is not linked answers `not_found`. A call its chat has no feature for answers `unavailable`.
 
+**Private chats of SZ Chat itself** (from a client that announces `chats.linked`) take these too, with their own `conversation_id`:
+
+- `send_message` with `quote_item_id`. The item then has `quote: {item_id, text, sender}` on both sides and on the person's other devices;
+  `item_id` is null when that message is not here. `text` still holds the ordinary `> quote` form, and a message without the
+  exact quote (from an older app) has only that.
+- `mark_read`, `set_muted` (holds on all devices of the account) and `delete_message_here` (this device only).
+- `muted` and `unread_count` on the list row, `muted` in the conversation view.
+
+**Reactions, edit and take back there** use the same calls and fields as in a linked chat: `react`, `recall_message`, `edit_message`,
+`reactions`, `edited: true`, the actions `recall_message` and `edit_message` on own messages, and an `event` in place of a message that was taken back.
+
+- The conversation view has `features: ["react", "recall", "edit"]` only while every device of the other person takes them. Otherwise there is no
+  `features`, the actions are missing and the calls answer `unavailable`; what was changed before stays as it is. The other features of a private chat
+  (`send`, `photo`, `file`, `voice`, `quote`) are never listed: they are always there.
+- Only one's own messages and delivered files can be taken back, and only one's own words edited; anything else answers `not_allowed`, or `stale` when it is too late or too early.
+- A change keeps the message's place and time, the unread count and the notifications as they are. A notification that shows a message taken back goes away.
+- Everything reaches all devices of both people, also those that sleep now. A file saved outside SZ Chat stays where it was saved.
+- Between helpers a change is a MESSAGE with the field CHANGE (62): what it is (1 reaction, 2 edit, 3 take back), the message's ID (16 bytes) and the time in
+  milliseconds (8 bytes); TEXT holds the emoji (empty: none) or the new words. The newest time wins, and a message taken back stays so. It goes only to a
+  device that set capability bit 22, because an older one would show it as a message.
+
+SZ Chat's own groups take none of these yet.
+
+**Previews from a phone**: each entry of `files` and `attachments` may have `preview`, the absolute path of a baseline JPEG (not progressive) made by the app, at most
+512 pixels a side and 512 KiB. The other side sees it before the file arrives. One that does not fit is left out; the file goes all the same.
+
+**Own files**: a file sent from this device has its path in `file.path` too, in private and linked chats, for as long as that file is still there as it was sent
+(same size, same modification time). Moved, deleted or changed: `path` is null, and the preview remains. A Mac sends the person's own file, so nothing is to be done there. A phone app
+that sends a copy keeps that copy:
+
+- Put it at `Outgoing/<a folder of its own>/<name>` in the helper's home, finish writing it before `send_files` or `send_message`, and then neither change, move nor delete it. A copy in a
+  cache or temporary folder is shown only until it is cleaned away.
+- After an app update the home may lie elsewhere; copies under `Outgoing/` are found again there. `path` always names the current place: do not store it.
+- The helper deletes such a copy, and its folder, when the message is taken back or its chat is deleted. It touches nothing outside `Outgoing/`.
+
+**Your ID**: in the `profile` view `id.state` is `waiting` with an `id.note` to show while the relay has not given this new ID yet; it becomes `reserved` by itself.
+**Joining**: after a minute without an answer the `join` view (`state: "waiting"`) has `hint`, a line to show below `message`.
+
 **List row**: the ordinary fields (`conversation_id`, `title`, `subtitle`, `time_label`, `timestamp_ms`, `avatar`, `unread`,
 `blocked: false`, `waiting: null`, `accessibility_label`, `drop_label` where files can be sent), and `unread_count`, `muted`,
 `mentioned`, `group`, `can_send` (offer it as a target for forwarding), `app: {id, name, source, icon}`. `icon` is a picture's
@@ -172,7 +210,7 @@ path or null. The newest 300 chats are listed, and older ones that are unread or
 **Conversation view**: the ordinary fields (`conversation_id`, `header`, `items`, `composer`, `has_earlier`, `has_later`,
 `highlight_item_id`, `request: null`), and `group`, `member_count`, `muted`, `app` as on the row, and `features`: any of
 `send`, `photo`, `file`, `voice` (each can be sent), `quote`, `members`, `mention`, `react`, `recall`, `edit`. Show the ordinary control for
-a feature in the list, and nothing for one that is not. Ordinary chats have no `features`: all is as today.
+a feature in the list, and nothing for one that is not. In SZ Chat's own private chats, `features` only ever holds `react`, `recall` and `edit`; its groups have none.
 `composer.visible` is false where one can't write.
 
 **Items**: the ordinary `day`, `event`, `message` and `transfer`. "Mei added Leo" and a recalled message are `event`. In addition:
@@ -200,6 +238,7 @@ between the devices of one account, chat by chat. Pins, drafts and folders are k
   greeting, may be empty), `actions`, `footnote`, `error`, no comparison code. `composer.visible` is false.
 - `accept_request {conversation_id}`, `decline_request {conversation_id}`, as offered in `actions`; there is no decline where the app has none. While the
   app is being asked, `actions` is empty and `busy` is true. If it fails, `error` says so and the actions are back.
+  When the app may have done it but could not tell, `error` says to check there first. The list row has the same text as `subtitle`. Show both as they are.
 - Once accepted, the row goes on all devices of the account and the open view gets `open_conversation_id`: the chat to open.
 - Notification: `kind: "request"`, `conversation_id` and `thread` the request's id, the person's name as title; the body names the app.
 
@@ -252,6 +291,7 @@ Previews and pictures are asked for only when they come on screen, originals whe
   - `action: "react"` with `emoji`, `on`; `"recall"`; `"edit"` with `text`; `"read"`: they mean the message `event_id`, or `target_reply_id` for one sent from
     here whose event the app does not know yet.
   - `action: "accept"` or `"decline"`: `event_id` is the request, `thread_id` is `requests`. Result `sent` or `failed`, and the `request` again with its new state.
+    `submitted`: done, but the outcome could not be seen. The person is told to check in the app before trying again; a later `request` with its state clears that.
   - `action: "fetch"` with `media_id`, `part: "original"|"preview"`. For a picture `part` is `original` and `event_id` is empty.
 - Up to 256 rows. Results as before, with the row's `event_id`, which may be empty: they are matched by `reply_id`. An edited or recalled own message changes
   in the app with its next event (`from_me`, `reply_id`, `update`, `edited` or `recalled`). `media.size` 0 means unknown. `gone` for a fetch whose file no longer exists. A `read` or `fetch` that is done needs no other result than `sent`.

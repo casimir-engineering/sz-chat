@@ -58,7 +58,7 @@ impl SnapshotBuilder {
                     item["direction"] == "out" && (message || file)
                 })
             });
-            let note = waiting.then(|| others("you.composer.note.waiting", &[("apps", &s.text("apps.with_friends"))]));
+            let note = waiting.then(|| others("you.composer.note.waiting", &[("apps", &s.apps())]));
             composer.insert("note".into(), json!(note));
         }
         if facts.removed {
@@ -137,7 +137,7 @@ impl SnapshotBuilder {
             Some(file) => file.device_name.clone(),
             None => you_key("you.transfer.status.delivered").1,
         };
-        let apps = s.text("apps.with_friends");
+        let apps = s.apps();
         let fraction = match file {
             Some(file) => file.fraction,
             None => facts.you_copying.get(&transfer_id).copied().unwrap_or(0.0),

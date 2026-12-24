@@ -77,13 +77,13 @@ void ChatWindow::State::setupChannels() {
 // New feedback is only fetched while the window is open.
 void ChatWindow::State::watchChannels() {
 	const auto watched = online && feedback.supported && w->isVisible() && !w->isMinimized();
-	if (watched == channel.watched) return;
+	if (watched == channel.watched || !obj(inbox, "removed").isEmpty()) return;
 	channel.watched = watched;
 	if (online && feedback.supported) send(u"channels_watch"_q, {{ u"on"_q, watched }});
 }
 
 void ChatWindow::State::refreshChannels() {
-	if (!online || !feedback.supported) return;
+	if (!online || !feedback.supported || !obj(inbox, "removed").isEmpty()) return;
 	send(u"channels"_q, {}, [this](bool ok, QJsonObject result) {
 		if (!ok) return;
 		const auto next = result[u"channels"].toArray();
@@ -137,7 +137,7 @@ void ChatWindow::State::addChannel(const QString &link, const QString &name) {
 	if (!confirm(tr("Read %1?").arg(name), tr("It will appear in your chat list."), tr("Read"))) return;
 	send(u"channel_add"_q, {{ u"link"_q, link }}, [=, this](bool ok, QJsonObject) {
 		if (!ok) return;
-		if (tab) changeTab(0);
+		search->clear();
 		chooseFolder();
 		channel.refresh.start(0);
 	});
@@ -248,8 +248,7 @@ void ChatWindow::State::showChannel(const QJsonArray &items, bool more) {
 			actions->addWidget(control(u"answerFeedback"_q,
 				(chat.isEmpty() ? tr("Add %1 to answer") : tr("Message %1")).arg(name), [=, this] {
 				if (!chat.isEmpty()) return open(chat, false, contact(chat));
-				profile(true);
-				friendsId->setText(id);
+				addFriends(id);
 			}));
 		}
 		actions->addStretch();

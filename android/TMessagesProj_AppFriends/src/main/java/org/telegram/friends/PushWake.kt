@@ -11,6 +11,9 @@ import android.os.PowerManager
 import android.os.UserManager
 import android.util.Base64
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
@@ -150,12 +153,11 @@ private class Registration(private val prefs: SharedPreferences) {
         return true
     }
 
-    fun clear() = prefs.edit(commit = true) { clear() }
 }
 
 // Main thread only, like BackgroundCalls.
 internal object PushWake {
-    private data class Wanted(val account: String, val calls: Boolean, val messages: Boolean)
+    private data class Wanted(val account: String, val calls: Boolean)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wanted: Wanted? = null
@@ -175,11 +177,15 @@ internal object PushWake {
     /** A call reaches this phone even when Android has stopped the app. */
     fun active(context: Context) = supported(context) && registration(context).run { known && token != null }
 
+    /** Known not to work here: no Google Play services, or they gave this phone no address. */
+    var missing by mutableStateOf(false)
+        private set
+
     /** [account] null: nothing is known yet, so nothing changes. */
     fun update(context: Context, account: String?) {
-        if (account == null || !supported(context)) return
-        val calls = backgroundCallsEnabled(context) && IncomingNotifications.canNotify(context)
-        val next = Wanted(account, calls, backgroundMessagesEnabled(context))
+        if (account == null) return
+        if (!supported(context)) { missing = true; return }
+        val next = Wanted(account, IncomingNotifications.canNotify(context))
         if ((next == wanted && job != null) || CAPABILITY !in FriendsHost.helperCapabilities()) return
         wanted = next
         job?.cancel()
@@ -215,11 +221,6 @@ internal object PushWake {
     private suspend fun synchronize(context: Context, wanted: Wanted): Boolean {
         FriendsHost.ready.first { it }
         val local = registration(context)
-        if (!wanted.calls && !wanted.messages) {
-            if (local.known) FriendsHost.call("push_unregister", JSONObject().put("target", local.target), 10_000)
-            local.clear()
-            return true
-        }
         val hostKey = FriendsHost.call("push_key", timeoutMs = 5_000).optString("key")
         if (hostKey.length !in 80..100) return false
         if (!local.matches(wanted.account, hostKey)) local.create(wanted.account, hostKey)
@@ -227,7 +228,9 @@ internal object PushWake {
         // for the current one each time the app starts and daily.
         val known = local.token
         if (known != null) register(local, wanted)
-        val token = requestToken(context, local) ?: return false
+        val token = requestToken(context, local)
+        missing = token == null && known == null
+        if (token == null) return false
         if (token != known) {
             local.setToken(token)
             register(local, wanted)
@@ -244,7 +247,7 @@ internal object PushWake {
             .put("auth", encode(local.auth))
             .apply {
                 if (wanted.calls) put("voip_token", local.token)
-                if (wanted.messages) put("message_token", local.token)
+                put("message_token", local.token)
             }, 10_000)
         local.known = true
     }
@@ -291,8 +294,7 @@ internal object PushWake {
             null
         } ?: return
         if (!local.first(hint.event)) return
-        if (hint.call && !(backgroundCallsEnabled(context) && IncomingNotifications.canNotify(context))) return
-        if (!hint.call && !backgroundMessagesEnabled(context)) return
+        if (hint.call && !IncomingNotifications.canNotify(context)) return
         // Longer than the caller waits. Released early once the app has what it was woken for.
         val lock = awake(context, if (hint.call) 40_000 else 32_000)
         BackgroundCalls.wake(context)

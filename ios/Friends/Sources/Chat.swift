@@ -196,6 +196,12 @@ struct Chat: View {
             core.call("mark_group_read", ["group_id": group, "through_history_id": through],
                       showResultMessage: false, failure: { _ in }, done: nil)
         }
+        .task(id: newHere) {
+            guard newHere > 0 else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled, newHere > 0 else { return }
+            core.call("mark_read", ["conversation_id": id], showResultMessage: false, failure: { _ in }, done: nil)
+        }
         .onChange(of: core.shows(id)) { _, shown in if !shown && core.appsReady { dismiss() } }
         // A request that was accepted turns into the chat with that person.
         .onChange(of: data.text("open_conversation_id"), initial: true) { _, chat in
@@ -203,6 +209,13 @@ struct Chat: View {
         }
         .onAppear { core.open(id, at: initialMessage, by: screen) }
         .onDisappear { core.close(id, by: screen) }
+    }
+
+    /// Messages counted as new while this chat is on screen, such as those written before a request was accepted.
+    private var newHere: Int {
+        guard group == nil, phase == .active, core.ready, core.chat.text("conversation_id") == id,
+              let row = core.list.rows("rows").first(where: { $0.text("conversation_id") == id }), LinkedChat.quiets(row) else { return 0 }
+        return row["unread_count"] as? Int ?? 0
     }
 
     private func visibleUnread(_ data: JSON) -> String? {
@@ -536,7 +549,7 @@ struct Chat: View {
             latestRequest += 1
             var fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
                                 "text":value.outgoing, "client_token":value.token]
-            if LinkedChat.isRef(id), !value.quote.isEmpty, let quoted = value.quoteID { fields["quote_item_id"] = quoted }
+            if group == nil, !value.quote.isEmpty, let quoted = value.quoteID { fields["quote_item_id"] = quoted }
             core.call(group == nil ? "send_message" : "send_group_message", fields, failure: { reply in
                 sending = false
                 let message = reply.text("message")

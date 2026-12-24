@@ -39,6 +39,12 @@ impl Upload {
                 return None;
             }
         }
+        // Sealed once for all their devices: each of them has to know what it is.
+        if current.kind == OutboxKind::Change
+            && !szfriends_core::store::changes::taken_by(state.store.connection(), &self.root)
+        {
+            return None;
+        }
         if current.kind == OutboxKind::Group {
             state.store.group_frame(&current).ok()?;
         }
@@ -234,7 +240,12 @@ impl Mailbox {
         file.seek(SeekFrom::Start(offset)).ok()?;
         let mut bytes = vec![0; (size - offset).min(CHUNK as u64) as usize];
         file.read_exact(&mut bytes).ok()?;
-        self.front(json!({"type":"mailbox_put","recipient":begin["recipient"],"id":begin["id"],"offset":offset,"data":STANDARD.encode(bytes)}));
+        let mut put = json!({"type":"mailbox_put","recipient":begin["recipient"],"id":begin["id"],"offset":offset,"data":STANDARD.encode(bytes)});
+        // An older host leaves the mark alone.
+        if let Some(mark) = state.news_mark(entry, &up.root, &begin["id"]) {
+            put["alert"] = mark.into();
+        }
+        self.front(put);
         Some(())
     }
 }

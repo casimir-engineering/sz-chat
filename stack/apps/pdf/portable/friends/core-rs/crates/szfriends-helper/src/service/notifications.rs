@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use szfriends_core::presentation::{
     Audience, MentionDirectory, NotificationFacts, PeopleNotice, PersonFacts, SnapshotBuilder,
 };
+use szfriends_core::store::changes::{Change, What};
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::{unix_now, Relation, Store, TransferState};
 
@@ -78,6 +79,8 @@ pub struct NotifyArea {
     awaiting: HashMap<String, (String, f64)>,
     bursts: Vec<Burst>,
     posted: VecDeque<Request>,
+    /// The messages and files the latest notifications were about.
+    shown: VecDeque<String>,
     /// Threads with delivered notifications, and whether their conversation was seen unread since.
     delivered: HashMap<String, bool>,
     requests: u64,
@@ -107,6 +110,7 @@ impl NotifyArea {
             awaiting: HashMap::new(),
             bursts: Vec::new(),
             posted: VecDeque::new(),
+            shown: VecDeque::new(),
             delivered: HashMap::new(),
             requests: 0,
         }
@@ -279,7 +283,7 @@ impl State {
             return false;
         }
         let friend = self.store.person_with_conversation(conversation).ok().flatten();
-        if !friend.is_some_and(|p| p.relation == Relation::Friend) {
+        if !friend.is_some_and(|p| p.relation == Relation::Friend && !chats::person_muted(self, &p)) {
             return false;
         }
         if super::plugins::silent(self, conversation) {
@@ -439,6 +443,27 @@ impl State {
         }
     }
 
+    /// A friend changed a message: what still waits to be shown says it as it is now, and one shown goes if they took
+    /// it back. Nothing new is posted.
+    pub(crate) fn notify_revised(&mut self, conversation: &str, change: &Change) {
+        let gone = change.what == What::Recall;
+        if change.what == What::React {
+            return;
+        }
+        for burst in self.notify.bursts.iter_mut().filter(|b| b.conversation == conversation) {
+            if gone {
+                burst.entries.retain(|e| e.id != change.item);
+            }
+            for entry in burst.entries.iter_mut().filter(|e| e.id == change.item) {
+                entry.text.clone_from(&change.text);
+            }
+        }
+        self.notify.bursts.retain(|b| !b.entries.is_empty());
+        if gone && self.notify.shown.iter().any(|item| *item == change.item) {
+            self.notify.withdraw(conversation);
+        }
+    }
+
     fn notify_add(&mut self, conversation: &str, kind: BurstKind, entry: Entry, now: f64) {
         let bursts = &mut self.notify.bursts;
         match bursts.iter_mut().find(|b| b.conversation == conversation && b.kind == kind) {
@@ -475,6 +500,10 @@ impl State {
                 };
                 self.person_facts(&person)
             };
+            self.notify.shown.extend(burst.entries.iter().map(|e| e.id.clone()));
+            while self.notify.shown.len() > POSTED_KEPT {
+                self.notify.shown.pop_front();
+            }
             if burst.kind == BurstKind::Messages && self.notify.prefs.preview && burst.entries.len() > 1
                 && self.clients.values().any(|c| c.audience.has("szchat.notifications"))
             {
@@ -548,6 +577,7 @@ impl State {
     fn notification_builder(&mut self) -> SnapshotBuilder {
         let audience = Audience {
             app_name: self.notify.target.app_name.clone(),
+            one_app: super::mesh::chat_app(&self.notify.target.app_id),
             capabilities: ["mentions".to_owned()].into_iter().collect(),
             helper_capabilities: self.capabilities.iter().cloned().collect(),
             time_zone: super::local_time_zone(),

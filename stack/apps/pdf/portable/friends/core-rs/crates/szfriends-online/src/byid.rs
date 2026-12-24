@@ -40,8 +40,9 @@ pub type RequestFrame = Box<dyn FnOnce(&[u8]) -> Option<Vec<u8>> + Send>;
 /// What the exchanges report.
 #[derive(Debug, PartialEq, Eq)]
 pub enum IdEvent {
-    /// Our request `request` was delivered (RECEIVED came back) or not.
-    Sent { request: u64, received: bool },
+    /// Our request `request` was delivered (RECEIVED came back) or not; `lost`: the connection to the host was gone,
+    /// so nothing says whether its holder is there.
+    Sent { request: u64, received: bool, lost: bool },
     /// Someone's REQUEST_BY_ID (encoded) and the handshake hash it must be signed over; RECEIVED already went back.
     Request { frame: Vec<u8>, handshake_hash: Vec<u8> },
 }
@@ -208,7 +209,11 @@ impl IdExchanges {
             host.close_sid(sid);
         }
         if let Some((request, _)) = exchange.request {
-            self.events.push(IdEvent::Sent { request, received });
+            let lost = !received && !host.is_checked_in();
+            if lost {
+                self.opens.pop();
+            }
+            self.events.push(IdEvent::Sent { request, received, lost });
         }
     }
 

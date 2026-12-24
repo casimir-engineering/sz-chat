@@ -15,6 +15,7 @@ QPixmap thumbnail(const QString &path, QSize box, bool fill = false);
 // With the Mac’s own app, for documents, sound and video.
 bool open(const QString &path);
 bool save(const QString &path, const QString &target);
+QString computerName();
 bool share(QWidget *parent, const QString &path);
 
 }

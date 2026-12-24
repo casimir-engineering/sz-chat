@@ -262,6 +262,55 @@ pub(super) fn snapshot(
     Ok((size, digest_prefix(&mut file, u64::MAX)?, None))
 }
 
+/// Where a phone app keeps its own copies of what it sends, inside the state directory.
+const OUTGOING: &str = "Outgoing";
+
+/// The app's own copy a file was sent from, in the state directory as it is now: a phone moves it with an update.
+/// `None` for a file that lies anywhere else, which is the person's.
+pub(super) fn outgoing_copy(state_dir: &Path, source: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let parts: Vec<Component> = source.components().collect();
+    let at = parts.iter().rposition(|p| *p == Component::Normal(OUTGOING.as_ref()))?;
+    let state = state_dir.file_name().map(Component::Normal);
+    let inside = at > 0 && Some(parts[at - 1]) == state && !parts[at..].contains(&Component::ParentDir);
+    inside.then(|| state_dir.join(parts[at..].iter().collect::<PathBuf>()))
+}
+
+/// The copies `transfer` was sent from, unless another message was sent from the same one.
+pub(super) fn unused_copy(conn: &rusqlite::Connection, transfer: &str) -> super::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let sql = "SELECT source_path FROM transfers t WHERE transfer_id=?1 AND source_path LIKE '%/Outgoing/%'
+        AND NOT EXISTS(SELECT 1 FROM transfers o WHERE o.source_path=t.source_path AND o.transfer_id<>t.transfer_id)";
+    Ok(conn.query_row(sql, [transfer], |r| r.get(0)).optional()?)
+}
+
+/// Deletes private files a deletion left behind: nothing outside the state directory.
+pub(crate) fn delete_private(state_dir: &Path, files: impl IntoIterator<Item = PathBuf>) {
+    for file in files {
+        let path = outgoing_copy(state_dir, &file).unwrap_or_else(|| state_dir.join(file));
+        if path.starts_with(state_dir) && !path.components().any(|p| p == std::path::Component::ParentDir) {
+            let _ = fs::remove_file(&path);
+            // Each copy has a folder of its own.
+            let copies = state_dir.join(OUTGOING);
+            if let Some(folder) = path.parent().filter(|f| f.starts_with(&copies) && *f != copies) {
+                let _ = fs::remove_dir(folder);
+            }
+        }
+    }
+}
+
+impl super::Store {
+    /// The file one of this device's was sent from, while it is still there as it was sent.
+    pub fn sent_from(&self, record: &super::TransferRecord) -> Option<PathBuf> {
+        let source = record.source_path.as_deref().filter(|_| record.outgoing)?;
+        let path = outgoing_copy(self.state_dir(), source).unwrap_or_else(|| source.to_path_buf());
+        let same = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == record.size)
+            && record.source_mtime_ns != 0
+            && modified_ns(&path) == record.source_mtime_ns;
+        (same && File::open(&path).is_ok()).then_some(path)
+    }
+}
+
 /// A file's modification time in nanoseconds since 1970, or 0 when it cannot be read.
 pub fn modified_ns(path: &Path) -> i64 {
     let modified = fs::metadata(path).and_then(|m| m.modified()).ok();

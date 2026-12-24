@@ -126,6 +126,10 @@ impl SnapshotBuilder {
         let s = &self.strings;
         let first = self.first_name_for_person(person);
         let who = [("first", first.as_str())];
+        // Taken back: the row says so instead of its words.
+        if let Some(text) = item.filter(|item| item.recalled()).and_then(|item| self.event_text(item, person)) {
+            return Preview { spoken: s.spoken_fragment(&text), visual: text, explains_route: false };
+        }
         let link_file = item.and_then(|item| {
             let link = item.kind == ItemKind::Event && item.event_kind.as_deref() == Some(event::RECEIVED_LINK_FILE);
             link.then(|| item.event_arguments.get("file").cloned().unwrap_or_default())

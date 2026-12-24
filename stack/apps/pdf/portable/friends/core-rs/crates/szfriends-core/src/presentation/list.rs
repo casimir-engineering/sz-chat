@@ -142,6 +142,10 @@ impl SnapshotBuilder {
         if person.last_interaction_at > 0.0 {
             row["timestamp_ms"] = json!((person.last_interaction_at * 1000.0) as i64);
         }
+        if self.audience().has("chats.linked") {
+            row["muted"] = json!(person.muted);
+            row["unread_count"] = json!(person.unread_count);
+        }
         if self.audience().has("nearby.requests") {
             match person.relation {
                 Relation::IncomingRequest => {

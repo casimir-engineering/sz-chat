@@ -118,6 +118,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 	const auto preview = [&] {
 		if (kind == u"call") return showName ? str(request, "body").simplified().left(512) : tr("Incoming call");
 		if (kind == u"missed") return tr("Missed call");
+		if (kind == u"join" && showName) return tr("Approve it only if you’re setting it up now.");
 		if (showName && notifications.preview) return str(request, "body").simplified().left(512);
 		if (kind == u"file") return tr("New file");
 		if (kind == u"message" || kind == u"group") return tr("New message");
@@ -224,12 +225,18 @@ void ChatWindow::State::readAlert(const Alert &alert) {
 
 bool ChatWindow::State::openAlertThread(const QString &target) {
 	if (!currentCall.isEmpty() && !call->canCollapse()) return false;
+	if (target == u"join") {
+		if (!online || dialog) return false;
+		if (!currentCall.isEmpty()) showCall(false);
+		devicesPage();
+		return true;
+	}
 	const auto room = target.startsWith("group:");
 	const auto key = room ? target.mid(6) : target;
 	const auto row = room ? group(key) : contact(key);
 	if (row.isEmpty()) return false;
 	if (!currentCall.isEmpty()) showCall(false);
-	changeTab(room ? 2 : 0);
+	closeSearch();
 	search->clear();
 	if (!room && carrier(key)) {
 		for (const auto value : plugin.apps) {
@@ -243,7 +250,7 @@ bool ChatWindow::State::openAlertThread(const QString &target) {
 	const auto app = str(obj(row, "app"), "id");
 	if (target.startsWith(u"app:") && sourceApp() != app) {
 		if (!folder(currentFolder)[u"chat_ids"].toArray().contains(target)) chooseFolder(u"app:"_q + app);
-	} else if (!room && app != sourceApp() && !sourceApp().isEmpty()) {
+	} else if (app != sourceApp() && !sourceApp().isEmpty()) {
 		chooseFolder();
 	}
 	open(key, room, row);

@@ -191,7 +191,7 @@ pub(crate) fn event(state: &mut State, event: OnlineEvent) {
     match event {
         OnlineEvent::Available(available) => state.emit(json!({ "event": "online", "available": available })),
         // QUIC online is off here (protocol 2, as the Objective-C helper): never sent.
-        OnlineEvent::QuicStream { .. } => {}
+        OnlineEvent::QuicStream { .. } | OnlineEvent::ReservationWaits => {}
         OnlineEvent::Stream { friend, stream, route, initiator } => {
             let known = state.online.as_ref().and_then(|p| p.directory.lock().unwrap().friends.get(&friend).cloned());
             let Some(known) = known else {

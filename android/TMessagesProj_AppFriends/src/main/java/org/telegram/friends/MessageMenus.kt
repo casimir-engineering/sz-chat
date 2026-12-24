@@ -23,6 +23,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -47,6 +51,7 @@ internal fun ActionMenu(
     info: (() -> Unit)?,
     react: ((String) -> Unit)? = null,
     delete: (() -> Unit)? = null,
+    select: (() -> Unit)? = null,
 ) {
     if (!expanded) return
     val context = LocalContext.current
@@ -67,8 +72,9 @@ internal fun ActionMenu(
         if (reply != null) MenuEntry("Reply", R.drawable.msg_reply_small) { close(); reply() }
         if (forward != null) MenuEntry("Forward", R.drawable.msg_forward) { close(); forward() }
         if (words.isNotBlank()) MenuEntry("Copy", null) { close(); copyPrivateText(context, "Message", words) }
+        if (select != null) MenuEntry("Select", R.drawable.msg_select) { close(); select() }
         if (info != null) MenuEntry("Info", R.drawable.msg_info) { close(); info() }
-        for (entry in supportedActions(item)) {
+        for (entry in supportedActions(item).sortedBy { it.string("action") == "recall_message" }) {
             val method = entry.string("action")
             val icon = when (method) {
                 "retry_item" -> R.drawable.msg_retry
@@ -150,16 +156,17 @@ internal fun ActionConfirmation(pending: PendingAction, cancel: () -> Unit, conf
 }
 
 @Composable
-internal fun ForwardDialog(source: String, message: Forwarded, close: () -> Unit, success: (String) -> Unit) {
+internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () -> Unit, success: (String) -> Unit) {
+    val files = messages.any { it.file != null }
     val chats = shownChats()
     val groups = LocalGroups.current
     val carriers = LocalCarriers.current
     fun targets(list: JSONObject?, search: String = ""): List<JSONObject> {
-        val open = if (message.file != null) emptyList() else inboxWithGroups(JSONObject(), groups)?.entries("rows").orEmpty().filter {
+        val open = if (files) emptyList() else inboxWithGroups(JSONObject(), groups)?.entries("rows").orEmpty().filter {
             it.string("kind") == "group" && it.string("group_state") == "active" &&
                 it.string("conversation_id") != source && it.string("title").contains(search.trim(), ignoreCase = true)
         }
-        return newestFirst(open + forwardRecipients(list, source, search, message.file != null), emptyList())
+        return newestFirst(open + forwardRecipients(list, source, search, files), emptyList())
     }
     val ready by FriendsHost.ready.collectAsState()
     var selected by remember { mutableStateOf<String?>(null) }
@@ -170,7 +177,7 @@ internal fun ForwardDialog(source: String, message: Forwarded, close: () -> Unit
     val targets = remember(chats, groups, source, query) { targets(chats, query) }
     val destination = targets.firstOrNull { it.string("conversation_id") == selected }
     // One attempt per destination, including retry after a lost acknowledgment.
-    val attempts = remember(message) { mutableMapOf<String, Draft>() }
+    val attempts = remember(messages) { mutableMapOf<String, List<Draft>>() }
     val dismiss = { if (!sending) close() }
     AlertDialog(
         properties = privateDialog,
@@ -203,10 +210,11 @@ internal fun ForwardDialog(source: String, message: Forwarded, close: () -> Unit
                         }
                     }
                 } else {
+                    val message = messages.singleOrNull() ?: Forwarded(name = "${messages.size} messages")
                     if (message.name.isNotBlank()) Text(message.name, fontSize = 16.sp, fontWeight = FontWeight.Medium,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (message.text.isNotBlank()) Text(message.text, maxLines = 8, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
-                    if (message.file == null) Text("Only the message text will be sent.", Modifier.padding(top = 14.dp), fontSize = 13.sp)
+                    if (messages.size == 1 && !files) Text("Only the message text will be sent.", Modifier.padding(top = 14.dp), fontSize = 13.sp)
                 }
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
             }
@@ -228,10 +236,10 @@ internal fun ForwardDialog(source: String, message: Forwarded, close: () -> Unit
                         check(current != null && current.string("title") == destination.string("title")) {
                             "This chat changed. Choose it again."
                         }
-                        val draft = attempts.getOrPut(targetId, message::draft)
-                        if (current.string("kind") == "group")
-                            FriendsHost.call("send_group_message", groupMessage(current.string("group_id"), draft))
-                        else draft.send(targetId)
+                        for (draft in attempts.getOrPut(targetId) { messages.map(Forwarded::draft) })
+                            if (current.string("kind") == "group")
+                                FriendsHost.call("send_group_message", groupMessage(current.string("group_id"), draft))
+                            else draft.send(targetId)
                         success(current.string("title"))
                     } catch (e: CancellationException) {
                         throw e
@@ -248,7 +256,9 @@ internal fun ForwardDialog(source: String, message: Forwarded, close: () -> Unit
 
 @Composable
 internal fun EditMessage(text: String, limit: Int, close: () -> Unit, save: suspend (String) -> Unit) {
-    var next by remember { mutableStateOf(text) }
+    var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    val next = field.text
+    val focus = remember { FocusRequester() }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -257,7 +267,9 @@ internal fun EditMessage(text: String, limit: Int, close: () -> Unit, save: susp
         title = { Text("Edit message") },
         text = {
             Column {
-                OutlinedTextField(next, { next = it }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp))
+                OutlinedTextField(field, { field = it }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).focusRequester(focus))
+                LaunchedEffect(Unit) { focus.requestFocus() }
                 (if (tooLong) "Message is too long." else failure)?.let {
                     Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
                 }
@@ -279,9 +291,9 @@ internal fun EditMessage(text: String, limit: Int, close: () -> Unit, save: susp
 }
 
 @Composable
-internal fun DeleteHere(close: () -> Unit, delete: () -> Unit) = AlertDialog(
+internal fun DeleteHere(count: Int, close: () -> Unit, delete: () -> Unit) = AlertDialog(
     properties = privateDialog, onDismissRequest = close,
-    title = { Text("Delete this message?") },
-    text = { Text("Other people in this chat will still see it.") },
+    title = { Text(if (count == 1) "Delete this message?" else "Delete $count messages?") },
+    text = { Text(if (count == 1) "It will be deleted from this phone only." else "They will be deleted from this phone only.") },
     dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     confirmButton = { TextButton(onClick = { close(); delete() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } })

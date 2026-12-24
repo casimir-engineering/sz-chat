@@ -22,6 +22,9 @@ impl World {
             HostOutcome::Reserved(id, attestation) => {
                 let _ = self.events.send(OnlineEvent::Reserved(id, attestation));
             }
+            HostOutcome::ReservationWaits => {
+                let _ = self.events.send(OnlineEvent::ReservationWaits);
+            }
             HostOutcome::PreJoinReleased(released) => {
                 let _ = self.events.send(OnlineEvent::PreJoinReleased(released));
             }

@@ -568,6 +568,7 @@ impl State {
         }
         match (&plan.purpose, &plan.attempt_key, &plan.conversation) {
             (Purpose::Browse, _, _) => self.browse_failed(&plan.endpoint),
+            (Purpose::Join, Some(key), _) if key.starts_with("joincode|") => self.join_code_unsent(key),
             (_, Some(key), _) => self.by_id_attempt_failed(key),
             (Purpose::Friend, None, Some(conversation)) => {
                 if !plan.probe {

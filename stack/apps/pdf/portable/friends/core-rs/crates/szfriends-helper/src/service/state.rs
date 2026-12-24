@@ -72,6 +72,9 @@ impl State {
             session_capabilities &= !szfriends_core::wire::consts::CAPABILITY_PIECE_ASKS;
         }
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_DIRECT_CALLS;
+        if szfriends_core::store::changes::prepare(store.connection()).is_ok() && !switched_off(ENV_TEST_CHANGES) {
+            session_capabilities |= szfriends_core::wire::consts::CAPABILITY_CHANGES;
+        }
         // Only a helper that actually handles signed posts can acknowledge v2.
         // File transfer preferences do not change group eligibility.
         session_capabilities |= szfriends_core::wire::consts::CAPABILITY_GROUPS

@@ -114,10 +114,6 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
             *facts = sent;
             (facts.item_id, facts.sent_at, facts.outbox_state) = (item_id, sent_at, outbox);
         }
-        if facts.local_path.is_none() {
-            let source: Option<PathBuf> = state.store.transfer(id).ok().flatten().and_then(|t| t.source_path);
-            facts.local_path = source.filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned());
-        }
     } else {
         found = held(c, &app.facts.id, id, "original");
         facts.transfer_state = Some(match &found {
@@ -155,7 +151,8 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
     facts.file_size = media["size"].as_u64().unwrap_or(0);
     if facts.file_size == 0 {
         // The app did not know; the file itself does.
-        let size = facts.local_path.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+        let path = facts.local_path.as_deref().or(facts.sent_from.as_deref());
+        let size = path.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
         facts.file_size = size.unwrap_or(0);
     }
     if facts.thumbnail_path.is_none() {
@@ -175,8 +172,8 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         // Without a picture here yet, its size alone keeps the place for it.
         let seen = photo || media["kind"] == "video";
         facts.thumbnail_path =
-            preview.or_else(|| facts.local_path.clone().filter(|_| photo)).or_else(|| seen.then(String::new));
-        facts.thumbnail_from_sender = facts.local_path.is_none();
+            preview.or_else(|| facts.local_path.clone().or_else(|| facts.sent_from.clone()).filter(|_| photo)).or_else(|| seen.then(String::new));
+        facts.thumbnail_from_sender = facts.local_path.is_none() && facts.sent_from.is_none();
         let side = |key| media[key].as_u64().map_or(0, |n| n.min(100_000) as u32);
         (facts.thumbnail_width, facts.thumbnail_height) = (side("width"), side("height"));
         if facts.thumbnail_width == 0 || facts.thumbnail_height == 0 {

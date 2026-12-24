@@ -125,12 +125,24 @@ private:
 	void buildBody(QWidget *body);
 	void theme();
 	void chooseTheme();
-	void changeTab(int index);
 	void refreshList();
-	void renderNearby();
-	void addNearby(const QJsonObject &person, const QJsonObject &contact);
+	void buildAddPage();
+	void addFriends(const QString &person = {});
+	void showOwnId(const QJsonObject &info);
+	void renderPeople();
+	void addNearby(const QJsonObject &person, const QJsonObject &contact, QVBoxLayout *place);
 	void addRequest(const QJsonObject &entry);
 	void addControl(const QJsonObject &data);
+	struct {
+		QWidget *page = nullptr;
+		QScrollArea *scroll = nullptr;
+		QVBoxLayout *requests = nullptr, *controls = nullptr, *found = nullptr;
+		QLineEdit *filter = nullptr;
+		QLabel *id = nullptr, *note = nullptr;
+		QString token;
+		QJsonObject drawn;
+		bool open = false;
+	} adding;
 	void renderChats();
 	void setupPlugins();
 	void refreshApps();
@@ -270,9 +282,31 @@ private:
 	void newGroup();
 	void groupInfo();
 	void renderGroup(QVBoxLayout *inside);
-	void profile(bool adding = false);
+	void profile();
 	void showProfile();
 	void meshSettings();
+	bool joining() const;
+	QPushButton *existingButton();
+	void startOver(bool join);
+	void linkingFailed(const QJsonObject &error);
+	void linkingSend(const QString &command, const QJsonObject &fields, std::function<void()> done = {});
+	void devicesPage();
+	void renderDevices();
+	QWidget *requestCard(const QJsonObject &request);
+	QWidget *deviceCard(const QJsonObject &device);
+	QWidget *removedCard();
+	void joinPage();
+	void renderJoin();
+	struct {
+		QString token;
+		QJsonObject join, offer;
+		QPointer<QDialog> page, sheet;
+		QVBoxLayout *rows = nullptr, *steps = nullptr;
+		QJsonObject drawnPage, drawnJoin;
+		QString armed, name, error;
+		bool renaming = false, busy = false, named = false;
+		bool resume = false; // Go on to joining once the new, empty profile is there.
+	} linking;
 	void loadFolders();
 	void manageFolders(const QString &chat = {});
 	void assistant();
@@ -340,12 +374,13 @@ private:
 	bool compact = false;
 	bool waitingForDial = false;
 	bool returningFromSettings = false;
-	ChatUi::TabStrip *tabs = nullptr;
 	ChatUi::Avatar *self = nullptr;
 	ChatUi::Elided *selfName = nullptr;
 	ChatUi::Elided *selfId = nullptr;
 	QPushButton *themeButton = nullptr;
 	QPushButton *createButton = nullptr;
+	QPushButton *addButton = nullptr;
+	QLabel *addCount = nullptr;
 	QPushButton *folderButton = nullptr;
 	QPushButton *assistantButton = nullptr;
 	QComboBox *assistantAgentChooser = nullptr;
@@ -452,6 +487,5 @@ private:
 	bool ownerGroups = false;
 	bool supportsFolders = false;
 	bool filling = false;
-	int tab = 0;
 
 };

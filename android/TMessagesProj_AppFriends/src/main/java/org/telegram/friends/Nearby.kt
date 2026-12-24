@@ -209,7 +209,7 @@ private fun PersonRow(person: NearbyPerson, feed: NearbySession, enabled: Boolea
                     Text(name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         connection(null, person.found)?.let { RouteIndicator(it) }
-                        Quiet(person.subtitle)
+                        if (person.subtitle != card?.string("error")) Quiet(person.subtitle)
                     }
                 }
             }

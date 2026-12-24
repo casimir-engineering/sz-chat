@@ -74,6 +74,11 @@ internal fun forwarded(item: JSONObject): Forwarded? = when (item.string("kind")
     else -> null
 }
 
+/** A message still on its way is cancelled instead. */
+internal fun canDeleteHere(item: JSONObject) = item.string("kind") in setOf("message", "transfer") &&
+    item.entries("actions").none { it.string("action") in setOf("cancel_message", "cancel_transfer", "decline_offer") &&
+        item.optJSONObject("status")?.string("state") != "failed" && item.string("state") != "failed" }
+
 /** The words of a message, as they can be copied. */
 internal fun copyText(item: JSONObject): String = when (item.string("kind")) {
     "message" -> splitReply(item.string("text"))?.body ?: item.string("text")

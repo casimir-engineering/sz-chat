@@ -83,12 +83,14 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         let target: String
         let messages: String?
         let calls: String?
+        let sound: Bool
     }
 
     private final class Fetch {
         let hint: PushEnvelope
         let account: PushAccount
         let completion: (UIBackgroundFetchResult) -> Void
+        let came = Date()
         var submitted = false
 
         init(hint: PushEnvelope, account: PushAccount, completion: @escaping (UIBackgroundFetchResult) -> Void) {
@@ -228,7 +230,7 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
             _ = local.save()
         }
         if presenting || registry != nil || messageRequested { registerChannels(messages: messages, calls: calls) }
-        let desired = TokenSet(target: local.target, messages: messages ? messageToken : nil, calls: calls ? callToken : nil)
+        let desired = TokenSet(target: local.target, messages: messages ? messageToken : nil, calls: calls ? callToken : nil, sound: PrivateNotifications.sounds)
         if desired.calls != sent?.calls, callsRegistered { callsRegistered = false }
         guard presenting, sent != desired, request == nil, ProcessInfo.processInfo.systemUptime >= retryAt else { return }
         let hasTokens = desired.messages != nil || desired.calls != nil
@@ -242,7 +244,12 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         if hasTokens {
             fields["environment"] = environment
             fields["wake_key"] = local.key.base64EncodedString()
-            if let token = desired.messages { fields["message_token"] = token }
+            if let token = desired.messages {
+                fields["message_token"] = token
+                // The host may show “New message” itself, which also arrives when the app was closed.
+                fields["alert"] = 1
+                fields["sound"] = desired.sound ? 1 : 0
+            }
             if let token = desired.calls { fields["voip_token"] = token }
         }
         core.call(hasTokens ? "push_register" : "push_unregister", fields, showResultMessage: false, failure: { [weak self] _ in
@@ -343,6 +350,7 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         }
         let work = Fetch(hint: hint, account: account, completion: completion)
         fetches.append(work)
+        if hint.visible { PrivateNotifications.shared.announced(hint, came: work.came) }
         if fetches.count == 1 { DirectCalls.shared.pushRefresh(active: true) }
         advanceFetch(Friends.shared)
         DispatchQueue.main.asyncAfter(deadline: .now() + 18) { [weak self, weak work] in
@@ -358,13 +366,17 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         core.call("push_refresh", ["event": work.hint.event], showResultMessage: false, failure: { [weak self, weak work] _ in
             if let work { self?.finish(work, .failed) }
         }, done: { [weak self, weak work] result in
-            if let work { self?.finish(work, result.flag("changed") ? .newData : .noData) }
+            guard let work else { return }
+            // What came has its own notification by now, unless it is muted or was read elsewhere.
+            if result.flag("changed") || result.flag("checked") { PrivateNotifications.shared.replaced(came: work.came) }
+            self?.finish(work, result.flag("changed") ? .newData : .noData)
         })
     }
 
     private func finish(_ work: Fetch, _ result: UIBackgroundFetchResult) {
         guard let index = fetches.firstIndex(where: { $0 === work }) else { return }
         fetches.remove(at: index)
+        PrivateNotifications.shared.settled(work.hint)
         if fetches.isEmpty { DirectCalls.shared.pushRefresh(active: false) }
         work.completion(result)
         if index == 0, !fetches.isEmpty { advanceFetch(Friends.shared) }

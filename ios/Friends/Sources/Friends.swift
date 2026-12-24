@@ -220,6 +220,7 @@ final class Friends: ObservableObject {
     private init() {
         FriendsNotifications.shared.install()
         try? FileManager.default.removeItem(at:PendingMedia.staging)
+        try? FileManager.default.removeItem(at:SmallPicture.folder)
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.openVault() }
         friends_start()
@@ -313,7 +314,7 @@ final class Friends: ObservableObject {
                 if let failure = self.failures.removeValue(forKey:id) {
                     failure(["code":oversized ? "frame_too_large" : "disconnected"])
                 } else {
-                    self.notice = oversized ? "This request exceeds the Friends size limit." : "Friends is disconnected. Please try again."
+                    self.notice = oversized ? "That’s too much for SZ Chat to send at once." : "SZ Chat was interrupted. Please try again."
                 }
             }
         }
@@ -327,7 +328,7 @@ final class Friends: ObservableObject {
               failure: ((JSON) -> Void)?, done: ((JSON) -> Void)?) {
         guard ready else {
             if let failure { failure(["code": "disconnected"]) }
-            else { notice = "Friends is starting. Please try again." }
+            else { notice = "SZ Chat is starting. Please try again." }
             return
         }
         request += 1
@@ -418,7 +419,7 @@ final class Friends: ObservableObject {
             settings = [:]
             watchNearby(false)
             if frame.text("type") == "unavailable" {
-                notice = "Couldn’t open Friends. Unlock this device and restart the app."
+                notice = "Couldn’t open SZ Chat. Unlock this device and restart the app."
             }
         case "snapshot":
             let data = frame.object("data")
@@ -477,7 +478,7 @@ final class Friends: ObservableObject {
                 let error = frame.object("error")
                 if let failure { failure(error); return }
                 notice = GroupChat.reason(error.text("code"))
-                    ?? (error.text("message").isEmpty ? "Friends could not complete this action." : error.text("message"))
+                    ?? (error.text("message").isEmpty ? "SZ Chat couldn’t do that. Please try again." : error.text("message"))
             }
         default: break
         }
@@ -589,14 +590,32 @@ final class Friends: ObservableObject {
                 let target = try item.commit()
                 return ["path":target.path, "display_name":target.lastPathComponent]
             }
-            call("send_files", ["conversation_id":conversation, "files":files, "client_token":first.id.uuidString])
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ready = files.map(SmallPicture.added)
+                DispatchQueue.main.async { self.sendFiles(ready, to: conversation, token: first.id.uuidString) }
+            }
         } catch { notice = "This attachment could not be saved." }
     }
 
     func attach(_ urls: [URL], to conversation: String) {
         copyOut(urls) { files in
             guard let files else { self.notice = "The selected files could not be copied."; return }
-            self.call("send_files", ["conversation_id": conversation, "files": files, "client_token": UUID().uuidString])
+            self.sendFiles(files, to: conversation, token: UUID().uuidString)
+        }
+    }
+
+    /// The small pictures are read during the call and not needed after it.
+    func sendFiles(_ files: [JSON], to conversation: String, token: String,
+                   failure: ((JSON) -> Void)? = nil, done: (() -> Void)? = nil) {
+        func tidy() { files.forEach { SmallPicture.remove($0.text("preview")) } }
+        call("send_files", ["conversation_id": conversation, "files": files, "client_token": token],
+             showResultMessage: failure == nil, failure: { error in
+            tidy()
+            if let failure { failure(error) }
+            else { self.notice = GroupChat.reason(error.text("code")) ?? error.text("message").nonempty ?? "Couldn’t send. Try again." }
+        }) { _ in
+            tidy()
+            done?()
         }
     }
 
@@ -618,7 +637,7 @@ final class Friends: ObservableObject {
                     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                     let target = folder.appendingPathComponent(name)
                     try fm.copyItem(at: source, to: target)
-                    files.append(["path": target.path, "display_name": name])
+                    files.append(SmallPicture.added(["path": target.path, "display_name": name]))
                 }
                 return files
             }()

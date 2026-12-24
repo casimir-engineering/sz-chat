@@ -1,6 +1,7 @@
 //! Store and forward over the existing authenticated host connection.
 //! The live outbox stays authoritative. Reservation is not delivery.
 mod content;
+mod quiet;
 pub(super) mod mesh;
 pub mod radio;
 mod receive;
@@ -61,6 +62,15 @@ pub(super) struct Mailbox {
     wake: bool,
     /// The host takes `mailbox_wake_own` (siblings.rs).
     wake_own: bool,
+    /// The host sends visible pushes for marked items, and takes the muted chats (quiet.rs).
+    wake_alert: bool,
+    /// The latest time something asked for a look at.
+    soon: f64,
+    /// The store's version when the muted chats were last looked at.
+    quiet_seen: Option<u64>,
+    /// When the last list was asked for, and when the last one was that named nothing for this device.
+    listed: Option<std::time::Instant>,
+    empty: Option<std::time::Instant>,
     wake_key: Option<String>,
     wake_pending: bool,
     dir: PathBuf,
@@ -103,7 +113,7 @@ fn for_mailbox(conn: &rusqlite::Connection, conversation: &str, through: f64) ->
     conn.prepare(&format!(
         "SELECT o.entry_id FROM outbox o LEFT JOIN messages m
            ON o.kind=1 AND m.conversation_id=o.conversation_id AND m.item_id=o.item_id
-         WHERE o.conversation_id=?1 AND o.state IN (0,1,2) AND o.kind IN (1,2,5) AND o.queued_at<=?2
+         WHERE o.conversation_id=?1 AND o.state IN (0,1,2) AND o.kind IN (1,2,5,6) AND o.queued_at<=?2
            AND NOT {live_only} ORDER BY o.created_at DESC,o.entry_id DESC"
     ))?
     .query_map(rusqlite::params![conversation, through], |r| r.get(0))?
@@ -146,8 +156,9 @@ impl Mailbox {
                 }
                 *self = Self { generation: r["generation"].as_u64(), wake: r["wake"] == true,
                     wake_own: r["wake"] == true && r["wake_own"] == true,
+                    wake_alert: r["wake"] == true && r["wake_alert"] == true,
                     wake_key: r["wake_key"].as_str().map(str::to_owned), dir,
-                    waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused),
+                    waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused), soon: self.soon,
                     stalled: self.stalled, ..Self::default() };
             } else {
                 let Some(req) = self.window.pending.front() else {
@@ -180,7 +191,7 @@ impl Mailbox {
                 }
                 *self = Self {
                     waiting: std::mem::take(&mut self.waiting),
-                    paused: std::mem::take(&mut self.paused),
+                    paused: std::mem::take(&mut self.paused), soon: self.soon,
                     stalled: self.stalled + 1,
                     ..Self::default()
                 };
@@ -217,7 +228,7 @@ impl Mailbox {
             if self.next > now {
                 return;
             }
-            self.next = now + POLL;
+            self.next = self.next_poll(now);
             if !self.registered {
                 self.front(json!({"type":"mailbox_key","key":STANDARD.encode(crypto::certificate(&state.identity))}));
             } else {
@@ -226,7 +237,7 @@ impl Mailbox {
         } else if self.registered && self.next <= now {
             // Uploads, permissions and a large download can take minutes. New mail does not wait for them: a download
             // keeps what it has on disk and comes back with the list.
-            self.next = now + POLL;
+            self.next = self.next_poll(now);
             self.incoming = None;
             self.queue.retain(|job| !matches!(job, Job::Request(r) if r["type"] == "mailbox_get" || r["type"] == "mailbox_list"));
             self.queue.push_front(Job::Request(json!({"type":"mailbox_list"})));
@@ -272,6 +283,9 @@ impl Mailbox {
             let Some(req) = req else {
                 continue;
             };
+            if req["type"] == "mailbox_list" && req["after"].is_null() {
+                self.listed = Some(std::time::Instant::now());
+            }
             self.dispatch(state, generation, req);
             return;
         }
@@ -290,10 +304,28 @@ impl Mailbox {
         }
         self.queue.push_front(Job::Request(req));
     }
+    /// Every item for this device was fetched, as the host said when asked after `since`.
+    fn read_to_end(&self, since: std::time::Instant) -> bool {
+        self.empty.is_some_and(|at| at >= since)
+    }
+    /// Asks for the list once more when nothing else is going on.
+    fn list_again(&mut self) {
+        let idle = self.queue.is_empty() && self.window.pending.is_empty();
+        if idle && self.listed.is_none_or(|at| at.elapsed().as_secs() >= 1) {
+            self.prompt(0.0);
+        }
+    }
     pub(super) fn prompt(&mut self, delay: f64) {
-        self.next = self.next.min(unix_now() + delay);
+        let at = unix_now() + delay;
+        self.next = self.next.min(at);
+        self.soon = self.soon.max(at);
+    }
+    /// A look that comes before something just written is old enough to send does not put that off by a whole round.
+    fn next_poll(&self, now: f64) -> f64 {
+        if self.soon > now { self.soon.min(now + POLL) } else { now + POLL }
     }
     fn refresh(&mut self, state: &mut State, now: f64) {
+        self.tell_quiet(state);
         let Ok(people) = state.store.people_by_latest_interaction() else {
             return;
         };
@@ -323,6 +355,9 @@ impl Mailbox {
         let op = r["op"].as_str().unwrap_or_default();
         if matches!(op, "mailbox_wake_register" | "mailbox_wake_unregister") {
             self.wake_pending=false;
+            if op == "mailbox_wake_register" {
+                self.forget_quiet();
+            }
             if let Some((_,_,_,reply))=state.wakes.registration.take() {
                 if r["ok"]==true {reply.ok(json!({}));}
                 else {reply.error("unavailable",None,json!({}));}
@@ -352,7 +387,11 @@ impl Mailbox {
                     }
                 }
             }
+            "mailbox_wake_quiet" => self.quiet_told(&req),
             "mailbox_list" => {
+                if req["after"].is_null() && r["next"].is_null() && r["items"].as_array().is_some_and(Vec::is_empty) {
+                    self.empty = self.listed;
+                }
                 if let Some(next) = r["next"].as_u64().filter(|n| *n > req["after"].as_u64().unwrap_or(0)) {
                     self.front(json!({"type":"mailbox_list","after":next}));
                 }

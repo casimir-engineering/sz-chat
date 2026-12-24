@@ -198,21 +198,12 @@ int main(int argc, char **argv) {
 	menu->close();
 	settle();
 	capture("night");
-	click("nearby");
-	settle(55);
-	if (TelegramUi::motionEnabled()) {
-		check(window.findChild<QWidget*>("szchatSlide")!=nullptr,"Animated tab");
-	}
+	click("addFriends");
 	settle();
-	check(!window.findChild<QWidget*>("szchatSlide"), "Animation cleanup");
-	capture("nearby");
+	capture("add-friends");
 	click("accept_request-c_lena");
 	settle();
 	check(sent["accept_request"]["conversation_id"] == "c_lena", "Accept ID");
-	click("groups");
-	click("chats");
-	click("groups");
-	settle();
 	click("group-ef29b1bd91e24553eda016bd57128360");
 	settle();
 	capture("group");
@@ -249,8 +240,6 @@ int main(int argc, char **argv) {
 		{"file", QJsonObject{{"name","note.txt"}}},
 		{"actions", QJsonArray{QJsonObject{{"action","open_file"},{"path",note.fileName()}}}}
 	}};
-	click("chats");
-	settle();
 	click("chat-c_mei");
 	settle();
 	click("open_file");

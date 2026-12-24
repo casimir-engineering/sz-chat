@@ -6,6 +6,7 @@
 
 use szfriends_identity::chain::DeviceChain;
 
+use super::bodies::ITEM_QUOTED;
 use super::bodies::{
     apply_person_group, file_body, file_from_body, file_state_is_final, get_picture, item_from_body, outbox_body,
     outbox_from_body, person_group_body, profile_body, read_body,
@@ -19,7 +20,7 @@ use super::{
 use crate::store::devices::{self, ChainMerge};
 use crate::store::sync_log::{self, Register, Vector, YOU};
 use crate::store::sync_records::{self, Picture, SyncPerson};
-use crate::store::{linked, sync_files, sync_history, Store, StoreError};
+use crate::store::{changes, linked, sync_files, sync_history, Store, StoreError};
 
 const FILE_KIND: i64 = Kind::File as i64;
 const OUTBOX_KIND: i64 = Kind::Outbox as i64;
@@ -125,6 +126,19 @@ impl SyncEngine {
     }
 
     fn apply_setting(&mut self, store: &Store, event: &Event, fields: &Fields) -> Applied {
+        if event.subject.starts_with(changes::SHARED) {
+            // The newest by its own time wins, whatever order the events come in.
+            return match changes::from_sibling(&store.conn, &event.subject, fields.data(2).unwrap_or_default()) {
+                Ok((conversation, files)) => {
+                    crate::store::delete_private(store.state_dir(), files);
+                    if let Some(conversation) = conversation {
+                        self.note_changed(Some(&conversation));
+                    }
+                    Applied::Done
+                }
+                Err(_) => Applied::Failed,
+            };
+        }
         let key = format!("s/{}", event.subject);
         let held = sync_log::register(&store.conn, &key).ok().flatten();
         if !is_later(event.lamport, &event.author, held.as_ref()) {
@@ -153,7 +167,7 @@ impl SyncEngine {
                     return Applied::Failed;
                 }
             }
-            name if name.starts_with(linked::READ) || name.starts_with(linked::MUTE) => {
+            name if [linked::READ, linked::MUTE, linked::CHANGES].iter().any(|p| name.starts_with(p)) => {
                 // Never a time to come: that would read what is not there yet.
                 let (at, most) = (linked::mark_time(value), (crate::store::unix_now() * 1000.0) as i64 + 300_000);
                 let at = if at > most { (most & !1) | (at & 1) } else { at };
@@ -263,6 +277,9 @@ impl SyncEngine {
         }
         let Some(mut item) = item_from_body(fields, &event.subject) else { return Applied::Done };
         item.conversation_id = conversation;
+        if let Some(quoted) = fields.string(ITEM_QUOTED) {
+            let _ = crate::store::quotes::set(conn, &item.item_id, &quoted);
+        }
         done_if(sync_history::merge_synced_item(conn, &item, &event.author, event.seq).is_ok())
     }
 

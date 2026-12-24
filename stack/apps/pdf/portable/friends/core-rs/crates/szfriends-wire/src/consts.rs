@@ -210,3 +210,6 @@ pub const CAPABILITY_GROUP_CALLS: u32 = 1 << 19;
 pub const CAPABILITY_GROUP_MEDIA: u32 = 1 << 20;
 /// Short-lived forwarding of sealed items over preauthenticated nearby links.
 pub const CAPABILITY_RADIO_RELAY: u32 = 1 << 21;
+/// Reactions to a message, its edits and taking it back (MESSAGE's CHANGE field). A helper without the bit would show
+/// one as a message, so none is ever sent to it.
+pub const CAPABILITY_CHANGES: u32 = 1 << 22;

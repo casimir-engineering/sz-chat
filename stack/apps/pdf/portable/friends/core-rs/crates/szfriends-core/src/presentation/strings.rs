@@ -37,6 +37,14 @@ impl Strings {
         catalog::english().contains_key(key)
     }
 
+    /// The apps a friend or another device may have Friends in, as a sentence names them.
+    pub(crate) fn apps(&self) -> String {
+        if self.audience.one_app {
+            return self.audience.app_name.clone();
+        }
+        self.text("apps.with_friends")
+    }
+
     pub fn text(&self, key: &str) -> String {
         self.text_with(key, &[])
     }
@@ -44,7 +52,8 @@ impl Strings {
     /// The template for `key` with its `{name}` placeholders filled from `values`. A missing key shows as itself and a
     /// missing value as its placeholder; both are recorded ([`catalog::missing_keys`]).
     pub fn text_with(&self, key: &str, values: Values) -> String {
-        let Some(template) = catalog::english().get(key) else {
+        let own = self.audience.one_app.then(|| catalog::english().get(format!("{key}.one_app").as_str())).flatten();
+        let Some(template) = own.or_else(|| catalog::english().get(key)) else {
             catalog::record_missing(key.to_owned());
             return key.to_owned();
         };
@@ -52,10 +61,13 @@ impl Strings {
             return (*template).to_owned();
         }
         // {apps} is the catalog's own (apps.with_friends), so no caller has to pass it and no string names the apps.
-        let apps;
+        let apps: &str;
         let mut with_apps: Vec<(&str, &str)>;
         let values = if template.contains("{apps}") && !values.iter().any(|(name, _)| *name == "apps") {
-            apps = catalog::english().get("apps.with_friends").copied().unwrap_or_default();
+            apps = match self.audience.one_app {
+                true => &self.audience.app_name,
+                false => catalog::english().get("apps.with_friends").copied().unwrap_or_default(),
+            };
             with_apps = values.to_vec();
             with_apps.push(("apps", apps));
             &with_apps[..]
@@ -149,7 +161,7 @@ impl Strings {
             "button_tooltip",
             "beta_note",
         ];
-        let apps = self.text("apps.with_friends");
+        let apps = self.apps();
         let values: Values = &[
             ("apps", &apps),
             ("count", "{count}"),

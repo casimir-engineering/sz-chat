@@ -81,6 +81,7 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
     val list by FriendsHost.list.collectAsState()
     val footer = list?.optJSONObject("footer")
     val id = footer?.string("friends_id").orEmpty()
+    val waiting = nativeView("profile")?.optJSONObject("id")?.takeIf { it.string("state") == "waiting" }
     var qr by remember(id) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Header("Settings", back = back) { ThemeToggle() }
@@ -94,6 +95,9 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
                     if (id.isNotEmpty()) Text("@$id", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
                 }
                 if (id.isNotEmpty()) TelegramButton(R.drawable.msg_qrcode, "My QR code") { qr = true }
+            }
+            waiting?.string("note")?.takeIf(String::isNotBlank)?.let {
+                Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
             }
             HorizontalDivider(thickness = 0.5.dp)
             SettingsLink(R.drawable.msg_edit, "Edit profile", profile)
@@ -182,11 +186,10 @@ internal fun AlertSettings(settings: JSONObject?, back: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Header("Notifications and sounds", back = back)
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            for (field in listOf("enabled", "preview", "background", "mobile_data")) {
+            for (field in listOf("enabled", "preview", "mobile_data")) {
                 val option = block?.optJSONObject(field) ?: continue
                 val note = when (field) {
                     "preview" -> "When off, alerts show only the sender."
-                    "background" -> "Receive messages and files while the app is closed. Uses more battery."
                     "mobile_data" -> "Allow mobile data even when Wi-Fi is connected."
                     else -> option.string("note")
                 }
@@ -194,7 +197,7 @@ internal fun AlertSettings(settings: JSONObject?, back: () -> Unit) {
                     run("set_notifications", JSONObject().put(field, it))
                 }
             }
-            BackgroundCallSettings()
+            BackgroundSettings()
             SettingsLink(R.drawable.msg_notifications, "Android notification settings", {
                 val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)

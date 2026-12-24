@@ -16,7 +16,7 @@ enum GroupChat {
     static func reason(_ code: String) -> String? {
         switch code {
         case "group_single_device": return originalDeviceOnly
-        case "frame_too_large": return "This invitation exceeds the Friends size limit. Select fewer people."
+        case "frame_too_large": return "That’s too many people for one invitation. Select fewer."
         default: return nil
         }
     }

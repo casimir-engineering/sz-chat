@@ -13,9 +13,25 @@ pub const READ: &str = "lr/";
 /// Whether it is muted, told the same way: the time it was said, even for sound and odd for none.
 pub const MUTE: &str = "lm/";
 
+/// Which devices of friends take reactions, edits and taking back: this and a key made from the device's. One of the
+/// person's devices hears it, and all of them know.
+pub const CHANGES: &str = "lc/";
+
+fn changes_name(device: &[u8; 32]) -> String {
+    let digest = szfriends_crypto::blake2b::<20>(None, &[b"changes", device]);
+    format!("{CHANGES}{}", hex::encode(digest))
+}
+pub fn takes_changes(conn: &Connection, device: &[u8; 32]) -> bool {
+    matches!(super::sync_log::state(conn, &changes_name(device)), Ok(Value::Integer(1..)))
+}
+/// Whether that was news.
+pub fn note_changes(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
+    mark_read(conn, &changes_name(device), 1)
+}
+
 /// What each device tells the person's others about linked conversations.
 pub(crate) fn shared_marks(conn: &Connection) -> Vec<(String, i64)> {
-    [READ, MUTE].into_iter().flat_map(|prefix| marks(conn, prefix)).collect()
+    [READ, MUTE, CHANGES].into_iter().flat_map(|prefix| marks(conn, prefix)).collect()
 }
 
 pub fn read_marks(conn: &Connection) -> Vec<(String, i64)> {

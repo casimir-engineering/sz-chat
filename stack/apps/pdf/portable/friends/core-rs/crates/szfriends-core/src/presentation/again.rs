@@ -50,7 +50,7 @@ impl SnapshotBuilder {
         let name = self.title_for_person(person);
         let sender = if item.outgoing { String::new() } else { name.clone() };
         let (file, kind, size) = (field("name"), field("kind_label"), field("size_label"));
-        let apps = s.text("apps.with_friends");
+        let apps = s.apps();
         let percent = percent_of(item.again_fraction).to_string();
         let values = [
             ("sender", sender.as_str()),

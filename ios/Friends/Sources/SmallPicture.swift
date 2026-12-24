@@ -1,0 +1,56 @@
+import AVFoundation
+import ImageIO
+import UIKit
+import UniformTypeIdentifiers
+
+/// The picture the other person sees until a photo or video itself has arrived.
+enum SmallPicture {
+    static let side: CGFloat = 512
+    static var folder: URL { PrivateMedia.root.appendingPathComponent("Previews",isDirectory:true) }
+
+    /// The file as it is sent, with its small picture where one can be made. Slow, so not for the main queue.
+    static func added(_ file: JSON) -> JSON {
+        guard let picture = make(URL(fileURLWithPath:file.text("path"))) else { return file }
+        return file.merging(["preview":picture.path]) { _,new in new }
+    }
+
+    static func remove(_ path: String) {
+        guard !path.isEmpty else { return }
+        try? FileManager.default.removeItem(atPath:path)
+    }
+
+    private static func make(_ file: URL) -> URL? {
+        let ext = file.pathExtension.lowercased()
+        guard let image = PrivateMedia.photos.contains(ext) ? photo(file) : PrivateMedia.videos.contains(ext) ? frame(file) : nil else { return nil }
+        let scale = min(1,side / CGFloat(max(image.width,image.height,1)))
+        let size = CGSize(width:max(1,floor(CGFloat(image.width) * scale)),height:max(1,floor(CGFloat(image.height) * scale)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        // White, as in the chat, where the picture is see-through.
+        let bytes = UIGraphicsImageRenderer(size:size,format:format).jpegData(withCompressionQuality:0.7) { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin:.zero,size:size))
+            UIImage(cgImage:image).draw(in:CGRect(origin:.zero,size:size))
+        }
+        let target = folder.appendingPathComponent(UUID().uuidString + ".jpg")
+        guard bytes.count <= 512 * 1024,
+              (try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)) != nil,
+              (try? bytes.write(to:target,options:[.atomic,.completeFileProtection])) != nil else { return nil }
+        return target
+    }
+
+    private static func photo(_ file: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL,nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side] as CFDictionary)
+    }
+
+    private static func frame(_ file: URL) -> CGImage? {
+        let frames = AVAssetImageGenerator(asset:AVURLAsset(url:file))
+        frames.appliesPreferredTrackTransform = true
+        frames.maximumSize = CGSize(width:side,height:side)
+        return try? frames.copyCGImage(at:.zero,actualTime:nil)
+    }
+}

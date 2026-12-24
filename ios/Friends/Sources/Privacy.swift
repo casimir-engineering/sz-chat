@@ -78,6 +78,9 @@ final class PrivateNotifications {
         func category(_ name: String, _ actions: [UNNotificationAction]) -> UNNotificationCategory {
             UNNotificationCategory(identifier: name, actions: actions, intentIdentifiers: [])
         }
+        // “New message” has said what it can once the app is open.
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil,
+                                               queue: .main) { [weak self] _ in self?.withdrawAnnouncements() }
         center.setNotificationCategories([category("chat", [reply,read]), category("group", [reply,read]),
                                           category("file", [read]), category("request", []), category("contact", [])])
     }
@@ -95,9 +98,13 @@ final class PrivateNotifications {
         let content = UNMutableNotificationContent()
         content.title = "SZ Chat"
         content.body = Self.summary(post)
-        let defaults = UserDefaults.standard
-        let sounds = defaults.object(forKey: "messageSounds") == nil || defaults.bool(forKey: "messageSounds")
-        if post.silent != true && sounds {
+        let replacing = announcement.flatMap { Date() < $0.until ? $0 : nil }
+        if let replacing {
+            // The person was already told. This one takes its place in the list, with others that came along with it.
+            // What is written later makes itself heard again.
+            announcement?.until = min(replacing.until, Date().addingTimeInterval(2))
+            content.interruptionLevel = .passive
+        } else if post.silent != true && Self.sounds {
             content.sound = .default
         }
         if post.kind == "join" { content.categoryIdentifier = "request" }
@@ -111,8 +118,39 @@ final class PrivateNotifications {
         else if !Friends.shared.carrierIDs.contains(thread) {
             content.categoryIdentifier = post.reply != nil ? "chat" : "file"
         }
-        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) {
-            invoke.resolve(["done": $0 == nil])
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+            if error == nil, let replacing { self.withdrawAnnouncements(until: replacing.came) }
+            invoke.resolve(["done": error == nil])
+        }
+    }
+
+    static var sounds: Bool { UserDefaults.standard.object(forKey: "messageSounds") as? Bool ?? true }
+
+    /// The host’s “New message” that is on screen while the app fetches what it was about.
+    private var announcement: (event: String, came: Date, until: Date)?
+
+    static func isAnnouncement(_ notification: UNNotification) -> Bool {
+        notification.request.trigger is UNPushNotificationTrigger
+    }
+
+    func announced(_ hint: PushEnvelope, came: Date) {
+        // While the app is open, the host’s alert isn’t shown at all.
+        guard UIApplication.shared.applicationState != .active else { return }
+        announcement = (hint.event, came, .distantFuture)
+    }
+
+    /// The messages are here, so their own notifications replace every “New message” up to this one.
+    func replaced(came: Date) { withdrawAnnouncements(until: came) }
+
+    /// The app stopped looking for the messages of this “New message”.
+    func settled(_ hint: PushEnvelope) {
+        if announcement?.event == hint.event { announcement = nil }
+    }
+
+    private func withdrawAnnouncements(until came: Date = .distantFuture) {
+        center.getDeliveredNotifications { shown in
+            let ids = shown.filter { Self.isAnnouncement($0) && $0.date <= came }.map(\.request.identifier)
+            if !ids.isEmpty { self.center.removeDeliveredNotifications(withIdentifiers: ids) }
         }
     }
 
@@ -144,7 +182,8 @@ final class PrivateNotifications {
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
         if action == "reply" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completion(); return }
         let request = response.notification.request
-        if request.content.categoryIdentifier == "request" {
+        // “New message” doesn’t know its chat. The list shows which one has it.
+        if request.content.categoryIdentifier == "request" || Self.isAnnouncement(response.notification) {
             Friends.shared.alertDestination.send("")
             completion()
             return
@@ -286,7 +325,7 @@ struct NotificationsSettings: View {
                 if options.object("action").text("settings_target") == "notifications" {
                     Words("Allow notifications in iPhone Settings → Notifications → SZ Chat.").foregroundStyle(.secondary)
                 }
-                Toggle(words:"Sound", isOn: $sounds)
+                Toggle(words:"Sound", isOn: $sounds).onChange(of: sounds) { wake.sync() }
             } footer: { Words("Notifications hide names, messages and file details.") }
             Section {
                 Toggle(words:"Ring while locked", isOn: $ringing)

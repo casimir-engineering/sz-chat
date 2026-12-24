@@ -9,6 +9,9 @@ struct AddFriend: View {
     @State private var chat: String?
     @State private var account = ""
     @State private var requestStatus = ""
+    /// The sent requests and the friends when the list last changed. Once a request is answered, “sent” is out of date.
+    @State private var waiting = Set<String>()
+    @State private var friends = Set<String>()
     @State private var query = ""
 
     init(id: String = "") { _id = State(initialValue: id) }
@@ -139,6 +142,11 @@ struct AddFriend: View {
             }
             let apps = core.carrierIDs
             directory.update(snapshot.rows("rows").filter { !apps.contains($0.text("conversation_id")) })
+            let sent = Set(directory.pending.filter { $0.kind == .outgoing }.map(\.conversation))
+            let known = Set(snapshot.rows("rows").filter(LinkedChat.quiets).map { $0.text("conversation_id") })
+            if !waiting.isSubset(of:sent) || !known.isSubset(of:friends) { requestStatus = "" }
+            waiting = sent
+            friends = known
         }
         .task(id:core.ready) {
             guard core.ready else { busy.removeAll(); return }

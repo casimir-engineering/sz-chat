@@ -985,22 +985,10 @@ class RoutePreviewTest : Instrumentation() {
         }
     }
 
-    // Disposable emulator only. Restore both independent settings after testing.
+    // Disposable emulator only.
     private fun checkMessageWake() = kotlinx.coroutines.runBlocking {
         check(Notifications.allowed(targetContext)) { "Grant notification permission to the disposable emulator" }
         val manager = targetContext.getSystemService(NotificationManager::class.java)
-        val prefs = targetContext.getSharedPreferences("call_settings", android.content.Context.MODE_PRIVATE)
-        val originalCalls = prefs.all["background"] as? Boolean
-        val originalMessages = Notifications.preferences(targetContext).getBoolean(Notifications.BACKGROUND_ON, false)
-        fun calls(enabled: Boolean?) = runOnMainSync {
-            val edit = prefs.edit()
-            if (enabled == null) edit.remove("background") else edit.putBoolean("background", enabled)
-            edit.apply()
-            screen.updateCallService()
-        }
-        suspend fun messages(enabled: Boolean) {
-            FriendsHost.call("set_notifications", JSONObject().put("background", enabled))
-        }
         fun verify(title: String?) {
             val end = SystemClock.elapsedRealtime() + 18000
             do {
@@ -1045,28 +1033,16 @@ class RoutePreviewTest : Instrumentation() {
             error("Group history handle missing from posted card")
         }
         try {
-            calls(false)
-            messages(true)
             verify(null)
             runOnMainSync { BackgroundCalls.setForeground(screen, false) }
-            verify("Listening for messages")
+            verify("SZ Chat is running")
             groupNotice("$thread:101:legacy", null, "h101")
             groupNotice("opaque-message-key", "h102", "h102")
-            calls(true)
-            verify("Listening for messages and calls")
-            messages(false)
-            verify("Listening for calls")
             runOnMainSync { BackgroundCalls.setForeground(screen, true) }
-            verify(null)
-            runOnMainSync { BackgroundCalls.setForeground(screen, false) }
-            verify("Listening for calls")
-            calls(false)
             verify(null)
         } finally {
             runOnMainSync { BackgroundCalls.setForeground(screen, true) }
             Notifications.withdraw(targetContext, thread)
-            calls(originalCalls)
-            messages(originalMessages)
         }
     }
 
@@ -1366,7 +1342,7 @@ class RoutePreviewTest : Instrumentation() {
                 saveScreen("devices")
                 navigate("Back", "Display name")
                 navigate("Back", "My QR code")
-                navigate("Notifications and sounds", "Background calls")
+                navigate("Notifications and sounds", "Connection status")
                 saveScreen("alerts")
                 navigate("Back", "My QR code")
                 navigate("Data and storage", "Delete history")

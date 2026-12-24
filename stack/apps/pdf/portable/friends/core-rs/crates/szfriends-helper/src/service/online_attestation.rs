@@ -19,6 +19,7 @@ impl State {
     /// before (a collision) keeps the old one as the previous ID, which the profile mentions until dismissed. The
     /// reservation's attestation, checked by the host connection already, is kept for that ID.
     pub(crate) fn friends_id_reserved(&mut self, id: &str, attestation: Option<Attestation>) {
+        self.devices.id_waits = false;
         let conn = self.store.connection();
         let row: Option<(Option<String>, i64)> = conn
             .query_row("SELECT friends_id, friends_id_state FROM profile WHERE id = 1", [], |r| {

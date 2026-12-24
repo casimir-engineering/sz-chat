@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -22,6 +23,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +93,9 @@ internal fun MessageBubble(
     onQuote: ((String) -> Unit)? = null,
     onReact: ((String) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onSelect: (() -> Unit)? = null,
+    // Whether it is chosen, while messages are being chosen.
+    selected: Boolean? = null,
 ) {
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
@@ -104,12 +109,12 @@ internal fun MessageBubble(
     val messageSize = LocalAppearance.current.textSize
     val picture = remember(item) { messagePicture(item) }
     // A sent photo or voice note says so beside its time, like a sent text.
-    val sent = if (outgoing && file && item.string("state") == "delivered" && (picture != null || mediaName(item).isNotEmpty()))
+    val sent = if (outgoing && file && item.string("state") == "delivered" && (picture != null && isPhotoOrVideo(item) || mediaName(item).isNotEmpty()))
         item.string("status_label") else ""
     val status = item.optJSONObject("status")?.string("label").orEmpty().ifBlank { sent }
     val detail = listOf(if (item.optBoolean("edited")) "Edited" else "", status, item.string("time_label")).filter { it.isNotBlank() }.joinToString("  ")
         .let { if (status.isBlank() || status in interfaceWords) it.asLabel() else it }
-    val highlight = if (item.optBoolean("highlighted")) Modifier.background(colors.primary.copy(alpha = .15f)) else Modifier
+    val highlight = if (item.optBoolean("highlighted") || selected == true) Modifier.background(colors.primary.copy(alpha = .15f)) else Modifier
     val quote = remember(item) { splitReply(item.string("text")) }
     val excerpt = remember(item) { replyExcerpt(item) }
     val forward = forwarded(item).takeIf { live }
@@ -144,13 +149,13 @@ internal fun MessageBubble(
     }
     val quoted = item.optJSONObject("quote")
     val answered = quoted?.string("item_id").orEmpty()
-    val pictured = picture != null
+    val pictured = picture != null && isPhotoOrVideo(item)
     val words = if (file) item.string("caption") else quote?.body ?: item.string("text")
     val links = remember(words) { messageLinks(words) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val opening = actions.firstOrNull { canRunInline(it) && it.string("action") in setOf("open", "open_file", "accept_offer") }
     val reactions = item.entries("reactions")
-    Box(modifier.fillMaxWidth().then(highlight).then(gesture),
+    Box(modifier.fillMaxWidth().then(highlight).then(if (selected == null) gesture else Modifier),
         contentAlignment = if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
         if (offset > 0) {
             Icon(painterResource(R.drawable.msg_reply_small), null, Modifier.align(Alignment.CenterEnd)
@@ -230,7 +235,9 @@ internal fun MessageBubble(
                     }
                 }
             }
-            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete)
+            ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect)
         }
+        // Over everything, so that no link or picture opens meanwhile.
+        if (selected != null) Box(Modifier.matchParentSize().semantics { contentDescription = excerpt }.toggleable(selected) { onSelect?.invoke() })
     }
 }

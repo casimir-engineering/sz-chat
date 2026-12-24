@@ -201,6 +201,16 @@ struct CameraRecognition: UIViewControllerRepresentable {
     }
 }
 
+/// Friends can’t add this person by an ID that hasn’t been given yet.
+struct FriendsIDNote: View {
+    @EnvironmentObject private var core: Friends
+
+    var body: some View {
+        let id = core.profile.object("id")
+        if id.text("state") == "waiting" { Text(id.text("note")) }
+    }
+}
+
 struct MyFriendsQR: View {
     @EnvironmentObject var core: Friends
     private var id: String { core.profile.object("id").text("friends_id") }
@@ -217,7 +227,11 @@ struct MyFriendsQR: View {
                     }
                     .padding(28)
                     .background(.white, in: RoundedRectangle(cornerRadius: 22))
-                    Words("Ask your friend to scan this code in SZ Chat.").font(.footnote).foregroundStyle(.secondary)
+                    if core.profile.object("id").text("state") == "waiting" {
+                        FriendsIDNote().font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    } else {
+                        Words("Ask your friend to scan this code in SZ Chat.").font(.footnote).foregroundStyle(.secondary)
+                    }
                 } else {
                     ContentUnavailableView("Friends ID unavailable", systemImage: "qrcode").shown()
                 }

@@ -288,6 +288,7 @@ pub(super) const ERRORS: &[(&str, &str)] = &[
     // Written to a connection that dropped before their Mac answered: queued again, but it may have arrived.
     ("error.stale.message_sent", "{first} may already have it, so it can’t be cancelled."),
     ("error.internal", "Something went wrong in Friends. Try again."),
+    ("error.internal.one_app", "Something went wrong. Try again."),
     (
         "error.internal.identity_not_removed",
         "Nothing was reset: Friends couldn’t remove your old ID from this computer. Make sure it’s unlocked, then \
@@ -300,7 +301,7 @@ pub(super) const ERRORS: &[(&str, &str)] = &[
     // Before this computer reaches friends online: true nearby and, once it does, online too.
     (
         "add_by_id.sent",
-        "Request sent to {id}. They’ll get it as soon as Friends reaches them, and you’ll be friends once they \
+        "Request sent to {id}. They get it when you’re near each other or both online. We’ll tell you when they \
          accept.",
     ),
     // Once this computer reaches friends online: the request also travels through the Friends host, from and to

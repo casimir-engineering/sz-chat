@@ -280,6 +280,33 @@ fn mobile_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// The small picture an app made of a file it sends (`thumbnails.rs`): a baseline JPEG up to 512 pixels a side.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn small_jpeg(path: &Path) -> Option<szfriends_core::transfer::thumbnail::Thumbnail> {
+    use jpeg_decoder::{Decoder, PixelFormat};
+    use szfriends_core::transfer::thumbnail::{from_pixels, Pixels};
+    const SIDE: u16 = 512;
+    if std::fs::metadata(path).ok()?.len() > 512 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut decoder = Decoder::new(bytes.as_slice());
+    decoder.set_max_decoding_buffer_size(usize::from(SIDE).pow(2) * 3);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    if info.width > SIDE || info.height > SIDE {
+        return None;
+    }
+    let pixels = decoder.decode().ok()?;
+    let rgba = match info.pixel_format {
+        PixelFormat::L8 => pixels.iter().flat_map(|l| [*l, *l, *l, 255]).collect(),
+        PixelFormat::RGB24 => pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        _ => return None,
+    };
+    from_pixels(&Pixels::new(rgba, info.width.into(), info.height.into())?)
+}
+
 #[cfg(test)]
 mod android_picture_tests {
     use super::{mobile_jpeg, MAX_OUTPUT_BYTES};

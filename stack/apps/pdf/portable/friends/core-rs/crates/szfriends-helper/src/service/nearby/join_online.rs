@@ -1,5 +1,5 @@
 //! Joining a profile through the Friends host (`SZFriendsNearbyService+JoinOnline.m`): the new computer's request to
-//! every device of the profile (first, then every 20 minutes while it waits), its code on a pipe only the device
+//! every device of the profile (again and again while it waits: the host does not say whether anyone heard it), its code on a pipe only the device
 //! holding an approval answers, and every device's side. The messages, approvals and attempts are joining's own
 //! (`join.rs`); a pipe is one more kind of leg.
 
@@ -11,8 +11,19 @@ use szfriends_online::join::JoinEvent;
 use crate::service::devices::JoinPipe;
 use crate::service::State;
 
-/// How often the new computer's request goes to the host again while it waits.
-const REQUEST_REPEAT_SECONDS: f64 = 1200.0;
+/// The host has this long to take the new computer's request.
+const REQUEST_ANSWER_SECONDS: f64 = 60.0;
+
+/// When the request goes again: `taken` times it went, `missed` times in a row it did not. Within the host's 40 an
+/// hour, codes included.
+fn request_again(taken: u32, missed: u32) -> f64 {
+    match (missed, taken) {
+        (1.., _) => (3.0 * f64::from(1u32 << (missed - 1).min(5))).min(60.0),
+        (0, ..=4) => 15.0,
+        (0, ..=8) => 30.0,
+        _ => 150.0,
+    }
+}
 
 impl State {
     /// Called with nearby's offer: the request to the host, or the code on a pipe, when online is there.
@@ -27,12 +38,12 @@ impl State {
         let friends_id = joiner.friends_id().to_owned();
         match self.devices.phase {
             JoiningState::Waiting | JoiningState::WrongCode | JoiningState::NotReached => {
-                if self.devices.request_sent_online_at.is_some_and(|at| now - at < REQUEST_REPEAT_SECONDS) {
+                if self.devices.request_online_at > now {
                     return;
                 }
                 let Some(message) = joiner.request_message(now) else { return };
-                self.devices.request_sent_online_at = Some(now);
                 online.join_request(&friends_id, message);
+                self.devices.request_online_at = now + REQUEST_ANSWER_SECONDS;
             }
             JoiningState::Checking if self.devices.code_sent_online != Some(self.devices.generation) => {
                 self.devices.code_sent_online = Some(self.devices.generation);
@@ -49,6 +60,14 @@ impl State {
     /// What joining's pipes reported.
     pub(crate) fn join_event(&mut self, event: JoinEvent) {
         match event {
+            JoinEvent::Requested(taken) => {
+                let (took, missed) = self.devices.request_online_tries;
+                let tries = if taken { (took + 1, 0) } else { (took, missed + 1) };
+                self.devices.request_online_tries = tries;
+                let wait = request_again(tries.0, tries.1);
+                self.devices.request_online_at = unix_now() + wait;
+                self.schedule_reconsider_after(wait);
+            }
             JoinEvent::Request(message) => {
                 // Nobody answers a request through the host, not even with its end.
                 let _ = self.join_request_heard(&message);

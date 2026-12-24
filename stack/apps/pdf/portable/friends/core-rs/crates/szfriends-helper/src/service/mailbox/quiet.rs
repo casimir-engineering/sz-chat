@@ -1,0 +1,125 @@
+//! Which items make a closed phone say "New message". The sender marks a new message, file, group message or somebody
+//! asking to write; receipts, changes, imports and records stay unmarked and wake silently.
+//!
+//! The mark is also how a muted chat stays silent without the host learning which it is. Both sides can make a chat's key
+//! from the sender's presence secret, which its friends have and the host does not. A mark is the item's random ID under
+//! that key, so it looks random and differs for every item. The person's devices give the host the keys of their
+//! muted chats only: it recognizes those chats' items and nothing else.
+use super::*;
+use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256};
+use szfriends_core::store::{linked, sync_log};
+
+const MAX: usize = 512;
+
+fn code(key: &[u8], parts: &[&[u8]]) -> String {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any length");
+    parts.iter().for_each(|part| mac.update(part));
+    hex::encode(&mac.finalize().into_bytes()[..16])
+}
+
+/// The key of `chat` between who holds `secret` and `reader`. `chat` is empty for the two people's own.
+fn chat_key(secret: &Key, reader: &Key, chat: &str) -> String {
+    code(secret, &[b"SZFriends quiet v1\n", reader, chat.as_bytes()])
+}
+
+/// The chat a linked app's message is in, as [`State::quiet_keys`] names it too.
+fn linked_chat(body: &str) -> Option<String> {
+    let raw: Value = serde_json::from_str(body.rsplit_once("\nSZP2 ")?.1).ok()?;
+    Some(format!("{}\0{}", raw["source"].as_str()?, raw["thread_id"].as_str().unwrap_or("")))
+}
+
+impl State {
+    /// The mark for item `id` to `reader`, or none when it is no news.
+    pub(super) fn news_mark(&self, entry: &OutboxEntry, reader: &Key, id: &Value) -> Option<String> {
+        let conn = self.store.connection();
+        let body = |more: &str, item: &str| -> Option<String> {
+            let sql = format!("SELECT body FROM messages WHERE conversation_id=?1 AND direction=1 AND {more} LIMIT 1");
+            conn.query_row(&sql, [&entry.conversation_id, item], |r| r.get(0)).ok()
+        };
+        let chat = match entry.kind {
+            OutboxKind::Message => {
+                let body = body("item_id=?2", entry.item_id.as_deref()?)?;
+                if !linked::is_news(&body) {
+                    return None;
+                }
+                linked_chat(&body).unwrap_or_default()
+            }
+            // What a linked app's sender sends as a file belongs to a message that was announced itself.
+            OutboxKind::Offer => {
+                if body("?2='' AND instr(coalesce(body,''),char(10)||'SZP2 {')>0", "").is_some() {
+                    return None;
+                }
+                String::new()
+            }
+            OutboxKind::Group => {
+                let event: Value = serde_json::from_slice(entry.payload.as_deref()?).ok()?;
+                // "post": a message of a group its owner passes on, in the queue; members get it as "text".
+                if event[1] != "text" && event[1] != "post" {
+                    return None;
+                }
+                format!("group\0{}", event[2].as_str()?)
+            }
+            _ => return None,
+        };
+        let key = hex::decode(chat_key(&self.store.own_presence_secret()?, reader, &chat)).ok()?;
+        Some(code(&key, &[&hex::decode(id.as_str()?).ok()?]))
+    }
+
+    /// The keys of the muted chats, and when the last one was muted or unmuted, on whichever device.
+    pub(super) fn quiet_keys(&self) -> Option<Value> {
+        let me = self.devices.engine.root_key(&self.store).unwrap_or_else(|| self.identity.public_key());
+        let marks = sync_log::states_with_prefix(self.store.connection(), linked::MUTE).ok()?;
+        let at = marks.iter().filter_map(|(_, at)| match at {
+            rusqlite::types::Value::Integer(at) => Some(*at),
+            _ => None,
+        });
+        let at = at.max().unwrap_or(0);
+        let mut keys: Vec<String> = Vec::new();
+        for (conversation, chat) in crate::service::plugins::chats::muted_chats(self) {
+            let person = self.store.person_with_conversation(&conversation).ok().flatten();
+            if let Some(secret) = person.and_then(|p| p.presence_secret) {
+                keys.push(chat_key(&secret, &me, &chat));
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        keys.truncate(MAX);
+        Some(json!({"type":"mailbox_wake_quiet","at":at,"keys":keys}))
+    }
+}
+
+impl Mailbox {
+    /// Tells the host the muted chats when they differ from what it last took from this device.
+    pub(super) fn tell_quiet(&mut self, state: &State) {
+        let version = state.store.version();
+        if !self.wake_alert || self.quiet_seen == Some(version) {
+            return;
+        }
+        self.quiet_seen = Some(version);
+        let Some(request) = state.quiet_keys() else { return };
+        let told = fs::read_to_string(self.quiet_file()).unwrap_or_default();
+        // Never muted anything, on any device. An empty list after that still has to replace the one the host has.
+        if request["at"] != 0 && told != digest(&request) {
+            self.queue.push_back(Job::Request(request));
+        }
+    }
+
+    pub(super) fn quiet_told(&self, request: &Value) {
+        let _ = fs::write(self.quiet_file(), digest(request));
+    }
+
+    /// The phone registers anew: the host may be another one, or have lost what it knew.
+    pub(super) fn forget_quiet(&mut self) {
+        let _ = fs::remove_file(self.quiet_file());
+        self.quiet_seen = None;
+    }
+
+    fn quiet_file(&self) -> PathBuf {
+        self.dir.join("quiet")
+    }
+}
+
+fn digest(request: &Value) -> String {
+    hex::encode(Sha256::digest(format!("{}{}", request["at"], request["keys"])))
+}

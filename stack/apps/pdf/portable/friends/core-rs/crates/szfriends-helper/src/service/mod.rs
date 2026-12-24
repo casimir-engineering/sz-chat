@@ -215,6 +215,7 @@ pub fn home_app() -> Option<String> {
 pub(crate) fn audience(client: &ClientInfo, capabilities: &[String]) -> Audience {
     Audience {
         home_app: home_app(),
+        one_app: mesh::chat_app(&client.app_id),
         app_name: client.app_name.clone(),
         reveal_in: client.reveal_in.clone(),
         locale: client.locale.clone(),
@@ -440,6 +441,8 @@ pub const ENV_TEST_AES_SESSION: &str = "SZFRIENDS_TEST_AES_SESSION";
 pub const ENV_TEST_COMPRESSED_PARTS: &str = "SZFRIENDS_TEST_COMPRESSED_PARTS";
 /// A test home's switch for piece asks in pulls (ADR 0018 § 9.6): "0" plays a holder released before them.
 pub const ENV_TEST_PIECE_ASKS: &str = "SZFRIENDS_TEST_PIECE_ASKS";
+/// "0": this helper takes no reactions, edits or taking back in private chats, as released ones.
+pub const ENV_TEST_CHANGES: &str = "SZFRIENDS_TEST_CHANGES";
 pub(crate) use test_routes::{route_name, route_rates};
 pub use test_routes::{ENV_TEST_ROUTE_BUFFERS, ENV_TEST_ROUTE_DELAYS, ENV_TEST_ROUTE_RATES, ENV_TEST_ROUTE_SILENCE};
 

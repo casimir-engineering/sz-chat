@@ -15,6 +15,10 @@ The [iOS client](ios/Friends/README.md) targets iOS 17 and later. It uses the sa
 
 On Android and iOS, tap a chat title for **Contact info**. Back returns to the conversation. Open **Settings** to edit your profile, show a QR code or manage **Devices**. Device requests open directly from Chats.
 
+In private chats you can react to a message, edit your own or delete it for everyone. These appear once every device of your friend, and each of yours, has a version that knows them. A file your friend has already saved stays with them.
+
+To use the profile from your phone on a Mac, choose **Use my existing profile** on the Mac, enter your Friends ID and approve the Mac on your phone. **My profile → Devices** on the Mac links, renames and removes devices.
+
 Android 31 and Mac 33 can send adaptive camera video on a direct Bluetooth connection. Tap **Start video** during an answered call. Incoming video opens automatically in a visible call. **Hide** stops automatic viewing. Each person controls their own camera. Speech takes priority, so the picture can slow down, pause or resume as capacity changes.
 
 On IP links, video can fall to 32 or 48 kbps, pause for speech and return to higher quality without another call. Each direction adapts separately. On Android, software AVC can reach 720p at 24 fps on capable devices. The [two-emulator check](android/TMessagesProj_AppFriends/tools/check-adaptation.py) exercises congestion and recovery with generated camera input. Physical Bluetooth results depend on the devices and radio conditions.
@@ -51,7 +55,7 @@ See your chats and groups from another app in SZ Chat, and answer them there. A 
 
 The app gets its own tab with its icon. Its chats open and work like your other chats, and you can also add them to your own folders. Photos, files, quoted replies, members, reactions and taking a message back appear where that app offers them. Friend requests from it are listed with your other requests. Assistant can’t see these chats.
 
-A code works once, for 10 minutes. Scan a separate code on your Mac and on your phone, up to five devices.
+A code works once, for 10 minutes. One scan covers every device that uses the same SZ Chat profile, including devices you add later. A device with its own profile needs its own code.
 
 **Sent** means the other app confirmed it. **Not confirmed** means it may have been sent: check in the other app before you send it again.
 
@@ -105,7 +109,7 @@ Open a received photo and choose **Text & QR**. Recognition runs on the device. 
 
 Allow notifications after opening the app. On Android and Mac, direct messages and group posts can show sender names and previews. Open the chat from a banner, reply inline, or mark the conversation as read. The chat you’re reading stays quiet. Review your system’s lock-screen preview settings if your device is shared.
 
-- On Android, keep **Settings → Notifications and sounds → Background calls** enabled for incoming calls while other apps are open. Full-screen access lets the app present call controls on a locked phone. To hide the idle “Listening…” notification, open **Connection status** on the same page and turn off just that channel in Android settings. This leaves incoming and active call alerts enabled. From Android 36, calls also ring when the phone is asleep or Android has closed the app. This needs Google Play services. To get messages the same way, turn on **Stay reachable in the background**. After **Force stop** in Android settings, open SZ Chat once to receive calls again.
+- On Android, messages, files and calls arrive while the app is closed and after the phone restarts. To silence them, turn off **Settings → Notifications and sounds → Show notifications**. Full-screen access lets the app present call controls on a locked phone. On phones without Google Play services, allow SZ Chat to keep working while the phone sleeps when it asks. To hide its standing notification, open **Connection status** on the same page and turn off just that channel in Android settings. This leaves message and call alerts on. After **Force stop** in Android settings, open SZ Chat once to receive anything again.
 - On iOS, alerts hide names and message contents. CallKit can ring while the app is connected. Development builds can enable wakeups for messages and direct calls with APNs provisioning and a compatible Friends host. Whole-screen sharing requires a signed ReplayKit extension and shared App Group. Without these capabilities, the app uses local alerts and shares only SZ Chat. See [iOS setup and device checks](ios/Friends/README.md).
 - On Mac, closing the window keeps SZ Chat running. Quitting stops incoming alerts. Choose **Answer** or **Decline** on a call notification. Clicking the banner opens the call panel without answering.
 

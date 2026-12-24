@@ -553,7 +553,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			const auto offer = value.toObject();
 			const auto command = str(offer, "action");
 			if (command != u"recall_message" && command != u"edit_message") continue;
-			menu->addAction(command == u"edit_message" ? QObject::tr("Edit") : QObject::tr("Take back…"), card,
+			menu->addAction(command == u"edit_message" ? QObject::tr("Edit") : QObject::tr("Delete for everyone…"), card,
 				[=] { action(command, offer); })->setObjectName(command + u"Action"_q);
 		}
 		if (options.remove) add(QObject::tr("Delete…"), u"delete_item"_q);
@@ -562,6 +562,8 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	auto meta = str(item, "status_label");
 	if (meta.isEmpty()) meta = str(obj(item, "status"), "label");
 	if (image && !path.isEmpty() && !mine) meta.clear();
+	// Where earlier versions put files. That isn’t the Downloads folder a person knows.
+	if (!mine && path.contains(u"/SZChat/Friends/Downloads/"_q)) meta.clear();
 	if (flag(item, "edited")) meta.prepend(QObject::tr("Edited") + (meta.isEmpty() ? QString() : u" · "_q));
 	const auto stamp = timeLabel(item);
 	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;

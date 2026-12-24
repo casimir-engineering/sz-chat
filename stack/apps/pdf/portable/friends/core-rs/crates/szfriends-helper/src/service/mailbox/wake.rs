@@ -3,6 +3,7 @@
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::server::{Connection, Reply};
+use szfriends_core::store::changes;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -12,14 +13,16 @@ pub(in crate::service) struct Wakes {
     /// Who a call wake named: reached at once, so their call finds a route however long they had given up on us.
     caller: Option<(Key, Instant)>,
     pub(super) siblings: siblings::Siblings,
+    /// Since when another of the person's devices is linked with this one.
+    beside: Option<Instant>,
 }
 
 struct Refresh {
     client: u64,
     start: Instant,
     /// The history when the wake came, as last looked at, and since when it is that.
-    before: (i64, i64),
-    now: (i64, i64),
+    before: (i64, i64, i64),
+    now: (i64, i64, i64),
     since: Instant,
     reply: Reply,
 }
@@ -27,6 +30,8 @@ struct Refresh {
 /// The app may stop again as soon as it is told. What came needs this long to be announced, and what was read on
 /// another device often follows it.
 const SETTLED: Duration = Duration::from_millis(1500);
+/// None of the person's other devices answered in this time: they are off or away.
+const ALONE: Duration = Duration::from_secs(6);
 
 const CALLER_WAIT: Duration = Duration::from_secs(30);
 
@@ -61,6 +66,10 @@ fn registration(frame: &Value) -> Option<Value> {
     let web = frame["environment"] == "webpush";
     let mut request = json!({"type":"mailbox_wake_register","target":frame["target"],
         "wake_key":key,"environment":frame["environment"]});
+    if frame["alert"] == 1 && !web {
+        request["alert"] = 1.into();
+        request["sound"] = i32::from(frame["sound"] != 0).into();
+    }
     if web {
         for (field, size) in [("p256dh", 65), ("auth", 16)] {
             let value = frame[field].as_str()?;
@@ -95,8 +104,9 @@ fn registration(frame: &Value) -> Option<Value> {
 impl State {
     pub(in crate::service) fn push_intent(&mut self, connection: &Connection, frame: &Value, reply: Reply) {
         let client = connection.id();
-        // This is not a general IPC token registration API. Only the in-process mobile builds accept it.
-        if !cfg!(any(target_os = "ios", target_os = "android"))
+        // This is not a general IPC token registration API. Only the in-process mobile builds accept it, and a
+        // throwaway test home, which has an identity of its own.
+        if !(cfg!(any(target_os = "ios", target_os = "android")) || self.notify.test_home)
             || self.removed_computer()
             || self.online.is_none()
             || !connection.client().is_some_and(|c| {
@@ -179,30 +189,42 @@ impl State {
         }
     }
 
-    fn wake_cursor(&self) -> (i64, i64) {
-        self.store
-            .connection()
-            .query_row(
-                "SELECT coalesce((SELECT max(seq) FROM messages),0),coalesce((SELECT max(seq) FROM group_history),0)",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap_or_default()
+    fn wake_cursor(&self) -> (i64, i64, i64) {
+        let conn = self.store.connection();
+        // Each alone: a table this profile has not needed yet counts as nothing and never hides the others.
+        let newest = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+        (
+            newest("SELECT coalesce(max(seq),0) FROM messages"),
+            newest("SELECT coalesce(max(seq),0) FROM group_history") + changes::cursor(conn),
+            newest("SELECT coalesce(CAST(max(request_at) AS INTEGER),0) FROM friends WHERE relation=0"),
+        )
     }
 
     pub(in crate::service) fn wake_tick(&mut self) {
         self.siblings_tick();
+        let others = self.devices.engine.other_device_keys(&self.store);
+        let linked = others.iter().any(|d| self.devices.links.contains_key(d));
+        self.wakes.beside = self.wakes.beside.filter(|_| linked).or(linked.then(Instant::now));
         if let Some(mut refresh) = self.wakes.refresh.take() {
             let cursor = self.wake_cursor();
             if cursor != refresh.now {
                 (refresh.now, refresh.since) = (cursor, Instant::now());
             }
             let changed = cursor != refresh.before;
+            // Nothing is left for this device: not at the host, and not on the person's other devices that are here.
+            let synced = match self.wakes.beside {
+                Some(at) => at.elapsed() >= SETTLED,
+                None => others.is_empty() || refresh.start.elapsed() >= ALONE,
+            };
+            let checked = self.mailbox.read_to_end(refresh.start) && synced && refresh.since.elapsed() >= SETTLED;
+            if !checked {
+                self.mailbox.list_again();
+            }
             if !self.clients.contains_key(&refresh.client) || self.removed_computer() {
                 refresh.reply.error("not_allowed", None, json!({}));
             } else if changed && refresh.since.elapsed() >= SETTLED || refresh.start.elapsed() >= Duration::from_secs(13)
             {
-                refresh.reply.ok(json!({"changed":changed}));
+                refresh.reply.ok(json!({"changed":changed,"checked":checked}));
             } else {
                 self.wakes.refresh = Some(refresh);
             }

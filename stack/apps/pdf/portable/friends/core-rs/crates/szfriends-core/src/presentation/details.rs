@@ -185,6 +185,8 @@ impl SnapshotBuilder {
                 None => s.text("id.changed"),
             };
             ("changed", Some(note))
+        } else if profile.id_waits && self.audience().one_app {
+            ("waiting", Some(s.text("id.waiting")))
         } else if profile.nearby_only {
             ("unreserved", Some(s.text("id.nearby")))
         } else {

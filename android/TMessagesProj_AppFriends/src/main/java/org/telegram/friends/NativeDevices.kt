@@ -322,6 +322,7 @@ private fun DeviceJoin(
         else -> join.string("message")
     }
     if (message.isNotBlank()) Text(message)
+    join.string("hint").takeIf(String::isNotBlank)?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     connection(join.optJSONObject("route"))?.let { RouteIndicator(it) }
     join.optJSONObject("id_field")?.let { field ->
         OutlinedTextField(id, { if (it.length <= 128) id = it }, Modifier.fillMaxWidth(),

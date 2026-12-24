@@ -53,25 +53,6 @@ protected:
 
 };
 
-class TabStrip final : public QWidget {
-public:
-	TabStrip();
-	void select(int index, bool animate);
-	void updateCounts(int requests, int invitations);
-	void setTheme(const Colors &c);
-	std::function<void(int)> changed;
-
-protected:
-	void resizeEvent(QResizeEvent *) override;
-
-private:
-	QList<QPushButton*> _buttons;
-	QWidget *_bar = nullptr;
-	QPropertyAnimation *_slide = nullptr;
-	int _index = 0;
-
-};
-
 struct ChatRow {
 	QString key;
 	QString title;

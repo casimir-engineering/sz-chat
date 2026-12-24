@@ -3,7 +3,7 @@
 //! devices' late events purged, and unread counts worked out from a read marker every device agrees on.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -153,6 +153,7 @@ fn delete_items(
             for name in names {
                 files.push(format!("thumbnails/{}", name?));
             }
+            files.extend(super::transfer_files::unused_copy(conn, &transfer)?);
             conn.execute("DELETE FROM transfers WHERE transfer_id = ?1", [&transfer])?;
             conn.execute("DELETE FROM sync_files WHERE transfer_id = ?1", [&transfer])?;
             conn.execute(
@@ -204,13 +205,8 @@ fn delete_rows(
         conn.execute("DELETE FROM meta WHERE key = 'search_stale'", [])?;
         Ok(())
     })?;
-    for file in files {
-        // Only the store's own private files: a path outside the state directory is never touched.
-        let path = state_dir.join(&file);
-        if path.starts_with(state_dir) && !file.split('/').any(|part| part == "..") {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+    // Only the store's own private files: a path outside the state directory is never touched.
+    super::transfer_files::delete_private(state_dir, files.into_iter().map(PathBuf::from));
     // Freed pages are scrubbed now, or, inside a store batch (which VACUUM cannot run in), right after it commits.
     if conn.is_autocommit() {
         vacuum(conn)?;
@@ -286,6 +282,14 @@ pub fn delete_history(conn: &Connection, state_dir: &Path, conversation: Option<
         ))?;
         for name in statement.query_map([conversation], |r| r.get::<_, String>(0))? {
             files.push(format!("thumbnails/{}", name?));
+        }
+        // The app's own copies of what was sent, unless another chat still shows one.
+        let mut statement = conn.prepare(&format!(
+            "SELECT DISTINCT source_path FROM transfers t WHERE {filter} AND source_path LIKE '%/Outgoing/%' AND (?1 IS NULL \
+             OR NOT EXISTS (SELECT 1 FROM transfers o WHERE o.source_path = t.source_path AND o.conversation_id <> ?1))"
+        ))?;
+        for path in statement.query_map([conversation], |r| r.get::<_, String>(0))? {
+            files.push(path?);
         }
         if conversation.is_none() {
             super::groups::clear_history(conn)?;

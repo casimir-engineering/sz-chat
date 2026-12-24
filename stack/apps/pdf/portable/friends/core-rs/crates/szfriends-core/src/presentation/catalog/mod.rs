@@ -7,6 +7,7 @@ mod chrome;
 mod devices;
 mod extra;
 mod notifications;
+mod one_app;
 mod people;
 mod views;
 
@@ -25,6 +26,7 @@ const TABLES: &[&[(&str, &str)]] = &[
     extra::JOIN,
     devices::DEVICES,
     notifications::NOTIFICATIONS,
+    one_app::ONE_APP,
 ];
 
 /// The English catalog: key to template.

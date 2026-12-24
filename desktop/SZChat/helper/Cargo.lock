@@ -3429,8 +3429,10 @@ dependencies = [
 name = "szchat-helper"
 version = "0.5.0"
 dependencies = [
+ "rustix",
  "serde_json",
  "szfriends-contract",
+ "szfriends-core",
  "szfriends-helper",
  "szfriends-identity",
 ]
@@ -3496,6 +3498,7 @@ dependencies = [
  "dbus",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "if-addrs",
  "jpeg-decoder",
  "jpeg-encoder",

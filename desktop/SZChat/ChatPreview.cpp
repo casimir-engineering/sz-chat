@@ -64,27 +64,33 @@ QByteArray readPrivate(const QString &path, int limit) {
 	const auto app = QByteArray("SZChat");
 #endif
 	const auto name = QFileInfo(path).fileName();
+	// Received files are in the person’s Downloads folder itself, never deeper.
+	const auto downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+	const auto realDownloads = QFileInfo(downloads).canonicalFilePath();
+	const auto parent = QFileInfo(path).path();
+	const auto saved = !name.isEmpty() && !realDownloads.isEmpty() && (parent == downloads || parent == realDownloads);
 	const auto home = "/" + QString::fromLatin1(app) + "/Friends/";
 	const auto start = path.startsWith(base + home) ? base.size() : path.startsWith(real + home) ? real.size() : -1;
-	if (name.isEmpty() || start < 0) {
+	if (name.isEmpty() || (start < 0 && !saved)) {
 		return {};
 	}
-	auto folders = path.mid(start + home.size()).split('/');
-	folders.removeLast();
+	auto folders = saved ? QStringList() : path.mid(start + home.size()).split('/');
+	if (!saved) folders.removeLast();
 	// The files of a linked chat are one folder deeper, each in its own.
 	const auto own = !folders.isEmpty() && (folders[0] == "received" || folders[0] == "thumbnails");
 	const auto files = (folders.size() == 1 && (own || folders[0] == "Downloads" || folders[0] == "avatars"))
 		|| (own && folders[1] == "linked" && folders.size() <= 3);
 	const auto feedback = folders.size() == 3 && folders[0] == "feedback" && folders[1] == "in";
-	if (!files && !feedback) {
+	if (!files && !feedback && !saved) {
 		return {};
 	}
 	constexpr auto flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
-	auto fd = ::open(QFile::encodeName(real).constData(), flags);
+	auto fd = ::open(QFile::encodeName(saved ? realDownloads : real).constData(), flags);
 	if (fd < 0) {
 		return {};
 	}
-	for (const auto &part : QStringList{ QString::fromLatin1(app), "Friends" } + folders) {
+	const auto inside = saved ? QStringList() : QStringList{ QString::fromLatin1(app), "Friends" } + folders;
+	for (const auto &part : inside) {
 		const auto next = ::openat(fd, QFile::encodeName(part).constData(), flags);
 		::close(fd);
 		if (next < 0) {
@@ -428,6 +434,10 @@ bool save(const QString &path, const QString &target) {
 }
 
 #ifndef Q_OS_MACOS
+QString computerName() {
+	return QSysInfo::machineHostName();
+}
+
 bool share(QWidget *, const QString &path) {
 	return QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
 }

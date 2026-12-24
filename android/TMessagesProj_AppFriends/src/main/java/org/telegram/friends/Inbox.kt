@@ -143,7 +143,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     if (!selectedRow.optBoolean("unread")) ChatOption(
                         if (marked) R.drawable.msg_markread else R.drawable.msg_markunread,
                         if (marked) "Mark as read" else "Mark as unread") { apply(index.remind(id)) }
-                    if (isAppRef(id)) {
+                    if (selectedRow.has("muted") && !incomingRequest(selectedRow)) {
                         fun change(kind: String, fields: JSONObject, failure: String) {
                             selected = null
                             picked = emptySet()
@@ -275,6 +275,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                         }
                     }
                     if (groups?.failure == true) TextButton(onClick = { groups.revision++ }) { Text("Retry loading groups") }
+                    if (search == null && !archive && localIds.isEmpty() && rows.any {
+                            it.string("drop_label").isNotBlank() && it.string("kind") != "you" }) SleepOffer()
                     library.warning?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
                     if (search == null && !archive && hidden.isNotEmpty() && folder == null && app == null && localIds.isEmpty()) {
                         Row(Modifier.fillMaxWidth().clickable { archive = true }.padding(horizontal = 16.dp, vertical = 11.dp),

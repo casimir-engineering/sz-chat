@@ -64,7 +64,7 @@
         <service android:name=".CallService" android:exported="false"
             android:foregroundServiceType="specialUse|microphone">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Stay reachable for encrypted messages and incoming peer-to-peer calls, which arrive over direct connections this app has to keep open. Users can turn this off in Settings." />
+                android:value="Stay reachable for encrypted messages and incoming peer-to-peer calls, which arrive over direct connections this app has to keep open." />
         </service>
         <activity android:name=".IncomingCallActivity" android:exported="false"
             android:taskAffinity="${applicationId}.ringing" android:excludeFromRecents="true"

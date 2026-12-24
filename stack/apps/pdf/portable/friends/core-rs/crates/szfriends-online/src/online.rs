@@ -75,6 +75,8 @@ pub enum OnlineEvent {
     Mailbox(Option<serde_json::Value>),
     /// The host reserved this Friends ID, with its attestation when one checked out (`host::attestation`).
     Reserved(String, Option<crate::host::attestation::Attestation>),
+    /// The host would not reserve the Friends ID now, and is asked again.
+    ReservationWaits,
     /// The ID from before joining a profile: whether a host confirmed its release.
     PreJoinReleased(bool),
     /// The signed host list changed: attestations are checked against this one from now on.
@@ -435,13 +437,14 @@ impl World {
                 let started =
                     self.host.is_checked_in() && self.by_id.request(&mut self.host, request, &friends_id, frame, now);
                 if !started {
-                    let _ = self.events.send(OnlineEvent::ById(IdEvent::Sent { request, received: false }));
+                    let lost = !self.host.is_checked_in();
+                    let _ = self.events.send(OnlineEvent::ById(IdEvent::Sent { request, received: false, lost }));
                 }
             }
             Input::JoinRequest(friends_id, message) => {
                 let now = self.now();
-                if self.host.is_checked_in() {
-                    self.join.request(&mut self.host, &friends_id, &message, now);
+                if !self.host.is_checked_in() || !self.join.request(&mut self.host, &friends_id, &message, now) {
+                    let _ = self.events.send(OnlineEvent::Join(JoinEvent::Requested(false)));
                 }
             }
             Input::JoinCode(pipe, friends_id) => {

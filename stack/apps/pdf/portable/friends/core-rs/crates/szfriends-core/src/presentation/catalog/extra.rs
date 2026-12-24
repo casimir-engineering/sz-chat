@@ -27,7 +27,7 @@ pub(super) const MENTIONS: &[(&str, &str)] = &[
     ("composer.hint.mention", "to mention someone"),
     (
         "add_from_mention.sent",
-        "Request sent to {name}. They’ll get it as soon as Friends reaches them, and you’ll be friends once they \
+        "Request sent to {name}. They get it when you’re near each other or both online. We’ll tell you when they \
          accept.",
     ),
     (
@@ -76,8 +76,7 @@ pub(super) const LINKS: &[(&str, &str)] = &[
     // After pressing.
     (
         "link.request_sent",
-        "Request sent to {name}. They get it as soon as Friends reaches them, and you’re friends as soon as it \
-         arrives.",
+        "Request sent to {name}. They get it when you’re near each other or both online, and then you’re friends.",
     ),
     (
         "link.request_sent.online",
@@ -85,6 +84,7 @@ pub(super) const LINKS: &[(&str, &str)] = &[
     ),
     ("link.receiving", "Receiving {file} from {name}. You’ll find it in your chat with {first} once it arrives."),
     ("link.receiving.anonymous", "Receiving {file}. You’ll find it in Friends once it arrives."),
+    ("link.receiving.anonymous.one_app", "Receiving {file}. You’ll find it in {apps} once it arrives."),
     ("link.made", "Download link copied. It works until {date}, whenever this computer is on with {apps} open."),
     // History and rows.
     ("event.received_through_link", "Sent you {file} through a link"),
@@ -136,6 +136,10 @@ pub(super) const JOIN: &[(&str, &str)] = &[
         "On your computer or phone that uses {id}, open Friends in {apps} and choose Approve. Then type the code it \
          shows.",
     ),
+    (
+        "join.waiting.message.one_app",
+        "On your computer or phone that uses {id}, open {apps} and choose Approve. Then type the code it shows.",
+    ),
     ("join.code.placeholder", "8-digit code"),
     ("join.code.button", "Join"),
     ("join.checking.message", "Checking the code with your other computer or phone…"),
@@ -164,6 +168,10 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     // has, so when it has anything to lose the confirmation says what goes. {id} is this computer's own ID.
     ("join.offer.action", "Use my existing profile…"),
     ("join.offer.note", "Already use Friends on another computer or phone? Bring your friends and chats from it here."),
+    (
+        "join.offer.note.one_app",
+        "Already use {apps} on another computer or phone? Bring your friends and chats from it here.",
+    ),
     ("settings.join.label", "Your existing profile"),
     ("join.offer.confirm.title", "Use your existing profile here?"),
     (
@@ -218,6 +226,8 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.transfer.gone", "No longer available"),
     ("linked.recalled.in", "{first} deleted a message"),
     ("linked.recalled.out", "You deleted a message"),
+    ("event.recalled.in", "{first} deleted a message"),
+    ("event.recalled.out", "You deleted a message"),
     ("linked.recall", "Delete for everyone"),
     ("linked.edit", "Edit"),
     ("linked.said.photo", "Photo"),
@@ -227,4 +237,12 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.request.footnote", "Once you accept, you can chat with {first} here and in {app}."),
     ("linked.request.failed.accept", "{app} couldn’t accept this request. Try again."),
     ("linked.request.failed.decline", "{app} couldn’t decline this request. Try again."),
+    (
+        "linked.request.failed.accept_unsure",
+        "{app} may already have accepted this. Check there before you try again.",
+    ),
+    (
+        "linked.request.failed.decline_unsure",
+        "{app} may already have declined this. Check there before you try again.",
+    ),
 ];

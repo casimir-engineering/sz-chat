@@ -91,6 +91,8 @@ const MESSAGE: &[FieldRule] = &[
     rule(tag::OFFER_IDS, 16, OFFER_IDS_MAX, MULTIPLE_OF_16),
     rule(tag::GROUP, 1, 25_600, 0),
     rule(tag::VIA_ASSISTANT, 1, 1, BOOLEAN),
+    rule(tag::QUOTE, 16, 16, 0),
+    rule(tag::CHANGE, 25, 25, 0),
 ];
 const OFFER: &[FieldRule] = &[
     ID,

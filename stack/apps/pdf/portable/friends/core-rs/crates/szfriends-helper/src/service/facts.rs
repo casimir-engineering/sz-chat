@@ -9,6 +9,7 @@ use szfriends_core::presentation::{AnimalSet, Picture};
 use szfriends_core::presentation::{
     IdState, ItemFacts, ItemKind, OutboxState, PersonFacts, ProfileFacts, RouteKind, RouteMethod, TransferState,
 };
+use szfriends_core::store::changes;
 use szfriends_core::store::linked::hidden_sql;
 use szfriends_core::store::sync_records::Picture as StoredPicture;
 use szfriends_core::store::{sync_files, Relation, ThumbnailSource};
@@ -86,6 +87,9 @@ impl State {
         {
             facts.route_kind = RouteKind::None; // a request by ID that never connected: no route icon
         }
+        facts.muted = super::plugins::chats::person_muted(self, person);
+        facts.changes = person.relation == Relation::Friend
+            && person.identity_key.is_some_and(|root| changes::taken_by(conn, &root));
         facts.request_at = person.request_at;
         facts.request_found_nearby = person.request_found_nearby;
         facts.unconfirmed_answer_id = person.unconfirmed_answer_id.clone();
@@ -170,6 +174,36 @@ impl State {
             event_kind: row.event_kind.clone(),
             ..ItemFacts::default()
         };
+        let changed = changes::of(conn, &row.conversation_id, &row.item_id, item.outgoing);
+        if changed.gone && kind != ItemKind::Event {
+            item.kind = ItemKind::Event;
+            item.event_kind = Some(if item.outgoing { "recalled.out" } else { "recalled.in" }.to_owned());
+            item.text = None;
+            return item;
+        }
+        item.edited = changed.edited;
+        item.reactions = changed.reactions();
+        if kind == ItemKind::Message {
+            item.quote = szfriends_core::store::quotes::of(conn, &row.item_id).map(|quoted| {
+                let said: Option<(Option<String>, i64)> = conn
+                    .query_row(
+                        "SELECT coalesce(m.body,(SELECT file_name FROM transfers t WHERE t.transfer_id=m.transfer_id)),
+                         m.direction FROM messages m WHERE m.conversation_id=?1 AND m.item_id=?2 AND m.cancelled=0",
+                        params![row.conversation_id, quoted],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .unwrap_or_default();
+                let written = super::plugins::chats::split_quote(row.body.as_deref().unwrap_or("")).map(|(q, _)| q);
+                match said {
+                    Some((text, direction)) => {
+                        let text = super::plugins::chats::quoted(&text.unwrap_or_default());
+                        (Some(quoted), written.unwrap_or(text), direction == 1)
+                    }
+                    None => (None, written.unwrap_or_default(), false),
+                }
+            });
+        }
         if let Some(arguments) = row.event_args.as_deref().and_then(|a| serde_json::from_str(a).ok()) {
             item.event_arguments = arguments;
         }
@@ -242,6 +276,7 @@ impl State {
                     item.thumbnail_from_sender = from_sender;
                 }
             }
+            item.sent_from = self.store.sent_from(&transfer).map(|p| p.to_string_lossy().into_owned());
             item.local_path = transfer.received_path.as_ref().map(|p| p.to_string_lossy().into_owned());
             if !item.outgoing {
                 item.saved_in = transfer.received_path.as_deref().and_then(|p| self.store.saved_place(p));
@@ -417,6 +452,7 @@ impl State {
                 2 => IdState::Changed,
                 _ => IdState::Unreserved,
             },
+            id_waits: self.devices.id_waits,
             previous_friends_id,
             picture: Picture::from_stored(&self.own_picture()),
             nearby_only: cfg!(not(feature = "online")),

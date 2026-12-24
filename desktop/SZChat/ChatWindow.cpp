@@ -95,6 +95,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	buildSidebar(side);
 	buildBody(body);
 	buildAssistantPage();
+	buildAddPage();
 	setupPlugins();
 	setupChannels();
 	buildMessageSearch();
@@ -119,13 +120,16 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 		[this](Qt::ApplicationState state) {
 			if (state != Qt::ApplicationActive || !returningFromSettings) return;
 			returningFromSettings = false;
-			if (online && tab == 1) send(u"activate"_q, {});
+			if (online && adding.open) send(u"activate"_q, {});
 		});
 #endif
-	for (auto index = 0; index != 3; ++index) {
+	for (auto index = 0; index != 9; ++index) {
 		const auto sequence = QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_1 + index));
-		connect(new QShortcut(sequence, w), &QShortcut::activated, this,
-			[=, this] { if (currentCall.isEmpty() || compact) changeTab(index); });
+		connect(new QShortcut(sequence, w), &QShortcut::activated, this, [=, this] {
+			if ((!currentCall.isEmpty() && !compact) || index >= appTabs->count()) return;
+			closeSearch();
+			chooseFolder(appTabs->tabData(index).toString());
+		});
 	}
 	connect(new QShortcut(QKeySequence::New, w), &QShortcut::activated,
 		this, &State::newGroup);
@@ -156,7 +160,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 			else if (thread->isVisible() && extraBar->isVisible()) stopExtras();
 			else if (!search->text().isEmpty()) search->clear();
 			else if (pages->currentWidget() != welcomePage) closeConversation();
-			else changeTab(0);
+			else closeSearch();
 		});
 	refreshList();
 }
@@ -204,17 +208,23 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	search->setMaxLength(200);
 	connect(search, &QLineEdit::textChanged, this, &State::refreshList);
 	connect(search, &QLineEdit::returnPressed, this, [this] {
-		if (tab == 0 && !search->text().trimmed().isEmpty()) findMessages(true);
+		if (!search->text().trimmed().isEmpty()) findMessages(true);
 	});
 	top->addWidget(search, 1);
+	addButton = iconButton(u"addFriends"_q, tr("Add friends"), u"addFriends"_q);
+	connect(addButton, &QPushButton::clicked, this, [this] { addFriends(); });
+	addCount = ChatHide::plain(new QLabel(addButton));
+	addCount->setObjectName(u"addCount"_q);
+	addCount->setAlignment(Qt::AlignCenter);
+	addCount->setAttribute(Qt::WA_TransparentForMouseEvents);
+	addCount->setFixedHeight(st::inset);
+	addCount->hide();
+	top->addWidget(addButton);
 	createButton = iconButton(u"newGroup"_q, tr("New group"), u"new"_q);
 	connect(createButton, &QPushButton::clicked, this, &State::newGroup);
 	top->addWidget(createButton);
 	if (const auto scan = scanButton()) top->addWidget(scan);
 	left->addLayout(top);
-	tabs = new TabStrip();
-	tabs->changed = [this](int index) { changeTab(index); };
-	left->addWidget(tabs);
 	appTabs = new QTabBar();
 	appTabs->setObjectName(u"appTabs"_q);
 	appTabs->setAccessibleName(tr("Chats and linked apps"));
@@ -387,7 +397,6 @@ void ChatWindow::State::theme() {
 	wall->setTheme(palette);
 	channel.wall->setTheme(palette);
 	if (sidebar->currentIndex()) showMatches();
-	tabs->setTheme(palette);
 	refreshList();
 }
 
@@ -428,7 +437,9 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	seenAlerts.clear();
 	deferredAlertThread.clear();
 	endCall();
-	if (dialog) dialog->reject();
+	// Joining gives this Mac another account. Its page stays to say so.
+	if (dialog && (keepDrafts || dialog != linking.sheet)) dialog->reject();
+	linking.busy = false;
 	callbacks.clear();
 	requested.clear();
 	busy.clear();
@@ -517,8 +528,6 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	feedback.supported = capabilities.contains(u"feedback.v1"_q);
 	showFeedbackButtons();
 	channel.watched = false;
-	watchChannels();
-	channel.refresh.start(0);
 	plugin.extended = plugin.enabled && capabilities.contains(u"chat.plugins2"_q);
 	supportsFolders = capabilities.contains(u"chat.folders"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
@@ -531,17 +540,8 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	intro->setText(tr("Select a chat to start messaging"));
 	listToken = host->subscribe(u"list"_q);
 	if (groups) groupToken = host->subscribe(u"groups"_q);
-	if (supportsFocus || supportsMesh) {
-		settingsToken = host->subscribe(u"settings"_q);
-	}
-	if (supportsFolders) {
-		loadFolders();
-		loadAssistantAgents();
-	}
-	if (tab == 1) {
-		host->send(u"activate"_q);
-		nearbyToken = host->subscribe(u"nearby"_q);
-	}
+	settingsToken = host->subscribe(u"settings"_q);
+	linking.token = host->subscribe(u"join"_q);
 	refreshList();
 }
 
@@ -565,8 +565,11 @@ void ChatWindow::State::onDisconnect(const QString &reason) {
 	listToken.clear();
 	groupToken.clear();
 	nearbyToken.clear();
+	adding.token.clear();
 	profileToken.clear();
 	settingsToken.clear();
+	linking.token.clear();
+	linking.join = linking.offer = {};
 	chatToken.clear();
 	clearAccount(true);
 	deferredAlertThread = opened;
@@ -589,9 +592,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 				stop(settingsToken);
 				settingsToken = host->subscribe(u"settings"_q);
 			}
-			stop(nearbyToken);
 			if (groups) groupToken = host->subscribe(u"groups"_q);
-			if (tab == 1) nearbyToken = host->subscribe(u"nearby"_q);
 		}
 		if (draftAccount != next) {
 			// A different profile came back. These drafts belong to the previous one.
@@ -602,6 +603,14 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		if (account != next) {
 			account = next;
 			loadKept();
+			if (obj(data, "removed").isEmpty()) {
+				if (supportsFolders) {
+					loadFolders();
+					loadAssistantAgents();
+				}
+				watchChannels();
+				channel.refresh.start(0);
+			}
 		}
 		auto people = QJsonArray();
 		plugin.rows = {};
@@ -612,7 +621,8 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		plugin.more = flag(data, "more_linked");
 		inbox = data;
 		const auto revision = data.value(u"plugins_revision"_q).toInteger(-1);
-		if (plugin.enabled && !plugin.refresh.isActive()
+		// A Mac removed from the profile may only read the chats it has.
+		if (plugin.enabled && obj(data, "removed").isEmpty() && !plugin.refresh.isActive()
 			&& (revision < 0 || revision != plugin.revision)) plugin.refresh.start(100);
 		plugin.revision = revision;
 		const auto feedbackRevision = data.value(u"feedback_revision"_q).toInteger(-1);
@@ -625,6 +635,11 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		drawn.insert(u"linked"_q, plugin.rows);
 		if (drawn == drawnList) return;
 		drawnList = drawn;
+		renderDevices();
+		if (linking.resume && str(obj(obj(data, "join"), "action"), "action") == u"open_join") {
+			linking.resume = false;
+			joinPage();
+		}
 		for (const auto value : plugin.rows) {
 			const auto app = value[u"app"].toObject();
 			setAppPicture(str(app, "source"), str(app, "icon"));
@@ -637,6 +652,14 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 	} else if (key == settingsToken && view == u"settings") {
 		applyMesh(obj(data, "mesh"));
 		applyNotifications(obj(data, "notifications"));
+		linking.offer = obj(obj(data, "join"), "action").isEmpty() ? QJsonObject() : obj(data, "join");
+		renderDevices();
+	} else if (key == linking.token && view == u"join") {
+		const auto before = joining();
+		linking.join = data;
+		renderJoin();
+		renderDevices();
+		if (joining() != before) refreshList();
 	} else if (key == groupToken && view == u"groups") {
 		groupList = data;
 		updateBadge();
@@ -644,7 +667,9 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		refreshList();
 	} else if (key == nearbyToken && view == u"nearby") {
 		nearby = data;
-		refreshList();
+		renderPeople();
+	} else if (key == adding.token && view == u"profile") {
+		showOwnId(obj(data, "id"));
 	} else if (key == profileToken && view == u"profile") {
 		profileData = data;
 		const auto field = obj(data, "name");
@@ -653,6 +678,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		identity->setText(tr("Friends ID · %1").arg(str(info, "friends_id")));
 		idNote->setText(str(info, "note"));
 		profileAvatar->setPerson(obj(obj(data, "picture"), "avatar"), name->text());
+		renderDevices();
 	} else if (key == chatToken || key == jump.token) {
 		const auto room = key == jump.token ? jump.group : grouped;
 		const auto chat = key == jump.token ? jump.chat : id;
@@ -682,14 +708,19 @@ void ChatWindow::State::onReply(
 		return;
 	}
 	if (!callbacks.contains(key) && key != listToken && key != nearbyToken
-		&& key != groupToken && key != profileToken && key != settingsToken && key != chatToken) return;
+		&& key != groupToken && key != adding.token && key != profileToken && key != settingsToken && key != linking.token && key != chatToken) return;
 	auto done = callbacks.take(key);
 	if (!ok) {
 		auto message = str(error, "message");
 		if (str(error, "code") == u"group_single_device") {
 			message = tr("Each member must use their original device only.");
+		} else if (message.isEmpty() && str(error, "code") == u"not_allowed" && !obj(inbox, "removed").isEmpty()) {
+			message = tr("This Mac was removed from your profile.");
 		}
-		notify(message.isEmpty() ? tr("Couldn’t complete that action. Try again.") : message);
+		// The devices pages show their own.
+		if (!dialog || (dialog != linking.page && dialog != linking.sheet)) {
+			notify(message.isEmpty() ? tr("Couldn’t complete that action. Try again.") : message);
+		}
 	}
 	if (done) done(ok, ok ? result : error);
 }

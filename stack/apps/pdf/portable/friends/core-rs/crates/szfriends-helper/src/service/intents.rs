@@ -160,6 +160,13 @@ impl State {
             };
         }
         let linked = audience.has(super::plugins::chats::CAPABILITY);
+        self.thumbnails.supplied = ["files", "attachments"]
+            .iter()
+            .filter_map(|key| frame[*key].as_array())
+            .flatten()
+            .filter_map(|file| Some((file["path"].as_str()?.into(), file["preview"].as_str()?.into())))
+            .collect();
+        self.connects.quoting = frame["quote_item_id"].as_str().filter(|_| kind == "send_message").map(str::to_owned);
         if kind == "search_messages" && linked && frame["app_id"].is_string() {
             return match super::plugins::chats::search_all(self, client, frame) {
                 Ok(data) => reply.ok(data),
@@ -703,6 +710,9 @@ impl State {
         };
         let entry = outbox_entry(conversation_id, OutboxKind::Message, Some(message_id.clone()), Some(client_token));
         self.store.enqueue(&entry, Some(&item)).map_err(|_| IntentError::new("internal"))?;
+        if let Some(quoted) = self.connects.quoting.take() {
+            let _ = szfriends_core::store::quotes::set(self.store.connection(), &message_id, &quoted);
+        }
         Ok(json!({"message_id": message_id, "transfer_ids": []}))
     }
 

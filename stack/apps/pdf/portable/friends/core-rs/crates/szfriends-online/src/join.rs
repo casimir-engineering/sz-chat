@@ -28,6 +28,8 @@ pub const OPEN_REQUEST: u8 = 1;
 pub const OPEN_CODE: u8 = 2;
 /// The host's own budget for join opens: 40 an hour, apart from Add by ID's 5.
 const OPENS_PER_HOUR: usize = 40;
+/// Of these, requests leave some for the codes.
+const REQUESTS_PER_HOUR: usize = 32;
 const OPEN_WINDOW: f64 = 3600.0;
 const FRAMES_PER_PAYLOAD: usize = 3;
 const REPLAY_CAPACITY: usize = 64;
@@ -44,6 +46,8 @@ pub const INCOMING_PIPES: u64 = 1 << 62;
 pub enum JoinEvent {
     /// Every device: a new computer's Request message (nobody answers it).
     Request(Vec<u8>),
+    /// Our own request: the host took it, or it never went. Whether any device heard it, the host does not say.
+    Requested(bool),
     /// A pipe's NN session is established: the hash a code's run is bound to.
     Ready {
         pipe: u64,
@@ -98,9 +102,9 @@ impl JoinPipes {
         std::mem::take(&mut self.events)
     }
 
-    fn take_open(&mut self, now: f64) -> bool {
+    fn take_open(&mut self, now: f64, most: usize) -> bool {
         self.opens.retain(|at| now - at < OPEN_WINDOW);
-        if self.opens.len() >= OPENS_PER_HOUR {
+        if self.opens.len() >= most {
             return false;
         }
         self.opens.push(now);
@@ -109,7 +113,7 @@ impl JoinPipes {
 
     /// The new computer's request, to every device of the profile; `false` when not sent.
     pub fn request(&mut self, host: &mut HostClient, friends_id: &str, message: &[u8], now: f64) -> bool {
-        if !self.take_open(now) {
+        if !self.take_open(now, REQUESTS_PER_HOUR) {
             return false;
         }
         let token = OPEN_TOKENS + (1 << 40) + self.next_request;
@@ -123,7 +127,7 @@ impl JoinPipes {
     pub fn code(&mut self, host: &mut HostClient, pipe: u64, friends_id: &str, now: f64) -> bool {
         let Some(mut session) = SignalingSession::nn_initiator() else { return false };
         let Ok(message) = session.opening_message(&[], now as u64) else { return false };
-        if !self.take_open(now) {
+        if !self.take_open(now, OPENS_PER_HOUR) {
             return false;
         }
         let deadline = now + PIPE_TIMEOUT;
@@ -142,6 +146,7 @@ impl JoinPipes {
 
     pub fn opened(&mut self, host: &mut HostClient, token: u64, sid: Option<String>) {
         if self.requests.remove(&token).is_some() {
+            self.events.push(JoinEvent::Requested(sid.is_some()));
             // Nobody answers a request: the open itself was the message.
             if let Some(sid) = sid {
                 host.close_sid(&sid);

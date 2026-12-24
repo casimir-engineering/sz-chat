@@ -118,8 +118,7 @@ extension Friends {
             case .file(let file):
                 copyOut([file]) { files in
                     guard let files else { failed([:]); return }
-                    self.call("send_files",["conversation_id":id,"files":files,"client_token":token],
-                              showResultMessage:false,failure:failed) { _ in next(index + 1) }
+                    self.sendFiles(files,to:id,token:token,failure:failed) { next(index + 1) }
                 }
             }
         }

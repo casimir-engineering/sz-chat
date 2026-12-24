@@ -60,6 +60,7 @@ pub fn local_device_system() -> String {
         "linux" => "Linux".to_owned(),
         "android" => "Android".to_owned(),
         "ios" => "iOS".to_owned(),
+        "macos" => "macOS".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -102,7 +103,15 @@ pub struct DeviceArea {
     pub pipes: HashMap<u64, JoinPipe>,
     /// The new computer's request last went to the host at this time; its code in this generation.
     #[cfg_attr(not(feature = "online"), allow(dead_code))]
-    pub request_sent_online_at: Option<f64>,
+    /// The host would not reserve this device's Friends ID yet.
+    pub id_waits: bool,
+    /// When joining began, and whether nobody answered for a while since.
+    pub joining_since: f64,
+    pub joining_quiet: bool,
+    /// When the new computer's request goes to the host next.
+    pub request_online_at: f64,
+    /// How often the host took it, and how often in a row it did not.
+    pub request_online_tries: (u32, u32),
     #[cfg_attr(not(feature = "online"), allow(dead_code))]
     pub code_sent_online: Option<u64>,
 }
@@ -130,7 +139,11 @@ impl DeviceArea {
             known: String::new(),
             refresh_at: None,
             pipes: HashMap::new(),
-            request_sent_online_at: None,
+            id_waits: false,
+            joining_since: 0.0,
+            joining_quiet: false,
+            request_online_at: 0.0,
+            request_online_tries: (0, 0),
             code_sent_online: None,
         }
     }
@@ -207,6 +220,7 @@ impl State {
             state,
             friends_id: area.joiner.as_ref().map(|j| j.friends_id().to_owned()),
             route: super::nearby::view_route(route),
+            quiet: area.joining_quiet,
         }
     }
 
@@ -364,6 +378,10 @@ impl State {
         let joiner =
             Joiner::new(self.devices.identity.clone(), friends_id, &local_device_name(), &local_device_system(), None);
         self.devices.joiner = Some(joiner);
+        self.devices.joining_since = unix_now();
+        self.devices.joining_quiet = false;
+        self.devices.request_online_at = 0.0;
+        self.devices.request_online_tries = (0, 0);
         self.devices.phase = JoiningState::Waiting;
         self.devices.code = None;
         self.devices.generation += 1;

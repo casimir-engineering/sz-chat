@@ -420,7 +420,10 @@ void ChatWindow::State::sendDraft() {
 	if (!editing.isEmpty()) {
 		command = u"edit_message"_q;
 		args.insert(u"item_id"_q, editing);
-		args.insert(u"text"_q, draft.text);
+		// What it answers stands in front of the text here too, and stays.
+		const auto before = linked ? QString() : str(itemWith(editing), "text");
+		const auto words = quoted(itemWith(editing)).body;
+		args.insert(u"text"_q, (before.endsWith(words) ? before.chopped(words.size()) : QString()) + draft.text);
 	} else {
 		args.insert(u"client_token"_q, nonce);
 		const auto quote = linked ? str(draft.quote, "item_id") : QString();

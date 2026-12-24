@@ -11,6 +11,8 @@ pub enum HostOutcome {
     Mailbox(Option<serde_json::Value>),
     /// The host reserved this Friends ID for this person, with its attestation when one checked out.
     Reserved(String, Option<Attestation>),
+    /// It would not reserve this device's new Friends ID now: nobody can be found by it yet.
+    ReservationWaits,
     /// The ID from before joining a profile: whether a host confirmed its release (`release.rs`).
     PreJoinReleased(bool),
     /// A newer signed host list took the old one's place.

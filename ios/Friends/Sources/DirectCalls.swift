@@ -641,7 +641,7 @@ private struct CallPanel: View {
                             : " mixes voices. Only the host can share video."))
                             .font(.footnote).fixedSize(horizontal:false,vertical:true)
                     }
-                } else if !stage { Label("Direct Friends call", systemImage:"lock.fill").font(.subheadline) }
+                } else if !stage { Label("Direct call", systemImage:"lock.fill").font(.subheadline) }
                 if !stage && !call.transport.isEmpty {
                     Text(call.transport + " · Opus" + (call.bitrate > 0 ? " · \(call.bitrate / 1000) kbps" : ""))
                         .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))

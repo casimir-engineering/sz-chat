@@ -29,6 +29,8 @@ pub struct Audience {
     /// (ADR 0030's home), which another app on the phone reaches Friends through. "Bluetooth access is off for SZ
     /// Files", seen in ShenzhenPDF. None: the client's own app.
     pub home_app: Option<String>,
+    /// An app whose people know Friends only as this app: words name it alone, never the other apps or "Friends".
+    pub one_app: bool,
 }
 
 impl Default for Audience {
@@ -43,6 +45,7 @@ impl Default for Audience {
             time_zone: TimeZone::default(),
             helper_capabilities: BTreeSet::new(),
             home_app: None,
+            one_app: false,
         }
     }
 }
@@ -239,6 +242,10 @@ pub struct PersonFacts {
     /// Every route up now with them, each once, in the route order, carrying or idle; empty when none is or the
     /// helper does not say.
     pub live_routes: Vec<LiveRoute>,
+    /// Its messages make no notification.
+    pub muted: bool,
+    /// Every device of theirs takes reactions, edits and taking back.
+    pub changes: bool,
     /// A linked app's conversation (`linked.rs`): its messages go through that app.
     pub linked: bool,
 }
@@ -280,8 +287,42 @@ impl Default for PersonFacts {
             vpn: None,
             moving: RouteMoving::default(),
             live_routes: Vec::new(),
+            muted: false,
+            changes: false,
             linked: false,
         }
+    }
+}
+
+impl ItemFacts {
+    /// The person's own message, once it may be with the friend: before that, Cancel takes it back.
+    pub fn may_recall(&self) -> bool {
+        self.outgoing
+            && match self.kind {
+                ItemKind::Message => {
+                    !self.cancelled
+                        && match self.outbox_state {
+                            Some(OutboxState::Delivered) => true,
+                            Some(OutboxState::Failed) | None => false,
+                            _ => self.outbox_written,
+                        }
+                }
+                ItemKind::Transfer => self.transfer_state == Some(TransferState::Delivered),
+                ItemKind::Event => false,
+            }
+    }
+
+    /// Its author took it back: an event stands in its place.
+    pub fn recalled(&self) -> bool {
+        self.kind == ItemKind::Event && self.event_kind.as_deref().is_some_and(|kind| kind.starts_with("recalled."))
+    }
+
+    /// The words of one's own message, unless it never went.
+    pub fn may_edit(&self) -> bool {
+        self.outgoing
+            && self.kind == ItemKind::Message
+            && !self.cancelled
+            && !matches!(self.outbox_state, Some(OutboxState::Failed) | None)
     }
 }
 
@@ -327,8 +368,14 @@ pub enum AgainState {
 #[derive(Clone, Debug, Default)]
 pub struct ItemFacts {
     pub item_id: String,
+    /// The message it answers: its ID where it is still here, its words, and whether the person wrote it.
+    pub quote: Option<(Option<String>, String, bool)>,
     /// Set where an item is shown away from its conversation (message_status).
     pub conversation_id: Option<String>,
+    /// Its author changed the words.
+    pub edited: bool,
+    /// Each emoji once, with how many chose it and whether the person did.
+    pub reactions: Vec<(String, i64, bool)>,
     pub kind: ItemKind,
     pub outgoing: bool,
     pub sent_at: f64,
@@ -381,6 +428,8 @@ pub struct ItemFacts {
     pub kept_route_bytes: Vec<(String, u64)>,
     /// A received file, once published.
     pub local_path: Option<String>,
+    /// The file one of the person's own was sent from here, while it is still there unchanged.
+    pub sent_from: Option<String>,
     /// The folder a received file was saved in, for its "Saved to {folder}"; `None` (older files, or kept in the
     /// store's own folder) keeps "Received".
     pub saved_in: Option<crate::store::SavedPlace>,
@@ -516,6 +565,8 @@ pub struct ProfileFacts {
     /// This service never checks in with a Friends server (a phone's embedded core without online), so an
     /// unreserved ID stays so and no note promises that it gets confirmed.
     pub nearby_only: bool,
+    /// The relay would not reserve this new ID yet.
+    pub id_waits: bool,
     /// The ID before a collision rename, until the person dismisses the notice.
     pub previous_friends_id: Option<String>,
     pub picture: Picture,

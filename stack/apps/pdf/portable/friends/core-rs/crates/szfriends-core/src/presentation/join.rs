@@ -81,6 +81,8 @@ pub struct JoiningFacts {
     /// Checking: the session carrying the code (the best one when several do); Joined: the best live session with
     /// another of the person's computers. None when nothing is connected.
     pub route: RouteMethod,
+    /// Waiting for a while, and nothing came back.
+    pub quiet: bool,
 }
 
 /// "4831 2207": two groups of four, as people read a code aloud.
@@ -197,6 +199,9 @@ impl SnapshotBuilder {
                 };
                 data.insert("message".into(), json!(message));
                 data.insert("code_field".into(), code_field);
+                if state == JoiningState::Waiting && facts.quiet && self.audience().one_app {
+                    data.insert("hint".into(), json!(s.text_with("join.waiting.hint", &[("id", &id)])));
+                }
                 if state == JoiningState::WrongCode {
                     data.insert("error".into(), json!(s.text("join.wrong_code")));
                 }

@@ -293,6 +293,9 @@ struct MessageBubble: View {
                 ZStack {
                     if let image = ChatPictures.image(thumbnail.text("path")) {
                         Image(uiImage:image).resizable().scaledToFill()
+                        if message.media == "video" {
+                            Image(systemName:"play.fill").shown().font(.title).foregroundStyle(.white).shadow(radius:3)
+                        }
                     } else {
                         Color.secondary.opacity(0.14)
                         Image(systemName:message.icon).shown().font(.title2).foregroundStyle(.secondary)

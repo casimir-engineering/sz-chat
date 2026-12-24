@@ -110,11 +110,11 @@ class AssistantTest {
     }
 
     @Test fun reversibleDeviceSettingsHonorLaterManualEdits() {
-        val changes = listOf("text_priority" to "off", "background_calls" to "off", "sunset_city" to "Shenzhen").map { (id, value) ->
+        val changes = listOf("text_priority" to "off", "sunset_city" to "Shenzhen").map { (id, value) ->
             Control.parse(JSONObject().put("id", id).put("value", value).put("chat_ids", JSONArray()), tools, emptySet())
         }
         val applied = initial.apply(changes)
-        assertFalse(applied.look.textPriority || applied.look.backgroundCalls)
+        assertFalse(applied.look.textPriority)
         assertEquals("Shenzhen", applied.look.city)
         assertEquals(initial, applied.undo())
         assertEquals("Beijing", applied.copy(look = applied.look.copy(city = "Beijing")).undo().look.city)

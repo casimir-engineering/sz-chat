@@ -62,11 +62,11 @@ void ChatWindow::State::updateTabs() {
 	}
 	if (!current && !sourceApp().isEmpty()) currentFolder.clear();
 	appTabs->setCurrentIndex(current);
-	appTabs->setVisible(tab==0 && entries.size()>1);
+	appTabs->setVisible(entries.size()>1);
 }
 
 void ChatWindow::State::refreshApps() {
-	if (!plugin.enabled || !online) return;
+	if (!plugin.enabled || !online || !obj(inbox,"removed").isEmpty()) return;
 	const auto req=host->send(u"plugin_apps"_q);
 	plugin.appsRequest=req;
 	callbacks.insert(req,[=,this](bool ok,QJsonObject result) {
@@ -100,14 +100,14 @@ void ChatWindow::State::connectApp(const QJsonObject &code) {
 		}
 		plugin.connecting.insert(source);
 		plugin.connections=QJsonArray{QJsonObject{{"source",source},{"name",name},{"status","requested"}}};
-		changeTab(0);
+		search->clear();
 		refreshList();
 		refreshConnections();
 	});
 }
 
 void ChatWindow::State::refreshConnections() {
-	if (!plugin.extended || !online) return;
+	if (!plugin.extended || !online || !obj(inbox,"removed").isEmpty()) return;
 	const auto req=host->send(u"plugin_connections"_q);
 	plugin.connectionsRequest=req;
 	callbacks.insert(req,[=,this](bool ok,QJsonObject result) {
@@ -166,7 +166,7 @@ void ChatWindow::State::openConnectedApp() {
 		notify(tr("%1 is connected.").arg(name));
 		return;
 	}
-	changeTab(0);
+	search->clear();
 	chooseFolder(u"app:"_q+found);
 }
 

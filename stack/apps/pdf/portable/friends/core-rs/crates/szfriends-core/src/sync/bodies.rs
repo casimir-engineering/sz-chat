@@ -138,6 +138,9 @@ pub fn profile_body(name: Option<&str>, picture: &Picture, full: bool) -> Vec<u8
     fields.encode()
 }
 
+/// An item's field for the message it answers (`store/quotes.rs`), which older helpers skip.
+pub(super) const ITEM_QUOTED: u8 = 12;
+
 pub fn item_body(item: &SyncItem) -> Vec<u8> {
     let mut fields = Fields::new();
     fields.set_string(TAG_CONVERSATION, Some(&item.conversation_id));

@@ -2,6 +2,7 @@
 
 #[cfg(all(target_os = "macos", any(feature = "online", feature = "device-qa")))]
 mod alerts;
+mod downloads;
 
 use std::env;
 use std::path::{Component, Path, PathBuf};
@@ -25,6 +26,15 @@ fn profile(path: PathBuf) -> Option<StateDir> {
         return None;
     }
     Some(state)
+}
+
+/// The Mac's name as its owner knows it, for the list of their devices and where they approve it.
+#[cfg(target_os = "macos")]
+fn name_device() {
+    let answer = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output();
+    if let Ok(answer) = answer {
+        szfriends_helper::service::set_local_device_name(String::from_utf8_lossy(&answer.stdout).trim());
+    }
 }
 
 fn main() -> ExitCode {
@@ -66,10 +76,12 @@ fn main() -> ExitCode {
         first_client: Duration::from_secs(10),
         ..LifecyclePolicy::default()
     };
+    #[cfg(target_os = "macos")]
+    name_device();
     let start = || {
         let path = state.path.join("keys");
         let keys: KeyStores = Arc::new(move || Box::new(szfriends_identity::keystore::FileKeyStore::new(path.clone())));
-        let service = Resettable::start(state.path.clone(), keys, state.received_defaults());
+        let service = Resettable::start(state.path.clone(), keys, downloads::defaults(&state));
         #[cfg(all(target_os = "macos", any(feature = "online", feature = "device-qa")))]
         let service = Arc::new(alerts::Desktop(service));
         service as Arc<dyn szfriends_helper::presentation::Presentation>

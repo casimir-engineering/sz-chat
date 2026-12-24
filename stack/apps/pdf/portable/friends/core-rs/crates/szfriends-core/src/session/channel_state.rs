@@ -173,6 +173,11 @@ impl SecureChannel {
         self.groups() && self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_OWNER_GROUPS != 0
     }
 
+    /// A MESSAGE that changes an earlier one may go to this peer.
+    pub fn changes(&self) -> bool {
+        self.config.capabilities & self.remote_capabilities & szfriends_wire::consts::CAPABILITY_CHANGES != 0
+    }
+
     /// ADR 0029: SHARE may go to this peer and come from it (both set capability bit 12 on a fast session).
     pub fn shared_folders(&self) -> bool {
         self.fast_with(szfriends_wire::consts::CAPABILITY_SHARED_FOLDERS)

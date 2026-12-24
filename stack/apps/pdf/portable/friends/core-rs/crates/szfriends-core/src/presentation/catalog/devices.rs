@@ -14,6 +14,19 @@ pub(super) const DEVICES: &[(&str, &str)] = &[
     // profile's ID.
     ("devices.add.title", "Add a computer or phone"),
     ("devices.add.step.open", "On the other computer or phone, open Friends and choose Use my existing profile."),
+    // Read in an app whose people know Friends only as that app ([`Audience::one_app`]).
+    (
+        "devices.add.step.open.one_app",
+        "On the other computer or phone, open {apps} and choose Use my existing profile.",
+    ),
+    (
+        "devices.add.step.approve.one_app",
+        "Choose Approve when the request appears here, then type the code this computer shows on the other one.",
+    ),
+    (
+        "devices.add.step.approve.phone.one_app",
+        "Choose Approve when the request appears here, then type the code this device shows on the other one.",
+    ),
     ("devices.add.step.id", "Type this ID there: {id}"),
     (
         "devices.add.step.approve",
@@ -61,6 +74,12 @@ pub(super) const DEVICES: &[(&str, &str)] = &[
          of your computers connects to them. Chats already on it stay there. To use Friends on it again, start over \
          there, then add it to your profile again.",
     ),
+    (
+        "devices.remove.confirm.body.one_app",
+        "{device} stops getting your messages and files. Your friends stop accepting messages from it as soon as one \
+         of your computers connects to them. Chats already on it stay there. To use {apps} on it again, start over \
+         there, then add it to your profile again.",
+    ),
     ("devices.remove.confirm.button", "Remove"),
     // The list on a computer another of the person's computers removed. It answers what happened and what they
     // can still do; the chats stay readable, so the rows stay.
@@ -69,6 +88,11 @@ pub(super) const DEVICES: &[(&str, &str)] = &[
         "device_removed.body",
         "Another of your computers removed it, so it no longer sends or receives messages. Your chats here stay \
          readable. To use Friends here again, start over, then choose Use my existing profile.",
+    ),
+    (
+        "device_removed.body.one_app",
+        "Another of your computers removed it, so it no longer sends or receives messages. Your chats here stay \
+         readable. To use {apps} here again, start over, then choose Use my existing profile.",
     ),
     ("device_removed.action", "Start Over…"),
     ("device_removed.confirm.title", "Start over on this computer?"),

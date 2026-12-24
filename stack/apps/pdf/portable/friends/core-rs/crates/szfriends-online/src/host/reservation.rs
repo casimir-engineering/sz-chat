@@ -21,6 +21,9 @@ pub type Membership = Arc<dyn Fn() -> Option<([u8; 32], Option<Vec<u8>>)> + Send
 /// The close code a host ends a removed computer's connection with (HOST-PROTOCOL.md § Devices).
 pub const CLOSE_DEVICE_REVOKED: u16 = 4002;
 
+/// Between two tries for an ID the host would not reserve.
+const RESERVE_AGAIN: f64 = 1800.0;
+
 /// What a check-in was made for: the root, and the chain's digest.
 pub(super) type CheckedInFor = ([u8; 32], Option<[u8; 32]>);
 
@@ -117,7 +120,29 @@ impl HostClient {
                     self.send("reserve", fields);
                 }
             }
+            // It grants no new ID now (a limit, or its copy of them is not complete): asked again while connected.
+            ("unavailable", _) if self.draws_ids() && !self.reserved => {
+                self.reserve_at = (self.clock)() + RESERVE_AGAIN;
+                self.outcomes.push(HostOutcome::ReservationWaits);
+            }
             _ => {}
+        }
+    }
+
+    pub(super) fn reserve_again(&mut self, now: f64) {
+        if self.reserve_at > now {
+            return;
+        }
+        self.reserve_at = f64::INFINITY;
+        self.reserves += 1;
+        if !self.is_checked_in() {
+            return;
+        }
+        if self.reserves >= RESERVES_PER_CONNECTION {
+            return self.restart(); // a check-in asks too
+        }
+        if let Value::Object(fields) = json!({ "friends_id": self.pending_id }) {
+            self.send("reserve", fields);
         }
     }
 }

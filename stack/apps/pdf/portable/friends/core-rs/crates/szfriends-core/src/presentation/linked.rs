@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 
 use super::avatar::Picture;
 use super::facts::{ItemFacts, ItemKind, PersonFacts, Relation, RouteKind, RouteMethod, SearchHitFacts};
+use super::items::without_final_period;
 use super::SnapshotBuilder;
 
 /// [`ItemFacts::event_kind`] of a line about a conversation that says its own text ("Mei added Leo").
@@ -58,7 +59,7 @@ pub struct LinkedRequest {
     pub at: i64,
     pub can_decline: bool,
     pub busy: bool,
-    /// The action that failed: `accept` or `decline`.
+    /// The action that failed: `accept` or `decline`, with `_unsure` when it may have worked.
     pub failed: Option<&'static str>,
     pub opened: Option<String>,
 }
@@ -323,7 +324,8 @@ impl SnapshotBuilder {
 
     pub fn linked_request_row(&self, request: &LinkedRequest, now: f64) -> Value {
         let s = &self.strings;
-        let subtitle = self.linked_request_subtitle(request);
+        let subtitle = self.linked_request_error(request).unwrap_or_else(|| self.linked_request_subtitle(request));
+        let said = without_final_period(&subtitle);
         let waiting = s.text("list.waiting");
         json!({
             "conversation_id": request.id,
@@ -343,7 +345,7 @@ impl SnapshotBuilder {
             "style": "normal",
             "drop_label": Value::Null,
             "drop_refusal": Value::Null,
-            "accessibility_label": format!("{}, {subtitle}, {}", request.name, s.text("list.spoken.waiting")),
+            "accessibility_label": format!("{}, {said}, {}", request.name, s.text("list.spoken.waiting")),
             "actions": self.linked_request_actions(request),
             "app": app(&request.app),
         })
@@ -351,6 +353,12 @@ impl SnapshotBuilder {
 
     pub fn linked_request_subtitle(&self, request: &LinkedRequest) -> String {
         self.strings.text_with("linked.request.subtitle", &[("app", &request.app.name)])
+    }
+
+    /// What became of the last Accept or Decline, when the request is still there.
+    fn linked_request_error(&self, request: &LinkedRequest) -> Option<String> {
+        let key = format!("linked.request.failed.{}", request.failed?);
+        Some(self.strings.text_with(&key, &[("app", request.app.name.as_str())]))
     }
 
     fn linked_request_actions(&self, request: &LinkedRequest) -> Vec<Value> {
@@ -370,7 +378,6 @@ impl SnapshotBuilder {
         let this = person(&request.id, &request.name, &request.picture, false);
         let mut data = self.build_conversation(&this, &[], false, None, waiting_elsewhere, now);
         let values = [("app", request.app.name.as_str()), ("first", request.name.as_str())];
-        let error = request.failed.map(|action| s.text_with(&format!("linked.request.failed.{action}"), &values));
         data["header"]["details_available"] = json!(false);
         data["header"]["subtitle"] = Value::Null;
         data["composer"]["visible"] = json!(false);
@@ -388,7 +395,7 @@ impl SnapshotBuilder {
             "comparison_code_accessibility_label": Value::Null,
             "actions": self.linked_request_actions(request),
             "busy": request.busy,
-            "error": error,
+            "error": self.linked_request_error(request),
             "footnote": s.text_with("linked.request.footnote", &values),
         });
         data

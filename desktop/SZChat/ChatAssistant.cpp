@@ -628,9 +628,8 @@ void ChatWindow::State::submitAssistantPrompt() {
 		controls.append(QJsonObject{{u"id"_q, id}, {u"description"_q, description}});
 	};
 	registerControl(u"settings"_q, tr("Open the local profile and settings screen. Does not change a setting."));
-	registerControl(u"chats"_q, tr("Show all chats in the local chat list."));
-	registerControl(u"groups"_q, tr("Show the local group list."));
-	registerControl(u"add_friends"_q, tr("Open the local Add a friend screen. Does not send a request."));
+	registerControl(u"chats"_q, tr("Show all chats and groups in the local chat list."));
+	registerControl(u"add_friends"_q, tr("Open the local Add friends screen. Does not send a request."));
 	registerControl(u"calls"_q, tr("Request a voice call to one selected direct chat. The app asks for confirmation before dialing."));
 	registerControl(u"search"_q, tr("Fill the local chat search field with your search terms; does not submit the search."));
 	registerControl(u"drafts"_q, tr("Open one selected chat to review its local draft. Does not send the draft."));
@@ -936,22 +935,19 @@ void ChatWindow::State::runAssistantControl(const QJsonObject &action) {
 	const auto value = str(action, "value").left(4000);
 	const auto chats = action[u"chat_ids"_q].toArray();
 	const auto target = chats.isEmpty() ? QString() : chats.first().toString();
-	if (id == u"chats") {
+	if (id == u"chats" || id == u"groups") {
+		search->clear();
 		chooseFolder();
 		pages->setCurrentWidget(welcomePage);
-		changeTab(0);
-	} else if (id == u"groups") {
-		pages->setCurrentWidget(welcomePage);
-		changeTab(2);
 	} else if (id == u"add_friends") {
-		profile(true);
+		addFriends();
 	} else if (id == u"profile" || id == u"settings" || id == u"updates") {
-		profile(false);
+		profile();
 	} else if (id == u"relay") {
-		profile(false);
+		profile();
 		meshSettings();
 	} else if (id == u"notifications") {
-		profile(false);
+		profile();
 		notificationSettings();
 	} else if (id == u"theme") {
 		chooseTheme();

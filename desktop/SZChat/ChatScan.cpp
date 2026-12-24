@@ -296,8 +296,7 @@ void ChatWindow::State::useCodes(const QStringList &codes) {
 		const auto person = friendsIdIn(code);
 		if (person.isEmpty()) continue;
 		if (!ready()) return;
-		profile(true);
-		friendsId->setText(person);
+		addFriends(person);
 		return;
 	}
 	for (const auto &code : codes) {

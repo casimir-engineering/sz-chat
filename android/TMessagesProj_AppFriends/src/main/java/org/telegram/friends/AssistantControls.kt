@@ -24,7 +24,6 @@ internal enum class Tool(val description: String, val opens: Boolean = false) {
     ARCHIVED("Open archived chats", true),
     CITIES("Open city picker for sunset mode", true),
     SUNSET_CITY("Set city for sunset theme. Value is English city name or auto for time zone"),
-    BACKGROUND_CALLS("Receive calls when the app is closed. Value is on or off. Does not grant permissions"),
     TEXT_PRIORITY("Prioritize text when sharing your screen. Value is on or off"),
     CHAT("Open one selected chat or group. Can mark it read", true),
     CALL("Open one selected chat to let the user start a call. Can mark it read", true),
@@ -57,7 +56,6 @@ internal data class Control(val tool: Tool, val value: String, val chats: List<S
             Tool.DRAFT -> "Save an unsent draft in $targets\n$value"
             Tool.SEARCH -> "Search messages for “$value”"
             Tool.SUNSET_CITY -> "Sunset city · ${if (value == "auto") "Time zone" else value}"
-            Tool.BACKGROUND_CALLS -> "Background calls · $value"
             Tool.TEXT_PRIORITY -> "Screen sharing text priority · $value"
             Tool.THEME -> "Theme · ${value.replaceFirstChar { it.uppercase() }}"
             Tool.TEXT_SIZE -> "Message text size · $value"
@@ -88,7 +86,7 @@ internal data class Control(val tool: Tool, val value: String, val chats: List<S
                 Tool.THEME -> require(DisplayMode.entries.any { it.name.lowercase() == text })
                 Tool.TEXT_SIZE -> require(text.toIntOrNull() in 12..24)
                 Tool.CORNERS -> require(text.toIntOrNull() in 4..22)
-                Tool.PATTERN, Tool.BACKGROUND_CALLS, Tool.TEXT_PRIORITY -> require(text == "on" || text == "off")
+                Tool.PATTERN, Tool.TEXT_PRIORITY -> require(text == "on" || text == "off")
                 Tool.SUNSET_CITY -> require(text == "auto" || Sky.cities.any { it.name == text })
                 Tool.SEARCH -> require(text.isNotBlank() && text.length <= 200)
                 Tool.DRAFT -> require(text.isNotBlank() && text.toByteArray().size <= GROUP_BYTES && splitReply(text) == null)
@@ -100,13 +98,9 @@ internal data class Control(val tool: Tool, val value: String, val chats: List<S
 }
 
 internal data class DeviceOptions(val theme: DisplayMode, val size: Int, val corners: Int, val pattern: Boolean,
-                                 val city: String = "auto", val backgroundCalls: Boolean = true, val textPriority: Boolean = true) {
+                                 val city: String = "auto", val textPriority: Boolean = true) {
     fun install(style: Appearance, context: Context) {
         val prefs = context.getSharedPreferences("call_settings", Context.MODE_PRIVATE)
-        if (backgroundCallsEnabled(context) != backgroundCalls) {
-            prefs.edit { putBoolean("background", backgroundCalls) }
-            BackgroundCalls.reconcile(context)
-        }
         if (prefs.getBoolean("text_priority", true) != textPriority) {
             prefs.edit { putBoolean("text_priority", textPriority) }
             BackgroundCalls.client?.video?.prioritizeText(textPriority)
@@ -120,7 +114,7 @@ internal data class DeviceOptions(val theme: DisplayMode, val size: Int, val cor
 
     companion object {
         fun read(style: Appearance, context: Context) = DeviceOptions(style.mode, style.textSize, style.radius, style.pattern,
-            style.selected?.name ?: "auto", backgroundCallsEnabled(context),
+            style.selected?.name ?: "auto",
             context.getSharedPreferences("call_settings", Context.MODE_PRIVATE).getBoolean("text_priority", true))
     }
 }
@@ -142,7 +136,7 @@ internal data class LocalControls(val chats: ChatIndex, val look: DeviceOptions)
         "unread" -> (key in chats.reminders).toString()
         "draft" -> chats.drafts[key]?.token.orEmpty()
         "city" -> look.city
-        "background_calls" -> look.backgroundCalls.toString()
+        "background_calls" -> "" // Always on since version 39: an older change is not undone.
         "text_priority" -> look.textPriority.toString()
         "theme" -> look.theme.name
         "size" -> look.size.toString()
@@ -163,7 +157,6 @@ internal data class LocalControls(val chats: ChatIndex, val look: DeviceOptions)
             "unread" -> if ((key in chats.reminders) == target.toBooleanStrict()) this else copy(chats = chats.remind(key))
             "draft" -> copy(chats = chats.edit(key, draft ?: Draft()))
             "city" -> copy(look = look.copy(city = target))
-            "background_calls" -> copy(look = look.copy(backgroundCalls = target.toBooleanStrict()))
             "text_priority" -> copy(look = look.copy(textPriority = target.toBooleanStrict()))
             "theme" -> copy(look = look.copy(theme = DisplayMode.valueOf(target)))
             "size" -> copy(look = look.copy(size = target.toInt()))
@@ -195,7 +188,6 @@ internal data class LocalControls(val chats: ChatIndex, val look: DeviceOptions)
                     record("draft", draft.token, key, draft)
                 }
                 Tool.SUNSET_CITY -> record("city", control.value)
-                Tool.BACKGROUND_CALLS -> record("background_calls", (control.value == "on").toString())
                 Tool.TEXT_PRIORITY -> record("text_priority", (control.value == "on").toString())
                 Tool.THEME -> record("theme", control.value.uppercase())
                 Tool.TEXT_SIZE -> record("size", control.value.toInt().toString())

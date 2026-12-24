@@ -136,6 +136,12 @@ impl Mailbox {
                             Err(_) => return None,
                         }
                     }
+                    FrameType::Message if content.frame.get(tag::CHANGE).is_some() => {
+                        if !content.eof() || !state.receive_change(&person.conversation_id, &content.frame) {
+                            return None;
+                        }
+                        true
+                    }
                     FrameType::Message => {
                         if !content.eof() {
                             return None;
@@ -230,6 +236,9 @@ pub(super) fn message(store: &mut Store, person: &Person, frame: &Frame, wire: S
         received_at: unix_now(),
         via_assistant: frame.integer(tag::VIA_ASSISTANT) == Some(1),
     };
+    if let Some(quoted) = frame.get(tag::QUOTE) {
+        let _ = szfriends_core::store::quotes::set(store.connection(), &item.item_id, &hex::encode(quoted));
+    }
     // Store::insert_item also recognizes an earlier live delivery or a synchronized deletion.
     store.insert_item(&item).ok()
 }

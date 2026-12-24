@@ -26,6 +26,10 @@ internal fun AddFriends(account: String, inbox: JSONObject?, back: () -> Unit, s
     var sending by remember { mutableStateOf(false) }
     var sent by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
+    // The request that was just sent: its conversation, and whether the list has shown it waiting.
+    var requested by remember { mutableStateOf<String?>(null) }
+    var listed by remember { mutableStateOf(false) }
+    var answer by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     fun edit(value: String) {
@@ -33,6 +37,18 @@ internal fun AddFriends(account: String, inbox: JSONObject?, back: () -> Unit, s
         id = value
         sent = false
         failure = null
+        requested = null
+    }
+    // Once they have answered, the page is ready for the next person. The answer can also go to an earlier chat with
+    // them, so the end of this request says it, not a new friend.
+    LaunchedEffect(inbox, requested) {
+        val waiting = requested ?: return@LaunchedEffect
+        val row = inbox?.entries("rows")?.firstOrNull { it.string("conversation_id") == waiting }
+        if (inbox == null) return@LaunchedEffect
+        if (row?.string("request_direction") == "outgoing") { listed = true; return@LaunchedEffect }
+        // The list can be a moment behind the request.
+        if (row == null && !listed) kotlinx.coroutines.delay(3_000)
+        edit("")
     }
     // Only the Send button may dispatch the reviewed ID. A scan fills the
     // same editable field as keyboard entry and never sends a request.
@@ -62,7 +78,10 @@ internal fun AddFriends(account: String, inbox: JSONObject?, back: () -> Unit, s
                     try {
                         val current = FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id")
                         check(account.isNotBlank() && current == account)
-                        FriendsHost.call("add_by_id", JSONObject().put("friends_id", target))
+                        val result = FriendsHost.call("add_by_id", JSONObject().put("friends_id", target))
+                        listed = false
+                        answer = result.string("message")
+                        requested = result.string("conversation_id").ifBlank { null }
                         sent = true
                     } catch (_: TimeoutCancellationException) {
                         failure = "No response. If the request was sent, it is under Friend requests."
@@ -82,6 +101,8 @@ internal fun AddFriends(account: String, inbox: JSONObject?, back: () -> Unit, s
                 modifier = Modifier.fillMaxWidth()) {
                 Text(when { sent -> "Request sent"; sending -> "Sending…"; else -> "Send request" })
             }
+            if (sent && answer.isNotBlank()) Text(answer, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             failure?.let {
                 Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.error)

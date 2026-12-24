@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
         MessageNotifications.launcherVisible = true
         BackgroundCalls.setForeground(this, true)
         updateCallService()
-        if (Build.VERSION.SDK_INT >= 33 && backgroundCallsEnabled(this) && Notifications.wantedOnceAlone(this)) {
+        if (Build.VERSION.SDK_INT >= 33 && Notifications.wantedOnceAlone(this)) {
             Notifications.markAsked(this)
             notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }

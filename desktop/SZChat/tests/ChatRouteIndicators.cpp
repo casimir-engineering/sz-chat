@@ -281,7 +281,7 @@ int main(int argc, char **argv) {
 	require(header->toolTip().isEmpty() && tile->toolTip().isEmpty()
 		&& header->accessibleDescription().isEmpty() && tile->accessibleDescription().isEmpty(),
 		"Removing a route clears both indicators");
-	button("nearby")->click();
+	button("addFriends")->click();
 	Q_EMIT client.snapshot("nearby", "nearby", {
 		{ "people", QJsonArray{ QJsonObject{ { "title", "Person" }, { "found", nearby } } } },
 	});

@@ -57,6 +57,7 @@ serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
+hmac.workspace = true
 zeroize.workspace = true
 hex.workspace = true
 # Reachability probes name the interface a packet left by (service/probe.rs).

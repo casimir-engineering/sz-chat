@@ -23,6 +23,7 @@ pub(super) const NOTIFICATIONS: &[(&str, &str)] = &[
     ("notify.link.added", "You’re now friends"),
     ("notify.join.title", "{device} wants to join your profile"),
     ("notify.join.body", "Approve it in Friends only if you’re setting it up now."),
+    ("notify.join.body.one_app", "Approve it only if you’re setting it up now."),
     ("notify.channel.messages", "Messages"),
     ("notify.channel.files", "Files"),
     ("notify.channel.requests", "Requests"),

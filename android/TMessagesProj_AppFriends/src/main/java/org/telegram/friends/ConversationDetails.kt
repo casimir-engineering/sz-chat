@@ -215,6 +215,15 @@ internal fun ConversationDetails(
                             })
                     }
                 }
+                if (row?.has("muted") == true && request == null) ContactSection {
+                    val muted = row.optBoolean("muted")
+                    Row(Modifier.fillMaxWidth().toggleable(muted, enabled = ready && !busy, role = Role.Switch) {
+                        run("set_muted", JSONObject().put("conversation_id", id).put("muted", it))
+                    }.padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        Text("Mute notifications", Modifier.weight(1f), fontSize = 16.sp)
+                        Switch(muted, onCheckedChange = null, enabled = ready && !busy)
+                    }
+                }
                 request?.let { card ->
                     ContactSection {
                         ContactRow(card.string("title"), card.string("subtitle"))

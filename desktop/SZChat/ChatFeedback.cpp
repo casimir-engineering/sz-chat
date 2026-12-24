@@ -115,7 +115,7 @@ void ChatWindow::State::showFeedbackButtons() {
 	for (const auto &button : std::as_const(feedback.buttons)) button->setVisible(shown);
 }
 
-// A dialog covers the window and its button, so every dialog gets one too.
+// A dialog covers the window and its button, so it has one beside its own buttons. Alone it would only float there.
 bool ChatWindow::State::eventFilter(QObject *object, QEvent *event) {
 	if (object == w && event->type() == QEvent::ChildPolished) {
 		const auto popup = qobject_cast<QDialog*>(static_cast<QChildEvent*>(event)->child());
@@ -149,12 +149,13 @@ void ChatWindow::State::addFeedbackButton(QDialog *popup) {
 	const auto last = box->itemAt(box->count() - 1);
 	auto row = qobject_cast<QHBoxLayout*>(last->layout());
 	if (!row) {
-		row = new QHBoxLayout();
 		const auto done = qobject_cast<QPushButton*>(last->widget());
-		if (done) delete box->takeAt(box->count() - 1);
+		if (!done) return;
+		row = new QHBoxLayout();
+		delete box->takeAt(box->count() - 1);
 		box->addLayout(row);
 		row->addStretch();
-		if (done) row->addWidget(done);
+		row->addWidget(done);
 	}
 	const auto button = feedbackButton();
 	row->insertWidget(0, button);
@@ -169,7 +170,8 @@ QString ChatWindow::State::screenName() const {
 	else if (pages->currentWidget() == channel.page) result = u"Channel"_q;
 	else if (pages->currentWidget() == profilePage) result = u"My profile"_q;
 	else if (pages->currentWidget() == assistantPage) result = u"Assistant"_q;
-	else result = tab == 1 ? u"Nearby"_q : tab == 2 ? u"Groups"_q : u"Chats"_q;
+	else if (pages->currentWidget() == adding.page) result = u"Add friends"_q;
+	else result = u"Chats"_q;
 	// A preview has a file’s name as its title.
 	if (dialog && dialog->isVisible() && ChatHide::own(dialog->windowTitle())) {
 		result += u" · "_q + dialog->windowTitle();

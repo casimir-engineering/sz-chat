@@ -23,11 +23,11 @@ From the root of this desktop checkout run
 
 Choose **Folders** to name a folder, tick direct chats or groups and save. A chat can appear in more than one folder. Deleting a folder preserves the conversations. Right-click a chat to add it to a folder or remove it.
 
-A folder is a row above the chats. Scan an app's QR code to connect it. It then has its own tab above the list with all its chats, and the tab goes when you unlink the app. Its chats can also go in any folder, where the app's icon marks them. They open in the same page as any chat, and searching the chats finds them too. A control for something the app can't do, such as reactions, is not there. Friend requests from a linked app are under **Nearby** with the others. Linked chats are never offered to an assistant.
+Chats and groups are in one list, the newest first. A folder is a row above it. Scan an app's QR code to connect it. It then has its own tab above the list with all its chats, and the tab goes when you unlink the app. Its chats can also go in any folder, where the app's icon marks them. They open in the same page as any chat, and searching the chats finds them too. A control for something the app can't do, such as reactions, is not there. Friend requests from a linked app are in **Add friends** with the others. Linked chats are never offered to an assistant.
 
 ## Messages and files
 
-Right-click a message to reply, copy, forward, select, save or share. Escape ends a selection. Drop files on a chat or paste them, a copied picture too. The microphone beside the message box records a voice message. Pasted pictures and recordings are kept in `SZChat/Outgoing` under Application Support for 30 days. Unsent messages are kept in `SZChat/Drafts`. Received pictures show in the chat. Other files open with their usual app when the kind is known to be safe. **Save as…** keeps a copy of any file.
+Right-click a message to reply, copy, forward, select, save or share. Escape ends a selection. Drop files on a chat or paste them, a copied picture too. The microphone beside the message box records a voice message. Received files are saved in the Downloads folder. macOS asks once whether SZ Chat may use it. Until then, or after a no, they stay in SZ Chat and **Save as…** copies them out. Files received up to build 39 are in `SZChat/Friends/Downloads` under Application Support. Pasted pictures and recordings are kept in `SZChat/Outgoing` under Application Support for 30 days. Unsent messages are kept in `SZChat/Drafts`. Received pictures show in the chat. Other files open with their usual app when the kind is known to be safe. **Save as…** keeps a copy of any file.
 
 Right-click a chat to pin it, mute it, put it in a folder or delete it. Pins, and mutes of chats that aren't linked, stay on this computer.
 
@@ -36,6 +36,12 @@ The **Scan QR code** button beside the chat search reads a code from the camera,
 **Assistant** opens a local conversation. Choose an agent or create one. Enter an OpenRouter key for the current session and choose the model. Saved access starts empty. Grant individual chats, folders or all eligible chats until revoked, or select context for a single prompt. Titles, excerpts, folder names and previous turns can reveal private information. Check the selection before sending. The service and model provider receive what you share. Requests may incur charges.
 
 Review changes before applying. **Folders → Undo assistant changes** restores reversible folder and relay edits across agents while preserving later manual edits. Undo cannot retract provider requests or calls. The isolated Qt history test uses an offline model reply and a disposable Friends profile.
+
+## Your devices
+
+A new Mac offers **Use my existing profile…** under the ways to start a chat. Type the Friends ID from the other device, choose **Approve** there and enter the code it shows. A Mac that already has a profile offers the same in **My profile → Devices**. It first says what is deleted from this Mac and does nothing without a yes. A Mac whose profile is also on another device doesn’t offer it.
+
+**My profile → Devices** also lists the devices of the profile, renames this one, removes another, and approves or declines a device that wants to join. A request stands above the chats until it is answered. `ChatDevices.cpp` has both pages.
 
 ## Feedback
 
@@ -57,7 +63,7 @@ Run `python3 -B SZChat/tests/update.py` from the desktop checkout with the adjac
 
 Chat rows and the open chat show each live path reported by Friends. Icons are grey while idle. File traffic lights up the corresponding icon in green for LAN, teal for peer-to-peer Wi-Fi, purple for direct internet, amber for Bluetooth and blue for relay. A shield marks a VPN. Nearby sightings can add grey icons before a session starts. Hover for details. A connection from the Mac to a relay alone says nothing about a particular contact’s route.
 
-After moving from an ad hoc build, macOS can ask for Bluetooth access once more. If access is denied, open Nearby and use its System Settings button. Discovery retries when you return. Granting access leaves the five-minute public profile visibility control unchanged.
+After moving from an ad hoc build, macOS can ask for Bluetooth access once more. If access is denied, open **Add friends** and use its System Settings button. Discovery retries when you return. Granting access leaves the five-minute public profile visibility control unchanged.
 
 ## Profiles and privacy
 
@@ -65,7 +71,7 @@ The app starts its own helper on demand. The helper checks the connecting proces
 
 Profiles are kept under `~/Library/Application Support/SZChat/Friends` on macOS and `$XDG_DATA_HOME/SZChat/Friends` on Linux, normally `~/.local/share/SZChat/Friends`. The development helper uses private directories and mode 0600 files for identity keys. They have no additional Keychain or Secret Service wrapping. Local history and downloaded files rely on filesystem protection. Use encrypted storage. The macOS app receives message notifications from its own private helper and handles calls in the same notification center. By default, native alerts contain names, message previews and chat avatars. Use the macOS Show Previews setting to hide details while locked. The normal build can contact Friends infrastructure and discover devices. Quitting ends the dedicated service after the last connection leaves.
 
-SZ Chat previews received JPEG and PNG images up to 12 MiB and 16 megapixels, with each edge at most 8,192 pixels. UTF-8 TXT previews allow up to 512 KiB. Previews stay inside the app and only open files in the profile’s private Downloads or received directory. Other formats have no desktop preview.
+SZ Chat previews received JPEG and PNG images up to 12 MiB and 16 megapixels, with each edge at most 8,192 pixels. UTF-8 TXT previews allow up to 512 KiB. Previews stay inside the app and only open files in the person’s Downloads folder or in the profile’s own received files. Other formats have no desktop preview.
 
 ## Mesh relay
 

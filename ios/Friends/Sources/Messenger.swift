@@ -401,7 +401,9 @@ struct ChatList: View {
         Button { core.call("set_muted",["conversation_id":id,"muted":!muted]) } label: {
             Label(muted ? "Unmute" : "Mute",systemImage:muted ? "bell" : "bell.slash").shown()
         }
-        Button(role:.destructive) { deleting = entry } label: { Label("Delete chat",systemImage:"trash").shown() }
+        if LinkedChat.isRef(id) {
+            Button(role:.destructive) { deleting = entry } label: { Label("Delete chat",systemImage:"trash").shown() }
+        }
     }
 
     private func chatRow(_ entry: ChatRow) -> some View {
@@ -447,7 +449,7 @@ struct ChatList: View {
         return NavigationLink(value: ChatDestination(conversation:entry.id)) { chatRow(entry) }
             .contextMenu {
                 if entry.id != "you", !entry.id.hasPrefix("request:"), !entry.data.flag("blocked") { folderOptions(entry.id) }
-                if LinkedChat.isRef(entry.id) { chatOptions(entry) }
+                if LinkedChat.quiets(entry.data) { chatOptions(entry) }
             }
             .listRowBackground(Color.clear)
             .swipeActions(edge: .leading) {
@@ -485,7 +487,7 @@ struct Profile: View {
                 ProfilePhotoPicker(avatar: core.profile.object("picture").object("avatar"), account: id)
                     .frame(maxWidth: .infinity)
             }
-            Section(words:"Your profile") {
+            Section {
                 Button {
                     account = id
                     name = displayName
@@ -497,7 +499,7 @@ struct Profile: View {
                     LabeledContent("Friends ID", value: id)
                     NavigationLink { MyFriendsQR() } label: { Label("My QR code", systemImage: "qrcode").shown() }
                 }
-            }
+            } header: { Words("Your profile") } footer: { FriendsIDNote() }
             Section {
                 NavigationLink { LinkedDevices() } label: { Label("Devices", systemImage: "iphone.and.arrow.forward").shown() }
                 if core.supportsFolders {
@@ -571,11 +573,13 @@ struct Join: View {
                 Button(reset.text("label"), role: .destructive) { confirmingReset = true }
             }
             if !data.object("code_field").isEmpty {
-                Section(words:"Approval code") {
+                Section {
                     TextField("8-digit code", text: $code).keyboardType(.numberPad)
                         .onChange(of: code) { code = String(code.filter { "0123456789".contains($0) }.prefix(8)) }
                     Button(words:"Join") { submit("enter_join_code", ["code": code]) }
                         .disabled(!data.object("code_field").flag("enabled") || code.count != 8)
+                } header: { Words("Approval code") } footer: {
+                    if let hint = data.text("hint").nonempty { Text(hint) }
                 }
             }
             if data.rows("actions").contains(where: { $0.text("action") == "cancel_join" }) {

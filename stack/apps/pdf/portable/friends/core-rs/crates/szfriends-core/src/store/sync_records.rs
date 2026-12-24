@@ -392,7 +392,8 @@ pub fn sync_insert_item(conn: &Connection, item: &SyncItem) -> Result<bool> {
             item.via_assistant && item.kind != 2
         ],
     )?;
-    let quiet = body.as_deref().is_some_and(super::linked::is_quiet);
+    let quiet = body.as_deref().is_some_and(super::linked::is_quiet)
+        || super::changes::arrived(conn, &item.conversation_id, &item.item_id)?;
     let unread = i64::from(item.direction == 0 && item.kind != 2 && !quiet);
     conn.execute(
         "UPDATE friends SET last_interaction_at = max(last_interaction_at, ?1), unread_count = unread_count + ?2 \

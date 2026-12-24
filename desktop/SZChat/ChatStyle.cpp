@@ -114,8 +114,6 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QPushButton[kind="primary"] { padding: $pad $inset; }
 		QPushButton[kind="primary"]:hover, QPushButton[kind="send"]:hover { background: $pressed; }
 		QPushButton[kind="send"], QPushButton[kind="icon"] { padding: 0; border-radius: $round; }
-		QPushButton[kind="tab"] { font-size: $body; border-radius: 0; color: $muted; }
-		QPushButton[kind="tab"]:checked { color: $ink; }
 		QPushButton#assistant:checked { color: $contrast; background: $accent; }
 		QComboBox#assistantAgentChooser { color: $text; font-weight: 600; border: none; background: $surface; padding: $gap; }
 		QTabBar#appTabs { background: transparent; }
@@ -143,7 +141,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QWidget#side, QWidget#chatHeader, QWidget#composerBar { background: $surface; }
 		QWidget#side { border-right: $line solid $edge; }
 		QWidget#profileBar, QWidget#composerBar { border-top: $line solid $edge; }
-		QWidget#chatHeader, QWidget#tabs { border-bottom: $line solid $edge; }
+		QWidget#chatHeader { border-bottom: $line solid $edge; }
 		QWidget#highlightedMessage { background: $match; border-radius: $curve; }
 		QWidget#selected { background: $selected; }
 		QWidget#selected QLabel { color: $selectedInk; }
@@ -155,6 +153,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QWidget#incoming QLabel[kind="meta"] { color: $inMeta; font-size: $tiny; }
 		QWidget#outgoing QLabel[kind="meta"] { color: $outMeta; font-size: $tiny; }
 		QWidget#incoming QLabel[kind="section"] { color: $ink; }
+		QLabel#addCount { font-size: $tiny; font-weight: 600; color: $contrast; background: $accent; border-radius: 8px; }
 		QWidget#card { background: $surface; border-radius: $curve; }
 		QWidget#notice { background: $wash; border-radius: $curve; }
 		QLabel[kind="day"] { color: white; font-size: $small; font-weight: 600;

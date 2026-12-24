@@ -66,6 +66,8 @@ pub(crate) struct Connects {
     /// Files the screen misses (`media.rs`), and the store as they were last looked at.
     pub(super) wants: std::cell::RefCell<std::collections::BTreeSet<super::media::Want>>,
     pub(super) media_seen: Option<u64>,
+    /// The message that the one being sent answers.
+    pub(in crate::service) quoting: Option<String>,
     /// When a view changes by itself: a request that nobody answered in time.
     pub(super) due: std::cell::RefCell<Option<i64>>,
 }

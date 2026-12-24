@@ -354,6 +354,8 @@ impl SnapshotBuilder {
         // Received here, or sent from another of this person's computers and copied here (only a copy has a path).
         let local_path = non_empty(item.local_path.as_deref());
         let here = local_path.filter(|_| item.outgoing || state == TransferState::Received);
+        let sent_from = non_empty(item.sent_from.as_deref()).filter(|_| self.audience().has("chats.linked"));
+        let here = here.or(sent_from);
         let extension = non_empty(item.file_extension.as_deref()).map(str::to_lowercase);
         let mut transfer = Map::new();
         transfer.insert("kind".into(), json!("transfer"));

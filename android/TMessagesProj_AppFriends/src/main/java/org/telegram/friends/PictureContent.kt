@@ -33,7 +33,7 @@ private val pictures = object : LruCache<String, ImageBitmap>(48 * 1024 * 1024) 
 /** A picture in a message: where it is, once it is, and the size that it shows at. */
 internal data class MessagePicture(val path: String, val width: Int, val height: Int)
 
-private val pictureForms = setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
+internal val pictureForms = setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
 private val sizes = LruCache<String, MessagePicture>(400)
 
 private fun privateFile(path: String) = File(path).canonicalFile.also {
@@ -54,6 +54,10 @@ private fun localPicture(path: String): MessagePicture? {
         MessagePicture(path, if (turned) bounds.outHeight else bounds.outWidth, if (turned) bounds.outWidth else bounds.outHeight)
     }.getOrNull()?.also { sizes.put(path, it) }
 }
+
+/** Whether the picture says all there is, unlike that of a document, which needs its name beside it. */
+internal fun isPhotoOrVideo(item: JSONObject) = item.string("media") in setOf("photo", "video") ||
+    item.optJSONObject("file")?.string("name").orEmpty().substringAfterLast('.', "").lowercase() in pictureForms
 
 /** The picture itself once it is on this phone. Before that, the small one that came with it. */
 internal fun messagePicture(item: JSONObject): MessagePicture? {
