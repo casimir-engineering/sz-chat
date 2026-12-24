@@ -1,0 +1,36 @@
+name: Windows, group invitation
+on:
+  push:
+    branches: [windows-port]
+    paths: ["desktop/SZChat/windows/try/group.py", ".github/workflows/windows-group.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  invite:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        helper: [{ build: 41, run: 51631779719 }, { build: 42, run: 51642283935 }]
+        second: [none, "off", "on"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download ${{ matrix.helper.run }} -n helper -D out/helper
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/group.py out/helper/szchat-helper.exe out/p ${{ matrix.second }}
+          $failed = $LASTEXITCODE
+          foreach ($n in 'ada', 'bo', 'cy', 'laptop') {
+            $log = "out/p/$n/SZChat/Friends/helper.log"
+            if (Test-Path $log) { New-Item -ItemType Directory -Force out/logs | Out-Null; Copy-Item $log "out/logs/$n.log" }
+          }
+          exit $failed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: "logs-${{ matrix.helper.build }}-${{ matrix.second }}", path: out/logs, retention-days: 3 }

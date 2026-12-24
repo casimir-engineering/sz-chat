@@ -2,7 +2,7 @@ name: Windows, tried out
 on:
   push:
     branches: [windows-port]
-    paths: ["desktop/SZChat/windows/try/**", ".github/workflows/windows-try.yml"]
+    paths: ["desktop/SZChat/windows/try/**", "!desktop/SZChat/windows/try/group.py", ".github/workflows/windows-try.yml"]
 permissions:
   contents: read
   actions: read
