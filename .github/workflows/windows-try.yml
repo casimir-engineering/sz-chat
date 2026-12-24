@@ -25,16 +25,17 @@ jobs:
           gh run download "$id" -n installer -D out/release
           gh run download "$id" -n trial -D out/trial
           gh run download "$id" -n helper -D out/helper
-          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2
       - name: Try
         shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
           python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
           python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
-          python desktop/SZChat/windows/try/why.py out/people
+          python desktop/SZChat/windows/try/more.py out/helper/szchat-helper.exe out/people
           python desktop/SZChat/windows/try/feedback.py
           python desktop/SZChat/windows/try/update.py out/trial
+          python desktop/SZChat/windows/try/last.py out/release/SZChat-windows-x64.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: shots, path: shots, retention-days: 3 }

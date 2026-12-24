@@ -113,7 +113,7 @@ time.sleep(1)
 shot("offered")
 for _ in range(2):
     click(text="Accept", kind="Button")
-    time.sleep(2)
+    time.sleep(8)
 until = time.monotonic() + 120
 while time.monotonic() < until and not all((downloads / f.name).exists() for f in (photo, note)):
     time.sleep(0.5)
@@ -188,7 +188,7 @@ screen.window().close()
 time.sleep(2)
 shot("closed")
 bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Are you still there?")
-time.sleep(4)
+time.sleep(9)
 shot("notified")
 subprocess.Popen([os.path.join(os.environ["LOCALAPPDATA"], "Programs", "SZ Chat", "SZ Chat.exe")])
 time.sleep(3)
