@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ChatVoiceViews.h"
 #include "ChatWindow.h"
 #include "ChatFind.h"
 #include "ChatItems.h"
@@ -213,16 +214,26 @@ private:
 		QPushButton *copy = nullptr, *forward = nullptr, *remove = nullptr;
 	} picked;
 	struct {
-		QWidget *bar = nullptr;
+		QWidget *bar = nullptr, *kept = nullptr;
 		QLabel *time = nullptr;
 		QPushButton *start = nullptr;
+		ChatUi::VoiceMeter *meter = nullptr;
+		ChatUi::VoiceStrip *strip = nullptr;
 		QTimer tick;
-		QElapsedTimer since;
 		QString path;
 		QString chat; // The draft it goes to.
+		ChatVoice::Piece before; // What this recording continues.
+		double length = 0; // How long that is.
 	} voice;
+	void buildVoice(QVBoxLayout *chat);
 	void startVoice();
+	void recordVoice();
 	void stopVoice(bool keep);
+	void continueVoice();
+	void deleteVoice();
+	void sendVoice();
+	bool readyToSend(QStringList &paths);
+	[[nodiscard]] bool showVoice();
 	struct {
 		QString chat;
 		QJsonArray list;

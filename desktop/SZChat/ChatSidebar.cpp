@@ -163,7 +163,8 @@ void ChatWindow::State::renderChats() {
 		}
 		const auto draft = drafts.value((isGroup ? u"g/"_q : u"p/"_q) + key);
 		if (!draft.text.isEmpty()) detail = tr("Draft · %1").arg(draft.text);
-		else if (!draft.paths.isEmpty()) detail = tr("Draft · %1").arg(QFileInfo(draft.paths.first()).fileName());
+		else if (!draft.paths.isEmpty()) detail = tr("Draft · %1").arg(voiceName(QFileInfo(draft.paths.first()).fileName())
+			? tr("Voice message") : QFileInfo(draft.paths.first()).fileName());
 		auto view = ChatRow{
 			(isGroup ? u"group-"_q : u"chat-"_q) + key,
 			str(summary, "title"), detail, str(summary, "time_label"),

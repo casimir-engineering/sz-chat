@@ -296,7 +296,7 @@ QCheckBox *settingCheck(QVBoxLayout *box, QString key, QString title, bool check
 
 void setIcon(QPushButton *button, QString name, const Colors &c) {
 	button->setProperty("symbol", name);
-	const auto ink = button->objectName() == u"send"
+	const auto ink = button->property("kind").toString() == u"send"
 		? TelegramUi::contrastText(c.accent)
 		: button->property("onCall").toBool() ? QColor(Qt::white) : c.muted;
 	button->setIcon(TelegramUi::icon(name, ink));

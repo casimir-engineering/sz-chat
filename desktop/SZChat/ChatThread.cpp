@@ -11,6 +11,7 @@ using namespace ChatUi;
 
 void ChatWindow::State::closeConversation() {
 	stopVoice(true);
+	VoicePlayer::get().stop();
 	closeSearch();
 	stop(jump.token);
 	jump = {};
@@ -54,6 +55,7 @@ void ChatWindow::State::showThread(
 		bool groupMode,
 		const QJsonObject &summary) {
 	stopVoice(true);
+	VoicePlayer::get().stop();
 	leaveChannel();
 	highlighted.clear();
 	latest->hide();

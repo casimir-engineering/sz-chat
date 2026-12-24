@@ -1,6 +1,5 @@
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
-#include "ChatVoice.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QDir>
@@ -47,6 +46,11 @@ QString outgoingFile(const QString &name) {
 	if (!QDir().mkpath(folder)) return {};
 	QFile::setPermissions(outgoingFolder(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 	return folder + u"/"_q + name;
+}
+
+// A recording that waits. Earlier versions kept it as the file they would send.
+bool recorded(const QString &path) {
+	return path.startsWith(outgoingFolder()) && (path.endsWith(u".caf"_q) || path.endsWith(u".m4a"_q));
 }
 
 QString keepPicture(const QImage &image) {
@@ -150,21 +154,7 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	});
 	written->addWidget(composerBar);
 
-	voice.bar = panel(u"composerBar"_q);
-	const auto recording = new QHBoxLayout(voice.bar);
-	recording->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
-	voice.time = label({}, u"name"_q);
-	recording->addWidget(voice.time, 1);
-	recording->addWidget(control(u"discardVoice"_q, tr("Discard"), [this] { stopVoice(false); }));
-	recording->addWidget(control(u"stopVoice"_q, tr("Stop"), [this] { stopVoice(true); }, true));
-	voice.bar->hide();
-	voice.tick.setInterval(200);
-	connect(&voice.tick, &QTimer::timeout, this, [this] {
-		const auto seconds = voice.since.elapsed() / 1000;
-		voice.time->setText(tr("Recording %1").arg(u"%1:%2"_q.arg(seconds / 60).arg(seconds % 60, 2, 10, QChar(u'0'))));
-		if (seconds >= 600 || !currentCall.isEmpty() || !online) stopVoice(true);
-	});
-	chat->addWidget(voice.bar);
+	buildVoice(chat);
 
 	picked.bar = panel(u"composerBar"_q);
 	const auto picks = new QHBoxLayout(picked.bar);
@@ -222,13 +212,16 @@ void ChatWindow::State::refreshComposer() {
 		? flag(conversation, "can_send") && str(conversation, "state") == u"active"
 		: flag(entry, "visible") && flag(entry, "enabled") && obj(conversation, "request").isEmpty());
 	const auto recording = !voice.chat.isEmpty();
-	composerBar->setVisible(allowed && picked.keys.isEmpty() && !recording);
 	const auto draft = drafts.value(draftKey);
+	voice.kept->setVisible(allowed && picked.keys.isEmpty() && !recording && showVoice());
+	voice.kept->setEnabled(!draft.sending);
+	composerBar->setVisible(allowed && picked.keys.isEmpty() && !recording && !voice.kept->isVisibleTo(w));
+	if (!currentCall.isEmpty()) VoicePlayer::get().stop();
 	const auto editing = !draft.editing.isEmpty();
 	const auto shown = allowed && picked.keys.isEmpty();
-	attachmentBar->setVisible(shown && !draft.paths.isEmpty() && !editing);
+	attachmentBar->setVisible(shown && !draft.paths.isEmpty() && !editing && !recording && !voice.kept->isVisibleTo(w));
 	auto names = QStringList();
-	for (const auto &path : draft.paths) names.push_back(path.startsWith(outgoingFolder()) && path.endsWith(u".m4a"_q)
+	for (const auto &path : draft.paths) names.push_back(recorded(path)
 		? tr("Voice message") : QFileInfo(path).fileName());
 	if (attachmentNames->text() != names.join(u" · "_q)) {
 		clear(attachmentPictures);
@@ -263,49 +256,6 @@ void ChatWindow::State::refreshComposer() {
 	voice.start->setEnabled(allowed && !draft.sending);
 	sendButton->setVisible(!speak);
 	refreshExtras();
-}
-
-void ChatWindow::State::startVoice() {
-	const auto chat = draftKey;
-	if (!voice.start->isVisible() || !voice.chat.isEmpty()) return;
-	ChatVoice::access([=, this, guard = QPointer<QObject>(this)](bool granted) {
-		if (!guard || chat != draftKey || !voice.start->isVisible() || !voice.chat.isEmpty()) return;
-		if (!granted) {
-			notify(tr("Allow SZ Chat under System Settings › Privacy & Security › Microphone to record voice messages."));
-			return;
-		}
-		voice.path = outgoingFile(u"Voice-%1.m4a"_q.arg(QDateTime::currentMSecsSinceEpoch()));
-		if (voice.path.isEmpty() || !ChatVoice::begin(voice.path)) {
-			notify(tr("Couldn’t start the microphone."));
-			return;
-		}
-		voice.chat = chat;
-		voice.since.start();
-		voice.time->setText(tr("Recording %1").arg(u"0:00"_q));
-		voice.tick.start();
-		voice.bar->show();
-		refreshComposer();
-	});
-}
-
-// Leaving the chat or a call ends the recording and keeps it in the chat’s draft.
-void ChatWindow::State::stopVoice(bool keep) {
-	if (voice.chat.isEmpty()) return;
-	voice.tick.stop();
-	ChatVoice::end();
-	const auto chat = std::exchange(voice.chat, {});
-	const auto path = std::exchange(voice.path, {});
-	voice.bar->hide();
-	if (keep && voice.since.elapsed() >= 500 && QFileInfo(path).size() > 0) {
-		QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-		auto &draft = drafts[chat];
-		draft.paths.append(path);
-		draft.nonce.clear();
-	} else {
-		QDir(QFileInfo(path).absolutePath()).removeRecursively();
-	}
-	refreshComposer();
-	if (composerBar->isVisible()) composer->setFocus();
 }
 
 void ChatWindow::State::attachFiles() {
@@ -436,7 +386,7 @@ void ChatWindow::State::stopExtras() {
 }
 
 void ChatWindow::State::sendDraft() {
-	if (!sendButton->isEnabled() || !composerBar->isVisible() || !online) return;
+	if (!sendButton->isEnabled() || !(composerBar->isVisible() || voice.kept->isVisible()) || !online) return;
 	if (!channel.id.isEmpty()) return sendPost();
 	const auto key = draftKey;
 	auto &draft = drafts[key];
@@ -453,6 +403,7 @@ void ChatWindow::State::sendDraft() {
 		notify(tr("This message is too long. Shorten it or send it in parts."));
 		return;
 	}
+	if (!readyToSend(draft.paths)) return;
 	if (draft.nonce.isEmpty()) draft.nonce = token();
 	const auto nonce = draft.nonce;
 	const auto editing = draft.editing;
@@ -525,6 +476,198 @@ void ChatWindow::State::sendDraft() {
 		}
 		refreshList();
 	});
+}
+
+void ChatWindow::State::buildVoice(QVBoxLayout *chat) {
+	voice.bar = panel(u"composerBar"_q);
+	const auto recording = new QHBoxLayout(voice.bar);
+	recording->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
+	const auto dot = ChatHide::plain(new QLabel());
+	dot->setObjectName(u"voiceDot"_q);
+	dot->setFixedSize(10, 10);
+	dot->setStyleSheet(u"background: #e0453a; border-radius: 5px;"_q);
+	recording->addWidget(dot);
+	voice.time = label({}, u"name"_q);
+	voice.time->setMinimumWidth(QFontMetrics(ChatUi::font(st::text, true)).horizontalAdvance(u"00:00"_q));
+	recording->addWidget(voice.time);
+	voice.meter = new VoiceMeter();
+	recording->addWidget(voice.meter, 1);
+	recording->addWidget(control(u"discardVoice"_q, tr("Cancel"), [this] { stopVoice(false); }));
+	const auto rest = iconButton(u"stopVoice"_q, tr("Pause"), u"pause"_q);
+	connect(rest, &QPushButton::clicked, this, [this] { stopVoice(true); });
+	recording->addWidget(rest);
+	const auto sender = [&](QHBoxLayout *row, const QString &name) {
+		const auto send = iconButton(name, tr("Send voice message"), u"send"_q);
+		send->setProperty("kind", u"send"_q);
+		connect(send, &QPushButton::clicked, this, &State::sendVoice);
+		row->addWidget(send);
+	};
+	sender(recording, u"sendRecording"_q);
+	voice.bar->hide();
+	chat->addWidget(voice.bar);
+
+	voice.kept = panel(u"composerBar"_q);
+	const auto kept = new QHBoxLayout(voice.kept);
+	kept->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
+	const auto drop = iconButton(u"deleteVoice"_q, tr("Delete recording"), u"delete"_q);
+	connect(drop, &QPushButton::clicked, this, &State::deleteVoice);
+	kept->addWidget(drop);
+	voice.strip = new VoiceStrip();
+	kept->addWidget(voice.strip, 1);
+	const auto more = iconButton(u"continueVoice"_q, tr("Continue recording"), u"voice"_q);
+	connect(more, &QPushButton::clicked, this, &State::continueVoice);
+	kept->addWidget(more);
+	sender(kept, u"sendVoice"_q);
+	voice.kept->hide();
+	chat->addWidget(voice.kept);
+
+	voice.tick.setInterval(50);
+	connect(&voice.tick, &QTimer::timeout, this, [this] {
+		voice.time->setText(voiceTime(voice.length + ChatVoice::seconds()));
+		voice.meter->add(ChatVoice::level());
+		if (!ChatVoice::running() || !currentCall.isEmpty() || !online) stopVoice(true);
+	});
+}
+
+// Whether the draft is one recording and nothing else. Then it takes the place of the message field.
+bool ChatWindow::State::showVoice() {
+	const auto draft = drafts.value(draftKey);
+	if (!ChatVoice::available() || draft.paths.size() != 1 || !draft.text.isEmpty() || !draft.quote.isEmpty()
+		|| !draft.editing.isEmpty() || !recorded(draft.paths.front())) return false;
+	const auto path = draft.paths.front();
+	if (voice.strip->path() == path) return true;
+	const auto shape = ChatVoice::shape(path);
+	if (shape.length <= 0) return false;
+	voice.strip->load(path, shape);
+	return true;
+}
+
+void ChatWindow::State::startVoice() {
+	const auto chat = draftKey;
+	if (!voice.start->isVisible() || !voice.chat.isEmpty()) return;
+	ChatVoice::access([=, this, guard = QPointer<QObject>(this)](bool granted) {
+		if (!guard || chat != draftKey || !voice.start->isVisible() || !voice.chat.isEmpty()) return;
+		if (!granted) {
+			notify(tr("Allow SZ Chat under System Settings › Privacy & Security › Microphone to record voice messages."));
+			return;
+		}
+		voice.before = {};
+		voice.length = 0;
+		recordVoice();
+	});
+}
+
+void ChatWindow::State::recordVoice() {
+	const auto left = 600 - voice.length;
+	if (left < 1) {
+		notify(tr("This recording can’t get longer. Send it, then record another."));
+		return;
+	}
+	VoicePlayer::get().stop();
+	voice.path = outgoingFile(u"Voice-%1.caf"_q.arg(QDateTime::currentMSecsSinceEpoch()));
+	if (voice.path.isEmpty() || !ChatVoice::begin(voice.path, left)) {
+		if (!voice.path.isEmpty()) QDir(QFileInfo(voice.path).absolutePath()).removeRecursively();
+		notify(tr("Couldn’t start the microphone."));
+		return;
+	}
+	voice.chat = draftKey;
+	voice.time->setText(voiceTime(voice.length));
+	voice.meter->clear();
+	voice.tick.start();
+	voice.bar->show();
+	refreshComposer();
+}
+
+// Leaving the chat or a call ends the recording and keeps it in the chat’s draft.
+void ChatWindow::State::stopVoice(bool keep) {
+	if (voice.chat.isEmpty()) return;
+	voice.tick.stop();
+	const auto length = ChatVoice::seconds();
+	ChatVoice::end();
+	const auto chat = std::exchange(voice.chat, {});
+	const auto before = std::exchange(voice.before, {});
+	auto path = std::exchange(voice.path, {});
+	const auto forget = [](const QString &file) { QDir(QFileInfo(file).absolutePath()).removeRecursively(); };
+	voice.bar->hide();
+	auto &draft = drafts[chat];
+	if (!keep) {
+		forget(path);
+		if (!before.path.isEmpty()) {
+			forget(before.path);
+			draft.paths.removeAll(before.path);
+		}
+	} else if (length >= .5 || !before.path.isEmpty()) {
+		if (!before.path.isEmpty()) {
+			// One file from now on. If that fails, what was there before stays.
+			const auto whole = outgoingFile(u"Voice-%1.caf"_q.arg(QDateTime::currentMSecsSinceEpoch()));
+			const auto joined = !whole.isEmpty() && ChatVoice::join({ before, { path } }, whole);
+			if (joined) {
+				draft.paths.removeAll(before.path);
+				forget(before.path);
+				forget(path);
+				path = whole;
+			} else {
+				notify(tr("Couldn’t join the two recordings. Both are kept."));
+			}
+		}
+		QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+		draft.paths.append(path);
+	} else {
+		forget(path);
+	}
+	draft.nonce.clear();
+	refreshComposer();
+	if (composerBar->isVisible()) composer->setFocus();
+}
+
+void ChatWindow::State::continueVoice() {
+	if (!voice.kept->isVisible() || !voice.chat.isEmpty() || !currentCall.isEmpty()) return;
+	const auto chat = draftKey;
+	ChatVoice::access([=, this, guard = QPointer<QObject>(this)](bool granted) {
+		if (!guard || chat != draftKey || !voice.kept->isVisible() || !voice.chat.isEmpty()) return;
+		if (!granted) {
+			notify(tr("Allow SZ Chat under System Settings › Privacy & Security › Microphone to record voice messages."));
+			return;
+		}
+		voice.before = { voice.strip->path(), voice.strip->from(), voice.strip->to() };
+		voice.length = voice.strip->length();
+		recordVoice();
+	});
+}
+
+void ChatWindow::State::deleteVoice() {
+	if (!voice.kept->isVisible()) return;
+	VoicePlayer::get().stop();
+	auto &draft = drafts[draftKey];
+	for (const auto &path : std::exchange(draft.paths, {})) QDir(QFileInfo(path).absolutePath()).removeRecursively();
+	draft.nonce.clear();
+	refreshComposer();
+	composer->setFocus();
+}
+
+void ChatWindow::State::sendVoice() {
+	stopVoice(true);
+	if (voice.kept->isVisible()) sendDraft();
+}
+
+// Turns a recording into the file that every app knows as a voice message, without what was cut off.
+bool ChatWindow::State::readyToSend(QStringList &paths) {
+	for (auto &path : paths) {
+		if (!recorded(path)) continue;
+		const auto cut = voice.strip->path() == path && (voice.strip->from() > 0 || voice.strip->to() < 1);
+		if (path.endsWith(u".m4a"_q) && !cut) continue;
+		VoicePlayer::get().stop();
+		const auto file = outgoingFile(u"Voice-%1.m4a"_q.arg(QDateTime::currentMSecsSinceEpoch()));
+		const auto part = cut ? ChatVoice::Piece{ path, voice.strip->from(), voice.strip->to() } : ChatVoice::Piece{ path };
+		if (file.isEmpty() || !ChatVoice::join({ part }, file)) {
+			notify(tr("Couldn’t prepare this recording. Try again."));
+			return false;
+		}
+		QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+		QDir(QFileInfo(path).absolutePath()).removeRecursively();
+		path = file;
+	}
+	return true;
 }
 
 // The word being written after an @, if the cursor stands in one.

@@ -1,3 +1,4 @@
+#include "ChatVoiceViews.h"
 #include "ChatCard.h"
 #include "ChatItems.h"
 #include "ChatPreview.h"
@@ -574,6 +575,8 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		column->addWidget(image, 0, sticker && mine ? Qt::AlignRight : Qt::Alignment());
 		if (!sticker) QObject::connect(static_cast<QAbstractButton*>(image), &QAbstractButton::clicked, card,
 			[=] { action(u"open_file"_q, {{ u"path"_q, path }}); });
+	} else if (file && ChatVoice::available() && (str(item, "media") == u"voice" || voiceName(str(obj(item, "file"), "name")))) {
+		column->addWidget(voiceMessage(path, item[u"duration_ms"].toDouble() / 1000, mine));
 	} else if (file) {
 		const auto info = obj(item, "file");
 		const auto media = str(item, "media");
