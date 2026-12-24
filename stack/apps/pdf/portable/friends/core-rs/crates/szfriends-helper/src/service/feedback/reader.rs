@@ -6,6 +6,7 @@ use super::*;
 use rusqlite::Connection as Db;
 use szfriends_core::store::Relation;
 use szfriends_online::host::https::{Answer as Http11, Call};
+use szfriends_online::host::list::HostList;
 
 const PAGE: usize = 100;
 /// How many items of a channel's past are fetched before anyone scrolls up to them, and at a time then.
@@ -20,29 +21,33 @@ const SHOWN: i64 = 1;
 /// Not for this key, damaged, or not an item: anyone can send bytes.
 const UNREADABLE: i64 = 2;
 
-struct Listing {
+pub(super) struct Listing {
+    /// When it was asked for, in ms.
+    began: i64,
     after: i64,
     /// Of a full list: where it began and what it named so far.
     full: Option<(i64, HashSet<i64>)>,
 }
 
 pub(super) struct Channel {
-    id: String,
-    host: String,
-    reader: Reader,
+    pub id: String,
+    pub host: String,
+    pub reader: Reader,
+    /// What is written here and not at the relay yet.
+    pub posts: post::Sending,
     /// The relay's newest number here.
     after: i64,
     /// Items above it are fetched; none before the first full list.
     floor: Option<i64>,
     run: Option<Running>,
-    polling: bool,
+    pub polling: bool,
     http: Option<(Http, Cancel)>,
     /// The relay's clock less ours, in ms.
-    skew: i64,
-    list: Option<Listing>,
+    pub skew: i64,
+    pub list: Option<Listing>,
     swept: Option<Instant>,
     /// Asked once more though the app is not in front.
-    once: bool,
+    pub once: bool,
     fails: u32,
     at: Option<Instant>,
     /// The relay answered, so `at` stands: a new network or the app coming to the front does not change that.
@@ -55,6 +60,7 @@ impl Channel {
             id,
             host,
             reader,
+            posts: Default::default(),
             after,
             floor,
             run: None,
@@ -70,18 +76,18 @@ impl Channel {
         }
     }
     pub fn end_if_late(&self, now: Instant) {
-        if let Some(run) = self.run.as_ref().filter(|r| r.until <= now) {
+        for run in [&self.run, &self.posts.run].into_iter().flatten().filter(|r| r.until <= now) {
             run.cancel.cancel();
         }
     }
     /// What changed since; everything, once in a while.
-    fn ask(&mut self) {
+    pub fn ask(&mut self) {
         let full = self.swept.is_none_or(|at| at.elapsed() >= SWEEP);
         let from = self.floor.unwrap_or(0);
         self.list = Some(if full {
-            Listing { after: from, full: Some((from, HashSet::new())) }
+            Listing { began: now_ms(), after: from, full: Some((from, HashSet::new())) }
         } else {
-            Listing { after: self.after, full: None }
+            Listing { began: now_ms(), after: self.after, full: None }
         });
         self.hurry();
     }
@@ -102,16 +108,18 @@ impl Channel {
 
 enum Job {
     List(i64),
-    Get(i64, String),
+    /// Its number, id and when the relay had it.
+    Get(i64, String, i64),
     Wait(i64),
 }
 
 /// What an item holds for a reader, its picture already in a file.
-struct Content {
-    sent: i64,
-    text: String,
-    info: Value,
-    image: Option<String>,
+pub(super) struct Content {
+    pub text: String,
+    pub info: Value,
+    pub image: Option<String>,
+    /// The device that wrote it, for a post.
+    pub writer: Option<[u8; 32]>,
 }
 
 enum Done {
@@ -120,7 +128,7 @@ enum Done {
 }
 
 /// One call with its proof, and once more by the relay's clock when ours is why it was refused.
-fn ask(http: &mut Http, reader: &Reader, skew: &mut i64, method: &str, path: &str, wait: u64, max: usize) -> std::io::Result<Http11> {
+pub(super) fn ask(http: &mut Http, reader: &Reader, skew: &mut i64, method: &str, path: &str, wait: u64, max: usize) -> std::io::Result<Http11> {
     let mut again = true;
     loop {
         let now = now_ms() + *skew;
@@ -142,12 +150,22 @@ fn ask(http: &mut Http, reader: &Reader, skew: &mut i64, method: &str, path: &st
     }
 }
 
-/// Reads one sealed item and puts its picture in `folder`.
-fn unpack(reader: &Reader, id: &str, item: &[u8], folder: &Path) -> Option<Content> {
+/// Reads one sealed item, there since `received` (ms), and puts its picture in `folder`. `hosts` tells whose Friends ID
+/// a post's is.
+pub(super) fn unpack(
+    reader: &Reader,
+    hosts: Option<&HostList>,
+    id: &str,
+    item: &[u8],
+    received: i64,
+    folder: &Path,
+) -> Option<Content> {
     if seal::item_id(item) != id {
         return None;
     }
-    let (content, bytes) = seal::open_item(&reader.key, item)?;
+    let opened = seal::open_item(&reader.key, item)?;
+    let post = post::proven(reader, hosts, item, &opened, received);
+    let seal::Opened { content, picture: bytes, .. } = opened;
     let mut text = clean(content["text"].as_str().unwrap_or_default(), true);
     if let Some((end, _)) = text.char_indices().nth(8000) {
         text.truncate(end);
@@ -155,7 +173,12 @@ fn unpack(reader: &Reader, id: &str, item: &[u8], folder: &Path) -> Option<Conte
     let app = &content["app"];
     let mut info = json!({"app":{"platform":short(&app["platform"]),"version":short(&app["version"]),
         "build":short(&app["build"])},"system":short(&content["system"]),"device":short(&content["device"]),
-        "screen":short(&content["screen"]),"language":short(&content["language"])});
+        "screen":short(&content["screen"]),"language":short(&content["language"]),
+        "sent_at_ms":content["sent_at_ms"].as_i64().unwrap_or(0)});
+    let writer = post.map(|(writer, about)| {
+        info["post"] = about;
+        writer
+    });
     let friends_id = content["reply_to"]["friends_id"].as_str().and_then(|id| {
         szfriends_identity::friends_id::WordList::bundled()?.normalized_id(id)
     });
@@ -174,7 +197,7 @@ fn unpack(reader: &Reader, id: &str, item: &[u8], folder: &Path) -> Option<Conte
     if text.trim().is_empty() && image.is_none() {
         return None;
     }
-    Some(Content { sent: content["sent_at_ms"].as_i64().unwrap_or(0), text, info, image })
+    Some(Content { text, info, image, writer })
 }
 
 pub(super) fn load(store: &Store) -> Option<Vec<Channel>> {
@@ -183,10 +206,15 @@ pub(super) fn load(store: &Store) -> Option<Vec<Channel>> {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, [u8; 32]>(2)?, r.get(3)?, r.get(4)?))
     });
     let rows = rows.ok()?.flatten();
-    Some(rows.map(|(id, host, key, after, floor)| Channel::new(id, host, Reader::new(key.into()), after, floor)).collect())
+    let channels = rows.map(|(id, host, key, after, floor)| {
+        let mut channel = Channel::new(id, host, Reader::new(key.into()), after, floor);
+        channel.posts = post::Sending::load(store, &channel.id);
+        channel
+    });
+    Some(channels.collect())
 }
 
-fn pictures(store: &Store, channel: &str) -> PathBuf {
+pub(super) fn pictures(store: &Store, channel: &str) -> PathBuf {
     folder(store).join("in").join(channel)
 }
 
@@ -202,6 +230,14 @@ fn forget(store: &Store, channel: &str, n: i64) {
     }
 }
 
+fn forget_item(store: &Store, channel: &str, id: &str) {
+    let sql = "SELECT n FROM feedback_items WHERE channel=?1 AND id=?2";
+    if let Ok(n) = store.connection().query_row(sql, params![channel, id], |r| r.get(0)) {
+        forget(store, channel, n);
+    }
+    post::forget(store, channel, id);
+}
+
 /// The items a list names, and the number to go on from.
 fn listed(body: &[u8]) -> Option<(Vec<(i64, String, i64)>, i64)> {
     let body: Value = serde_json::from_slice(body).ok()?;
@@ -213,13 +249,13 @@ fn listed(body: &[u8]) -> Option<(Vec<(i64, String, i64)>, i64)> {
     Some((items, body["next"].as_i64()?))
 }
 
-fn count(db: &Db, sql: &str, args: impl rusqlite::Params) -> Result<i64> {
+pub(super) fn count(db: &Db, sql: &str, args: impl rusqlite::Params) -> Result<i64> {
     db.query_row(sql, args, |r| r.get(0)).map_err(internal)
 }
 
 impl State {
     /// `channel_id`: a frame's `id` is the request's own.
-    fn channel_at(&self, req: &Value) -> Result<usize> {
+    pub(super) fn channel_at(&self, req: &Value) -> Result<usize> {
         let id = req["channel_id"].as_str().ok_or_else(|| field("channel_id"))?;
         self.feedback.channels.iter().position(|c| c.id == id).ok_or_else(|| error("not_found"))
     }
@@ -259,7 +295,9 @@ impl State {
     pub(super) fn channel_remove(&mut self, req: &Value) -> Answer {
         let at = self.channel_at(req)?;
         let id = self.feedback.channels[at].id.clone();
+        let sealed = post::ids(&self.store, &id);
         self.store.connection().execute("DELETE FROM feedback_channels WHERE id=?1", [&id]).map_err(internal)?;
+        sealed.iter().for_each(|post| remove(&post::path(&self.store, post)));
         let channel = self.feedback.channels.remove(at);
         let _ = std::fs::remove_dir_all(pictures(&self.store, &id));
         if self.feedback.config.as_ref().is_some_and(|c| c.key == channel.reader.channel()) {
@@ -279,24 +317,22 @@ impl State {
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .map_err(internal)?;
-            let unread = count(
-                db,
-                "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state=1 AND n>?2",
-                params![channel.id, seen],
-            )?;
-            let latest = db
-                .query_row(
-                    "SELECT n,text,received,image FROM feedback_items WHERE channel=?1 AND state=1 ORDER BY n DESC LIMIT 1",
-                    [&channel.id],
-                    |r| {
-                        let text: String = r.get(1)?;
-                        Ok(json!({"n":r.get::<_, i64>(0)?,"text":text.chars().take(320).collect::<String>(),
-                            "timestamp_ms":r.get::<_, i64>(2)?,"image":r.get::<_, Option<String>>(3)?.is_some()}))
-                    },
+            let mut unread = 0;
+            let mut read = db
+                .prepare(
+                    "SELECT writer,count(*),max(received) FROM feedback_items WHERE channel=?1 AND state=1 AND n>?2
+                    GROUP BY writer",
                 )
-                .optional()
                 .map_err(internal)?;
-            channels.push(json!({"id":channel.id,"name":name,"unread":unread,"latest":latest,
+            let mut writers = read.query(params![channel.id, seen]).map_err(internal)?;
+            while let Some(r) = writers.next().map_err(internal)? {
+                let writer: Option<[u8; 32]> = r.get(0).map_err(internal)?;
+                if !writer.is_some_and(|key| self.channel_mine(&key, r.get(2).unwrap_or(0))) {
+                    unread += r.get::<_, i64>(1).map_err(internal)?;
+                }
+            }
+            channels.push(json!({"id":channel.id,"name":name,"unread":unread,"latest":self.channel_latest(&channel.id)?,
+                "can_post":true,
                 "loading":channel.floor.is_none() || self.channel_loading(channel)?}));
         }
         Ok(json!({"channels":channels}))
@@ -315,13 +351,12 @@ impl State {
         };
         let limit = req["limit"].as_i64().unwrap_or(50).clamp(1, 100);
         let id = self.feedback.channels[at].id.clone();
-        let folder = pictures(&self.store, &id);
         let mut friends = self.store.people_by_latest_interaction().map_err(internal)?;
         friends.retain(|p| p.relation == Relation::Friend && !p.key_change_pending);
         let db = self.store.connection();
         let mut read = db
             .prepare(
-                "SELECT id,n,text,info,image,received FROM feedback_items WHERE channel=?1 AND state=1 AND n<?2
+                "SELECT id,received,text,info,image,n FROM feedback_items WHERE channel=?1 AND state=1 AND n<?2
                 ORDER BY n DESC LIMIT ?3",
             )
             .map_err(internal)?;
@@ -329,16 +364,9 @@ impl State {
         let mut items = vec![];
         let mut oldest = before;
         while let Some(r) = rows.next().map_err(internal)? {
-            let info: String = r.get(3).map_err(internal)?;
-            let mut item: Value = serde_json::from_str(&info).map_err(internal)?;
-            oldest = r.get(1).map_err(internal)?;
-            item["id"] = json!(r.get::<_, String>(0).map_err(internal)?);
+            let mut item = self.channel_entry(&id, r)?;
+            oldest = r.get(5).map_err(internal)?;
             item["n"] = json!(oldest);
-            item["text"] = json!(r.get::<_, String>(2).map_err(internal)?);
-            item["received_at_ms"] = json!(r.get::<_, i64>(5).map_err(internal)?);
-            if let Some(image) = r.get::<_, Option<String>>(4).map_err(internal)? {
-                item["image_path"] = json!(folder.join(image));
-            }
             if let Some(writer) = item["reply_to"]["friends_id"].as_str() {
                 // A friend's ID may be only what their profile says: a confirmed one wins, and two claims open nothing.
                 let theirs: Vec<_> = friends.iter().filter(|p| p.friends_id.as_deref() == Some(writer)).collect();
@@ -352,6 +380,9 @@ impl State {
         drop(rows);
         drop(read);
         items.reverse();
+        if before == i64::MAX {
+            items.extend(self.channel_unsent(&id)?);
+        }
         // What lies further back is fetched as someone gets there.
         let floor = self.feedback.channels[at].floor;
         let older = "SELECT count(*) FROM feedback_items WHERE channel=?1 AND state<>2 AND n<?2";
@@ -403,17 +434,15 @@ impl State {
         let found = self.channel_at(req).and_then(|at| {
             let channel = &self.feedback.channels[at];
             let item = req["item"].as_str().ok_or_else(|| field("item"))?.to_owned();
-            let sql = "SELECT n FROM feedback_items WHERE channel=?1 AND id=?2";
-            let n: Option<i64> = self
-                .store
-                .connection()
-                .query_row(sql, params![channel.id, item], |r| r.get(0))
-                .optional()
-                .map_err(internal)?;
+            let sql = "SELECT (SELECT count(*) FROM feedback_items WHERE channel=?1 AND id=?2)
+                +(SELECT count(*) FROM feedback_posts WHERE channel=?1 AND id=?2 AND state=1)";
+            if count(self.store.connection(), sql, params![channel.id, item])? == 0 {
+                return Err(error("not_found"));
+            }
             let (http, _) = client(&channel.host).ok_or_else(|| error("internal"))?;
-            Ok((channel.id.clone(), n.ok_or_else(|| error("not_found"))?, item, http, channel.reader.clone(), channel.skew))
+            Ok((channel.id.clone(), item, http, channel.reader.clone(), channel.skew))
         });
-        let (id, n, item, mut http, reader, mut skew) = match found {
+        let (id, item, mut http, reader, mut skew) = match found {
             Ok(found) => found,
             Err(e) => return reply.error(e.code, None, Value::Object(e.details)),
         };
@@ -422,7 +451,7 @@ impl State {
             let answer = ask(&mut http, &reader, &mut skew, "DELETE", &format!("/v1/feedback/{item}"), 15, 4096);
             let _ = input.send(Input::Deferred(Box::new(move |state| match answer {
                 Ok(answer) if matches!(answer.status, 200 | 204) => {
-                    forget(&state.store, &id, n);
+                    forget_item(&state.store, &id, &item);
                     state.feedback_changed();
                     reply.ok(json!({}));
                 }
@@ -440,6 +469,7 @@ impl State {
                     channel.ask();
                 }
                 self.feedback_grant();
+                self.feedback_hurry();
             }
         } else {
             self.channels_unwatch(client);
@@ -488,8 +518,8 @@ impl State {
             }
             let job = if let Some(list) = &channel.list {
                 Job::List(list.after)
-            } else if let Some((n, id)) = self.channel_wanted(channel) {
-                Job::Get(n, id)
+            } else if let Some((n, id, received)) = self.channel_wanted(channel) {
+                Job::Get(n, id, received)
             } else if watched {
                 Job::Wait(channel.after)
             } else {
@@ -501,11 +531,11 @@ impl State {
         }
     }
 
-    fn channel_wanted(&self, channel: &Channel) -> Option<(i64, String)> {
-        let sql = "SELECT n,id FROM feedback_items WHERE channel=?1 AND state=?2 AND n>?3 ORDER BY n DESC LIMIT 1";
+    fn channel_wanted(&self, channel: &Channel) -> Option<(i64, String, i64)> {
+        let sql = "SELECT n,id,received FROM feedback_items WHERE channel=?1 AND state=?2 AND n>?3 ORDER BY n DESC LIMIT 1";
         self.store
             .connection()
-            .query_row(sql, params![channel.id, PENDING, channel.floor?], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(sql, params![channel.id, PENDING, channel.floor?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()
             .ok()
             .flatten()
@@ -514,6 +544,7 @@ impl State {
     fn channel_run(&mut self, at: usize, job: Job) {
         let serial = self.feedback.next_serial();
         let pictures = pictures(&self.store, &self.feedback.channels[at].id);
+        let hosts = if matches!(job, Job::Get(..)) { self.online.as_ref().map(|o| o.list.clone()) } else { None };
         let channel = &mut self.feedback.channels[at];
         let kept = channel.http.take().filter(|(_, cancel)| !cancel.is_cancelled());
         let Some((mut http, cancel)) = kept.or_else(|| client(&channel.host)) else { return };
@@ -523,12 +554,14 @@ impl State {
         let work = move || {
             let (path, wait, max) = match &job {
                 Job::List(after) => (format!("/v1/feedback?after={after}&limit={PAGE}"), 20, 256 * 1024),
-                Job::Get(_, id) => (format!("/v1/feedback/{id}"), 20, seal::ITEM_MAX),
+                Job::Get(_, id, _) => (format!("/v1/feedback/{id}"), 20, seal::ITEM_MAX),
                 Job::Wait(after) => (format!("/v1/feedback/wait?after={after}"), 65, 256 * 1024),
             };
             let began = Instant::now();
             let done = ask(&mut http, &reader, &mut skew, "GET", &path, wait, max).map(|answer| match &job {
-                Job::Get(_, id) if answer.status == 200 => Done::Item(unpack(&reader, id, &answer.body, &pictures)),
+                Job::Get(_, id, received) if answer.status == 200 => {
+                    Done::Item(unpack(&reader, hosts.as_ref(), id, &answer.body, *received, &pictures))
+                }
                 _ => Done::Answer(answer),
             });
             let back = move |state: &mut State| {
@@ -563,7 +596,7 @@ impl State {
             Err(_) => 0,
         };
         let done = match (done, &job) {
-            (Ok(Done::Answer(_)), Job::Get(n, _)) if status == 404 => {
+            (Ok(Done::Answer(_)), Job::Get(n, ..)) if status == 404 => {
                 // Deleted since it was listed.
                 forget(&self.store, &self.feedback.channels[at].id, *n);
                 self.feedback.stale = true;
@@ -582,7 +615,7 @@ impl State {
         };
         self.feedback.channels[at].held = false;
         match (done, job) {
-            (Done::Item(content), Job::Get(n, id)) => self.channel_item(at, n, &id, content),
+            (Done::Item(content), Job::Get(n, id, _)) => self.channel_item(at, n, &id, content),
             // The list was started again meanwhile.
             (_, Job::List(after)) if self.feedback.channels[at].list.as_ref().is_none_or(|l| l.after != after) => {}
             (Done::Answer(answer), Job::List(after) | Job::Wait(after)) => {
@@ -606,14 +639,10 @@ impl State {
         channel.fails = 0;
         let db = self.store.connection();
         let saved = match &content {
-            Some(c) => {
-                let mut info = c.info.clone();
-                info["sent_at_ms"] = json!(c.sent);
-                db.execute(
-                    "UPDATE feedback_items SET state=?3,text=?4,info=?5,image=?6 WHERE channel=?1 AND id=?2",
-                    params![channel.id, id, SHOWN, c.text, info.to_string(), c.image],
-                )
-            }
+            Some(c) => db.execute(
+                "UPDATE feedback_items SET state=?3,text=?4,info=?5,image=?6,writer=?7 WHERE channel=?1 AND id=?2",
+                params![channel.id, id, SHOWN, c.text, c.info.to_string(), c.image, c.writer],
+            ),
             None => db.execute(
                 "UPDATE feedback_items SET state=?3 WHERE channel=?1 AND id=?2",
                 params![channel.id, id, UNREADABLE],
@@ -630,7 +659,14 @@ impl State {
         let channel = &mut self.feedback.channels[at];
         let db = self.store.connection();
         let tx = db.unchecked_transaction().map_err(internal)?;
+        let ours = self.identity.public_key();
+        let posts = post::ids_in(&tx, &channel.id).map_err(internal)?;
+        let arrived: Vec<&String> = items.iter().map(|i| &i.1).filter(|id| posts.contains(*id)).collect();
         for (n, id, received) in &items {
+            if arrived.contains(&id) {
+                // Written here: the relay's number and time, and what is shown already stays as it is.
+                post::arrived(&tx, &channel.id, id, *n, *received, &ours).map_err(internal)?;
+            }
             tx.execute(
                 "INSERT INTO feedback_items(channel,id,n,received) VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
                 params![channel.id, id, n, received],
@@ -640,6 +676,7 @@ impl State {
         let newest = channel.after.max(next).max(items.iter().map(|i| i.0).max().unwrap_or(0));
         let more = items.len() >= PAGE && next > after;
         let mut gone = vec![];
+        let mut lost = vec![];
         let mut floor = channel.floor;
         if let Some(list) = channel.list.as_mut() {
             if let Some((_, seen)) = list.full.as_mut() {
@@ -652,6 +689,7 @@ impl State {
                     let here = read.query_map(params![channel.id, from], |r| r.get::<_, i64>(0)).map_err(internal)?;
                     gone = here.flatten().filter(|n| !seen.contains(n)).collect();
                 }
+                lost = post::sent_before(&tx, &channel.id, list.began).map_err(internal)?;
                 if floor.is_none() {
                     // The first list: the newest are fetched now, and none of what was here before counts as unread.
                     let sql = "SELECT coalesce(min(n),1)-1 FROM (SELECT n FROM feedback_items WHERE channel=?1
@@ -678,8 +716,20 @@ impl State {
             }
             self.feedback.stale = true;
         }
+        for id in &arrived {
+            remove(&post::path(&self.store, id));
+        }
+        let id = self.feedback.channels[at].id.clone();
         for n in gone {
-            forget(&self.store, &self.feedback.channels[at].id, n);
+            forget(&self.store, &id, n);
+        }
+        for post in &lost {
+            // Sent, and somebody deleted it before it was listed here.
+            post::forget(&self.store, &id, post);
+        }
+        if !arrived.is_empty() || !lost.is_empty() {
+            self.posts_counted(at);
+            self.feedback.stale = true;
         }
         Ok(())
     }

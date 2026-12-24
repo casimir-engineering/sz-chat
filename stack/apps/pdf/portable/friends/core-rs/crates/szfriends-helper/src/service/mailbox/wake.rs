@@ -24,6 +24,8 @@ struct Refresh {
     before: (i64, i64, i64),
     now: (i64, i64, i64),
     since: Instant,
+    /// Since when nothing is left to fetch.
+    checked: Option<Instant>,
     reply: Reply,
 }
 
@@ -32,6 +34,13 @@ struct Refresh {
 const SETTLED: Duration = Duration::from_millis(1500);
 /// None of the person's other devices answered in this time: they are off or away.
 const ALONE: Duration = Duration::from_secs(6);
+
+/// Nothing was left to fetch for this long: the phone may sleep again. Somebody's request, which the host held for this
+/// phone, arrives within it.
+const EMPTY: Duration = Duration::from_secs(3);
+
+/// How long the host remembers whom this person asked, and wakes them for the answer.
+const ASKED: f64 = 7.0 * 86_400.0;
 
 const CALLER_WAIT: Duration = Duration::from_secs(30);
 
@@ -128,7 +137,7 @@ impl State {
                 return reply.error("busy", None, json!({}));
             }
             let (start, cursor) = (Instant::now(), self.wake_cursor());
-            self.wakes.refresh = Some(Refresh { client, start, before: cursor, now: cursor, since: start, reply });
+            self.wakes.refresh = Some(Refresh { client, start, before: cursor, now: cursor, since: start, checked: None, reply });
             self.mailbox.prompt(0.0);
             self.reach_siblings();
             self.reach_online();
@@ -163,11 +172,15 @@ impl State {
                 online.network_changed();
             }
             self.reach_caller(&person);
+        } else {
+            for device in person.identity_key.into_iter().chain(self.friend_other_devices(&person).iter().map(|d| d.device_key)) {
+                self.data_channel_for_call(&device);
+            }
         }
     }
 
     /// What this device was woken for may be on another one of the person's (siblings.rs).
-    fn reach_siblings(&self) {
+    pub(super) fn reach_siblings(&self) {
         let Some(online) = self.online.as_ref().filter(|_| !self.mobile_data_off()) else { return };
         let others = self.devices.engine.other_device_keys(&self.store);
         let missing: Vec<_> = others.into_iter().filter(|d| !self.devices.links.contains_key(d)).collect();
@@ -189,7 +202,7 @@ impl State {
         }
     }
 
-    fn wake_cursor(&self) -> (i64, i64, i64) {
+    pub(in crate::service) fn wake_cursor(&self) -> (i64, i64, i64) {
         let conn = self.store.connection();
         // Each alone: a table this profile has not needed yet counts as nothing and never hides the others.
         let newest = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
@@ -198,6 +211,18 @@ impl State {
             newest("SELECT coalesce(max(seq),0) FROM group_history") + changes::cursor(conn),
             newest("SELECT coalesce(CAST(max(request_at) AS INTEGER),0) FROM friends WHERE relation=0"),
         )
+    }
+
+    /// The wake may be for something the mailbox knows nothing of and that takes longer to arrive: a call, or the answer
+    /// of somebody this person asked, who first has to connect.
+    fn wake_expects_more(&self) -> bool {
+        let asked = "SELECT EXISTS(SELECT 1 FROM friends WHERE relation=?1 AND coalesce(request_at,0)>?2)";
+        self.wakes.caller.is_some_and(|(_, at)| at.elapsed() < CALLER_WAIT)
+            || self
+                .store
+                .connection()
+                .query_row(asked, rusqlite::params![szfriends_core::store::Relation::OutgoingRequest as i64, unix_now() - ASKED], |r| r.get(0))
+                .unwrap_or(true)
     }
 
     pub(in crate::service) fn wake_tick(&mut self) {
@@ -220,9 +245,13 @@ impl State {
             if !checked {
                 self.mailbox.list_again();
             }
+            refresh.checked = refresh.checked.filter(|_| checked).or(checked.then(Instant::now));
+            let empty = refresh.checked.is_some_and(|at| at.elapsed() >= EMPTY) && !self.wake_expects_more();
             if !self.clients.contains_key(&refresh.client) || self.removed_computer() {
                 refresh.reply.error("not_allowed", None, json!({}));
-            } else if changed && refresh.since.elapsed() >= SETTLED || refresh.start.elapsed() >= Duration::from_secs(13)
+            } else if changed && refresh.since.elapsed() >= SETTLED
+                || empty
+                || refresh.start.elapsed() >= Duration::from_secs(13)
             {
                 refresh.reply.ok(json!({"changed":changed,"checked":checked}));
             } else {

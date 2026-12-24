@@ -2,6 +2,7 @@
 //! and sessions closed when their people left or at a set time.
 
 use super::*;
+use crate::log;
 
 impl State {
     /// A session ended: what it had in flight goes back to Queued; failures count against the person's backoff.
@@ -12,8 +13,11 @@ impl State {
         self.nearby.policy.lock().unwrap_or_else(|e| e.into_inner()).strangers.remove(&id);
         self.session_closed_elsewhere(id);
         let Some(session) = self.sessions.map.get_mut(&id) else { return };
-        for entry in session.in_flight.drain() {
-            let _ = self.store.apply_outbox_event(&entry, OutboxEvent::SessionLost);
+        let lost = std::mem::take(&mut session.in_flight);
+        let _ = self.store.apply_outbox_events(&lost, OutboxEvent::SessionLost);
+        if let (true, Some(conversation)) = (session.meta.more_waits, session.conversation.clone()) {
+            // What had not gone yet says Connecting until the next session, or no longer than a dial takes.
+            self.nearby.connecting.entry(conversation).or_insert(unix_now() + szfriends_core::nearby::limits::CONNECTING_TIMEOUT_SECONDS);
         }
         session.senders.clear();
         session.receivers.clear();
@@ -57,6 +61,11 @@ impl State {
                 if let Some(end) = self.nearby.racer.next_backoff_end(unix_now()) {
                     self.schedule_reconsider_after(end - unix_now());
                 }
+            }
+        }
+        if matches!(&error, Some(SessionError::PeerClosed(reason)) if *reason == CloseReason::Resting as u8) {
+            if let Some(device) = self.sessions.map.get(&id).and_then(|s| s.channel.remote_identity().copied()) {
+                self.peer_rests(device);
             }
         }
         if let Some(conversation) = &conversation {
@@ -127,8 +136,26 @@ impl State {
         self.changed();
     }
 
-    /// Sessions with people who are now blocked, gone, or removed with nothing left to deliver, end.
+    /// Sessions with people who are now blocked, gone, or removed with nothing left to deliver, end; and at once, with
+    /// everything beside them, those with a device its owner removed: it may be the one that carries the conversation,
+    /// and nothing more goes to it.
     pub(crate) fn close_links_people_left(&mut self) {
+        let conn = self.store.connection();
+        let removed = |s: &crate::service::sessions::Session| {
+            let device = s.channel.remote_identity().filter(|_| !s.channel.is_closed());
+            device.is_some_and(|d| {
+                szfriends_core::store::devices::is_revoked_device(conn, d).unwrap_or(false)
+                    && !self.is_own_removed_device(d) // told so first (removed.rs)
+            })
+        };
+        let removed: Vec<u64> = self.sessions.map.iter().filter(|(_, s)| removed(s)).map(|(id, _)| *id).collect();
+        for id in removed {
+            log!("closed a session with a device its owner removed");
+            if let Some(s) = self.sessions.map.get_mut(&id) {
+                s.meta.superseded = true; // nothing chooses it any more
+            }
+            self.close(id, CloseReason::Normal);
+        }
         let links: Vec<(u64, String)> =
             self.sessions.map.iter().filter_map(|(id, s)| Some((*id, s.conversation.clone()?))).collect();
         for (id, conversation) in links {

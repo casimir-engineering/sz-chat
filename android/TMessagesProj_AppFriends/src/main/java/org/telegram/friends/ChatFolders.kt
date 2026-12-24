@@ -17,13 +17,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-internal val folderDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 @Composable
 internal fun FolderSheet(store: FolderStore, selection: Set<String>, close: () -> Unit,
@@ -31,7 +28,7 @@ internal fun FolderSheet(store: FolderStore, selection: Set<String>, close: () -
     val base = store.state ?: return
     val scope = rememberCoroutineScope()
     val current = base.named(store.tab)
-    AlertDialog(onDismissRequest = close, properties = folderDialog, title = { Text("Add to folder") },
+    AlertDialog(onDismissRequest = close, title = { Text("Add to folder") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 fun save(op: String, folder: ChatFolder) {
@@ -216,8 +213,7 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
         val unseen = edit.selected.filterNotTo(linkedSetOf(), plugins::shows)
         ChatPicker(directory, chats, Modifier.weight(1f), !store.busy) { chats = it + unseen }
     }
-    if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, properties = folderDialog,
-        title = { Text("Delete ${old.name}?") }, text = { Text("All chats will stay in your inbox.") },
+    if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = { Text("All chats will stay in your inbox.") },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         confirmButton = { TextButton(enabled = !store.busy, onClick = {
             deleting = false

@@ -31,10 +31,8 @@ impl State {
             std::mem::take(&mut old.receivers),
         );
         let peer_left = old.meta.peer_left;
-        let lost: Vec<String> = old.in_flight.drain().collect();
-        for entry in lost {
-            let _ = self.store.apply_outbox_event(&entry, szfriends_core::store::OutboxEvent::SessionLost);
-        }
+        let lost = std::mem::take(&mut old.in_flight);
+        let _ = self.store.apply_outbox_events(&lost, szfriends_core::store::OutboxEvent::SessionLost);
         let Some(new) = self.sessions.map.get_mut(&head) else { return false };
         new.conversation = conversation.clone();
         new.meta.adopted = adopted;

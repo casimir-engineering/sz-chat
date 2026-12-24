@@ -41,6 +41,7 @@ def run(folder, args):
 
 def main():
     os.umask(0o077)
+    base.time_log()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, help="private folder for this app, for example ~/.sz-example")
     parser.add_argument("--source", help="the app's ID, for example my-chat. Only needed the first time")

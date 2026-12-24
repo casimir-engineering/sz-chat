@@ -23,6 +23,8 @@ const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 #[derive(Debug)]
 pub enum SocketEvent {
     Text(String),
+    /// The host asked whether this side is there (answered already).
+    Ping,
     Pong,
     /// The connection closed, with the host's close code when it sent one.
     Closed(Option<u16>),
@@ -59,7 +61,7 @@ impl Endpoint {
     }
 }
 
-/// How long a TLS reader holds the connection before letting a writer in.
+/// How long a TLS reader holds the connection, once something came, before letting a writer in.
 const TLS_SLICE: Duration = Duration::from_millis(20);
 
 /// One TLS connection for both threads. The reader takes the lock again microseconds after each slice, and a mutex
@@ -72,6 +74,8 @@ struct Shared {
 /// The reading half of a TLS connection, shared with the writer behind a lock.
 struct TlsReader {
     shared: Arc<Shared>,
+    /// The same connection, to wait on without holding it: a phone at rest is not woken until something comes.
+    waiting: TcpStream,
     /// While set (the upgrade), reading gives up at this instant; afterwards it waits as long as it takes.
     deadline: Arc<Mutex<Option<Instant>>>,
 }
@@ -87,10 +91,20 @@ impl Read for TlsReader {
                 other => return other,
             }
             let deadline = *self.deadline.lock().unwrap_or_else(|e| e.into_inner());
-            if deadline.is_some_and(|d| Instant::now() >= d) {
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
                 return Err(ErrorKind::TimedOut.into());
             }
-            std::thread::yield_now();
+            // TLS has given all it had. Only this thread reads, so the limits on reading are its own to change.
+            self.waiting.set_read_timeout(left)?;
+            let waited = self.waiting.peek(&mut [0]);
+            self.waiting.set_read_timeout(Some(TLS_SLICE))?;
+            match waited {
+                Err(e) if !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
+                    return Err(e)
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -137,7 +151,7 @@ fn open(endpoint: &Endpoint, roots: &Roots, timeout: Duration) -> std::io::Resul
     tls.tcp().set_read_timeout(Some(TLS_SLICE))?;
     let shared = Arc::new(Shared { tls: Mutex::new(tls), writing: AtomicBool::new(false) });
     let deadline = Arc::new(Mutex::new(Some(Instant::now() + timeout)));
-    let reader = TlsReader { shared: shared.clone(), deadline: deadline.clone() };
+    let reader = TlsReader { shared: shared.clone(), waiting: shutdown.try_clone()?, deadline: deadline.clone() };
     Ok((Box::new(reader), Box::new(TlsWriter(shared)), shutdown, Some(deadline)))
 }
 
@@ -309,6 +323,7 @@ fn read_frames(reader: &mut impl Read, events: &impl Fn(SocketEvent), pong: &Sen
             0x8 => return (payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]])),
             0x9 => {
                 let _ = pong.send(Outgoing::Frame(0xA, payload));
+                events(SocketEvent::Ping);
             }
             0xA => events(SocketEvent::Pong),
             _ => return None,

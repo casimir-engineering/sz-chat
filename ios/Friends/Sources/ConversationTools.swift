@@ -9,6 +9,8 @@ struct Draft: Codable, Equatable {
     var token = UUID().uuidString
     /// The message that is quoted, where the chat can point to it.
     var quoteID: String?
+    /// Set when feedback is quoted in a channel: who sent it, if they said so.
+    var feedback: FeedbackSender?
 
     static func excerpt(_ text: String) -> String {
         String(text.replacingOccurrences(of: "\r\n", with: "\n")
@@ -49,7 +51,8 @@ struct ChatState: Codable, Equatable {
         guard !sent.body.isEmpty, now.body.hasPrefix(sent.body) else { return }
         let rest = now.body.dropFirst(sent.body.count).drop(while: \.isWhitespace)
         let answered = now.quote == sent.quote
-        update(Draft(body: String(rest), quote: answered ? "" : now.quote, quoteID: answered ? nil : now.quoteID), in: id)
+        update(Draft(body: String(rest), quote: answered ? "" : now.quote, quoteID: answered ? nil : now.quoteID,
+                     feedback: answered ? nil : now.feedback), in: id)
     }
 
     /// Adds changes made before this saved state could be opened.

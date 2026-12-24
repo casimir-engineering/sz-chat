@@ -28,7 +28,7 @@ mod subnets;
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -100,6 +100,11 @@ struct Shared {
 static SHARED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
 /// The relay the host named last ([`set_relay`]), which an endpoint started later takes too.
 static RELAYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Without a connection to the relay for now, and when a connection was last wanted ([`rest`]).
+static RESTING: AtomicBool = AtomicBool::new(false);
+static WANTED: Mutex<Option<Instant>> = Mutex::new(None);
+/// A connection may take this long to come up and be used.
+const WANTED_FOR: Duration = Duration::from_secs(60);
 static RUNTIME: Mutex<Option<tokio::runtime::Handle>> = Mutex::new(None);
 
 fn other(error: impl std::fmt::Display) -> io::Error {
@@ -145,6 +150,9 @@ fn n0_relays() -> bool {
 fn relay_mode() -> RelayMode {
     if n0_relays() {
         return RelayMode::Default;
+    }
+    if RESTING.load(Ordering::SeqCst) {
+        return RelayMode::Custom(RelayMap::empty());
     }
     let urls = RELAYS.lock().unwrap_or_else(|e| e.into_inner());
     let urls: Vec<_> = urls.iter().filter_map(|url| url.parse::<RelayUrl>().ok()).collect();
@@ -255,6 +263,7 @@ pub fn home_relay() -> Option<String> {
 
 /// The relay the endpoint uses: its home relay once it reached one, else the one it was given (it is on its way).
 pub fn relay() -> Option<String> {
+    rest(false);
     home_relay().or_else(|| RELAYS.lock().unwrap_or_else(|e| e.into_inner()).first().cloned().filter(|_| running()))
 }
 
@@ -276,9 +285,44 @@ pub fn set_relays(relays: &[&str]) {
     let old: Vec<_> = previous.iter().filter_map(|s| s.parse::<RelayUrl>().ok()).collect();
     let wanted: Vec<_> = relays.iter().filter_map(|s| s.parse::<RelayUrl>().ok()).collect();
     cellular::set_relays(old.clone(), wanted.clone());
+    if RESTING.load(Ordering::SeqCst) {
+        return;
+    }
     let Ok(shared) = shared() else { return };
     let endpoint = shared.endpoint.clone();
     shared.handle.block_on(async move { apply_relays(&endpoint, old, wanted).await });
+}
+
+/// The relay connection costs a phone a packet every few seconds, and so do the questions about its own address that
+/// come with it. At rest there is none; whoever wants a connection ([`relay`], every dial) has it back within a round
+/// trip or two. `on` counts for nothing within a minute of that.
+pub fn rest(on: bool) {
+    if on {
+        let wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
+        if wanted.is_some_and(|at| at.elapsed() < WANTED_FOR) {
+            return;
+        }
+    } else {
+        *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+    if n0_relays() || RESTING.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    let Ok(shared) = shared() else { return };
+    let endpoint = shared.endpoint.clone();
+    shared.handle.spawn(async move {
+        // What counts is what is wanted when this runs, not when it was asked.
+        let urls = RELAYS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let urls: Vec<_> = urls.iter().filter_map(|s| s.parse::<RelayUrl>().ok()).collect();
+        if urls.is_empty() {
+            return;
+        }
+        if RESTING.load(Ordering::SeqCst) {
+            apply_relays(&endpoint, urls, Vec::new()).await;
+        } else {
+            apply_relays(&endpoint, Vec::new(), urls).await;
+        }
+    });
 }
 
 pub(crate) async fn apply_relays(endpoint: &Endpoint, mut previous: Vec<RelayUrl>, wanted: Vec<RelayUrl>) {
@@ -369,6 +413,9 @@ fn endpoint_addr(peer: &PeerAddr) -> io::Result<EndpointAddr> {
 /// Connects to `peer` and opens the session's stream, within `timeout`: iroh's handshake proves the peer holds
 /// `peer.id`'s key.
 pub fn connect(peer: &PeerAddr, timeout: Duration) -> io::Result<QuicStream> {
+    if peer.relay.is_some() {
+        rest(false);
+    }
     let shared = shared()?;
     let addr = endpoint_addr(peer)?;
     let endpoint = shared.endpoint.clone();
@@ -473,6 +520,7 @@ static EXPECTING: Mutex<Option<HashMap<u64, Instant>>> = Mutex::new(None);
 
 /// Attempt `key` may claim a connection soon (at most `within` from now).
 pub fn expect(key: u64, within: Duration) {
+    rest(false);
     let mut expecting = EXPECTING.lock().unwrap_or_else(|e| e.into_inner());
     expecting.get_or_insert_with(HashMap::new).insert(key, Instant::now() + within);
 }
@@ -546,6 +594,9 @@ pub fn dial_after(
 /// Dials `peer` once and lets the connection go as soon as it stands (or after `timeout`): the way to the peer opens
 /// (this side's NAT lets its packets in) and iroh learns its addresses, without a session.
 pub fn punch(peer: &PeerAddr, timeout: Duration) {
+    if peer.relay.is_some() {
+        rest(false);
+    }
     let (Ok(shared), Ok(addr)) = (shared(), endpoint_addr(peer)) else { return };
     let endpoint = shared.endpoint.clone();
     shared.handle.spawn(async move {

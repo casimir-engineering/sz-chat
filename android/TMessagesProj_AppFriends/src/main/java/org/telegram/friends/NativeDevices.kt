@@ -68,6 +68,7 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
     val list by FriendsHost.list.collectAsState()
     val ready by FriendsHost.ready.collectAsState()
     val devices = profile?.optJSONObject("devices")
+    val inactive = profile?.optJSONObject("id")?.string("state") == "waiting"
     val joinOffer = settings?.optJSONObject("join") ?: list?.optJSONObject("join")
     val account = list?.optJSONObject("footer")?.string("friends_id")
     val requests = list?.entries("join_requests").orEmpty()
@@ -157,7 +158,8 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
                     val username = account.orEmpty().removePrefix("@")
                     if (devices.optJSONObject("add") != null && username.isNotBlank()) {
                         DeviceHeading("Link another device")
-                        Text("On your other device, choose Use my existing profile and enter @$username.",
+                        Text("On your other device, choose Use my existing profile and enter @$username." +
+                            if (inactive) " Your ID isn’t active yet, so keep both devices next to each other." else "",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

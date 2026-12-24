@@ -1,6 +1,6 @@
 # Direct camera and screen video
 
-Video is optional within an accepted Friends call. Each conference leg has its own direct connection and congestion feedback. The same foreground client owns both the call and its media. The helper only accepts an authenticated, direct call session. A lost direct path closes that peer’s link. Neither stream video nor UDP video enters a relay, mailbox, ordinary message, history, notification, log or group history. The helper has no capture API. The client controls camera and screen permissions, begins capture only after an explicit user action, and releases capture resources when stopped or disconnected.
+Video is optional within an accepted Friends call. Each conference leg has its own direct connection and congestion feedback. The same foreground client owns both the call and its media. The helper only accepts an authenticated call session. Between two devices that both declare `CAPABILITY_CALLS_ANYWHERE` that is any connection, iroh’s relay included (ADR 0028, Calls), and the relay sees only encrypted packets; with an older device it is a direct one, and a lost direct path closes that peer’s link. Neither stream video nor UDP video enters a mailbox, ordinary message, history, notification, log or group history. The helper has no capture API. The client controls camera and screen permissions, begins capture only after an explicit user action, and releases capture resources when stopped or disconnected.
 
 ## Poll contract
 
@@ -43,7 +43,7 @@ Render only when the response includes an active source. If the field `video` is
 
 ## Transport and limits
 
-The existing Noise IK call control stream is direct only. All capability fields, feedback, frame headers and media bytes are encrypted. The helper receives capability reports only on this authenticated, ordered stream. It sends no pictures without a recent report.
+The Noise IK call control stream runs on the call’s connection. On an iroh connection the packets described below as UDP go in its datagrams. All capability fields, feedback, frame headers and media bytes are encrypted. The helper receives capability reports only on this authenticated, ordered stream. It sends no pictures without a recent report.
 
 * STEP 10 carries five bytes for version 2. The first byte is 2, followed by percentage loss from 0 to 100 or 255 for no sample, a key frame request of 0 or 1, an encoder mask and a decoder mask. Mask bits 0, 1 and 2 indicate AVC, HEVC and AV1 respectively. All other bits are reserved and must be zero. A capability change prompts an immediate report.
 * STEP 8 retains version 1 reports with three bytes for version 1, loss and key frame request. A single zero byte withdraws video. Upgraded peers start with STEP 10 and only use the legacy format once a valid STEP 8 version 1 report arrives. Older voice-only peers ignore unknown steps. A missing report does not imply AVC support.

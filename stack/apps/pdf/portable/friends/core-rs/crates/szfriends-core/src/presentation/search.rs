@@ -14,6 +14,7 @@ use super::facts::SearchHitFacts;
 use super::mentions::{markdown_literal, text_links};
 use super::text::{from_utf16, trim, utf16};
 use super::SnapshotBuilder;
+use crate::store::quotes::own_words;
 use crate::store::{fold, Direction, ItemKind, Store, StoreError};
 
 /// `meta.search_fold` once every row is folded with mentions as labels.
@@ -144,6 +145,14 @@ pub fn search_terms(query: &str) -> Vec<String> {
     terms
 }
 
+/// Leaves the person's own words; whether they answered others.
+fn drop_quote(text: &mut String) -> bool {
+    let own = own_words(text).len();
+    let answers = own < text.len();
+    text.drain(..text.len() - own);
+    answers
+}
+
 /// search_messages' search (`intent_search_messages:`): up to `limit` hits newest first, whole-query hits first, with
 /// their match ranges, and whether there are more. No network.
 pub fn search_messages(
@@ -163,13 +172,17 @@ pub fn search_messages(
     let facts = hits
         .into_iter()
         .take(limit)
-        .map(|hit| {
+        .map(|mut hit| {
             let message = hit.kind == ItemKind::Message;
-            (hit_ranges(&hit.text, message, &terms), message, hit)
+            let answers = message && drop_quote(&mut hit.text);
+            (hit_ranges(&hit.text, message, &terms), message, answers, hit)
         })
-        // A row folded before mentions were labels can match only inside a link's ID or key, which nobody sees: no hit.
-        .filter(|(ranges, message, hit)| !ranges.is_empty() || !*message || text_links(&hit.text).is_empty())
-        .map(|(match_ranges, _, hit)| SearchHitFacts {
+        // A match only in the words a message answers is not that message's. A row folded before mentions were labels
+        // can match only inside a link's ID or key, which nobody sees: no hit either.
+        .filter(|(ranges, message, answers, hit)| {
+            !ranges.is_empty() || !*message || !*answers && text_links(&hit.text).is_empty()
+        })
+        .map(|(match_ranges, _, _, hit)| SearchHitFacts {
             match_ranges,
             conversation_id: hit.conversation_id,
             item_id: hit.item_id,
@@ -301,10 +314,11 @@ impl SnapshotBuilder {
         let more = hits.len() > limit;
         let mut results = Vec::new();
         for row in hits.into_iter().take(limit) {
-            let hit = row.hit;
+            let mut hit = row.hit;
             let message = hit.kind == ItemKind::Message;
+            let answers = message && drop_quote(&mut hit.text);
             let match_ranges = hit_ranges(&hit.text, message, &terms);
-            if match_ranges.is_empty() && message && !text_links(&hit.text).is_empty() {
+            if match_ranges.is_empty() && message && (answers || !text_links(&hit.text).is_empty()) {
                 continue;
             }
             let facts = SearchHitFacts {

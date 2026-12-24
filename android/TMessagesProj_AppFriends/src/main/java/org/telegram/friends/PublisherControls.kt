@@ -18,8 +18,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 
 @Composable
 internal fun PublisherControls(video: CallVideo) {
@@ -83,7 +81,6 @@ internal fun PublisherControls(video: CallVideo) {
 @Composable
 internal fun PublisherDialog(directory: VideoSources, focus: String, dismiss: () -> Unit, choose: (Publisher?) -> Unit) {
     AlertDialog(onDismissRequest = dismiss,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text("Choose video") }, text = {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 item {

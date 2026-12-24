@@ -89,8 +89,9 @@ internal fun copyText(item: JSONObject): String = when (item.string("kind")) {
 private val inline = setOf("accept_offer", "retry_item", "open", "open_file")
 private val destructive = setOf("decline_offer", "cancel_transfer", "cancel_message", "recall_message")
 
+// Taking a message back brings its own question, which ActionConfirmation shows.
 private fun simpleAction(action: JSONObject) =
-    action.isNull("confirm") && action.isNull("arm") && action.string("label").isNotBlank()
+    (action.isNull("confirm") || action.string("action") == "recall_message") && action.isNull("arm") && action.string("label").isNotBlank()
 
 fun canRunInline(action: JSONObject) = simpleAction(action) && action.string("action") in inline
 
@@ -124,7 +125,7 @@ internal fun supportedActions(item: JSONObject) = item.entries("actions").filter
 
 // Re-read the live item after any confirmation. If the file finished while
 // the dialog was up, a stale action cannot act on it or on an adjacent row.
-internal data class PendingAction(val itemId: String, val command: MessageCommand) {
+internal data class PendingAction(val itemId: String, val command: MessageCommand, val question: JSONObject? = null) {
     fun stillOffered(snapshot: JSONObject?): Boolean {
         val item = snapshot?.entries("items")?.singleOrNull { it.string("item_id") == itemId } ?: return false
         return item.entries("actions").any { messageCommand(item, it) == command }

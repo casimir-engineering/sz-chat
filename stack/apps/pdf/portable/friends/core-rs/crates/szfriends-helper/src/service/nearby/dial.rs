@@ -74,12 +74,13 @@ impl State {
     pub(crate) fn has_deliverable(&self, person: &Person) -> bool {
         // An open call-capable chat can establish a normal Friends session
         // before the first message. No call information enters discovery.
+        // Not while one of the two rests: a chat left open would keep the phone awake, or have it dialed for ever.
         (person.relation == Relation::Friend
             && !person.key_change_pending
             && (self.calls.dialing(&person.conversation_id)
                 || person.identity_key.as_ref().is_some_and(|k| self.calls.preparing_conference(k))
                 || self.expects_caller(person)
-                || self.clients.values().any(|c| {
+                || !self.rests_with(person) && self.clients.values().any(|c| {
                     c.audience.capabilities.contains("calls.direct")
                         && c.subscriptions.values().any(|s| {
                             s.view == crate::service::views::ViewKind::Conversation
@@ -431,6 +432,12 @@ impl State {
         if self.nearby.dialing.contains(&plan.dial_key) || !self.nearby.has_adapter(plan.method) {
             return false;
         }
+        if matches!(plan.purpose, Purpose::OwnDevice | Purpose::Friend) {
+            let device = plan.options.expected_identity;
+            if device.is_some_and(|device| self.left_alone(&device, plan.conversation.as_deref())) {
+                return false;
+            }
+        }
         self.nearby.dialing.insert(plan.dial_key.clone());
         self.nearby.staged.push((unix_now() + delay, plan));
         true
@@ -616,14 +623,10 @@ impl State {
     /// The person's entries say Connecting while a dial is under way, and go back to Queued if none connects.
     fn mark_connecting(&mut self, conversation: &str) {
         let Some(person) = self.store.person_with_conversation(conversation).ok().flatten() else { return };
-        let mut marked = false;
-        for entry in self.store.pending_outbox(conversation).unwrap_or_default() {
-            if entry.state == OutboxState::Queued && deliverable(&entry, &person) {
-                let _ = self.store.apply_outbox_event(&entry.entry_id, OutboxEvent::RouteAvailable);
-                marked = true;
-            }
-        }
-        if marked {
+        let mut queued = self.store.pending_outbox(conversation).unwrap_or_default();
+        queued.retain(|entry| entry.state == OutboxState::Queued && deliverable(entry, &person));
+        let _ = self.store.apply_outbox_events(queued.iter().map(|e| &e.entry_id), OutboxEvent::RouteAvailable);
+        if !queued.is_empty() {
             self.nearby.connecting.insert(conversation.to_owned(), unix_now() + CONNECTING_TIMEOUT_SECONDS);
             self.changed();
         }
@@ -637,11 +640,11 @@ impl State {
             if self.sessions.live_for(&conversation).is_some() {
                 continue;
             }
-            for entry in self.store.pending_outbox(&conversation).unwrap_or_default() {
-                if entry.state == OutboxState::Connecting {
-                    let _ = self.store.apply_outbox_event(&entry.entry_id, OutboxEvent::SessionLost);
-                    self.changed();
-                }
+            let mut waiting = self.store.pending_outbox(&conversation).unwrap_or_default();
+            waiting.retain(|entry| entry.state == OutboxState::Connecting);
+            let _ = self.store.apply_outbox_events(waiting.iter().map(|e| &e.entry_id), OutboxEvent::SessionLost);
+            if !waiting.is_empty() {
+                self.changed();
             }
         }
     }

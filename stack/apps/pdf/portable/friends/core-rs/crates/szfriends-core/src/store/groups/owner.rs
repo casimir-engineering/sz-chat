@@ -4,7 +4,7 @@
 use super::*;
 use szfriends_identity::{identity::verify, Identity};
 mod delivery;
-use delivery::enqueue;
+pub(super) use delivery::enqueue;
 mod views;
 pub(super) use views::{summary, view};
 const DOMAIN: &str = "SZFriends group post v2\0";
@@ -116,6 +116,14 @@ impl Thread {
             _ => "unavailable",
         })
     }
+}
+pub(super) fn creator(c: &Connection, gid: &str) -> Result<Key> {
+    Ok(Thread::load(c, gid)?.creator)
+}
+pub(super) fn require_active(c: &Connection, gid: &str) -> Result<()> {
+    let t = Thread::load(c, gid)?;
+    require_original(t.eligible(c)?)?;
+    if t.state(c, gid)? == "active" { Ok(()) } else { Err(StoreError::Stale) }
 }
 // The invitation stays constant in size as the group grows. Only the creator stores the full invitee list.
 fn group_id(creator: &Key, invite: &Value) -> String {
@@ -245,7 +253,7 @@ impl Store {
     }
 }
 
-fn bytes<const N: usize>(v: &Value) -> Result<[u8; N]> {
+pub(super) fn bytes<const N: usize>(v: &Value) -> Result<[u8; N]> {
     let mut out = [0u8; N];
     let s = v.as_str().ok_or(INVALID)?;
     hex::decode_to_slice(s, &mut out).map_err(|_| INVALID)?;
@@ -314,8 +322,16 @@ pub(super) fn receive(
             }
             c.execute("UPDATE group_members SET answer=?1 WHERE gid=?2 AND root=?3", params![answer, gid, device])?;
             c.execute("UPDATE group_threads SET updated=?1 WHERE gid=?2", params![unix_now(), gid])?;
-            Ok(vec![])
+            if answer == 1 { changes::tell(c, gid, true) } else { Ok(vec![]) }
         }
+        ("change", 11) if previous == 1 && t.answer == 1 => {
+            let author = bytes::<32>(&event[4])?;
+            if author == t.me || (t.owner() && author != *device) || (!t.owner() && t.creator != *device) {
+                return Err(INVALID);
+            }
+            changes::receive_signed(c, gid, t.owner(), author, event.as_array().ok_or(INVALID)?)
+        }
+        ("changes", 4) if t.creator == *device => changes::heard(c, gid, &event[3]).map(|()| vec![]),
         ("text", 8) if previous == 1 && t.answer == 1 => {
             let author = bytes::<32>(&event[4])?;
             if author == t.me || (t.owner() && author != *device) || (!t.owner() && t.creator != *device) {
@@ -352,7 +368,8 @@ fn post(c: &Connection, t: &Thread, event: &Value, sent: f64, token: Option<&str
         )
         .optional()?
     {
-        return if old.is_empty() || old == text { Ok(vec![]) } else { Err(INVALID) };
+        let same = old.is_empty() || old == text || changes::changed(c, gid, &author, mid)?;
+        return if same { Ok(vec![]) } else { Err(INVALID) };
     }
     remember(c, gid, &author, mid, text, sent, token)?;
     // Never reuse a guest-controlled identifier on a different authenticated connection.
@@ -380,23 +397,17 @@ pub(super) fn payload(c: &Connection, entry: &OutboxEntry) -> Result<Vec<u8>> {
     let value = c
         .query_row(
             "SELECT gid,mid,sender,alias,body,signature FROM group_posts JOIN group_history USING(gid,sender,mid)
-        WHERE wire=?1 AND body!=''",
+        WHERE wire=?1 AND body NOT IN('',char(0))",
             [wire],
             |r| {
-                Ok(json!([
-                    2,
-                    "text",
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    hex::encode(r.get::<_, Key>(2)?),
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?
-                ]))
+                let text = |at| r.get::<_, String>(at);
+                Ok((text(0)?, text(1)?, r.get::<_, Key>(2)?, text(3)?, text(4)?, text(5)?))
             },
         )
-        .optional()?
-        .ok_or(INVALID)?;
+        .optional()?;
+    let (gid, mid, sender, alias, body, signature) = value.ok_or(INVALID)?;
+    let body = changes::first_words(c, &gid, &sender, &mid, body)?;
+    let value = json!([2, "text", gid, mid, hex::encode(sender), alias, body, signature]);
     serde_json::to_vec(&value).map_err(|_| INVALID)
 }
 
@@ -418,6 +429,8 @@ pub(super) fn authorize(c: &Connection, entry: &OutboxEntry, event: &Value) -> R
         "invite" if t.owner() => Ok(()),
         "join" if key == t.creator && t.answer == 1 => Ok(()),
         "decline" if key == t.creator && t.answer < 0 => Ok(()),
+        "changes" if t.owner() && answer == 1 => Ok(()),
+        "change" if answer == 1 && t.answer == 1 => require_original(original_only(c, &bytes::<32>(&event[4])?)?),
         "post" if answer == 1 && t.answer == 1 => {
             let author: Key = c
                 .query_row(

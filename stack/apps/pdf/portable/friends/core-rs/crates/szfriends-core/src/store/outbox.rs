@@ -3,6 +3,8 @@
 //! idempotent: each entry keeps its random id and the recipient deduplicates. Nothing waits forever without saying so:
 //! an entry unsent 30 days after it was queued (or last retried) fails as "not_delivered_30_days".
 
+use std::collections::HashSet;
+
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::people::{insert_item, Direction, Item, ItemKind};
@@ -355,6 +357,36 @@ impl Store {
     pub fn apply_outbox_event(&mut self, entry_id: &str, event: OutboxEvent) -> Result<()> {
         let now = unix_now();
         self.write(|conn| apply(conn, entry_id, event, None, now))
+    }
+
+    /// The same event for many entries, in one transaction: a backlog costs one flush of the disk, not one for each.
+    /// An entry that cannot take it (withdrawn or gone meanwhile) stays as it is.
+    pub fn apply_outbox_events<'a>(
+        &mut self,
+        entry_ids: impl IntoIterator<Item = &'a String>,
+        event: OutboxEvent,
+    ) -> Result<()> {
+        let now = unix_now();
+        self.write(|conn| {
+            for entry_id in entry_ids {
+                match apply(conn, entry_id, event, None, now) {
+                    Ok(()) | Err(StoreError::NotFound | StoreError::Stale) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The entries waiting for one friend that import an older message of a linked app (plugins/PROTOCOL.md,
+    /// `history`): anything new goes ahead of them. Their order among themselves says nothing to the receiver.
+    pub fn history_waiting(&self, conversation_id: &str) -> Result<HashSet<String>> {
+        let sql = "SELECT o.entry_id FROM outbox o JOIN messages m ON m.conversation_id = o.conversation_id \
+                   AND m.item_id = o.item_id WHERE o.conversation_id = ?1 AND o.state IN (0, 1, 2) AND o.kind = ?2 \
+                   AND instr(m.body, 'SZP2 {') > 0 AND instr(m.body, '\"history\":true') > 0";
+        let mut query = self.conn.prepare(sql)?;
+        let rows = query.query_map(params![conversation_id, OutboxKind::Message as i64], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// An event a peer caused (an ACK, a refusal), from the conversation the frame arrived on.

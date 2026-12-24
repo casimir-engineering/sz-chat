@@ -29,15 +29,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private val privateDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 @Composable
 internal fun ActionMenu(
@@ -59,7 +56,7 @@ internal fun ActionMenu(
     DropdownMenu(
         expanded = true,
         onDismissRequest = close,
-        properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn),
+        properties = PopupProperties(focusable = true),
     ) {
         if (react != null) Row(Modifier.padding(horizontal = 8.dp)) {
             val mine = item.entries("reactions").filter { it.optBoolean("mine") }.map { it.string("emoji") }
@@ -131,7 +128,9 @@ private fun actionLabel(name: String, fallback: String) = when (name) {
 
 @Composable
 internal fun ActionConfirmation(pending: PendingAction, cancel: () -> Unit, confirm: () -> Unit) {
-    val (title, text, button) = when (pending.command.name) {
+    val question = pending.question
+    val (title, text, button) = if (question != null) Triple(question.string("title"), question.string("body"), question.string("confirm_label"))
+    else when (pending.command.name) {
         "cancel_message" -> Triple("Cancel sending?", "A message already delivered cannot be recalled.", "Cancel sending")
         "cancel_transfer" -> Triple("Cancel transfer?", "This stops the transfer. Copies already delivered will remain.", "Stop transfer")
         "recall_message" -> Triple("Delete for everyone?", "This message will disappear for everyone in this chat.", "Delete")
@@ -142,11 +141,10 @@ internal fun ActionConfirmation(pending: PendingAction, cancel: () -> Unit, conf
     }
     val destructive = pending.command.name.startsWith("cancel") || pending.command.name in setOf("decline_offer", "recall_message")
     AlertDialog(
-        properties = privateDialog,
         onDismissRequest = cancel,
         title = { Text(title) },
         text = { Text(text) },
-        dismissButton = { TextButton(onClick = cancel) { Text(if (destructive) "Keep" else "Cancel") } },
+        dismissButton = { TextButton(onClick = cancel) { Text(question?.string("cancel_label").orEmpty().ifBlank { if (destructive) "Keep" else "Cancel" }) } },
         confirmButton = {
             TextButton(onClick = confirm) {
                 Text(button, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
@@ -180,7 +178,6 @@ internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () 
     val attempts = remember(messages) { mutableMapOf<String, List<Draft>>() }
     val dismiss = { if (!sending) close() }
     AlertDialog(
-        properties = privateDialog,
         onDismissRequest = dismiss,
         title = {
             Text(if (destination == null) "Forward to" else "Forward to ${destination.string("title")}?",
@@ -263,7 +260,7 @@ internal fun EditMessage(text: String, limit: Int, close: () -> Unit, save: susp
     var failure by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val tooLong = next.toByteArray().size > limit
-    AlertDialog(properties = privateDialog, onDismissRequest = { if (!busy) close() },
+    AlertDialog(onDismissRequest = { if (!busy) close() },
         title = { Text("Edit message") },
         text = {
             Column {
@@ -292,7 +289,7 @@ internal fun EditMessage(text: String, limit: Int, close: () -> Unit, save: susp
 
 @Composable
 internal fun DeleteHere(count: Int, close: () -> Unit, delete: () -> Unit) = AlertDialog(
-    properties = privateDialog, onDismissRequest = close,
+    onDismissRequest = close,
     title = { Text(if (count == 1) "Delete this message?" else "Delete $count messages?") },
     text = { Text(if (count == 1) "It will be deleted from this phone only." else "They will be deleted from this phone only.") },
     dismissButton = { TextButton(onClick = close) { Text("Cancel") } },

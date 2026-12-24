@@ -70,7 +70,7 @@ private fun connectionCode(text: String): ConnectionCode? {
 private const val CHANNEL = "szchat://channel?"
 private val channelKey = Regex("[A-Za-z0-9_-]{43}")
 
-// The library reads the link itself. This is for the question, and to refuse what it would.
+// Only for the question. The library reads the link itself and decides whether it can be used.
 private fun channelName(text: String): String? {
     if (!text.startsWith(CHANNEL) || text.length > 2048) return null
     val fields = mutableMapOf<String, String>()
@@ -82,7 +82,7 @@ private fun channelName(text: String): String? {
     val name = fields.getValue("name")
     val named = name.isNotBlank() && name == name.trim() && name.codePointCount(0, name.length) <= 64 && '\uFFFD' !in name &&
         name.none { it.isISOControl() || it.category == CharCategory.FORMAT }
-    return name.takeIf { named && host.scheme == "https" && !host.host.isNullOrBlank() && channelKey.matches(fields.getValue("key")) }
+    return name.takeIf { named && !host.host.isNullOrBlank() && channelKey.matches(fields.getValue("key")) }
 }
 
 internal fun readScan(text: String): Scan {
@@ -125,8 +125,7 @@ internal fun ScannedCode(text: String, ready: Boolean, plugins: PluginStore, con
         scan is Scan.Link -> OpenLink(scan.address, close)
         else -> {
             val context = LocalContext.current
-            AlertDialog(onDismissRequest = close, properties = folderDialog,
-                title = { Text("SZ Chat can’t use this code.") },
+            AlertDialog(onDismissRequest = close, title = { Text("SZ Chat can’t use this code.") },
                 confirmButton = { TextButton({ copy(context, text); close() }) { Text("Copy") } },
                 dismissButton = { TextButton(close) { Text("Close") } })
         }
@@ -142,7 +141,7 @@ private fun copy(context: Context, text: String) {
 @Composable
 private fun OpenLink(address: String, close: () -> Unit) {
     val context = LocalContext.current
-    AlertDialog(onDismissRequest = close, properties = folderDialog, title = { Text("Open this link?") },
+    AlertDialog(onDismissRequest = close, title = { Text("Open this link?") },
         text = {
             SelectionContainer { Text(address, Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) }
         },
@@ -161,8 +160,7 @@ private fun ConnectApp(code: ConnectionCode, ready: Boolean, plugins: PluginStor
     val scope = rememberCoroutineScope()
     var busy by remember(code) { mutableStateOf(false) }
     var failed by remember(code) { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = { if (!busy) close() }, properties = folderDialog,
-        title = { Text("Connect ${code.name}?") },
+    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Connect ${code.name}?") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Its chats will appear in SZ Chat, in their own tab.")
             if (failed) Text("Couldn’t connect. Show a new code and scan it again.",
@@ -193,14 +191,14 @@ internal fun AppConnection(source: String, plugins: PluginStore, scan: () -> Uni
     // Keeps its name if the library already dropped the connection.
     val name = remember(source) { link?.name ?: source }
     if (link != null && (link.waiting || link.status == "connected")) {
-        AlertDialog(onDismissRequest = close, properties = folderDialog, title = { Text("Connecting $name…") },
+        AlertDialog(onDismissRequest = close, title = { Text("Connecting $name…") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Keep the code open on the other screen. This can take a minute.")
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } }, confirmButton = { TextButton(close) { Text("Hide") } })
     } else {
         fun done(next: () -> Unit) { plugins.forget(source); next() }
-        AlertDialog(onDismissRequest = { done(close) }, properties = folderDialog, title = { Text("$name didn’t connect") },
+        AlertDialog(onDismissRequest = { done(close) }, title = { Text("$name didn’t connect") },
             text = { Text("Show a new code and scan it again.") },
             confirmButton = { TextButton({ done { close(); scan() } }) { Text("Scan again") } },
             dismissButton = { TextButton({ done(close) }) { Text("Close") } })

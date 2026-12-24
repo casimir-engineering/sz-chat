@@ -215,7 +215,7 @@ fun Conversation(id: String, highlight: String?, draft: MutableState<Draft>, rea
                                             catch (_: Exception) { error = "Couldn’t download this. Try again." }
                                         }
                                         command != null && needsConfirmation(action) ->
-                                            pending = PendingAction(item.string("item_id"), command)
+                                            pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
                                         action.string("action") in setOf("open", "open_file") ->
                                             runCatching { privatePreview(item, action, preview) }
                                                 .onFailure { error = it.message ?: "Couldn’t preview this file." }
@@ -268,7 +268,7 @@ internal fun BoxScope.NewestMessages(show: () -> Unit) {
 
 @Composable
 internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit, group: GroupSession? = null,
-                      features: Set<String>? = null, report: (String?) -> Unit) {
+                      features: Set<String>? = null, most: Int = 20, deliver: (suspend (Draft) -> Unit)? = null, report: (String?) -> Unit) {
     var draft by draftState
     var picking by remember(id) { mutableStateOf(false) }
     var sending by remember(id) { mutableStateOf(false) }
@@ -277,8 +277,10 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     val paused = !sending && draft.pending.isNotEmpty()
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
-    val bytes = remember(draft.text) { draft.text.toByteArray().size }
-    val overLimit = bytes > state.optInt("max_text_bytes", 32768)
+    fun tooLong(draft: Draft) = if (state.has("max_characters"))
+        draft.body.codePointCount(0, draft.body.length) > state.optInt("max_characters")
+        else draft.text.toByteArray().size > state.optInt("max_text_bytes", 32768)
+    val overLimit = remember(draft.text) { tooLong(draft) }
     var editor by remember { mutableStateOf<EditText?>(null) }
     val attaches = features == null || "photo" in features || "file" in features
     LaunchedEffect(draft.reply?.quote) {
@@ -304,7 +306,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             try {
                 while (enabled) {
                     val message = draft.pending.firstOrNull() ?: break
-                    if (group != null) group.send(message) else message.send(id)
+                    if (deliver != null) deliver(message) else if (group != null) group.send(message) else message.send(id)
                     draft = draft.accepted(message)
                     submitted()
                 }
@@ -320,7 +322,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     }
     fun submit() {
         if (!enabled || picking || draft.empty || (!sending && draft.pending.isNotEmpty()) ||
-            draft.text.toByteArray().size > state.optInt("max_text_bytes", 32768)) return
+            tooLong(draft)) return
         draft = draft.submit()
         // Clear synchronously: text typed before the next composition belongs
         // to the next message, even on a slow send.
@@ -368,7 +370,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
                     try {
                         val files = attachments()
                         if (features != null && "file" !in features && files.any { !isPicture(it) }) report("Only photos can be sent here.")
-                        else if (draft.files.size + files.size > 20) report("Attach up to 20 files at once.")
+                        else if (draft.files.size + files.size > most) report(if (most == 1) "Send one photo at a time." else "Attach up to 20 files at once.")
                         else if (files.isNotEmpty()) draft = draft.withFiles(draft.files + files)
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { failure(e) }

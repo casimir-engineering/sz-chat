@@ -9,8 +9,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.window.SecureFlagPolicy
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -132,7 +130,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
         val marked = id in index.reminders
         fun apply(next: ChatIndex) { library.update(next); selected = null; picked = emptySet() }
         AlertDialog(onDismissRequest = { selected = null },
-            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text(selectedRow.string("title"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
@@ -383,7 +380,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 Icon(painterResource(R.drawable.msg_edit), "New message")
             }
             DropdownMenu(expanded = newChat, onDismissRequest = { newChat = false },
-                properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn),
+                properties = PopupProperties(focusable = true),
                 modifier = Modifier.widthIn(min = 205.dp), shape = MaterialTheme.shapes.large,
                 containerColor = MaterialTheme.colorScheme.surface) {
                 if (base != null) {

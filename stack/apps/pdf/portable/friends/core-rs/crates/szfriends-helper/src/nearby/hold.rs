@@ -126,6 +126,10 @@ impl Adapter for Held {
         self.inner.dial_failed(endpoint);
     }
 
+    fn searching(&mut self, how: super::Searching) {
+        self.inner.searching(how);
+    }
+
     fn refresh(&mut self) {
         self.follow();
         if !self.held {

@@ -14,6 +14,7 @@ final class DirectCalls: ObservableObject {
     @Published private(set) var covered = true
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
+    private var callChanged = false
     @Published private(set) var busy = false {
         didSet { if busy != oldValue { core.reconcileRelay() } }
     }
@@ -254,6 +255,13 @@ final class DirectCalls: ObservableObject {
         watchdog = nil
     }
 
+    /// A call came in, or changed, while nobody was asking.
+    func changed() {
+        callChanged = true
+        // An answer on its way asks again by itself.
+        if watchdog == nil, !busy, current.state == .idle { schedule(0) }
+    }
+
     private func schedule(_ seconds: TimeInterval) {
         guard enabled else { return }
         scheduled?.cancel()
@@ -270,7 +278,8 @@ final class DirectCalls: ObservableObject {
         guard enabled && core.ready && !busy else { return }
         if background && current.state == .idle && !ringInBackground { return }
         var fields = JSON()
-        if current.state != .idle { fields["call_id"] = current.id }
+        if current.state == .idle { fields["events"] = true } else { fields["call_id"] = current.id }
+        callChanged = false
         if current.state == .active && current.allowed && !current.reconnecting && !muted, let frame = audio?.frames.take() {
             fields["audio"] = frame
         }
@@ -315,6 +324,7 @@ final class DirectCalls: ObservableObject {
                 return
             }
             self.watchdog?.cancel()
+            self.watchdog = nil
             if self.busy { self.busy = false }
             let requested = fields.text("group_id")
             if intent == "call_start", next.group == requested, next.host == !requested.isEmpty,
@@ -322,15 +332,21 @@ final class DirectCalls: ObservableObject {
                next.state == .outgoing || next.state == .active {
                 self.authorized = (next.conversation,next.id,next.group,next.host)
             }
-            self.update(next, frames:result["audio"] as? [String] ?? [])
+            self.update(next, frames:result["audio"] as? [String] ?? [], reason:result.text("reason"))
             if self.current.state == .active && self.current.allowed && self.audio != nil && self.canShowVideo {
                 self.video.receive(result,callID:self.current.id,sending:self.current.canPublish,
                                    receiving:self.current.canReceive)
             } else if self.video.entireScreen {
                 self.video.broadcastFeedback(result,callID:self.current.id)
             }
+            // The library says when a call comes in, so there is nothing to ask until then.
+            if intent == "call_poll", result.flag("events"), self.current.state == .idle,
+               self.pushInvite == nil, self.authorized == nil, !self.callChanged {
+                self.deadline = nil
+                return
+            }
             let now = ProcessInfo.processInfo.systemUptime
-            let interval = self.current.interval
+            let interval = self.callChanged ? 0 : self.current.interval
             // Keep a steady sample clock across scheduler jitter. Never burst to catch up.
             let target = max((self.deadline ?? start) + interval, start + interval * 0.5)
             self.deadline = self.current.state == .active ? max(now,target) : nil
@@ -338,11 +354,14 @@ final class DirectCalls: ObservableObject {
         })
     }
 
-    private func update(_ next: CallState, frames: [String]) {
+    private func update(_ next: CallState, frames: [String], reason: String) {
         if next.state == .idle {
             let unreachable = current.connecting
+            let outdated = current.state == .outgoing && reason == "needs_update"
+            let name = current.name.nonempty ?? "This person"
             if current.state != .idle || authorized != nil { clear() }
-            if unreachable { core.notice = "Couldn’t establish a direct connection. Ask your friend to open SZ Chat and try again." }
+            if outdated { core.notice = "\(name) needs a newer version of SZ Chat to take this call." }
+            else if unreachable { core.notice = "Couldn’t connect. Ask your friend to open SZ Chat, then try again." }
             return
         }
         if next.state == .incoming && system.wasDeclined(next.id) {
@@ -641,7 +660,7 @@ private struct CallPanel: View {
                             : " mixes voices. Only the host can share video."))
                             .font(.footnote).fixedSize(horizontal:false,vertical:true)
                     }
-                } else if !stage { Label("Direct call", systemImage:"lock.fill").font(.subheadline) }
+                } else if !stage { Label("Voice call", systemImage:"lock.fill").font(.subheadline) }
                 if !stage && !call.transport.isEmpty {
                     Text(call.transport + " · Opus" + (call.bitrate > 0 ? " · \(call.bitrate / 1000) kbps" : ""))
                         .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))

@@ -196,6 +196,12 @@ mod native {
             self.call("notifyWithdraw", json!({"thread": thread}));
         }
 
+        /// An app that knows only `thread` takes them all away, as before.
+        fn withdraw_some(&self, thread: &str, keys: &[String], left: &[Request]) {
+            let left: Vec<Value> = left.iter().map(Request::to_json).collect();
+            self.call("notifyWithdraw", json!({"thread": thread, "keys": keys, "left": left}));
+        }
+
         fn permission(&self) -> Permission {
             let known = self.shared.lock().unwrap_or_else(|e| e.into_inner()).permission;
             known.unwrap_or_else(|| permission_of(self.call("notifyPermission", json!({}))["permission"].as_str().unwrap_or("")))

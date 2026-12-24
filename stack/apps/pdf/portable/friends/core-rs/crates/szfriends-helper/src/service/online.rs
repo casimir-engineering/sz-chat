@@ -496,7 +496,7 @@ impl State {
                 })
             })
             .filter(|p| {
-                self.has_deliverable(p)
+                (self.has_deliverable(p) && !self.left_to_mailbox(p))
                     || !self.store.unfinished_incoming_transfers(&p.conversation_id).unwrap_or_default().is_empty()
             });
         for person in waiting {

@@ -129,6 +129,7 @@ impl Mailbox {
                                 }
                                 state.record_group_path(before, Some(self.route()), &delivery.device);
                                 state.group_changed(targets);
+                                state.withdraw_group_notice(&content.frame);
                                 state.notify_new_group_post(before);
                                 true
                             }

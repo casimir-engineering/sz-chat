@@ -1,6 +1,7 @@
 //! Fixed Friends rosters. Direct groups exchange decisions among mutual friends.
 //! In creator-distributed groups, the creator forwards signed posts to joined guests.
 //! Both modes use existing authenticated sessions and encrypted per-recipient mailboxes.
+pub mod changes;
 mod owner;
 mod views;
 mod search;
@@ -48,7 +49,7 @@ fn latest_history_id(c:&Connection,gid:&str)->Result<Option<String>> {
 fn unread(c:&Connection,gid:&str)->Result<i64> {
     Ok(c.query_row("SELECT count(*) FROM group_history WHERE gid=?1 AND seq>
         (SELECT CAST(value AS INTEGER) FROM meta WHERE key='groups.read.'||?1)
-        AND token IS NULL AND body!=''",[gid],|r|r.get(0))?)
+        AND token IS NULL AND body NOT IN('',char(0))",[gid],|r|r.get(0))?)
 }
 
 fn install(c: &Connection) -> Result<()> {
@@ -146,6 +147,12 @@ struct Group {
     failed: bool,
     single_device: bool,
 }
+/// What the person's other lists call a friend (`f` is their row in `friends`): one without a name goes by their
+/// Friends ID as text shows it.
+pub fn friend_name() -> &'static str {
+    "coalesce(nullif(trim(f.name),''),replace(nullif(f.friends_id,''),'-',char(8209)))"
+}
+
 impl Group {
     fn load(c: &Connection, gid: &str) -> Result<Self> {
         if owner::managed(c, gid)? {
@@ -158,12 +165,13 @@ impl Group {
             .optional()?
             .ok_or(StoreError::NotFound)?;
         let me = own(c)?;
-        let mut q = c.prepare(
-            "SELECT m.root,m.conv,m.answer,f.name,
+        let mut q = c.prepare(&format!(
+            "SELECT m.root,m.conv,m.answer,{},
           COALESCE(f.relation=?2 AND f.key_change_pending=0 AND f.static_pk IS NOT NULL,0)
           FROM group_members m LEFT JOIN friends f ON m.root=f.identity_pk AND m.conv=f.conversation_id
           WHERE m.gid=?1 ORDER BY m.root=?3 DESC,m.root",
-        )?;
+            friend_name()
+        ))?;
         let members = q
             .query_map(params![gid, Relation::Friend as i64, owner], |r| {
                 let key: Key = r.get(0)?;
@@ -357,14 +365,15 @@ fn remember(
         )
         .optional()?;
     if let Some(old) = old {
-        return if old.is_empty() || old == text { Ok(()) } else { Err(INVALID) };
+        let same = old.is_empty() || old == text || changes::changed(c, gid, sender, mid)?;
+        return if same { Ok(()) } else { Err(INVALID) };
     }
     c.execute(
         "INSERT INTO group_history(gid,sender,mid,body,sent,token) VALUES(?1,?2,?3,?4,?5,?6)",
         params![gid, sender, mid, text, sent, token],
     )?;
     c.execute("UPDATE group_threads SET updated=?1 WHERE gid=?2", params![unix_now(), gid])?;
-    Ok(())
+    changes::settle(c, gid, sender, mid)
 }
 
 /// Direct-chat deletion does not delete independent group traffic with that friend. A global
@@ -376,6 +385,7 @@ pub(super) fn clear_history(c: &Connection) -> Result<()> {
             [OutboxKind::Group as i64],
         )?;
         owner::clear(c)?;
+        changes::clear(c)?;
         c.execute("UPDATE group_history SET body='' WHERE body!=''", [])?;
     }
     Ok(())
@@ -529,7 +539,7 @@ impl Store {
             let decision = match (op, len) {
                 ("join", 3) => Some(1),
                 ("decline", 3) => Some(-1),
-                ("text", 4) => None,
+                ("text", 4) | ("change", 8) => None,
                 _ => return Err(INVALID),
             };
             let g = match Group::load(c, id) {
@@ -568,6 +578,12 @@ impl Store {
             }
             if let Some(answer) = decision {
                 return decide(c, &g, &sender, answer);
+            }
+            if op == "change" {
+                if g.me().answer != 1 || g.state() == "declined" {
+                    return Err(INVALID);
+                }
+                return changes::receive_direct(c, id, sender, event.as_array().ok_or(INVALID)?);
             }
             let text = event[3].as_str().filter(|s| valid_text(s)).ok_or(INVALID)?;
             if g.me().answer != 1
@@ -615,7 +631,7 @@ pub(super) fn authorize(c: &Connection, entry: &OutboxEntry) -> Result<()> {
         "invite" if g.owner == g.me().key => Ok(()),
         "join" if g.me().answer == 1 => Ok(()),
         "decline" if g.me().answer < 0 => Ok(()),
-        "text" if g.state() == "active" => Ok(()),
+        "text" | "change" if g.state() == "active" => Ok(()),
         _ => Err(INVALID),
     }
 }

@@ -128,7 +128,7 @@ impl Attempt {
 
     /// The Hello's `QUIC` for this side.
     pub(super) fn quic_version(&self, ctx: &Ctx<'_>) -> u8 {
-        if Self::iroh_on(ctx) {
+        if Self::iroh_on(ctx) && !self.without_iroh {
             quic_versions::IROH | quic_versions::TELLS_DIALS
         } else {
             0
@@ -136,7 +136,7 @@ impl Attempt {
     }
 
     pub(super) fn quic_peer(&self, ctx: &Ctx<'_>) -> bool {
-        Self::iroh_on(ctx) && self.session.as_ref().is_some_and(|s| s.remote_quic & quic_versions::IROH != 0)
+        Self::iroh_on(ctx) && !self.without_iroh && self.session.as_ref().is_some_and(|s| s.remote_quic & quic_versions::IROH != 0)
     }
 
     /// Whether the iroh connection carries the session (the order's data channels need not open then).

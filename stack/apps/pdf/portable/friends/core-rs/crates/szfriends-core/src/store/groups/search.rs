@@ -3,6 +3,22 @@
 //! an older app performs the deletion.
 use super::*;
 
+/// After an edit: the old words went with it (`group_search_clear`).
+pub(super) fn index_again(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<()> {
+    let table = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_search')";
+    let row = "SELECT seq,body FROM group_history WHERE gid=?1 AND sender=?2 AND mid=?3 AND body!=''
+        AND seq<=(SELECT coalesce(max(seq),0) FROM group_search)";
+    if c.query_row(table, [], |r| r.get(0))? {
+        let row: Option<(i64, String)> =
+            c.query_row(row, params![gid, sender, mid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if let Some((seq, body)) = row {
+            let folded = crate::presentation::search::fold_item(&body, true);
+            c.execute("INSERT OR REPLACE INTO group_search(seq,folded) VALUES(?1,?2)", params![seq, folded])?;
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::store) fn prepare_search(c: &Connection) -> Result<Option<Key>> {
     if !installed(c)? {
         return Ok(None);
@@ -20,7 +36,7 @@ pub(in crate::store) fn prepare_search(c: &Connection) -> Result<Option<Key>> {
          CREATE TRIGGER IF NOT EXISTS group_search_remove AFTER DELETE ON group_history
          BEGIN DELETE FROM group_search WHERE seq=old.seq; END;",
     )?;
-    // Group messages are immutable. A cleared body is a tombstone.
+    // A cleared body is a tombstone; an edited one is folded again where it changes (`index_again`).
     let mut rows = c.prepare(
         "SELECT seq,body FROM group_history
          WHERE seq > coalesce((SELECT max(seq) FROM group_search),0) AND body!='' ORDER BY seq",

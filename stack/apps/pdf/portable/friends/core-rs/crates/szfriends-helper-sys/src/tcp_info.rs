@@ -42,3 +42,32 @@ pub fn counters(fd: i32) -> Option<(u64, u64)> {
 pub fn counters(_fd: i32) -> Option<(u64, u64)> {
     None
 }
+
+/// Whether the other side's system has acknowledged all this connection sent. `None`: not known here.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn all_acknowledged(fd: i32) -> Option<bool> {
+    // SO_NWRITE: the bytes in the send buffer, which holds them until they are acknowledged.
+    let mut waiting: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `waiting` is as large as `len` says, and the kernel writes at most `len` bytes into it.
+    let ok = unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_NWRITE, std::ptr::from_mut(&mut waiting).cast(), &mut len)
+    } == 0;
+    ok.then_some(waiting == 0)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn all_acknowledged(fd: i32) -> Option<bool> {
+    // <linux/tcp.h> struct tcp_info: tcpi_unacked (segments), a u32 at byte 24.
+    let mut info = [0u8; 232];
+    let mut len = info.len() as libc::socklen_t;
+    // SAFETY: `info` is as large as `len` says, and the kernel writes at most `len` bytes into it.
+    let ok =
+        unsafe { libc::getsockopt(fd, libc::IPPROTO_TCP, libc::TCP_INFO, info.as_mut_ptr().cast(), &mut len) } == 0;
+    (ok && len >= 28).then(|| info[24..28] == [0; 4])
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android")))]
+pub fn all_acknowledged(_fd: i32) -> Option<bool> {
+    None
+}

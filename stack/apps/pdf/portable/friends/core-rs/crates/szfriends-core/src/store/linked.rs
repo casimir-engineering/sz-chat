@@ -29,6 +29,17 @@ pub fn note_changes(conn: &Connection, device: &[u8; 32]) -> super::Result<bool>
     mark_read(conn, &changes_name(device), 1)
 }
 
+/// The same for a group's messages, which came later.
+const GROUP_CHANGES: &str = "lg/";
+pub fn takes_group_changes(conn: &Connection, device: &[u8; 32]) -> bool {
+    let name = changes_name(device).replacen(CHANGES, GROUP_CHANGES, 1);
+    matches!(super::sync_log::state(conn, &name), Ok(Value::Integer(1..)))
+}
+/// Whether that was news.
+pub fn note_group_changes(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
+    mark_read(conn, &changes_name(device).replacen(CHANGES, GROUP_CHANGES, 1), 1)
+}
+
 /// What each device tells the person's others about linked conversations.
 pub(crate) fn shared_marks(conn: &Connection) -> Vec<(String, i64)> {
     [READ, MUTE, CHANGES].into_iter().flat_map(|prefix| marks(conn, prefix)).collect()

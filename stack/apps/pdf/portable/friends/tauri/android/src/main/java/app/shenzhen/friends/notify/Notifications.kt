@@ -61,6 +61,8 @@ interface NotificationPresenter {
   val ownsBackgroundListener: Boolean get() = false
   fun post(context: Context, request: Request): Boolean
   fun withdraw(context: Context, thread: String)
+  /** A message was taken back: the requests [keys] go and [left], newest last, still stand. Silent; nothing dismissed comes back. */
+  fun withdrawSome(context: Context, thread: String, keys: List<String>, left: List<Request>) = withdraw(context, thread)
 }
 
 object Notifications {
@@ -251,6 +253,12 @@ object Notifications {
         manager.cancel(shown.tag, shown.id)
       }
     }
+  }
+
+  /** Only what a message taken back said; without a presenter the whole conversation's go. */
+  fun withdrawSome(context: Context, thread: String, keys: List<String>, left: List<Request>) {
+    presenter?.let { return it.withdrawSome(context.applicationContext, thread, keys, left) }
+    withdraw(context, thread)
   }
 
   fun cancel(context: Context, key: String) {

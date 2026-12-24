@@ -22,6 +22,8 @@ internal interface GroupSession {
     suspend fun markRead(through: String) {}
     suspend fun earlier()
     suspend fun members(offset: Int): JSONObject
+    /** React to a message, edit it or take it back. */
+    suspend fun change(kind: String, item: String, fields: JSONObject = JSONObject()): Unit = error("Unavailable")
 }
 
 internal class GroupFeed(val account: String, val id: String? = null, private var anchor: String? = null) : GroupSession {
@@ -69,6 +71,11 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
         val page = FriendsHost.call("group_members", JSONObject().put("group_id", id).put("offset", offset))
         check(current() && (page.isNull("group_id") || page.string("group_id") == id))
         return page
+    }
+
+    override suspend fun change(kind: String, item: String, fields: JSONObject) {
+        check(id != null && current())
+        FriendsHost.call(kind, fields.put("conversation_id", "group:$id").put("item_id", item))
     }
 
     override suspend fun answer(join: Boolean) {

@@ -58,6 +58,19 @@ impl PlatformStream {
     }
 }
 
+/// An iroh connection's datagrams, for a call's media.
+#[derive(Clone)]
+pub struct Datagrams {
+    pub send: std::sync::Arc<dyn Fn(&[u8]) -> bool + Send + Sync>,
+    pub receive: std::sync::Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>,
+}
+
+impl std::fmt::Debug for Datagrams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Datagrams")
+    }
+}
+
 /// Counts the datagrams a session's iroh connection received.
 #[derive(Clone)]
 pub struct RxWatch(pub std::sync::Arc<dyn Fn() -> u64 + Send + Sync>);
@@ -150,6 +163,20 @@ impl LinkStream {
         match self {
             #[cfg(feature = "quic")]
             Self::Quic(stream) => Some(PathsWatch(std::sync::Arc::new(stream.paths_watcher()))),
+            _ => None,
+        }
+    }
+
+    pub fn datagrams(&self) -> Option<Datagrams> {
+        match self {
+            #[cfg(feature = "quic")]
+            Self::Quic(stream) => {
+                let (out, back) = (stream.datagrams(), stream.datagrams());
+                Some(Datagrams {
+                    send: std::sync::Arc::new(move |data| out.send(data)),
+                    receive: std::sync::Arc::new(move || back.receive()),
+                })
+            }
             _ => None,
         }
     }

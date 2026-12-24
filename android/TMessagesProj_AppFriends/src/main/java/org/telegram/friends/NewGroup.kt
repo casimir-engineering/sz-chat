@@ -162,7 +162,7 @@ internal fun GroupPicker(
     }
     val ids = review
     if (ids != null && valid) AlertDialog(onDismissRequest = { review = null },
-        properties = secureGroupDialog, title = { Text(title.trim(), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        title = { Text(title.trim(), maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = { LazyColumn(Modifier.heightIn(max = 460.dp)) {
             item {
                 Text(if (direct) "Everyone sees the list and must be friends. Once all accept, you can go offline."

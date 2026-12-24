@@ -27,7 +27,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
     var model by remember(editing) { mutableStateOf(original?.model ?: DEFAULT_MODEL) }
     val valid = validGroupTitle(name) && name.trim().let { it.codePointCount(0, it.length) <= 48 } &&
         validModel(model) && session.agents.none { it.id != original?.id && it.name.equals(name.trim(), true) }
-    AlertDialog(onDismissRequest = { if (!session.saving) close() }, properties = folderDialog, title = { Text(dialogTitle) },
+    AlertDialog(onDismissRequest = { if (!session.saving) close() }, title = { Text(dialogTitle) },
         text = { Column {
             Text("Switching agents or changing access clears this chat and its key.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
@@ -66,7 +66,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
             TextButton({ if (editing) editing = false else close() }, enabled = !session.saving) { Text("Cancel") }
         })
     deleting?.let { agent ->
-        AlertDialog(onDismissRequest = { deleting = null }, properties = folderDialog, title = { Text("Delete ${agent.name}?") },
+        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${agent.name}?") },
             text = { Text("Revoke all access and remove this agent. Previous changes remain available to Undo.") },
             confirmButton = { TextButton(enabled = !session.saving, onClick = {
                 deleting = null
@@ -163,8 +163,7 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
         }
     }
     confirm?.let { grant ->
-        AlertDialog(onDismissRequest = { confirm = null }, properties = folderDialog,
-            title = { Text(if (grant.granted) "Allow until revoked?" else "Revoke access?") },
+        AlertDialog(onDismissRequest = { confirm = null }, title = { Text(if (grant.granted) "Allow until revoked?" else "Revoke access?") },
             text = { Text("${agent.name} · ${grant.summary()}\n\nThis clears the current chat, key and pending plan.") },
             dismissButton = { TextButton({ confirm = null }) { Text("Cancel") } },
             confirmButton = { TextButton(enabled = !session.saving, onClick = {

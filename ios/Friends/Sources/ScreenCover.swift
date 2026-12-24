@@ -103,13 +103,16 @@ private struct ScreenMarker: UIViewRepresentable {
 enum ScreenCover {
     /// Fields and dialogs name these themselves.
     private static var words: Set<String> = ["Search", "Message", "Cancel", "Done", "OK", "Edit", "Remove", "Delete",
-        "Delete folder", "Delete agent", "Apply and delete folders", "Call group", "Decline", "Revoke", "Save", "Start video"]
+        "Delete folder", "Delete agent", "Apply and delete folders", "Call group", "Decline", "Revoke", "Save", "Start video",
+        "Add friends", "Add to folder", "Assistant settings", "Chat access", "Chat folders", "Clear chat and key", "Copy", "Edit folder",
+        "Files", "Forward", "Info", "Manage agents", "Mark as read", "Mute", "New group", "Photo", "Photo or video", "React",
+        "Remove from chats", "Remove from folder", "Reply", "Save to Photos", "Select", "Select chats", "Share", "Undo all assistant changes", "Unmute"]
 
     static let fixed: Set<String> = [
         "Accept", "Accepted", "Cancel", "Cancelled", "Cancel request", "Decline", "Declined", "Delivered", "Download here",
         "Get again", "Not delivered", "Open", "Received", "Retry", "Sending…", "Sent", "Try again", "Waiting…",
         "Nearby", "Nearby, on your network", "Nearby, over Bluetooth", "Online", "Online, direct",
-        "Online, through the Friends relay", "Not connected right now", "Not nearby right now", "Couldn’t connect just now",
+        "Online, through the relay", "Not connected right now", "Not nearby right now", "Couldn’t connect just now",
         "Queued", "Failed", "Not sent", "Download",
     ]
 
@@ -128,11 +131,13 @@ enum ScreenCover {
 
     static func read(_ window: UIWindow) -> Reading {
         var reading = Reading()
+        var screens = [UIView]()
         var controller = window.rootViewController
         while let current = controller {
             guard let view = current.viewIfLoaded, view.window === window else { break }
             let dialog = current is UIAlertController
             let frame = visible(view,in:window)
+            if !frame.isEmpty { screens.append(view) }
             if !dialog, current !== window.rootViewController {
                 // Nothing to cover where the sheet lies over the screen below.
                 reading.covers.removeAll { frame.contains($0) }
@@ -143,8 +148,13 @@ enum ScreenCover {
             if let name = marks.last?.name { reading.screen = name }
             let reviewed = !marks.isEmpty && marks.allSatisfy(\.covered)
             if !dialog, !reviewed { reading.ready = false }
-            reading.covers += dialog || reviewed ? covers : [frame]
+            reading.covers += dialog || reviewed ? covers : frame.isEmpty ? [] : [frame]
             controller = current.presentedViewController
+        }
+        // An open menu lies in the window itself, beside the screens. It can offer folders and people by name.
+        for layer in window.subviews where !screens.contains(where:{ $0.isDescendant(of:layer) }) {
+            var marks = [ScreenMark]()
+            walk(layer,in:window,marks:&marks,covers:&reading.covers)
         }
         return reading
     }

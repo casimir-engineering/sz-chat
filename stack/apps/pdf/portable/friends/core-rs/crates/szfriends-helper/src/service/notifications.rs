@@ -19,6 +19,7 @@ use szfriends_core::presentation::{
     Audience, MentionDirectory, NotificationFacts, PeopleNotice, PersonFacts, SnapshotBuilder,
 };
 use szfriends_core::store::changes::{Change, What};
+use szfriends_core::store::quotes::own_words;
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::{unix_now, Relation, Store, TransferState};
 
@@ -44,7 +45,7 @@ enum BurstKind {
     Received,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Entry {
     /// The item's id (messages) or the transfer's (files).
     id: String,
@@ -53,12 +54,20 @@ struct Entry {
     sent_at: f64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Burst {
     conversation: String,
     kind: BurstKind,
     first_at: f64,
     entries: Vec<Entry>,
+}
+
+/// A notification as it was posted, and what it is about.
+struct Posted {
+    request: Request,
+    burst: Option<Burst>,
+    /// Not withdrawn since.
+    standing: bool,
 }
 
 /// What the service keeps for notifications between inputs.
@@ -78,9 +87,7 @@ pub struct NotifyArea {
     /// Files accepted automatically, notified once they arrive: transfer id to (conversation, sent at).
     awaiting: HashMap<String, (String, f64)>,
     bursts: Vec<Burst>,
-    posted: VecDeque<Request>,
-    /// The messages and files the latest notifications were about.
-    shown: VecDeque<String>,
+    posted: VecDeque<Posted>,
     /// Threads with delivered notifications, and whether their conversation was seen unread since.
     delivered: HashMap<String, bool>,
     requests: u64,
@@ -110,7 +117,6 @@ impl NotifyArea {
             awaiting: HashMap::new(),
             bursts: Vec::new(),
             posted: VecDeque::new(),
-            shown: VecDeque::new(),
             delivered: HashMap::new(),
             requests: 0,
         }
@@ -130,16 +136,21 @@ impl NotifyArea {
     }
 
     fn post(&mut self, request: Request) {
+        self.post_about(request, None);
+    }
+
+    fn post_about(&mut self, request: Request, burst: Option<Burst>) {
         let Some(notifier) = &self.notifier else { return };
         notifier.post(&request);
         self.delivered.insert(request.thread.clone(), false);
-        self.posted.push_back(request);
+        self.posted.push_back(Posted { request, burst, standing: true });
         while self.posted.len() > POSTED_KEPT {
             self.posted.pop_front();
         }
     }
 
     fn withdraw(&mut self, thread: &str) {
+        self.posted.iter_mut().filter(|p| p.request.thread == thread).for_each(|p| p.standing = false);
         if self.delivered.remove(thread).is_some() {
             if let Some(notifier) = &self.notifier {
                 notifier.withdraw(thread);
@@ -148,7 +159,7 @@ impl NotifyArea {
     }
 
     fn find(&self, key: &str) -> Option<Request> {
-        self.posted.iter().rev().find(|r| r.key == key).cloned()
+        self.posted.iter().rev().find(|p| p.request.key == key).map(|p| p.request.clone())
     }
 }
 
@@ -197,12 +208,12 @@ impl State {
         // A frame commits at most one post. Owner-routed posts carry their
         // author's signed alias, which need not be a local contact.
         let row = self.store.connection().query_row(
-            "SELECT h.gid,t.title,h.mid,h.body,h.sent,coalesce(f.name,p.alias,'Member'),h.seq
+            &format!("SELECT h.gid,t.title,h.mid,h.body,h.sent,coalesce({},p.alias,'Member'),h.seq
              FROM group_history h JOIN group_threads t ON t.gid=h.gid
              LEFT JOIN group_posts p ON p.gid=h.gid AND p.mid=h.mid AND p.sender=h.sender
              LEFT JOIN group_members m ON m.gid=h.gid AND m.root=h.sender
              LEFT JOIN friends f ON f.conversation_id=m.conv AND f.identity_pk=h.sender
-             WHERE h.seq>?1 AND h.token IS NULL AND h.body!='' ORDER BY h.seq DESC LIMIT 1",
+             WHERE h.seq>?1 AND h.token IS NULL AND h.body NOT IN('',char(0)) ORDER BY h.seq DESC LIMIT 1", szfriends_core::store::groups::friend_name()),
             [cursor],
             |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?,
                     r.get::<_,f64>(4)?, r.get::<_,String>(5)?, r.get::<_,i64>(6)?)),
@@ -213,7 +224,7 @@ impl State {
             return;
         }
         let body = if self.notify.prefs.preview {
-            format!("{sender}: {}", text.trim().chars().take(256).collect::<String>())
+            format!("{sender}: {}", own_words(&text).trim().chars().take(256).collect::<String>())
         } else {
             "New message".to_string()
         };
@@ -366,6 +377,11 @@ impl State {
                 continue; // the person's own, from here or another of their devices
             }
             if item.kind == 0 && item.body.as_deref().is_some_and(szfriends_core::store::linked::is_quiet) {
+                if let Some((chat, gone)) = item.body.as_deref().and_then(|b| chats::taken_back(self, &item.conversation, b)) {
+                    self.notify.bursts.iter_mut().for_each(|b| b.entries.retain(|e| e.id != gone));
+                    self.notify.bursts.retain(|b| !b.entries.is_empty());
+                    self.notify_gone(&chat, &gone);
+                }
                 continue;
             }
             let synced = item.by_sync.then_some((item.sent_at, item.received_at, item.item_id.as_str()));
@@ -459,9 +475,57 @@ impl State {
             }
         }
         self.notify.bursts.retain(|b| !b.entries.is_empty());
-        if gone && self.notify.shown.iter().any(|item| *item == change.item) {
-            self.notify.withdraw(conversation);
+        if gone {
+            self.notify_gone(conversation, &change.item);
         }
+    }
+
+    /// What was said of `item` goes, and nothing else that conversation's notifications say.
+    pub(super) fn notify_gone(&mut self, conversation: &str, item: &str) {
+        let about = |p: &Posted| {
+            // A group's messages are posted one by one, each named by its own key.
+            let named = p.burst.as_ref().map_or(p.request.key == item, |b| b.entries.iter().any(|e| e.id == item));
+            p.standing && p.request.thread == conversation && named
+        };
+        if !self.notify.posted.iter().any(about) {
+            return;
+        }
+        let builder = self.notification_builder();
+        let facts = self.notify_named(conversation);
+        let mut posted = std::mem::take(&mut self.notify.posted);
+        let mut keys = Vec::new();
+        for shown in posted.iter_mut().filter(|p| about(p)) {
+            let Some(burst) = shown.burst.as_mut() else {
+                keys.push(shown.request.key.clone());
+                shown.standing = false;
+                continue;
+            };
+            burst.entries.retain(|e| e.id != item);
+            // One notification for several: it says the others from now on.
+            let rest = facts.as_ref().and_then(|facts| self.burst_request(&builder, facts, burst));
+            keys.push(shown.request.key.clone());
+            shown.standing = rest.is_some();
+            shown.request = rest.unwrap_or_else(|| shown.request.clone());
+        }
+        self.notify.posted = posted;
+        let left: Vec<Request> = {
+            let standing = self.notify.posted.iter().filter(|p| p.standing && p.request.thread == conversation);
+            standing.map(|p| p.request.clone()).collect()
+        };
+        if left.is_empty() {
+            self.notify.withdraw(conversation);
+        } else if let Some(notifier) = &self.notify.notifier {
+            notifier.withdraw_some(conversation, &keys, &left);
+        }
+    }
+
+    /// Whose notifications these are, or `None` when there is nothing to say of them any more.
+    fn notify_named(&self, conversation: &str) -> Option<PersonFacts> {
+        if chats::is_linked(conversation) {
+            // Read on another device meanwhile, or no longer linked.
+            return chats::named(self, conversation).filter(|_| chats::waits(self, conversation)).map(|(facts, _)| facts);
+        }
+        self.store.person_with_conversation(conversation).ok().flatten().map(|person| self.person_facts(&person))
     }
 
     fn notify_add(&mut self, conversation: &str, kind: BurstKind, entry: Entry, now: f64) {
@@ -488,22 +552,7 @@ impl State {
             if self.notify_focused(&burst.conversation) || !self.notify.may_post() {
                 continue;
             }
-            let facts = if chats::is_linked(&burst.conversation) {
-                // Read on another device meanwhile, or no longer linked.
-                match chats::named(self, &burst.conversation).filter(|_| chats::waits(self, &burst.conversation)) {
-                    Some((facts, _)) => facts,
-                    None => continue,
-                }
-            } else {
-                let Some(person) = self.store.person_with_conversation(&burst.conversation).ok().flatten() else {
-                    continue;
-                };
-                self.person_facts(&person)
-            };
-            self.notify.shown.extend(burst.entries.iter().map(|e| e.id.clone()));
-            while self.notify.shown.len() > POSTED_KEPT {
-                self.notify.shown.pop_front();
-            }
+            let Some(facts) = self.notify_named(&burst.conversation) else { continue };
             if burst.kind == BurstKind::Messages && self.notify.prefs.preview && burst.entries.len() > 1
                 && self.clients.values().any(|c| c.audience.has("szchat.notifications"))
             {
@@ -513,11 +562,11 @@ impl State {
                     let one = Burst { conversation: burst.conversation.clone(), kind: burst.kind,
                                       first_at: burst.first_at, entries: vec![entry] };
                     if let Some(request) = self.burst_request(&builder, &facts, &one) {
-                        self.notify.post(request);
+                        self.notify.post_about(request, Some(one));
                     }
                 }
             } else if let Some(request) = self.burst_request(&builder, &facts, &burst) {
-                self.notify.post(request);
+                self.notify.post_about(request, Some(burst));
             }
         }
     }

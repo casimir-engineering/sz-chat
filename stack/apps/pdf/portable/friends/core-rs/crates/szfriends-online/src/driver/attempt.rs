@@ -83,6 +83,9 @@ pub struct Attempt {
     pub(super) relay_since: f64,
     /// The friend ended their side while we had no stream: they are there but no path was found.
     pub(super) friend_ended: bool,
+    /// Says it has no iroh, as an app without it does.
+    #[cfg_attr(not(feature = "quic"), allow(dead_code))]
+    pub(super) without_iroh: bool,
     #[cfg_attr(not(feature = "quic"), allow(dead_code))]
     pub(super) quic: super::attempt_quic::QuicState,
 }
@@ -123,6 +126,7 @@ impl Attempt {
             started: f64::INFINITY,
             relay_since: f64::NEG_INFINITY,
             friend_ended: false,
+            without_iroh: false,
             quic: Default::default(),
         }
     }

@@ -21,19 +21,8 @@ enum SmallPicture {
 
     private static func make(_ file: URL) -> URL? {
         let ext = file.pathExtension.lowercased()
-        guard let image = PrivateMedia.photos.contains(ext) ? photo(file) : PrivateMedia.videos.contains(ext) ? frame(file) : nil else { return nil }
-        let scale = min(1,side / CGFloat(max(image.width,image.height,1)))
-        let size = CGSize(width:max(1,floor(CGFloat(image.width) * scale)),height:max(1,floor(CGFloat(image.height) * scale)))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        format.preferredRange = .standard
-        // White, as in the chat, where the picture is see-through.
-        let bytes = UIGraphicsImageRenderer(size:size,format:format).jpegData(withCompressionQuality:0.7) { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin:.zero,size:size))
-            UIImage(cgImage:image).draw(in:CGRect(origin:.zero,size:size))
-        }
+        guard let image = PrivateMedia.photos.contains(ext) ? photo(file,side) : PrivateMedia.videos.contains(ext) ? frame(file) : nil else { return nil }
+        let bytes = jpeg(image,side)
         let target = folder.appendingPathComponent(UUID().uuidString + ".jpg")
         guard bytes.count <= 512 * 1024,
               (try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)) != nil,
@@ -41,7 +30,32 @@ enum SmallPicture {
         return target
     }
 
-    private static func photo(_ file: URL) -> CGImage? {
+    /// A photo as large as fits in `limit` bytes, without its place and camera details. Slow, so not for the main queue.
+    static func fitting(_ file: URL, limit: Int) -> Data? {
+        guard let image = photo(file,2400) else { return nil }
+        for side: CGFloat in [2400,1600,1000] {
+            let bytes = jpeg(image,side)
+            if bytes.count <= limit { return bytes }
+        }
+        return nil
+    }
+
+    private static func jpeg(_ image: CGImage, _ side: CGFloat) -> Data {
+        let scale = min(1,side / CGFloat(max(image.width,image.height,1)))
+        let size = CGSize(width:max(1,floor(CGFloat(image.width) * scale)),height:max(1,floor(CGFloat(image.height) * scale)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        // White, as in the chat, where the picture is see-through.
+        return UIGraphicsImageRenderer(size:size,format:format).jpegData(withCompressionQuality:0.7) { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin:.zero,size:size))
+            UIImage(cgImage:image).draw(in:CGRect(origin:.zero,size:size))
+        }
+    }
+
+    private static func photo(_ file: URL, _ side: CGFloat) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(file as CFURL,nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
             kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side] as CFDictionary)

@@ -148,6 +148,31 @@ pub fn of(conn: &Connection, conversation: &str, item: &str, outgoing: bool) -> 
     state
 }
 
+/// SQL over a row of `row` (`messages` or its alias): the friend took it back, so there is nothing left to read.
+pub(super) fn gone_sql(conn: &Connection, row: &str) -> String {
+    if !exists(conn) {
+        return "0".to_owned();
+    }
+    format!(
+        "EXISTS(SELECT 1 FROM message_changes c JOIN friends p ON p.identity_pk=c.person
+          WHERE p.conversation_id={row}.conversation_id AND c.item={row}.item_id AND c.slot='wt' AND c.gone=1)"
+    )
+}
+
+/// The friend just took `item` back. Unread before, it is not counted any more: the unread ones are the newest.
+fn no_longer_unread(conn: &Connection, conversation: &str, item: &str) -> Result<()> {
+    let counts = format!("direction=0 AND kind IN(0,1) AND NOT {}", linked::quiet_sql());
+    let sql = format!(
+        "UPDATE friends SET unread_count=unread_count-1 WHERE conversation_id=?1 AND unread_count>(
+          SELECT count(*) FROM messages WHERE conversation_id=?1 AND {counts} AND NOT {gone}
+           AND (received_at,item_id)>(SELECT received_at,item_id FROM messages WHERE conversation_id=?1 AND item_id=?2))
+         AND EXISTS(SELECT 1 FROM messages WHERE conversation_id=?1 AND item_id=?2 AND {counts})",
+        gone = gone_sql(conn, "messages")
+    );
+    conn.execute(&sql, [conversation, item])?;
+    Ok(())
+}
+
 /// The message takes what is known about it. Private files of one that was taken back are left to delete.
 pub(crate) fn settle(conn: &Connection, conversation: &str, item: &str) -> Result<Vec<PathBuf>> {
     let row: Option<(i64, i64, Option<String>)> = match exists(conn) {
@@ -217,6 +242,7 @@ pub(super) fn arrived(conn: &Connection, conversation: &str, item: &str) -> Resu
 /// Changes when anything here does.
 pub fn cursor(conn: &Connection) -> i64 {
     conn.query_row("SELECT coalesce(max(seen),0)+count(*) FROM message_changes", [], |r| r.get(0)).unwrap_or(0)
+        + super::groups::changes::cursor(conn)
 }
 
 /// What the person's other devices have not been told yet: a name and its value.
@@ -258,11 +284,15 @@ pub(crate) fn from_sibling(conn: &Connection, name: &str, value: &[u8]) -> Resul
         return Ok((None, Vec::new()));
     };
     let own = slot.ends_with('m');
+    let conversation = "SELECT conversation_id FROM friends WHERE identity_pk=?1";
+    let conversation: Option<String> = conn.query_row(conversation, [person], |r| r.get(0)).optional()?;
+    let before = conversation.as_ref().is_some_and(|c| of(conn, c, &change.item, false).gone);
     if change.slot(own) != slot || !exists(conn) || !put(conn, person, own, &change, true)? {
         return Ok((None, Vec::new()));
     }
-    let conversation = "SELECT conversation_id FROM friends WHERE identity_pk=?1";
-    let conversation: Option<String> = conn.query_row(conversation, [person], |r| r.get(0)).optional()?;
+    if let Some(conversation) = conversation.as_ref().filter(|_| change.what == What::Recall && !own && !before) {
+        no_longer_unread(conn, conversation, &change.item)?;
+    }
     let files = match &conversation {
         Some(conversation) => settle(conn, conversation, &change.item)?,
         None => Vec::new(),
@@ -340,8 +370,12 @@ impl Store {
     pub fn changed_by_friend(&mut self, conversation: &str, change: &Change) -> Result<bool> {
         let (news, files) = self.write(|conn| {
             let person = Self::friend_key(conn, conversation)?;
+            let before = of(conn, conversation, &change.item, false).gone;
             if !put(conn, &person, false, change, false)? {
                 return Ok((false, Vec::new()));
+            }
+            if change.what == What::Recall && !before {
+                no_longer_unread(conn, conversation, &change.item)?;
             }
             Ok((true, settle(conn, conversation, &change.item)?))
         })?;

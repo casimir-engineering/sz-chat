@@ -123,6 +123,8 @@ enum Input {
     Host(HostInput),
     Reach([u8; 32]),
     ReachNow([u8; 32]),
+    ReachForCall([u8; 32]),
+    ReachAfterCall([u8; 32]),
     TryDirect([u8; 32]),
     OpenRelay([u8; 32]),
     NearbyRoutesChanged,
@@ -188,6 +190,16 @@ impl Online {
     /// A call to or from this friend is waiting for a route: reach them now, whatever wait earlier tries left.
     pub fn reach_now(&self, friend: [u8; 32]) {
         self.send(Input::ReachNow(friend));
+    }
+
+    /// A call with this friend, whose app takes none on an iroh connection: a data channel takes its place.
+    pub fn reach_for_call(&self, friend: [u8; 32]) {
+        self.send(Input::ReachForCall(friend));
+    }
+
+    /// That data channel did not come: any connection again.
+    pub fn reach_after_call(&self, friend: [u8; 32]) {
+        self.send(Input::ReachAfterCall(friend));
     }
 
     /// The route planner wants a direct try toward this friend now (ADR 0027 rule 3).
@@ -310,6 +322,7 @@ impl World {
         let mut driver = Driver::new(config.identity.clone(), transport, config.loopback_only, config.friends, sink);
         driver.context.direct_blocked = config.direct_blocked;
         driver.context.quic = QuicSide { enabled: config.quic.enabled && cfg!(feature = "quic"), ..config.quic };
+        let rest = config.technique_log.as_ref().map(|log| log.with_file_name("online-rest.json"));
         driver.context.log_path = config.technique_log;
         let host_inbox = Mutex::new(inbox.clone());
         let host_sink: crate::host::HostSink = Arc::new(move |input| {
@@ -327,6 +340,9 @@ impl World {
             clock,
         );
         let mut host = host;
+        if let Some(file) = rest {
+            host.keep_rest_in(file);
+        }
         if let Some(pem) = config.host_roots {
             host.tls_roots = crate::host::websocket::Roots::Pem(pem);
         }
@@ -417,6 +433,12 @@ impl World {
             Input::ReachNow(friend) => {
                 self.driver.end_backoff(&friend);
                 self.reach(friend);
+            }
+            Input::ReachForCall(friend) => {
+                self.driver.reach_for_call(&friend, &mut Host { client: &mut self.host });
+            }
+            Input::ReachAfterCall(friend) => {
+                self.driver.reach_after_call(&friend, &mut Host { client: &mut self.host });
             }
             Input::TryDirect(friend) => self.try_direct(friend),
             Input::OpenRelay(friend) => self.open_relay(friend),

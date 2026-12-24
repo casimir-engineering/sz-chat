@@ -33,8 +33,7 @@ class GroupCallTest {
         assertFalse(groupCallsEnabled(setOf("calls.group")))
         assertTrue(groupCallsEnabled(setOf("calls.direct", "calls.group")))
         assertThrows(IllegalStateException::class.java) { readCall(sample(false)) }
-        for (event in listOf(sample(false).put("route", "mixed"), sample(true).put("transport", "relay"),
-            sample(false).put("group_id", "de".repeat(16)), sample(false).put("conference", false),
+        for (event in listOf(sample(false).put("group_id", "de".repeat(16)), sample(false).put("conference", false),
             sample(true).put("state", "incoming"), sample(false).put("host", "false"))) {
             assertThrows(IllegalStateException::class.java) { readCall(event, true) }
         }

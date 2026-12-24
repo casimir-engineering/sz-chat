@@ -31,7 +31,7 @@ def main():
     plist = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
     domain = f"gui/{os.getuid()}"
     data = plistlib.dumps(dict(
-        Label=label, RunAtLoad=True, KeepAlive=True, ThrottleInterval=30, ProcessType="Background", ExitTimeOut=80,
+        Label=label, RunAtLoad=True, KeepAlive=True, ThrottleInterval=30, ExitTimeOut=80,
         ProgramArguments=[sys.executable, "-B", str(base.HERE / "run.py"), "--base", str(folder.path),
                           "--helper", str(args.helper), "--host", args.host, "--port", str(args.port)],
         StandardOutPath=str(folder.path / "run.log"), StandardErrorPath=str(folder.path / "run.log")))

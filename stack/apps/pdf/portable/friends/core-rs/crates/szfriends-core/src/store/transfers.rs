@@ -244,6 +244,13 @@ impl Store {
         )
     }
 
+    /// Whether a file this friend offered since `since`, Unix seconds, still waits for the person here.
+    pub fn file_offered_since(&self, conversation_id: &str, since: f64) -> Result<bool> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM transfers WHERE conversation_id=?1 AND outgoing=0 AND state=?2 AND created_at>=?3)";
+        let waiting = TransferState::WaitingForYou as i64;
+        Ok(self.conn.query_row(sql, params![conversation_id, waiting, since], |r| r.get(0))?)
+    }
+
     /// The files this friend sent that arrived here (Received) since `since`, Unix seconds, newest first, at most
     /// `limit`: what a new session with them confirms again (ADR 0001, Corrections, Received files confirmed again).
     pub fn recently_received_incoming(

@@ -24,7 +24,7 @@ enum PrivateMedia {
     /// Folders with files of conversations. Nothing else in the app’s storage is ever shown or shared.
     static func directory(of path: String) -> URL? {
         let file = URL(fileURLWithPath:path).resolvingSymlinksInPath().path
-        return ["received", outgoing].map { root.appendingPathComponent($0) }.first {
+        return ["received", outgoing, "feedback"].map { root.appendingPathComponent($0) }.first {
             file.hasPrefix($0.resolvingSymlinksInPath().path + "/")
         }
     }

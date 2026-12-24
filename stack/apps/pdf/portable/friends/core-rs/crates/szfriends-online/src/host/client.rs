@@ -19,7 +19,7 @@ use super::websocket::{Endpoint, Roots, Socket, SocketEvent};
 use crate::b64;
 
 /// The host pings every 25 s; so does the client, and a pong missing for 15 s means the connection is gone.
-const PING_INTERVAL: f64 = 25.0;
+pub(super) const PING_INTERVAL: f64 = 25.0;
 const PONG_TIMEOUT: f64 = 15.0;
 /// After a network change, a connection that does not answer a ping within this is taken as gone with the old network.
 const NETWORK_PROBE_TIMEOUT: f64 = 3.0;
@@ -86,8 +86,9 @@ pub struct HostClient {
     pub(super) releasing: bool,
     /// Reset Friends' release (`release.rs`): its deadline and who hears whether the host confirmed it.
     pub(super) reset: Option<(f64, std::sync::mpsc::Sender<bool>)>,
-    next_ping: f64,
+    pub(super) next_ping: f64,
     pong_due: f64,
+    pub(super) rest: super::rest::Rest,
     pub(super) skew: f64,
     pub(super) online: OnlineState,
     pub(super) outcomes: Vec<HostOutcome>,
@@ -158,6 +159,7 @@ impl HostClient {
             reset: None,
             next_ping: f64::INFINITY,
             pong_due: f64::INFINITY,
+            rest: Default::default(),
             skew: 0.0,
             online: OnlineState::default(),
             outcomes: Vec::new(),
@@ -212,9 +214,17 @@ impl HostClient {
             self.attempt = 0;
             self.retry_at = f64::INFINITY;
             self.begin_round();
-        } else if let Some(socket) = &self.socket {
+        } else {
+            // What is found now is the new network's doing.
+            self.rest_answered();
+            self.ping_now(NETWORK_PROBE_TIMEOUT);
+        }
+    }
+
+    pub(super) fn ping_now(&mut self, answer_within: f64) {
+        if let Some(socket) = &self.socket {
             socket.ping();
-            self.pong_due = self.pong_due.min(self.now() + NETWORK_PROBE_TIMEOUT);
+            self.pong_due = self.pong_due.min((self.clock)() + answer_within);
         }
     }
 
@@ -283,6 +293,7 @@ impl HostClient {
         self.connect_deadline = f64::INFINITY;
         self.next_ping = f64::INFINITY;
         self.pong_due = f64::INFINITY;
+        self.rest_closed();
         self.connection_closed_online();
     }
 
@@ -301,8 +312,19 @@ impl HostClient {
                 None => self.candidate_failed(),
             },
             HostInput::Socket(generation, event) if generation == self.generation => match event {
-                SocketEvent::Text(text) => self.receive(&text),
-                SocketEvent::Pong => self.pong_due = f64::INFINITY,
+                SocketEvent::Text(text) => {
+                    self.heard();
+                    self.receive(&text);
+                }
+                SocketEvent::Ping => {
+                    self.heard();
+                    self.host_pinged();
+                }
+                SocketEvent::Pong => {
+                    self.heard();
+                    self.rest_answered();
+                    self.pong_due = f64::INFINITY;
+                }
                 SocketEvent::Closed(Some(super::reservation::CLOSE_DEVICE_REVOKED)) => self.device_revoked(),
                 SocketEvent::Closed(_) => self.socket_closed(),
             },
@@ -315,6 +337,7 @@ impl HostClient {
             return self.finish_release(None);
         }
         let checked_in = self.phase == Phase::CheckedIn;
+        self.rest_lost();
         self.close_socket();
         if !checked_in {
             // Before a welcome, a close means this host did not work out: try the next one.
@@ -354,7 +377,8 @@ impl HostClient {
         if self.pong_due <= now {
             self.socket_closed();
         }
-        if self.next_ping <= now {
+        if self.next_ping <= now || self.rest_overdue() {
+            self.rest_asks();
             if let Some(socket) = &self.socket {
                 socket.ping();
                 if !self.pong_due.is_finite() {
@@ -374,6 +398,10 @@ impl HostClient {
             "challenge" => self.receive_challenge(&message),
             "welcome" if self.phase == Phase::CheckingIn => self.receive_welcome(&message),
             "released" if self.phase == Phase::Releasing => self.finish_release(Some(&message)),
+            "mailbox_new" if self.mailbox => {
+                let own = message["own"] == true;
+                self.outcomes.push(HostOutcome::Mailbox(Some(json!({"op":"new","own":own}))));
+            }
             "mailbox_result" if self.mailbox => {
                 let mut result = message;
                 if result["delivered"] == true || result["error"] == "declined" {
@@ -509,6 +537,9 @@ impl HostClient {
             && self.verifies(&json!({"host_sig":message.get("mailbox_sig")}), &["mailbox".into(), "1".into()])
         {
             self.mailbox = true;
+            let rests = message["rest"] == 1
+                && self.verifies(&json!({"host_sig":message.get("rest_sig")}), &["rest".into(), "1".into()]);
+            self.rest_connected(rests);
             // The key an Android app registers with Google for, signed so nobody else can receive its registration.
             let wake_key = message["wake_key"].as_str().filter(|k| {
                 self.verifies(&json!({"host_sig":message.get("wake_key_sig")}), &["wake_key".into(), (*k).into()])
@@ -520,7 +551,7 @@ impl HostClient {
                     self.verifies(&json!({"host_sig":message.get("wake_own_sig")}), &["wake_own".into(),"1".into()]),
                     "wake_alert": message["wake_alert"] == 1 &&
                     self.verifies(&json!({"host_sig":message.get("wake_alert_sig")}), &["wake_alert".into(),"1".into()]),
-                    "wake_key":wake_key,
+                    "rest": rests, "wake_key":wake_key,
                     "host":self.connected_entry().map(|e| &e.id), "generation":self.generation}),
             )));
         }
@@ -615,6 +646,8 @@ impl HostClient {
 
     pub fn retry_mailbox(&mut self, generation: u64) {
         if self.mailbox && generation == self.generation {
+            // At rest, the request may have found the connection gone before a ping did.
+            self.rest_lost();
             self.restart();
         }
     }

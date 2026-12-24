@@ -104,14 +104,11 @@ class DirectCallTest {
         assertEquals(listOf(3, 4, 5, 6, 7, 8), received.map { it.first().toInt() })
     }
 
-    @Test fun malformedSessionOrRelayFailsClosed() {
+    @Test fun malformedSessionFailsAndAnyRouteIsAccepted() {
         val event = JSONObject().put("state", "active").put("call_id", key.id)
             .put("name", "Alice").put("conversation_id", key.peer)
-        for (route in listOf("lan", "bluetooth", "p2p_wifi", "internet")) {
+        for (route in listOf("lan", "bluetooth", "p2p_wifi", "internet", "relay", "future", "")) {
             assertEquals(direct.copy(route = route), readCall(event.put("route", route)))
-        }
-        for (route in listOf("relay", "future", "RELAY")) {
-            assertThrows(IllegalStateException::class.java) { readCall(event.put("route", route)) }
         }
         event.put("route", "internet")
         for (field in listOf("state", "conversation_id", "call_id")) {
@@ -159,7 +156,7 @@ class DirectCallTest {
             .put("conversation_id", key.peer).put("connecting", true)
         val cold = requireNotNull(readCall(result))
         assertTrue(cold.connecting && cold.usable(key))
-        assertTrue(endedBeforeAnswer(cold)!!.contains("directly"))
+        assertTrue(endedBeforeAnswer(cold)!!.contains("connect"))
         val ringing = requireNotNull(readCall(result.put("route", "lan").put("connecting", false)))
         assertTrue(ringing.usable(cold.key))
         assertFalse(ringing.connecting)

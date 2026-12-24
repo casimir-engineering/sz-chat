@@ -149,11 +149,17 @@ impl State {
         };
         let elsewhere = Self::waiting_elsewhere(world, subscription.conversation_id.as_deref());
         Some(match subscription.view {
-            ViewKind::Groups => self.store.groups_view().ok()?,
+            ViewKind::Groups => {
+                let mut groups = self.store.groups_view().ok()?;
+                groups["groups"].as_array_mut()?.iter_mut().for_each(|group| builder.finish_group(group));
+                groups
+            }
             ViewKind::GroupConversation => {
                 let gid = subscription.conversation_id.as_deref()?;
-                self.store.group_window(gid, subscription.limit, subscription.highlight.as_deref())
-                    .or_else(|_| self.store.group_view(gid, PAGE)).ok()?
+                let mut group = self.store.group_window(gid, subscription.limit, subscription.highlight.as_deref())
+                    .or_else(|_| self.store.group_view(gid, PAGE)).ok()?;
+                builder.finish_group(&mut group);
+                group
             },
             ViewKind::Badge => builder.badge(&world.people, world.join_requests.len()),
             ViewKind::List => {

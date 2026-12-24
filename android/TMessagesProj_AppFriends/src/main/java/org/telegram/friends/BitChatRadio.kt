@@ -13,6 +13,7 @@ import android.os.SystemClock
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -160,12 +161,13 @@ internal class BitChatRadio(private val app: Application, private val manager: B
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).build()
         // Short windows and one attempt per address per window. No alarms or wake locks.
         while (scope.isActive) {
+            val front = MeshRelay.front.value
             // Advertising slots may become available again after another app stops.
             // Retry on the existing scan schedule, never a separate polling loop.
             if (server == null) runCatching { startServer() }
             if (registered && advertiser == null) advertise()
             val scanner = runCatching { adapter.bluetoothLeScanner }.getOrNull()
-            if (scanner != null && clients.size < 4 && scans.claim(SystemClock.elapsedRealtime())) {
+            if (scanner != null && clients.size < 4 && (front || MeshRelay.offline(app)) && scans.claim(SystemClock.elapsedRealtime())) {
                 val attempted = mutableSetOf<BluetoothDevice>()
                 var scanning = true
                 val callback = object : ScanCallback() {
@@ -186,13 +188,14 @@ internal class BitChatRadio(private val app: Application, private val manager: B
                 }
                 try {
                     runCatching { scanner.startScan(listOf(filter), settings, callback) }
-                    delay(6000)
+                    delay(if (front) 6_000 else 12_000)
                 } finally {
                     scanning = false
                     runCatching { scanner.stopScan(callback) }
                 }
             }
-            delay(Random.nextLong(55_000, 85_000))
+            val wait = if (front) Random.nextLong(55_000, 85_000) else Random.nextLong(300_000, 360_000)
+            withTimeoutOrNull(wait) { MeshRelay.front.first { it != front } }
         }
     }
 

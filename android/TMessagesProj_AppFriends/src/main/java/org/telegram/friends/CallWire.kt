@@ -19,7 +19,6 @@ internal data class DirectCall(
     val conferenceMedia: Boolean = false, val continuing: Boolean = false,
     val reconnecting: Boolean = false, val continuityReady: Boolean? = null,
 ) {
-    // readCall accepts the mixed route only with the matching transport.
     val needsLeaveWarning get() = phase == Phase.Active && key.conference && conferenceMedia &&
         participants >= 3 && route == "mixed" && !reconnecting && continuityReady == false
     val canPublish get() = !key.conference || key.host || conferenceMedia
@@ -48,11 +47,8 @@ internal fun readCall(data: JSONObject, allowGroup: Boolean = false): DirectCall
     val id = data.string("call_id")
     val peer = data.string("conversation_id")
     check(id.isNotBlank() && peer.isNotBlank())
-    // Transport selection and authentication live in the core. Fail closed
-    // here too if it ever returns a relay for a direct-only session.
-    check(data.isNull("route") || data.opt("route") is String)
+    // The core chooses the connection. Its name is only shown: one that this app doesn't know never ends a call.
     val route = data.string("route").lowercase()
-    val transport = data.string("transport").lowercase()
     check(data.isNull("conference") || data.opt("conference") is Boolean)
     val conference = data.optBoolean("conference")
     val host = conference && data.optBoolean("host")
@@ -64,13 +60,6 @@ internal fun readCall(data: JSONObject, allowGroup: Boolean = false): DirectCall
     val continuing = conference && data.opt("continuing") == true
     val reconnecting = conference && data.opt("reconnecting") == true
     check((!continuing && !reconnecting) || (phase == Phase.Active && !host))
-    if (host || route == "mixed" || transport == "mixed") {
-        check((host || continuing) && route == "mixed" && transport == "mixed")
-    } else {
-        check(route in setOf("lan", "p2p_wifi", "internet", "bluetooth") ||
-            (route.isEmpty() && (phase == Phase.Outgoing || reconnecting)))
-        check(transport in setOf("", "bluetooth", "tcp", "ice", "udp"))
-    }
     return DirectCall(CallKey(id, peer, conference, host), data.string("name"), phase, route,
         phase == Phase.Outgoing && data.optBoolean("connecting"),
         if (conference) data.optInt("participants").coerceAtLeast(0) else 0,
@@ -146,10 +135,11 @@ internal fun holdingIncoming(call: DirectCall?, invite: CallKey?) =
 internal fun keepDuringPermission(call: DirectCall?, target: DialRequest?): Boolean =
     target != null && if (call == null) target.incoming == null else holdingIncoming(call, target.incoming)
 
-internal fun endedBeforeAnswer(call: DirectCall?): String? = when {
+internal fun endedBeforeAnswer(call: DirectCall?, reason: String = ""): String? = when {
     call?.reconnecting == true -> "Couldn’t reconnect to the group call."
     call?.phase != Phase.Outgoing -> null
+    reason == "needs_update" -> "${call.name.ifBlank { "This person" }} needs a newer version of SZ Chat to take this call."
     call.key.conference -> "No one joined the group call."
-    call.connecting -> "Couldn’t connect directly. Check that both devices are online."
+    call.connecting -> "Couldn’t connect. Check that both devices are online."
     else -> "Call wasn’t answered."
 }

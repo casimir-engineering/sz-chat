@@ -96,6 +96,8 @@ internal fun MessageBubble(
     onSelect: (() -> Unit)? = null,
     // Whether it is chosen, while messages are being chosen.
     selected: Boolean? = null,
+    // What else belongs to this message, above its time.
+    footer: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
@@ -223,6 +225,7 @@ internal fun MessageBubble(
                                 .padding(horizontal = 9.dp, vertical = 3.dp), fontSize = 14.sp)
                         }
                     }
+                    footer?.invoke(this)
                     Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                         if (detail.isNotBlank()) Text(detail, Modifier.weight(1f, fill = false), fontSize = 12.sp,
                             color = LocalContentColor.current.copy(alpha = .82f))

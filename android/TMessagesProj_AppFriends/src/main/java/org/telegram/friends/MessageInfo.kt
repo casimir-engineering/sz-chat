@@ -8,8 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
@@ -81,7 +79,6 @@ internal fun messageInfoAction(scope: HistoryScope, item: JSONObject,
             }
         }
         AlertDialog(
-            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = { open = false },
             title = { Text("Message info") },
             text = {

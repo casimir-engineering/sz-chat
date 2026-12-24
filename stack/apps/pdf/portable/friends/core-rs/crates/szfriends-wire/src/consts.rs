@@ -213,3 +213,11 @@ pub const CAPABILITY_RADIO_RELAY: u32 = 1 << 21;
 /// Reactions to a message, its edits and taking it back (MESSAGE's CHANGE field). A helper without the bit would show
 /// one as a message, so none is ever sent to it.
 pub const CAPABILITY_CHANGES: u32 = 1 << 22;
+/// The same in groups: the group events "change" and "changes".
+pub const CAPABILITY_GROUP_CHANGES: u32 = 1 << 23;
+/// Knows CLOSE's Resting: a phone app in the background lets an idle session go, and neither side dials without
+/// something to send.
+pub const CAPABILITY_RESTS: u32 = 1 << 24;
+/// Takes a call's invitation, control and media on an iroh connection, whichever path it runs on, and media in its
+/// datagrams. Older peers ignore an invitation there and need a data channel or a LAN link.
+pub const CAPABILITY_CALLS_ANYWHERE: u32 = 1 << 25;

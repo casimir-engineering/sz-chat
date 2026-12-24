@@ -18,8 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import app.shenzhen.friends.plugin.FriendsHost
@@ -122,7 +120,6 @@ fun VoiceRecorder(enabled: Boolean, attach: (File) -> Unit, report: (String?) ->
         }
     }
     if (current != null || clip != null) AlertDialog(
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = { discard() },
         title = { Text(if (current != null) "Recording voice message" else "Voice message") },
         text = {

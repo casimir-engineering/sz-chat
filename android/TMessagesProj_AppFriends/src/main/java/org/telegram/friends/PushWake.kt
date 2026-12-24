@@ -303,9 +303,10 @@ internal object PushWake {
                 withTimeoutOrNull(if (hint.call) 38_000 else 30_000) {
                     FriendsHost.ready.first { it }
                     val request = JSONObject().put("event", hint.event).put("from", hint.from ?: JSONObject.NULL)
-                    val found = FriendsHost.call("push_refresh", request, 16_000).optBoolean("changed")
-                    // A connection that stalled is replaced by now.
-                    if (!found && !hint.call) FriendsHost.call("push_refresh", request, 16_000)
+                    val found = FriendsHost.call("push_refresh", request, 16_000)
+                    // Unless it knows that nothing is left to fetch: a connection that stalled is replaced by now.
+                    if (!found.optBoolean("changed") && !found.optBoolean("checked") && !hint.call)
+                        FriendsHost.call("push_refresh", request, 16_000)
                     // The caller may still be connecting. A call that rings holds its own lock.
                     if (hint.call) while (BackgroundCalls.client?.call == null) delay(500)
                 }

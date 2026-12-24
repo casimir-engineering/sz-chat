@@ -23,6 +23,8 @@ RICH = ("origin", "sender_id", "media", "quote", "mentions", "mentions_me", "not
         "features", "picture", "member_count")
 MAX_MESSAGE = 32768
 RECHECK_SECONDS = 60
+START_SECONDS = 45
+ANSWER_SECONDS = 60       # a busy computer answers late; the helper still has its work
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
@@ -32,6 +34,14 @@ class SinkError(RuntimeError):
 
 class Rejected(SinkError):
     """Friends answered, and said no."""
+
+
+class Slow(SinkError):
+    """No answer yet from a helper that is there. The answer, when it comes, is skipped."""
+
+
+class Gone(SinkError):
+    """The helper ended, or nothing at all comes from it: only a new one helps."""
 
 
 def private_dir(path: Path, create: bool = False) -> None:
@@ -125,10 +135,10 @@ class FriendsIpc:
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.socket.settimeout(10)
         self.buffer = bytearray()
-        self.counter = 0
+        self.counter = self.received = 0
         self.checked: dict[str, float] = {}
         self.snapshots: dict[str, dict[str, Any]] = {}
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + START_SECONDS
         try:
             while True:
                 if self.process.poll() is not None:
@@ -158,7 +168,11 @@ class FriendsIpc:
 
     def send(self, frame: dict[str, Any]) -> None:
         data = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
-        self.socket.sendall(data)
+        self.socket.settimeout(ANSWER_SECONDS)
+        try:
+            self.socket.sendall(data)
+        except OSError as exc:
+            raise Gone("local Friends helper takes nothing any more") from exc
 
     def read_frame(self, deadline: float) -> dict[str, Any]:
         while True:
@@ -169,46 +183,59 @@ class FriendsIpc:
                 try:
                     frame = json.loads(line)
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    raise SinkError("invalid frame from local Friends helper") from exc
+                    raise Gone("invalid frame from local Friends helper") from exc
                 if frame.get("type") == "snapshot":
                     self.snapshots[str(frame.get("subscription", ""))] = frame.get("data", {})
                 return frame
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise SinkError("timed out waiting for local Friends helper")
+                raise Slow("timed out waiting for local Friends helper")
             self.socket.settimeout(remaining)
-            chunk = self.socket.recv(65536)
+            try:
+                chunk = self.socket.recv(65536)
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                raise Gone("local Friends helper disconnected") from exc
             if not chunk:
-                raise SinkError("local Friends helper disconnected")
+                raise Gone("local Friends helper disconnected")
+            self.received += len(chunk)
             self.buffer.extend(chunk)
             if len(self.buffer) > 8 * 1024 * 1024:
-                raise SinkError("local Friends helper frame exceeded the limit")
+                raise Gone("local Friends helper frame exceeded the limit")
 
-    def call(self, command: str, timeout: float = 12, **fields: Any) -> dict[str, Any]:
+    def wait(self, what: str, found: Any) -> dict[str, Any]:
+        """The first frame that is `found`. Answers to requests nobody waits for any more pass by."""
+        deadline, before = time.monotonic() + ANSWER_SECONDS, self.received
+        try:
+            while not found(frame := self.read_frame(deadline)):
+                pass
+            return frame
+        except Slow as exc:
+            if self.received == before:
+                raise Gone(f"nothing came from the local Friends helper for {ANSWER_SECONDS} s") from exc
+            raise Slow(f"no answer to {what} yet") from exc
+
+    def call(self, command: str, **fields: Any) -> dict[str, Any]:
         self.counter += 1
         request_id = f"sink-{self.counter}"
         self.send({**fields, "type": command, "id": request_id})
-        deadline = time.monotonic() + timeout
-        while True:
-            frame = self.read_frame(deadline)
-            if frame.get("re") != request_id:
-                continue
-            if not frame.get("ok"):
-                error = frame.get("error") or {}
-                raise Rejected(f"Friends rejected {command} ({error.get('code', 'error')})")
-            result = frame.get("result")
-            return result if isinstance(result, dict) else {}
+        frame = self.wait(command, lambda frame: frame.get("re") == request_id)
+        if not frame.get("ok"):
+            error = frame.get("error") or {}
+            raise Rejected(f"Friends rejected {command} ({error.get('code', 'error')})")
+        result = frame.get("result")
+        return result if isinstance(result, dict) else {}
 
     def snapshot(self, view: str) -> dict[str, Any]:
-        sub = self.call("subscribe", timeout=8, view=view, params={}).get("subscription")
+        sub = self.call("subscribe", view=view, params={}).get("subscription")
         if not isinstance(sub, str) or not sub:
             raise SinkError("Friends did not open the requested local view")
-        deadline = time.monotonic() + 8
-        while sub not in self.snapshots:
-            self.read_frame(deadline)
+        if sub not in self.snapshots:
+            self.wait(view, lambda _: sub in self.snapshots)
         # Do not keep old directory snapshots or leave a subscription
         # generating updates while a streaming source is idle.
-        self.call("unsubscribe", timeout=3, subscription=sub)
+        self.call("unsubscribe", subscription=sub)
         return self.snapshots.pop(sub)
 
     def restart(self) -> None:
@@ -393,7 +420,7 @@ def send_event(ipc: FriendsIpc, recipient: str, event: dict[str, Any]) -> dict[s
     text = readable_message(event)
     if len(text.encode()) > MAX_MESSAGE:
         raise SinkError("formatted event exceeds the supported message length")
-    ipc.call("send_message", timeout=20, conversation_id=recipient, text=text,
+    ipc.call("send_message", conversation_id=recipient, text=text,
              client_token=idempotency_token(recipient, event["source"], event_key(event)))
     return {"accepted": True, "event_id": event["event_id"]}
 
@@ -404,7 +431,7 @@ def send_events(ipc: FriendsIpc, recipient: str, events: list[dict[str, Any]]) -
         items = [{"text": readable_message(event), "client_token":
                   idempotency_token(recipient, event["source"], event_key(event))} for event in events]
         try:
-            ipc.call("plugin_send", timeout=30, peer_id=recipient, items=items)
+            ipc.call("plugin_send", peer_id=recipient, items=items)
             ipc.bulk = True
             return
         except Rejected:
@@ -415,16 +442,25 @@ def send_events(ipc: FriendsIpc, recipient: str, events: list[dict[str, Any]]) -
         send_event(ipc, recipient, event)
 
 
+identified: dict[tuple[str, int, int], str] = {}
+
+
 def helper_mode(helper: Path) -> str:
+    """Asked once for each helper file."""
     if not helper.is_file() or not os.access(helper, os.X_OK):
         raise SinkError("helper binary is not executable")
+    info = helper.stat()
+    file = (str(helper), info.st_size, info.st_mtime_ns)
+    if file in identified:
+        return identified[file]
     try:
         version = subprocess.check_output([str(helper), "--version"], text=True, stderr=subprocess.DEVNULL,
-                                          timeout=5).strip().split()
+                                          timeout=30).strip().split()
     except (OSError, subprocess.SubprocessError) as exc:
         raise SinkError("could not identify the SZ Chat helper") from exc
     if not version or version[0] != "szchat-helper" or version[-1] not in ("online", "local-only"):
         raise SinkError("expected the bundled szchat-helper executable")
+    identified[file] = version[-1]
     return version[-1]
 
 

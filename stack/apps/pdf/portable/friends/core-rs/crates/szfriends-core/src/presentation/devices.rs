@@ -12,6 +12,7 @@ use super::routes::Carried;
 use super::shared::route_method_name;
 use super::text::{is_newline, non_empty_trimmed};
 use super::SnapshotBuilder;
+use crate::store::quotes::own_words;
 
 pub(crate) const YOU_ID: &str = "you";
 const DEVICE_NAME_MAX_BYTES: u64 = 64;
@@ -311,7 +312,7 @@ impl SnapshotBuilder {
         match item.kind {
             ItemKind::Transfer => item.file_name.clone().filter(|n| !n.is_empty()),
             ItemKind::Message => {
-                let text = item.text.as_deref().unwrap_or("").replace('\u{FFFC}', "");
+                let text = own_words(item.text.as_deref().unwrap_or("")).replace('\u{FFFC}', "");
                 let joined = text.split(is_newline).collect::<Vec<_>>().join(" ");
                 non_empty_trimmed(Some(&joined)).map(str::to_owned)
             }

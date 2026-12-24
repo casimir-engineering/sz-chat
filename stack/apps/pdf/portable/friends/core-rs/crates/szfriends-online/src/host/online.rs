@@ -193,9 +193,15 @@ impl HostClient {
             let mut b = [0u8; 1];
             szfriends_crypto::random_bytes(&mut b);
             let offset = 1.0 + f64::from(b[0]) / 255.0 * (RECORD_PERIOD / 2.0 - 2.0);
-            self.online.publish_at = Some(now + (next_period + offset - host_now));
+            // At rest mostly on the host's ping (rest.rs); this is for one that never comes.
+            let rest = if self.resting() { 2.0 * super::rest::RECORD_EVERY } else { 0.0 };
+            self.online.publish_at = Some(now + (next_period + offset - host_now) + rest);
             self.outcomes.push(HostOutcome::PublishDue);
         }
+    }
+
+    pub(super) fn publish_soon(&mut self) {
+        self.online.publish_at = Some(self.now());
     }
 
     /// Publishes this device's freshly sealed record under its person's rendezvous key.
@@ -207,7 +213,9 @@ impl HostClient {
         let rdv_key = rendezvous_key(&self.person_key);
         let millis = (wall() * 1000.0) as u64;
         self.online.seq = (self.online.seq + 1).max(millis);
-        let expires = self.host_now().floor() as i64 + RECORD_LIFETIME;
+        self.record_published();
+        let lifetime = if self.resting() { super::rest::RECORD_LASTS } else { RECORD_LIFETIME };
+        let expires = self.host_now().floor() as i64 + lifetime;
         let signed = record_message(&host_id, &rdv_key, self.online.seq, expires, sealed);
         let signature = self.identity.sign(&signed, RECORD_DOMAIN);
         let message = json!({

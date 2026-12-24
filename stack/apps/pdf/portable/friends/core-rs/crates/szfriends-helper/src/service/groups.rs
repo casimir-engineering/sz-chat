@@ -6,6 +6,7 @@ use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use szfriends_core::{
     intents::IntentError,
+    store::changes::What,
     store::{OutboxEvent, OutboxKind, StoreError},
     wire::{tag, Frame, FrameType, Pattern},
 };
@@ -235,6 +236,7 @@ impl State {
                     self.send_ack(id, wire);
                 }
                 self.group_changed(targets);
+                self.withdraw_group_notice(frame);
                 if let Some(seq) = cursor {
                     self.notify_new_group_post(seq);
                 }
@@ -244,6 +246,47 @@ impl State {
                 self.send_on(id, &Frame::new(FrameType::Ack).with(tag::ID, wire).with(tag::GROUP, [0]));
             }
             Err(_) => {} // A local storage failure is retryable, never a receipt.
+        }
+    }
+
+    /// Reactions, edits and taking back in a group, named by its messages' `history_id`.
+    pub(super) fn change_group(&mut self, gid: &str, kind: &str, req: &Value) -> Answer {
+        let item = req["item_id"].as_str().unwrap_or("");
+        let missing = || IntentError::new("not_found");
+        let (said, own) = self.store.group_words(gid, item).map_err(error)?.ok_or_else(missing)?;
+        if kind != "react" && !own {
+            return Err(IntentError::new("not_allowed"));
+        }
+        let (what, text) = match kind {
+            "react" => {
+                let emoji = req["emoji"].as_str().filter(|e| e.chars().count() <= 32);
+                (What::React, emoji.ok_or_else(|| IntentError::field("invalid_field", "emoji"))?.to_owned())
+            }
+            "recall_message" => (What::Recall, String::new()),
+            _ => {
+                let words = super::plugins::chats::edited(&said, req)?;
+                if !szfriends_core::store::groups::valid_text(&words) {
+                    return Err(IntentError::field("invalid_field", "text"));
+                }
+                if words == said {
+                    return Ok(json!({}));
+                }
+                (What::Edit, words)
+            }
+        };
+        let targets = self.store.change_group_message(&self.identity, gid, what, item, &text).map_err(|e| match e {
+            StoreError::Stale => IntentError::new("unavailable"),
+            e => error(e),
+        })?;
+        self.group_changed(targets);
+        Ok(json!({}))
+    }
+
+    /// A member took a message back: what a notification said of it goes.
+    pub(super) fn withdraw_group_notice(&mut self, frame: &Frame) {
+        let event = frame.get(tag::GROUP).and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+        if let Some((thread, key)) = event.and_then(|event| self.store.group_notice_gone(&event)) {
+            self.notify_gone(&thread, &key);
         }
     }
 
@@ -262,6 +305,7 @@ impl State {
             s.expecting.remove(wire);
             s.receipts.remove(wire);
             s.in_flight.remove(&token);
+            self.deliver_more(id);
             self.changed();
         }
     }

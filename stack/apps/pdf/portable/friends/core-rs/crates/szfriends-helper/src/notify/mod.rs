@@ -125,6 +125,12 @@ pub trait Notifier: Send + Sync {
     fn post(&self, request: &Request);
     /// Remove delivered notifications of one conversation (read here or elsewhere).
     fn withdraw(&self, thread: &str);
+    /// A message was taken back: the notifications `keys` of `thread` go, and `left` is all that its notifications
+    /// still say, in order. Never a sound, and nothing the person dismissed comes back.
+    fn withdraw_some(&self, thread: &str, keys: &[String], left: &[Request]) {
+        let _ = (keys, left);
+        self.withdraw(thread);
+    }
     fn permission(&self) -> Permission;
     /// Ask the system (`allow_notifications`); a no-op where nothing can be asked.
     fn ask(&self);
@@ -165,6 +171,10 @@ impl Notifier for FileSink {
     }
     fn withdraw(&self, thread: &str) {
         self.append(serde_json::json!({ "withdraw": { "thread": thread } }));
+    }
+    fn withdraw_some(&self, thread: &str, keys: &[String], left: &[Request]) {
+        let left: Vec<_> = left.iter().map(Request::to_json).collect();
+        self.append(serde_json::json!({ "withdraw": { "thread": thread, "keys": keys, "left": left } }));
     }
     fn permission(&self) -> Permission {
         self.permission

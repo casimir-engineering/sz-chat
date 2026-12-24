@@ -151,7 +151,7 @@ impl<'a> Setup<'a> {
                     // Once a channel is open the host is no longer needed.
                     self.download.is_none().then_some(Ended::Outcome(Outcome::Unavailable))
                 }
-                Event::Socket(SocketEvent::Pong) => None,
+                Event::Socket(SocketEvent::Ping | SocketEvent::Pong) => None,
                 Event::Connection(id, handle) => self.connection_event(id, handle),
                 Event::Stream(StreamInput::Data(record)) => self.record(progress, sink, &record),
                 Event::Stream(StreamInput::Closed) => Some(self.dropped()),

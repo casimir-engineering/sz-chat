@@ -189,5 +189,6 @@ impl State {
         if !self.devices.exchanges.is_empty() && self.devices.engine.capture_local_changes(&self.store) > 0 {
             self.pump_sync();
         }
+        self.news_for_resting_devices();
     }
 }

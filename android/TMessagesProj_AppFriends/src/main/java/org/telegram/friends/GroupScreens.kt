@@ -1,5 +1,6 @@
 package org.telegram.friends
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -23,14 +24,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
-internal val secureGroupDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 @Composable
 private fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String) {
@@ -131,12 +130,19 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     var members by remember { mutableStateOf(false) }
     var decline by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var forward by remember { mutableStateOf<Forwarded?>(null) }
+    var forward by remember { mutableStateOf<List<Forwarded>?>(null) }
+    var editing by remember { mutableStateOf<JSONObject?>(null) }
+    var pending by remember { mutableStateOf<PendingAction?>(null) }
+    var picked by remember(id) { mutableStateOf(emptySet<String>()) }
+    val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     var sent by remember(id) { mutableIntStateOf(0) }
     val history = remember(data) { data?.let(::groupBubbles).orEmpty() }
+    val features = remember(data) { data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() }
+    val chosen = remember(picked, history) { history.asReversed().filter { it.string("kind") == "message" && it.string("item_id") in picked } }
+    BackHandler(picked.isNotEmpty()) { picked = emptySet() }
     val composer = remember { JSONObject().put("placeholder", "Message").put("enabled", true)
         .put("max_text_bytes", GROUP_BYTES).put("send_label", "Send to group") }
     fun perform(block: suspend () -> Unit) {
@@ -148,6 +154,14 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) { error = groupFailure(e, !distributed(data)) }
             finally { busy = false }
+        }
+    }
+    fun change(kind: String, item: String, fields: JSONObject, failure: String) {
+        scope.launch {
+            error = null
+            try { checkNotNull(feed).change(kind, item, fields) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { error = failure }
         }
     }
     val available = feed?.searchable == true && data?.string("state") in setOf("active", "unavailable")
@@ -168,7 +182,6 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val atLatest = visible && focused && !search.list && !members && forward == null &&
         data?.optBoolean("has_later") == false
     if (atLatest && feed is GroupFeed) {
-        val context = LocalContext.current
         LaunchedEffect(owner, feed) {
             owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 MessageNotifications.focus(context, "group:$id")
@@ -186,7 +199,13 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         }
     }
     Column(Modifier.fillMaxSize()) {
-        SearchHeader(search) {
+        if (chosen.isNotEmpty()) Header(chosen.size.toString(), back = { picked = emptySet() }) {
+            TelegramButton(R.drawable.msg_copy, "Copy") {
+                copyPrivateText(context, "Messages", chosen.map(::copyText).filter { it.isNotBlank() }.joinToString("\n"))
+                picked = emptySet()
+            }
+            TelegramButton(R.drawable.msg_forward, "Forward") { forward = chosen.mapNotNull(::forwarded) }
+        } else SearchHeader(search) {
             Header(title, summary?.let(::groupSummary).orEmpty(), home) {
                 if (available) TelegramButton(R.drawable.msg_search, "Search messages",
                     enabled = draft.value.pending.isEmpty()) { search.edit("") }
@@ -216,7 +235,21 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                             MessageBubble(item, { members = true }, true, send,
                                 onInfo = messageInfoAction(HistoryScope(group = id), item),
                                 onReply = { draft.value = draft.value.replyingTo(it) },
-                                onForward = { forward = it }, onAction = {},
+                                onForward = { forward = listOf(it) },
+                                onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
+                                    change("react", item.string("item_id"), JSONObject().put("emoji", emoji), "Couldn’t react. Try again.")
+                                },
+                                onSelect = {
+                                    val key = item.string("item_id")
+                                    picked = if (key in picked) picked - key else picked + key
+                                },
+                                selected = if (chosen.isEmpty()) null else item.string("item_id") in picked,
+                                onAction = { action ->
+                                    val command = messageCommand(item, action)
+                                    if (action.string("action") == "edit_message") editing = item
+                                    else if (command != null) pending =
+                                        PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
+                                },
                                 modifier = Modifier.animateItem(null, tween(160), null))
                         }
                         if (data.optBoolean("has_earlier")) item {
@@ -243,15 +276,26 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
         if (search.visible) SearchControls(search)
         else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed) { error = it }
     }
-    if (members && data != null) AlertDialog(onDismissRequest = { members = false }, properties = secureGroupDialog,
-        title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+    if (members && data != null) AlertDialog(onDismissRequest = { members = false }, title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = { GroupRoster(data, feed, groupSummary(data)) },
         confirmButton = { TextButton(onClick = { members = false }) { Text("Done") } })
-    if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, properties = secureGroupDialog,
-        title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },
+    if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },
         confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },
         dismissButton = { TextButton(onClick = { decline = false }) { Text("Cancel") } })
+    editing?.let { item ->
+        EditMessage(copyText(item), GROUP_BYTES, { editing = null }) { text ->
+            checkNotNull(feed).change("edit_message", item.string("item_id"), JSONObject().put("text", text))
+        }
+    }
+    pending?.let { operation ->
+        ActionConfirmation(operation, { pending = null }) {
+            pending = null
+            if (operation.stillOffered(JSONObject().put("items", JSONArray(history))))
+                change(operation.command.name, operation.itemId, JSONObject(), "Couldn’t delete this message. Try again.")
+            else error = "This message can no longer be deleted for everyone."
+        }
+    }
     forward?.let { message ->
-        ForwardDialog(groupKey(id), listOf(message), { forward = null }) { forward = null }
+        ForwardDialog(groupKey(id), message, { forward = null }) { forward = null; picked = emptySet() }
     }
 }

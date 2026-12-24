@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.*
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import app.shenzhen.friends.embed.SZFriends
@@ -122,13 +124,23 @@ internal class MeshScanBudget {
 /** No background service, wake lock, or permission prompts of its own. */
 internal object MeshRelay {
     private val state = MutableStateFlow(false)
+    /** Whether the app is on screen. Behind it, looking for others nearby costs more battery than it is worth. */
+    val front = MutableStateFlow(false)
     private val scans = MeshScanBudget()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private lateinit var app: Application
 
     fun availability(foreground: Boolean, listening: Boolean, call: Boolean) {
+        front.value = foreground
         state.value = meshAllowed(Build.VERSION.SDK_INT, foreground, listening, call,
             ::app.isInitialized && granted(app))
+    }
+
+    /** Without internet, the phones nearby are the only way for a message. */
+    fun offline(context: Context): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        return manager.getNetworkCapabilities(manager.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true
     }
 
     fun granted(context: Context): Boolean {

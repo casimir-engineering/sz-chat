@@ -12,6 +12,10 @@ struct MessageMenu: View {
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
+    private static func recallAction(_ item: JSON) -> JSON { item.rows("actions").first { $0.text("action") == "recall_message" } ?? [:] }
+    /// What to ask before a message is taken back.
+    static func recall(_ item: JSON) -> JSON { recallAction(item).object("confirm") }
+
     private func button(_ title: StaticString, _ image: String, role: ButtonRole? = nil, _ action: Action) -> some View {
         Button(role:role) { act(action) } label: { Label("\(title)",systemImage:image).shown() }
     }
@@ -37,8 +41,12 @@ struct MessageMenu: View {
             if offers("edit_message") { button("Edit","pencil",.edit) }
             button("Select","checkmark.circle",.select)
             if features.info { button("Info","info.circle",.info) }
-            if offers("recall_message") { button("Unsend","arrow.uturn.backward",.recall) }
             if features.deleteMessage { button("Delete","trash",role:.destructive,.delete) }
+            if offers("recall_message") {
+                Button(role:.destructive) { act(.recall) } label: {
+                    Label(Self.recallAction(item).text("label").nonempty ?? "Delete for everyone",systemImage:"trash").shown()
+                }
+            }
         }
     }
 }

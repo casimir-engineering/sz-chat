@@ -183,6 +183,18 @@ open class NearbyPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(CellularPath.want(activity.applicationContext, on))
     }
 
+    /** From now on the channel hears when a network changed or the app came to the front (NetworkNews.kt). */
+    @Command
+    fun networkNews(invoke: Invoke) {
+        val channel = invoke.parseArgs(ChannelArgs::class.java).channel
+        try {
+            NetworkNews.start(activity.application) { channel.send(JSObject().put("kind", "changed")) }
+            invoke.resolve()
+        } catch (error: RuntimeException) {
+            invoke.reject(error.message ?: "no network news")
+        }
+    }
+
     @Command
     fun nearbyCapabilities(invoke: Invoke) {
         invoke.resolve(JSObject().put("ownsConnections", false).put("bluetooth", radio.present))
@@ -203,11 +215,13 @@ open class NearbyPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun directWifiConnectivity(invoke: Invoke) {
         val (onWifi, mobile, wired) = directWifi.connectivity()
+        val route = RouteStatus.read(activity.applicationContext)
+        nsd.quiet(route.optBoolean("background") && route.optBoolean("validated"))
         // The network's name needs location on Android: never read. "wifi" only says there is one to come back to.
         invoke.resolve(
             JSObject().put("onWifi", onWifi).put("mobile", mobile).put("wired", wired)
                 .put("network", if (onWifi) "wifi" else null)
-                .put("route", RouteStatus.read(activity.applicationContext))
+                .put("route", route)
         )
     }
 

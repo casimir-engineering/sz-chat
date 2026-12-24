@@ -99,6 +99,7 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
         val id = row.string("message_id")
         val sender = row.string("sender_conversation_id")
         if (id.isBlank() || sender.isBlank()) return@mapNotNull null
+        val event = row.string("kind") == "event"
         val status = if (outgoing) when (row.string("state")) {
             "accepted_by_owner" -> "Accepted by creator"
             "delivered" -> "Delivered"
@@ -109,13 +110,19 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
         // The wire ID is unique only for its sender. New helpers provide a
         // local, sender-bound handle for precise search jumps in either mode.
         val historyId = row.string("history_id")
-        JSONObject().put("kind", "message").put("item_id", historyId.ifBlank { "$sender/$id" })
+        JSONObject().put("kind", if (event) "event" else "message").put("item_id", historyId.ifBlank { "$sender/$id" })
             .put("history_id", historyId)
             .put("highlighted", target.isNotBlank() && historyId == target)
             .put("direction", if (outgoing) "out" else "in").put("text", row.string("text"))
             .put("sender", if (outgoing) "" else row.string("sender"))
             .put("status", JSONObject().put("label", status))
             .put("time_label", groupTime(row.optLong("sent_at")))
+            .put("edited", row.optBoolean("edited")).putOpt("reactions", row.optJSONArray("reactions"))
+            .apply {
+                if (event) put("label", row.string("label"))
+                // They name the message by its local handle.
+                else if (historyId.isNotBlank()) putOpt("actions", row.optJSONArray("actions"))
+            }
     }.distinctBy { it.string("item_id") }.asReversed()
 }
 

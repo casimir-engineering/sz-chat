@@ -318,7 +318,7 @@ internal fun MeshSettings(settings: JSONObject?, back: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text("Forward encrypted packets for nearby devices.", Modifier.padding(18.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
-            Preference("SZ Friends", mesh.friends) { set("friends", it) }
+            Preference("SZ Chat", mesh.friends) { set("friends", it) }
             Preference("BitChat", mesh.bitChat, "Bluetooth only") { set("bitchat", it) }
             if (mesh.bitChat && !MeshRelay.granted(context)) {
                 val access = if (android.os.Build.VERSION.SDK_INT >= 31) "Nearby devices" else "Location"
@@ -332,7 +332,7 @@ internal fun MeshSettings(settings: JSONObject?, back: () -> Unit) {
             }
             HorizontalDivider(Modifier.padding(vertical = 10.dp), thickness = 0.5.dp)
             MeshLimit("Maximum hops", mesh.hops, (1..7).toList(), Int::toString) { set("hops", it) }
-            MeshLimit("SZ Friends picture limit", mesh.pictureKiB, listOf(0, 16, 32, 64, 128, 256),
+            MeshLimit("SZ Chat picture limit", mesh.pictureKiB, listOf(0, 16, 32, 64, 128, 256),
                 ::meshBytes) { set("picture_kib", it) }
             MeshLimit("Hourly relay limit", mesh.budgetKiB, (4..14).map { 1 shl it },
                 ::meshBytes) { set("budget_kib_hour", it) }

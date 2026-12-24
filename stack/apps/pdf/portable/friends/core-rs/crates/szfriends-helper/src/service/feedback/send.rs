@@ -1,11 +1,10 @@
 //! Writing to the channel. An item is sealed as the person taps Send and only its sealed bytes wait on disk; the same
 //! bytes go out until the relay has them.
 use super::*;
-use serde_json::Map;
 use std::io::Write;
 use szfriends_online::host::https::{Answer as Http11, Call};
 
-const WAITING_MAX: usize = 50;
+pub(super) const WAITING_MAX: usize = 50;
 const TEXT_MAX: usize = 8000;
 
 #[derive(Default)]
@@ -55,8 +54,35 @@ fn platform() -> &'static str {
     std::env::consts::OS
 }
 
-/// The item's id and its sealed file, written and flushed.
-fn seal(mut content: Map<String, Value>, picture: Option<(PathBuf, bool)>, key: [u8; 32], out: &Path) -> Result<String> {
+/// The picture a call names and whether it is covered; hidden only when the app says so.
+pub(super) fn picture_named(req: &Value) -> Result<Option<(PathBuf, bool)>> {
+    match &req["image_path"] {
+        Value::Null => Ok(None),
+        Value::String(path) if Path::new(path).is_absolute() => {
+            Ok(Some((PathBuf::from(path), req["hidden"].as_bool().unwrap_or(false))))
+        }
+        _ => Err(field("image_path")),
+    }
+}
+
+/// What every item says: the text, when, and the app.
+pub(super) fn content(req: &Value, version: &str) -> Result<Value> {
+    let text = req["text"].as_str().ok_or_else(|| field("text"))?.trim();
+    if text.chars().count() > TEXT_MAX || (text.is_empty() && req["image_path"].is_null()) {
+        return Err(field("text"));
+    }
+    let mut id = [0u8; 16];
+    szfriends_crypto::random_bytes(&mut id);
+    Ok(json!({"v":1,"id":hex(&id),"sent_at_ms":now_ms(),"text":clean(text, true),
+        "app":{"platform":platform(),"version":short(&json!(version)),"build":short(&req["build"])},
+        "system":"","device":"","screen":"","language":""}))
+}
+
+/// Seals JSON and picture bytes; `None` when they are too large.
+type Seal<'a> = &'a dyn Fn(&[u8], &[u8]) -> Option<Vec<u8>>;
+
+/// The item's id and its sealed bytes, written to a file of that name in `out` and flushed.
+pub(super) fn seal(mut content: Value, picture: Option<(PathBuf, bool)>, by: Seal, out: &Path) -> Result<(String, Vec<u8>)> {
     let mut bytes = Vec::new();
     if let Some((path, hidden)) = &picture {
         let about = std::fs::symlink_metadata(path).map_err(|_| field("image_path"))?;
@@ -68,13 +94,10 @@ fn seal(mut content: Map<String, Value>, picture: Option<(PathBuf, bool)>, key: 
         }
         bytes = std::fs::read(path).map_err(|_| field("image_path"))?;
         let read = picture::read(&bytes).ok_or_else(|| field("image_path"))?;
-        content.insert(
-            "image".into(),
-            json!({"type":read.mime,"width":read.width,"height":read.height,"hidden":hidden}),
-        );
+        content["image"] = json!({"type":read.mime,"width":read.width,"height":read.height,"hidden":hidden});
     }
     let json = serde_json::to_vec(&content).map_err(internal)?;
-    let item = seal::seal_item(&key, &json, &bytes).ok_or_else(|| error("too_large"))?;
+    let item = by(&json, &bytes).ok_or_else(|| error("too_large"))?;
     let id = seal::item_id(&item);
     let written = std::fs::File::create(out.join(&id)).and_then(|mut file| {
         file.write_all(&item)?;
@@ -84,21 +107,15 @@ fn seal(mut content: Map<String, Value>, picture: Option<(PathBuf, bool)>, key: 
         remove(&out.join(&id));
         return Err(error("internal"));
     }
-    Ok(id)
+    Ok((id, item))
 }
 
 impl State {
-    fn feedback_content(&self, req: &Value, version: &str) -> Result<Map<String, Value>> {
-        let text = req["text"].as_str().ok_or_else(|| field("text"))?.trim();
-        if text.chars().count() > TEXT_MAX || (text.is_empty() && req["image_path"].is_null()) {
-            return Err(field("text"));
+    fn feedback_content(&self, req: &Value, version: &str) -> Result<Value> {
+        let mut content = content(req, version)?;
+        for name in ["system", "device", "screen", "language"] {
+            content[name] = json!(short(&req[name]));
         }
-        let mut id = [0u8; 16];
-        szfriends_crypto::random_bytes(&mut id);
-        let mut content = json!({"v":1,"id":hex(&id),"sent_at_ms":now_ms(),"text":clean(text, true),
-            "app":{"platform":platform(),"version":short(&json!(version)),"build":short(&req["build"])},
-            "system":short(&req["system"]),"device":short(&req["device"]),"screen":short(&req["screen"]),
-            "language":short(&req["language"])});
         if req["contact"].as_bool().unwrap_or(false) {
             // The person chose to be answered: the one case where anything says who they are.
             let (name, friends_id): (Option<String>, Option<String>) = self
@@ -109,24 +126,14 @@ impl State {
             let friends_id = friends_id.ok_or_else(|| error("unavailable"))?;
             content["reply_to"] = json!({"friends_id":friends_id,"name":short(&json!(name))});
         }
-        match content {
-            Value::Object(map) => Ok(map),
-            _ => Err(error("internal")),
-        }
+        Ok(content)
     }
 
     pub(super) fn feedback_send(&mut self, req: &Value, version: &str, reply: Reply) {
         let refuse = |reply: Reply, e: IntentError| reply.error(e.code, None, Value::Object(e.details));
-        let picture = match &req["image_path"] {
-            Value::Null => None,
-            Value::String(path) if Path::new(path).is_absolute() => {
-                // Said to be hidden only when the app says so.
-                Some((PathBuf::from(path), req["hidden"].as_bool().unwrap_or(false)))
-            }
-            _ => return refuse(reply, field("image_path")),
-        };
-        let content = match self.feedback_content(req, version) {
-            Ok(content) => content,
+        let read = picture_named(req).and_then(|picture| Ok((picture, self.feedback_content(req, version)?)));
+        let (picture, content) = match read {
+            Ok(read) => read,
             Err(e) => return refuse(reply, e),
         };
         let queue = &mut self.feedback.queue;
@@ -138,7 +145,8 @@ impl State {
         let (input, out) = (self.input.clone(), folder(&self.store).join("out"));
         let work = move || {
             let taken = picture.as_ref().map(|(path, _)| path.clone());
-            let sealed = seal(content, picture, key, &out);
+            let by = |json: &[u8], picture: &[u8]| seal::seal_item(&key, json, picture);
+            let sealed = seal(content, picture, &by, &out).map(|(id, _)| id);
             let _ = input.send(Input::Deferred(Box::new(move |state| state.feedback_sealed(sealed, taken, reply))));
         };
         std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();

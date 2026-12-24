@@ -65,10 +65,58 @@ static uint32_t ticks = 0;
 extern int ticks;
 #endif
 
+#if defined(__Userspace__) && !defined(_WIN32)
+/*
+ * Shenzhen apps: with nothing due soon the timer thread waits for the next timer
+ * instead of ticking every 10 ms, which kept a phone's processor from resting for as
+ * long as the process lived, also with no association left. All of it is protected by
+ * SCTP_TIMERQ_LOCK. While the thread waits (sctp_timer_idle), ticks stands still: who
+ * reads it first adds the time gone by (sctp_timer_catch_up).
+ */
+#include <time.h>
+
+#define SCTP_TIMER_IDLE_OVER 100 /* ms */
+
+static pthread_cond_t sctp_timer_cond;
+static int sctp_timer_idle = 0;
+static int sctp_timer_wake = 0;
+static uint32_t sctp_timer_idle_until = 0;
+static int sctp_timer_idle_forever = 0;
+static uint64_t sctp_timer_idle_since = 0;
+
+static uint64_t
+sctp_timer_now_ms(void)
+{
+	struct timespec now;
+
+#if defined(__APPLE__)
+	clock_gettime(CLOCK_UPTIME_RAW, &now);
+#else
+	clock_gettime(CLOCK_MONOTONIC, &now);
+#endif
+	return ((uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000);
+}
+
+static void
+sctp_timer_catch_up(void)
+{
+	uint64_t now;
+
+	if (sctp_timer_idle) {
+		now = sctp_timer_now_ms();
+		ticks += sctp_msecs_to_ticks((uint32_t)(now - sctp_timer_idle_since));
+		sctp_timer_idle_since = now;
+	}
+}
+#else
+#define sctp_timer_catch_up()
+#endif
+
 uint32_t sctp_get_tick_count(void) {
 	uint32_t ret;
 
 	SCTP_TIMERQ_LOCK();
+	sctp_timer_catch_up();
 	ret = ticks;
 	SCTP_TIMERQ_UNLOCK();
 	return ret;
@@ -120,11 +168,18 @@ sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
 	if (to_ticks == 0)
 		to_ticks = 1;
 
+	sctp_timer_catch_up();
 	c->c_arg = arg;
 	c->c_flags = (SCTP_CALLOUT_ACTIVE | SCTP_CALLOUT_PENDING);
 	c->c_func = ftn;
 	c->c_time = ticks + to_ticks;
 	TAILQ_INSERT_TAIL(&SCTP_BASE_INFO(callqueue), c, tqe);
+#if defined(__Userspace__) && !defined(_WIN32)
+	if (sctp_timer_idle && (sctp_timer_idle_forever || !SCTP_UINT32_GE(c->c_time, sctp_timer_idle_until))) {
+		sctp_timer_wake = 1;
+		(void)pthread_cond_signal(&sctp_timer_cond);
+	}
+#endif
 	SCTP_TIMERQ_UNLOCK();
 	return (ret);
 }
@@ -192,6 +247,61 @@ sctp_timeout(void *arg SCTP_UNUSED)
 #if defined(__Userspace__)
 #define TIMEOUT_INTERVAL 10
 
+#if !defined(_WIN32)
+/* Waits until shortly before the next timer is due, or until one is started that is due sooner. */
+static void
+sctp_timer_rest(void)
+{
+	sctp_os_timer_t *c;
+	uint32_t left, next = 0;
+	uint64_t ms, now, until;
+	struct timespec at;
+	int any = 0;
+
+	SCTP_TIMERQ_LOCK();
+	TAILQ_FOREACH(c, &SCTP_BASE_INFO(callqueue), tqe) {
+		left = SCTP_UINT32_GE(ticks, c->c_time) ? 0 : c->c_time - ticks;
+		if (!any || left < next)
+			next = left;
+		any = 1;
+	}
+	if (any && next <= sctp_msecs_to_ticks(SCTP_TIMER_IDLE_OVER)) {
+		SCTP_TIMERQ_UNLOCK();
+		return;
+	}
+	next -= any ? sctp_msecs_to_ticks(TIMEOUT_INTERVAL) : 0;
+	sctp_timer_idle_forever = !any;
+	sctp_timer_idle_until = ticks + next;
+	sctp_timer_idle_since = sctp_timer_now_ms();
+	until = sctp_timer_idle_since + sctp_ticks_to_msecs(next);
+	sctp_timer_wake = 0;
+	sctp_timer_idle = 1;
+	while (!sctp_timer_wake && !atomic_cmpset_int(&SCTP_BASE_VAR(timer_thread_should_exit), 1, 1)) {
+		if (!any) {
+			(void)pthread_cond_wait(&sctp_timer_cond, &SCTP_BASE_VAR(timer_mtx));
+			continue;
+		}
+		now = sctp_timer_now_ms();
+		if (now >= until)
+			break;
+#if defined(__APPLE__)
+		ms = until - now;
+		at.tv_sec = (time_t)(ms / 1000);
+		at.tv_nsec = (long)(ms % 1000) * 1000000;
+		(void)pthread_cond_timedwait_relative_np(&sctp_timer_cond, &SCTP_BASE_VAR(timer_mtx), &at);
+#else
+		ms = until;
+		at.tv_sec = (time_t)(ms / 1000);
+		at.tv_nsec = (long)(ms % 1000) * 1000000;
+		(void)pthread_cond_timedwait(&sctp_timer_cond, &SCTP_BASE_VAR(timer_mtx), &at);
+#endif
+	}
+	sctp_timer_catch_up();
+	sctp_timer_idle = 0;
+	SCTP_TIMERQ_UNLOCK();
+}
+#endif
+
 void *
 user_sctp_timer_iterate(void *arg)
 {
@@ -212,6 +322,9 @@ user_sctp_timer_iterate(void *arg)
 			break;
 		}
 		sctp_handle_tick(sctp_msecs_to_ticks(TIMEOUT_INTERVAL));
+#if !defined(_WIN32)
+		sctp_timer_rest();
+#endif
 	}
 	return (NULL);
 }
@@ -225,6 +338,16 @@ sctp_start_timer_thread(void)
 	 */
 	int rc;
 
+#if !defined(_WIN32)
+	pthread_condattr_t attr;
+
+	(void)pthread_condattr_init(&attr);
+#if !defined(__APPLE__)
+	(void)pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
+	(void)pthread_cond_init(&sctp_timer_cond, &attr);
+	(void)pthread_condattr_destroy(&attr);
+#endif
 	rc = sctp_userspace_thread_create(&SCTP_BASE_VAR(timer_thread), user_sctp_timer_iterate);
 	if (rc) {
 		SCTP_PRINTF("ERROR; return code from sctp_thread_create() is %d\n", rc);
@@ -242,6 +365,9 @@ sctp_stop_timer_thread(void)
 		WaitForSingleObject(SCTP_BASE_VAR(timer_thread), INFINITE);
 		CloseHandle(SCTP_BASE_VAR(timer_thread));
 #else
+		SCTP_TIMERQ_LOCK();
+		(void)pthread_cond_signal(&sctp_timer_cond);
+		SCTP_TIMERQ_UNLOCK();
 		pthread_join(SCTP_BASE_VAR(timer_thread), NULL);
 #endif
 	}

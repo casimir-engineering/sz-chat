@@ -8,15 +8,21 @@ use szfriends_core::{nearby::rank, store::OutboxState, wire::Pattern};
 
 /// A message not confirmed within this is sent again, on another path when there is one.
 const CONFIRMED: Duration = Duration::from_secs(2);
+/// Unless their system still answers, or they confirm other messages: they have it, and only take their time (a phone
+/// with its screen off). Then after this.
+const SLOW: Duration = Duration::from_secs(10);
+/// A session that answers and confirms nothing at all for this long is still renewed once.
+const STUCK: Duration = Duration::from_secs(60);
 
 pub(in crate::service) struct Receipt {
+    sent: Instant,
     deadline: Instant,
     paths: Vec<u64>,
 }
 
 impl Receipt {
     pub(super) fn new(path: u64) -> Self {
-        Self { deadline: Instant::now() + CONFIRMED, paths: vec![path] }
+        Self { sent: Instant::now(), deadline: Instant::now() + CONFIRMED, paths: vec![path] }
     }
 }
 
@@ -27,7 +33,34 @@ impl State {
         let now = szfriends_core::session::monotonic_now();
         self.sessions.map.get(&head).is_some_and(|s| {
             s.receipts.values().any(|r| r.paths.len() >= 2) && now.saturating_sub(s.channel.last_heard()) >= CONFIRMED
-        })
+        }) && !self.answers(head)
+    }
+
+    /// Whether the other side's system acknowledged what we wrote on session `id`, whatever the app there does.
+    fn reached(&self, id: u64) -> Option<bool> {
+        let meta = &self.sessions.map.get(&id)?.meta;
+        match (&meta.iroh_rx, meta.tcp_fd) {
+            (Some(rx), _) => Some(meta.asked.is_none_or(|before| (rx.0)() > before)),
+            (None, Some(fd)) => szfriends_helper_sys::tcp_info::all_acknowledged(fd),
+            _ => None,
+        }
+    }
+
+    /// Whether session `id` is known to work: their system answered what we wrote last, or they confirmed something
+    /// just now. A connection that is gone does neither.
+    fn answers(&self, id: u64) -> bool {
+        let meta = self.sessions.map.get(&id).map(|s| &s.meta);
+        self.reached(id) == Some(true) || meta.and_then(|m| m.confirmed_at).is_some_and(|at| at.elapsed() < CONFIRMED)
+    }
+
+    /// A frame whose arrival their system confirms ([`Self::answers`]).
+    pub(in crate::service) fn send_message_on(&mut self, path: u64, frame: &Frame) -> bool {
+        if self.reached(path) != Some(false) {
+            if let Some(s) = self.sessions.map.get_mut(&path) {
+                s.meta.asked = s.meta.iroh_rx.as_ref().map(|rx| (rx.0)());
+            }
+        }
+        self.send_on(path, frame)
     }
 
     /// Another link joined `head`'s group: what waits unconfirmed for a while on the others goes on it now.
@@ -94,7 +127,15 @@ impl State {
             })
             .take(16)
             .collect();
+        if due.is_empty() {
+            return;
+        }
+        let mut asked = HashSet::new();
+        // One flush for what goes again, before any of it does.
+        let _ = self.store.begin_batch();
         for (head, wire) in due {
+            let last = self.sessions.map.get(&head).and_then(|s| s.receipts.get(&wire)?.paths.last().copied());
+            let answers = last.is_some_and(|path| self.answers(path));
             let Some(s) = self.sessions.map.get_mut(&head) else { continue };
             let Some(mut receipt) = s.receipts.remove(&wire) else { continue };
             let Some(token) = s.expecting.get(&wire) else { continue };
@@ -118,10 +159,19 @@ impl State {
                     continue;
                 }
             };
+            if answers && receipt.sent.elapsed() < SLOW {
+                receipt.deadline = now + CONFIRMED;
+                s.receipts.insert(wire, receipt);
+                // So that a connection lost since is noticed by the next look.
+                if let Some(path) = last.filter(|path| asked.insert(*path)) {
+                    self.send_message_on(path, &Frame::new(FrameType::Ping));
+                }
+                continue;
+            }
             if receipt.paths.len() >= 3 {
                 if self.calls.using_media() || self.sessions.moving() {
                     receipt.deadline = now + Duration::from_secs(3);
-                } else if entry.attempts <= 3 {
+                } else if entry.attempts <= 3 && !(answers && receipt.sent.elapsed() < STUCK) {
                     self.close(head, CloseReason::Expired);
                     continue;
                 } else {
@@ -144,6 +194,7 @@ impl State {
             }
             self.sessions.map.get_mut(&head).unwrap().receipts.insert(wire, receipt);
         }
+        self.end_store_batch();
     }
 
     fn retry_message(&mut self, head: u64, entry: &OutboxEntry, wire: &str, tried: &[u64]) -> Option<u64> {
@@ -157,7 +208,7 @@ impl State {
             return None;
         }
         self.store.apply_outbox_event(&entry.entry_id, OutboxEvent::Written).ok()?;
-        self.send_on(path, &frame);
+        self.send_message_on(path, &frame);
         Some(path)
     }
 }

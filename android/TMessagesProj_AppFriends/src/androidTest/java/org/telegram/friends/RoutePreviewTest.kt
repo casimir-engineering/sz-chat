@@ -645,7 +645,7 @@ class RoutePreviewTest : Instrumentation() {
         check(laidOut.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "Route fixtures did not lay out" }
         waitForIdleSync()
         runOnMainSync {
-            check(screen.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+            check(screen.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
             val view = screen.window.decorView
             val image = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
             try {
@@ -707,11 +707,11 @@ class RoutePreviewTest : Instrumentation() {
             navigate("Settings", "My QR code")
             navigate("Mesh relay", "BitChat")
             check(find("Maximum hops") != null)
-            navigate("BitChat", "SZ Friends")
+            navigate("BitChat", "SZ Chat")
             check(!FriendsHost.call("set_mesh").getBoolean("bitchat"))
             forward(packet)
             check(b.packets.isEmpty())
-            navigate("BitChat", "SZ Friends")
+            navigate("BitChat", "SZ Chat")
             check(FriendsHost.call("set_mesh").getBoolean("bitchat"))
             FriendsHost.call("set_mesh", JSONObject().put("hops", 4))
             forward(packet.clone().apply { this[1] = 0x02 })
@@ -1353,7 +1353,7 @@ class RoutePreviewTest : Instrumentation() {
             }
             if (!notificationsOnly) verifyOfflineNative()
             if (!notificationsOnly) runVideoFilterTest()
-            check(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+            check(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
             val dirs = java.util.concurrent.CompletableFuture<JSONObject>()
             SZFriends.command("dirs", JSONObject()) { data, _ -> dirs.complete(JSONObject(data!!)) }
             val config = dirs.get(5, java.util.concurrent.TimeUnit.SECONDS)
