@@ -237,6 +237,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		{ "avatar", showName
 			? obj(target.startsWith("group:") ? this->group(target.mid(6)) : contact(target), "avatar")
 			: QJsonObject() },
+		{ "channel", showName && target.startsWith(u"channel:"_q) },
 		{ "category", kind == "call" ? "call" : reply ? "message"
 			: kind == "file" || kind == "missed" || batch ? "read" : "" },
 	};

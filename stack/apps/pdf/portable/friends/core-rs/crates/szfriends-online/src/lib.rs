@@ -41,3 +41,4 @@ pub use szfriends_iroh::QuicStream;
 pub enum QuicStream {}
 
 pub use online::{NatFacts, Online, OnlineConfig, OnlineEvent, QuicSide};
+pub use szfriends_datachannel_sys::{end_before_exit, leave_now};

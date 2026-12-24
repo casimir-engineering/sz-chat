@@ -49,7 +49,7 @@ pub fn serve(
     presentation: impl FnOnce() -> Arc<dyn Presentation>,
     policy: LifecyclePolicy,
 ) -> io::Result<Outcome> {
-    serve_with_listener(state, presentation, policy, |listener| listener)
+    ended(serve_with_listener(state, presentation, policy, |listener| listener))
 }
 
 /// A dedicated child accepts only its spawning process, as identified by the kernel after the platform checks.
@@ -91,7 +91,18 @@ pub fn serve_private_child(
 
     let pid = parent_pid().ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
     crate::notify::disable_desktop_notifications();
-    serve_with_listener(state, presentation, policy, move |listener| Arc::new(ParentOnly(listener, pid)))
+    ended(serve_with_listener(state, presentation, policy, move |listener| Arc::new(ParentOnly(listener, pid))))
+}
+
+/// The process ends next. The connections' stack stops first: returning from `main` destroys tables its threads still
+/// read, and with a connection still held it would never end. The lock is free by now, so a helper that takes over
+/// need not wait for this.
+fn ended(outcome: io::Result<Outcome>) -> io::Result<Outcome> {
+    #[cfg(feature = "online")]
+    if !szfriends_online::end_before_exit() && matches!(outcome, Ok(Outcome::Exited(_))) {
+        szfriends_online::leave_now();
+    }
+    outcome
 }
 
 fn serve_with_listener(

@@ -134,6 +134,7 @@ QString picture(const QString &token, const QJsonObject &info) {
 	if (info.value("private").toBool() || title.isEmpty() || !Pictures || !Pictures->isValid()) return {};
 	const auto path = Pictures->filePath(token + u".png"_q);
 	ChatUi::Avatar avatar(info.value("avatar").toObject(), title, 96);
+	if (info.value("channel").toBool()) avatar.setApp(u"!channel"_q, title, true);
 	return avatar.grab().save(path, "PNG")
 		? u"<image placement=\"appLogoOverride\" hint-crop=\"circle\" src=\"%1\"/>"_q
 			.arg(QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded).toHtmlEscaped())

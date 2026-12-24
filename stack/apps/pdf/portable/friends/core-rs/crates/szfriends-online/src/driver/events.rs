@@ -91,6 +91,12 @@ pub enum DriverEvent {
         trying: bool,
         direct: bool,
     },
+    /// A friend opened toward us with another static key than the one we hold, certified by their identity key: the
+    /// open got no answer, and the person has to hear of it.
+    KeyChanged {
+        friend: [u8; 32],
+        static_key: [u8; 32],
+    },
     /// An attempt ended; its technique log entry.
     AttemptEnded {
         friend: [u8; 32],

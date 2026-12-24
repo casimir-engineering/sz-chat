@@ -19,7 +19,7 @@ use std::ffi::{c_char, c_int, CStr, CString};
 use std::fmt;
 
 pub use connection::{DataChannel, PeerConnection};
-pub use lifetime::{live_handles, release_in_background, shutdown, wait_released};
+pub use lifetime::{end_before_exit, leave_now, live_handles, release_in_background, shutdown, wait_released};
 
 /// The libdatachannel release the sources under `ext/libdatachannel` are (its `VENDORED.md`).
 pub const LIBDATACHANNEL_VERSION: &str = "0.24.6";

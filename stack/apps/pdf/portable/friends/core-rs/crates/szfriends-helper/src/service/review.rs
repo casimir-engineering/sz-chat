@@ -117,8 +117,9 @@ impl State {
         }
         let _ = self.store.record_event(conversation_id, szfriends_core::store::requests::event::VERIFIED);
         if person.key_change_pending {
-            // The store made the compared key the one IK dials: dial with it now.
+            // The store made the compared key the one IK dials: dial with it now, and what waited goes.
             self.schedule_reconsider();
+            self.deliver_to(conversation_id);
         }
         self.changed();
         Ok(json!({}))
@@ -144,8 +145,9 @@ impl State {
             Err(error) => return Err(IntentError::new(protocol_code(&error))),
         }
         let _ = self.store.record_event(conversation_id, szfriends_core::store::requests::event::KEY_ACCEPTED);
-        // The store made the reviewed key the one IK dials: dial with it now.
+        // The store made the reviewed key the one IK dials: dial with it now, and what waited goes.
         self.schedule_reconsider();
+        self.deliver_to(conversation_id);
         self.changed();
         Ok(json!({}))
     }

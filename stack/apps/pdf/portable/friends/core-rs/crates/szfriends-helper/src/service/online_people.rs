@@ -1,7 +1,7 @@
 //! Whom online reaches and for whom this computer checks in, as the store says now (`online.rs`): friends and each of
 //! their other computers, and the person and chain of a profile on several computers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use szfriends_core::identity::chain::DeviceState;
 use szfriends_core::store::{devices, Relation, Store};
@@ -43,6 +43,13 @@ pub(super) fn friends(store: &Store) -> HashMap<[u8; 32], OnlineFriend> {
         }
     }
     friends
+}
+
+/// Friends whose changed key waits for review: not reached, but another key they come with meanwhile is reported.
+pub(super) fn in_review(store: &Store) -> HashSet<[u8; 32]> {
+    let people = store.people_by_latest_interaction().unwrap_or_default();
+    let waiting = people.into_iter().filter(|p| p.relation == Relation::Friend && p.key_change_pending);
+    waiting.filter_map(|p| p.identity_key).collect()
 }
 
 impl super::OnlineRoutes {

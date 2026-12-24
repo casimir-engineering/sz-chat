@@ -128,11 +128,16 @@ impl SnapshotBuilder {
         // Without the new key's code there is nothing to compare: ask them.
         let by = if friend && person.comparison_number.is_some() { "" } else { ".ask" };
         let key_change = if person.key_change_pending && !blocked {
+            // What they risk, once more, before anything goes to somebody who may be another.
+            let mut accept = self.action("accept_key_change", s.text(&format!("key_change.accept{by}")), "primary");
+            let title = format!("key_change.confirm.title{by}");
+            let confirm = self.confirm(&title, "key_change.confirm.body", "key_change.confirm.button", who, false);
+            accept.insert("confirm".into(), confirm);
             json!({
                 "title": s.text_with("key_change.title", who),
                 "body": s.text_with(&format!("key_change.body{by}"), who),
                 "actions": [
-                    self.action("accept_key_change", s.text(&format!("key_change.accept{by}")), "primary"),
+                    accept,
                     self.block_action(&first, s.text_with("action.block", who)),
                 ],
             })

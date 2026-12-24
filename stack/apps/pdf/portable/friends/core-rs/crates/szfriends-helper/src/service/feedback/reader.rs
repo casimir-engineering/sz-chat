@@ -71,6 +71,8 @@ pub(super) struct Channel {
     pub fresh: HashSet<String>,
     /// Since when `fresh` has any.
     pub fresh_at: Option<Instant>,
+    /// Something in it was read or removed since what was told of it was last compared with what is here.
+    pub recheck: bool,
     /// When it was last asked for, in ms.
     asked: i64,
     fails: u32,
@@ -98,6 +100,7 @@ impl Channel {
             once: false,
             fresh: HashSet::new(),
             fresh_at: None,
+            recheck: false,
             asked: 0,
             fails: 0,
             at: None,
@@ -797,7 +800,7 @@ impl State {
         } else if let Some(content) = &content {
             let channel = self.feedback.channels[at].id.clone();
             self.channel_changes(&channel, id, content);
-            self.channel_news_checked(&channel);
+            self.feedback.channels[at].recheck = true;
         }
         self.feedback.stale = true;
     }
@@ -877,7 +880,7 @@ impl State {
             for (n, item) in gone {
                 self.channel_lost(&id, &item, n);
             }
-            self.channel_news_checked(&id);
+            self.feedback.channels[at].recheck = true;
         }
         for post in &lost {
             // Sent, and somebody deleted it before it was listed here.

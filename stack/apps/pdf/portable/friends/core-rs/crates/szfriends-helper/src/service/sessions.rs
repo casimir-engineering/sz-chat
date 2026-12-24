@@ -131,7 +131,9 @@ impl Sessions {
 pub fn deliverable(entry: &OutboxEntry, person: &Person) -> bool {
     match person.relation {
         Relation::Blocked | Relation::IncomingRequest => false,
-        Relation::Friend => true,
+        // A new key waits for the person's answer: what they wrote waits too, even with another of the friend's devices
+        // still connected.
+        Relation::Friend => !person.key_change_pending,
         // An Add by ID request whose holder we do not know yet travels over NN, not a session.
         Relation::OutgoingRequest => entry.kind == OutboxKind::Request && person.identity_key.is_some(),
         // Removing someone tells them nothing: only a decline or a withdrawn request still goes.

@@ -112,6 +112,7 @@ impl World {
                 }
                 DriverEvent::ReachChanged(friend) => OnlineEvent::ReachChanged(friend),
                 DriverEvent::DirectTry { friend, trying, direct } => OnlineEvent::DirectTry { friend, trying, direct },
+                DriverEvent::KeyChanged { friend, static_key } => OnlineEvent::KeyChanged { friend, static_key },
                 DriverEvent::AttemptEnded { friend, entry, .. } => OnlineEvent::AttemptEnded { friend, entry },
             };
             let _ = self.events.send(event);

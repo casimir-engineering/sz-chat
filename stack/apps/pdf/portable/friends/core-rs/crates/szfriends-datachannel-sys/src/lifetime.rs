@@ -7,10 +7,15 @@
 //!
 //! 1. every handle the Rust side holds is counted, from its creation until its `rtcDelete*` call has returned;
 //! 2. [`shutdown`] refuses new connections, waits until the count is zero, stops the release thread and joins it,
-//!    then calls `rtcCleanup`, which joins the stack's own threads;
-//! 3. the first connection registers an `atexit` handler that runs [`shutdown`]. Handlers run in the reverse order of
-//!    their registration, and the stack's globals registered theirs before the program started, so this one runs
-//!    while they are all still intact.
+//!    then calls `rtcCleanup`, which joins the stack's own threads. With a handle still held it leaves the stack
+//!    alone: `rtcCleanup` would delete the connection under the lock its callbacks ask for, and never return;
+//! 3. a helper calls [`shutdown`] before its `main` returns, while everything the stack uses is intact, and where a
+//!    handle is still held it leaves with [`leave_now`], which destroys nothing under the running threads;
+//! 4. for any other process the first connection registers an `atexit` handler that runs it. Handlers run in the
+//!    reverse order of their registration, and the stack's globals registered theirs before the program started, so
+//!    they are intact then. What the stack makes on first use (the tables its candidate and description parsers look
+//!    in) registers later and is gone already: a candidate arriving during that wait reads freed memory. So the
+//!    handler is only the second best.
 //!
 //! Owners that stop their work before the process ends (the online thread joins on stop) leave nothing to wait for.
 
@@ -22,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use crate::ffi;
 
-/// How long the exit handler waits for handles still being released.
+/// How long the end of the process waits for handles still being released.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
@@ -51,7 +56,31 @@ extern "C" {
 }
 
 extern "C" fn at_exit() {
-    shutdown(EXIT_WAIT);
+    // Ended in order before: nothing to wait for a second time.
+    if !lock().closed {
+        shutdown(EXIT_WAIT);
+    }
+}
+
+/// [`shutdown`] for a process about to return from `main`, with the exit handler's patience. `false`: a handle is
+/// still held and the stack's threads run, so the process ends with [`leave_now`] instead of returning.
+pub fn end_before_exit() -> bool {
+    shutdown(EXIT_WAIT)
+}
+
+/// Ends the process at once, successfully: no exit handler runs and no global is destroyed.
+pub fn leave_now() -> ! {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn _exit(status: c_int) -> !;
+        }
+        // SAFETY: ends the process; nothing runs after it.
+        unsafe { _exit(0) }
+    }
+    // `ExitProcess`: it ends the other threads first, and the C runtime's handlers belong to `exit` alone.
+    #[cfg(not(unix))]
+    std::process::exit(0)
 }
 
 /// Counts a connection about to be created. `false` once the stack has been shut down.
@@ -111,9 +140,9 @@ pub fn shutdown(timeout: Duration) -> bool {
     let started = std::mem::take(&mut lock().started);
     // Joined only when nothing is left to release: a thread still inside a deletion would hold the join forever.
     stop_reaper(clean);
-    if started {
-        // SAFETY: no handle is being used or created any more (or the wait gave up on the ones still held, which the
-        // stack then deletes itself); the stack's threads stop before this returns, or after its own 10 s limit.
+    if started && clean {
+        // SAFETY: no handle is being used or created any more; the stack's threads stop before this returns, or after
+        // its own 10 s limit.
         unsafe { ffi::rtcCleanup() };
     }
     clean

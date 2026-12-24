@@ -297,6 +297,16 @@ impl State {
             self.close(id, CloseReason::Normal);
             return true;
         }
+        // Our device list says which key each of our devices has: one that comes with another is refused, as online.
+        let presented = session.channel.remote_static().copied();
+        let root = self.own_root();
+        let listed =
+            root.and_then(|r| devices::static_key_for_device(self.store.connection(), &remote, &r).ok().flatten());
+        if listed.is_none() || listed != presented {
+            crate::log!("session {id}: one of our devices came with another key than our device list has; refused");
+            self.close(id, CloseReason::Normal);
+            return true;
+        }
         let _ = devices::note_device_seen(self.store.connection(), &remote, unix_now());
         if let Some(current) = self.own_device_live_link(&remote).filter(|c| *c != id) {
             if self.all_routes_with(id, current) {
