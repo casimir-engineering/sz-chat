@@ -35,7 +35,8 @@ def tree(limit=200):
     lines = []
     for item in window().descendants()[:limit]:
         info = item.element_info
-        lines.append(f"{info.control_type:12} {(info.automation_id or "").split('.')[-1]:28} {(info.name or "")[:80]!r} {info.rectangle}")
+        name, text = (info.automation_id or "").split(".")[-1], (info.name or "")[:80]
+        lines.append(f"{info.control_type:12} {name:28} {text!r} {info.rectangle}")
     return "\n".join(lines)
 
 
