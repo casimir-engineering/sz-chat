@@ -2,6 +2,7 @@
 // a day. Nothing is installed before the person agrees. The counterpart of MacUpdate.swift and MacUpdateFeed.swift.
 #include "MacUpdate.h"
 #include "DesktopPch.h"
+#include "WinUpdatePieces.h"
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
@@ -59,7 +60,7 @@ const auto kRepository = u"/casimir-engineering/sz-chat/releases/download/"_q;
 // Release mirrors from the signed Friends host list v4. Never a host, redirect, path or version from a peer.
 QList<QUrl> mirrors() {
 #ifdef SZCHAT_UPDATE_TEST_BASE
-	return {};
+	return { QUrl(u"http://127.0.0.1:8472/"_q), QUrl(u"http://127.0.0.1:8473/"_q) };
 #else
 	return { QUrl(u"https://friends.meerkat.orgabots.com/sz-chat/"_q), QUrl(u"https://friends-iroh.numberslabs.com/sz-chat/"_q) };
 #endif
@@ -161,6 +162,17 @@ QUrl folderOf(const QUrl &url) {
 	return url.adjusted(QUrl::RemoveFilename | QUrl::RemoveQuery);
 }
 
+// Where a redirect of GitHub's goes, empty if it may not be followed: only to its release files, within one release.
+QUrl followed(const QUrl &url, const QByteArray &location, const QString &filename, QUrl *pin) {
+	const auto next = url.resolved(QUrl::fromEncoded(location, QUrl::StrictMode));
+	if (!permitted(next, filename)) return {};
+	if (next.host().toLower() == u"github.com") {
+		if (pin && !pin->isEmpty() && *pin != folderOf(next)) return {};
+		if (pin) *pin = folderOf(next);
+	}
+	return next;
+}
+
 QUrl mirrored(const QUrl &root, int build) {
 	return root.resolved(QUrl(u"builds/%1/%2%3"_q.arg(build).arg(kAsset, kExtension)));
 }
@@ -208,7 +220,7 @@ private:
 		bool setCookiesFromUrl(const QList<QNetworkCookie> &, const QUrl &) override { return false; }
 	};
 
-	// One request. A redirect is followed only from GitHub, only to its release files, and only within one release.
+	// One request. A redirect is followed only from GitHub.
 	Answer get(QUrl url, bool mirror, const QString &filename, const QByteArray &range, qint64 most, QUrl *pin) {
 		for (auto hop = 0; hop != 5; ++hop) {
 			auto request = QNetworkRequest(url);
@@ -243,13 +255,8 @@ private:
 			if (_stopped || !status || reply->url() != url) return {};
 			if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
 				if (mirror) return {};
-				const auto next = url.resolved(QUrl::fromEncoded(reply->rawHeader("Location"), QUrl::StrictMode));
-				if (!permitted(next, filename)) return { Failure::Invalid };
-				if (next.host().toLower() == u"github.com") {
-					if (pin && !pin->isEmpty() && *pin != folderOf(next)) return { Failure::Invalid };
-					if (pin) *pin = folderOf(next);
-				}
-				url = next;
+				url = followed(url, reply->rawHeader("Location"), filename, pin);
+				if (url.isEmpty()) return { Failure::Invalid };
 				continue;
 			}
 			if (reply->error() != QNetworkReply::NoError && status < 400) return {};
@@ -284,35 +291,66 @@ private:
 	}
 
 	Failure download(const QUrl &source) {
-		auto places = QList<QUrl>{ source };
+		using Pieces = WinUpdatePieces;
+		auto places = QList<Pieces::Place>();
 		for (const auto &root : mirrors()) {
-			if (const auto place = mirrored(root, outcome.release.build); place != source) places.append(place);
+			const auto place = mirrored(root, outcome.release.build);
+			if (place == source) places.prepend({ place, true });
+			else places.append({ place, true });
 		}
+		auto sources = places;
+		if (!places.isEmpty() && places.front().url == source) {
+			// GitHub's latest may be another version by now: that costs nothing here, a wrong answer only drops it.
+			sources.append({ kBase.resolved(QUrl(kAsset + kExtension)), false });
+		} else {
+			places.prepend({ source, false });
+			sources = places;
+		}
+
+		if (!QDir().mkpath(folder())) return Failure::Storage;
+		const auto name = folder() + u'/' + QString::fromLatin1(outcome.release.sha256);
+		for (const auto &old : QDir(folder()).entryInfoList(QDir::Files)) {
+			if (old.completeBaseName() != QString::fromLatin1(outcome.release.sha256)) QFile::remove(old.filePath());
+		}
+		const auto whole = name + kExtension, part = name + u".part"_q, pieces = name + u".pieces"_q, list = name + u".list"_q;
+		if (checked(whole)) {
+			outcome.file = whole;
+			return Failure::None;
+		}
+		QFile::remove(whole);
+		if (!QFileInfo(part).size()) {
+			const auto fetched = Pieces(_network, pieces, list, outcome.release.size).run(sources,
+				[](const QUrl &url, const QByteArray &location, QUrl *pin) { return followed(url, location, kAsset + kExtension, pin); },
+				[this] { return _stopped.load(); },
+				[this](int percent) { _tell(u"downloading"_q, percent); });
+			if (fetched == Pieces::Result::Unavailable) return Failure::Unavailable;
+			if (fetched == Pieces::Result::Storage) return Failure::Storage;
+			if (fetched == Pieces::Result::Whole) {
+				if (checked(pieces)) {
+					if (!QFile::rename(pieces, whole)) return Failure::Storage;
+					QFile::remove(list);
+					outcome.file = whole;
+					return Failure::None;
+				}
+				QFile::remove(pieces);
+				QFile::remove(list);
+			}
+		}
+		// One source after the other: a wrong one cannot spoil what another gives, and none needs to give parts. Once
+		// begun, this goes on the next time, so that it gets to its end on a slow connection too.
 		auto failure = Failure::Unavailable;
 		for (const auto &place : places) {
 			if (_stopped) return Failure::Unavailable;
-			const auto host = place.host().toLower();
-			const auto result = transfer(place, host != u"github.com" && host != kBase.host());
+			const auto result = transfer(place.url, place.mirror, part, whole);
 			if (result == Failure::None || result == Failure::Storage) return result;
 			if (result == Failure::Invalid) failure = result;
 		}
 		return failure;
 	}
 
-	Failure transfer(const QUrl &source, bool mirror) {
+	Failure transfer(const QUrl &source, bool mirror, const QString &path, const QString &whole) {
 		const auto &release = outcome.release;
-		if (!QDir().mkpath(folder())) return Failure::Storage;
-		const auto name = QString::fromLatin1(release.sha256);
-		for (const auto &old : QDir(folder()).entryInfoList(QDir::Files)) {
-			if (old.completeBaseName() != name) QFile::remove(old.filePath());
-		}
-		const auto whole = folder() + u'/' + name + kExtension;
-		if (checked(whole)) {
-			outcome.file = whole;
-			return Failure::None;
-		}
-		QFile::remove(whole);
-		auto part = QFile(folder() + u'/' + name + u".part"_q);
+		auto part = QFile(path);
 		if (!part.open(QIODevice::ReadWrite)) return Failure::Storage;
 		if (part.size() > release.size) part.resize(0);
 		auto offset = part.size();
