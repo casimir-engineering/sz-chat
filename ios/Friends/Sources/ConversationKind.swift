@@ -35,6 +35,8 @@ struct ChatFeatures: Equatable {
     /// Messages have a route and hops only between Friends.
     let info: Bool
     let contact: Bool
+    /// The other side may see that something is being written. The library tells only those who can.
+    let typing: Bool
     /// The title of a chat of two opens the other person's profile.
     let person: Bool
     /// The title of a group whose people aren’t listed opens what else there is.
@@ -60,6 +62,7 @@ struct ChatFeatures: Equatable {
         react = offered.contains("react")
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")
+        typing = contact || linked && !channel
         person = linked && !chat.flag("group")
         group = linked && chat.flag("group") && (channel || chat["features"] != nil)
         mark = chat.object("channel").flag("can_mark")

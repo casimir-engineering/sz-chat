@@ -113,12 +113,13 @@ extension Friends {
 
 struct PluginSettings: View {
     @EnvironmentObject var core: Friends
+    @ObservedObject private var own = Translation.shared
     @State private var pending: LinkedApp?
     @State private var query = ""
 
     var body: some View {
         let shown = core.apps.filter { PickMatch.matches(query,$0.name,core.carrierName($0) ?? "") }
-        Section(words:"Linked apps") {
+        Section {
             PickSearch(query:$query,count:core.apps.count)
             if shown.isEmpty && !query.isEmpty { NothingFound() }
             if core.appsFailed {
@@ -143,7 +144,12 @@ struct PluginSettings: View {
                             .foregroundStyle(app.linked ? Color.red : Color.accentColor)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                }
+                }.listRowSeparator(app.linked && AppTranslation.shows(own.state) ? .hidden : .automatic,edges:.bottom)
+                AppTranslation(app:app)
+            }
+        } header: { Words("Linked apps") } footer: {
+            if shown.contains(where:\.linked) && AppTranslation.shows(own.state) {
+                Text("Turn it on to read what others write there in \(Translation.name(own.state.text("to").nonempty ?? "en")). You can turn a chat off in its info.")
             }
         }.disabled(core.linking)
             .alert(pending?.linked == true ? "Unlink app?" : "Link app?",

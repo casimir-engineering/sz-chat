@@ -468,7 +468,7 @@ struct Chat: View {
         [item.text("text"), item.object("status").text("label"), String(item.rows("actions").count),
          String(item.rows("reactions").count), String(!item.object("progress").isEmpty),
          String(item.object("thumbnail").text("path").isEmpty), SharedCard(item)?.shape ?? "",
-         item.object("translation").text("state"), item.object("translation").text("text")]
+         item.object("translation").text("state"), String(item.object("translation").flag("new")), item.object("translation").text("text")]
     }
 
     private func messageHistory(_ data: JSON, _ features: ChatFeatures) -> some View {
@@ -674,7 +674,7 @@ struct Chat: View {
                     }
                 }
                 // Between friends the place of the line stays, so the name doesn’t move when it comes.
-                if ChatFeatures(data,id:id).contact || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
+                if ChatFeatures(data,id:id).contact || !data.object("presence").isEmpty || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
                     HStack(spacing: 5) {
                         let now = data.object("presence")
                         if let label = now.text("label").nonempty {
@@ -735,8 +735,8 @@ struct Chat: View {
         // One field, one thing at a time.
         .onChange(of:editing != nil) { _,active in if active { voice.keep() } }
         // What was left in the field from before isn’t being written now.
-        .onChange(of:draft.body) { _,text in if features.contact && focused && editing == nil { typing.wrote(text,to:id) } }
-        .onChange(of:features.contact && voice.recording) { _,on in typing.records(on,for:id) }
+        .onChange(of:draft.body) { _,text in if features.typing && focused && editing == nil { typing.wrote(text,to:id) } }
+        .onChange(of:features.typing && voice.recording) { _,on in typing.records(on,for:id) }
         .onDisappear { typing.records(false,for:id) }
         .onChange(of:features.mention && naming != nil,initial:true) { _,naming in
             guard naming else { return }

@@ -25,11 +25,12 @@ final class Translation: ObservableObject {
         key = ""
     }
 
-    func load(failure: @escaping () -> Void = {}) {
+    func load(failure: @escaping () -> Void = {}, done: @escaping () -> Void = {}) {
         readKey()
         core.call("translate_state",[:],showResultMessage:false,failure:{ _ in failure() }) {
             self.state = $0
             self.begin()
+            done()
         }
     }
 

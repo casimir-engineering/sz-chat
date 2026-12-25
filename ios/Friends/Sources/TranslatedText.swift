@@ -10,17 +10,24 @@ struct TranslatedText: View {
     let whole: Bool
     let tap: (TranslationLine.Tap) -> Void
     @State private var slow = false
+    /// It came while this was on screen, and its words were held back until now.
+    @State private var held = false
 
     var body: some View {
         let ready = Translation.words(item)
         let both = item.object("translation").flag("uncertain")
+        let new = item.object("translation").flag("new")
         let waiting = whole && item.object("translation").text("state") == "waiting"
-        if ready == nil || original || both {
+        if new && !original {
+            // Grey lines as long as the words that are coming.
+            Text(text).redacted(reason:.placeholder).modifier(Shimmer(active:true)).allowsHitTesting(false)
+                .accessibilityLabel("Translating…").onAppear { held = true }
+        } else if ready == nil || original || both {
             Text(MessageLinks.text(text)).modifier(Shimmer(active:waiting))
                 .task(id:waiting) {
                     slow = false
                     guard waiting else { return }
-                    try? await Task.sleep(for:.seconds(5))
+                    if !held { try? await Task.sleep(for:.seconds(5)) }
                     guard !Task.isCancelled else { return }
                     slow = true
                     Translation.shared.isSlow()
@@ -28,10 +35,19 @@ struct TranslatedText: View {
         }
         if let ready, both || !original {
             if both { Divider() }
-            Text(MessageLinks.text(ready))
+            Text(MessageLinks.text(ready)).modifier(FadesIn(active:held))
         }
         TranslationLine(translation:waiting && slow ? item.object("translation").merging(["asked":true]) { _,new in new } : item.object("translation"),
                         original:original,quiet:whole,tap:tap)
+    }
+}
+
+/// Words that take the place of the grey lines.
+private struct FadesIn: ViewModifier {
+    let active: Bool
+    @State private var there = false
+    func body(content: Content) -> some View {
+        content.opacity(active && !there ? 0 : 1).onAppear { withAnimation(.easeOut(duration:0.25)) { there = true } }
     }
 }
 
