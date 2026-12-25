@@ -45,7 +45,14 @@ def running():
 
 state()
 time.sleep(4)
-for turn, calls_ in (("start without a call", False), ("call at the start 1", True), ("call at the start 2", True), ("call at the start 3", True), ("another start without a call", False)):
+# The library that keeps a log, in place of the released one, which keeps none.
+subprocess.run([str(home / "SZ Chat.exe"), "--quit"], timeout=30)
+time.sleep(4)
+shutil.copy(helper, home / "szchat-helper.exe")
+launch()
+screen.window(60)
+time.sleep(10)
+for turn, calls_ in (("start without a call", False), ("start and the chat opened", False), ("call at the start 1", True), ("call at the start 2", True), ("call at the start 3", True)):
     @step(turn)
     def _():
         mark("==", turn)
@@ -60,6 +67,10 @@ for turn, calls_ in (("start without a call", False), ("call at the start 1", Tr
             call = bo.ask("call_start", conversation_id=chat)["call_id"]
             mark("Bo calls")
         rang = []
+        if "opened" in turn:
+            screen.window(60)
+            screen.chat("Bo Lindgren")
+            mark("chat with Bo opened in the app")
 
         def answer():
             if call and screen.windows() and button("Answer"):
