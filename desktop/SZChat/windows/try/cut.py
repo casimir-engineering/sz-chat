@@ -63,17 +63,32 @@ def _():
     view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
     path = photo("coming.png", 5200)
     bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16), files=[{"path": str(path), "display_name": path.name}])
-    for turn in range(3):
+    click(text="Accept", kind="Button", seconds=40)
+    for turn in range(2):
         listen(0.4)
         say("before cut", turn + 1, state(view), "there:", whole(path, kept))
         for number in helpers():
             subprocess.run(["taskkill", "/F", "/PID", number], capture_output=True)
         listen(4)
         say("after cut", turn + 1, state(view), "helpers:", len(helpers()))
-    arrived = listen(120, lambda: bool(whole(path, kept)) and "eliver" in json.dumps(bo.views[view]["items"][-1]))
+    for _ in range(5):
+        listen(5)
+        say("later:", state(view), "helpers:", len(helpers()), "there:", whole(path, kept))
+    arrived = listen(90, lambda: bool(whole(path, kept)) and "eliver" in json.dumps(bo.views[view]["items"][-1]))
     say("arrived whole:", arrived, whole(path, kept), state(view))
     print(json.dumps(bo.views[view]["items"][-1], ensure_ascii=False)[:1500], flush=True)
     shot("coming")
+
+
+def accept(seconds=30):
+    """Bo takes the last photo as soon as it is offered."""
+    view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
+    offer = lambda: [i for i in bo.views.get(view, {}).get("items", []) if any(a.get("action") == "accept_offer" for a in i.get("actions", []))]
+    if listen(seconds, lambda: bool(offer())):
+        for one in offer():
+            bo.ask("accept_offer", transfer_id=one["transfer_id"])
+        return True
+    return False
 
 
 @step("from SZ Chat, to someone whose app ends meanwhile")
@@ -86,7 +101,8 @@ def _():
     time.sleep(3)
     keyboard.send_keys("{ENTER}")
     places = [bo.state.parent.parent]
-    for turn in range(3):
+    say("Bo accepts:", accept())
+    for turn in range(2):
         time.sleep(0.4)
         shot(f"going-{turn + 1}")
         there_ = whole(path, places)
@@ -95,6 +111,7 @@ def _():
         shot(f"cut-{turn + 1}")
         say("cut", turn + 1, "there:", there_, "SZ Chat says:", [n for n in names() if any(w in n.lower() for w in ("deliver", "sending", "going.png", "waiting"))][-4:])
         bo = Peer(helper, work, "bo")
+        say("Bo is back, has to accept again:", accept(2))
     view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
     arrived = listen(120, lambda: bool(whole(path, places)))
     time.sleep(5)
@@ -123,7 +140,7 @@ def _():
         say("away for", away, "there:", whole(path, places), "SZ Chat says:", told())
         shot(f"small-{turn}-away")
         bo = Peer(helper, work, "bo")
-        bo.ask("open_conversation", conversation_id=chat)
+        say("Bo accepts:", accept(15))
         for _ in range(8):
             listen(2)
             say("  there:", whole(path, places), "SZ Chat says:", told())

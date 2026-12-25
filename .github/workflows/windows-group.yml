@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 234006
+# Try 234053
 jobs:
-  new70:
+  cut:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -23,7 +23,7 @@ jobs:
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/new70.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/cut.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-new70, path: shots, retention-days: 3 }
+        with: { name: shots-cut, path: shots, retention-days: 3 }
