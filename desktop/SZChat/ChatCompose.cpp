@@ -234,7 +234,7 @@ void ChatWindow::State::refreshExtras() {
 		extraText->setText(plainText(itemWith(draft.editing)));
 	} else {
 		const auto sender = str(draft.quote, "sender");
-		extraTitle->setText(sender.isEmpty() ? tr("Reply") : tr("Reply to %1").arg(sender));
+		extraTitle->setText(sender.isEmpty() ? tr("Reply") : tr("Reply to %1").arg(legible(sender)));
 		// What is sent stays as it was written.
 		const auto words = str(draft.quote, "text");
 		const auto meaning = answered({ sender, words, str(draft.quote, "item_id"), {} });
@@ -294,7 +294,7 @@ void ChatWindow::State::refreshComposer() {
 	// Nothing goes out before that. What is written meanwhile waits.
 	const auto from = grouped ? QJsonObject() : obj(contact(id), "app");
 	if (const auto need = needOf(str(from, "id")); !from.isEmpty() && !need.isEmpty()) prompt = str(need, "title");
-	composer->setPlaceholderText(prompt.isEmpty() ? tr("Write a message…") : prompt);
+	composer->setPlaceholderText(prompt.isEmpty() ? tr("Write a message…") : legible(prompt));
 	composer->setEnabled(allowed && !draft.sending);
 	attach->setVisible((can("file") || can("photo")) && !editing);
 	const auto only = can("photo") && !can("file") ? tr("Attach pictures") : tr("Attach files");

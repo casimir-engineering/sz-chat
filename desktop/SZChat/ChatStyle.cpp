@@ -526,11 +526,14 @@ void Avatar::setPerson(const QJsonObject &data, const QString &name) {
 	_color = QColor(str(data, "color"));
 	if (!_color.isValid()) _color = palette.at(qHash(name) % palette.size());
 	_initials = str(data, "initials");
-	if (_initials.isEmpty()) {
-		const auto words = name.simplified().split(u' ', Qt::SkipEmptyParts);
+	const auto shown = legible(name);
+	if (_initials.isEmpty() || shown != name) {
+		const auto words = shown.simplified().split(u' ', Qt::SkipEmptyParts);
 		if (!words.isEmpty()) {
-			_initials = words.first().left(1).toUpper();
-			if (words.size() > 1) _initials += words.last().left(1).toUpper();
+			// A whole sign, also where it takes two characters.
+			const auto start = [](const QString &word) { return word.left(word.at(0).isHighSurrogate() ? 2 : 1).toUpper(); };
+			_initials = start(words.first());
+			if (words.size() > 1) _initials += start(words.last());
 		}
 	}
 	const auto path = str(data, "path");

@@ -22,6 +22,7 @@ impl State {
         #[cfg(not(feature = "online"))]
         let online = online::OnlineRoutes::from_environment(&identity, &mut store, input.clone());
         let _ = szfriends_core::store::carried::prepare(store.connection());
+        let _ = szfriends_core::store::stickers::prepare(store.connection());
         let _ = szfriends_core::store::presence::prepare(store.connection());
         let devices = devices::DeviceArea::new(&identity, store.state_dir().join("received"));
         let responses = std::sync::Mutex::new(input.clone());
@@ -108,6 +109,7 @@ impl State {
         Self {
             assistant_tickets: Default::default(),
             carry: Default::default(),
+            stickers: Default::default(),
             connects: plugins::Connects::load(&store),
             presence: Default::default(),
             #[cfg(feature = "feedback")]

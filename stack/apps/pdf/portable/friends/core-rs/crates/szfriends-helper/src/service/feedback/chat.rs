@@ -37,11 +37,16 @@ pub(super) fn time_of(item: &Value) -> i64 {
 
 impl State {
     pub(super) fn channel_muted(&self, channel: &str) -> bool {
-        linked::is_muted(self.store.connection(), &mute_name(channel))
+        self.channel_hush(channel).muted
+    }
+
+    fn channel_hush(&self, channel: &str) -> crate::service::folders::mute::Hush {
+        self.hush(&chat_id(channel), &mute_name(channel))
     }
 
     pub(super) fn channel_chat(&self, channel: &str) -> Result<LinkedChat> {
         let (title, seen) = self.channel_name(channel)?;
+        let hush = self.channel_hush(channel);
         Ok(LinkedChat {
             id: chat_id(channel),
             app: LinkedApp::default(),
@@ -50,8 +55,12 @@ impl State {
             can_send: true,
             features: FEATURES.map(str::to_owned).to_vec(),
             unread: self.channel_unread(channel, seen)?,
-            muted: self.channel_muted(channel),
-            muted_until: linked::muted_until(self.store.connection(), &mute_name(channel)),
+            muted: hush.muted,
+            muted_until: hush.until,
+            muted_itself: hush.own,
+            muted_itself_until: hush.own_until,
+            folder_muted: hush.folder,
+            always_notify: hush.always,
             ..LinkedChat::default()
         })
     }
@@ -420,14 +429,7 @@ impl State {
                 self.channel_seen(&channel)
             }
             "mark_read" => self.channel_seen(&channel),
-            "set_muted" => crate::service::plugins::chats::mute_wish(req).and_then(|(muted, until)| {
-                linked::mute(self.store.connection(), &mute_name(&channel), muted, until).map_err(internal)?;
-                self.schedule_sync_capture();
-                self.changed();
-                #[cfg(feature = "online")]
-                self.mutes_changed();
-                Ok(json!({}))
-            }),
+            "set_muted" => self.mute_chat(id, &mute_name(&channel), req).map(|()| json!({})),
             "search_messages" => self.channel_search(connection.id(), &channel, req),
             _ => Err(error("unavailable")),
         };
@@ -578,9 +580,12 @@ impl State {
             let chat = self.channel_chat(channel)?;
             let marks = self.channel_marks(channel)?;
             let mut found = self.channel_page(channel, &marks, i64::MAX, usize::MAX, Show::Items)?;
+            let small: Vec<&str> = words.iter().map(String::as_str).collect();
+            let again = self.translated_items(client, Some(&chat.id), &small);
+            let again = |item: &Value| again.get(item["id"].as_str().unwrap_or_default()).map(|one| one.text.clone());
             found.retain(|(_, item)| {
                 let text = item["text"].as_str().unwrap_or_default().to_lowercase();
-                words.iter().all(|word| text.contains(word))
+                words.iter().all(|word| text.contains(word)) || again(item).is_some()
             });
             more = found.len() > offset + limit;
             for (id, item) in found.iter().rev().skip(offset).take(limit) {
@@ -589,7 +594,7 @@ impl State {
                     chat: chat.clone(),
                     item_id: line.facts.item_id,
                     sender: line.sender,
-                    text: item["text"].as_str().unwrap_or_default().to_owned(),
+                    text: again(item).unwrap_or_else(|| item["text"].as_str().unwrap_or_default().to_owned()),
                     outgoing: line.facts.outgoing,
                     at: time_of(item),
                     words: words.clone(),

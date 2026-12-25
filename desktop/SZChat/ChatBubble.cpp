@@ -446,7 +446,7 @@ protected:
 		if (!_quote.sender.isEmpty()) {
 			p.setFont(ChatUi::font(st::small, true));
 			p.setPen(accent);
-			p.drawText(line, Qt::AlignVCenter, p.fontMetrics().elidedText(_quote.sender, Qt::ElideRight, line.width()));
+			p.drawText(line, Qt::AlignVCenter, p.fontMetrics().elidedText(legible(_quote.sender), Qt::ElideRight, line.width()));
 			line.translate(0, line.height());
 		}
 		p.setFont(ChatUi::font(st::small));
@@ -965,7 +965,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	}
 	const auto sender = str(item, "sender");
 	if (!mine && !tile && !sender.isEmpty() && !options.joined) {
-		const auto who = ChatHide::personal(bare ? notice(sender, limit) : label(sender, u"section"_q, true));
+		const auto who = ChatHide::personal(bare ? notice(legible(sender), limit) : label(legible(sender), u"section"_q, true));
 		if (options.person) {
 			who->setObjectName(u"sender"_q);
 			who->setFocusPolicy(Qt::TabFocus);

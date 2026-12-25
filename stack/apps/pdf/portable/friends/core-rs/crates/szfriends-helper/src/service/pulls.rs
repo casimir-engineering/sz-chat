@@ -115,6 +115,11 @@ impl PullArea {
         self.not_before.values().min().copied()
     }
 
+    /// Someone is looking at it now: it does not wait any longer.
+    pub(crate) fn try_now(&mut self, transfer: &str) {
+        self.not_before.remove(transfer);
+    }
+
     /// How many devices serve `transfer` in the pull running now, and how many of them are the person's own
     /// computers ("From 2 of your computers").
     pub(crate) fn holders(&self, transfer: &str) -> (u32, u32) {
@@ -163,6 +168,7 @@ fn decide(running: Option<Running>, again_waiting: bool, own: Option<bool>) -> D
 
 /// A file no holder could give is tried again after this long.
 const NOT_NOW: Duration = Duration::from_secs(5);
+const STICKER_LATER: Duration = Duration::from_secs(300);
 /// A copy from the person's own devices asks the friend who sent the file too from this size: every file, now that
 /// both helpers free a friend's one-file-at-a-time slot as soon as a copy by blocks is acknowledged (WP4).
 const FRIEND_HELPS_FROM: u64 = 0;

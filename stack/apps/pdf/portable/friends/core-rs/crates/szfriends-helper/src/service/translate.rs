@@ -7,6 +7,7 @@
 mod arrive;
 mod ask;
 mod relay;
+mod search;
 mod text;
 pub(super) mod voice;
 

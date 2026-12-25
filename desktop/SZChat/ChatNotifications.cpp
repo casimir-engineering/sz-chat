@@ -249,7 +249,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		if (replyThreads.size() > 128) replyThreads.removeFirst();
 	}
 	auto content = QJsonObject{
-		{ "title", showName ? str(request, "title").simplified().left(160) : tr("SZ Chat") },
+		{ "title", showName ? legible(str(request, "title").simplified()).left(160) : tr("SZ Chat") },
 		{ "sound", kind == u"call" ? notifications.calls : kind != u"missed" && notifications.sound },
 		{ "private", !showName },
 		{ "body", preview },
@@ -287,7 +287,7 @@ void ChatWindow::State::finishRing(bool missed) {
 		if (missed) {
 			incomingAlert({
 				{ "kind", "missed" }, { "key", "missed:" + alert.call },
-				{ "title", call->peer() }, { "body", tr("Missed call") },
+				{ "title", legible(call->peer()) }, { "body", tr("Missed call") },
 				{ "thread", alert.thread },
 			});
 		}

@@ -19,6 +19,14 @@ pub(super) fn index_again(c: &Connection, gid: &str, sender: &Key, mid: &str) ->
     Ok(())
 }
 
+impl Store {
+    /// The key this person's own messages in groups have. `None` while there is none, or no group yet.
+    pub fn group_self(&self) -> Option<Key> {
+        let c = self.connection();
+        installed(c).ok().filter(|there| *there).and_then(|_| own(c).ok())
+    }
+}
+
 pub(in crate::store) fn prepare_search(c: &Connection) -> Result<Option<Key>> {
     if !installed(c)? {
         return Ok(None);

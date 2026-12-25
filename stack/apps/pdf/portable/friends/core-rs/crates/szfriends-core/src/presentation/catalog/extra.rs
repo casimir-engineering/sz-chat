@@ -105,6 +105,9 @@ pub(super) const LINKS: &[(&str, &str)] = &[
     // Errors of browsing and copying a friend's shared folders (ADR 0029).
     ("error.friend_offline", "Can’t reach {name} right now. Try again when they’re nearby or online."),
     ("error.friend_unsupported", "{name} needs to update their app before you can see their shared folders."),
+    // The person's stickers.
+    ("error.limit.stickers", "You can keep up to 200 stickers. Remove one to add another."),
+    ("error.limit.sticker_space", "Your stickers take up all the space there is for them. Remove one to add another."),
     // Folders of chats.
     ("error.folder_loop", "A folder can’t go into itself or into a folder inside it."),
     ("error.name_taken", "You already have a folder called “{name}”. Choose another name."),
@@ -252,6 +255,7 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.edit", "Edit"),
     ("linked.said.photo", "Photo"),
     ("linked.said.sticker", "Sticker"),
+    ("file.sticker", "a sticker"),
     ("linked.said.video", "Video"),
     ("linked.said.voice", "Voice message"),
     // In place of a voice message's file name: "Sent you a voice message".

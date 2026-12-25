@@ -98,18 +98,22 @@ impl State {
             rusqlite::types::Value::Integer(at) => Some(*at),
             _ => None,
         });
-        let at = at.max().unwrap_or(0);
-        let mut quiet: Vec<(String, i64)> = Vec::new();
-        for (conversation, chat, until) in crate::service::plugins::chats::muted_chats(self) {
-            let person = self.store.person_with_conversation(&conversation).ok().flatten();
-            if let Some(secret) = person.and_then(|p| p.presence_secret) {
-                quiet.push((chat_key(&secret, &me, &chat), until));
-            }
-        }
+        // One more than the last mark: a device of the person's that does not know of muted folders tells a shorter list
+        // with that time, and it must not take this one's place. Always, for the host takes nothing older than it has,
+        // and a muted folder can be deleted without a mark.
+        let at = at.max().map_or(0, |at| at.saturating_add(1));
+        // The host takes so many: first what the person muted itself, then the chats of muted folders with the newest
+        // messages.
+        let mut chats = crate::service::plugins::chats::muted_chats(self);
+        chats.sort_by_key(|chat| std::cmp::Reverse((chat.own, chat.last)));
+        let keyed = chats.into_iter().filter_map(|chat| {
+            let secret = self.store.person_with_conversation(&chat.conversation).ok()??.presence_secret?;
+            Some((chat_key(&secret, &me, &chat.chat), chat.until))
+        });
+        let mut quiet: Vec<(String, i64)> = keyed.take(MAX).collect();
         // One key twice: the longer mute, and 0 is for good.
         quiet.sort_by_key(|(key, until)| (key.clone(), std::cmp::Reverse(if *until == 0 { i64::MAX } else { *until })));
         quiet.dedup_by(|a, b| a.0 == b.0);
-        quiet.truncate(MAX);
         let (keys, ends): (Vec<_>, Vec<_>) = quiet.into_iter().unzip();
         // `ends`: until when each is muted, or 0. The host wakes the phones again by itself then; an older one passes
         // over it. Always there: a list without it is an older device's, and the host keeps the ends it knew.
@@ -167,5 +171,5 @@ impl Mailbox {
 }
 
 fn digest(request: &Value) -> String {
-    hex::encode(Sha256::digest(format!("{}{}", request["at"], request["keys"])))
+    hex::encode(Sha256::digest(format!("{}{}{}", request["at"], request["keys"], request["ends"])))
 }

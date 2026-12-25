@@ -75,9 +75,13 @@ QStringList ChatWindow::State::Agent::matching(const QVariantMap &given) const {
 	const auto only = given[u"only"_q].toString();
 	const auto all = folders();
 	const auto wanted = given.contains(u"folder"_q) ? folderFor(all, given[u"folder"_q].toString()) : Folder();
+	const auto query = given[u"words"_q].toString();
+	const auto own = said(query);
 	auto result = order;
 	result.removeIf([&](const QString &ref) {
 		const auto &chat = *chats.constFind(ref);
+		// Blocked people are in no list of the app. The person can still speak of one by name, to unblock them.
+		if (chat.blocked && !(own && found(query, chat.title))) return true;
 		if (!wanted.id.isEmpty() && !wanted.chats.contains(ref)) return true;
 		if (only == u"unread") return !chat.unread && !chat.count;
 		if (only == u"pinned") return !s->kept.pins.contains(ref);
@@ -166,9 +170,10 @@ QJsonObject ChatWindow::State::Agent::listFolders() {
 	auto list = QJsonArray();
 	for (const auto &folder : all.items) {
 		auto here = QJsonArray();
-		for (const auto &ref : folder.chats) if (here.size() < 60 && chats.contains(ref)) here.append(refs.chat(ref));
+		for (const auto &ref : folder.chats) if (here.size() < 60 && chats.contains(ref) && !blocked(ref)) here.append(refs.chat(ref));
+		const auto count = std::ranges::count_if(folder.chats, [this](const QString &ref) { return !blocked(ref); });
 		auto row = QJsonObject{ { u"name"_q, folder.name }, { u"place"_q, all.inside(folder.parent).indexOf(folder.id) + 1 },
-			{ u"chats"_q, here }, { u"chat_count"_q, folder.chats.size() } };
+			{ u"chats"_q, here }, { u"chat_count"_q, qint64(count) } };
 		if (const auto outer = all.with(folder.parent)) row.insert(u"in"_q, outer->name);
 		if (!obj(s->folder(folder.id), "avatar").isEmpty()) row.insert(u"has_picture"_q, true);
 		list.append(row);
@@ -318,7 +323,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::search(Run run, QString q
 	result.insert(u"searched"_q, searched);
 	result.insert(u"searched_count"_q, count);
 	addGaps(result, looked);
-	const auto closed = std::ranges::count_if(order, [this](const QString &ref) { return !reads(ref); });
+	const auto closed = std::ranges::count_if(order, [this](const QString &ref) { return !blocked(ref) && !reads(ref); });
 	if (chat.isEmpty() && closed) result.insert(u"not_searched"_q, u"%1 chats you may not read. Use ask_access if the task needs them."_q.arg(closed));
 	co_return result;
 }

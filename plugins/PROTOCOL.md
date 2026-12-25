@@ -156,6 +156,27 @@ Helper capability `chat.folders.tabs`. Without it nothing below exists: don't se
   `"app-<name of the link>/<source>"`; without `/<source>` when two links of that app were there. A helper before this takes it for a
   folder that is gone: there the folder is at the top, and it writes nothing of its own unless the person moves the folder.
 
+### Muted folders
+
+Helper capability `chat.folders.mute`. Without it nothing below exists: offer nothing.
+
+- `set_folder_muted {folder_id, muted, until_ms?}`, answer `{}`; `until_ms` as for `set_muted`. Errors: `not_found` (`folder_id`),
+  `invalid_field` (`muted`, `until_ms`). No `revision`, and Undo of the folders leaves it alone.
+- A chat muted itself is quiet. Otherwise one the person set to always notify notifies. Otherwise it is quiet when it is in
+  a folder and every folder it is directly in is muted, itself or by a folder around it. Tabs are no folders here. A chat added
+  later is quiet too, and unmuting the folder brings back what was before.
+- Rows of `chat_folders`: `muted` (the folder itself), `muted_until_ms` (if that ends), `muted_in` (the outermost muted folder around
+  it). `folders_revision` rises when one is muted, unmuted, or its time is over, on any device.
+- Rows and snapshots of chats: `muted` says as before whether the chat is quiet now, for whichever reason, and `muted_until_ms`
+  until when (of two mutes the later end; absent: no end). New are `muted_itself`, `muted_itself_until_ms`, `folder_muted` (the ID of the
+  outermost muted folder when its folders mute it, also if it is muted itself or always notifies) and `always_notify`.
+- `set_muted` with `muted: true` ends "always notify". With `muted: false` the chat is not muted itself, and always notifies
+  if its folders are muted. With `"with_folder": true` besides, it does what its folders do. An app that ends a timed mute by itself
+  sends that, or the chat would always notify unasked.
+- Between the person's devices these are two more names beside the mutes: `lm/` + the first 40 hex digits of
+  SHA-256(`"folder\0" + folder ID`), and of SHA-256(`"always\0" + the chat's own name under lm/`); ends under `lu/`. Older helpers keep
+  them and pass them on, and go on notifying for the chats of a muted folder.
+
 ### Pictures
 
 - `set_folder_picture {folder_id, picture}` for a folder, `{app_id, picture}` for a linked app's tab. Answer `{}`.
@@ -217,7 +238,7 @@ any other client the view stays as it was. A linked chat's `conversation_id` is 
 | `send_message {conversation_id, text, client_token, attachments?, quote_item_id?}`, `send_files` | As today. The ordinary `> quote` form of `text` is understood; `quote_item_id` names the exact message. "@Name" in `text` mentions that member where the chat has the feature `mention`, otherwise it is only text; `mentions` says whom (below) |
 | `retry_item {item_id}`, `cancel_message {message_id}` | As today, offered in the item's `actions` |
 | `accept_offer`, `cancel_transfer {transfer_id}` | Get a photo or file, stop getting it |
-| `search_messages` | One chat with its ref, one app with `app_id`, or all chats. Hits have the ref as `conversation_id`, `app` and `timestamp_ms` |
+| `search_messages` | One chat with its ref, one app with `app_id`, or all chats. Hits have the ref as `conversation_id`, `app` and `timestamp_ms`. From library 70 on translations that the chat shows are searched too, and a file with words also by its name |
 | `delete_history {conversation_id}` | Deletes the chat here. A new message brings it back, without the old ones |
 
 **Mentions.** `mentions: [{id, name}]` in `send_message` is who the person chose: `id` from `conversation_members`, `name` as it stands after "@" in `text`. Each counts
@@ -598,13 +619,14 @@ Source → app, fields:
 
 | Field | On | Meaning |
 |---|---|---|
-| `features: [string]` | thread | What the person can do there: `photo`, `file`, `voice`, `quote`, `mention`, `react`, `recall`, `edit`, `read`. `can_reply` decides text. Absent: text only |
+| `features: [string]` | thread | What the person can do there: `photo`, `file`, `voice`, `quote`, `mention`, `react`, `recall`, `edit`, `read`, `sticker`. `can_reply` decides text. Absent: text only |
 | `picture` | thread | The chat's picture. Another picture has another id |
 | `member_count` | thread | |
 | `person {username?, phone?}` | thread | In a chat of two: the other person's. Same limits as for a member |
 | `sender_id` | event | The member who wrote it |
 | `media {id, name, size, kind, mime?, width?, height?, duration_ms?, preview?, has_preview?, caption?}` | event | `kind`: `photo`, `video`, `voice`, `file`. `preview` up to 12 KiB before base64, never on `history`: `has_preview: true` there. `caption: false` when `text` is only the `Photo` or file name that older apps need |
 | `media.sticker: true` | event | With `kind: photo`: a sticker or an animated picture. Apps that know it draw it without a bubble, small (about 160 dp), and play GIF or animated WebP; the others show it as a photo. The item has `sticker: true`, `media: "photo"`; its original (`file.path`, unchanged) is fetched by itself when it comes on screen up to 2 MB, else with Download as any photo. Clients keep it out of the photo gallery: it is not among the pictures one leafs through from a photo, nor in a chat's list of photos. The source gives `name` the ending of its format (`.gif`, `.webp`, `.png`, `.jpg`): `file.path` keeps it, and clients choose by it whether it moves. List, notification and spoken text say Sticker. `text` stays `Sticker` with `caption: false` |
+| `media.sticker: true` | reply | Only on a thread with `sticker` among its `features`. With `kind: photo`, and `text` is `Sticker`: one of the person's own stickers, a WebP, GIF, PNG or JPEG up to 2 MB, maybe moving. Send it as a sticker, in another format if the app needs one. Without the feature the same picture comes as a photo |
 | `card {kind, title, description?, site?, url?, open?, id?, preview?, has_preview?, resolve?, caption?}` | event | Something shared, see **Cards on the wire**. With a picture, `media` (a `photo`, never a sticker) stands beside it |
 | `coming {kind, state?, width?, height?, caption?}` | event without `media` and `card` | A picture that isn't here yet. `kind`: `photo`, `video` or `sticker`; `state`: `waiting` (default) or `failed`. `text` is the word with `caption: false`, or what the person wrote with it. An `update` with `media` ends it, one with neither keeps it, `coming: null` ends it without a picture |
 | `partial: true` | event | `text` is only the beginning. An `update` with the whole text and without `partial` completes it |

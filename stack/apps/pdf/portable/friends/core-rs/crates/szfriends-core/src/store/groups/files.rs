@@ -263,6 +263,7 @@ impl Media {
     /// What stands for it where only words are shown.
     pub fn label(&self) -> &str {
         match self.kind.as_str() {
+            "photo" if crate::store::stickers::sides(&self.name).is_some() => "Sticker",
             "photo" => "Photo",
             "video" => "Video",
             "voice" => "Voice message",
@@ -293,6 +294,24 @@ fn held(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<Option<(St
     }
     let sql = "SELECT media,signature FROM group_files WHERE gid=?1 AND sender=?2 AND mid=?3";
     Ok(c.query_row(sql, params![gid, sender, mid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+/// What a row says of a file: the person's own words with it or with its album, else what it is.
+pub(super) fn row_words(c: &Connection, gid: &str, sender: &Key, mid: &str, body: &str) -> Result<Option<String>> {
+    let Some((text, _)) = held(c, gid, sender, mid)? else { return Ok(None) };
+    let Ok(media) = Media::read(&text) else { return Ok(None) };
+    if body != media.words() {
+        return Ok(None);
+    }
+    let mut said = media.caption.clone();
+    if let (None, Some((id, _))) = (&said, &media.album) {
+        let sql = "SELECT f.media FROM group_files f JOIN group_history h USING(gid,sender,mid)
+            WHERE f.gid=?1 AND f.sender=?2 AND instr(f.media,?3)>0 AND h.body NOT IN('',char(0))";
+        let mut q = c.prepare(sql)?;
+        let all = q.query_map(params![gid, sender, id], |r| r.get::<_, String>(0))?;
+        said = all.flatten().find_map(|text| Media::read(&text).ok().filter(|m| m.album.as_ref().is_some_and(|a| &a.0 == id))?.caption);
+    }
+    let words = said.as_deref().and_then(crate::store::quotes::words_with_file).unwrap_or_else(|| media.label());
+    Ok(Some(words.to_owned()))
 }
 /// Keeps what file the post is, and shows it as one: the line for earlier apps stays only as what was signed. False: it
 /// was known, or the post is gone. An error: its author did not say so.

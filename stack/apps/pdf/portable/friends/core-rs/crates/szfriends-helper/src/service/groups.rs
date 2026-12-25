@@ -438,29 +438,27 @@ impl State {
 
     /// Muted on one of the person's devices, on all of them: told like a friend's chat ([`linked::MUTE`]).
     pub(super) fn mute_group(&mut self, gid: &str, req: &Value) -> Answer {
-        let (muted, until) = super::plugins::chats::mute_wish(req)?;
         let c = self.store.connection();
         let here = "SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1)";
         // No table: nobody made a group yet.
         if !c.query_row(here, [gid], |r| r.get(0)).unwrap_or(false) {
             return Err(IntentError::new("not_found"));
         }
-        linked::mute(c, &mute_name(gid), muted, until).map_err(error)?;
-        self.changed();
-        #[cfg(feature = "online")]
-        self.mutes_changed();
+        self.mute_chat(&format!("group:{gid}"), &mute_name(gid), req)?;
         Ok(json!({}))
     }
     pub(super) fn group_muted(&self, gid: &str) -> bool {
-        linked::is_muted(self.store.connection(), &mute_name(gid))
+        self.group_hush(gid).muted
     }
     pub(super) fn describe_mute(&self, group: &mut Value) {
         let gid = group["group_id"].as_str().unwrap_or("").to_owned();
-        group["muted"] = json!(self.group_muted(&gid));
-        group["muted_until_ms"] = json!(self.group_muted_until(&gid));
+        let hush = self.group_hush(&gid);
+        group["muted"] = json!(hush.muted);
+        group["muted_until_ms"] = json!(hush.until);
+        szfriends_core::presentation::folder_mute(group, hush.own, hush.own_until, &hush.folder, hush.always);
     }
-    pub(super) fn group_muted_until(&self, gid: &str) -> Option<i64> {
-        linked::muted_until(self.store.connection(), &mute_name(gid))
+    fn group_hush(&self, gid: &str) -> super::folders::mute::Hush {
+        self.hush(&format!("group:{gid}"), &mute_name(gid))
     }
     /// A chat muted until now is heard again.
     pub(super) fn end_mutes(&mut self) {
@@ -472,7 +470,7 @@ impl State {
         }
     }
     /// The muted groups with everybody whose device may bring their messages here, as `mailbox/quiet.rs` names them.
-    pub(super) fn muted_groups(&self) -> Vec<(String, String, i64)> {
+    pub(super) fn muted_groups(&self) -> Vec<super::plugins::chats::Muted> {
         let c = self.store.connection();
         let all = "SELECT gid,conv FROM group_members WHERE conv IS NOT NULL";
         let rows = c.prepare(all).and_then(|mut q| {
@@ -481,8 +479,12 @@ impl State {
         let mut muted = HashMap::new();
         let mut out = vec![];
         for (gid, conversation) in rows.unwrap_or_default() {
-            if *muted.entry(gid.clone()).or_insert_with(|| self.group_muted(&gid)) {
-                out.push((conversation, format!("group\0{gid}"), self.group_muted_until(&gid).unwrap_or(0)));
+            let hush = muted.entry(gid.clone()).or_insert_with(|| self.group_hush(&gid));
+            if hush.muted {
+                let (own, until) = (hush.own, hush.until.unwrap_or(0));
+                // Few, and first among those that only their folders make quiet.
+                let last = i64::MAX;
+                out.push(super::plugins::chats::Muted { conversation, chat: format!("group\0{gid}"), until, own, last });
             }
         }
         out

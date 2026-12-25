@@ -273,6 +273,8 @@ pub(super) const CORE: &[(&str, &str)] = &[
     ("list.subtitle.removed", "No longer friends"),
     // A friend's row before either of you has sent a message or a file.
     ("list.subtitle.no_messages", "No messages yet"),
+    // The other app may have many.
+    ("linked.row.no_messages", "No messages here yet"),
     // A request row's own buttons: icons only, so these are their tooltips and accessible names.
     ("list.action.accept", "Accept {title}’s request"),
     ("list.action.decline", "Decline {title}’s request"),

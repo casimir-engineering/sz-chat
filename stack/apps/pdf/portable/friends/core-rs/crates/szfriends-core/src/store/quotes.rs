@@ -14,6 +14,13 @@ pub fn own_words(text: &str) -> &str {
     split(text).map_or(text, |(_, body)| body)
 }
 
+/// The person's own words with a file, which may answer without any: then there is only the quote.
+pub fn words_with_file(text: &str) -> Option<&str> {
+    let own = own_words(text).trim();
+    let only_quote = split(text).is_none() && own.lines().all(|line| line.starts_with('>'));
+    (!only_quote).then_some(own)
+}
+
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS message_quotes(item_id TEXT PRIMARY KEY, quoted TEXT NOT NULL);
  CREATE TRIGGER IF NOT EXISTS message_quotes_gone AFTER DELETE ON messages
  BEGIN DELETE FROM message_quotes WHERE item_id=old.item_id; END;";

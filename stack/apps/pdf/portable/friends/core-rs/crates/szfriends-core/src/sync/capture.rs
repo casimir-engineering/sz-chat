@@ -205,7 +205,7 @@ impl SyncEngine {
             event.register = Some((key, fields.encode()));
             list.push(event);
         }
-        for (name, value) in [carried::FOLDERS, carried::CHANNELS]
+        for (name, value) in [carried::FOLDERS, carried::CHANNELS, carried::STICKERS]
             .into_iter()
             .flat_map(|prefix| carried::all(conn, prefix, false).unwrap_or_default())
         {

@@ -24,6 +24,9 @@ pub(in crate::service) struct Carry {
     seen: Option<u64>,
     looked: Option<Instant>,
     begun: bool,
+    pub(super) mutes: mute::Mutes,
+    /// The muted folders as the apps know them.
+    pub(super) muted: Vec<(String, Option<i64>)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -41,7 +44,7 @@ fn digest(parts: &[&[u8]]) -> String {
     hex::encode(&hash.finalize()[..16])
 }
 
-fn read_book(conn: &Connection) -> Result<Book> {
+pub(super) fn read_book(conn: &Connection) -> Result<Book> {
     let raw: Option<String> =
         conn.query_row("SELECT value FROM meta WHERE key=?1", [KEY], |r| r.get(0)).optional().map_err(internal)?;
     raw.map_or_else(|| Ok(Book::default()), |data| serde_json::from_str(&data).map_err(internal))
@@ -262,6 +265,7 @@ fn import(conn: &Connection, book: &mut Book, news: Vec<(String, Vec<u8>)>) -> R
     let mut told = false;
     for (gone, kept) in joined.iter().filter(|(gone, kept)| gone != kept) {
         told |= tree::joined(conn, gone, kept)?;
+        told |= mute::joined(conn, gone, kept)?;
     }
     let order = carried::all(conn, FOLDERS, false).map_err(internal)?.into_iter().find(|(name, _)| name == ORDER);
     let order: Vec<String> = order.and_then(|(_, v)| serde_json::from_slice(&v).ok()).unwrap_or_default();
@@ -310,6 +314,7 @@ pub(in crate::service) fn pass(state: &mut State) {
         }
         Err(_) => crate::log!("folders: what another device changed could not be taken"),
     }
+    mute::news(state);
     state.carry.seen = Some(state.store.version());
 }
 

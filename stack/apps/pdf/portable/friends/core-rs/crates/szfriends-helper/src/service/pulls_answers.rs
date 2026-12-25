@@ -72,7 +72,7 @@ impl State {
                         self.reconsider_pulls();
                         return true;
                     }
-                    self.pull_gives_up();
+                    self.pull_gives_up(answer == PullAnswer::Gone);
                     return true;
                 }
                 if via == Via::Again && answer == PullAnswer::Gone {
@@ -264,7 +264,7 @@ impl State {
             shares.join(", "),
             megabytes / seconds
         );
-        match current.copy.finish() {
+        let kept = match current.copy.finish() {
             Some(path) => {
                 let adopted = match &current.origin {
                     Origin::Again(file) => self.devices.engine.adopt_again_file(&self.store, file, &path).is_ok(),
@@ -273,8 +273,16 @@ impl State {
                 if !adopted {
                     crate::log!("a file pulled from its holders could not be kept");
                 }
+                adopted
             }
-            None => crate::log!("a file pulled from its holders did not check"),
+            None => {
+                crate::log!("a file pulled from its holders did not check");
+                false
+            }
+        };
+        if !kept {
+            // Else it would be copied again at once, for as long as the disk is full.
+            self.pull_later(&transfer, true);
         }
         // A copy of the same file by one holder (a session without fast transfers) has nothing left to do.
         for requester in self.again.requesters.values_mut() {
@@ -311,10 +319,18 @@ impl State {
         self.drive_pull();
     }
 
+    /// Tries this one again after a while. A sticker, which nobody pressed Get for, waits longer when trying again soon
+    /// is no use (`lasting`): it cannot be kept here, or the other device does not have it.
+    fn pull_later(&mut self, transfer: &str, lasting: bool) {
+        let sticker = lasting && szfriends_core::store::stickers::get(self.store.connection(), transfer).is_some();
+        let wait = if sticker { STICKER_LATER } else { NOT_NOW };
+        self.pulls.not_before.insert(transfer.to_owned(), std::time::Instant::now() + wait);
+    }
+
     /// Nobody left to ask: what arrived waits in its map, and the file is tried again later.
-    pub(super) fn pull_gives_up(&mut self) {
+    pub(super) fn pull_gives_up(&mut self, gone: bool) {
         if let Some(current) = self.pulls.current.take() {
-            self.pulls.not_before.insert(current.transfer_id.clone(), std::time::Instant::now() + NOT_NOW);
+            self.pull_later(&current.transfer_id, gone);
             current.copy.pause();
         }
         self.changed();
@@ -343,7 +359,7 @@ impl State {
                 "pull {}: nothing from its holders after {STALL_ROUNDS} asks, {here:.1} MB here; steps aside",
                 &transfer[..transfer.len().min(8)]
             );
-            self.pulls.not_before.insert(transfer, std::time::Instant::now() + NOT_NOW);
+            self.pull_later(&transfer, false);
             self.stop_pull();
             return;
         }

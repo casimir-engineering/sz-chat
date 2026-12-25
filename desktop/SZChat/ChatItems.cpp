@@ -144,7 +144,7 @@ void Elided::paintEvent(QPaintEvent *) {
 	painter.setPen(ink);
 	const auto icons = routesWidth(_routes);
 	const auto reserved = icons ? icons + st::unit : 0;
-	const auto content = fontMetrics().elidedText(text().simplified(), Qt::ElideRight, qMax(0, width()-reserved));
+	const auto content = fontMetrics().elidedText(legible(text().simplified()), Qt::ElideRight, qMax(0, width()-reserved));
 	const auto box = _leading ? rect().adjusted(reserved,0,0,0) : rect().adjusted(0,0,-reserved,0);
 	painter.drawText(box, alignment(), content);
 	_painted = painter.boundingRect(box, alignment(), content);
@@ -301,7 +301,7 @@ protected:
 				int size, int limit, bool bold = false) {
 			p.setFont(ChatUi::font(size, bold));
 			p.setPen(ink);
-			const auto shown = p.fontMetrics().elidedText(value.simplified(), Qt::ElideRight, limit);
+			const auto shown = p.fontMetrics().elidedText(legible(value.simplified()), Qt::ElideRight, limit);
 			const auto box = QRect(x, y, limit, st::margin);
 			p.drawText(box, Qt::AlignVCenter, shown);
 			if (value != _row.time) _written += p.boundingRect(box, Qt::AlignVCenter, shown).adjusted(-1, 0, 2, 0);
@@ -324,7 +324,7 @@ protected:
 		auto room = right - time - start;
 		if (_row.muted) {
 			room -= st::icon;
-			const auto wide = std::min(room, QFontMetrics(ChatUi::font(st::text, true)).horizontalAdvance(_row.title.simplified()));
+			const auto wide = std::min(room, QFontMetrics(ChatUi::font(st::text, true)).horizontalAdvance(legible(_row.title.simplified())));
 			TelegramUi::icon(u"mute"_q, muted).paint(&p, QRect(start + wide + st::unit, st::rowName + 2, st::title, st::title));
 		}
 		text(_row.title, fg, start, st::rowName,

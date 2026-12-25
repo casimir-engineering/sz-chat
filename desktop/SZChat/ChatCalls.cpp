@@ -223,7 +223,7 @@ void ChatWindow::State::updateCalls(const QJsonObject &state) {
 			const auto caller = str(state, "host_name");
 			incomingAlert({
 				{ "kind", "call" }, { "key", "call:" + key }, { "call", key },
-				{ "thread", target }, { "title", name },
+				{ "thread", target }, { "title", legible(name) },
 				{ "body", groupCall ? (caller.isEmpty() ? tr("Incoming group call") : tr("%1 is calling the group").arg(caller))
 					: tr("Incoming voice call") },
 			});

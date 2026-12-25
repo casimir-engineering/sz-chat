@@ -83,6 +83,13 @@ impl Strings {
         if code == "not_found" && field == Some("payload") {
             return Some(self.text("error.not_found.link"));
         }
+        if code == "limit" {
+            return match field {
+                Some("stickers") => Some(self.text("error.limit.stickers")),
+                Some("sticker_space") => Some(self.text("error.limit.sticker_space")),
+                _ => Some(self.text("error.internal")),
+            };
+        }
         if code == "rate_limited" {
             let key = if has("seconds") { "error.rate_limited.seconds" } else { "error.rate_limited" };
             return Some(self.text_with(key, &borrowed));

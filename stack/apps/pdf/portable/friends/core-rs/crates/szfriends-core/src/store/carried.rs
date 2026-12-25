@@ -10,9 +10,11 @@ use super::Result;
 pub const FOLDERS: &str = "fo/";
 /// One feedback channel each.
 pub const CHANNELS: &str = "fc/";
+/// The person's stickers (`stickers.rs`).
+pub const STICKERS: &str = "sk/";
 
 pub(crate) fn is_name(name: &str) -> bool {
-    name.starts_with(FOLDERS) || name.starts_with(CHANNELS)
+    [FOLDERS, CHANNELS, STICKERS].iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// Once per start. A device that was too old for these takes what its siblings told it before.

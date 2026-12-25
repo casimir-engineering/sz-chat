@@ -92,8 +92,10 @@ impl State {
         if !(person.relation == Relation::Friend && self.nearby.not_reached.contains(&person.conversation_id)) {
             facts.online_reach = szfriends_core::presentation::OnlineReach::Untried;
         }
-        facts.muted = super::plugins::chats::person_muted(self, person);
-        facts.muted_until = super::plugins::chats::person_muted_until(self, person);
+        let hush = super::plugins::chats::person_hush(self, person);
+        (facts.muted, facts.muted_until) = (hush.muted, hush.until);
+        (facts.muted_itself, facts.muted_itself_until) = (hush.own, hush.own_until);
+        (facts.folder_muted, facts.always_notify) = (hush.folder, hush.always);
         facts.presence = self.presence_facts(person);
         facts.changes = person.relation == Relation::Friend
             && person.identity_key.is_some_and(|root| changes::taken_by(conn, &root));

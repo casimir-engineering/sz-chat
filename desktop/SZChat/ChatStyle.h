@@ -39,6 +39,8 @@ bool flag(const QJsonObject &data, const char *key);
 QString route(const QJsonObject &data);
 QString timeLabel(const QJsonObject &item);
 QString token();
+// A name as it is drawn: without the signs this computer has no picture for. Never for what is kept, sent or looked up.
+QString legible(const QString &text);
 // The mark of a folder at the lower right of its picture. It stands out of the picture a little.
 void drawFolderMark(QPainter &p, QRectF picture, bool dark);
 void drawApp(QPainter &p, QRectF box, const QString &source, const QString &name);
