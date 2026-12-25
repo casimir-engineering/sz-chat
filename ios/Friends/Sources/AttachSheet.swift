@@ -29,6 +29,9 @@ struct AttachSheet: View {
     let note: String
     /// How many more photos and videos fit into the message.
     let room: Int
+    var videos = true
+    /// Said in place of the photos when there is no room.
+    var full: StaticString = "One message can have up to 20 photos and videos. Send these first."
     let choose: (Attaching.Way) -> Void
     @StateObject private var library = LatestPhotos()
     @ObservedObject private var phone = DirectCalls.shared
@@ -53,8 +56,8 @@ struct AttachSheet: View {
         .presentationDragIndicator(.visible)
         .screenMark("Attach")
         .overlay { if phase != .active && !library.asking { Color(uiColor:.systemBackground).ignoresSafeArea() } }
-        .onAppear { library.look(videos:features.file) }
-        .onChange(of:phase) { _,now in if now == .active { library.look(videos:features.file) } }
+        .onAppear { library.look(videos:features.file && videos) }
+        .onChange(of:phase) { _,now in if now == .active { library.look(videos:features.file && videos) } }
         .onChange(of:library.shots) { _,shots in
             let there = Set(shots.map(\.localIdentifier))
             picked.removeAll { !there.contains($0.localIdentifier) }
@@ -69,14 +72,14 @@ struct AttachSheet: View {
 
     @ViewBuilder private var photos: some View {
         if room <= 0 {
-            hint("One message can have up to 20 photos and videos. Send these first.")
+            hint(full)
         } else if library.access == .none, !library.askable {
             hint("To see your latest photos here, allow photos for SZ Chat in Settings.") {
                 Button(words:"Open Settings",action:settings)
             }
         } else if library.access == .none {
             hint("See your latest photos here when you allow SZ Chat to show them.") {
-                Button(words:"Show my photos") { library.ask(videos:features.file) }
+                Button(words:"Show my photos") { library.ask(videos:features.file && videos) }
             }
         } else {
             ScrollView {

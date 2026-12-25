@@ -18,17 +18,26 @@ final class AssistantSession: ObservableObject {
     @Published var draft = ""
     /// The pictures that go with it.
     @Published var pictures = [PastedPicture]()
+    /// The files that go with it.
+    @Published var files = [Attachment]()
+    /// What is being read for it. Another conversation has none of these.
+    @Published var reading = Set<UUID>()
+    /// The files of what was sent, by turn, until the app closes.
+    @Published private(set) var held = [UUID: [Attachment]]()
+    /// The turns whose pictures don't go along any more.
+    @Published private(set) var away = Set<UUID>()
     /// The pictures of what was sent, by turn, until the app closes.
     @Published private(set) var sent = [UUID: [SentPicture]]()
     /// Those of the message that is worked on. They go back into the field with it.
     private var asked = [PastedPicture]()
+    private var askedFiles = [Attachment]()
     /// What can be read for the next message only, and then for the one that is worked on. Never saved.
     @Published var once = AssistantContext()
     @Published var using = AssistantContext()
     /// `using` is all chats but those of linked apps.
     @Published var apart = false
     /// What was being written to an agent when its conversation closed.
-    private var unsent = [String: (text: String, pictures: [PastedPicture])]()
+    private var unsent = [String: (text: String, pictures: [PastedPicture], files: [Attachment])]()
     /// The agent whose conversation was read from this device.
     private var restored: String?
     @Published private(set) var busy = false
@@ -71,12 +80,15 @@ final class AssistantSession: ObservableObject {
     func settled() { if !busy { problem = nil; refusedKey = false } }
 
     @discardableResult private func takeBack() -> Bool {
-        guard draft.isEmpty, pictures.isEmpty, let last = turns.last, last.outgoing, !lines.contains(where:{ $0.after == last.id }) else { drop(); return false }
+        guard draft.isEmpty, pictures.isEmpty, files.isEmpty, reading.isEmpty, let last = turns.last, last.outgoing, !lines.contains(where:{ $0.after == last.id }) else { drop(); return false }
         turns.removeLast()
         sent[last.id] = nil
+        held[last.id] = nil
         draft = last.text
         pictures = asked
+        files = askedFiles
         asked = []
+        askedFiles = []
         store()
         return true
     }
@@ -85,12 +97,13 @@ final class AssistantSession: ObservableObject {
     private func drop() {
         asked.forEach { $0.remove() }
         asked = []
+        askedFiles = []
     }
 
     private func close() {
         halt()
         drop()
-        if let agent = active?.id, !draft.isEmpty || !pictures.isEmpty { unsent[agent] = (draft,pictures) }
+        if let agent = active?.id, !draft.isEmpty || !pictures.isEmpty || !files.isEmpty { unsent[agent] = (draft,pictures,files) }
         once = AssistantContext()
         epoch = UUID()
         turns.removeAll()
@@ -98,6 +111,8 @@ final class AssistantSession: ObservableObject {
         refs = ChatRefs()
         draft = ""
         pictures = []
+        files = []
+        reading = []
         page = nil
         restored = nil
     }
@@ -108,7 +123,8 @@ final class AssistantSession: ObservableObject {
         draft = ""
         pictures.forEach { $0.remove() }
         pictures = []
-        turns.forEach { sent[$0.id] = nil }
+        files = []
+        turns.forEach { sent[$0.id] = nil; held[$0.id] = nil; away.remove($0.id) }
         close()
         try? FileManager.default.removeItem(at:vault.conversation(agent))
         restored = agent
@@ -121,6 +137,7 @@ final class AssistantSession: ObservableObject {
         let waiting = unsent.removeValue(forKey:agent)
         if draft.isEmpty { draft = waiting?.text ?? "" }
         if pictures.isEmpty { pictures = waiting?.pictures ?? [] }
+        if files.isEmpty { files = waiting?.files ?? [] }
         // What waited when the app ended is gone like the words with it.
         if pictures.isEmpty && asked.isEmpty { PastedPicture.forget(AssistantPictures.place(agent),account:core.folderAccount) }
         guard let saved = try? vault.talk(agent) else { return }
@@ -153,22 +170,26 @@ final class AssistantSession: ObservableObject {
 
     /// Works on what the person asks for until it is done. It goes on while they look at something else in the app.
     @MainActor func ask(_ prompt: String, core: Friends) {
-        guard !busy, !saving, let agent = active, let whole = ToolBox.shared else { return }
+        guard !busy, !saving, reading.isEmpty, let agent = active, let whole = ToolBox.shared else { return }
         halt()
         restore(core:core)
         let token = revision
         let rights = AgentRights(core,agent.id)
         let box = whole.without(rights.off), given = rights.can(.read) ? once : AssistantContext()
-        let files = pictures
+        let shots = pictures, chosen = files, papers = Attachment.fitting(files)
         let attached = chats(core).map(\.id).filter { given.includes($0,core.folderBook?.folders ?? []) }
-        let turn = AssistantTurn(outgoing:true,text:prompt,more:attached.isEmpty ? nil : given.all ? "(For this request only, the person lets you read all chats.)" : "(Attached chats: " + attached.prefix(200).map(refs.chat).joined(separator:", ") + ")",pictures:files.isEmpty ? nil : files.count)
-        if !files.isEmpty { refs.personal = true }
-        if !files.isEmpty { sent[turn.id] = files.map { SentPicture(small:$0.small) } }
+        let turn = AssistantTurn(outgoing:true,text:prompt,more:attached.isEmpty ? nil : given.all ? "(For this request only, the person lets you read all chats.)" : "(Attached chats: " + attached.prefix(200).map(refs.chat).joined(separator:", ") + ")",pictures:shots.isEmpty ? nil : shots.count,files:papers.isEmpty ? nil : papers.map(\.saved))
+        // What stands in a picture or a file can be private, and it was written by anyone.
+        if !shots.isEmpty || !papers.isEmpty { refs.personal = true; refs.foreign = true }
+        if !shots.isEmpty { sent[turn.id] = shots.map { SentPicture(small:$0.small) } }
+        if !papers.isEmpty { held[turn.id] = papers }
         add(turn)
         busy = true
         draft = ""
         pictures = []
-        asked = files
+        files = []
+        asked = shots
+        askedFiles = chosen
         once = AssistantContext()
         using = given
         let place = turns.last?.id
@@ -178,10 +199,10 @@ final class AssistantSession: ObservableObject {
             let time = UIApplication.shared.beginBackgroundTask(withName:"Assistant")
             defer { UIApplication.shared.endBackgroundTask(time) }
             do {
-                if let place, !files.isEmpty {
+                if let place, !shots.isEmpty {
                     if await RouterModels.shared.sees(agent.model) == false { throw ModelFailure(text:AssistantPictures.blind) }
-                    guard let bytes = await AssistantPictures.ready(files.map(\.url)) else {
-                        throw ModelFailure(text:files.count == 1 ? "Couldn’t read this picture. Remove it and try another one." : "Couldn’t read one of these pictures. Remove it and try another one.")
+                    guard let bytes = await AssistantPictures.ready(shots.map(\.url)) else {
+                        throw ModelFailure(text:shots.count == 1 ? "Couldn’t read this picture. Remove it and try another one." : "Couldn’t read one of these pictures. Remove it and try another one.")
                     }
                     guard revision == token else { return }
                     look(place,bytes)
@@ -203,18 +224,34 @@ final class AssistantSession: ObservableObject {
                 }
                 guard revision == token else { return }
                 self.task = task
-                let answer = try await task.run(agent.model,history(agent.model,rights)) { body in
+                let going = await history(agent.model,rights)
+                guard revision == token else { return }
+                let answer = try await task.run(agent.model,going.messages) { body in
+                    var body = body
+                    // Only a model that reads PDFs itself gets one. OpenRouter would otherwise give it to other companies, one of which costs extra.
+                    if !going.pdfs.isEmpty { body["plugins"] = [["id":"file-parser","pdf":["engine":"native"]] as JSON] }
                     let key = self.key
                     // The pictures hold no words to look through.
                     let plain = body.merging(["messages":AssistantPictures.words(body.rows("messages"))]) { _,new in new }
                     guard let sent = try? JSONSerialization.data(withJSONObject:plain), let text = String(data:sent,encoding:.utf8) else { throw ModelFailure.improper }
                     if text.contains("sk-or-v1-") || !key.isEmpty && text.contains(key) {
-                        throw ModelFailure(text:"A chat or folder that would go along contains an OpenRouter key. Remove the key there, or clear this chat.")
+                        throw ModelFailure(text:"A chat, folder, file or page that would go along contains an OpenRouter key. Remove the key there, or clear this chat.")
                     }
-                    return try await AssistantNetwork.step(body,key:key)
+                    do { return try await AssistantNetwork.step(body,key:key) }
+                    catch let failure as AssistantNetwork.Failure {
+                        switch failure {
+                        case .malformed, .tooLarge:
+                            guard !going.pdfs.isEmpty else { throw failure }
+                            // The next try goes without them, unless the person chooses another model.
+                            going.pdfs.forEach { $0.refused = agent.model }
+                            throw ModelFailure(text:"OpenRouter refused the message with your PDF. If you send it again, only the name of the PDF goes along. Another model may take it.")
+                        default: throw failure
+                        }
+                    }
                 }
                 guard revision == token else { return }
                 drop()
+                forget(going.left)
                 add(AssistantTurn(outgoing:false,text:refs.shown(answer,hands.title),told:answer,apart:rights.can(.read) ? nil : true))
                 halt()
                 if shown {
@@ -233,37 +270,44 @@ final class AssistantSession: ObservableObject {
         }
     }
 
+    /// The files of a message, of which only the names are left after a restart.
+    func attached(_ turn: AssistantTurn) -> [Attachment] { held[turn.id] ?? (turn.files ?? []).map(Attachment.init) }
+
     /// As much of the conversation as the model takes in.
-    @MainActor private func history(_ model: String, _ rights: AgentRights) async -> [JSON] {
+    @MainActor private func history(_ model: String, _ rights: AgentRights) async -> Going {
         // Older answers can hold what the agent may not read any more.
-        let turns = rights.can(.read) ? turns : turns.filter { $0.outgoing || $0.apart == true }
-        let tools = 40_000, small = 72_000, all = turns.reduce(0) { $0 + $1.size }
+        let all = (rights.can(.read) ? turns : turns.filter { $0.outgoing || $0.apart == true }).map {
+            GoingTurn(turn:$0,pictures:(sent[$0.id] ?? []).compactMap(\.bytes),files:attached($0),away:away.contains($0.id))
+        }
+        if all.contains(where:{ !$0.pictures.isEmpty || !$0.files.isEmpty }) { return await all.sent(RouterModels.shared.takes(model)) }
+        let small = 72_000
         var most = small
-        if tools + all > small {
+        if FileLimits.tools + all.reduce(0, { $0 + $1.size }) > small {
             await RouterModels.shared.load()
             // A token is three bytes or more. Without knowing the model, stay below what nearly all can take in.
             if let context = RouterModels.known(model)?.context { most = min((context - 12_000) * 3,400_000) }
         }
-        // Another model may have been chosen since.
-        let blind = sent.values.contains { $0.contains { $0.bytes != nil } } ? await RouterModels.shared.sees(model) == false : false
-        let seen = blind ? [:] : sent.compactMapValues { all -> [Data]? in
-            let bytes = all.compactMap(\.bytes)
-            return bytes.isEmpty ? nil : bytes
-        }
-        let found = AssistantTurn.recent(turns,bytes:max(most - tools,20_000),sent:seen)
-        return found.isEmpty ? AssistantTurn.recent(turns.suffix(1),bytes:.max,sent:seen) : found
+        let found = all.newest(max(most - FileLimits.tools,20_000))
+        return Going(messages:(found.isEmpty ? all.suffix(1) : found).map { $0.turn.message([]) })
     }
 
-    /// The model looks again at the pictures of the newest two messages that have some. Older ones stay on the screen only.
+    /// The pictures as the model gets them.
     private func look(_ turn: UUID, _ bytes: [Data]) {
         for (place,one) in bytes.enumerated() where sent[turn]?.indices.contains(place) == true { sent[turn]?[place].bytes = one }
-        let newest = Set(turns.map(\.id).filter { sent[$0] != nil }.suffix(2))
-        for id in sent.keys where !newest.contains(id) { sent[id] = sent[id]?.map { SentPicture(small:$0.small) } }
+    }
+
+    /// What there was no room for stays on the screen only, and that stands at it.
+    private func forget(_ left: [GoingTurn]) {
+        for one in left {
+            if one.away { away.insert(one.turn.id); sent[one.turn.id] = sent[one.turn.id]?.map { SentPicture(small:$0.small) } }
+            if !one.files.isEmpty { held[one.turn.id] = one.files }
+        }
     }
 
     /// A picture that was pasted. Nil: it can't be opened.
     @MainActor func paste(_ media: PendingMedia?, core: Friends) {
         guard let agent = active else { return }
+        guard pictures.count + files.count < FileLimits.most else { problem = "A message can have up to \(FileLimits.most) files. Send these first."; return }
         guard pictures.count < AssistantPictures.most else { problem = "Add up to \(AssistantPictures.most) pictures to one message."; return }
         guard let picture = media.flatMap({ PastedPicture.keep($0,for:AssistantPictures.place(agent.id),account:core.folderAccount) }) else {
             problem = "This picture couldn’t be opened. Try another one."
@@ -287,6 +331,8 @@ extension AssistantSession {
     func disconnect() {
         close()
         sent.removeAll()
+        held.removeAll()
+        away.removeAll()
         agents.removeAll()
         active = nil
         saving = false

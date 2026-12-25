@@ -21,14 +21,15 @@ private final class RouterDelegate: NSObject, URLSessionTaskDelegate, @unchecked
 
 enum AssistantNetwork {
     enum Failure: Error {
-        case invalidKey, forbidden, credit, busy(Int?), refused, invalidReply, offline
+        case invalidKey, forbidden, credit, busy(Int?), refused, malformed, tooLarge, invalidReply, offline
 
         var text: String {
             switch self {
             case .invalidKey: return "OpenRouter doesn’t accept your key."
             case .credit: return "Your OpenRouter credit is used up."
             case .busy: return "OpenRouter is busy. Try again in a moment."
-            case .refused, .forbidden: return "OpenRouter couldn’t run this model with the required privacy settings. Choose another model."
+            case .refused, .malformed, .forbidden: return "OpenRouter couldn’t run this model with the required privacy settings. Choose another model."
+            case .tooLarge: return "This message is too large. Remove a file or a picture."
             case .invalidReply: return "The reply was incomplete or invalid. Nothing changed."
             case .offline: return "Couldn’t reach OpenRouter. Check your connection."
             }
@@ -46,7 +47,8 @@ enum AssistantNetwork {
               task ? !body.rows("tools").isEmpty : body.object("response_format").text("type") == "json_schema", body["stream"] as? Bool == false,
               !body.rows("messages").isEmpty, !body.text("model").isEmpty,
               let encoded = try? JSONSerialization.data(withJSONObject:body,options:.withoutEscapingSlashes),
-              encoded.count <= (task || pictures ? 24_000_000 : 262_144) else { throw Failure.refused }
+              task || pictures || encoded.count <= 262_144 else { throw Failure.refused }
+        guard encoded.count <= 48_000_000 else { throw Failure.tooLarge }
         var request = URLRequest(url:URL(string:"https://openrouter.ai/api/v1/chat/completions")!,
                                  cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:task || pictures ? 180 : 60)
         request.httpMethod = "POST"
@@ -98,9 +100,11 @@ enum AssistantNetwork {
     private static func fetch(_ request: URLRequest, seconds: TimeInterval = 90) async throws -> Data {
         let (http,data) = try await answer(request,largest:1048576,seconds:seconds)
         switch http.statusCode {
+        case 400: throw Failure.malformed
         case 401: throw Failure.invalidKey
         case 402: throw Failure.credit
         case 403: throw Failure.forbidden
+        case 413: throw Failure.tooLarge
         case 429: throw Failure.busy(http.value(forHTTPHeaderField:"Retry-After").flatMap(Int.init))
         case 500...599: throw Failure.busy(nil)
         default: break

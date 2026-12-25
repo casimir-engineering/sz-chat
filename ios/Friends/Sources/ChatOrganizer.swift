@@ -122,24 +122,19 @@ struct AssistantTurn: Identifiable, Codable {
     var told: String?
     /// How many pictures went with it. They aren't saved.
     var pictures: Int?
+    /// The files that went with it. What was in them isn't saved.
+    var files: [SavedFile]?
     /// An answer from while the agent couldn't read chats.
     var apart: Bool?
-    private func message(_ seen: [Data]) -> JSON {
+    /// `seen`: its pictures that go along. `files`: what goes along of its files.
+    func message(_ seen: [Data], _ files: [JSON] = []) -> JSON {
         var parts = [told ?? text,more ?? ""]
         if let pictures, seen.isEmpty { parts.append("(\(AssistantPictures.count(pictures)) sent with this message can’t be seen any more.)") }
         let words = parts.filter { !$0.isEmpty }.joined(separator:"\n\n")
-        return ["role":outgoing ? "user" : "assistant","content":seen.isEmpty ? words : AssistantPictures.content(words,seen)]
+        return ["role":outgoing ? "user" : "assistant","content":seen.isEmpty && files.isEmpty ? words : AssistantPictures.content(words,seen) + files]
     }
-    /// A picture counts about as much as the model reads for it.
-    var size: Int { message([]).text("content").utf8.count + 40 + (pictures ?? 0) * 6000 }
-
-    /// The newest of a conversation that fit, starting with a question.
-    /// `sent`: the pictures that go along again.
-    static func recent(_ turns: [AssistantTurn], bytes: Int, sent: [UUID: [Data]] = [:]) -> [JSON] {
-        var left = bytes
-        let fit = turns.reversed().prefix { left -= $0.size; return left >= 0 }.reversed()
-        return fit.drop { !$0.outgoing }.map { $0.message(sent[$0.id] ?? []) }
-    }
+    /// Without its pictures and files.
+    var size: Int { message([]).text("content").utf8.count + 40 }
 }
 
 /// What agents changed before each change got an Undo of its own.

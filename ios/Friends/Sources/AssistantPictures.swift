@@ -3,7 +3,7 @@ import SwiftUI
 /// A picture that was sent to the Assistant. It is never saved.
 struct SentPicture {
     let small: UIImage
-    /// As the model gets it. Kept for the newest messages only.
+    /// As the model gets it, while it goes along.
     var bytes: Data?
 }
 
@@ -45,6 +45,8 @@ struct SentPictures: View {
     let pictures: [SentPicture]
     /// How many there were.
     let count: Int
+    /// They don't go along any more.
+    var away = false
 
     var body: some View {
         Group {
@@ -53,6 +55,10 @@ struct SentPictures: View {
                     .padding(.horizontal,10).padding(.vertical,5).background(.regularMaterial,in:RoundedRectangle(cornerRadius:8))
             } else {
                 VStack(alignment:.trailing,spacing:3) {
+                    if away {
+                        Text(pictures.count == 1 ? "Add it again to ask about it." : "Add them again to ask about them.").font(.footnote).foregroundStyle(.secondary)
+                            .padding(.horizontal,10).padding(.vertical,5).background(.regularMaterial,in:RoundedRectangle(cornerRadius:8))
+                    }
                     ForEach(Array(stride(from:0,to:pictures.count,by:3)),id:\.self) { first in
                         HStack(spacing:3) {
                             ForEach(first..<min(first + 3,pictures.count),id:\.self) { place in

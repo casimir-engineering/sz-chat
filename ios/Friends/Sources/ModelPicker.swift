@@ -10,6 +10,8 @@ struct RouterModel: Identifiable, Equatable {
     var context: Int?
     /// It can look at pictures.
     var sees = false
+    /// It reads PDFs itself.
+    var reads = false
     /// About how many dollars it costs to choose one of a dozen pictures. Nil if it can’t see them or has no price.
     var look: Decimal?
     private var month: String {
@@ -42,11 +44,11 @@ struct RouterModel: Identifiable, Equatable {
             let id = row.text("id")
             guard seen.insert(id).inserted else { return nil }
             let parts = split(row.text("name"))
-            let sees = (row.object("architecture")["input_modalities"] as? [String] ?? []).contains("image")
+            let takes = row.object("architecture")["input_modalities"] as? [String] ?? [], sees = takes.contains("image")
             return RouterModel(id:id,name:parts.name,maker:parts.maker.isEmpty ? makers[family(id)] ?? "" : parts.maker,
                                price:price(row),created:(row["created"] as? NSNumber)?.intValue ?? 0,
                                context:(row["context_length"] as? NSNumber)?.intValue,
-                               sees:sees,look:sees ? look(row.object("pricing")) : nil)
+                               sees:sees,reads:takes.contains("file"),look:sees ? look(row.object("pricing")) : nil)
         }.sorted {
             if $0.created != $1.created { return $0.created > $1.created }
             let order = $0.maker.localizedStandardCompare($1.maker)

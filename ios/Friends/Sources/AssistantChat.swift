@@ -20,6 +20,9 @@ struct AssistantChat: View {
     @State private var nextKey = ""
     @State private var opened = false
     @State private var looking: PreviewStart?
+    @State private var attaching = false
+    /// What the agent's model can take. Nil while that isn't known.
+    @State private var takes: ModelTakes?
     @FocusState private var focused: Bool
 
     private let selected: Set<String>
@@ -73,11 +76,17 @@ struct AssistantChat: View {
                 if let profile = session.active { ContextPicker(session:session,profile:profile,lasting:next.lasting,core:core) }
             }
             .fullScreenCover(item:$looking) { start in
-                SendPreview(start:start,pictures:$session.pictures,words:$session.draft,title:session.active?.name ?? "Assistant",ready:idle && !empty) {
+                SendPreview(start:start,pictures:$session.pictures,words:$session.draft,title:session.active?.name ?? "Assistant",ready:idle && !empty && !waits) {
                     guard looking != nil else { return }
                     looking = nil
                     Task { await ScreenCover.settled(); send() }
                 }.modifier(FeedbackCover())
+            }
+            .modifier(AssistantAttaching(session:session,open:$attaching))
+            .task(id:"\(session.model) \(hasFiles)") {
+                guard hasFiles else { return }
+                let model = session.model, found = await RouterModels.shared.takes(model)
+                if model == session.model { takes = found }
             }
             .navigationDestination(item:$session.page) { AgentPageView(page:$0) }
             .alert("Clear this chat?",isPresented:$clearing) {
@@ -122,8 +131,9 @@ struct AssistantChat: View {
                 VStack(spacing:7) {
                     if session.turns.isEmpty { welcome }
                     ForEach(session.turns) { turn in
-                        if let count = turn.pictures { SentPictures(pictures:session.sent[turn.id] ?? [],count:count) }
-                        if turn.pictures == nil || !turn.text.isEmpty {
+                        if let count = turn.pictures { SentPictures(pictures:session.sent[turn.id] ?? [],count:count,away:session.away.contains(turn.id)) }
+                        if turn.files != nil { SentFiles(files:session.attached(turn),takes:known) }
+                        if turn.pictures == nil && turn.files == nil || !turn.text.isEmpty {
                             MessageBubble(item:["kind":"message", "direction":turn.outgoing ? "out":"in",
                                                 "text":turn.text, "time_label":turn.time.formatted(date:.omitted,time:.shortened)])
                         }
@@ -156,14 +166,14 @@ struct AssistantChat: View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:"Tell me what to do in SZ Chat: " + tasks + ". I ask you before anything reaches other people or can’t be undone.")
             if !told {
-                Words("What you write and the pictures you add here go to OpenRouter and the company that runs the model, together with this conversation, the names of your folders and the chats you let me read. We ask them not to keep it.")
+                Words("What you write and the pictures and files you add here go to OpenRouter and the company that runs the model, together with this conversation, the names of your folders and the chats you let me read. We ask them not to keep it.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if can(.web) { Words("What I look up on the web goes to DuckDuckGo or Bing and to the pages I open.").font(.subheadline).foregroundStyle(.secondary) }
             }
             if session.active == nil { Button(words:"Reload agents") { session.refresh(core:core) } }
             else {
                 if session.key.isEmpty { Button(words:"Set up OpenRouter") { settings = true }.buttonStyle(.borderedProminent) }
-                if can(.read), reads.hasPrefix("Can’t") { Button(words:"Choose chats I can read") { pick(true) } }
+                if can(.read), reads.hasPrefix("Can’t") { Button(words:"Choose chats I can read") { pick(false) } }
             }
         }.fixedSize(horizontal:false,vertical:true).padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
             .frame(maxWidth:.infinity,alignment:.leading)
@@ -200,7 +210,7 @@ struct AssistantChat: View {
         VStack(spacing:7) {
             // What it can read, and for how long. A tap opens the page for exactly that.
             if session.active != nil, !reads.hasPrefix("Can’t") || !session.using.coversChats && !(can(.read) && session.once.coversChats) {
-                row(reads) { pick(true) }
+                row(reads) { pick(!reads.hasPrefix("Can’t")) }
             }
             if session.using.coversChats {
                 let named = session.apart ? session.active.map { AgentRights(core,$0.id).summary(session.using,core) } : nil
@@ -212,31 +222,41 @@ struct AssistantChat: View {
                         .accessibilityLabel("Don’t let it read these").disabled(!idle)
                 }
             }
-            if !session.pictures.isEmpty {
+            if !session.pictures.isEmpty || !session.files.isEmpty || !session.reading.isEmpty {
+                let shares = known.map { FileShare.of(session.files,$0) }
                 ScrollView(.horizontal) {
                     HStack(spacing:6) {
                         ForEach(session.pictures) { picture in
                             FieldPicture(image:picture.small) { looking = PreviewStart(first:picture.id) } remove: { session.remove(picture) }
                         }
+                        ForEach(Array(session.files.enumerated()),id:\.element.id) { place,file in
+                            FileCard(name:file.name,note:shares?[place].note) { session.remove(file) }
+                                .background(Color.secondary.opacity(0.15),in:RoundedRectangle(cornerRadius:11)).frame(maxWidth:270).fixedSize(horizontal:true,vertical:false)
+                        }
+                        if !session.reading.isEmpty { ProgressView().frame(width:44,height:72).accessibilityLabel("Reading") }
                     }.padding(.horizontal,8)
                 }.scrollIndicators(.hidden).fixedSize(horizontal:false,vertical:true)
             }
             HStack(alignment:.bottom) {
-                Button { pick(false) } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
-                    .accessibilityLabel("Let it read chats for your next message").disabled(!idle)
+                Button { focused = false; attaching = true } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
+                    .accessibilityLabel("Attach photos or files").disabled(!idle)
                 ChatMessageField(text:$session.draft,focused:$focused,paste:session.active == nil ? nil : { session.paste($0,core:core) })
                 if session.busy {
                     Button { session.stop() } label: { Image(systemName:"stop.circle.fill").shown().font(.largeTitle) }.accessibilityLabel("Stop")
                 } else {
                     Button(action:send) { Image(systemName:"arrow.up.circle.fill").shown().font(.largeTitle) }
-                        .disabled(!idle || empty)
+                        .disabled(!idle || empty || waits)
                         .accessibilityLabel("Send")
                 }
             }
         }.padding(8).background(.bar)
     }
 
-    private var empty: Bool { session.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && session.pictures.isEmpty }
+    private var empty: Bool { session.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && session.pictures.isEmpty && session.files.isEmpty }
+    private var hasFiles: Bool { !session.files.isEmpty || session.turns.contains { $0.files != nil } }
+    private var known: ModelTakes? { takes?.model == session.model ? takes : nil }
+    /// Something is still being read, or what goes along of it isn't known yet.
+    private var waits: Bool { !session.reading.isEmpty || !session.files.isEmpty && known == nil }
 
     private func row(_ text: String, _ change: (() -> Void)?) -> some View {
         Button { change?() } label: {
@@ -253,7 +273,7 @@ struct AssistantChat: View {
         guard !session.key.isEmpty || !router.keyClosed else { session.problem = Translation.closed + " Try again."; return }
         guard !session.key.isEmpty else { focused = false; unsent = true; settings = true; return }
         let prompt = session.draft.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard idle, !empty else { return }
+        guard idle, !empty, !waits else { return }
         guard prompt.count <= 8000 else { session.problem = "Use up to 8,000 characters."; return }
         guard !prompt.contains(session.key), !prompt.contains("sk-or-v1-"), !session.model.contains(session.key) else {
             session.problem = "Your message contains an OpenRouter key. Remove it before you send."
@@ -321,7 +341,7 @@ struct AssistantSettings: View {
                     TextField("Model",text:$model).textInputAutocapitalization(.never).autocorrectionDisabled()
                     NavigationLink(words:"Choose a model") { ModelPicker(model:$model) }
                 } header: { Words("Model") } footer: {
-                    Words("What you write to the assistant, the pictures you add and the chats you let it read go to OpenRouter and the company that runs the model.")
+                    Words("What you write to the assistant, the pictures and files you add and the chats you let it read go to OpenRouter and the company that runs the model.")
                 }
                 RouterKey()
                 if let agent = session.active {

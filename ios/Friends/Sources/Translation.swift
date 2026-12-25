@@ -121,7 +121,7 @@ final class Translation: ObservableObject {
                     result["error"] = "busy"
                     result["retry_after"] = wait
                 case .offline: result["error"] = "offline"
-                case .refused, .forbidden, .invalidReply: result["error"] = "failed"
+                case .refused, .malformed, .tooLarge, .forbidden, .invalidReply: result["error"] = "failed"
                 }
             } catch { result["error"] = "offline" }
             return result
