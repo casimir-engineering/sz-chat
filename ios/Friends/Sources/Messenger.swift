@@ -181,6 +181,7 @@ struct ChatList: View {
     @State private var folderChange: FolderChange?
     @State private var moving: ChatFolder?
     @State private var assistantChats: [String]?
+    @State private var aboutLink: LinkedApp?
     @State private var manage = false
     @State private var deleting: ChatRow?
     @State private var leaving: ChatRow?
@@ -321,7 +322,7 @@ struct ChatList: View {
             if !selecting && !showArchive && currentFolder == nil && query.isEmpty {
                 let needs = core.needs.filter { activeApp == nil || $0.app == activeApp?.id }
                 ForEach(needs) { NeedCard(need:$0) }
-                if needs.isEmpty, let app = activeApp?.id, let link = core.link(app), link.kind != .needsYou { LinkLine(app:app) }
+                if needs.isEmpty, let app = activeApp?.id, let link = core.link(app), link.kind != .needsYou { LinkLine(app:app) { aboutLink = activeApp } }
             }
             ForEach((selecting || !home || showArchive ? [] : core.list.rows("join_requests")).indices, id: \.self) { i in
                 let item = core.list.rows("join_requests")[i]
@@ -397,7 +398,7 @@ struct ChatList: View {
         .task(id: selecting ? "" : query) { await history.update(selecting ? "" : query, in: nil, core: core) }
         .safeAreaInset(edge:.top, spacing:0) {
             if showTabs && !selecting {
-                AppTabs(apps:core.linkedApps,appID:$appID)
+                AppTabs(apps:core.linkedApps,appID:$appID,about:$aboutLink)
             }
         }
         .onChange(of:core.appLaunch,initial:true) { _,id in

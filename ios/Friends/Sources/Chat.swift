@@ -99,6 +99,7 @@ struct Chat: View {
     /// Messages switched back from their translation.
     @State private var originals = Set<String>()
     @State private var seen = SeenMessages()
+    @State private var readTo = ReadTo()
     @ObservedObject private var translation = Translation.shared
     @State private var translationSettings = false
     @State private var languages: LanguagePair?
@@ -225,6 +226,7 @@ struct Chat: View {
         .onChange(of:SeenMessages.Reading(data,id:id,active:phase == .active && core.ready && about == nil,revision:translation.revision),initial:true) { _,now in
             seen.reading = now
         }
+        .onChange(of:read,initial:true) { _,now in readTo.chat = now }
         .coveredSheet(item:$person) { PersonSheet(person:$0,message:write) }
         .coveredSheet(item: $forwarding) { ForwardSheet(source: id, batch: $0) }
         .alert(deleting.count > 1 ? "Delete \(deleting.count) messages from this device?" : "Delete this message from this device?",
@@ -265,6 +267,7 @@ struct Chat: View {
         }
         .onDisappear {
             seen.reading = nil
+            readTo.chat = nil
             // Below its own page the chat stays as it was left.
             if about == nil && adding == nil { core.close(id, by: open.screen) }
             voice.keep()
@@ -275,8 +278,17 @@ struct Chat: View {
     /// Messages counted as new while this chat is on screen, such as those written before a request was accepted.
     private var newHere: Int {
         guard group == nil, about == nil, phase == .active, core.ready, core.chat.text("conversation_id") == id,
-              let row = core.list.rows("rows").first(where: { $0.text("conversation_id") == id }), LinkedChat.quiets(row) else { return 0 }
+              let row = core.list.rows("rows").first(where: { $0.text("conversation_id") == id }), LinkedChat.quiets(row),
+              // It tells a friend that all of it was read.
+              LinkedChat.outside(id) || !core.tellsSeen || placed && nearEnd else { return 0 }
         return row["unread_count"] as? Int ?? 0
+    }
+
+    /// The chat with a friend while it is in front.
+    private var read: String? {
+        guard core.tellsSeen, core.ready, phase == .active, placed, group == nil, !LinkedChat.outside(id), id != "you",
+              !id.hasPrefix("request:"), core.chat.text("conversation_id") == id, about == nil, adding == nil else { return nil }
+        return id
     }
 
     private func pass(_ message: String) {
@@ -533,6 +545,10 @@ struct Chat: View {
                                     let frame = row.frame(in:.named(ConversationAnchor.viewport))
                                     return translating && frame.maxY > 0 && frame.minY < viewport.size.height ? frame : nil
                                 } action: { seen.place(entry.id,$0) }
+                                .onGeometryChange(for:Bool.self) { row in
+                                    ReadTo.shows(row.frame(in:.named(ConversationAnchor.viewport)),in:viewport.size.height)
+                                } action: { readTo.place(entry.id,$0) }
+                                .onDisappear { readTo.place(entry.id,false) }
                                 // Read on the way down, for the number on the button.
                                 .onGeometryChange(for:Bool.self) { row in
                                     row.frame(in:.named(ConversationAnchor.viewport)).midY < viewport.size.height
@@ -622,7 +638,10 @@ struct Chat: View {
                         ToNewest(new:missed) { latestRequest += 1 }.transition(.opacity)
                     }
                 }
-                .onChange(of: draggingHistory) { _, dragging in if dragging { scrolled = true } }
+                .onChange(of: draggingHistory) { _, dragging in
+                    if dragging { scrolled = true }
+                    readTo.moving = dragging
+                }
                 .onChange(of: highlight, initial: true) { _, hit in
                     scrolled = false
                     guard !hit.isEmpty else { return }

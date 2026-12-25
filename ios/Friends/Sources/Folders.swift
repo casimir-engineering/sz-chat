@@ -78,6 +78,8 @@ struct AppTabs: View {
     @EnvironmentObject private var core: Friends
     let apps: [LinkedApp]
     @Binding var appID: String?
+    /// The app whose connection is looked at.
+    @Binding var about: LinkedApp?
     @Namespace private var underline
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
@@ -90,11 +92,12 @@ struct AppTabs: View {
                 }.padding(.horizontal)
             }
         }.scrollIndicators(.hidden).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
+            .coveredSheet(item:$about) { LinkSheet(app:$0) }
     }
     private func tab(_ app: LinkedApp?, _ now: Date) -> some View {
         let active = appID == app?.id
         let link = app.flatMap { core.link($0.id,now:now) }
-        let state = link.map { ", " + $0.spoken } ?? ""
+        let state = link.map { ", " + $0.title.lowercased() } ?? ""
         return Button {
             withAnimation(reduced ? nil : .snappy(duration:0.22)) { appID = app?.id }
         } label: {
@@ -117,6 +120,14 @@ struct AppTabs: View {
                 }
         }.accessibilityLabel(app.map { $0.unread > 0 ? "\($0.name), \($0.unread) unread" + state : $0.name + state } ?? "Chats")
             .accessibilityAddTraits(active ? .isSelected : [])
+            // Around the dot. On another tab a green one just belongs to the tab.
+            .overlay(alignment:.leading) {
+                if let app, let link, link.kind != .needsYou, active || link.kind != .ok {
+                    Color.clear.frame(width:44,height:44).contentShape(Rectangle()).offset(x:-3)
+                        .onTapGesture { appID = app.id; about = app }
+                        .accessibilityElement().accessibilityLabel("About the connection").accessibilityAddTraits(.isButton)
+                }
+            }
     }
 }
 

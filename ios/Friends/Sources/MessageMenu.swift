@@ -137,20 +137,51 @@ final class ChatMembers: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var failed = false
     private(set) var loaded = false
+    /// Somebody can be on two pages, when people were added in between.
+    private var read = 0
+
+    /// How many are listed yet, or nil when nearly all are. In a large group the two numbers may never quite meet.
+    func soFar(of total: Int) -> String? {
+        guard loaded, !more else { return nil }
+        let missing = total - people.count - (people.contains { $0.flag("self") } ? 0 : 1)
+        guard missing > 0, missing * 20 > total else { return nil }
+        return people.isEmpty ? "The \(total.formatted()) members aren’t listed yet" : "\(people.count.formatted()) of \(total.formatted()) members so far"
+    }
+
+    /// More people may be known by now. What is listed stays until the new list is there.
+    func refresh(_ id: String, core: Friends, found: [JSON] = []) {
+        guard !loading || !found.isEmpty, loaded, !more else { return }
+        loading = true
+        core.call("conversation_members",["conversation_id":id,"offset":found.count],showResultMessage:false,failure:{ [weak self] _ in
+            self?.loading = false
+        }) { [weak self] reply in
+            guard let self else { return }
+            let page = reply.rows("members")
+            let next = found + page
+            let left = reply.flag("more") && !page.isEmpty
+            if left && next.count <= people.count { refresh(id,core:core,found:next); return }
+            var seen = Set<String>()
+            read = next.count
+            people = next.filter { seen.insert($0.text("id")).inserted }
+            more = left
+            loading = false
+        }
+    }
 
     /// Everyone is needed to find a person by name.
     func load(_ id: String, core: Friends, all: Bool = false) {
         guard !loading, !loaded || more || failed else { return }
         loading = true
         failed = false
-        core.call("conversation_members",["conversation_id":id,"offset":people.count],showResultMessage:false,failure:{ [weak self] _ in
+        core.call("conversation_members",["conversation_id":id,"offset":read],showResultMessage:false,failure:{ [weak self] _ in
             self?.loading = false
             self?.failed = true
         }) { [weak self] reply in
             guard let self else { return }
             var seen = Set(people.map { $0.text("id") })
-            let page = reply.rows("members").filter { seen.insert($0.text("id")).inserted }
-            people += page
+            let page = reply.rows("members")
+            read += page.count
+            people += page.filter { seen.insert($0.text("id")).inserted }
             more = reply.flag("more") && !page.isEmpty
             loading = false
             loaded = true
@@ -187,6 +218,7 @@ struct ChatMembersPage: View {
             TranslateChat(id:id)
             if !chat.isEmpty && !listed { MuteChat(id:id) }
             if listed { Section("Members") {
+                if let soFar = members.soFar(of:total) { Text(soFar).shown().font(.subheadline).foregroundStyle(.secondary) }
                 PickSearch(query:$query,count:max(total,members.people.count))
                 if people.isEmpty && !query.isEmpty && !members.loading && !members.more { NothingFound() }
                 ForEach(people.indices,id:\.self) { index in
@@ -208,6 +240,11 @@ struct ChatMembersPage: View {
         }
         .onChange(of:listed,initial:true) { _,listed in if listed && !members.loaded { members.load(id,core:core) } }
         .onChange(of:query) { _,_ in members.load(id,core:core,all:true) }
+        // A new view comes with every change in the chat.
+        .onReceive(core.$chat.debounce(for:.milliseconds(500),scheduler:DispatchQueue.main)) { now in
+            guard now.text("conversation_id") == id, members.soFar(of:now["member_count"] as? Int ?? 0) != nil else { return }
+            members.refresh(id,core:core)
+        }
         .screen("Group info").navigationBarTitleDisplayMode(.inline)
     }
 }
