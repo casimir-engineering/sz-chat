@@ -138,17 +138,20 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                 picked = emptySet()
             }
             TelegramButton(R.drawable.msg_forward, "Forward") { forward = chosen.mapNotNull(::forwarded) }
+            TranslateChosen(id, chosen, data?.optJSONObject("translate")) { picked = emptySet() }
         } else SearchHeader(search) {
             // The members and everything else about the group are behind its picture and name.
             Header(title, summary?.let(::groupSummary).orEmpty(), home, onTitleClick = info.takeIf { data != null }, face = { HeaderFace(face) }) {
                 if (available) TelegramButton(R.drawable.msg_search, "Search messages",
                     enabled = draft.value.pending.isEmpty()) { search.edit("") }
+                TranslateButton(id, data?.optJSONObject("translate"))
                 GroupCallButton(id, feed)
             }
         }
         groupNotice(summary)?.let {
             Text(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        TranslateBar(id, data?.optJSONObject("translate"))
         Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
             ChatPattern()
             when {
@@ -177,8 +180,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                     ({ showPerson(PersonRef("group:$id", member, item.string("sender"), null)) })
                                 },
                                 onForward = { forward = listOf(it) },
-                                extra = tooLongToTranslate(item, data?.optJSONObject("translate")),
-                                onTranslate = { Translation.retry(id, item.string("item_id")) },
+                                extra = translateChoices(id, item, data?.optJSONObject("translate")),
+                                onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
                                     change("react", item.string("item_id"), JSONObject().put("emoji", emoji), "Couldn’t react. Try again.")
                                 },

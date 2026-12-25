@@ -50,7 +50,7 @@ pub(super) fn icon(state: &State, app: &str, data: Option<String>, at: i64) -> O
 }
 
 /// The linked apps, or one of them.
-fn linked_apps(state: &State, only: Option<&str>) -> Result<Vec<App>> {
+pub(super) fn linked_apps(state: &State, only: Option<&str>) -> Result<Vec<App>> {
     let c = state.store.connection();
     let mut q = c
         .prepare(&format!(
@@ -553,6 +553,7 @@ pub(in crate::service) fn list(state: &State, builder: &SnapshotBuilder, shown: 
         }
     }
     list["more_linked"] = json!(more);
+    needs::describe(state, builder, list);
     if linked.is_empty() {
         return;
     }
@@ -846,16 +847,18 @@ pub(super) fn settle_deleted(state: &mut State) -> Result<()> {
 /// Tells each linked app once that this library knows more than text.
 pub(super) fn greet(state: &mut State) -> Result<()> {
     let c = state.store.connection();
+    // 3: what an app says for older ones about signing in is not needed here.
+    let level = 2 + i64::from(state.clients.values().any(|c| c.audience.has(needs::CAPABILITY)));
     let new: Vec<(String, String, String)> = c
         .prepare(&format!(
             "SELECT a.app,a.peer,a.source FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer
-            WHERE a.linked=1 AND a.told<2 AND {USABLE}"
+            WHERE a.linked=1 AND a.told<?1 AND {USABLE}"
         ))
-        .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+        .and_then(|mut q| q.query_map([level], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
         .map_err(internal)?;
     for (app, peer, source) in new {
-        state.store.connection().execute("UPDATE szp_apps SET told=2 WHERE app=?1", [&app]).map_err(internal)?;
-        let meta = json!({"kind":"hello","source":source,"level":2,"timestamp_ms":now()});
+        state.store.connection().execute("UPDATE szp_apps SET told=?2 WHERE app=?1", params![app, level]).map_err(internal)?;
+        let meta = json!({"kind":"hello","source":source,"level":level,"timestamp_ms":now()});
         state.send_text(&peer, format!("Hello{MARK}{meta}"), format!("szp2.hello.{}", media::new_id()))?;
     }
     Ok(())
@@ -1049,6 +1052,10 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
         "accept_offer" | "cancel_transfer" => req["transfer_id"].as_str(),
         _ => None,
     };
+    if kind == "needs_you_tap" {
+        let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
+        return Some(if shown { needs::tap(state, req) } else { Err(IntentError::new("not_allowed")) });
+    }
     if storage::INTENTS.contains(&kind) {
         let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
         return Some(if shown { storage::answer(state, client, kind, req) } else { Err(IntentError::new("not_allowed")) });
@@ -1665,7 +1672,7 @@ pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i6
     let (chat, _) = Reader::new(c).ok()?.chat(state, &app, &thread).ok()??;
     let row = c.query_row(&format!("{ROW} WHERE i.seq=?1"), [seq], row).ok()?;
     let sender = row.sender.clone();
-    let quiet = seen || chat.muted || row.own();
+    let quiet = seen || chat.muted || row.own() || needs::covers(state, &app.facts.id, &thread);
     let item = item(state, builder, &app, &thread, &chat, row, Look::Row)?;
     let text = builder.linked_said(&item);
     let text = if chat.group && !sender.is_empty() { format!("{sender}: {text}") } else { text };

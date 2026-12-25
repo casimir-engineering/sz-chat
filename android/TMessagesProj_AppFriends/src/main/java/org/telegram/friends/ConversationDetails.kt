@@ -264,7 +264,7 @@ internal fun ConversationDetails(
                 if (row?.has("muted") == true && request == null) ContactSection {
                     MuteSwitch(id, row.optBoolean("muted"), ready && !busy) { error = it }
                 }
-                translate?.let { ContactSection {
+                translate?.takeIf { canTranslateChats() }?.let { ContactSection {
                     TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                 } }
                 request?.let { card ->

@@ -1,4 +1,5 @@
 #include "ChatPictures.h"
+#include "ChatRows.h"
 #include "ChatWindowState.h"
 #include "MacUpdate.h"
 #ifdef Q_OS_WIN
@@ -129,7 +130,7 @@ bool eligible(const QJsonObject &row) {
 	return !key.isEmpty() && key != u"you" && !flag(row, "blocked")
 		&& !str(row, "drop_label").isEmpty()
 		// A file that waits to be accepted keeps nobody out.
-		&& (obj(row, "waiting").isEmpty() || str(obj(row, "waiting"), "kind") == u"offer");
+		&& settled(row);
 }
 
 QString consent(bool direct, const QString &creator = {}) {

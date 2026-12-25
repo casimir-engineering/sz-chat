@@ -32,9 +32,13 @@ QJsonObject groupItem(const QJsonObject &message) {
 		: state == u"delivered" ? QObject::tr("Delivered")
 		: state == u"failed" ? QObject::tr("Failed")
 		: state == u"queued" ? QObject::tr("Queued") : QString();
-	if (str(result, "kind") != u"event") result.insert(u"kind"_q, u"message"_q);
+	const auto kind = str(result, "kind");
+	if (kind != u"event" && kind != u"transfer") result.insert(u"kind"_q, u"message"_q);
 	result.insert(u"direction"_q, mine ? u"out"_q : u"in"_q);
-	result.insert(u"status_label"_q, status);
+	// How far one’s own message is, but where the file is that somebody else sent.
+	const auto file = kind == u"transfer" && !mine;
+	if (file) result.insert(u"state"_q, str(result, "transfer_state"));
+	result.insert(u"status_label"_q, file ? str(result, "transfer_label") : status);
 	return result;
 }
 
@@ -621,7 +625,9 @@ void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &
 		if (reason == u"credit") {
 			text = QObject::tr("Your OpenRouter credit is used up");
 		} else if (reason == u"day") {
-			text = QObject::tr("No more translations today");
+			text = QObject::tr("That’s all for today. Free translation works again tomorrow.");
+		} else if (reason == u"long") {
+			text = QObject::tr("This message is too long to translate.");
 		} else if (reason == u"month") {
 			text = QObject::tr("No more translations this month");
 		} else {

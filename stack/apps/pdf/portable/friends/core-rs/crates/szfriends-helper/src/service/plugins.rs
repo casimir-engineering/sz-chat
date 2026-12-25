@@ -8,6 +8,7 @@ mod connect;
 pub(super) mod contacts;
 pub(super) mod media;
 mod more;
+pub(super) mod needs;
 mod person;
 pub(super) mod shelf;
 pub(super) mod storage;
@@ -238,6 +239,12 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
     if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_members' AND instr(sql,'start INTEGER')>0", [])? {
         tx.execute_batch(contacts::START).map_err(internal)?;
         let again = linked::carries(&["\"start\":true"]);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_needs'", [])? {
+        tx.execute_batch(&(needs::SCHEMA.to_owned() + &counted(&["szp_needs"]))).map_err(internal)?;
+        let again = linked::carries(needs::CARRIED);
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }

@@ -42,6 +42,23 @@ internal object Translation {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val offered get() = "translate.v1" in FriendsHost.helperCapabilities()
+    /** Single messages, and a chat from its next message on. */
+    val single get() = "translate.v2" in FriendsHost.helperCapabilities()
+    /** Who translates was chosen and can do it. */
+    val chosen get() = state?.string("engine").orEmpty().isNotEmpty()
+    /** Our own server is there for whoever has not chosen yet. */
+    val free get() = "relay" in state?.strings("engines").orEmpty()
+    /** What waits for the person's yes to our server. */
+    var asks by mutableStateOf<(() -> Unit)?>(null)
+        private set
+    /** Something to tell the person once. */
+    var notice by mutableStateOf<String?>(null)
+        private set
+    /** Goes up when messages on screen are worth another try. */
+    var round by mutableIntStateOf(0)
+        private set
+
+    fun told() { notice = null }
 
     suspend fun open(context: Context, account: String) = opening.withLock {
         // While the library starts again there is no account for a moment.
@@ -96,6 +113,47 @@ internal object Translation {
         FriendsHost.call("translate_chat", JSONObject().put("conversation_id", id).put("on", on))
     }
 
+    private fun act(work: suspend () -> Unit) {
+        scope.launch {
+            try { work() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { notice = "Couldn’t do this. Try again." }
+        }
+    }
+
+    /** Translates these messages now, whether or not their chat is translated. */
+    fun message(chat: String, items: List<String>): Unit = if (!chosen && free) asks = { message(chat, items) } else act {
+        val answer = FriendsHost.call("translate_message", JSONObject().put("conversation_id", chat).put("item_ids", JSONArray(items)))
+        val languages = answer.strings("languages")
+        if (languages.isEmpty()) notice = if (items.size == 1) "There’s nothing to translate in this message." else "There’s nothing to translate in these messages."
+        finish(answer)
+    }
+
+    /** The person's answer to what [asks] waits for. */
+    fun answer(yes: Boolean) {
+        val next = asks ?: return
+        asks = null
+        if (yes) act {
+            val to = state?.string("to").orEmpty().ifEmpty { phoneLanguage(state?.strings("languages").orEmpty()) }
+            set(JSONObject().put("engine", "relay").put("agreed", true).put("on", true).put("all", false).put("to", to))
+            next()
+        }
+    }
+
+    /** Turns the translation of a chat on or off, with [next] only from its next message on. */
+    fun turn(chat: String, on: Boolean, next: Boolean = false) = act {
+        FriendsHost.call("translate_chat", JSONObject().put("conversation_id", chat).put("on", on).apply { if (next) put("from", "next") })
+    }
+
+    fun hide(chat: String) = act { FriendsHost.call("translate_chat", JSONObject().put("conversation_id", chat).put("hide", true)) }
+
+    fun never(language: String) = act { set(JSONObject().put("never", JSONArray((state?.strings("never").orEmpty() + language).distinct()))) }
+
+    fun to(language: String) = act {
+        set(JSONObject().put("to", language))
+        round++
+    }
+
     // Their answers bring work, so these outlive the screen that asks.
     fun visible(chat: String, items: List<String>) =
         ask("translate_visible", JSONObject().put("conversation_id", chat).put("item_ids", JSONArray(items.take(40))))
@@ -103,14 +161,20 @@ internal object Translation {
     fun retry(chat: String, item: String) =
         ask("translate_retry", JSONObject().put("conversation_id", chat).put("item_id", item))
 
+    /** Tries one message again. */
+    fun once(chat: String, item: String) { if (single) message(chat, listOf(item)) else retry(chat, item) }
+
     private fun ask(kind: String, fields: JSONObject) {
         scope.launch {
-            try {
-                var job = FriendsHost.call(kind, fields).optJSONObject("job")
-                while (job != null) job = FriendsHost.call("translate_result", work(job)).optJSONObject("job")
-            } catch (cancel: CancellationException) { throw cancel }
+            try { finish(FriendsHost.call(kind, fields)) }
+            catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* The original stays. The next message on screen asks again. */ }
         }
+    }
+
+    private suspend fun finish(answer: JSONObject) {
+        var job = answer.optJSONObject("job")
+        while (job != null) job = FriendsHost.call("translate_result", work(job)).optJSONObject("job")
     }
 
     private suspend fun work(job: JSONObject): JSONObject {
@@ -137,7 +201,7 @@ internal fun TranslateVisible(chat: String, list: LazyListState, items: List<JSO
     val owner = LocalLifecycleOwner.current
     val on = translate?.optBoolean("on") == true
     val engine = translate?.string("engine")
-    LaunchedEffect(chat, list, on, engine, owner) {
+    LaunchedEffect(chat, list, on, engine, owner, Translation.round) {
         if (on) owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
                 snapshotFlow {

@@ -255,6 +255,11 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 		menu->popup(appTabs->mapToGlobal(pos));
 	});
 	left->addWidget(appTabs);
+	linkLine = label({}, u"meta"_q, true);
+	linkLine->setObjectName(u"linkLine"_q);
+	linkLine->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
+	linkLine->hide();
+	left->addWidget(linkLine);
 	const auto folderRow = new QHBoxLayout();
 	folderRow->setContentsMargins(st::gap, st::gap, st::gap, st::gap);
 	folderRow->addWidget(control(u"contacts"_q, tr("Contacts"), [this] { contacts(); }));
@@ -648,8 +653,10 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		auto drawn = data;
 		drawn.remove(u"plugins_revision"_q);
 		drawn.remove(u"feedback_revision"_q);
+		drawn.remove(u"link_state"_q);
 		drawn.insert(u"linked"_q, plugin.rows);
 		if (pages->currentWidget() == book.page && !book.again.isActive()) loadContacts();
+		updateTabs();
 		if (drawn == drawnList) return;
 		drawnList = drawn;
 		renderDevices();

@@ -153,9 +153,11 @@ pub fn is_quiet(body: &str) -> bool {
     says(body, &QUIET)
 }
 
-/// Whether a sleeping device is worth waking for it: a message, or someone who asks to become a contact.
+/// Whether a sleeping device is worth waking for it: a message, someone who asks to become a contact, or an app that
+/// needs the person.
 pub fn is_news(body: &str) -> bool {
     !is_quiet(body) || (says(body, &["\"kind\":\"request\""]) && says(body, &["\"state\":\"waiting\""]))
+        || (says(body, &["\"kind\":\"app\""]) && says(body, &["\"alert\":true"]))
 }
 
 /// Whether the line that ends `body` is an app's and has one of `fields` itself: what a card in it or the words of a

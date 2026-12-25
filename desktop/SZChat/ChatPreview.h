@@ -5,15 +5,25 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
+
+class QDialog;
 class QMovie;
 class QObject;
 class QWidget;
 
 namespace ChatPreview {
 
+// What else can be done with the picture on show. It gets the window and the file.
+struct Choice {
+	QString name, words;
+	std::function<void(QDialog *, const QString &)> run;
+};
+
 // Without a title it carries the file’s name. With one it is a picture, whatever its file is called.
 // `all` are the pictures it is one of, in their order. The person can go through them.
-bool show(QWidget *parent, const QString &path, const QString &title = {}, const QStringList &all = {});
+bool show(QWidget *parent, const QString &path, const QString &title = {}, const QStringList &all = {},
+	const QList<Choice> &choices = {});
 // A kind of picture that SZ Chat shows itself.
 bool isPicture(const QString &extension);
 QImage picture(const QString &path);

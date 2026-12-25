@@ -48,7 +48,7 @@ pub struct Reply {
 pub struct Request {
     /// `message:<item id>`, `file:<transfer id>`, `request:<conversation id>:<n>`, `join:<join id>`, `link:<id>`.
     pub key: String,
-    /// `message`, `file`, `request`, `link`, `join`.
+    /// `message`, `file`, `request`, `link`, `join`, `needs_you`.
     pub kind: &'static str,
     /// `messages`, `files`, `requests`.
     pub channel: &'static str,
@@ -60,6 +60,8 @@ pub struct Request {
     pub time: String,
     pub reply: Option<Reply>,
     pub open: Open,
+    /// With `needs_you`: the request as the chat list has it.
+    pub needs_you: Option<serde_json::Value>,
 }
 
 impl Request {
@@ -77,6 +79,9 @@ impl Request {
                 .and_then(|s|s.split_once(':')).and_then(|(n,_)|n.parse::<i64>().ok()){
                 request["history_id"]=serde_json::json!(format!("h{seq}"));
             }
+        }
+        if let Some(row) = &self.needs_you {
+            request["needs_you"] = row.clone();
         }
         request
     }

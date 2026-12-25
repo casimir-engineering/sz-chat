@@ -469,6 +469,7 @@ private fun MessengerScreens() {
     CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
         LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
+        TranslationNotices()
         Box(Modifier.safeDrawingPadding().imePadding()) {
             // A folder and the archive are pages over Chats.
             val over = when {

@@ -1,4 +1,5 @@
 #include "ChatWindowState.h"
+#include "ChatRows.h"
 #include "ChatModels.h"
 #include "ChatSecret.h"
 
@@ -375,7 +376,7 @@ void ChatWindow::State::assistantSettings() {
 		const auto row = value.toObject();
 		const auto id = str(row, "conversation_id");
 		if (!id.isEmpty() && id != u"you" && !carrier(id,false) && !flag(row, "blocked") && str(row, "request_direction").isEmpty()
-			&& obj(row, "waiting").isEmpty()) addChat(id, str(row, "title"));
+			&& settled(row)) addChat(id, str(row, "title"));
 	}
 	for (const auto &value : groupList[u"groups"_q].toArray()) {
 		const auto row = value.toObject();
@@ -548,7 +549,7 @@ void ChatWindow::State::assistantContext() {
 		const auto row = value.toObject();
 		const auto id = str(row, "conversation_id");
 		if (!id.isEmpty() && id != u"you" && !carrier(id,false) && !flag(row, "blocked") && str(row, "request_direction").isEmpty()
-			&& obj(row, "waiting").isEmpty()) addChat(id, str(row, "title"));
+			&& settled(row)) addChat(id, str(row, "title"));
 	}
 	for (const auto &value : groupList[u"groups"_q].toArray()) {
 		const auto row = value.toObject();
@@ -628,7 +629,7 @@ QJsonObject ChatWindow::State::assistantRequest(const QString &prompt, QString *
 	};
 	for (const auto &value : inbox[u"rows"_q].toArray()) {
 		const auto row = value.toObject();
-		if (!flag(row, "blocked") && str(row, "request_direction").isEmpty() && obj(row, "waiting").isEmpty())
+		if (!flag(row, "blocked") && str(row, "request_direction").isEmpty() && settled(row))
 			addEligible(str(row, "conversation_id"), str(row, "title"), str(row, "subtitle"));
 	}
 	for (const auto &value : groupList[u"groups"_q].toArray()) {

@@ -44,7 +44,8 @@ void drawApp(QPainter &p, QRectF box, const QString &source, const QString &name
 void showAll(QLayout *layout);
 // The app’s own icon, for every place that shows this source.
 void setAppPicture(const QString &source, const QString &path);
-QIcon appIcon(const QString &source, const QString &name);
+// With `link` it carries a dot that says whether its messages come in.
+QIcon appIcon(const QString &source, const QString &name, const QString &link = {});
 void reveal(QWidget *view);
 // Makes a picture or a name open something, by click and by keyboard, while this says it can.
 void tappable(QWidget *view, std::function<bool()> can, std::function<void()> open);

@@ -1,4 +1,5 @@
 #include "ChatWindowState.h"
+#include "ChatRows.h"
 
 #include "ChatCallEngine.h"
 #include "ChatCallPanel.h"
@@ -16,7 +17,7 @@ bool canHost(const QJsonObject &group, const QString &id) {
 bool eligibleCaller(const QJsonObject &contact) {
 	const auto id = str(contact, "conversation_id");
 	return !id.isEmpty() && id != u"you" && !flag(contact, "blocked")
-		&& obj(contact, "waiting").isEmpty()
+		&& ChatUi::settled(contact)
 		&& str(contact, "kind") != u"you" && str(contact, "kind") != u"group"
 		&& !str(contact, "drop_label").isEmpty();
 }

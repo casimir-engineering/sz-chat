@@ -185,6 +185,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 picked = emptySet()
             }
             if (messages.size == chosen.size) TelegramButton(R.drawable.msg_forward, "Forward") { forward = messages }
+            TranslateChosen(id, chosen, data?.optJSONObject("translate")) { picked = emptySet() }
             if (chosen.all(::canDeleteHere)) TelegramButton(R.drawable.msg_delete, "Delete") { deleting = picked }
         } else SearchHeader(search) {
             Header(header?.string("title") ?: "Chat",
@@ -202,9 +203,11 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 }, { Text("Open") }, Modifier.padding(horizontal = 4.dp))
                 if (ready && request == null) TelegramButton(R.drawable.msg_search, "Search messages",
                     enabled = draft.value.pending.isEmpty()) { search.edit("") }
+                TranslateButton(id, data?.optJSONObject("translate"))
                 if (ready) DirectCallButton(firstRow)
             }
         }
+        TranslateBar(id, data?.optJSONObject("translate"))
         Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
             ChatPattern()
             when {
@@ -238,11 +241,11 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
-                                extra = tooLongToTranslate(item, data?.optJSONObject("translate")) + if (data == null) emptyList() else files.choices(item) + channel?.choices(item).orEmpty(),
+                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + if (data == null) emptyList() else files.choices(item) + channel?.choices(item).orEmpty(),
                                 footer = channel?.footer(item, answer),
                                 onFile = if (data == null || !hasFile(item)) null else ({ files.open(item, data.entries("items")) }),
                                 chat = if (linked || data == null) "" else id,
-                                onTranslate = { Translation.retry(id, item.string("item_id")) },
+                                onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onQuote = { anchor = it },
                                 onSender = item.string("sender_id").takeIf { isAppRef(id) && it.isNotBlank() }?.let { member ->
                                     ({ showPerson(PersonRef(id, member, item.string("sender"), item.optJSONObject("sender_avatar"))) })
