@@ -48,8 +48,15 @@ def frames(color, count):
     return made
 
 
+def everywhere():
+    """The panel is a window of its own."""
+    from pywinauto import Desktop
+    own = screen.window().element_info.process_id
+    return [part for top in Desktop(backend="uia").windows(process=own) for part in [top, *top.descendants()]]
+
+
 def there(name):
-    return [w for w in parts() if (w.element_info.automation_id or "").split(".")[-1].startswith(name) and w.is_visible()]
+    return [w for w in everywhere() if (w.element_info.automation_id or "").split(".")[-1].startswith(name) and w.is_visible()]
 
 
 got = []
@@ -133,7 +140,7 @@ def _():
     time.sleep(2)
     shot("panel")
     kept = there("sticker-")
-    say("panel:", [w.element_info.name for w in kept], [n for n in names() if n in ("Recent", "My stickers")])
+    say("panel:", [w.element_info.name for w in kept], [w.element_info.name for w in everywhere() if w.element_info.name in ("Recent", "My stickers")])
     r = [w.element_info.rectangle for w in kept]
     say("moving in it:", [moves((a.left, a.top, a.right, a.bottom)) for a in r])
     kept[0].click_input()
@@ -141,15 +148,18 @@ def _():
     say("the app got:", got)
     shot("sent")
     kept = there("sticker-")
-    say("panel still open:", len(kept), [n for n in names() if n in ("Recent", "My stickers")])
+    say("panel still open:", len(kept), [w.element_info.name for w in everywhere() if w.element_info.name in ("Recent", "My stickers")])
     kept[-1].click_input(button="right")
     time.sleep(1)
     shot("panel-menu")
-    say("menu:", [w.element_info.name for w in parts(control_type="MenuItem") if w.is_visible()])
-    click(text="Remove", kind="MenuItem")
+    items = [w for w in everywhere() if w.element_info.control_type == "MenuItem" and w.is_visible()]
+    say("menu:", [w.element_info.name for w in items])
+    next(w for w in items if w.element_info.name == "Remove").click_input()
     time.sleep(1.5)
-    say("removed:", len(there("sticker-")), [n for n in names() if "Removed from" in n or n == "Undo"])
-    click(text="Undo")
+    say("removed:", len(there("sticker-")), [w.element_info.name for w in everywhere() if "Removed from" in (w.element_info.name or "") or w.element_info.name == "Undo"])
+    undo = [w for w in everywhere() if w.element_info.name == "Undo" and w.is_visible()]
+    if undo:
+        undo[-1].click_input()
     time.sleep(1.5)
     say("back:", len(there("sticker-")))
     shot("undone")
@@ -189,7 +199,7 @@ def _():
             break
         kept[-1].click_input(button="right")
         time.sleep(1)
-        click(text="Remove", kind="MenuItem")
+        next(w for w in everywhere() if w.element_info.control_type == "MenuItem" and w.element_info.name == "Remove").click_input()
         time.sleep(1.5)
     say("left in the panel:", len(there("sticker-")))
     keyboard.send_keys("{ESC}")
