@@ -147,25 +147,36 @@ internal fun WithTime(last: LastLine?, time: @Composable () -> Unit, held: @Comp
         }
     }
 
-/** How large to draw a message of one to three emoji and nothing else, or null for any other. */
-internal fun largeEmoji(raw: String): Int? {
+/** A message of one to three emoji and nothing else: how large it is drawn, and as what. */
+internal class LargeEmoji(val size: Int, val text: String)
+
+/** Null for any other message. The rule is the same in the apps for iPhone and Mac. */
+internal fun largeEmoji(raw: String): LargeEmoji? {
     val text = raw.trim()
-    if (text.isEmpty() || text.length > 60) return null
+    if (text.isEmpty() || text.length > 100) return null
     val cuts = BreakIterator.getCharacterInstance().apply { setText(text) }
+    val drawn = StringBuilder()
     var count = 0
     var from = 0
     while (true) {
         val to = cuts.next()
         if (to == BreakIterator.DONE) break
         val one = text.substring(from, to)
-        val first = one.codePointAt(0)
-        // A digit or a sign such as © counts only where it was asked for as a picture.
-        val picture = UCharacter.hasBinaryProperty(first, UProperty.EMOJI_PRESENTATION) ||
-            '\uFE0F' in one && UCharacter.hasBinaryProperty(first, UProperty.EMOJI)
-        if (!picture || ++count > 3) return null
         from = to
+        if (one.isBlank()) {
+            drawn.append(one)
+            continue
+        }
+        val first = one.codePointAt(0)
+        // Digits, # and * are only signs, unless they stand on a key.
+        val picture = UCharacter.hasBinaryProperty(first, UProperty.EMOJI) && one[0] !in "©®™" && (first > 127 || '\u20E3' in one)
+        if (!picture || ++count > 3) return null
+        drawn.append(one)
+        // Some keyboards send a heart without the sign for its colors.
+        if (one.length == Character.charCount(first) && !UCharacter.hasBinaryProperty(first, UProperty.EMOJI_PRESENTATION)) drawn.append('\uFE0F')
     }
-    return listOf(46, 38, 30)[count - 1]
+    // Several line breaks in a row count as one, or the message would grow many screens high.
+    return LargeEmoji(listOf(46, 38, 30)[count - 1], drawn.replace(Regex("\\s*\\R\\s*"), "\n"))
 }
 
 /** The color of a person's name in a group, always the same for the same person. */

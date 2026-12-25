@@ -259,8 +259,8 @@ internal fun MessageBubble(
         primary.isEmpty() && reactions.isEmpty() && footer == null && !offers && item.optJSONObject("partial") == null
     // Or beside the reactions, where those come last.
     val reacted = reactions.isNotEmpty() && footer == null && !offers
-    val large = if (file || card != null || quoted != null || quote != null) null else remember(read) { largeEmoji(read) }
-    val bare = sticker || large != null
+    val large = if (file || card != null) null else remember(read) { largeEmoji(read) }
+    val bare = sticker || large != null && quoted == null && quote == null
     val failed = notSent(item)
     val named = !outgoing && item.string("sender").isNotBlank()
     Box(modifier.fillMaxWidth().then(highlight).padding(top = if (place.first) 5.dp else 0.dp).then(if (selected == null) gesture else Modifier),
@@ -292,9 +292,9 @@ internal fun MessageBubble(
                         onClick = { if (onFile != null && !voice && !sticker) onFile() else menu = true })
                     .padding(bubblePadding(outgoing, sticker))) {
                     val last = remember(read, ending, reacted) { LastLine() }
-                    val timed = (ending || reacted) && !bare
+                    val timed = (ending || reacted) && !bare && large == null
                     val said = @Composable { Box(Modifier.arriving(arriving, messageSize)) {
-                        if (large != null) Text(read.trim(), fontSize = large.sp)
+                        if (large != null) Text(large.text, fontSize = large.size.sp)
                         else MessageWords(read, key, messageSize, outgoing, if (ending) last else null, found?.takeIf { it.within(read) }) { menu = hasMenu }
                     } }
                     WithTime(if (timed) last else null, { MessageEnd(item, outgoing) }) {

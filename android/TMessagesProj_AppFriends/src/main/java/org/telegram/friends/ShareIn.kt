@@ -1,7 +1,9 @@
 package org.telegram.friends
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -25,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import app.shenzhen.friends.plugin.FriendsHost
 import org.json.JSONObject
 import java.io.File
 
@@ -61,7 +64,13 @@ internal class SharedIn(val text: String, uris: List<Uri>) {
     }
 
     /** They go into a chat's writing field, which looks after them from here on. False if they already did: they go to one chat, once. */
-    fun take(): Boolean = !taken.also { taken = true }
+    fun take(): Boolean {
+        if (taken) return false
+        taken = true
+        // Before the draft is saved, so that the next start never finds them both there and here.
+        files?.let(Waiting::done)
+        return true
+    }
 
     /** Nobody is going to send them. */
     fun drop() {
@@ -74,6 +83,7 @@ internal class SharedIn(val text: String, uris: List<Uri>) {
         val arrived = MutableStateFlow<SharedIn?>(null)
 
         fun open(context: Context, intent: Intent?) {
+            Waiting.open(context)
             if (intent == null || intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE ||
                 intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
             // The other app wrote this, and it can hold anything.
@@ -94,7 +104,10 @@ internal class SharedIn(val text: String, uris: List<Uri>) {
         }
 
         private fun forget(files: List<File>) {
-            work.launch(Dispatchers.IO) { files.forEach { it.delete(); it.parentFile?.delete(); it.parentFile?.parentFile?.delete() } }
+            work.launch(Dispatchers.IO) {
+                files.forEach { it.delete(); it.parentFile?.delete(); it.parentFile?.parentFile?.delete() }
+                Waiting.done(files)
+            }
         }
 
         /** Photos and videos without the place where they were taken, as from the gallery. All in the order they came in. */
@@ -110,7 +123,7 @@ internal class SharedIn(val text: String, uris: List<Uri>) {
                     it.startsWith("image/") && it != "image/svg+xml" && !it.startsWith("image/vnd.") || it.startsWith("video/")
                 }
             }
-            fun photos(some: List<Uri>) = try { keepPictures(context, GivenPictures(some, Unit)).also(made) } catch (failure: Exception) {
+            fun photos(some: List<Uri>) = try { keepPictures(context, GivenPictures(some, Unit), Waiting.place()).also(made) } catch (failure: Exception) {
                 if (full(failure)) throw NoRoom()
                 null
             }
@@ -118,9 +131,49 @@ internal class SharedIn(val text: String, uris: List<Uri>) {
             val together = if (seen.isEmpty()) null else photos(seen)
             return uris.mapNotNull { uri ->
                 val at = seen.indexOf(uri)
-                if (at < 0) keepFiles(context, listOf(uri)).also(made).firstOrNull() else if (together != null) together[at] else photos(listOf(uri))?.firstOrNull()
+                if (at < 0) keepFiles(context, listOf(uri), Waiting.place()).also(made).firstOrNull() else if (together != null) together[at] else photos(listOf(uri))?.firstOrNull()
             }
         }
+    }
+}
+
+/**
+ * The folders of copies for which no chat is chosen yet. If Android ends the app meanwhile, the next start deletes them. No
+ * others: also a photo that was sent long ago is shown from a folder beside them.
+ */
+internal object Waiting {
+    private var saved: SharedPreferences? = null
+    private val now = mutableSetOf<String>()
+    private var swept = false
+
+    @Synchronized fun open(context: Context) {
+        if (saved == null) saved = context.applicationContext.getSharedPreferences("shared_in", Context.MODE_PRIVATE)
+    }
+
+    private fun names() = saved?.getStringSet("waiting", null).orEmpty()
+
+    @SuppressLint("ApplySharedPref") // It has to be there before the copies are, and gone before a draft has them.
+    private fun keep(names: Set<String>) { saved?.edit()?.putStringSet("waiting", names)?.commit() }
+
+    /** A new folder for copies. */
+    @Synchronized fun place(): File = FriendsHost.newOutgoingFolder().also { now += it.name; keep(names() + it.name) }
+
+    /** These are in a writing field, or deleted. */
+    @Synchronized fun done(files: List<File>) {
+        val gone = files.mapNotNull { it.parentFile?.parentFile?.name }.toSet()
+        if (gone.isNotEmpty()) keep(names() - gone)
+    }
+
+    /** Once, when the drafts are known. */
+    @Synchronized fun sweep(context: Context, drafts: Collection<Draft>) {
+        open(context)
+        if (swept) return
+        swept = true
+        val used = drafts.flatMap { it.pending + it }.flatMap(Draft::files).mapNotNull { it.parentFile?.parentFile?.name }.toSet()
+        val left = names() - now
+        if (left.isEmpty()) return
+        for (name in left - used) if (name.matches(Regex("[0-9a-f]{32}"))) File(context.noBackupFilesDir, "Friends/Outgoing/$name").deleteRecursively()
+        keep(names() - left)
     }
 }
 

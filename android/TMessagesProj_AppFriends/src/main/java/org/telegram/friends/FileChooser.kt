@@ -87,8 +87,7 @@ internal fun openGiven(context: Context, uri: Uri): InputStream {
 
 /** Copies of the chosen [uris] in a folder of their own, under the names they have. What can’t be read is left out.
  * Throws [NoRoom] if the phone is full. */
-internal fun keepFiles(context: Context, uris: List<Uri>): List<File> {
-    val folder = FriendsHost.newOutgoingFolder()
+internal fun keepFiles(context: Context, uris: List<Uri>, folder: File = FriendsHost.newOutgoingFolder()): List<File> {
     val files = uris.mapIndexedNotNull { index, uri ->
         val place = File(folder, index.toString()).apply { mkdirs() }
         try {

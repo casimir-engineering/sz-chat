@@ -31,18 +31,22 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * The pictures of one notification: the chat's, and in a group those of the people who wrote. What wasn't found out in
  * time is missing, and gives the initials for now. [mark] says which picture of the chat they were read from.
- * [pictured]: the writers who have more than initials.
+ * [pictured]: the writers who have more than initials. [photos]: those that were sent, by the key of their request. Null for
+ * a message without one, and a message that nobody could look at in time isn't there.
  */
 internal class NoticeFaces(
     private val size: Int, val mark: String? = null,
     private val chat: Bitmap? = null, private val writers: Map<NoticeWriter, Bitmap> = emptyMap(),
-    private val pictured: Set<NoticeWriter> = emptySet(),
+    private val pictured: Set<NoticeWriter> = emptySet(), private val photos: Map<String, NoticePhoto?> = emptyMap(),
 ) {
     fun chat(title: String) = chat ?: NoticePictures.initials(size, null, title)
     fun of(writer: NoticeWriter) = writers[writer] ?: NoticePictures.initials(size, null, writer.name)
-    fun covers(people: Set<NoticeWriter>) = chat != null && writers.keys.containsAll(people)
+    fun covers(people: Set<NoticeWriter>, items: List<Request>) = chat != null && writers.keys.containsAll(people) &&
+        items.all { it.key in photos || !NoticePhotos.wanted(it) }
+    fun photo(item: Request) = photos[item.key]
     fun initialsOnly(people: Set<NoticeWriter>) = people - pictured
-    operator fun plus(newer: NoticeFaces) = NoticeFaces(size, newer.mark ?: mark, newer.chat ?: chat, writers + newer.writers, pictured + newer.pictured)
+    operator fun plus(newer: NoticeFaces) = NoticeFaces(size, newer.mark ?: mark, newer.chat ?: chat, writers + newer.writers, pictured + newer.pictured,
+        photos + newer.photos)
 }
 
 /** [id]: their own in the group of a linked app, where the library tells it. */
@@ -76,14 +80,16 @@ internal object NoticePictures {
     fun size(context: Context) = (48 * context.resources.displayMetrics.density).toInt().coerceIn(48, 192)
 
     /** What is known after [wait] milliseconds at the latest. */
-    suspend fun of(context: Context, latest: Request, writers: Set<NoticeWriter>, wait: Long): NoticeFaces {
+    suspend fun of(context: Context, latest: Request, writers: Set<NoticeWriter>, wait: Long, photos: suspend () -> Map<String, NoticePhoto?>): NoticeFaces {
         val size = size(context)
         val avatar = known(latest.thread)
         val mark = mark(avatar)
         val chat = AtomicReference<Bitmap>()
         val drawn = ConcurrentHashMap<NoticeWriter, Bitmap>()
         val pictured = ConcurrentHashMap.newKeySet<NoticeWriter>()
+        val sent = AtomicReference<Map<String, NoticePhoto?>>(emptyMap())
         val work = reading.launch {
+            launch { attempt { photos() }.orEmpty().let(sent::set) }
             launch { attempt { draw(context, size, avatar, latest.title) }?.let(chat::set) }
             if (writers.isNotEmpty()) attempt { people(latest.thread, writers) }?.let { known ->
                 for (writer in writers) launch {
@@ -97,7 +103,7 @@ internal object NoticePictures {
         }
         withTimeoutOrNull(wait) { work.join() }
         work.cancel()
-        return NoticeFaces(size, mark, chat.get(), drawn.toMap(), pictured.toSet())
+        return NoticeFaces(size, mark, chat.get(), drawn.toMap(), pictured.toSet(), sent.get())
     }
 
     /** Whether a picture of one of these people has arrived. */

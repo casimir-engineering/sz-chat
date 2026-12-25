@@ -104,6 +104,7 @@ internal object MessageNotifications : NotificationPresenter {
                         manager.activeNotifications.filter { it.id == CHILD }.forEach { manager.cancel(it.tag, it.id) }
                         IncomingNotifications.cancelMissed(context)
                         manager.cancel(SUMMARY)
+                        withContext(Dispatchers.IO) { NoticePhotos.keepOnly(context, emptySet()) }
                     }
                     previous = current
                 }
@@ -121,7 +122,7 @@ internal object MessageNotifications : NotificationPresenter {
     }
 
     private suspend fun redraw(context: Context, tag: String, card: Shown) {
-        val faces = card.faces + faces(context, card.requests, 5_000)
+        val faces = card.faces + faces(context, tag, card.requests, 5_000, card.faces)
         // Meanwhile a message may have come, or the person dismissed or answered the card.
         val there = context.notifier().activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag }?.notification
         if (shown[tag] !== card || tag in pending) return
@@ -132,8 +133,11 @@ internal object MessageNotifications : NotificationPresenter {
 
     private fun writers(batch: List<Request>) = batch.takeLast(10).mapNotNull { noticeWriter(it, isGroup(it)) }.toSet()
 
-    private suspend fun faces(context: Context, batch: List<Request>, wait: Long) =
-        NoticePictures.of(context, batch.last(), writers(batch), wait)
+    private suspend fun faces(context: Context, tag: String, batch: List<Request>, wait: Long, known: NoticeFaces? = null): NoticeFaces {
+        val locked = AppLock.check()
+        val new = batch.takeLast(10).filter { known?.photo(it) == null }
+        return NoticePictures.of(context, batch.last(), writers(batch), wait) { if (locked) emptyMap() else NoticePhotos.of(context, tag, new) }
+    }
 
     // A group of a linked app, or a channel, is an ordinary conversation to the library.
     private fun linkedGroup(thread: String) = isLinkedRef(thread) && FriendsHost.list.value?.entries("rows")
@@ -206,7 +210,7 @@ internal object MessageNotifications : NotificationPresenter {
             // All of them may be taken back or read by now, and again after the pictures.
             if (pending[tag] !== batch) return@launch
             // A picture never holds up a message for long.
-            val faces = faces(context, batch, 700)
+            val faces = faces(context, tag, batch, 700)
             if (pending[tag] !== batch) return@launch
             pending.remove(tag)
             if (account != account() || focus.thread == request.thread || !Notifications.allowed(context)) return@launch
@@ -348,6 +352,7 @@ internal object MessageNotifications : NotificationPresenter {
             old.extras.getString(NOTICE_HISTORY)?.let { card.extras.putString(NOTICE_HISTORY, it) }
             manager.notify(shown.tag, CHILD, card)
         }
+        tasks.launch(Dispatchers.IO) { NoticePhotos.keepOnly(context, emptySet()) }
     }
 
     @SuppressLint("MissingPermission")
@@ -394,7 +399,8 @@ internal object MessageNotifications : NotificationPresenter {
                     val person = it.person
                     // The picture may have come after that message.
                     if (group || person == null) style.addMessage(it)
-                    else style.addMessage(it.text, it.timestamp, person.toBuilder().setIcon(icon).build())
+                    else style.addMessage(NotificationCompat.MessagingStyle.Message(it.text, it.timestamp, person.toBuilder().setIcon(icon).build())
+                        .setData(it.dataMimeType, it.dataUri))
                 }
             for (item in batch.takeLast(10)) {
                 val writer = noticeWriter(item, group)
@@ -405,8 +411,12 @@ internal object MessageNotifications : NotificationPresenter {
                     .setIcon(writer?.let(faces::of)?.let(IconCompat::createWithBitmap) ?: icon).build()
                 val timestamp = runCatching { Instant.parse(item.time).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
                 // The system keeps the picture of a message it takes for the same one, and goes by its time.
-                val drawnAnew = if (writer != null && faces.initialsOnly(setOf(writer)).isEmpty()) 1 else 0
-                style.addMessage(previewWords(if (group) ownWords(text) else splitReply(text)?.body ?: text), timestamp + drawnAnew, person)
+                val photo = faces.photo(item)
+                val drawnAnew = (if (writer != null && faces.initialsOnly(setOf(writer)).isEmpty()) 1 else 0) + if (photo != null) 2 else 0
+                val words = previewWords(if (group) ownWords(text) else splitReply(text)?.body ?: text)
+                if (photo != null) style.addMessage(NotificationCompat.MessagingStyle.Message(if (photo.words) "Photo" else words, timestamp + drawnAnew, person)
+                    .setData(photo.type, photo.uri))
+                if (photo == null || photo.words) style.addMessage(words, timestamp + drawnAnew, person)
             }
             builder.setStyle(style)
             if (!locked) conversation = shortcut(context, tag, latest.title.ifBlank { "SZ Chat" }, icon, style.messages.lastOrNull()?.person.takeUnless { group })
@@ -429,7 +439,7 @@ internal object MessageNotifications : NotificationPresenter {
         revisions.posted(tag, revision)
         updateGroup(context)
         val now = shown[tag]
-        if (follow && now != null && !faces.covers(writers(now.requests))) tasks.launch {
+        if (follow && now != null && !faces.covers(writers(now.requests), now.requests)) tasks.launch {
             // The system lists a card a moment after it was posted.
             delay(250)
             redraw(context, tag, now)
@@ -462,6 +472,10 @@ internal object MessageNotifications : NotificationPresenter {
             val manager = context.notifier()
             val active = manager.activeNotifications
             val children = active.filter { it.id == CHILD }
+            // The system lists a card a moment after it was posted, and [shown] knows it at once.
+            val open = children.filterNot { it.notification.extras.getBoolean(HIDDEN) }.mapNotNull { it.tag }
+            val kept = open.toSet() + pending.keys + if (AppLock.locked) emptySet() else shown.keys
+            withContext(Dispatchers.IO) { NoticePhotos.keepOnly(context, kept) }
             if (children.size < 2) {
                 val survivor = children.singleOrNull()
                 if (survivor?.notification?.group == GROUP) {

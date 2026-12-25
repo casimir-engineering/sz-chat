@@ -229,6 +229,9 @@ private fun MessengerScreens() {
     val holder = rememberSaveableStateHolder()
     LaunchedEffect(library, list != null) { if (list != null && !library.loaded) library.load() }
     DisposableEffect(library) { onDispose { library.flush() } }
+    LaunchedEffect(library, library.loaded) {
+        if (library.loaded && library.warning == null && account.isNotBlank()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Waiting.sweep(context, library.state.drafts.values) }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { library.flush() }
     val pending by FriendsHost.pendingOpen.collectAsState()
     val ready by FriendsHost.ready.collectAsState()

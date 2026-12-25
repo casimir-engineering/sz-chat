@@ -127,8 +127,7 @@ internal class MessageField(context: Context) : EditText(context) {
 }
 
 /** Copies of [given] in a folder of their own, as for attached files, without the place where they were taken. */
-internal fun keepPictures(context: Context, given: GivenPictures): List<File> {
-    val folder = FriendsHost.newOutgoingFolder()
+internal fun keepPictures(context: Context, given: GivenPictures, folder: File = FriendsHost.newOutgoingFolder()): List<File> {
     try {
         val kept = given.uris.mapIndexed { index, uri ->
             val type = context.contentResolver.getType(uri).orEmpty()
