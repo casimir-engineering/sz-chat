@@ -199,4 +199,6 @@ private struct DeviceApproval: View {
 
 extension String {
     var nonempty: String? { isEmpty ? nil : self }
+    /// Counted as the library counts.
+    func cut(_ length: Int) -> String { String(String.UnicodeScalarView(unicodeScalars.prefix(length))) }
 }

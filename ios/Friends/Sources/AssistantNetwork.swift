@@ -2,6 +2,16 @@ import Foundation
 
 /// No redirects, persistent caches, cookies or shared URL credentials.
 private final class RouterDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var connected = false
+    /// Something was sent, so there is a connection.
+    var sent: Bool { lock.withLock { connected } }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytes: Int64, totalBytesSent: Int64,
+                    totalBytesExpectedToSend: Int64) {
+        lock.withLock { connected = true }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
@@ -64,17 +74,15 @@ enum AssistantNetwork {
         return try await fetch(request)
     }
 
+    /// A public list. No key goes with it.
+    static func list(_ path: String) async throws -> Data {
+        var request = URLRequest(url:URL(string:"https://openrouter.ai/api/v1/" + path)!,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
+        request.httpShouldHandleCookies = false
+        return try await fetch(request)
+    }
+
     private static func fetch(_ request: URLRequest) async throws -> Data {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.urlCredentialStorage = nil
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.timeoutIntervalForResource = 90
-        let session = URLSession(configuration:config,delegate:RouterDelegate(),delegateQueue:nil)
-        defer { session.invalidateAndCancel() }
-        let (bytes,response) = try await session.bytes(for:request)
-        guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.refused }
+        let (http,data) = try await answer(request,largest:1048576,seconds:90)
         switch http.statusCode {
         case 401: throw Failure.invalidKey
         case 402: throw Failure.credit
@@ -83,11 +91,34 @@ enum AssistantNetwork {
         default: break
         }
         guard http.statusCode == 200, http.expectedContentLength <= 1048576 else { throw Failure.refused }
+        guard let data else { throw Failure.invalidReply }
+        return data
+    }
+
+    /// The body only of a good answer, and only if it isn't larger than allowed.
+    static func answer(_ request: URLRequest, largest: Int, seconds: TimeInterval) async throws -> (HTTPURLResponse,Data?) {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = seconds
+        let delegate = RouterDelegate()
+        let session = URLSession(configuration:config,delegate:delegate,delegateQueue:nil)
+        // The answer may take minutes, the connection may not.
+        let watch = Task {
+            try await Task.sleep(for:.seconds(15))
+            if request.httpBody != nil && !delegate.sent { session.invalidateAndCancel() }
+        }
+        defer { watch.cancel(); session.invalidateAndCancel() }
+        let (bytes,response) = try await session.bytes(for:request)
+        guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.refused }
+        guard http.statusCode == 200, http.expectedContentLength <= largest else { return (http,nil) }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < 1048576 else { throw Failure.invalidReply }
+            guard data.count < largest else { return (http,nil) }
             data.append(byte)
         }
-        return data
+        return (http,data)
     }
 }

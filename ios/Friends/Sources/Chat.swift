@@ -43,18 +43,18 @@ struct Chat: View {
     @State private var atBottom = false
     @Environment(\.scenePhase) private var phase
     private var group: String? { GroupChat.rawID(id) }
-    @State private var members = false
+    /// The page about this chat, over it.
+    @State private var about: ChatDestination?
     @State private var person: PersonRef?
     @State private var confirmGroupCall = false
     @State private var searching = false
-    @State private var showingContact = false
     @State private var removedContact = false
     @State private var followingLatest = true
     @State private var settled = false
     /// The list is where it belongs: at its end, or at the message searched for. Shown only then.
     @State private var placed = false
     @State private var scrolled = false
-    @State private var screen = UUID()
+    @StateObject private var open: OpenChat
     @State private var latestRequest = 0
     @GestureState private var draggingHistory = false
     @FocusState private var focused: Bool
@@ -67,6 +67,7 @@ struct Chat: View {
         self.id = id
         self.initialMessage = initialMessage
         _voice = StateObject(wrappedValue:VoiceInput(id))
+        _open = StateObject(wrappedValue:OpenChat(id))
     }
 
     private func revise(body: String? = nil, quote: String? = nil, of item: String? = nil) {
@@ -125,28 +126,11 @@ struct Chat: View {
                 }
             }
             ToolbarItem(placement: .principal) {
-                if features.contact && !header.text("title").isEmpty {
-                    Button { showingContact = true } label: {
-                        chatTitle(data).modifier(FeedbackCover())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens contact info")
-                } else if (features.members || features.group) && !header.text("title").isEmpty {
-                    // An icon for it as well would leave no room for the group’s name.
-                    Button { members = true } label: {
-                        chatTitle(data).modifier(FeedbackCover())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(features.members ? "Shows the members" : "Opens group info")
-                } else if features.person && !header.text("title").isEmpty {
-                    Button {
-                        let row = core.list.rows("rows").first { $0.text("conversation_id") == id } ?? [:]
-                        person = PersonRef(conversation:id,name:header.text("title"),avatar:row.object("avatar"))
-                    } label: {
-                        chatTitle(data).modifier(FeedbackCover())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens the profile")
+                if (features.contact || features.members || features.group || features.person) && !header.text("title").isEmpty {
+                    // An icon for it as well would leave no room for a group’s name.
+                    Button(action:showInfo) { chatTitle(data).modifier(FeedbackCover()) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(features.members || features.group ? "Opens group info" : "Opens contact info")
                 } else {
                     chatTitle(data).modifier(FeedbackCover())
                 }
@@ -195,14 +179,14 @@ struct Chat: View {
             } else { PendingBatchSheet(batch:batch,conversation:id) }
         }
         .coveredSheet(item: $info) { MessageInfoSheet(request: $0) }
-        .coveredSheet(isPresented:$members) {
-            if group == nil { ChatMembersSheet(id:id,members:roster,message:write) } else { GroupMembers(message:write) }
+        .navigationDestination(item:$about) { place in
+            InfoPage(place,over:true,members:roster,removed:{ removedContact = true }) { about = nil }
         }
         .coveredSheet(isPresented:$translationSettings) {
             NavigationStack { TranslationSettings().toolbar { Button(words:"Done") { translationSettings = false } } }
         }
         .downloadsLanguages($languages) { translation.downloaded(retrying:untranslated,in:id) }
-        .onChange(of:SeenMessages.Reading(data,id:id,active:phase == .active && core.ready,revision:translation.revision),initial:true) { _,now in
+        .onChange(of:SeenMessages.Reading(data,id:id,active:phase == .active && core.ready && about == nil,revision:translation.revision),initial:true) { _,now in
             seen.reading = now
         }
         .coveredSheet(item:$person) { PersonSheet(person:$0,message:write) }
@@ -220,11 +204,6 @@ struct Chat: View {
             Button(ask.text("cancel_label").nonempty ?? "Cancel",role:.cancel) {}
         } message: { Text(MessageMenu.recall($0).text("body")) }
         .coveredSheet(isPresented: $searching) { ConversationSearch(id: id) }
-        .coveredSheet(isPresented: $showingContact, onDismiss: {
-            if removedContact { dismiss() }
-        }) {
-            ConversationDetails(id: id) { removedContact = true }
-        }
         .task(id: visibleUnread(data)) {
             guard let through = visibleUnread(data), let group else { return }
             // Let a jump or sheet transition settle before marking the page seen.
@@ -244,26 +223,40 @@ struct Chat: View {
         .onChange(of: data.text("open_conversation_id"), initial: true) { _, chat in
             if !chat.isEmpty && chat != id { core.alertDestination.send(chat) }
         }
-        .onAppear { core.open(id, at: initialMessage, by: screen) }
-        .onDisappear { seen.reading = nil; core.close(id, by: screen); voice.keep(); VoicePlayer.shared.stop() }
+        .onAppear {
+            if removedContact { dismiss() }
+            else if !core.cover(id,false,by:open.screen) { core.open(id, at: initialMessage, by: open.screen, since: open.path) }
+        }
+        .onDisappear {
+            seen.reading = nil
+            // Below its own page the chat stays as it was left.
+            if about == nil { core.close(id, by: open.screen) }
+            voice.keep()
+            VoicePlayer.shared.stop()
+        }
     }
 
     /// Messages counted as new while this chat is on screen, such as those written before a request was accepted.
     private var newHere: Int {
-        guard group == nil, phase == .active, core.ready, core.chat.text("conversation_id") == id,
+        guard group == nil, about == nil, phase == .active, core.ready, core.chat.text("conversation_id") == id,
               let row = core.list.rows("rows").first(where: { $0.text("conversation_id") == id }), LinkedChat.quiets(row) else { return 0 }
         return row["unread_count"] as? Int ?? 0
     }
 
     private func visibleUnread(_ data: JSON) -> String? {
         guard phase == .active, atBottom, !draggingHistory, core.ready, core.supportsMesh,
-              !searching, !members, person == nil, info == nil, forwarding == nil, !confirmGroupCall else { return nil }
+              !searching, about == nil, person == nil, info == nil, forwarding == nil, !confirmGroupCall else { return nil }
         return GroupChat.readThrough(data, id: id)
+    }
+
+    private func showInfo() {
+        focused = false
+        core.cover(id,true,by:open.screen)
+        about = ChatDestination(conversation:id,info:true)
     }
 
     /// To the chat with somebody whose profile is open.
     private func write(_ chat: String) {
-        members = false
         person = nil
         guard chat != id else { return }
         Task { await ScreenCover.settled(); core.alertDestination.send(chat) }
@@ -386,7 +379,7 @@ struct Chat: View {
                             Button(words:"Show earlier messages") { followingLatest = false; core.earlier() }
                         }
                         if data.text("group_state") == "invited" && data.text("group_notice").isEmpty {
-                            GroupInvitation(id:id, members:$members)
+                            GroupInvitation(id:id, review:showInfo)
                         } else if group != nil && data.text("group_notice").isEmpty && !data.text("group_state").isEmpty && !data.object("composer").flag("enabled") {
                             Text(header.text("subtitle")).font(.callout).padding(12).background(.regularMaterial, in:Capsule())
                         }
@@ -527,7 +520,8 @@ struct Chat: View {
                 }
             }
             HStack(spacing: 5) {
-                Text(verbatim: header.text("subtitle")).shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                // Without a line yet its place stays, so the name doesn’t move when it comes.
+                Text(verbatim: header.text("subtitle").nonempty ?? (ChatFeatures(data,id:id).contact ? " " : "")).shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
                 RouteBadge(header.object("route"))
             }
         }

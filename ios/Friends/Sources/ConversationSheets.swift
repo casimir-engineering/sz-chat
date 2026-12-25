@@ -7,16 +7,20 @@ extension Notification.Name {
 
 struct ConversationDetails: View {
     let id: String
+    let message: () -> Void
     let onRemoved: () -> Void
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var phase
     @State private var session: UUID?
     @State private var subscription = ""
     @State private var staged: [String: JSON] = [:]
     @State private var details: JSON = [:]
     @State private var error: String?
     @State private var busy = false
+    @State private var slow = false
+    /// The code was replaced while the person compared the one before it.
+    @State private var codeReplaced = false
+    @State private var codeIsNew = false
     @State private var confirmation: ContactCommand?
 
     private var row: JSON { core.list.rows("rows").first { $0.text("conversation_id") == id } ?? [:] }
@@ -27,105 +31,108 @@ struct ConversationDetails: View {
     private var requestActions: [ContactCommand] { request.rows("actions").compactMap(ContactCommand.init) }
     private var verification: JSON { details.object("verification") }
     private var keyChange: JSON { details.object("key_change") }
-    private var keyActions: [ContactCommand] { keyChange.rows("actions").compactMap(ContactCommand.init) }
+    private var keyActions: [ContactCommand] { keyChange.rows("actions").compactMap { ContactCommand($0,code:code) } }
+    /// Of the key the actions beside it are about, also while a change of key waits.
+    private var code: String { verification.text("comparison_code") }
+    private var codeInWarning: Bool { !keyChange.isEmpty && !code.isEmpty }
     private var contactActions: [ContactCommand] {
         let repeatedBlock = !keyChange.isEmpty || requestActions.contains { $0.id == "block" }
         return details.rows("actions").compactMap(ContactCommand.init).filter { $0.id != "block" || !repeatedBlock }
     }
 
     var body: some View {
-        NavigationStack {
-            List {
+        List {
+            // Before everything else, with the code its text asks to compare.
+            if !keyChange.isEmpty {
                 Section {
-                    let avatar = details.object("avatar").isEmpty ? row.object("avatar") : details.object("avatar")
-                    let route = details.object("route").isEmpty ? row.object("route") : details.object("route")
-                    VStack(spacing: 10) {
-                        PersonPicture(avatar: avatar)
-                        Text(verbatim: title).font(.title2.bold()).multilineTextAlignment(.center)
-                        if !route.text("label").isEmpty {
-                            HStack(spacing: 5) {
-                                RouteBadge(route)
-                                Text(verbatim: route.text("label")).foregroundStyle(.secondary)
-                            }
-                            .font(.subheadline)
-                        }
-                        HStack(spacing: 20) {
-                            Button { dismiss() } label: { Label("Message", systemImage: "bubble.left").shown() }
-                            if core.supportsCalls && ChatState.canForward(row, from: "") {
-                                Button { dismiss(); DirectCalls.shared.start(id) } label: {
-                                    Label("Call", systemImage: "phone").shown()
-                                }
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 8)
-                }
-
-                if let error {
-                    Section {
-                        Text(verbatim: error).foregroundStyle(.secondary)
-                        if details.isEmpty { Button(words:"Try again") { watch() }.disabled(!core.ready) }
-                    }
-                } else if details.isEmpty {
-                    Section { ProgressView("Loading contact info") }
-                }
-
-                TranslateChat(id:id)
-                let handle = details.text("friends_id")
-                if !handle.isEmpty {
-                    Section(words:"Friends ID") {
-                        CopyRow(value: handle.hasPrefix("@") ? handle : "@" + handle)
-                        if details.flag("id_confirmed") && !details.text("id_confirmed_label").isEmpty {
-                            note(details.text("id_confirmed_label"))
-                        }
-                    }
-                }
-
-                if !request.isEmpty {
-                    Section {
-                        note(request.text("subtitle"))
-                        note(request.text("code_prompt"))
-                        comparisonCode(request.text("comparison_code"))
-                        note(request.text("footnote"))
-                        ForEach(requestActions) { actionButton($0) }
-                    } header: { Text(verbatim: request.text("title")) }
-                }
-
-                if !keyChange.isEmpty {
-                    Section {
-                        note(keyChange.text("body"))
-                        ForEach(keyActions) { actionButton($0) }
-                    } header: { Text(verbatim: keyChange.text("title")).foregroundStyle(.red) }
-                }
-                if !verification.isEmpty {
-                    Section(words:"Verification") {
-                        Text(verbatim: verification.text("label"))
-                        note(verification.text("body"))
-                        comparisonCode(verification.text("comparison_code"))
-                        if let action = ContactCommand(verification.object("action")) { actionButton(action) }
-                    }
-                }
-                let autoAccept = details.object("auto_accept")
-                if autoAccept.flag("available") {
-                    Section {
-                        Toggle(isOn: Binding(get: { autoAccept.flag("enabled") }, set: {
-                            run("set_auto_accept", ["conversation_id": id, "enabled": $0])
-                        })) { Text(verbatim: autoAccept.text("title")) }
-                        .disabled(busy || !core.ready)
-                    } footer: { note(autoAccept.text("body")) }
-                }
-                let received = details.object("received").text("label")
-                if !received.isEmpty { Section { Text(verbatim: received) } }
-                if !contactActions.isEmpty {
-                    Section { ForEach(contactActions) { actionButton($0) } }
+                    Text(verbatim: keyChange.text("title")).font(.headline).foregroundStyle(.red)
+                    note(keyChange.text("body"))
+                    if codeInWarning { codeAndAnswer }
+                    ForEach(keyActions) { actionButton($0) }
+                    if codeInWarning { note(verification.text("body")) }
                 }
             }
-            .screen("Contact info")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button(words:"Done") { dismiss() } }
+            Section {
+                let avatar = details.object("avatar").isEmpty ? row.object("avatar") : details.object("avatar")
+                let route = details.object("route").isEmpty ? row.object("route") : details.object("route")
+                VStack(spacing: 10) {
+                    PersonPicture(avatar: avatar)
+                    Text(verbatim: title).font(.title2.bold()).multilineTextAlignment(.center)
+                    // Its place stays when there is nothing to say yet, so the buttons don’t move.
+                    HStack(spacing: 5) {
+                        RouteBadge(route)
+                        Text(verbatim: route.text("label").nonempty ?? " ").foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline)
+                    .accessibilityHidden(route.text("label").isEmpty)
+                    HStack(spacing: 20) {
+                        Button(action: message) { Label("Message", systemImage: "bubble.left").shown() }
+                        if core.supportsCalls && ChatState.canForward(row, from: "") {
+                            Button { DirectCalls.shared.start(id) } label: {
+                                Label("Call", systemImage: "phone").shown()
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+
+            if let error {
+                Section {
+                    Text(verbatim: error).foregroundStyle(.secondary)
+                    if details.isEmpty { Button(words:"Try again") { watch() }.disabled(!core.ready) }
+                }
+            } else if details.isEmpty {
+                // Usually it is there before the page has slid in.
+                if slow { Section { ProgressView("Loading contact info") } }
+            }
+
+            TranslateChat(id:id)
+            let handle = details.text("friends_id")
+            if !handle.isEmpty {
+                Section(words:"Friends ID") {
+                    CopyRow(value: handle.hasPrefix("@") ? handle : "@" + handle)
+                    if details.flag("id_confirmed") && !details.text("id_confirmed_label").isEmpty {
+                        note(details.text("id_confirmed_label"))
+                    }
+                }
+            }
+
+            if !request.isEmpty {
+                Section {
+                    note(request.text("subtitle"))
+                    note(request.text("code_prompt"))
+                    comparisonCode(request.text("comparison_code"))
+                    note(request.text("footnote"))
+                    ForEach(requestActions) { actionButton($0) }
+                } header: { Text(verbatim: request.text("title")) }
+            }
+
+            if !verification.isEmpty && !codeInWarning {
+                Section(words:"Verification") {
+                    Text(verbatim: verification.text("label"))
+                    note(verification.text("body"))
+                    codeAndAnswer
+                }
+            }
+            let autoAccept = details.object("auto_accept")
+            if autoAccept.flag("available") {
+                Section {
+                    Toggle(isOn: Binding(get: { autoAccept.flag("enabled") }, set: {
+                        run("set_auto_accept", ["conversation_id": id, "enabled": $0])
+                    })) { Text(verbatim: autoAccept.text("title")) }
+                    .disabled(busy || !core.ready)
+                } footer: { note(autoAccept.text("body")) }
+            }
+            let received = details.object("received").text("label")
+            if !received.isEmpty { Section { Text(verbatim: received) } }
+            if !contactActions.isEmpty {
+                Section { ForEach(contactActions) { actionButton($0) } }
+            }
         }
-        .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+        .screen("Contact info")
+        .navigationBarTitleDisplayMode(.inline)
         .onReceive(NotificationCenter.default.publisher(for: .conversationDetailsSnapshot, object: core)) { notice in
             guard session != nil, let frame = notice.userInfo as? JSON else { return }
             let key = frame.text("subscription")
@@ -135,8 +142,25 @@ struct ConversationDetails: View {
             else if subscription.isEmpty { staged[key] = snapshot }
         }
         .onAppear { watch() }
-        .onDisappear { unwatch() }
-        .onChange(of: core.ready) { _, ready in if !ready { dismiss() } else { watch() } }
+        // Below the chat the page stays as it was left.
+        .onDisappear { unwatch(keeping:true) }
+        .task {
+            slow = false
+            try? await Task.sleep(for:.milliseconds(700))
+            slow = !Task.isCancelled
+        }
+        .onChange(of: core.ready) { _, ready in if ready { watch() } else { unwatch() } }
+        // A tap meant for the code before must not confirm the one that took its place.
+        .onChange(of: code) { old, new in
+            guard !old.isEmpty, old.count == new.count else { return }
+            codeReplaced = true
+            codeIsNew = true
+            if confirmation?.code.isEmpty == false { confirmation = nil }
+        }
+        .task(id: code) {
+            try? await Task.sleep(for:.seconds(2))
+            if !Task.isCancelled { codeIsNew = false }
+        }
         .coveredSheet(item: $confirmation) { command in
             ContactConfirmation(command: command, title: title) { deleteHistory in
                 perform(command, deleteHistory: deleteHistory)
@@ -148,8 +172,24 @@ struct ConversationDetails: View {
         if !text.isEmpty { Text(verbatim: text).font(.subheadline).foregroundStyle(.secondary) }
     }
 
-    @ViewBuilder private func comparisonCode(_ code: String) -> some View {
-        if !code.isEmpty { Text(verbatim: code).font(.title2.monospacedDigit()) }
+    @ViewBuilder private var codeAndAnswer: some View {
+        if codeReplaced { Words("The code has changed. Compare the new one.").foregroundStyle(.red) }
+        comparisonCode(code,spoken:verification.text("comparison_code_accessibility_label"))
+        if let action = ContactCommand(verification.object("action"),code:code) { actionButton(action) }
+    }
+
+    /// Eight groups of digits stand in two rows, a short code in one.
+    @ViewBuilder private func comparisonCode(_ code: String, spoken: String = "") -> some View {
+        if !code.isEmpty {
+            let groups = code.split(separator: " ")
+            let rows = groups.count == 8 ? [groups.prefix(4), groups.suffix(4)].map { $0.joined(separator: " ") } : [code]
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(rows.indices, id: \.self) {
+                    Text(verbatim: rows[$0]).font(.title2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.4)
+                }
+            }
+            .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: spoken.nonempty ?? code))
+        }
     }
 
     private func actionButton(_ command: ContactCommand) -> some View {
@@ -158,11 +198,12 @@ struct ConversationDetails: View {
             else { perform(command, deleteHistory: false) }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: command.label)
+                if command.plain { Text(verbatim: command.label).foregroundStyle(Color.primary) }
+                else { Text(verbatim: command.label) }
                 note(command.data.text("note"))
             }
         }
-        .disabled(!core.ready || busy)
+        .disabled(!core.ready || busy || codeIsNew && !command.code.isEmpty)
     }
 
     private func watch() {
@@ -188,27 +229,29 @@ struct ConversationDetails: View {
                 return
             }
             subscription = key
-            details = staged.removeValue(forKey: key) ?? [:]
+            details = staged.removeValue(forKey: key) ?? details
             staged.removeAll()
         }
     }
 
-    private func unwatch() {
+    private func unwatch(keeping: Bool = false) {
         session = nil
         if core.ready, !subscription.isEmpty { core.call("unsubscribe", ["subscription": subscription]) }
         subscription = ""
-        details = [:]
+        if !keeping { details = [:] }
         staged.removeAll()
     }
 
     private func perform(_ command: ContactCommand, deleteHistory: Bool) {
-        let offered = contactActions + requestActions + keyActions + [ContactCommand(verification.object("action"))].compactMap { $0 }
+        let offered = contactActions + requestActions + keyActions + [ContactCommand(verification.object("action"),code:code)].compactMap { $0 }
         guard offered.contains(where: { NSDictionary(dictionary: $0.data).isEqual(to: command.data) }) else {
             error = "This action is no longer available."
             return
         }
         var fields: JSON = ["conversation_id": id]
         if deleteHistory && command.canRemoveHistory { fields["delete_history"] = true }
+        // The code that was on screen at the tap, not one that came since.
+        if !command.code.isEmpty { fields["comparison_code"] = command.code }
         run(command.id, fields) {
             if ["remove_friend", "decline_request", "cancel_request"].contains(command.id) {
                 onRemoved()
@@ -221,8 +264,10 @@ struct ConversationDetails: View {
         guard core.ready, !busy else { return }
         busy = true
         error = nil
+        codeReplaced = false
         core.call(action, fields, failure: { reply in
             busy = false
+            if reply.text("code") == "stale" && reply.text("field") == "comparison_code" { codeReplaced = true; return }
             error = reply.text("message").isEmpty ? "Couldn’t complete that action." : reply.text("message")
         }) { _ in
             busy = false
@@ -234,18 +279,25 @@ struct ConversationDetails: View {
 private struct ContactCommand: Identifiable {
     let id: String
     let data: JSON
+    /// The code beside the button, for the actions that trust a key.
+    let code: String
     var label: String { data.text("label") }
     var confirm: JSON { data.object("confirm") }
     var destructive: Bool { data.text("style") == "destructive" || confirm.flag("destructive") }
     var requiresConfirmation: Bool { destructive || !confirm.isEmpty || !data.object("arm").isEmpty || id == "accept_key_change" }
+    /// Going on with a new key on nothing but trust doesn’t stand out.
+    var plain: Bool { id == "accept_key_change" && data.text("style") == "secondary" }
     var canRemoveHistory: Bool { id == "remove_friend" && confirm.object("option").text("field") == "delete_history" }
 
-    init?(_ data: JSON) {
+    init?(_ data: JSON) { self.init(data,code:"") }
+
+    init?(_ data: JSON, code: String) {
         let id = data.text("action")
         guard ["accept_request", "decline_request", "cancel_request", "mark_verified", "accept_key_change",
                "delete_history", "remove_friend", "block", "unblock"].contains(id), !data.text("label").isEmpty else { return nil }
         self.id = id
         self.data = data
+        self.code = ["mark_verified", "accept_key_change"].contains(id) ? code : ""
     }
 }
 
@@ -286,7 +338,7 @@ private struct ContactConfirmation: View {
 
     private var fallbackMessage: String {
         switch command.id {
-        case "accept_key_change": return "Accept the new identity key for \(title)?"
+        case "accept_key_change": return "If this isn’t \(title), somebody else will read what you write."
         case "block": return "Block messages and calls from \(title)?"
         default: return command.label
         }
