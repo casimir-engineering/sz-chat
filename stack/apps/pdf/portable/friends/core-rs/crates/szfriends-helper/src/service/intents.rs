@@ -468,28 +468,18 @@ impl State {
             }
             Intent::SendMessage { conversation_id, text, client_token, attachments, .. } => {
                 self.friend(&conversation_id)?;
-                // Files attached with nothing typed are only the files, as send_files sends them: an empty message
-                // would reach the friend as an empty bubble above them. message_id is then "" (PROTOCOL.md § Files).
-                let base = unix_now();
-                let caption = self.as_caption(&conversation_id, &text).filter(|_| !attachments.is_empty());
-                let caption = caption.map(str::to_owned);
-                let files_only = text.is_empty() || caption.is_some();
-                let mut transfers = Vec::new();
-                for (index, file) in attachments.iter().enumerate() {
-                    let token = (files_only && index == 0).then(|| client_token.clone());
-                    let path = Path::new(&file.path);
-                    transfers.push(self.offer_file(&conversation_id, path, file.display_name.as_deref(), token)?);
+                if attachments.is_empty() {
+                    return self.send_text(&conversation_id, text, client_token);
                 }
-                if self.captions_go(&conversation_id) && !transfers.is_empty() {
-                    let quoted = caption.is_some().then(|| self.connects.quoting.take()).flatten();
-                    self.together(&conversation_id, &transfers, base, caption.as_deref().map(|c| (c, quoted)));
+                // One store batch: a stop in the middle leaves no file waiting to go without its words.
+                let _ = self.store.begin_batch();
+                let queued = self.queue_with_files(&conversation_id, text, client_token, &attachments);
+                let kept = self.end_store_batch();
+                let sent = queued?;
+                if !kept {
+                    return refused("internal");
                 }
-                if files_only {
-                    self.after_send(&conversation_id);
-                    return Ok(json!({"message_id": "", "transfer_ids": transfers}));
-                }
-                let mut sent = self.send_text(&conversation_id, text, client_token)?;
-                sent["transfer_ids"] = json!(transfers);
+                self.after_send(&conversation_id);
                 Ok(sent)
             }
             Intent::SendFiles { conversation_id, files, client_token, .. } => {
@@ -752,7 +742,38 @@ impl State {
         }
     }
 
-    /// Stages one file and queues its offer; the transfer id.
+    /// A message with files, queued for the caller to deliver: the words go with the first file, or after them all.
+    fn queue_with_files(
+        &mut self,
+        conversation_id: &str,
+        text: String,
+        client_token: String,
+        files: &[szfriends_core::intents::FileRef],
+    ) -> Answer {
+        // Files attached with nothing typed are only the files, as send_files sends them: an empty message
+        // would reach the friend as an empty bubble above them. message_id is then "" (PROTOCOL.md § Files).
+        let base = unix_now();
+        let caption = self.as_caption(conversation_id, &text).map(str::to_owned);
+        let files_only = text.is_empty() || caption.is_some();
+        let mut transfers = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            let token = (files_only && index == 0).then(|| client_token.clone());
+            transfers.push(self.offer_file(conversation_id, Path::new(&file.path), file.display_name.as_deref(), token)?);
+        }
+        if self.captions_go(conversation_id) {
+            let quoted = caption.is_some().then(|| self.connects.quoting.take()).flatten();
+            self.together(conversation_id, &transfers, base, caption.as_deref().map(|c| (c, quoted)));
+        }
+        let mut sent = json!({"message_id": ""});
+        if !files_only {
+            sent = self.queue_text(conversation_id, text, client_token)?;
+        }
+        sent["transfer_ids"] = json!(transfers);
+        Ok(sent)
+    }
+
+    /// Stages one file and queues its offer; the transfer id. The caller delivers it, once all that goes with it is
+    /// there.
     pub(super) fn offer_file(
         &mut self,
         conversation_id: &str,

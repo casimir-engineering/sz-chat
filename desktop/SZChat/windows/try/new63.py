@@ -64,7 +64,7 @@ def menu_of(name):
 def missed(turn):
     call = bo.ask("call_start", conversation_id=chat)["call_id"]
     until_ = time.monotonic() + 20
-    while time.monotonic() < until_ and not [b for b in parts(control_type="Button") if b.element_info.name == "Answer"]:
+    while time.monotonic() < until_ and not (screen.windows() and [b for b in parts(control_type="Button") if b.element_info.name == "Answer"]):
         time.sleep(0.2)
     say(turn, "rings:", time.monotonic() < until_)
     time.sleep(1)
