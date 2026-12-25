@@ -95,6 +95,23 @@ private:
 
 };
 
+// A click beside a popup only closes it. One on “Undo” has to undo as well.
+class StickerPanel final : public QFrame {
+public:
+	explicit StickerPanel(QWidget *parent) : QFrame(parent, Qt::Popup) {}
+
+	std::function<bool(QPoint)> beside; // Whether the click there was for something.
+
+protected:
+	void mousePressEvent(QMouseEvent *event) override {
+		const auto taken = event->button() == Qt::LeftButton && !rect().contains(event->position().toPoint())
+			&& beside && beside(event->globalPosition().toPoint());
+		if (taken) close();
+		else QFrame::mousePressEvent(event);
+	}
+
+};
+
 class StickerCell final : public StickerPicture {
 public:
 	StickerCell(const QJsonObject &sticker, const QString &name) : StickerPicture(sticker, kCell), id(str(sticker, "id")), here(!str(sticker, "path").isEmpty()) {
@@ -291,7 +308,12 @@ void ChatWindow::State::stickerOptions(const QJsonObject &sticker, bool own, QWi
 void ChatWindow::State::showStickers() {
 	if (!canSticker()) return;
 	loadStickers();
-	const auto popup = ChatHide::plain(new QFrame(w, Qt::Popup));
+	const auto popup = ChatHide::plain(new StickerPanel(w));
+	popup->beside = [this](QPoint point) {
+		if (!noticeAction->isVisible() || !noticeAction->rect().contains(noticeAction->mapFromGlobal(point))) return false;
+		QTimer::singleShot(0, noticeAction, [this] { noticeAction->click(); });
+		return true;
+	};
 	popup->setObjectName(u"stickerPanel"_q);
 	popup->setAccessibleName(tr("Stickers"));
 	popup->setProperty("panel", true);
