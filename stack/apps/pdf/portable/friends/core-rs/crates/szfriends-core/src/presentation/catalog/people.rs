@@ -156,6 +156,7 @@ pub(super) const PEOPLE_AND_SETTINGS: &[(&str, &str)] = &[
     ("privacy.last_seen.note", "You also see when friends were last here."),
     ("settings.media.label", "Photos and voice messages"),
     ("settings.media.note", "For chats with one friend; on Wi-Fi, videos too. In groups, always up to 10 MB."),
+    ("settings.media.note.linked", "Photos from apps you linked follow these sizes too, up to 10 MB. In muted chats they come when you open the chat."),
     ("settings.media.mobile", "On mobile data"),
     ("settings.media.wifi", "On Wi-Fi"),
     ("settings.media.up_to", "Up to {size}"),

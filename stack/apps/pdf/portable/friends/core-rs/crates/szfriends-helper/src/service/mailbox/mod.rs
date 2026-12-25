@@ -8,6 +8,7 @@ mod quiet;
 mod channels;
 pub(super) mod mesh;
 pub mod radio;
+mod reader;
 mod receive;
 mod send;
 mod siblings;
@@ -70,6 +71,10 @@ pub(super) struct Mailbox {
     wake_own: bool,
     /// The host sends visible pushes for marked items, and takes the muted chats (quiet.rs).
     wake_alert: bool,
+    /// The host names the item in a visible push, for a phone that asks for it (reader.rs).
+    wake_mail: bool,
+    /// Where a phone reads the start of such an item.
+    mail_url: Option<String>,
     /// The host tells a resting device when something waits.
     rest: bool,
     /// How long until the next look when nothing asks for one sooner.
@@ -172,6 +177,8 @@ impl Mailbox {
                     wake_alert: r["wake"] == true && r["wake_alert"] == true,
                     #[cfg(feature = "feedback")]
                     wake_channel: r["wake"] == true && r["wake_channel"] == true,
+                    wake_mail: r["wake"] == true && r["wake_alert"] == true && r["wake_mail"] == true,
+                    mail_url: r["mail_url"].as_str().map(str::to_owned),
                     rest: r["rest"] == true,
                     wake_key: r["wake_key"].as_str().map(str::to_owned), dir,
                     waiting: std::mem::take(&mut self.waiting), paused: std::mem::take(&mut self.paused), soon: self.soon,

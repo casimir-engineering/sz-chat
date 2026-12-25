@@ -114,7 +114,7 @@ impl State {
             self.feedback_woke();
         }
         #[cfg(feature="online")]
-        if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister" | "push_key" | "push_rest" | "push_mutes") {
+        if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister" | "push_key" | "push_rest" | "push_mutes" | "push_reader") {
             return self.push_intent(connection, frame, reply);
         }
         if kind.starts_with("plugin_") {
@@ -471,45 +471,24 @@ impl State {
                 if attachments.is_empty() {
                     return self.send_text(&conversation_id, text, client_token);
                 }
-                // One store batch: a stop in the middle leaves no file waiting to go without its words.
-                let _ = self.store.begin_batch();
-                let queued = self.queue_with_files(&conversation_id, text, client_token, &attachments);
-                let kept = self.end_store_batch();
-                let sent = queued?;
-                if !kept {
-                    return refused("internal");
-                }
+                let sent = self.queue_whole(|state, staged| {
+                    state.queue_with_files(&conversation_id, text, client_token, &attachments, staged)
+                })?;
                 self.after_send(&conversation_id);
                 Ok(sent)
             }
             Intent::SendFiles { conversation_id, files, client_token, .. } => {
                 self.friend(&conversation_id)?;
-                // Files sent together are staged together: one store batch, one flush (ADR 0018 § 9.3), committed
-                // before their offers go.
-                let _ = self.store.begin_batch();
-                let base = unix_now();
-                let mut staged = Ok(Vec::new());
-                for (index, file) in files.iter().enumerate() {
-                    // The token on the first offer: a retry of this press finds it (PROTOCOL.md § Intents).
-                    let token = (index == 0).then(|| client_token.clone());
-                    let path = Path::new(&file.path);
-                    match self.offer_file(&conversation_id, path, file.display_name.as_deref(), token) {
-                        Ok(transfer) => staged.as_mut().map(|t: &mut Vec<_>| t.push(transfer)).unwrap_or(()),
-                        Err(error) => {
-                            staged = Err(error);
-                            break;
-                        }
+                let sent = self.queue_whole(|state, staged| {
+                    let base = unix_now();
+                    state.offer_files(&conversation_id, &files, Some(client_token), staged)?;
+                    if !staged.is_empty() && state.captions_go(&conversation_id) {
+                        state.together(&conversation_id, staged, base, None);
                     }
-                }
-                if let Ok(transfers) = staged.as_ref().map(Vec::clone) {
-                    if !transfers.is_empty() && self.captions_go(&conversation_id) {
-                        self.together(&conversation_id, &transfers, base, None);
-                    }
-                }
-                self.end_store_batch();
-                let transfers = staged?;
+                    Ok(json!({"transfer_ids": staged}))
+                })?;
                 self.after_send(&conversation_id);
-                Ok(json!({"transfer_ids": transfers}))
+                Ok(sent)
             }
             Intent::Resend { client_token, message } => {
                 let entries = self.store.outbox_entries_with_client_token(&client_token).unwrap_or_default();
@@ -749,27 +728,58 @@ impl State {
         text: String,
         client_token: String,
         files: &[szfriends_core::intents::FileRef],
+        staged: &mut Vec<String>,
     ) -> Answer {
         // Files attached with nothing typed are only the files, as send_files sends them: an empty message
         // would reach the friend as an empty bubble above them. message_id is then "" (PROTOCOL.md § Files).
         let base = unix_now();
         let caption = self.as_caption(conversation_id, &text).map(str::to_owned);
         let files_only = text.is_empty() || caption.is_some();
-        let mut transfers = Vec::new();
-        for (index, file) in files.iter().enumerate() {
-            let token = (files_only && index == 0).then(|| client_token.clone());
-            transfers.push(self.offer_file(conversation_id, Path::new(&file.path), file.display_name.as_deref(), token)?);
-        }
+        self.offer_files(conversation_id, files, files_only.then(|| client_token.clone()), staged)?;
         if self.captions_go(conversation_id) {
             let quoted = caption.is_some().then(|| self.connects.quoting.take()).flatten();
-            self.together(conversation_id, &transfers, base, caption.as_deref().map(|c| (c, quoted)));
+            self.together(conversation_id, staged, base, caption.as_deref().map(|c| (c, quoted)));
         }
         let mut sent = json!({"message_id": ""});
         if !files_only {
             sent = self.queue_text(conversation_id, text, client_token)?;
         }
-        sent["transfer_ids"] = json!(transfers);
+        sent["transfer_ids"] = json!(staged);
         Ok(sent)
+    }
+
+    /// The files of one press of Send, in their order; `staged` gets their transfer ids. The token is on the first
+    /// offer: a retry of this press finds it (PROTOCOL.md § Intents).
+    fn offer_files(
+        &mut self,
+        conversation_id: &str,
+        files: &[szfriends_core::intents::FileRef],
+        mut token: Option<String>,
+        staged: &mut Vec<String>,
+    ) -> Result<(), IntentError> {
+        for file in files {
+            let path = Path::new(&file.path);
+            staged.push(self.offer_file(conversation_id, path, file.display_name.as_deref(), token.take())?);
+        }
+        Ok(())
+    }
+
+    /// All that one press of Send queues, or nothing: one store batch and one flush (ADR 0018 § 9.3), for the caller to
+    /// deliver. Half of it would go without its words, and pressing Send again would find it already sent. `queue`
+    /// names the files it staged as it goes.
+    fn queue_whole(&mut self, queue: impl FnOnce(&mut Self, &mut Vec<String>) -> Answer) -> Answer {
+        let mut staged = Vec::new();
+        let _ = self.store.begin_batch();
+        let queued = match self.store.begin_part() {
+            Ok(()) => {
+                let queued = queue(self, &mut staged);
+                let ended = self.store.end_part(queued.is_err().then_some(&staged[..]));
+                queued.and_then(|sent| ended.map(|()| sent).map_err(|_| IntentError::new("internal")))
+            }
+            Err(_) => Err(IntentError::new("internal")),
+        };
+        let kept = self.end_store_batch();
+        queued.and_then(|sent| kept.then_some(sent).ok_or(IntentError::new("internal")))
     }
 
     /// Stages one file and queues its offer; the transfer id. The caller delivers it, once all that goes with it is

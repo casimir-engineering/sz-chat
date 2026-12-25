@@ -238,7 +238,7 @@ impl Store {
     /// the whole snapshot first, since every block is checked against its leaf as it is read (§ 4). Returns the record
     /// and whether this was the first acceptance (then every block is wanted, before any WANT).
     pub fn peer_took_blocks(&mut self, transfer_id: &str, conversation_id: &str) -> Result<(TransferRecord, bool)> {
-        self.write(|conn| {
+        let taken = self.write(|conn| {
             let record = owned(conn, transfer_id, conversation_id, true)?;
             let first = match record.state {
                 TransferState::Sending => false,
@@ -246,19 +246,37 @@ impl Store {
                 _ => return Err(StoreError::Stale),
             };
             if record.staged_path.as_ref().is_none_or(|p| fs::metadata(p).map(|m| m.len()).ok() != Some(record.size)) {
-                apply_event(
-                    conn,
-                    transfer_id,
-                    TransferEvent::Failed,
-                    Some(crate::store::outbox::FAILURE_SOURCE_MISSING),
-                )?;
                 return Err(StoreError::FileMissing);
             }
             if first {
                 apply_event(conn, transfer_id, TransferEvent::Accepted, None)?;
             }
             Ok((load(conn, transfer_id)?.ok_or(StoreError::NotFound)?, first))
-        })
+        });
+        if matches!(taken, Err(StoreError::FileMissing)) {
+            self.copy_gone(transfer_id)?;
+        }
+        taken
+    }
+
+    /// The friend took one of our files and its copy was not read as it should be. If it is gone or another file now,
+    /// the transfer fails, in a write of its own: one that returns an error is undone. A copy that only cannot be read
+    /// at the moment changes nothing, and neither does a row without one: another of the person's devices' file, which
+    /// that device sends.
+    pub fn copy_gone(&mut self, transfer_id: &str) -> Result<()> {
+        let record = load(&self.conn, transfer_id)?.filter(|record| record.outgoing);
+        let gone = record.is_some_and(|record| match (&record.staged_path, record.digest) {
+            (None, _) => false,
+            (Some(path), digest) => match fs::metadata(path) {
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                Ok(file) if file.len() != record.size => true,
+                Ok(_) => crate::store::file_digest(path, u64::MAX).is_ok_and(|now| now != digest),
+            },
+        });
+        if gone {
+            self.snapshot_changed(transfer_id)?;
+        }
+        Ok(())
     }
 
     /// Our snapshot no longer matches its tree: the transfer fails as a missing source does.

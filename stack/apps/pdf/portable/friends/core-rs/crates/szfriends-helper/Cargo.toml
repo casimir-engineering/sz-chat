@@ -28,7 +28,7 @@ translate = ["online", "szfriends-online/https"]
 resume-macos-bluetooth = []
 # Friends over the Internet: the host connection and the data-channel stack (szfriends-online). Phone apps leave it
 # out until it fits their size budget (ADR 0015 § 12); without it the service is nearby only.
-online = ["dep:szfriends-online", "dep:szfriends-mailbox-crypto", "dep:tempfile"]
+online = ["dep:szfriends-online", "dep:szfriends-mailbox-crypto", "dep:szfriends-reader", "dep:tempfile"]
 # Test tools in szfriends-helper-sys (the pipe test plan's forgeries); never in a shipped helper.
 testing = ["szfriends-helper-sys/testing"]
 # Bluetooth on Linux through BlueZ (bluer, over D-Bus). libdbus is built from the sources libdbus-sys carries and
@@ -47,6 +47,7 @@ netsim = ["szfriends-iroh?/netsim"]
 
 [dependencies]
 szfriends-mailbox-crypto = { path = "../szfriends-mailbox-crypto", optional = true }
+szfriends-reader = { path = "../szfriends-reader", optional = true }
 base64 = "0.22"
 opus = "0.4"
 chacha20poly1305 = "0.10.1"

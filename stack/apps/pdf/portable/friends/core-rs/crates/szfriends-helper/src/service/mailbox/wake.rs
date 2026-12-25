@@ -95,6 +95,9 @@ fn registration(frame: &Value) -> Option<Value> {
         request["alert"] = 1.into();
         request["sound"] = i32::from(frame["sound"] != 0).into();
     }
+    if frame["mail"] == 1 && request["alert"] == 1 {
+        request["mail"] = 1.into();
+    }
     if web {
         for (field, size) in [("p256dh", 65), ("auth", 16)] {
             let value = frame[field].as_str()?;
@@ -145,6 +148,12 @@ impl State {
         }
         if frame["type"] == "push_rest" {
             return self.push_rest(frame, reply);
+        }
+        if frame["type"] == "push_reader" {
+            return match self.reader() {
+                Some(reader) => reply.ok(reader),
+                None => reply.error("not_ready", None, json!({})),
+            };
         }
         if frame["type"] == "push_mutes" {
             // The person muted or unmuted a chat and may close the app: it keeps running until this is answered.
@@ -399,7 +408,12 @@ impl State {
                     let mut mail = std::mem::take(&mut self.mailbox);
                     mail.wake_pending = true;
                     mail.since = unix_now();
-                    mail.window.dispatch(self, generation, request.clone());
+                    let mut request = request.clone();
+                    // Known only now, with the host connected. An older one would refuse the whole registration.
+                    if !mail.wake_mail {
+                        request.as_object_mut().map(|r| r.remove("mail"));
+                    }
+                    mail.window.dispatch(self, generation, request);
                     self.mailbox = mail;
                 }
             }

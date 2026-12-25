@@ -3518,6 +3518,7 @@ dependencies = [
  "szfriends-iroh",
  "szfriends-mailbox-crypto",
  "szfriends-online",
+ "szfriends-reader",
  "tempfile",
  "tokio",
  "windows",
@@ -3593,6 +3594,20 @@ dependencies = [
  "szfriends-iroh",
  "szfriends-wire",
  "zeroize",
+]
+
+[[package]]
+name = "szfriends-reader"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "lz4_flex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "szfriends-identity",
+ "szfriends-mailbox-crypto",
+ "szfriends-wire",
 ]
 
 [[package]]

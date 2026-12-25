@@ -31,7 +31,7 @@ pub struct Outgoing {
     buffer: Vec<u8>,
 }
 
-fn id_frame(frame_type: FrameType, id: &[u8]) -> Frame {
+pub(super) fn id_frame(frame_type: FrameType, id: &[u8]) -> Frame {
     Frame::new(frame_type).with(tag::ID, id.to_vec())
 }
 
@@ -281,6 +281,9 @@ impl State {
             if let Some(session) = self.sessions.map.get_mut(&id) {
                 session.senders.remove(&offer);
             }
+            if let Some(conversation) = self.conversation_of(id).filter(|_| accepted) {
+                self.not_sent(id, &offer, &conversation);
+            }
         }
         if let Some(wire) = unhex(&offer) {
             self.send_ack(id, &wire);
@@ -306,7 +309,10 @@ impl State {
         // A new session resuming: the sender continues from the recipient's durable count, if the offer still holds.
         let offset = frame.integer(tag::OFFSET).unwrap_or(0);
         if !self.start_sending(id, &offer, true, offset) {
-            self.close(id, CloseReason::ProtocolError);
+            if let Some(conversation) = self.conversation_of(id) {
+                self.not_sent(id, &offer, &conversation);
+            }
+            self.changed();
         }
     }
 

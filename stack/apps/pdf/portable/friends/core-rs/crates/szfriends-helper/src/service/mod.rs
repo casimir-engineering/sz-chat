@@ -155,7 +155,7 @@ const CAPABILITIES: &[&str] = &[
     "chat.plugins",
     "chat.plugins2",
     "chats.linked",
-    "chats.captions", "files.auto", "chats.presence", "chats.seen",
+    "chats.captions", "files.auto", "chats.presence", "chats.seen", "chats.mute_until",
     plugins::contacts::CAPABILITY,
     "chats.delete",
     "chat.coming",

@@ -363,6 +363,16 @@ There is no feature for it: where the capability is, every group can be muted. `
   After `false` nothing is lost: the library tells the host by itself once it is connected.
 - `push_rest` answers `moving: true` while a mute is on its way.
 
+**Muting until a time**, capability `chats.mute_until` (library 67)
+
+- `set_muted {conversation_id, muted: true, until_ms}` mutes until then, in milliseconds since 1970; without `until_ms` for good. For people, groups, linked chats and the feedback channel. `invalid_field` with `until_ms` for a time that is over or no whole number.
+- Beside every `muted` there is `muted_until_ms`: the time, or `null` for a chat that is not muted or muted for good.
+- The library ends it by itself, also when the app was closed at that time: `muted` turns `false` and the view changes. The app sets no timer.
+- What was said last holds: a new `set_muted` replaces the end, also with an earlier one.
+- All of the person's devices have the same end. A device with an older library shows the chat as muted, without a time, and hears of the end from the others once one of them runs.
+- A phone whose app is closed gets its visible pushes again from that time on, if the host knows ends; from an older host once one of the person's devices has run after the end.
+- Offer times only where the capability is, or the chat would stay muted for good.
+
 **Photos, files and voice messages in a group**, capability `groups.files`. `conversation_id` is `group:<group_id>`. The group's `features`, on its row and in `group_conversation`, say what this person can send now: `photo`, `file`, `voice`. Show the ordinary control for each that is there, nothing for one that is not.
 
 - `send_files {conversation_id, files, client_token}` and `send_message {conversation_id, text, client_token, attachments}`, with `files` and `attachments` as everywhere (`path`, `display_name`, `preview`).
@@ -528,7 +538,7 @@ a feature in the list, and nothing for one that is not. In SZ Chat's own private
 - A photo, file or voice note is a `transfer` with the ordinary `file`, `thumbnail`, `state`, `progress`, `actions` and paths, and
   `caption`, `media: "photo"|"video"|"voice"|"file"`, `duration_ms`. Not here yet: `state: "waiting_for_you"` with the action
   `accept_offer`, labelled "Download". A photo or video always has `thumbnail: {path, width, height}`; `path` is `""` while no picture is here.
-  Files are under `received/` (own ones where they were, or `Outgoing/`), pictures and icons under `thumbnails/`, in the helper's home. New photos up to 10 MB come by themselves when the chat is open, voice messages never.
+  Files are under `received/` (own ones where they were, or `Outgoing/`), pictures and icons under `thumbnails/`, in the helper's home. New photos up to 10 MB come by themselves, also while their chat is closed (§ Photos in advance), voice messages never.
 - `card` on a `message`: something shared, such as a link, see **Cards** below.
 - Own messages may have the actions `recall_message` and `edit_message`, only while the connector allows them.
 
@@ -659,7 +669,18 @@ reads them, the source sees them as rows.
 - An `update` can add a card to a message, or an address or a picture to a card. What the new card leaves out stays, but for `caption` and `resolve`. A photo sent before becomes the picture of a card without one. As with every `update` there is no notification and nothing becomes unread.
 - What the library does not accept in a card is left out of it; a card without a usable title is no card, and `text` is shown.
 
-Previews and pictures are asked for only when they come on screen, originals when someone wants them. So importing old messages sends text only.
+Previews and pictures are asked for only when they come on screen, originals when someone wants them, except new photos. So importing old messages sends text only.
+
+**Photos in advance**
+
+The library sends `fetch` with `part: "original"` for a new photo as soon as its event is here, whether or not anyone opened the chat. For the source this is an ordinary `fetch`: it answers from the file it named with `ref`, and needs no other change.
+
+- Only `media.kind: "photo"`, stickers included, with a known `size` up to 10,000,000. Never with `on_tap` or `too_big`, never on `history` or the person's own messages, and not the picture of a card.
+- Never in advance: voice messages, videos, files, and the actions `read`, `contact`, `load` and `resolve`. A photo that came in advance sends no `read`: that goes out when the person opens the chat.
+- At most 4 are open at once, over all of the person's devices together: each device takes its share of the 4 by its place in the list of their devices. One without an answer for 10 minutes gives its place to the next. What one device asked for is copied to the others from there. Only when that takes more than half a minute, they send a `fetch` of their own.
+- Not in muted chats, not when older than a day, and each photo once: one that failed or was deleted to make room waits for a tap, one that was stopped for its chat to be opened.
+- The sizes the person chose for photos on mobile data and on Wi-Fi count here and in the open chat, and nothing comes by itself while roaming or in data saver. A phone that does not know its network yet waits until it does. In advance the limits for a day count too, with the linked app as one friend. This holds once an app with `files.auto` has introduced itself; without one, photos come only while the chat is open, as before.
+- A source for which getting a photo does something over there, or is slow or limited, says so with `on_tap`.
 
 **Library calls for the source's profile**
 

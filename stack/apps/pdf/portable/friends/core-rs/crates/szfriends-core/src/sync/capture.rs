@@ -191,9 +191,12 @@ impl SyncEngine {
             event.register = Some((key, fields.encode()));
             list.push(event);
         }
-        for (name, at) in linked::shared_marks(conn) {
+        // An end goes ahead of its mute.
+        let ends = linked::mute_ends(conn).into_iter();
+        let marks = linked::shared_marks(conn).into_iter().map(|(name, at)| (name, linked::mark_bytes(at).to_vec()));
+        for (name, value) in ends.chain(marks) {
             let mut fields = Fields::new();
-            fields.set_data(2, Some(&linked::mark_bytes(at)));
+            fields.set_data(2, Some(&value));
             let key = format!("s/{name}");
             if same_value(sync_log::register(conn, &key).ok().flatten().as_ref(), &fields.encode()) {
                 continue;

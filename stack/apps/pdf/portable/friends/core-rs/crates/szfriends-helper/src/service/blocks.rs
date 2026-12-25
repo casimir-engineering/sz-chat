@@ -5,7 +5,8 @@
 //! every new session it asks for exactly what is still missing (WANT). With anyone else, nothing here runs and the
 //! CHUNK flow of `transfers.rs` moves the file as before.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{hash_map::Entry, HashMap, VecDeque};
+use std::time::Instant;
 
 use szfriends_core::session::chunk_bytes_for_route;
 use szfriends_core::session::lanes::LaneRequest;
@@ -19,6 +20,8 @@ use super::{hex, unhex, State};
 
 /// A check shorter than this shows nothing: the row goes from the last block straight to saved.
 const FINISHING_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a session is not closed again for a file asked of us in vain.
+const IN_VAIN: std::time::Duration = std::time::Duration::from_secs(600);
 /// Parts queued in the channel ahead of the link, as for CHUNKs: a message still overtakes them.
 const BULK_DEPTH: usize = 4;
 /// Many small parts (small files) queue by bytes, up to this many frames: a burst fills the other side's reads.
@@ -173,7 +176,16 @@ impl State {
             }
             Err(_) => return None,
         };
-        let tree = self.store.sender_tree(&record).ok()?;
+        let tree = match self.store.sender_tree(&record) {
+            Ok(tree) => tree,
+            Err(error) => {
+                if matches!(error, StoreError::FileMissing) {
+                    let _ = self.store.copy_gone(offer);
+                    self.changed();
+                }
+                return None;
+            }
+        };
         let route = self.sessions.map.get(&id).map(|s| s.meta.race_route(&s.channel))?;
         let wire = unhex(offer)?;
         let geometry = tree.header.geometry;
@@ -183,15 +195,16 @@ impl State {
         }
         let now = szfriends_core::session::monotonic_now();
         let pieces = self.sessions.map.get(&id).is_some_and(|s| s.channel.pieces());
+        let leaves_lane = self.leaves_lane(id);
         let schedule = self.schedule(id, route);
         let key = schedule.key(offer);
         let slice_send = SliceSend::new(&geometry, pieces);
         let slices = slice_send.units(&geometry);
         schedule.scheduler.add_transfer(key, slices);
+        schedule.scheduler.first_on(key, leaves_lane);
         if first {
             let _ = schedule.scheduler.want(key, &[(0, slices.blocks)], now);
         }
-        let leaves_lane = self.leaves_lane(id);
         for frame in serve.hashes_frames() {
             self.send_on(leaves_lane, &frame);
         }
@@ -231,6 +244,33 @@ impl State {
         }
     }
 
+    /// They ask for a file that does not go to them. If it was ours and is over (its copy is gone, say), their download
+    /// ends as well: `true`. Anything else is left alone: another of our devices may be the one that sends it, or this
+    /// one is older than the offer, back from a backup.
+    pub(super) fn not_sent(&mut self, id: u64, transfer: &str, conversation: &str) -> bool {
+        use szfriends_core::store::TransferState::{Offered, Queued, Sending};
+        let record = self.store.transfer(transfer).ok().flatten();
+        let ours = record.filter(|r| r.outgoing && r.staged_path.is_some() && r.conversation_id == conversation);
+        let wire = ours.filter(|r| !matches!(r.state, Queued | Offered | Sending)).and_then(|_| unhex(transfer));
+        wire.is_some_and(|wire| self.send_on(id, &super::transfers::id_frame(FrameType::Cancel, &wire)))
+    }
+
+    /// As [`Self::not_sent`]. If their download did not end with it, this session does, so that they may ask another
+    /// of our devices, or this one once more: but not again for the same file for a while. Closed each time, the two
+    /// would never stay connected.
+    fn asked_in_vain(&mut self, id: u64, transfer: &str, conversation: &str) {
+        if self.not_sent(id, transfer, conversation) {
+            return;
+        }
+        let device = self.sessions.map.get(&id).and_then(|s| s.channel.remote_identity().copied());
+        self.sessions.in_vain.retain(|_, closed| closed.elapsed() < IN_VAIN);
+        let Some(device) = device else { return self.unsolicited(id) };
+        if let Entry::Vacant(first) = self.sessions.in_vain.entry((device, transfer.to_owned())) {
+            first.insert(Instant::now());
+            self.unsolicited(id);
+        }
+    }
+
     /// A WANT, HAVE or PART that names something we are not doing with them: unsolicited, as ADR 0001 has it.
     fn unsolicited(&mut self, id: u64) {
         self.close(id, CloseReason::ProtocolError);
@@ -260,7 +300,7 @@ impl State {
         if ranges.is_empty() && pieces.is_empty() {
             return self.unsolicited(id);
         }
-        // A WANT only for an offer this side made to that person, accepted (§ 8). The WANT itself says they accepted:
+        // Only an offer this side made to that person, accepted (§ 8), is served. The WANT itself says they accepted:
         // their OFFER_REPLY may come after it, when the session that carried the reply died before we read it and the
         // next one resumes the download (WANT) before it delivers the outbox again (the reply). Then the WANT takes the
         // file by blocks as that reply would have (`peer_took_blocks`), instead of ending the session as unsolicited.
@@ -271,7 +311,7 @@ impl State {
             r.outgoing && r.conversation_id == conversation && accepted
         });
         if !ours || self.start_block_send(id, transfer, conversation).is_none() {
-            return self.unsolicited(id);
+            return self.asked_in_vain(id, transfer, conversation);
         }
         let Some(send) = self.sessions.map.get_mut(&id).and_then(|s| s.block_senders.get_mut(transfer)) else {
             return;
@@ -356,9 +396,13 @@ impl State {
         let lane = self.leaves_lane(head);
         let mut frames = Vec::new();
         if let Some(session) = self.sessions.map.get_mut(&head) {
-            for send in session.block_senders.values_mut() {
+            for (offer, send) in &mut session.block_senders {
                 if send.leaves_lane == gone && !send.lanes_ok {
                     send.leaves_lane = lane;
+                    if let Some(schedule) = self.sessions.groups.schedules.get_mut(&head) {
+                        let key = schedule.key(offer);
+                        schedule.scheduler.first_on(key, lane);
+                    }
                     frames.extend(send.serve.hashes_frames());
                 }
             }
@@ -482,8 +526,11 @@ impl State {
                 if let Some(s) = self.sessions.map.get_mut(&head) {
                     s.block_senders.remove(&offer);
                 }
-                let _ = self.store.snapshot_changed(&offer);
+                let _ = self.store.copy_gone(&offer);
                 self.changed();
+                if let Some(conversation) = self.conversation_of(head) {
+                    self.asked_in_vain(head, &offer, &conversation);
+                }
                 return;
             };
             send.slices.keep(block, data);

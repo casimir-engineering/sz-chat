@@ -154,6 +154,7 @@ impl SnapshotBuilder {
         }
         if self.audience().has("chats.linked") {
             row["muted"] = json!(person.muted);
+            row["muted_until_ms"] = json!(person.muted_until);
             row["unread_count"] = json!(person.unread_count);
         }
         if self.audience().has(super::PRESENCE) {

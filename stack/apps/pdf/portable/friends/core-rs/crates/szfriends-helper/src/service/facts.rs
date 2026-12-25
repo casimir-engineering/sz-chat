@@ -93,6 +93,7 @@ impl State {
             facts.online_reach = szfriends_core::presentation::OnlineReach::Untried;
         }
         facts.muted = super::plugins::chats::person_muted(self, person);
+        facts.muted_until = super::plugins::chats::person_muted_until(self, person);
         facts.presence = self.presence_facts(person);
         facts.changes = person.relation == Relation::Friend
             && person.identity_key.is_some_and(|root| changes::taken_by(conn, &root));

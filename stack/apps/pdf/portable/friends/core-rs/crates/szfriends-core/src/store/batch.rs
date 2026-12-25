@@ -54,6 +54,30 @@ impl Store {
         Ok(())
     }
 
+    /// In an open batch: what is written from here on stays or goes as one ([`Store::end_part`]).
+    pub fn begin_part(&mut self) -> Result<()> {
+        self.batch_transaction()?;
+        Ok(self.conn.execute_batch("SAVEPOINT batch_part")?)
+    }
+
+    /// Ends the part. `Some`: it is taken back, with this device's own copies of the files `staged` in it.
+    pub fn end_part(&mut self, staged: Option<&[String]>) -> Result<()> {
+        let Some(staged) = staged else { return Ok(self.conn.execute_batch("RELEASE batch_part")?) };
+        // Only what this device made for them: never the file they were made from.
+        let mut copies = Vec::new();
+        for id in staged {
+            copies.extend([self.state_dir().join("outgoing").join(id), self.sender_tree_path(id)]);
+            let preview = "SELECT png_name FROM transfer_thumbnails WHERE transfer_id = ?1";
+            let preview = self.conn.query_row(preview, [id], |r| r.get::<_, String>(0));
+            copies.extend(preview.ok().map(|name| self.thumbnail_directory().join(name)));
+        }
+        let undone = self.conn.execute_batch("ROLLBACK TO batch_part; RELEASE batch_part");
+        super::memo::forget();
+        undone?;
+        super::transfer_files::delete_private(self.state_dir(), copies);
+        Ok(())
+    }
+
     /// Whether writes now join a batch (files are then made durable by its commit).
     pub fn in_batch(&self) -> bool {
         self.batch.is_some()

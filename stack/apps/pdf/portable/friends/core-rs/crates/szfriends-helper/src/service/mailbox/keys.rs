@@ -3,9 +3,10 @@
 //! compared, and names the device's own mailbox key, so the host cannot hand out another one unnoticed.
 use super::*;
 use szfriends_core::store::mailbox_keys::MailboxKey;
-use szfriends_core::wire::{fields, tag, Frame};
-use szfriends_identity::identity::{identity_key_from_certificate, verify_static, MAILBOX_SENDER_DOMAIN};
+use szfriends_core::wire::{tag, Frame};
+use szfriends_identity::identity::MAILBOX_SENDER_DOMAIN;
 use szfriends_identity::Identity;
+use szfriends_reader::signer;
 
 /// How far two clocks may differ before an unsigned message counts as written after the device began to sign.
 const CLOCKS: f64 = 600.0;
@@ -21,16 +22,6 @@ pub(super) fn sign(identity: &Identity, to: &Key, frame: Frame) -> Option<Frame>
     ))
 }
 
-/// Which connection key signed the frame, when that device's identity certified the key.
-fn signer(raw: &[u8], frame: &Frame, device: &Key, to: &Key) -> Option<Key> {
-    let field = frame.get(tag::SENDER_KEY)?;
-    let static_key: Key = field[..32].try_into().ok()?;
-    let covered = [to.as_slice(), &fields::without(raw, tag::SENDER_KEY)?].concat();
-    (identity_key_from_certificate(&field[32..128], &static_key) == Some(*device)
-        && verify_static(&field[128..], &covered, MAILBOX_SENDER_DOMAIN, &static_key))
-    .then_some(static_key)
-}
-
 pub(super) enum Sender {
     /// The connection key we know signed it, or a version that signs nothing yet sent it.
     Known,
@@ -42,7 +33,7 @@ pub(super) enum Sender {
 }
 
 /// The connection key we know a friend's device by.
-fn known(store: &Store, person: &Person, device: &Key) -> Option<Key> {
+pub(super) fn known(store: &Store, person: &Person, device: &Key) -> Option<Key> {
     if person.identity_key.as_ref() == Some(device) {
         return person.static_key;
     }

@@ -35,7 +35,7 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS auto_files(
   transfer_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, at REAL NOT NULL, bytes INTEGER NOT NULL, mobile INTEGER NOT NULL)";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Network {
+pub(super) enum Network {
     /// Mobile data, or a Wi-Fi the phone calls metered.
     Mobile,
     Wifi,
@@ -65,7 +65,9 @@ impl State {
     pub(super) fn auto_files_view(&self, builder: &SnapshotBuilder, settings: &mut Value) {
         if self.auto_files_known() {
             let (mobile, wifi) = self.auto_sizes();
-            let facts = AutoFilesFacts { mobile, wifi, mobile_choices: &MOBILE, wifi_choices: &WIFI };
+            let conn = self.store.connection();
+            let linked = conn.prepare("SELECT 1 FROM szp_apps WHERE linked=1").and_then(|mut q| q.exists([])).unwrap_or(false);
+            let facts = AutoFilesFacts { mobile, wifi, mobile_choices: &MOBILE, wifi_choices: &WIFI, linked };
             settings["auto_files"] = builder.auto_files(facts);
         }
     }
@@ -94,14 +96,19 @@ impl State {
         Ok(json!({}))
     }
 
+    /// A throwaway profile plays a network, as it plays a full disk (`room.rs`).
+    fn played_network(&self) -> String {
+        if std::env::var_os(crate::state::ENV_STATE_DIR).is_none() {
+            return String::new();
+        }
+        std::fs::read_to_string(self.store.state_dir().join("test-network")).unwrap_or_default()
+    }
+
     fn network_now(&self) -> Network {
-        // A throwaway profile plays a network, as it plays a full disk (`room.rs`).
-        if std::env::var_os(crate::state::ENV_STATE_DIR).is_some() {
-            match std::fs::read_to_string(self.store.state_dir().join("test-network")).unwrap_or_default().trim() {
-                "mobile" => return Network::Mobile,
-                "limited" => return Network::Limited,
-                _ => {}
-            }
+        match self.played_network().trim() {
+            "mobile" => return Network::Mobile,
+            "limited" => return Network::Limited,
+            _ => {}
         }
         let platform = &self.routes.platform;
         let local = &self.routes.local;
@@ -139,14 +146,18 @@ impl State {
             ("photo" | "voice" | "video", Network::Wifi) => wifi_mb,
             _ => 0,
         };
-        if record.size == 0 || record.size > u64::from(limit) * MB {
-            return false;
-        }
+        record.size > 0
+            && record.size <= u64::from(limit) * MB
+            && self.within_the_day(&person.conversation_id, record.size, network == Network::Mobile)
+    }
+
+    /// Room on this device, and in what one friend or linked app may send by itself in a day.
+    fn within_the_day(&self, conversation: &str, size: u64, mobile: bool) -> bool {
+        let conn = self.store.connection();
         let free = super::room::free_for_receiving(self.store.state_dir(), None);
-        if free.is_some_and(|free| free < record.size.saturating_add(KEEP_FREE)) {
+        if free.is_some_and(|free| free < size.saturating_add(KEEP_FREE)) {
             return false;
         }
-        let mobile = network == Network::Mobile;
         let since = unix_now() - DAY;
         // No table: nothing came by itself yet.
         let sum = |of: &str, friend: Option<&str>| -> (i64, u64) {
@@ -156,13 +167,47 @@ impl State {
             let row = conn.query_row(&sql, params![since, friend], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)));
             row.unwrap_or((0, 0))
         };
-        let friend = Some(person.conversation_id.as_str());
-        let fits = |(_, bytes): (i64, u64), most: u64| bytes.saturating_add(record.size) <= most;
+        let friend = Some(conversation);
+        let fits = |(_, bytes): (i64, u64), most: u64| bytes.saturating_add(size) <= most;
         sum("mobile<2", friend).0 < FILES_A_DAY
             && match mobile {
                 true => fits(sum("mobile=1", friend), MOBILE_A_DAY) && fits(sum("mobile=1", None), ALL_MOBILE_A_DAY),
                 false => fits(sum("mobile=0", friend), WIFI_A_DAY),
             }
+    }
+
+    /// Whether a linked app's photo of this size comes by itself while its chat is open: the person's choice of sizes
+    /// counts here too, up to what these apps' photos had before there was one.
+    pub(super) fn linked_photo_fits(&self, size: u64) -> bool {
+        if !self.auto_files_known() {
+            return true;
+        }
+        let (mobile_mb, wifi_mb) = self.auto_sizes();
+        let limit = match self.photo_network() {
+            Some(Network::Mobile) => mobile_mb,
+            Some(Network::Wifi) => wifi_mb,
+            Some(Network::Limited) | None => 0,
+        };
+        size <= (u64::from(limit) * MB).min(super::plugins::media::BY_ITSELF)
+    }
+
+    /// The network, once a phone knows which it is on: before that, and while it is on none, it looks like Wi-Fi.
+    pub(super) fn photo_network(&self) -> Option<Network> {
+        let local = &self.routes.local;
+        let named = [flag::WIFI, flag::ETHERNET, flag::CELLULAR].into_iter().any(|kind| local.has(kind));
+        let known = !super::routes::phone() || named || self.routes.platform.default_cellular == Some(true);
+        let known = known || !self.played_network().is_empty();
+        known.then(|| self.network_now())
+    }
+
+    /// And while it is closed.
+    pub(super) fn linked_photo_may_come(&self, app: &str, size: u64) -> bool {
+        self.linked_photo_fits(size) && self.within_the_day(app, size, self.network_now() == Network::Mobile)
+    }
+
+    /// One is asked for while its chat is closed: it counts in the day's limits. False: it did before.
+    pub(super) fn linked_photo_comes(&self, app: &str, media: &str, size: u64) -> bool {
+        self.count(&format!("linked:{media}"), app, size, self.network_now() == Network::Mobile)
     }
 
     /// The person tapped a photo, video or voice message that waited or that they get again, in such an app: it goes to
@@ -194,16 +239,7 @@ impl State {
     /// Takes it, into SZ Chat's own folder.
     fn take_by_itself(&mut self, record: &TransferRecord) -> bool {
         let mobile = self.network_now() == Network::Mobile;
-        let conn = self.store.connection();
-        let noted = conn.execute_batch(TABLE).and_then(|()| {
-            conn.execute("DELETE FROM auto_files WHERE at<?1", [unix_now() - 30.0 * DAY])?;
-            conn.execute(
-                "INSERT OR IGNORE INTO auto_files(transfer_id,conversation_id,at,bytes,mobile) VALUES(?1,?2,?3,?4,?5)",
-                params![record.transfer_id, record.conversation_id, unix_now(), record.size as i64, mobile],
-            )
-        });
-        // What is not counted has no limit, and what came once does not come again: it waits for the person.
-        if !noted.is_ok_and(|n| n > 0) {
+        if !self.count(&record.transfer_id, &record.conversation_id, record.size, mobile) {
             return false;
         }
         self.store.set_publish_folder(&record.transfer_id, folder(self.store.state_dir()));
@@ -211,6 +247,21 @@ impl State {
         let sql = "UPDATE transfers SET accepted_automatically=2 WHERE transfer_id=?1 AND accepted_automatically=1";
         let _ = self.store.connection().execute(sql, [&record.transfer_id]);
         taken
+    }
+}
+
+impl State {
+    /// What is not counted has no limit, and what came once does not come again: then it waits for the person.
+    fn count(&self, id: &str, conversation: &str, size: u64, mobile: bool) -> bool {
+        let conn = self.store.connection();
+        let noted = conn.execute_batch(TABLE).and_then(|()| {
+            conn.execute("DELETE FROM auto_files WHERE at<?1", [unix_now() - 30.0 * DAY])?;
+            conn.execute(
+                "INSERT OR IGNORE INTO auto_files(transfer_id,conversation_id,at,bytes,mobile) VALUES(?1,?2,?3,?4,?5)",
+                params![id, conversation, unix_now(), size as i64, mobile],
+            )
+        });
+        noted.is_ok_and(|n| n > 0)
     }
 }
 

@@ -18,6 +18,8 @@ pub struct AutoFilesFacts<'a> {
     pub wifi: u32,
     pub mobile_choices: &'a [u32],
     pub wifi_choices: &'a [u32],
+    /// The person linked an app, whose photos come this way as well.
+    pub linked: bool,
 }
 
 impl SnapshotBuilder {
@@ -32,9 +34,13 @@ impl SnapshotBuilder {
             let choices: Vec<Value> = choices.iter().map(|mb| json!({"mb": mb, "label": label(*mb)})).collect();
             json!({"label": s.text(key), "mb": mb, "value_label": label(mb), "choices": choices})
         };
+        let mut note = s.text("settings.media.note").to_owned();
+        if facts.linked {
+            note = format!("{note} {}", s.text("settings.media.note.linked"));
+        }
         json!({
             "label": s.text("settings.media.label"),
-            "note": s.text("settings.media.note"),
+            "note": note,
             "mobile": one("settings.media.mobile", facts.mobile, facts.mobile_choices),
             "wifi": one("settings.media.wifi", facts.wifi, facts.wifi_choices),
         })

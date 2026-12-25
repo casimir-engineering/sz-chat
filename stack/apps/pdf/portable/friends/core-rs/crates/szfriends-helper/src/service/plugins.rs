@@ -2,6 +2,7 @@
 //! source. Local labels are never used as routing keys. The projection is
 //! derived from the direct history and follows deletion of those messages.
 mod address;
+mod ahead;
 mod card;
 pub(super) mod chats;
 mod coming;

@@ -223,6 +223,11 @@ impl SyncEngine {
                     return self.set_register(store, &key, event, held.encode());
                 }
             }
+            name if linked::is_mute_end(name) => {
+                if linked::note_mute_end(conn, name, value).is_err() {
+                    return Applied::Failed;
+                }
+            }
             _ => return Applied::Done,
         }
         self.note_changed(None);

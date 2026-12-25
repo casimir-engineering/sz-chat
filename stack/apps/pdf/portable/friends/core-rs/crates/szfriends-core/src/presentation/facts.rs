@@ -266,6 +266,8 @@ pub struct PersonFacts {
     pub live_routes: Vec<LiveRoute>,
     /// Its messages make no notification.
     pub muted: bool,
+    /// Until when, in milliseconds, if that ends by itself.
+    pub muted_until: Option<i64>,
     /// Whether they write, are here, or when they last were.
     pub presence: Option<super::PresenceFacts>,
     /// Every device of theirs takes reactions, edits and taking back.
@@ -316,6 +318,7 @@ impl Default for PersonFacts {
             moving: RouteMoving::default(),
             live_routes: Vec::new(),
             muted: false,
+            muted_until: None,
             presence: None,
             changes: false,
             linked: false,

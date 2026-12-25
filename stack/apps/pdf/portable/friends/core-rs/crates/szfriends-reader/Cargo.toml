@@ -1,0 +1,20 @@
+[package]
+name = "szfriends-reader"
+description = "What a closed iPhone's notification extension says about one sealed mailbox item, without the profile"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.87"
+publish.workspace = true
+
+[dependencies]
+szfriends-mailbox-crypto = { path = "../szfriends-mailbox-crypto" }
+szfriends-identity.workspace = true
+szfriends-wire.workspace = true
+lz4_flex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[lints]
+workspace = true
