@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -116,6 +117,15 @@ internal fun rememberPicture(path: String, most: Int = LONGEST): ImageBitmap? {
     return picture.value
 }
 
+/** On the picture of one that isn't here yet: a tap gets it. */
+@Composable
+private fun ToLoad(size: String) = Surface(shape = RoundedCornerShape(24.dp), color = Color.Black.copy(alpha = .5f), contentColor = Color.White) {
+    Row(Modifier.padding(10.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+        Icon(androidx.compose.ui.res.painterResource(R.drawable.msg_download), "Not here yet", Modifier.size(28.dp))
+        if (size.isNotBlank()) Text(size, Modifier.padding(end = 4.dp), fontSize = 13.sp)
+    }
+}
+
 /** The picture of a photo or video, in its place and size before it is read, so that nothing moves. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -123,15 +133,31 @@ internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -
     val ratio = (shown.width.coerceAtLeast(1).toFloat() / shown.height.coerceAtLeast(1)).coerceIn(.4f, 2.6f)
     val wide = if (ratio >= .86f) 270.dp else 312.dp * ratio
     val picture = rememberPicture(shown.path)
+    val video = isVideo(item)
+    val progress = item.optJSONObject("progress")
+    val waiting = progress == null && !hasFile(item) &&
+        (item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") == "accept_offer" })
     Box(Modifier.padding(top = 2.dp, bottom = 3.dp).width(wide.coerceAtLeast(120.dp)).aspectRatio(ratio)
         .clip(RoundedCornerShape(10.dp)).background(LocalContentColor.current.copy(alpha = .08f))
-        .combinedClickable(onClickLabel = if (open == null) "Message options" else "Open",
+        .combinedClickable(onClickLabel = if (open == null) "Message options" else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",
             onLongClickLabel = "Message options", onLongClick = menu, onClick = open ?: menu),
         contentAlignment = Alignment.Center) {
         if (picture != null) Image(picture, mediaName(item).ifBlank { if (isVideo(item)) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
-        if (isVideo(item)) Surface(shape = androidx.compose.foundation.shape.CircleShape,
+        if (waiting) ToLoad(item.optJSONObject("file")?.string("size_label").orEmpty())
+        else if (progress != null || video && hasFile(item)) Surface(shape = androidx.compose.foundation.shape.CircleShape,
             color = Color.Black.copy(alpha = .5f), contentColor = Color.White) {
-            Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_play), null, Modifier.padding(10.dp).size(28.dp))
+            val sign = Modifier.padding(10.dp).size(28.dp)
+            if (progress?.optBoolean("determinate") == true) CircularProgressIndicator(
+                { progress.optDouble("fraction", 0.0).toFloat().coerceIn(.03f, 1f) }, sign, Color.White, 2.5.dp, Color.White.copy(alpha = .3f))
+            else if (progress != null) CircularProgressIndicator(sign, Color.White, 2.5.dp)
+            else Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_play), null, sign)
+        }
+        // Says that it is a video, also while nothing of it is here.
+        if (video) Row(Modifier.align(Alignment.TopStart).padding(6.dp).background(Color.Black.copy(alpha = .5f), RoundedCornerShape(9.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp), Arrangement.spacedBy(3.dp), Alignment.CenterVertically) {
+            val length = item.optLong("duration_ms")
+            Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_play), null, Modifier.size(12.dp), Color.White)
+            Text(if (length > 0) voiceTime(length).asLabel() else "Video", color = Color.White, fontSize = 12.sp)
         }
     }
 }

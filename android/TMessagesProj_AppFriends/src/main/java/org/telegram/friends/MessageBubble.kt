@@ -68,7 +68,7 @@ private fun FileContent(item: JSONObject, pictured: Boolean, voice: Boolean) {
         Text(line, fontSize = 13.sp)
     }
     item.optJSONObject("progress")?.let { progress ->
-        if (!voice && progress.optBoolean("determinate")) {
+        if (!voice && !pictured && progress.optBoolean("determinate")) {
             LinearProgressIndicator(progress = { progress.optDouble("fraction", 0.0).toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier.width(180.dp).padding(vertical = 6.dp), color = LocalContentColor.current)
         }
