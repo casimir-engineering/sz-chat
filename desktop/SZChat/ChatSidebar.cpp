@@ -105,6 +105,10 @@ void ChatWindow::State::refreshList() {
 		info.mute->setText(muted(info.ref) ? tr("Unmute") : tr("Mute"));
 		info.mute->setAccessibleName(info.mute->text());
 	}
+	if (info.quiet) {
+		info.quiet->setText(muteWords(info.ref));
+		info.quiet->setVisible(!info.quiet->text().isEmpty());
+	}
 }
 
 void ChatWindow::State::renderChats() {

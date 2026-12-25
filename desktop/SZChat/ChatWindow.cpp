@@ -615,6 +615,8 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	changesGroups = capabilities.contains(u"groups.change"_q);
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	sharedMute = capabilities.contains(u"groups.mute"_q);
+	timedMute = sharedMute && capabilities.contains(u"chats.mute_until"_q);
+	book.listed = plugin.enabled && capabilities.contains(u"contacts.linked"_q);
 	deletes = capabilities.contains(u"chats.delete"_q);
 	seen.supported = kSharesPresence && capabilities.contains(u"chats.seen"_q);
 	presence.supported = kSharesPresence && capabilities.contains(u"chats.presence"_q);
@@ -719,6 +721,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		plugin.more = flag(data, "more_linked");
 		const auto asked = inbox.value(u"needs_you"_q) != data.value(u"needs_you"_q);
 		inbox = data;
+		shareMuted();
 		if (asked) refreshComposer();
 		// The person left the channel, here or on another device.
 		if (described && !listed(info.ref)) closeInfo();

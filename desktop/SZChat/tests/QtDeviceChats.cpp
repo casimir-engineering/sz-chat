@@ -302,7 +302,7 @@ int checkHistory(const QString &phone, const QString &group) {
 		field->setText("row 323");
 		auto enter = QKeyEvent(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
 		QApplication::sendEvent(field, &enter);
-		await([&] { return rendered(window, "highlightedMessage", prefix + "row 323"); },
+		await([&] { return rendered(window, "foundMessage", prefix + "row 323"); },
 			"Return opens a result before debounce expires");
 		field->setText("obsolete query");
 		field->setText("needle");
@@ -319,7 +319,7 @@ int checkHistory(const QString &phone, const QString &group) {
 		results->ensureWidgetVisible(findOldest());
 		findOldest()->click();
 		await([&] {
-			return rendered(window, "highlightedMessage", prefix + "needle 0") && visible("latest");
+			return rendered(window, "foundMessage", prefix + "needle 0") && visible("latest");
 		}, "centered result and return to latest");
 		if (edit->toPlainText() != prefix + "draft") qFatal("Lost the message draft");
 		press("exitSearch");
@@ -349,7 +349,7 @@ int checkHistory(const QString &phone, const QString &group) {
 		results->ensureWidgetVisible(result());
 		result()->click();
 		await([&] {
-			return rendered(window, "highlightedMessage", body) && visible("latest");
+			return rendered(window, "foundMessage", body) && visible("latest");
 		}, "global result in the correct chat");
 		const auto output = qEnvironmentVariable("SZCHAT_HISTORY_SCREENS");
 		if (!output.isEmpty()) {

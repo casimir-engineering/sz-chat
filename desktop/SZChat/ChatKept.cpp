@@ -2,15 +2,30 @@
 #include "ChatRows.h"
 
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QLocale>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
 #include <QtWidgets/QMenu>
 
 using namespace ChatUi;
+
+namespace {
+
+// “14:32”, or “tomorrow, 08:00”.
+QString muteEnd(qint64 moment) {
+	const auto when = QDateTime::fromMSecsSinceEpoch(moment);
+	const auto time = QLocale().toString(when.time(), QLocale::ShortFormat);
+	const auto days = QDate::currentDate().daysTo(when.date());
+	return days <= 0 ? time : days == 1 ? QObject::tr("tomorrow, %1").arg(time)
+		: QObject::tr("%1, %2").arg(QLocale::c().toString(when.date(), u"d MMM"_q), time);
+}
+
+}
 
 QString ChatWindow::State::keptKey(const char *name) const {
 	const auto owner = QCryptographicHash::hash(account.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
@@ -19,6 +34,7 @@ QString ChatWindow::State::keptKey(const char *name) const {
 
 void ChatWindow::State::loadKept() {
 	kept = {};
+	sharing.clear();
 	if (account.isEmpty()) return;
 	const auto settings = QSettings();
 	kept.pins = settings.value(keptKey("pins")).toStringList();
@@ -31,23 +47,21 @@ void ChatWindow::State::loadKept() {
 	kept.archived = QSet<QString>(away.cbegin(), away.cend());
 }
 
-// Groups that were muted on this Mac alone, before the person’s other devices knew about it.
+// Chats that were muted on this Mac alone, before the person’s other devices knew about it. Until they do, the mute stays here.
 void ChatWindow::State::shareMuted() {
-	if (!sharedMute || account.isEmpty() || !obj(inbox, "removed").isEmpty()) return;
+	if (!sharedMute || account.isEmpty() || kept.muted.isEmpty() || !obj(inbox, "removed").isEmpty()) return;
 	const auto before = kept.muted;
 	for (const auto &ref : before) {
-		if (!ref.startsWith(u"group:"_q) || row(ref).isEmpty()) continue;
-		const auto owner = account;
-		kept.muted.remove(ref);
-		if (flag(row(ref), "muted")) {
+		if (!sharesMute(ref)) continue;
+		// One that ends by itself, from another device, doesn’t take the place of this one, which doesn’t.
+		if (flag(row(ref), "muted") && !row(ref)[u"muted_until_ms"].toInteger()) {
+			kept.muted.remove(ref);
 			saveKept();
-			continue;
+		} else if (!sharing.contains(ref)) {
+			sharing.insert(ref);
+			// Not reached this time: it is tried again after the next start.
+			askQuietly(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, true } }, [](bool, QJsonObject) {});
 		}
-		askQuietly(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, true } }, [=, this](bool ok, QJsonObject) {
-			if (account != owner) return;
-			// Not reached this time. It is tried again after the next start.
-			if (ok) saveKept();
-		});
 	}
 }
 
@@ -82,20 +96,60 @@ QJsonObject ChatWindow::State::row(const QString &ref) const {
 	return ref.startsWith(u"group:"_q) ? group(ref.mid(6)) : contact(ref);
 }
 
-bool ChatWindow::State::muted(const QString &ref) const {
-	return linkedRef(ref) || (sharedMute && ref.startsWith(u"group:"_q)) ? flag(row(ref), "muted") : kept.muted.contains(ref);
+// Whether the person’s other devices know when this chat is muted.
+bool ChatWindow::State::sharesMute(const QString &ref) const {
+	return linkedRef(ref) || (ref.startsWith(u"group:"_q) ? sharedMute && !row(ref).isEmpty() : timedMute && row(ref).contains(u"muted"_q));
 }
 
-void ChatWindow::State::setMuted(const QString &ref, bool on) {
-	if (linkedRef(ref) || (sharedMute && ref.startsWith(u"group:"_q))) {
-		send(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, on } });
+bool ChatWindow::State::muted(const QString &ref) const {
+	return kept.muted.contains(ref) || (sharesMute(ref) && flag(row(ref), "muted"));
+}
+
+void ChatWindow::State::setMuted(const QString &ref, bool on, qint64 until) {
+	const auto here = kept.muted.remove(ref);
+	if (!sharesMute(ref)) {
+		if (on) kept.muted.insert(ref);
+		saveKept();
+		updateBadge();
+		refreshList();
 		return;
 	}
-	if (on) kept.muted.insert(ref);
-	else kept.muted.remove(ref);
-	saveKept();
-	updateBadge();
-	refreshList();
+	if (here) saveKept();
+	auto fields = QJsonObject{ { u"conversation_id"_q, ref }, { u"muted"_q, on } };
+	if (on && until) fields.insert(u"until_ms"_q, until);
+	send(u"set_muted"_q, fields);
+}
+
+void ChatWindow::State::muteTimes(QMenu *menu, std::function<void(qint64)> done) {
+	const auto morning = QDateTime(QDate::currentDate().addDays(1), QTime(8, 0)).toMSecsSinceEpoch();
+	const auto add = [&](const QString &text, const char *name, std::function<qint64()> until) {
+		menu->addAction(text, this, [=] { done(until()); })->setObjectName(QLatin1StringView(name));
+	};
+	const auto after = [](int hours) { return [=] { return QDateTime::currentMSecsSinceEpoch() + hours * qint64(3600000); }; };
+	add(tr("For 1 hour"), "muteHour", after(1));
+	add(tr("For 8 hours"), "muteHours", after(8));
+	add(tr("Until %1").arg(muteEnd(morning)), "muteMorning", [=] { return morning; });
+	add(tr("Always"), "muteAlways", [] { return qint64(); });
+}
+
+// From a button: at once where it can’t end by itself, or else it asks for how long.
+void ChatWindow::State::muteAt(QWidget *button, const QStringList &refs, std::function<void()> then) {
+	const auto mute = [=, this](qint64 until) {
+		for (const auto &ref : refs) if (!muted(ref)) setMuted(ref, true, until);
+		if (then) then();
+	};
+	if (!std::ranges::any_of(refs, [this](const QString &ref) { return timedMute && sharesMute(ref); })) return mute(0);
+	const auto menu = new QMenu(w);
+	menu->setObjectName(u"muteMenu"_q);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	muteTimes(menu, mute);
+	menu->popup(button->mapToGlobal(QPoint(0, button->height())));
+}
+
+// What isn’t clear from “Unmute” alone.
+QString ChatWindow::State::muteWords(const QString &ref) const {
+	const auto until = row(ref)[u"muted_until_ms"].toInteger();
+	return muted(ref) && until ? tr("Muted until %1").arg(muteEnd(until)) : QString();
 }
 
 void ChatWindow::State::setArchived(const QString &ref, bool on) {
@@ -117,7 +171,13 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 		refreshList();
 	});
 	const auto quiet = muted(ref);
-	menu->addAction(quiet ? tr("Unmute") : tr("Mute"), this, [=, this] { setMuted(ref, !quiet); });
+	if (quiet || !timedMute || !sharesMute(ref)) {
+		menu->addAction(quiet ? tr("Unmute") : tr("Mute"), this, [=, this] { setMuted(ref, !quiet); });
+	} else {
+		const auto times = menu->addMenu(tr("Mute"));
+		times->setObjectName(u"muteMenu"_q);
+		muteTimes(times, [=, this](qint64 until) { setMuted(ref, true, until); });
+	}
 	const auto away = kept.archived.contains(ref);
 	menu->addAction(away ? tr("Unarchive") : tr("Archive"), this, [=, this] { setArchived(ref, !away); });
 	const auto data = row(ref);

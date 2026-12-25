@@ -38,7 +38,14 @@ constexpr auto kRequests = 3; // The others are behind “All requests”.
 
 enum Role { Ref = Qt::UserRole, Letter, First };
 
+constexpr auto kFacesAtOnce = 100;
+
 const auto kOther = u"#"_q;
+
+// Where the library answers for the contacts of a linked app instead of a chat.
+QString listOf(const QString &app) {
+	return u"app:"_q + app + u":contacts"_q;
+}
 
 void sortContacts(QList<Contact> &people) {
 	auto order = QCollator();
@@ -210,13 +217,13 @@ void ChatWindow::State::buildContacts() {
 	below->addWidget(book.list, 1);
 	book.strip = new QHBoxLayout();
 	below->addLayout(book.strip);
-	connect(book.list, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) { openInfo(item->data(Ref).toString()); });
+	connect(book.list, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) { openContact(item->data(Ref).toString()); });
 	connect(book.search, &QLineEdit::returnPressed, this, [this] {
-		if (book.list->count() && !book.search->text().trimmed().isEmpty()) openInfo(book.list->item(0)->data(Ref).toString());
+		if (book.list->count() && !book.search->text().trimmed().isEmpty()) openContact(book.list->item(0)->data(Ref).toString());
 	});
 	const auto enter = new QShortcut(Qt::Key_Return, book.list, nullptr, nullptr, Qt::WidgetShortcut);
 	connect(enter, &QShortcut::activated, this, [this] {
-		if (const auto item = book.list->currentItem()) openInfo(item->data(Ref).toString());
+		if (const auto item = book.list->currentItem()) openContact(item->data(Ref).toString());
 	});
 	book.faces.setSingleShot(true);
 	book.faces.setInterval(kAskFaces);
@@ -253,7 +260,7 @@ void ChatWindow::State::loadContacts() {
 		const auto ref = str(person, "conversation_id");
 		if (ref.isEmpty() || ref == u"you" || ref.contains(u':') || str(person, "kind") == u"group" || flag(person, "blocked")
 			|| pending(person) || carrier(ref, false)) continue;
-		friends.append({ ref, str(person, "title"), {}, {}, {} });
+		friends.append({ ref, str(person, "title"), {}, {}, {}, {} });
 	}
 	sortContacts(friends);
 	book.people.insert({}, friends);
@@ -271,22 +278,34 @@ void ChatWindow::State::loadContacts() {
 }
 
 void ChatWindow::State::loadPeople(const QString &app, int offset, QList<Contact> found) {
-	askQuietly(u"plugin_threads"_q, { { u"app_id"_q, app }, { u"offset"_q, offset } }, [=, this](bool ok, QJsonObject part) mutable {
+	const auto listed = book.listed;
+	askQuietly(listed ? u"plugin_contacts"_q : u"plugin_threads"_q, { { u"app_id"_q, app }, { u"offset"_q, offset } }, [=, this](bool ok, QJsonObject part) mutable {
 		if (!ok) {
 			book.failed.insert(app);
 			// Asked again with the next change, or the next time.
 			book.revision = -2;
 			return renderContacts();
 		}
-		const auto threads = part[u"threads"].toArray();
-		for (const auto value : threads) {
-			const auto thread = value.toObject();
-			const auto ref = str(thread, "ref");
+		const auto rows = part[listed ? u"contacts"_q : u"threads"_q].toArray();
+		auto had = QSet<QString>();
+		for (const auto &one : std::as_const(found)) had.insert(one.ref);
+		for (const auto value : rows) {
+			const auto row = value.toObject();
+			const auto id = str(row, "id");
+			auto ref = str(row, listed ? "conversation_id" : "ref");
+			if (listed && ref.isEmpty()) ref = listOf(app) + u'/' + id;
 			// A chat that moved meanwhile can be in two parts.
-			if (flag(thread, "group") || std::any_of(found.cbegin(), found.cend(), [&](const Contact &one) { return one.ref == ref; })) continue;
-			found.append({ ref, str(thread, "title"), app, {}, {} });
+			if (flag(row, "group") || had.contains(ref)) continue;
+			had.insert(ref);
+			found.append({ ref, str(row, listed ? "name" : "title"), app, {}, {}, listed ? id : QString() });
+			if (listed && str(book.avatars.value(ref), "kind") != u"image") book.avatars.insert(ref, obj(row, "avatar"));
 		}
-		if (flag(part, "more") && !threads.isEmpty()) return loadPeople(app, offset + int(threads.size()), found);
+		if (flag(part, "more") && !rows.isEmpty()) return loadPeople(app, offset + int(rows.size()), found);
+		if (listed && std::any_of(found.cbegin(), found.cend(), [](const Contact &one) { return !one.id.startsWith(u"chat:"_q); })) {
+			book.whole.insert(app);
+		} else {
+			book.whole.remove(app);
+		}
 		sortContacts(found);
 		book.failed.remove(app);
 		book.people.insert(app, found);
@@ -336,7 +355,7 @@ void ChatWindow::State::renderContacts() {
 	const auto known = book.people.contains(book.tab);
 	const auto note = !query.isEmpty() ? (shown.isEmpty() ? tr("No matching people") : QString())
 		: !known ? (book.failed.contains(book.tab) ? tr("Couldn’t load these contacts.") : tr("Loading…"))
-		: shown.isEmpty() ? tr("No contacts yet") : own ? QString() : tr("People you have a chat with");
+		: shown.isEmpty() ? tr("No contacts yet") : own || book.whole.contains(book.tab) ? QString() : tr("People you have a chat with");
 	book.note->setText(note);
 	book.note->setVisible(!note.isEmpty());
 	const auto asking = renderRequests(query, own);
@@ -412,7 +431,10 @@ bool ChatWindow::State::renderRequests(const QString &query, bool own) {
 // The picture of a person as the chat list has it, or as their profile told.
 QPixmap ChatWindow::State::contactFace(const QString &ref) {
 	auto data = obj(contact(ref), "avatar");
-	if (data.isEmpty()) data = book.avatars.value(ref);
+	if (data.isEmpty() || str(data, "kind") != u"image") {
+		const auto later = book.avatars.value(ref);
+		if (!later.isEmpty()) data = later;
+	}
 	const auto searching = !book.search->text().trimmed().isEmpty();
 	const auto theme = palette.surface.name();
 	auto &kept = book.pictures[ref + (searching ? u"?"_q : QString()) + theme];
@@ -440,6 +462,35 @@ QPixmap ChatWindow::State::contactFace(const QString &ref) {
 void ChatWindow::State::askFaces() {
 	if (!online || pages->currentWidget() != book.page) return;
 	const auto view = book.list->viewport()->rect();
+	if (book.listed) {
+		auto seen = QSet<QString>();
+		for (auto item = book.list->itemAt(1, 1); item && book.list->visualItemRect(item).intersects(view);
+			item = book.list->item(book.list->row(item) + 1)) seen.insert(item->data(Ref).toString());
+		for (auto it = book.people.cbegin(); it != book.people.cend(); ++it) {
+			if (it.key().isEmpty()) continue;
+			auto ids = QJsonArray();
+			auto refs = QHash<QString, QString>();
+			for (const auto &one : it.value()) {
+				if (ids.size() == kFacesAtOnce) break;
+				if (!seen.contains(one.ref) || book.asked.value(one.ref, -2) == plugin.revision
+					|| str(book.avatars.value(one.ref), "kind") == u"image") continue;
+				book.asked.insert(one.ref, plugin.revision);
+				refs.insert(one.id, one.ref);
+				ids.append(one.id);
+			}
+			if (ids.isEmpty()) continue;
+			askQuietly(u"plugin_contacts"_q, { { u"app_id"_q, it.key() }, { u"ids"_q, ids } }, [=, this](bool ok, QJsonObject part) {
+				if (!ok) return;
+				for (const auto value : part[u"contacts"].toArray()) {
+					const auto row = value.toObject();
+					const auto ref = refs.value(str(row, "id"));
+					if (!ref.isEmpty()) book.avatars.insert(ref, obj(row, "avatar"));
+				}
+				book.list->viewport()->update();
+			});
+		}
+		return;
+	}
 	for (auto item = book.list->itemAt(1, 1); item; item = book.list->item(book.list->row(item) + 1)) {
 		if (!book.list->visualItemRect(item).intersects(view)) return;
 		const auto ref = item->data(Ref).toString();
@@ -454,12 +505,23 @@ void ChatWindow::State::askFaces() {
 	}
 }
 
+// Somebody without a chat has a profile too, where one can be started.
+void ChatWindow::State::openContact(const QString &ref) {
+	for (auto it = book.people.cbegin(); it != book.people.cend(); ++it) {
+		const auto list = listOf(it.key());
+		if (it.key().isEmpty() || !ref.startsWith(list + u'/')) continue;
+		return showPerson(ref.mid(list.size() + 1), list);
+	}
+	openInfo(ref);
+}
+
 // Another profile, or none: nothing of the last one stays.
 void ChatWindow::State::forgetContacts() {
 	book.again.stop();
 	book.faces.stop();
 	book.people.clear();
 	book.failed.clear();
+	book.whole.clear();
 	book.avatars.clear();
 	book.asked.clear();
 	book.pictures.clear();

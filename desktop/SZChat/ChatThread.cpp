@@ -1,17 +1,68 @@
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
 
+#include <QtCore/QVariantAnimation>
 #include <QtGui/QClipboard>
+#include <QtGui/QPainter>
+#include <QtGui/QResizeEvent>
 #include <QtGui/QShortcut>
 #include <QtGui/QTextCursor>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QScrollBar>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QStyleOption>
 
 using namespace ChatUi;
 
 namespace {
 
 constexpr auto kGetting = 30000; // Longer than that nobody believes that it still starts.
+constexpr auto kMarked = 2000;
+constexpr auto kFading = 400;
+
+// Behind the message somebody jumped to, for a moment. A list that is drawn again goes on with it where it was.
+class JumpMark final : public QWidget {
+public:
+	JumpMark(QWidget *row, int shown) : QWidget(row) {
+		setObjectName(u"highlightedMessage"_q);
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		row->installEventFilter(this);
+		resize(row->size());
+		lower();
+		show();
+		const auto fade = new QVariantAnimation(this);
+		fade->setDuration(TelegramUi::motionEnabled() ? kFading : 0);
+		fade->setStartValue(1.);
+		fade->setEndValue(0.);
+		connect(fade, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+			_strength = value.toDouble();
+			update();
+		});
+		connect(fade, &QVariantAnimation::finished, this, &QWidget::hide);
+		QTimer::singleShot(std::max(0, kMarked - shown), this, [=] {
+			fade->start();
+			if (shown > kMarked) fade->setCurrentTime(shown - kMarked);
+		});
+	}
+
+protected:
+	bool eventFilter(QObject *object, QEvent *event) override {
+		if (event->type() == QEvent::Resize) resize(static_cast<QResizeEvent*>(event)->size());
+		return QWidget::eventFilter(object, event);
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto option = QStyleOption();
+		option.initFrom(this);
+		auto p = QPainter(this);
+		p.setOpacity(_strength);
+		style()->drawPrimitive(QStyle::PE_Widget, &option, &p, this);
+	}
+
+private:
+	double _strength = 1.;
+
+};
 
 }
 
@@ -40,6 +91,7 @@ void ChatWindow::State::closeConversation() {
 	grouped = false;
 	picked.keys.clear();
 	translation.original.clear();
+	finder.turned.clear();
 	watchVisible();
 	clear(messages);
 	composer->clear();
@@ -90,6 +142,7 @@ void ChatWindow::State::showThread(
 	conversation = {};
 	picked.keys.clear();
 	translation.original.clear();
+	finder.turned.clear();
 	translateButton->hide();
 	mentions.chat.clear();
 	mentions.box->hide();
@@ -319,8 +372,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 				messages->addWidget(begin, 0, Qt::AlignCenter);
 			}
 			if (!highlighted.isEmpty() && handle == highlighted) {
-				row->setObjectName(u"highlightedMessage"_q);
-				row->setAttribute(Qt::WA_StyledBackground);
+				row->setObjectName(u"foundMessage"_q);
+				if (marked.isValid() && marked.elapsed() < kMarked + kFading) new JumpMark(row, int(marked.elapsed()));
 				match = row;
 			}
 			messages->addWidget(row);
@@ -337,6 +390,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		messages->addWidget(ChatUi::notice(note, limit), 0, Qt::AlignCenter);
 	}
 	showAll(messages);
+	colorFound();
 	// A centred widget gets no height for the lines that wrap.
 	if (requestCard) requestCard->setFixedHeight(requestCard->layout()->totalHeightForWidth(requestCard->width()));
 	messages->activate();
@@ -396,6 +450,7 @@ void ChatWindow::State::onMessageAction(
 	}
 	if (command.startsWith(u"voice_")) return voiceTextAction(item, command);
 	if (command == u"switch_translation") {
+		if (finder.turned == handle) finder.turned.clear();
 		if (!translation.original.remove(handle)) translation.original.insert(handle);
 		return refreshThread();
 	}

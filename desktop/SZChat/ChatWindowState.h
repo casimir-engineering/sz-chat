@@ -147,12 +147,16 @@ private:
 	[[nodiscard]] bool deletable(const QString &ref) const;
 	bool deletes = false; // A deleted chat leaves the list, also a group’s.
 	bool sharedMute = false; // A muted group is muted on all of the person’s devices.
+	bool timedMute = false; // Chats with friends are too, and a mute can end by itself.
+	QSet<QString> sharing; // Chats whose mute is on its way from this app alone to the person’s devices.
+	[[nodiscard]] bool sharesMute(const QString &ref) const;
 	void loadContacts();
 	void loadPeople(const QString &app, int offset, QList<ChatUi::Contact> found);
 	void renderContacts();
 	bool renderRequests(const QString &query, bool own);
 	QPixmap contactFace(const QString &ref);
 	void askFaces();
+	void openContact(const QString &ref);
 	void forgetContacts();
 	struct {
 		QWidget *page = nullptr, *actions = nullptr;
@@ -165,6 +169,8 @@ private:
 		QString tab; // The linked app, or empty for one’s own friends.
 		QHash<QString, QList<ChatUi::Contact>> people; // A linked app that has not answered yet is missing.
 		QSet<QString> failed;
+		QSet<QString> whole; // Apps that gave their own contacts. The others show whom one has a chat with.
+		bool listed = false; // The library knows of such lists.
 		QHash<QString, QJsonObject> avatars;
 		QHash<QString, qint64> asked;
 		QHash<QString, std::pair<QJsonObject, QPixmap>> pictures;
@@ -230,7 +236,11 @@ private:
 	void loadKept();
 	void saveKept();
 	bool muted(const QString &ref) const;
-	void setMuted(const QString &ref, bool on);
+	void setMuted(const QString &ref, bool on, qint64 until = 0);
+	// For how long. The answer is the end, or 0 for always.
+	void muteTimes(QMenu *menu, std::function<void(qint64)> done);
+	void muteAt(QWidget *button, const QStringList &refs, std::function<void()> then = {});
+	[[nodiscard]] QString muteWords(const QString &ref) const;
 	QJsonObject row(const QString &ref) const;
 	void chatMenu(const QString &ref, QPoint position);
 	void deleteChat(const QString &ref);
@@ -506,6 +516,7 @@ private:
 	void openChat(const QString &ref);
 	void groupInfo(QVBoxLayout *box, const QString &ref);
 	void addMute(QHBoxLayout *choices);
+	void addMuteWords(QVBoxLayout *box);
 	void addDelete(QHBoxLayout *choices);
 	void addTranslate(QVBoxLayout *box, const QString &ref);
 	void friendInfo(QVBoxLayout *box, const QString &ref);
@@ -519,6 +530,7 @@ private:
 		QVBoxLayout *box = nullptr;
 		QPointer<QWidget> from;
 		QPointer<QPushButton> mute;
+		QPointer<QLabel> quiet; // Until when it is muted.
 		QString ref, token, preview;
 		QJsonObject data;
 		std::function<void(const QJsonObject &)> update, translate;
@@ -752,7 +764,10 @@ private:
 		bool selectOnReply = false;
 		bool failed = false;
 		int offset = 0;
+		QString turned; // The message that shows what was written, because only that has the words.
 	} finder;
+	void colorFound();
+	bool turnFound(const QString &key);
 	struct HistoryJump {
 		QString token;
 		QString message;
@@ -760,6 +775,7 @@ private:
 		bool group = false;
 	} jump;
 	QString highlighted;
+	QElapsedTimer marked; // Since the jump to it. Its mark goes away by itself.
 	QString listenTo; // The voice message that was clicked before it was here.
 	QElapsedTimer listenSince;
 	QScrollArea *list = nullptr;

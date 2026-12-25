@@ -129,13 +129,26 @@ void ChatWindow::State::channelInfo(QVBoxLayout *box, const QString &ref) {
 	addMute(choices);
 	addDelete(choices);
 	choices->addWidget(control(u"infoRemove"_q, tr("Remove from chats…"), [=, this] { removeChannel(ref); }));
+	addMuteWords(box);
 	box->addStretch();
 }
 
 void ChatWindow::State::addMute(QHBoxLayout *choices) {
 	info.mute = control(u"infoMute"_q, muted(info.ref) ? tr("Unmute") : tr("Mute"),
-		[this] { setMuted(info.ref, !muted(info.ref)); });
+		[this] {
+			if (muted(info.ref)) setMuted(info.ref, false);
+			else muteAt(info.mute, { info.ref });
+		});
 	choices->addWidget(info.mute);
+}
+
+// Below the buttons, so that none of them moves away when it comes.
+void ChatWindow::State::addMuteWords(QVBoxLayout *box) {
+	info.quiet = label(muteWords(info.ref), u"meta"_q, true);
+	info.quiet->setObjectName(u"infoQuiet"_q);
+	info.quiet->setAlignment(Qt::AlignCenter);
+	info.quiet->setVisible(!info.quiet->text().isEmpty());
+	box->addWidget(info.quiet);
 }
 
 void ChatWindow::State::addDelete(QHBoxLayout *choices) {
@@ -158,6 +171,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 	const auto message = control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true);
 	choices->addWidget(message);
 	addMute(choices);
+	addMuteWords(box);
 
 	const auto apply = [=, this](const QString &field, const QJsonValue &value, std::function<void(bool)> done) {
 		askQuietly(u"change_group"_q, {{ u"group_id"_q, key }, { field, value }}, [=](bool ok, QJsonObject) { done(ok); });

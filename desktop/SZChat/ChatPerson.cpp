@@ -57,15 +57,56 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from, c
 		tappable(picture, [=] { return !path->isEmpty(); }, [=, this, guard = QPointer<QDialog>(popup)] {
 			if (guard && !ChatPreview::show(guard, *path, name)) notify(tr("Couldn’t open this picture."));
 		});
-		// A sharper one may come while this is open.
+		const auto leave = [=, this](std::function<void()> next) {
+			popup->close();
+			if (below) below->close();
+			// The windows are gone only after this event.
+			QTimer::singleShot(0, this, next);
+		};
+		const auto write = [=, this](const QString &there) {
+			leave([=, this] { open(there, false, contact(there)); });
+		};
+		// Somebody from a linked app’s own list, without a chat yet: the app is asked for one.
+		const auto starting = std::make_shared<bool>(false);
+		const auto start = button(tr("Message"), u"startChat"_q, u"primary"_q);
+		start->hide();
+		const auto state = label({}, u"meta"_q, true);
+		state->setObjectName(u"startState"_q);
+		state->hide();
+		const auto offer = [=](const QJsonObject &now) {
+			const auto waits = flag(now, "starting");
+			start->setVisible(!waits && flag(now, "can_start"));
+			start->setEnabled(true);
+			const auto text = waits ? tr("Opening the chat…") : str(now, "error");
+			state->setText(text);
+			state->setVisible(!text.isEmpty());
+			if (!waits) *starting = false;
+		};
+		connect(start, &QPushButton::clicked, popup, [=, this, guard = QPointer<QDialog>(popup)] {
+			start->setEnabled(false);
+			askQuietly(u"start_chat"_q, fields, [=, this](bool ok, QJsonObject answer) {
+				if (!guard) return;
+				if (!ok) return offer({ { u"can_start"_q, true }, { u"error"_q, tr("Couldn’t open the chat. Try again.") } });
+				const auto there = str(answer, "conversation_id");
+				if (!there.isEmpty()) return write(there);
+				offer({ { u"starting"_q, true } });
+				*starting = true;
+			});
+		});
+		// A sharper picture, or the chat, may come while this is open.
 		const auto again = new QTimer(popup);
 		connect(again, &QTimer::timeout, popup, [=, this, seen = plugin.revision, last = std::make_shared<QJsonObject>(obj(person, "avatar"))]() mutable {
 			if (!online || seen == plugin.revision) return;
 			seen = plugin.revision;
 			askQuietly(u"person"_q, fields, [=, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject now) {
-				if (!guard || !ok || obj(now, "avatar") == *last) return;
-				*last = obj(now, "avatar");
-				face(*last);
+				if (!guard || !ok) return;
+				if (obj(now, "avatar") != *last) {
+					*last = obj(now, "avatar");
+					face(*last);
+				}
+				const auto there = str(now, "conversation_id");
+				if (*starting && !there.isEmpty()) return write(there);
+				if (there.isEmpty() && start->isEnabled()) offer(now);
 			});
 		});
 		again->start(1000);
@@ -106,12 +147,6 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from, c
 			field(str(more[i].toObject(), "label"), str(more[i].toObject(), "value"), u"detail%1"_q.arg(i));
 		}
 		field(tr("Friends ID"), str(person, "friends_id"), u"friends_id"_q);
-		const auto leave = [=, this](std::function<void()> next) {
-			popup->close();
-			if (below) below->close();
-			// The windows are gone only after this event.
-			QTimer::singleShot(0, this, next);
-		};
 		auto theirs = str(person, "conversation_id");
 		if (theirs.isEmpty() && member.isEmpty()) theirs = chat;
 		const auto friendsId = str(person, "friends_id");
@@ -119,6 +154,7 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from, c
 		const auto note = blocked ? tr("You blocked this person.")
 			: flag(person, "requested") ? tr("You sent a friend request. They haven’t answered yet.") : QString();
 		if (!note.isEmpty()) box->addWidget(label(note, u"meta"_q, true));
+		box->addWidget(state);
 		const auto choices = new QHBoxLayout();
 		choices->addStretch();
 		if (!flag(person, "self") && !blocked) {
@@ -136,6 +172,11 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from, c
 			choices->insertWidget(0, control(u"removePerson"_q, tr("Remove from group…"), [=, this] {
 				leave([=, this] { removeMember(chat.section(u':', 1), place); });
 			}));
+		}
+		choices->addWidget(start);
+		if (theirs.isEmpty() && !blocked) {
+			offer(person);
+			*starting = flag(person, "starting");
 		}
 		choices->addWidget(control(u"closePerson"_q, tr("Close"), [=] { popup->close(); }));
 		box->addLayout(choices);

@@ -464,9 +464,11 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 	if (given.contains(u"muted"_q)) {
 		for (const auto &ref : asked) {
 			if (chats.value(ref).muted == was->mute) continue;
-			if (linkedRef(ref) || (s->sharedMute && ref.startsWith(u"group:"_q))) {
+			if (s->sharesMute(ref)) {
 				try {
 					(void)co_await call(run, u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, was->mute } });
+					// It would be muted again with the next start.
+					if (s->kept.muted.remove(ref)) s->saveKept();
 				} catch (const Refused &) {
 					skipped.append(refs.chat(ref) + u" can’t be muted or unmuted"_q);
 					continue;
@@ -494,8 +496,9 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::changeChats(Run run, QStringL
 		refresh();
 		for (const auto &ref : was->muted) {
 			if (!chats.contains(ref)) continue; // Gone meanwhile. The others still go back.
-			if (linkedRef(ref) || (s->sharedMute && ref.startsWith(u"group:"_q))) {
+			if (s->sharesMute(ref)) {
 				(void)co_await call(again, u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, !was->mute } });
+				if (s->kept.muted.remove(ref)) s->saveKept();
 			} else {
 				s->setMuted(ref, !was->mute);
 			}
