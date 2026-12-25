@@ -2,6 +2,7 @@
 
 killed.py <published installer> <new installer> <Bo's helper: the new one or the released one> <folder>"""
 
+import json
 import pathlib
 
 source = pathlib.Path(__file__).with_name("start65.py").read_text(encoding="utf-8")

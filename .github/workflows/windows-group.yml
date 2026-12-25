@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 170138
+# Try 170434
 jobs:
   bo-new:
     runs-on: windows-2022
@@ -66,3 +66,23 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: shots-bo-released, path: shots, retention-days: 3 }
+  update:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51743960009 -n helper -D out/helper
+          curl -fsSL -o out/59.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.86/SZChat-windows-x64.exe
+          echo "35fe3c36de2859f309b56a4a8464fa01b48158f2b46d381f126db0b33b427596  out/59.exe" | sha256sum -c
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/filenames.py out/59.exe - out/helper/szchat-helper.exe out/p
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-update, path: shots, retention-days: 3 }
