@@ -4,6 +4,9 @@ use super::*;
 use szfriends_core::store::OutboxState;
 use szfriends_identity::Identity;
 
+/// Beside a sealed item on disk: its frame carries our connection key's signature.
+const SIGNED: &str = "signed";
+
 pub(super) struct Upload {
     root: Key,
     /// Whose mailbox takes it (address.rs); `root` for nearly everyone.
@@ -94,7 +97,9 @@ impl Mailbox {
             // Begun for an address that is no longer theirs: `active` says so, and it is sealed again.
             upload.to = recipient;
             upload.begin = begin.clone();
-            if upload.active(state).is_none() {
+            // Sealed by a version that did not sign it, and not with the host yet: sealed again.
+            let unsigned = begin[SIGNED] != true && upload.path.exists();
+            if unsigned || upload.active(state).is_none() {
                 upload.clear();
                 return Some(json!({"type":"mailbox_cancel","id":begin["id"],"recipient":begin["recipient"]}));
             }
@@ -114,11 +119,12 @@ impl Mailbox {
         let mut expected = roster(&state.store, &root)?;
         // Only a newer host lets some of the devices be left out: those without a key, or that we do not know yet.
         let some = reply["partial"] == true;
+        let person = state.store.person_with_identity_key(&root).ok()??;
         let mut keys = Vec::new();
         for pair in reply["keys"].as_array()? {
             let device = key(&pair["device"])?;
             let cert = STANDARD.decode(pair["key"].as_str()?).ok()?;
-            if expected.contains(&device) && crypto::verify_certificate(&device, &cert) {
+            if expected.contains(&device) && keys::is_theirs(&mut state.store, &person, &device, &cert) {
                 expected.remove(&device);
                 keys.push((device, cert));
             } else if !some {
@@ -129,7 +135,6 @@ impl Mailbox {
             return None;
         }
         let entry = &up.entry;
-        let person = state.store.person_with_identity_key(&root).ok()??;
         // Session zero is a real live session. The sealed route has no live handshake,
         // so it builds its group frame without consulting an unrelated session's capabilities.
         let frame = if entry.kind == OutboxKind::Group {
@@ -150,6 +155,7 @@ impl Mailbox {
         } else {
             None
         };
+        let frame = keys::sign(&state.identity, &to, frame)?;
         let sender = Identity::from_secret_item(&state.identity.secret_item()).ok()?;
         // A previous connection's worker can outlive its mailbox generation. Isolate its output until
         // the service thread receives that worker's result and rechecks the current outbox entry.
@@ -165,6 +171,7 @@ impl Mailbox {
                     if some {
                         begin["partial"] = true.into();
                     }
+                    begin[SIGNED] = true.into();
                     (begin, temp)
                 });
                 if done.send(result).is_ok() {

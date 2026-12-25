@@ -93,6 +93,9 @@ impl SnapshotBuilder {
         if !self.strings.has(&key) {
             return None;
         }
+        let before = item.event_kind.as_deref() == Some(crate::store::requests::event::VERIFIED)
+            && item.event_arguments.contains_key(crate::store::let_in::BEFORE);
+        let key = if before { "event.verified.before".to_owned() } else { key };
         let first = self.first_name_for_person(person);
         let mut values = vec![("first", first.as_str())];
         if let Some(file) = item.event_arguments.get("file") {

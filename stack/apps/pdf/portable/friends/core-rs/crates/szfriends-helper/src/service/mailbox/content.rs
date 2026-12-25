@@ -121,6 +121,8 @@ pub(super) enum Unopened {
 
 pub(super) struct Content {
     pub frame: Frame,
+    /// The frame's bytes as they came.
+    pub raw: Vec<u8>,
     packed: File,
 }
 
@@ -153,8 +155,9 @@ impl Content {
         if &version != VERSION {
             return None;
         }
-        let frame = Frame::decode(&read_block(&mut packed, FRAME_PLAINTEXT_MAX).ok()?).ok()?;
-        Some(Self { frame, packed })
+        let raw = read_block(&mut packed, FRAME_PLAINTEXT_MAX).ok()?;
+        let frame = Frame::decode(&raw).ok()?;
+        Some(Self { frame, raw, packed })
     }
 
     pub(super) fn prefix(&mut self) -> Option<Vec<u8>> {

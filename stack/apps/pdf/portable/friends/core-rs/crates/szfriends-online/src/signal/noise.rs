@@ -6,6 +6,7 @@
 //! kills the session.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use szfriends_crypto::noise::{Handshake, HandshakeKeys, Transport, HASH_LEN};
@@ -37,6 +38,24 @@ pub enum SignalError {
     Invalid,
 }
 
+/// How many seconds a message 1 is remembered: longer than its time may differ from ours, both ways.
+const WINDOW: u64 = 600;
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The keys in the file that still count, and how many seconds ago each came.
+fn lately(file: &std::path::Path) -> Vec<([u8; 32], u64)> {
+    let now = unix_seconds();
+    let kept = std::fs::read(file).unwrap_or_default();
+    let entries = kept.chunks_exact(40).map(|entry| {
+        let at = u64::from_be_bytes(entry[32..].try_into().expect("8"));
+        (entry[..32].try_into().expect("32"), now.saturating_sub(at))
+    });
+    entries.filter(|(_, age)| *age < WINDOW).collect()
+}
+
 /// Message 1 ephemeral keys seen lately (Noise § 7.7), recorded only once message 1 decrypted and the policy admitted
 /// the caller, so junk cannot evict a friend's entry. Entries last 600 s; past the capacity the oldest goes.
 #[derive(Debug)]
@@ -44,17 +63,49 @@ pub struct ReplayCache {
     capacity: usize,
     seen: HashMap<[u8; 32], Instant>,
     order: VecDeque<[u8; 32]>,
+    /// Where they are kept over a restart: 32 bytes and when, in seconds since 1970, each.
+    file: Option<PathBuf>,
 }
 
 impl ReplayCache {
     pub fn new(capacity: usize) -> Self {
-        Self { capacity: capacity.max(1), seen: HashMap::new(), order: VecDeque::new() }
+        Self { capacity: capacity.max(1), seen: HashMap::new(), order: VecDeque::new(), file: None }
+    }
+
+    /// One that a restart does not empty: a message 1 is good for some minutes, longer than a restart takes.
+    pub fn kept(capacity: usize, file: PathBuf) -> Self {
+        let mut cache = Self::new(capacity);
+        for (key, age) in lately(&file) {
+            let Some(at) = Instant::now().checked_sub(Duration::from_secs(age)) else { continue };
+            if cache.seen.insert(key, at).is_none() {
+                cache.order.push_back(key);
+            }
+        }
+        cache.file = Some(file);
+        cache
+    }
+
+    /// Before the answer goes out. What cannot be written still counts until the next restart.
+    fn keep(&self, key: &[u8; 32]) {
+        let Some(file) = &self.file else { return };
+        let now = unix_seconds();
+        let entry = |key: &[u8; 32], age: u64| [&key[..], &(now - age).to_be_bytes()].concat();
+        // Mostly old ones by now: written anew.
+        let long = std::fs::metadata(file).is_ok_and(|m| m.len() > 40 * 1024);
+        let _ = if long {
+            let mut all: Vec<u8> = lately(file).iter().flat_map(|(key, age)| entry(key, (*age).min(now))).collect();
+            all.extend(entry(key, 0));
+            std::fs::write(file, all)
+        } else {
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(file);
+            file.and_then(|mut f| std::io::Write::write_all(&mut f, &entry(key, 0)))
+        };
     }
 
     /// `true`, recording it, unless `key` was seen within the window.
     pub fn record(&mut self, key: &[u8; 32]) -> bool {
         let now = Instant::now();
-        let window = Duration::from_secs(600);
+        let window = Duration::from_secs(WINDOW);
         while let Some(oldest) = self.order.front() {
             if self.seen.get(oldest).is_some_and(|at| now.duration_since(*at) < window)
                 && self.order.len() < self.capacity
@@ -69,6 +120,7 @@ impl ReplayCache {
         }
         self.seen.insert(*key, now);
         self.order.push_back(*key);
+        self.keep(key);
         true
     }
 }

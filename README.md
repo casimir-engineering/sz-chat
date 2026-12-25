@@ -125,7 +125,7 @@ Tap the small tab at the edge of the screen, or the speech bubble on Mac, also o
 
 Feedback is encrypted on your device. Only people with the channel’s code can read it, not the relay that stores it. To read the channel, scan its code with **Scan QR code**: feedback then appears in your chats.
 
-From Android 50 and Mac 48, the channel notifies you of new messages unless you mute it. So that this also works while the app is closed on your phone, our server keeps which devices read the channel until you mute or leave it. You can also write in the channel: answer a message, add a photo, and delete what you wrote. Everyone with the channel’s code can read it. The person who sent the feedback can’t see answers there, unless they have the code too. Mark an entry as done, with a few words if you like, and use **Open** to see only what is left.
+From Android 50, Mac 48 and Windows 47, the channel notifies you of new messages unless you mute it. So that this also works while the app is closed on your phone, our server keeps which devices read the channel until you mute or leave it. You can also write in the channel: answer a message, add a photo, and delete what you wrote. Everyone with the channel’s code can read it. The person who sent the feedback can’t see answers there, unless they have the code too. Mark an entry as done, with a few words if you like, and use **Open** to see only what is left.
 
 On Android, **Use a screenshot instead** sends a picture you took yourself, for example of your keyboard or a notification. Nothing in it is covered, so we can read everything it shows.
 

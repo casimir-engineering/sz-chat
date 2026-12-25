@@ -9,6 +9,7 @@
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QScrollBar>
+#include <QtWidgets/QStyle>
 
 using namespace ChatUi;
 
@@ -87,7 +88,8 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 	const auto choices = new QHBoxLayout();
 	choices->setSpacing(st::gap);
 	choices->setAlignment(Qt::AlignCenter);
-	choices->addWidget(control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true));
+	const auto message = control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true);
+	choices->addWidget(message);
 	addMute(choices);
 	page->addLayout(choices);
 	addTranslate(page, ref);
@@ -103,6 +105,13 @@ void ChatWindow::State::friendInfo(QVBoxLayout *box, const QString &ref) {
 		picture->setPerson(obj(data, "avatar"), name());
 		heading->setText(name());
 		way->setText(route(data));
+		// As long as nothing settles whether it is them, no way on stands out.
+		const auto open = !obj(data, "key_change").isEmpty() && str(obj(data, "verification"), "comparison_code").isEmpty();
+		if (const auto kind = open ? QString() : u"primary"_q; message->property("kind").toString() != kind) {
+			message->setProperty("kind", kind);
+			message->style()->unpolish(message);
+			message->style()->polish(message);
+		}
 		auto told = data;
 		told.remove(u"route"_q);
 		// Their connection comes and goes. The rest stays in place meanwhile, with what was reached by keyboard.
@@ -157,7 +166,7 @@ void ChatWindow::State::friendFacts(
 		const auto line = part(doubts, str(change, "title"));
 		for (const auto value : change[u"actions"_q].toArray()) {
 			auto action = value.toObject();
-			if (!digits.isEmpty()) action.remove(u"style"_q);
+			action.remove(u"style"_q);
 			offer(line, action);
 		}
 	}

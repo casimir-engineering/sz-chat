@@ -98,6 +98,11 @@ pub(super) const PEOPLE_AND_SETTINGS: &[(&str, &str)] = &[
     ("key_change.confirm.title", "Continue without comparing?"),
     ("key_change.confirm.title.ask", "Continue anyway?"),
     ("key_change.confirm.body", "If somebody else is pretending to be {first}, they’ll get what you write here."),
+    (
+        "key_change.confirm.body.ask",
+        "Ask {first} in person or by phone first. If somebody else is pretending to be {first}, they’ll get what you \
+         write here.",
+    ),
     ("key_change.confirm.button", "Continue"),
     // Profile
     ("profile.title", "Your profile and ID"),

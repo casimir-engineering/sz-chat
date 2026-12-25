@@ -198,6 +198,8 @@ impl State {
         if !matches!(person.relation, Relation::Friend | Relation::IncomingRequest | Relation::OutgoingRequest) {
             return;
         }
+        #[cfg(feature = "online")]
+        self.mailbox_key_announced(id, fields.get(&tag::MAILBOX_KEY).map(Vec::as_slice));
         self.update_person_with_profile(&mut person, &fields);
         let picture = self.picture_from_profile(&fields);
         let saved = self.store.save_person(&person).is_ok();

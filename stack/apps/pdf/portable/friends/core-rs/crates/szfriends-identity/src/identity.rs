@@ -2,7 +2,9 @@
 //! static key, generated together, stored in one key-store item, both immutable (ADR 0001 § Keys). The static key is
 //! not derived from the signing key; a certificate links the two.
 
+use curve25519_dalek::{EdwardsPoint, MontgomeryPoint, Scalar};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use sha2::{Digest, Sha512};
 use zeroize::Zeroizing;
 
 use szfriends_crypto::noise::x25519_public;
@@ -28,14 +30,27 @@ pub const SIGNATURE_DOMAINS: [&str; 8] = [
 pub const MAILBOX_CERTIFICATE_DOMAIN: &str = "SZFriends mailbox certificate v1";
 pub const MAILBOX_HEADER_DOMAIN: &str = "SZFriends mailbox header v1";
 pub const MAILBOX_RECORD_DOMAIN: &str = "SZFriends mailbox record v1";
-const MAILBOX_DOMAINS: [&str; 4] =
-    ["SZFriends mailbox v1\n", MAILBOX_CERTIFICATE_DOMAIN, MAILBOX_HEADER_DOMAIN, MAILBOX_RECORD_DOMAIN];
+/// Signed by the static key, not by the identity key ([`Identity::sign_static`]).
+pub const MAILBOX_SENDER_DOMAIN: &str = "SZFriends mailbox sender v1";
+const MAILBOX_DOMAINS: [&str; 5] = [
+    "SZFriends mailbox v1\n",
+    MAILBOX_CERTIFICATE_DOMAIN,
+    MAILBOX_HEADER_DOMAIN,
+    MAILBOX_RECORD_DOMAIN,
+    MAILBOX_SENDER_DOMAIN,
+];
 
 pub const CERTIFICATE_LEN: usize = 96;
 /// `"SZFI" | 1 | Ed25519 seed (32) | X25519 private, clamped (32) | Ed25519 public (32) | X25519 public (32)`.
 pub const SECRET_ITEM_LEN: usize = 133;
 const SECRET_MAGIC: &[u8; 4] = b"SZFI";
 const SECRET_VERSION: u8 = 1;
+/// XEdDSA's hash_1: 2^256 - 2, little-endian. No encoded point starts like this.
+const STATIC_NONCE_PREFIX: [u8; 32] = {
+    let mut prefix = [0xff; 32];
+    prefix[0] = 0xfe;
+    prefix
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdentityError {
@@ -156,6 +171,35 @@ impl Identity {
         self.signing.sign(&input).to_bytes()
     }
 
+    /// Signs `UTF-8(domain) || message` with the X25519 static key, as XEdDSA does: an Ed25519 signature by the same
+    /// point, its sign bit 0. The certificate alone proves nothing about who sends: every peer has a copy of it.
+    pub fn sign_static(&self, message: &[u8], domain: &str) -> [u8; 64] {
+        assert!(!domain.is_empty() && !domain_collides(domain), "a Friends signature domain collides by prefix");
+        let mut scalar = Zeroizing::new(Scalar::from_bytes_mod_order(clamp(*self.static_private)));
+        let mut public = EdwardsPoint::mul_base(&scalar).compress().to_bytes();
+        if public[31] & 0x80 != 0 {
+            *scalar = -*scalar;
+            public[31] &= 0x7f;
+        }
+        let wide = |parts: &[&[u8]]| {
+            let mut hash = Sha512::new();
+            parts.iter().for_each(|part| hash.update(part));
+            Scalar::from_bytes_mod_order_wide(&hash.finalize().into())
+        };
+        // Never the same for two messages, and nobody without the private key can work it out. XEdDSA also mixes in
+        // random bytes, so a fault cannot be repeated.
+        let mut fresh = Zeroizing::new([0u8; 64]);
+        szfriends_crypto::random_bytes(fresh.as_mut());
+        let secret = Zeroizing::new(scalar.to_bytes());
+        let once = Zeroizing::new(wide(&[&STATIC_NONCE_PREFIX, &secret[..], domain.as_bytes(), message, &fresh[..]]));
+        let commitment = EdwardsPoint::mul_base(&once).compress().to_bytes();
+        let challenge = wide(&[&commitment, &public, domain.as_bytes(), message]);
+        let mut signature = [0u8; 64];
+        signature[..32].copy_from_slice(&commitment);
+        signature[32..].copy_from_slice(&(*once + challenge * *scalar).to_bytes());
+        signature
+    }
+
     /// The 133-byte key-store item. Fresh memory the caller drops (zeroed) after storing.
     pub fn secret_item(&self) -> Zeroizing<Vec<u8>> {
         let mut item = Zeroizing::new(Vec::with_capacity(SECRET_ITEM_LEN));
@@ -217,6 +261,12 @@ pub fn verify(signature: &[u8], message: &[u8], domain: &str, public_key: &[u8])
     }
     let input = [domain.as_bytes(), message].concat();
     key.verify_strict(&input, &Signature::from_bytes(&signature)).is_ok()
+}
+
+/// Whether the holder of the X25519 `static_public_key` made this [`Identity::sign_static`] signature.
+pub fn verify_static(signature: &[u8], message: &[u8], domain: &str, static_public_key: &[u8; 32]) -> bool {
+    let point = MontgomeryPoint(*static_public_key).to_edwards(0);
+    point.is_some_and(|point| verify(signature, message, domain, point.compress().as_bytes()))
 }
 
 /// Checks a peer's certificate against the static key its handshake used and returns the identity key it binds.

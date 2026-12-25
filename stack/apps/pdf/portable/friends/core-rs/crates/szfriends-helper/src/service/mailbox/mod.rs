@@ -2,6 +2,7 @@
 //! The live outbox stays authoritative. Reservation is not delivery.
 pub(super) mod address;
 mod content;
+pub(super) mod keys;
 mod quiet;
 #[cfg(feature = "feedback")]
 mod channels;

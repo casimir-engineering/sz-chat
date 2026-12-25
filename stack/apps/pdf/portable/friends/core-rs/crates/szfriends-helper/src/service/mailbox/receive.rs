@@ -114,6 +114,43 @@ impl Mailbox {
                     }
                 };
                 let wire = hex::encode(content.frame.get(tag::ID)?);
+                let from =
+                    keys::sender(&mut state.store, &person, &delivery.device, &root, &content.raw, &mut content.frame);
+                match from {
+                    keys::Sender::Known => {}
+                    keys::Sender::Changed(key) => {
+                        // Another of their computers has its key in their list: the item waits, and nobody is warned.
+                        if person.identity_key == Some(delivery.device) {
+                            state.online_key_changed(&delivery.device, &key);
+                        }
+                        self.wait(id);
+                        return None;
+                    }
+                    keys::Sender::Unsigned { late } => {
+                        if already_here(&state.store, &person, &content.frame, &wire) {
+                            if content.frame.frame_type == FrameType::Message {
+                                self.paused.remove(&id);
+                                let _ = fs::remove_file(path);
+                                return Some(delivery.receipt(true));
+                            }
+                        } else {
+                            // A second look: a live session may bring the same message meanwhile.
+                            let looks = self.wait(id.clone());
+                            // Nobody signs it any more: it does not fill the mailbox for ever.
+                            if looks > LATER_MOST {
+                                self.paused.remove(&id);
+                                let _ = fs::remove_file(path);
+                                return Some(delivery.receipt(false));
+                            }
+                            let first = person.identity_key == Some(delivery.device);
+                            let live = state.sessions.live_for(&person.conversation_id).is_some();
+                            if late && first && looks > 1 && !live {
+                                state.hold_unsigned(&person);
+                            }
+                            return None;
+                        }
+                    }
+                }
                 let saved = match content.frame.frame_type {
                     FrameType::Message if content.frame.get(tag::GROUP).is_some() => {
                         if !content.eof() {
@@ -197,6 +234,13 @@ impl Mailbox {
         Some(delivery.get(offset))
     }
 
+    /// Another look later, each time after longer; the number of looks so far.
+    fn wait(&mut self, id: String) -> usize {
+        let looks = self.paused.get(&id).map_or(0, |(_, n)| *n);
+        self.paused.insert(id, (unix_now() + [45.0, 300.0, 3600.0][looks.min(2)], looks + 1));
+        looks + 1
+    }
+
     pub(super) fn chunk(&mut self, state: &mut State, r: &Value, req: &Value) -> Option<()> {
         let item = self.incoming.take()?;
         // Interrupt the download promptly if the sender is blocked or the signing device was revoked.
@@ -237,6 +281,22 @@ impl Mailbox {
             self.queue.push_front(Job::Receive(item));
         }
         Some(())
+    }
+}
+
+/// Whether the same message or file came another way: the item adds nothing, whoever sealed it.
+fn already_here(store: &Store, person: &Person, frame: &Frame, wire: &str) -> bool {
+    match frame.frame_type {
+        FrameType::Offer => store.transfer(wire).ok().flatten().is_some_and(|r| {
+            !r.outgoing
+                && r.conversation_id == person.conversation_id
+                && frame.get(tag::DIGEST) == Some(r.digest.as_slice())
+        }),
+        _ if frame.get(tag::GROUP).is_some() || frame.get(tag::CHANGE).is_some() => false,
+        _ => {
+            let sql = "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND item_id = ?2)";
+            store.connection().query_row(sql, [&person.conversation_id, wire], |r| r.get(0)).unwrap_or(false)
+        }
     }
 }
 

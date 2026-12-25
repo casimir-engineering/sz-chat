@@ -18,8 +18,10 @@ pub mod devices;
 pub mod disk;
 mod friend_links;
 pub mod groups;
+pub mod let_in;
 pub mod linked;
 pub mod links;
+pub mod mailbox_keys;
 pub mod media;
 mod memo;
 mod migrate;
@@ -219,6 +221,7 @@ impl Store {
         let schema_version = migrate::migrate(&conn, &db_path, &migrations)?;
         moved::follow(&conn, &state_dir)?;
         trust::prepare(&conn)?;
+        let_in::prepare(&conn)?;
         let search_uses_index = search::prepare(&conn, !options.disable_trigram)?;
         // An entry caught mid-send after a crash is sent again under the same id; the recipient deduplicates.
         conn.execute(

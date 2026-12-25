@@ -129,9 +129,11 @@ impl SnapshotBuilder {
         let by = if friend && person.comparison_number.is_some() { "" } else { ".ask" };
         let key_change = if person.key_change_pending && !blocked {
             // What they risk, once more, before anything goes to somebody who may be another.
-            let mut accept = self.action("accept_key_change", s.text(&format!("key_change.accept{by}")), "primary");
-            let title = format!("key_change.confirm.title{by}");
-            let confirm = self.confirm(&title, "key_change.confirm.body", "key_change.confirm.button", who, false);
+            // Continuing on nothing but trust is not the button that stands out.
+            let style = if by.is_empty() { "primary" } else { "secondary" };
+            let mut accept = self.action("accept_key_change", s.text(&format!("key_change.accept{by}")), style);
+            let (title, body) = (format!("key_change.confirm.title{by}"), format!("key_change.confirm.body{by}"));
+            let confirm = self.confirm(&title, &body, "key_change.confirm.button", who, false);
             accept.insert("confirm".into(), confirm);
             json!({
                 "title": s.text_with("key_change.title", who),

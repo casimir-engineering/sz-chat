@@ -55,6 +55,8 @@ const FILE_TYPE_MAX: usize = 256;
 const FRIENDS_ID_MAX: usize = 64;
 const OFFER_IDS_MAX: usize = 20 * 16;
 const ID: FieldRule = rule(tag::ID, 16, 16, REQUIRED);
+const SENDER_KEY: FieldRule = rule(tag::SENDER_KEY, 32 + 96 + 64, 32 + 96 + 64, 0);
+const MAILBOX_KEY: FieldRule = rule(tag::MAILBOX_KEY, 32, 32, 0);
 
 const RADIO_RELAY: &[FieldRule] = &[ID, rule(tag::DATA, 1, 4160, REQUIRED)];
 const CALL: &[FieldRule] = &[ID, rule(tag::STEP, 1, 1, REQUIRED), rule(tag::DATA, 1, 600, 0)];
@@ -65,6 +67,7 @@ const PROFILE: &[FieldRule] = &[
     rule(tag::PICTURE_INDEX, 2, 2, 0),
     rule(tag::DATA, 1, FRAME_PICTURE_MAX, 0),
     rule(tag::ATTESTATION, 1, ATTESTATION_MAX, 0),
+    MAILBOX_KEY,
 ];
 const PRESENCE_SECRET: &[FieldRule] = &[ID, rule(tag::SECRET, 32, 32, REQUIRED)];
 const REQUEST: &[FieldRule] = &[ID, rule(tag::SENT_AT, 8, 8, REQUIRED), rule(tag::TEXT, 0, FRAME_TEXT_MAX, 0)];
@@ -93,6 +96,8 @@ const MESSAGE: &[FieldRule] = &[
     rule(tag::VIA_ASSISTANT, 1, 1, BOOLEAN),
     rule(tag::QUOTE, 16, 16, 0),
     rule(tag::CHANGE, 25, 25, 0),
+    SENDER_KEY,
+    MAILBOX_KEY,
 ];
 const OFFER: &[FieldRule] = &[
     ID,
@@ -106,6 +111,8 @@ const OFFER: &[FieldRule] = &[
     rule(tag::DOCUMENT, 1, NAME_MAX, 0),
     rule(tag::DOCUMENT_PARTS, 12, 12, 0),
     rule(tag::SHARE, 1, OFFER_SHARE_MAX, 0),
+    SENDER_KEY,
+    MAILBOX_KEY,
 ];
 const OFFER_REPLY: &[FieldRule] =
     &[ID, rule(tag::ACCEPT, 1, 1, REQUIRED | BOOLEAN), rule(tag::OFFSET, 8, 8, 0), rule(tag::BLOCKS, 1, 1, BOOLEAN)];

@@ -393,6 +393,11 @@ internal object MessageNotifications : NotificationPresenter {
         }
     }
 
+    private suspend fun markRead(conversation: String) {
+        val sub = FriendsHost.call("open_conversation", JSONObject().put("conversation_id", conversation)).string("subscription")
+        if (sub.isNotBlank()) FriendsHost.call("unsubscribe", JSONObject().put("subscription", sub))
+    }
+
     suspend fun handle(context: Context, intent: Intent) {
         val parts = intent.data?.pathSegments ?: return
         if (parts.size != 2) return
@@ -450,14 +455,16 @@ internal object MessageNotifications : NotificationPresenter {
                     revisions.retired(tag)
                     cancelCard(context, tag, answer)?.join()
                     updateGroup(context)
+                    // Whoever answers has read what the card showed; groups were read up to it above.
+                    // A message that came meanwhile stays unread. The answer is out, so a failure isn't shown.
+                    val newer = tag in pending || card()?.let { it.extras.getString(REVISION) != revision } == true
+                    if (!group && !newer && owner == account()) runCatching { markRead(id) }
                 }
                 NoticeCompletion.ReadGroup -> {
                     if (owner == account() && current() != null && tag !in pending) remove(context, tag)
                 }
                 NoticeCompletion.ReadConversation -> {
-                    val result = FriendsHost.call("open_conversation", JSONObject().put("conversation_id", id))
-                    val sub = result.string("subscription")
-                    if (sub.isNotBlank()) FriendsHost.call("unsubscribe", JSONObject().put("subscription", sub))
+                    markRead(id)
                     if (owner == account() && current() != null && tag !in pending) remove(context, tag)
                 }
             }
