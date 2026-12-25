@@ -322,17 +322,20 @@ QString spoken(const QString &shown) {
 }
 
 QString withheld(const QString &raw) {
-	if (!raw.contains(u"||")) return raw;
+	// A sign that turns the text can stand between the two strokes, and the chat reads them all the same.
+	if (!clean(raw).contains(u"||")) return raw;
 	const auto words = read(raw, isCut(raw));
 	if (!words.hidden()) return raw;
 	auto result = QString();
 	auto at = 0;
 	for (const auto &one : words.marks) {
 		if (one.mark != Mark::Hidden) continue;
-		result += QStringView(words.text).mid(at, one.start - at) + u"[hidden words]"_s;
+		result += QStringView(words.text).mid(at, one.start - at);
+		result += u"[hidden words]"_s;
 		at = one.end;
 	}
-	return result + QStringView(words.text).mid(at);
+	result += QStringView(words.text).mid(at);
+	return result;
 }
 
 QString covering(const QString &original, const QString &translation) {
@@ -345,12 +348,14 @@ QList<Piece> excerpt(const QList<Piece> &pieces) {
 	auto raw = QString();
 	for (const auto &one : pieces) raw += one.text;
 	if (signless(raw)) return pieces;
+	raw = clean(raw);
 	auto text = QString();
-	for (const auto &one : pieces) text += one.match ? kFrom + one.text + kTo : one.text;
+	for (const auto &one : pieces) text += one.match ? kFrom + clean(one.text) + kTo : clean(one.text);
 	// A piece can begin in the middle of code, and then a sign of code would mean the opposite.
-	const auto code = !raw.contains(u"||");
-	if (const auto at = raw.indexOf(u"||"); raw.startsWith(u'…') && at > 0 && at + 2 < raw.size()
-		&& raw.at(at - 1).isLetterOrNumber() && raw.at(at + 2).isLetterOrNumber()) {
+	const auto first = raw.indexOf(u"||");
+	const auto code = first < 0;
+	const auto space = [&](qsizetype at) { return at < 0 || at >= raw.size() || raw.at(at).isSpace(); };
+	if (raw.startsWith(u'…') && first > 0 && ((!space(first - 1) && !space(first + 2)) || raw.contains(u"|||"))) {
 		// Nobody can tell whether something hidden begins or ends there.
 		auto all = pieces;
 		for (auto &one : all) one.text = mask(one.text, 0, int(one.text.size()));
@@ -368,7 +373,7 @@ QList<Piece> excerpt(const QList<Piece> &pieces) {
 		if (!now.text.isEmpty()) result.append(now);
 		now = { {}, match };
 	};
-	for (const auto one : Reader(clean(text), true, code).read().masked()) {
+	for (const auto one : Reader(text, true, code).read().masked()) {
 		if (one == kFrom || one == kTo) keep(one == kFrom);
 		else now.text += one;
 	}
