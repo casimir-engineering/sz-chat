@@ -140,7 +140,8 @@ QString withoutEntities(const QString &text) {
 		}
 		result += known.value(name);
 	}
-	return result + QStringView(text).mid(last);
+	result += QStringView(text).mid(last);
+	return result;
 }
 
 // The words of a piece of a page, without the signs it is written with. Lines stay lines.

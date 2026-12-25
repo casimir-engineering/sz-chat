@@ -10,8 +10,33 @@ source = here.with_name("agent.py").read_text(encoding="utf-8")
 exec(compile(source[:source.index('def speak(asked)')], str(here.with_name("agent.py")), "exec"))
 
 
+def use(*tools):
+    return {"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "content": None, "tool_calls": [
+        {"id": f"c{len(spoken)}{n}", "type": "function", "function": {"name": name, "arguments": json.dumps(fields)}}
+        for n, (name, fields) in enumerate(tools)]}}]}
+
+
+def talked(asked):
+    """What the model would say to the person."""
+    talk = asked["messages"]
+    since = next(n for n in range(len(talk) - 1, -1, -1) if talk[n]["role"] == "user")
+    question, done = str(talk[since]["content"]), sum(m["role"] == "assistant" for m in talk[since + 1:])
+    results = [str(m["content"]) for m in talk[since + 1:] if m["role"] == "tool"]
+    spoken.append((question[-50:], done, results[-1][:600] if results else ""))
+    if "page" in question and not done:
+        return use(("web_page", {"address": "example.com"}))
+    if "write" in question and done == 0:
+        return use(("find_chats", {}))
+    if "write" in question and done == 1:
+        row = [c for c in json.loads(results[-1])["chats"]][0]
+        return use(("write_message", {"chat": row["chat"], "text": question.split(":")[-1].strip()}))
+    return {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "That is done."}}]}
+
+
 def speak(asked):
     """What the model would say to the search for a picture."""
+    if not asked.get("response_format"):
+        return talked(asked)
     form = asked.get("response_format", {}).get("json_schema", {}).get("name")
     pictures = sum("image_url" in str(part.get("type")) for part in asked["messages"][-1]["content"]) if isinstance(asked["messages"][-1]["content"], list) else 0
     spoken.append((form, pictures))
@@ -173,6 +198,47 @@ def _():
     click("assistant")
     time.sleep(1.5)
     shot("dark-chooser")
+    click("assistant")
+
+
+def ask(text, seconds=20):
+    field = [w for w in parts() if w.element_info.name == "Message the assistant" and w.is_visible()][0]
+    field.click_input()
+    typed(text)
+    before_ = len([n for n in names() if n == "That is done."])
+    keyboard.send_keys("{ENTER}")
+    until_ = time.monotonic() + seconds
+    while time.monotonic() < until_ and not there("assistantQuestion") and len([n for n in names() if n == "That is done."]) == before_:
+        time.sleep(0.3)
+    time.sleep(1)
+
+
+def told():
+    return [n for n in names() if any(k in n for k in ("Sent to", "soon as", "Not sent", "example", "Example", "Read "))]
+
+
+@step("the assistant reads a page and writes a message")
+def _():
+    click("assistant")
+    time.sleep(1)
+    ask("Read the page example.com")
+    say("page:", told(), spoken[-1])
+    shot("page")
+    for away in (False, True):
+        if away:
+            bo.stop()
+            time.sleep(4)
+        ask("Please write to my friend: Harbour at nine" + (" again" if away else ""))
+        say("card:", [w.element_info.name for w in there("assistantQuestion")], [b.element_info.name for b in parts(control_type="Button") if (b.element_info.automation_id or "").split(".")[-1] in ("assistantNo", "assistantYes", "assistantAlways")])
+        shot("card-away" if away else "card")
+        click("assistantYes")
+        time.sleep(8)
+        say("told:", told(), spoken[-1])
+        shot("sent-away" if away else "sent")
+        if not away:
+            view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
+            time.sleep(1)
+            say("Bo has it:", "Harbour at nine" in json.dumps(bo.views.get(view, {})))
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
