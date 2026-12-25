@@ -12,7 +12,6 @@
 #undef small // Windows' name for a char.
 
 #include "WinApp.h"
-#include "ChatPreview.h"
 #include "ChatStyle.h"
 #include "DesktopPch.h"
 
@@ -142,18 +141,6 @@ QString picture(const QString &token, const QJsonObject &info) {
 		: QString();
 }
 
-QString photoPath(const QString &token) {
-	return Pictures->filePath(token + u"-photo.png"_q);
-}
-
-QString photo(const QString &token, const QJsonObject &info) {
-	if (info.value("private").toBool() || !Pictures || !Pictures->isValid()) return {};
-	const auto shown = ChatPreview::thumbnail(info.value("photo").toString(), ChatPreview::kAlertPhoto);
-	return !shown.isNull() && shown.save(photoPath(token), "PNG")
-		? u"<image src=\"%1\"/>"_q.arg(QUrl::fromLocalFile(photoPath(token)).toString(QUrl::FullyEncoded).toHtmlEscaped())
-		: QString();
-}
-
 void show(const QString &token, const QString &xml, bool quiet) {
 	try {
 		auto document = XmlDocument();
@@ -226,6 +213,7 @@ void post(const QString &token, const QJsonObject &info) {
 	const auto call = info.value("kind") == "call";
 	const auto sound = info.value("sound").toBool();
 	const auto category = info.value("category").toString();
+	// Also for a reply: when it can't go out, the window has to come to the front with its text.
 	const auto button = [&](const QString &text, const QString &action, const QString &more = {}) {
 		return u"<action activationType=\"foreground\" content=\"%1\" arguments=\"%2|%3\"%4/>"_q
 			.arg(escaped(text), action, token, more);
@@ -250,13 +238,11 @@ void post(const QString &token, const QJsonObject &info) {
 		PlaySoundW(ring.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT);
 	}
 	const auto here = call && Handler.watching();
-	const auto image = photo(token, info);
-	const auto body = info.value(!image.isEmpty() && info.contains("photo_body") ? "photo_body" : "body").toString();
 	const auto xml = u"<toast launch=\"open|%1\"%2><visual><binding template=\"ToastGeneric\">"
 		"<text hint-maxLines=\"1\">%3</text><text>%4</text>%5</binding></visual><actions>%6</actions>%7</toast>"_q
 		.arg(token, call ? u" scenario=\"incomingCall\" useButtonStyle=\"true\""_q : QString(),
-			escaped(info.value("title").toString()), escaped(body),
-			image + picture(token, info), actions,
+			escaped(info.value("title").toString()), escaped(info.value("body").toString()),
+			picture(token, info), actions,
 			!sound || here || update ? u"<audio silent=\"true\"/>"_q
 			: call ? u"<audio src=\"ms-winsoundevent:Notification.Looping.Call\" loop=\"true\"/>"_q
 			: u"<audio src=\"ms-winsoundevent:Notification.IM\"/>"_q);
@@ -267,9 +253,7 @@ void withdraw(const QString &token) {
 	silence(token);
 	if (!Active.remove(token)) return;
 	removeShown(token);
-	if (!Pictures) return;
-	QFile::remove(Pictures->filePath(token + u".png"_q));
-	QFile::remove(photoPath(token));
+	if (Pictures) QFile::remove(Pictures->filePath(token + u".png"_q));
 }
 
 void note(const QString &title, const QString &body) {

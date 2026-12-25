@@ -1,5 +1,5 @@
 #include "ChatWindowState.h"
-#include "TelegramUi.h"
+#include "ChatRows.h"
 #include <QtCore/QSignalBlocker>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTabBar>
@@ -38,15 +38,16 @@ QJsonObject ChatWindow::State::linkedApp(const QString &app) const {
 
 // Chats and one tab for each linked app. Without a linked app there is nothing to choose from.
 void ChatWindow::State::updateTabs() {
-	struct Entry { QString key, text, source, name, link; };
+	struct Entry { QString key, text, source, name, link; Unread unread; };
 	auto entries=QList<Entry>{{{},tr("Chats"),{},{},{}}};
 	for (const auto value : plugin.apps) {
 		const auto app=value.toObject();
 		if (!flag(app,"linked")) continue;
 		const auto key=str(app,"app_id");
-		auto unread=0;
+		auto unread=Unread();
 		for (const auto row : plugin.rows) {
-			if (row[u"app"][u"id"].toString()==key && !row[u"muted"].toBool()) unread+=row[u"unread_count"].toInt();
+			const auto ref=row[u"conversation_id"].toString();
+			if (row[u"app"][u"id"].toString()==key && !kept.archived.contains(ref)) unread.add(row[u"unread_count"].toInt(),muted(ref));
 		}
 		// Other chats in the folders of this tab show nowhere else.
 		auto counted=QSet<QString>();
@@ -54,15 +55,16 @@ void ChatWindow::State::updateTabs() {
 			if (tabOf(value[u"id"].toString())!=key) continue;
 			for (const auto one : value[u"chat_ids"].toArray()) {
 				const auto ref=one.toString();
-				if (ref.startsWith(u"app:"_q) || counted.contains(ref) || muted(ref) || kept.archived.contains(ref)) continue;
+				if (ref.startsWith(u"app:"_q) || counted.contains(ref) || kept.archived.contains(ref)) continue;
 				counted.insert(ref);
 				const auto chat=row(ref);
-				unread+=std::max(chat[u"unread_count"].toInt(),int(flag(chat,"unread")));
+				if (ref.startsWith(u"group:"_q) ? str(chat,"state")==u"invited" : pending(chat)) continue;
+				unread.add(chat[u"unread_count"].toInt(),muted(ref));
 			}
 		}
 		const auto name=str(app,"name");
-		entries.append({u"app:"_q+key,QString(name).replace(u'&',u"&&"_q)+(unread ? u" · "_q+TelegramUi::unread(unread) : QString()),
-			str(app,"source"),name,str(linkOf(key),"state")});
+		entries.append({u"app:"_q+key,QString(name).replace(u'&',u"&&"_q),
+			str(app,"source"),name,str(linkOf(key),"state"),unread});
 	}
 	const auto open=tabApp().isEmpty() ? QString() : u"app:"_q+tabApp();
 	const QSignalBlocker block(appTabs);
@@ -74,8 +76,18 @@ void ChatWindow::State::updateTabs() {
 		if (appTabs->tabText(i)!=entry.text) appTabs->setTabText(i,entry.text);
 		appTabs->setTabData(i,entry.key);
 		appTabs->setTabIcon(i,entry.source.isEmpty() ? QIcon() : appIcon(entry.source,entry.name,entry.link));
-		appTabs->setAccessibleTabName(i,entry.link.isEmpty() ? QString() : entry.text+u", "_q
-			+linkWords(entry.link));
+		auto words=QStringList{entry.name}+entry.unread.words();
+		if (!entry.link.isEmpty()) words.append(linkWords(entry.link));
+		appTabs->setAccessibleTabName(i,entry.name.isEmpty() ? QString() : words.join(u", "_q));
+		auto marks=static_cast<UnreadMarks*>(appTabs->tabButton(i,QTabBar::RightSide));
+		if (entry.unread!=Unread()) {
+			if (!marks) marks=new UnreadMarks();
+			// The bar makes room for it again only when told.
+			if (marks->setUnread(entry.unread,palette)) appTabs->setTabButton(i,QTabBar::RightSide,marks);
+		} else if (marks) {
+			appTabs->setTabButton(i,QTabBar::RightSide,nullptr);
+			marks->deleteLater();
+		}
 		if (entry.key==open) current=i;
 	}
 	if (!current && !sourceApp().isEmpty()) currentFolder.clear();

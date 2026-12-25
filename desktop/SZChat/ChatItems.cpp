@@ -188,6 +188,35 @@ void Composer::insertFromMimeData(const QMimeData *data) {
 	if (!files || !files(data, true)) QPlainTextEdit::insertFromMimeData(data);
 }
 
+int markWidth(const QString &value) {
+	return qMax(st::title + st::line, QFontMetrics(ChatUi::font(st::meta, true)).horizontalAdvance(value) + st::gap + st::line);
+}
+
+// A number in its bubble, ending at the right edge given. Returns the left one.
+int drawMark(QPainter &p, const QString &value, int right, int top, QColor fill, QColor ink) {
+	const auto wide = markWidth(value);
+	const auto pill = QRect(right - wide, top, wide, st::title + st::line);
+	p.setFont(ChatUi::font(st::meta, true));
+	p.setPen(Qt::NoPen);
+	p.setBrush(fill);
+	p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+	p.setPen(ink);
+	p.drawText(pill, Qt::AlignCenter, value);
+	return pill.left();
+}
+
+QString several(int count) {
+	return count > 999 ? u"999+"_q : QString::number(count);
+}
+
+// The gray number stands to the right of the other one. One that is 0 is left out.
+int drawMarks(QPainter &p, const Unread &unread, int right, int top, QColor loud, QColor muted) {
+	if (unread.muted) right = drawMark(p, several(unread.muted), right, top, muted, TelegramUi::contrastText(muted));
+	if (unread.muted && unread.loud) right -= st::gap;
+	if (unread.loud) right = drawMark(p, several(unread.loud), right, top, loud, TelegramUi::contrastText(loud));
+	return right;
+}
+
 class FolderRow final : public QAbstractButton, public ChatHide::Personal {
 public:
 	FolderRow(const QString &key, QString name, const QString &outer, Colors c)
@@ -237,7 +266,8 @@ public:
 		setCursor(Qt::PointingHandCursor);
 		const auto linked = !_row.source.isEmpty() && !_row.appOnly;
 		const auto called = _row.icon == u"folder" ? QObject::tr("Folder, %1").arg(_row.title) : _row.title;
-		const auto unread = _row.count ? QObject::tr("%1, %2 unread").arg(called).arg(_row.count) : called;
+		const auto unread = _row.count ? QObject::tr("%1, %2 unread").arg(called).arg(_row.count)
+			: (QStringList{ called } + _row.unreads.words()).join(u", "_q);
 		if (_row.folder) setAccessibleName(_row.detail.isEmpty() ? unread : unread + u", "_q + _row.detail);
 		else setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
 			+ (_row.sign.isEmpty() ? QString() : u", "_q + (_row.sign == u"read" ? QObject::tr("Read") : _row.sign == u"failed" ? QObject::tr("Not sent")
@@ -330,18 +360,11 @@ protected:
 		text(_row.title, fg, start, st::rowName,
 			st::text, room, true);
 		if (_row.count > 0) {
-			const auto value = TelegramUi::unread(_row.count);
-			p.setFont(ChatUi::font(st::meta, true));
-			const auto wide = qMax(st::title + st::line, p.fontMetrics().horizontalAdvance(value) + st::gap + st::line);
-			right -= wide;
 			const auto fill = _row.selected ? fg : (_row.folder ? _row.quiet : _row.muted) ? _c.muted : _c.accent;
-			const auto pill = QRect(right, st::rowDetail + 2, wide, st::title + st::line);
-			p.setPen(Qt::NoPen);
-			p.setBrush(fill);
-			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
-			p.setPen(_row.selected ? _c.selected : TelegramUi::contrastText(fill));
-			p.drawText(pill, Qt::AlignCenter, value);
-			right -= st::gap;
+			right = drawMark(p, TelegramUi::unread(_row.count), right, st::rowDetail + 2, fill,
+				_row.selected ? _c.selected : TelegramUi::contrastText(fill)) - st::gap;
+		} else if (_row.unreads != Unread()) {
+			right = drawMarks(p, _row.unreads, right, st::rowDetail + 2, _c.accent, _c.muted) - st::gap;
 		} else if (_row.unread) {
 			right -= st::dot;
 			p.setPen(Qt::NoPen);
@@ -446,6 +469,44 @@ QAbstractButton *folderRow(const QString &key, const QString &name, const QStrin
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c) {
 	return new Tile(row, c);
+}
+
+void Unread::add(int count, bool quiet) {
+	(quiet ? muted : loud) += count;
+}
+
+QStringList Unread::words() const {
+	auto result = QStringList();
+	if (loud) result.append(loud == 1 ? QObject::tr("1 unread message") : QObject::tr("%1 unread messages").arg(loud));
+	if (muted) {
+		result.append(muted == 1 ? QObject::tr("1 unread message in a muted chat")
+			: QObject::tr("%1 unread messages in muted chats").arg(muted));
+	}
+	return result;
+}
+
+UnreadMarks::UnreadMarks() {
+	ChatHide::plain(this);
+	setAttribute(Qt::WA_TransparentForMouseEvents);
+}
+
+bool UnreadMarks::setUnread(Unread unread, const Colors &c) {
+	_unread = unread;
+	_loud = c.accent;
+	_muted = c.muted;
+	update();
+	const auto wide = (unread.loud ? markWidth(several(unread.loud)) : 0) + (unread.muted ? markWidth(several(unread.muted)) : 0)
+		+ (unread.loud && unread.muted ? st::gap : 0);
+	const auto wanted = QSize(wide, st::title + st::line);
+	if (size() == wanted) return false;
+	setFixedSize(wanted);
+	return true;
+}
+
+void UnreadMarks::paintEvent(QPaintEvent *) {
+	auto p = QPainter(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	drawMarks(p, _unread, width(), 0, _loud, _muted);
 }
 
 }

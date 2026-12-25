@@ -33,8 +33,6 @@ QImage chosen(const QString &path, int side);
 QImage received(QByteArray bytes);
 // Scaled to fit, or cut to fill, and remembered. Empty for anything but a picture we can show.
 QPixmap thumbnail(const QString &path, QSize box, bool fill = false);
-// As large as a photo is in a notification.
-inline constexpr auto kAlertPhoto = QSize(1024, 1024);
 // Of a picture that moves, scaled to this size. Null for one that stands still, or that Qt can’t play.
 QMovie *movie(const QString &path, QSize size, QObject *parent);
 // With the Mac’s own app, for documents, sound and video.

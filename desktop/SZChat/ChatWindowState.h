@@ -58,18 +58,7 @@ private:
 		// What each notification of the helper in this alert says, by its key.
 		QList<std::pair<QString, QString>> lines = {};
 		QJsonObject content = {};
-		QString photoKey = {}; // The one of `lines` whose photo it shows.
 	};
-	// Whether a new notification is about a photo, which its chat knows. By the token of the look into the chat.
-	struct AlertLook {
-		QString handle;
-		QString thread;
-	};
-	QHash<QString, AlertLook> alertLooks;
-	void lookForPhoto(const QString &handle);
-	void foundInAlert(const QString &token, const QJsonObject &chat);
-	void endAlertLook(const QString &handle);
-	void showAlert(const QString &handle);
 	QHash<QString, Alert> alerts;
 	QSet<QString> pendingAlerts;
 	QStringList seenAlerts;
