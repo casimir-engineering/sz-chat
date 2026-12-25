@@ -139,6 +139,9 @@ internal object MessageNotifications : NotificationPresenter {
 
     override fun post(context: Context, request: Request): Boolean {
         tasks.launch {
+            // These come with a push. A channel doesn't.
+            if (request.kind in setOf("message", "group", "request") && !request.thread.startsWith("channel:"))
+                Quiet.found(context, request.time, this)
             val account = knownAccount()
             if (account.isBlank()) return@launch
             val tag = noticeTag(account, request.thread)
@@ -420,6 +423,7 @@ internal object MessageNotifications : NotificationPresenter {
         fun valid() = if (reply) revisions.acceptsReply(tag) && card() != null else current() != null
         try {
             if (!valid()) return
+            if (reply && Quiet.rests(context)) BackgroundCalls.work(context)
             FriendsHost.startForCallService()
             FriendsHost.ready.first { it }
             FriendsHost.list.first { !it?.optJSONObject("footer")?.string("friends_id").isNullOrBlank() }

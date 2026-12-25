@@ -223,13 +223,18 @@ internal object IncomingNotifications {
             .setShowWhen(false)
     }
 
-    fun ongoing(context: Context, connecting: Boolean = false, calls: Boolean = true): Notification = status(context, LISTENER_CHANNEL)
+    fun ongoing(context: Context, connecting: Boolean = false, calls: Boolean = true, transfer: Boolean = false): Notification = status(context, LISTENER_CHANNEL)
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setContentTitle(if (connecting) "Connecting…" else "SZ Chat is running")
+        .setContentTitle(when {
+            connecting -> "Connecting…"
+            transfer -> "Still sending or receiving"
+            else -> "SZ Chat is running"
+        })
         .setContentText(when {
             connecting -> null
+            transfer -> "This goes away when it’s done."
             calls -> "So messages and calls reach you."
             else -> "So messages reach you."
         })

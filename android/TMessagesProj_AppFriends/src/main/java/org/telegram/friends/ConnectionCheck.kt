@@ -14,6 +14,8 @@ private const val AWAKE = 10_000L
 /**
  * While the phone sleeps, the library's clocks stand still and it can't notice that its connection died. Where no push
  * can wake the phone either, this lets it run for a few seconds now and then. The library does the checking.
+ *
+ * Where the app rests between pushes ([Quiet]), it fetches what waits.
  */
 internal object ConnectionCheck {
     // Unknown at first: an alarm outlives the process that set it.
@@ -37,8 +39,13 @@ internal object ConnectionCheck {
     }
 
     fun due(context: Context) {
-        val wanted = BackgroundCalls.listensAsleep
-        if (wanted) lock = PushWake.awake(context, AWAKE)
+        BackgroundCalls.attach(context)
+        val wanted = BackgroundCalls.checks
+        if (wanted) {
+            if (BackgroundCalls.serving) lock = PushWake.awake(context, AWAKE)
+            else BackgroundCalls.work(context) { Quiet.fetch() }
+        }
+        Quiet.ran(context)
         set(context, wanted)
     }
 }
