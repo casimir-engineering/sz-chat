@@ -164,8 +164,7 @@ final class AppUpdates: ObservableObject {
         #if !targetEnvironment(simulator)
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshID)
         let next = (lastAttempt ?? Date()).addingTimeInterval(failed || early ? 3600 : 86400)
-        // A chat that is muted for a time is heard again after it.
-        request.earliestBeginDate = MuteTimes.shared.first.map { min(next,max($0,Date().addingTimeInterval(60))) } ?? next
+        request.earliestBeginDate = next
         // The foreground check remains available if Background App Refresh is off.
         try? BGTaskScheduler.shared.submit(request)
         #endif

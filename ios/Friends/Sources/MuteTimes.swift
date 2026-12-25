@@ -1,142 +1,80 @@
-import Combine
 import SwiftUI
-import UIKit
 
-/// Chats that are muted for a time. The library only knows muted or not, so the device that muted a chat also ends it:
-/// at once while the app runs, otherwise as soon as iOS lets it run again.
-final class MuteTimes: ObservableObject {
+/// Chats that are muted for a time. The library ends it, on all of the person's devices.
+final class MuteTimes {
     static let shared = MuteTimes()
-    @Published private(set) var ends = [String:Date]()
+    /// Up to version 49 the app kept the ends itself. Those still in its file are handed to the library once.
+    private var old = [String:Date]()
     private var account = ""
-    /// Those the list has shown as muted. One that is there without it was unmuted by hand, here or on another device.
-    private var seen = Set<String>()
-    private var ending = Set<String>()
-    private var timer: DispatchWorkItem?
-    private var watching = false
-    private var ready: AnyCancellable?
+    /// Asked already, or the person just chose something else: not again before this time.
+    private var waits = [String:Date]()
 
-    /// Read while the phone is locked too, when a message wakes the app. It holds no names.
     private var file: URL? {
         guard !account.isEmpty else { return nil }
         let safe = Data(account.utf8).map { String(format:"%02x",$0) }.joined()
         return PrivateMedia.root.appendingPathComponent("mute-ends-" + safe.suffix(64))
     }
 
-    func watch() {
-        guard !watching else { return }
-        watching = true
-        NotificationCenter.default.addObserver(forName:UIApplication.didBecomeActiveNotification,object:nil,queue:.main) { [weak self] _ in self?.arm() }
-        // What was under way when the library stopped gets no answer.
-        ready = Friends.shared.$ready.removeDuplicates().receive(on:DispatchQueue.main).sink { [weak self] on in
-            self?.ending = []
-            if on { self?.arm() }
-        }
-    }
-
     /// With every new list.
     func notice() {
         let core = Friends.shared
         guard !core.folderAccount.isEmpty else { return }
-        if account != core.folderAccount { open(core.folderAccount) }
-        guard !ends.isEmpty else { return }
-        var gone = Set<String>()
+        if account != core.folderAccount {
+            account = core.folderAccount
+            waits = [:]
+            old = file.flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONDecoder().decode([String:Date].self,from:$0) } ?? [:]
+        }
+        guard !old.isEmpty else { return }
         for row in core.list.rows("rows") + core.groupRows {
             let id = row.text("conversation_id")
-            guard ends[id] != nil, row["muted"] is Bool else { continue }
-            if row.flag("muted") { seen.insert(id) } else if seen.contains(id) { gone.insert(id) }
-        }
-        if !gone.isEmpty { keep(ends.filter { !gone.contains($0.key) }) } else { arm() }
-    }
-
-    private func open(_ next: String) {
-        account = next
-        ending = []
-        ends = file.flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONDecoder().decode([String:Date].self,from:$0) } ?? [:]
-        seen = Set(ends.keys)
-    }
-
-    private func keep(_ next: [String:Date]) {
-        ends = next
-        seen.formIntersection(next.keys)
-        if let file {
-            if next.isEmpty { try? FileManager.default.removeItem(at:file) }
-            else { try? JSONEncoder().encode(next).write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication]) }
-        }
-        arm()
-        #if SZ_ADHOC
-        Task { @MainActor in AppUpdates.shared.schedule() }
-        #endif
-    }
-
-    /// The next one that ends.
-    var first: Date? { ends.values.min() }
-
-    private func arm() {
-        timer?.cancel()
-        timer = nil
-        guard let first else { return }
-        let left = first.timeIntervalSinceNow
-        if left <= 0 { end(); return }
-        // Looks at the clock now and then: it can be changed, and waiting stands still while the phone sleeps.
-        let next = DispatchWorkItem { [weak self] in self?.arm() }
-        timer = next
-        DispatchQueue.main.asyncAfter(deadline:.now() + min(max(left,0.2),60),execute:next)
-    }
-
-    private func end() {
-        let core = Friends.shared
-        guard core.ready, core.folderAccount == account else { return }
-        for id in ends.filter({ $0.value <= Date() }).keys where ending.insert(id).inserted {
+            guard let end = old[id], row["muted"] is Bool, (waits[id] ?? .distantPast) <= Date() else { continue }
+            // Unmuted by hand since, or the library knows an end.
+            guard row.flag("muted"), Self.end(row) == nil else { forget(id); continue }
+            hold(id)
             let own = account
-            core.mute(id,false,showResultMessage:false,failure:{ [weak self] _ in
-                DispatchQueue.main.asyncAfter(deadline:.now() + 30) {
-                    guard let self, self.account == own else { return }
-                    self.ending.remove(id)
-                    self.arm()
-                }
-            }) { [weak self] _ in
-                guard let self, self.account == own else { return }
-                self.ending.remove(id)
-                // Muted again meanwhile.
-                if let end = self.ends[id], end <= Date() { self.keep(self.ends.filter { $0.key != id }) }
+            let later = end > Date()
+            core.mute(id,later,until:later ? end : nil,showResultMessage:false,failure:{ _ in }) { [weak self] _ in
+                if let self, self.account == own { self.forget(id) }
             }
         }
-        // Also those that end while the others are under way.
-        if let later = ends.values.filter({ $0 > Date() }).min() {
-            let next = DispatchWorkItem { [weak self] in self?.arm() }
-            timer = next
-            DispatchQueue.main.asyncAfter(deadline:.now() + min(later.timeIntervalSinceNow + 0.2,60),execute:next)
-        }
     }
 
-    /// iOS let the app run for a moment. Ends what is over, as far as the time allows.
-    @MainActor func wake() async {
-        guard let first, first <= Date() else { return }
-        for _ in 0..<40 {
-            arm()
-            guard let first = self.first, first <= Date() else { return }
-            try? await Task.sleep(for:.milliseconds(500))
-        }
+    /// The library answers within 20 seconds, or not at all if it stopped. What is still in the file then is tried again.
+    private func hold(_ id: String) {
+        guard old[id] != nil else { return }
+        waits[id] = Date().addingTimeInterval(30)
+        DispatchQueue.main.asyncAfter(deadline:.now() + 31) { [weak self] in self?.notice() }
+    }
+
+    private func forget(_ id: String) {
+        guard old.removeValue(forKey:id) != nil, let file else { return }
+        if old.isEmpty { try? FileManager.default.removeItem(at:file) }
+        else { try? JSONEncoder().encode(old).write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication]) }
+    }
+
+    /// When the chat is heard again. Nil for one that is not muted, or for good.
+    static func end(_ chat: JSON) -> Date? {
+        guard chat.flag("muted"), let time = (chat["muted_until_ms"] as? NSNumber)?.doubleValue, time > 0 else { return nil }
+        return Date(timeIntervalSince1970:time / 1000)
     }
 
     /// Without `until`, for good.
     func mute(_ id: String, until: Date?, failure: @escaping () -> Void = { Friends.shared.notice = "Couldn’t mute this chat. Try again." },
               done: @escaping () -> Void = {}) {
         let own = Friends.shared.folderAccount
-        Friends.shared.mute(id,true,showResultMessage:false,failure:{ _ in failure() }) { [weak self] _ in
-            if let self, self.account == own {
-                var next = self.ends
-                next[id] = until
-                self.keep(next)
-            }
+        if account == own { hold(id) }
+        Friends.shared.mute(id,true,until:until,showResultMessage:false,failure:{ _ in failure() }) { [weak self] _ in
+            if let self, self.account == own { self.forget(id) }
             done()
         }
     }
 
     func unmute(_ id: String, failure: @escaping () -> Void = { Friends.shared.notice = "Couldn’t unmute this chat. Try again." },
                 done: @escaping () -> Void = {}) {
+        let own = Friends.shared.folderAccount
+        if account == own { hold(id) }
         Friends.shared.mute(id,false,showResultMessage:false,failure:{ _ in failure() }) { [weak self] _ in
-            if let self, self.ends[id] != nil { self.keep(self.ends.filter { $0.key != id }) }
+            if let self, self.account == own { self.forget(id) }
             done()
         }
     }
@@ -169,20 +107,21 @@ final class MuteTimes: ObservableObject {
 struct MuteChat: View {
     let id: String
     /// What the list says, until the chat itself is there.
-    var before = false
+    var before: JSON = [:]
     @EnvironmentObject private var core: Friends
-    @ObservedObject private var times = MuteTimes.shared
     @State private var wanted: Bool?
     @State private var failed = false
     @State private var asking = false
 
     var body: some View {
-        let muted = core.chat.isEmpty ? before : core.chat.flag("muted")
+        // The chat that is open can be another one.
+        let chat = before.isEmpty || core.chat.text("conversation_id") == id ? core.chat : before
+        let muted = chat.flag("muted")
         Section {
             Toggle(isOn:Binding(get:{ wanted ?? muted },set:{ if $0 { asking = true } else { change(false) } })) {
                 VStack(alignment:.leading,spacing:2) {
                     Words("Mute notifications")
-                    if wanted ?? muted, let end = times.ends[id] {
+                    if wanted ?? muted, let end = MuteTimes.end(chat) {
                         Text(verbatim:MuteTimes.words(end)).shown().font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
@@ -202,6 +141,6 @@ struct MuteChat: View {
         failed = false
         let refused = { wanted = nil; failed = true }
         let done = { if core.chat.flag("muted") == value { wanted = nil } }
-        if value { times.mute(id,until:until,failure:refused,done:done) } else { times.unmute(id,failure:refused,done:done) }
+        if value { MuteTimes.shared.mute(id,until:until,failure:refused,done:done) } else { MuteTimes.shared.unmute(id,failure:refused,done:done) }
     }
 }

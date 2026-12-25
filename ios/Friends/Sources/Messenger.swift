@@ -8,7 +8,6 @@ struct Messenger: App {
         WindowGroup { Root() }
         #if SZ_ADHOC
         .backgroundTask(.appRefresh(AppUpdates.refreshID)) {
-            await MuteTimes.shared.wake()
             await AppUpdates.shared.refresh()
         }
         #endif

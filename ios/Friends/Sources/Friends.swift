@@ -260,7 +260,6 @@ final class Friends: ObservableObject {
         try? FileManager.default.removeItem(at:SmallPicture.folder)
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.openVault() }
-        DispatchQueue.main.async { MuteTimes.shared.watch() }
         friends_start()
     }
 

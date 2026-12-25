@@ -109,7 +109,7 @@ private struct ChannelInfo: View {
                 }.frame(maxWidth:.infinity).padding(.vertical,8)
             }
             TranslateChat(id:id)
-            MuteChat(id:id,before:row.flag("muted"))
+            MuteChat(id:id,before:row)
             Section { Button(words:"Remove from chats",role:.destructive) { leaving = true } }
         }
         .screen("Channel info").navigationBarTitleDisplayMode(.inline)

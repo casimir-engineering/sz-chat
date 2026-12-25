@@ -37,6 +37,7 @@ struct LanguagesHere: View {
     @State private var getting: String?
     @State private var fetching: Task<Void, Never>?
     @State private var problem: String?
+    @State private var query = ""
 
     private var pad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var known: [String] { own.state["languages"] as? [String] ?? [] }
@@ -45,14 +46,19 @@ struct LanguagesHere: View {
     private var translated: [String] { known.filter { states?[$0] == .ready || states?[$0] == .download } }
     private var speaks: Bool { DeviceListener.offered && core.supportsVoiceText }
 
+    private func found(_ languages: [String]) -> [String] { languages.filter { PickMatch.matches(query,Translation.name($0)) } }
+
     var body: some View {
         List {
+            let texts = found(translated), voices = found(speech?.supported ?? [])
+            if states != nil { PickSearch(query:$query,count:max(translated.count,speech?.supported.count ?? 0)) }
+            if !query.isEmpty && texts.isEmpty && voices.isEmpty && (!speaks || speech != nil) { NothingFound() }
             if states != nil && translated.isEmpty && !speaks {
                 Section { Words("There are no languages to download for this device.") }
             }
-            if states == nil || !translated.isEmpty { Section {
+            if states == nil || !texts.isEmpty { Section {
                 if states == nil { ProgressView().frame(maxWidth:.infinity) }
-                ForEach(translated,id:\.self) { language in
+                ForEach(texts,id:\.self) { language in
                     HStack {
                         Text(verbatim:Translation.name(language))
                         Spacer()
@@ -64,10 +70,10 @@ struct LanguagesHere: View {
                 if pad { Words("To delete one, open iPad Settings, then Apps, Translate and Downloaded Languages.") }
                 else { Words("To delete one, open iPhone Settings, then Apps, Translate and Downloaded Languages.") }
             } }
-            if speaks {
+            if speaks && (query.isEmpty || !voices.isEmpty) {
                 Section {
                     if let speech {
-                        ForEach(speech.supported,id:\.self) { language in row(language,speech) }
+                        ForEach(voices,id:\.self) { language in row(language,speech) }
                     } else { ProgressView().frame(maxWidth:.infinity) }
                 } header: { Words("Text of voice messages") } footer: {
                     Words("The languages without Delete are used by your device or another app.")

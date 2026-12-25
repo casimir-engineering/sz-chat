@@ -90,6 +90,7 @@ struct ConversationDetails: View {
             }
 
             TranslateChat(id:id)
+            if !row.isEmpty { MuteChat(id:id,before:row) }
             let handle = details.text("friends_id")
             if !handle.isEmpty {
                 Section(words:"Friends ID") {

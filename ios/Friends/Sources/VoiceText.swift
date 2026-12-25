@@ -79,6 +79,8 @@ struct VoiceWords: View {
     @State private var known: [String] = []
     @State private var here: [String] = []
     @State private var choosing = false
+    /// Chosen in the list, for when it has closed.
+    @State private var picked: String?
     @State private var wanted: String?
     @State private var costly = false
 
@@ -92,14 +94,12 @@ struct VoiceWords: View {
                 }
                 line(path)
             }
-            .confirmationDialog("Which language is spoken?",isPresented:$choosing,titleVisibility:.visible) {
-                ForEach(known,id:\.self) { language in
-                    Button(here.contains(language) ? Translation.name(language) : "\(Translation.name(language)) (download)") {
-                        if here.contains(language) { own.write(id,in:chat,file:path,language:language) }
-                        else { Task { costly = await Connection.costly(); wanted = language } }
-                    }
-                }
-            }
+            .coveredSheet(isPresented:$choosing,onDismiss:{
+                guard let language = picked else { return }
+                picked = nil
+                if here.contains(language) { own.write(id,in:chat,file:path,language:language) }
+                else { Task { costly = await Connection.costly(); wanted = language } }
+            }) { SpokenLanguage(known:known,here:here) { picked = $0; choosing = false } }
             .alert("Download \(Translation.name(wanted ?? ""))?",isPresented:Binding(get:{ wanted != nil },set:{ if !$0 { wanted = nil } }),presenting:wanted) { language in
                 Button("Download") { own.fetch(language,for:id,in:chat,file:path) }
                 Button("Not now",role:.cancel) {}

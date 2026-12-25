@@ -264,7 +264,7 @@ struct GroupInfo: View {
             }
             TranslateChat(id:id)
             // Nothing comes any more in a group that is over.
-            if core.mutesGroups && (chat.isEmpty || !over) { MuteChat(id:id,before:row.flag("muted")) }
+            if core.mutesGroups && (chat.isEmpty || !over) { MuteChat(id:id,before:row) }
             if chat.isEmpty { ProgressView().frame(maxWidth:.infinity).listRowBackground(Color.clear) }
             else { Section(guest ? "Creator and you" : "Members") {
                 PickSearch(query:$query,count:roster.people.count)
