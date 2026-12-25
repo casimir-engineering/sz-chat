@@ -149,8 +149,8 @@ def _():
     shot("sent")
     kept = there("sticker-")
     say("panel still open:", len(kept), [w.element_info.name for w in everywhere() if w.element_info.name in ("Recent", "My stickers")])
-    kept[-1].click_input(button="right")
-    time.sleep(1)
+    kept[1].click_input(button="right")
+    time.sleep(1.5)
     shot("panel-menu")
     items = [w for w in everywhere() if w.element_info.control_type == "MenuItem" and w.is_visible()]
     say("menu:", [w.element_info.name for w in items])
