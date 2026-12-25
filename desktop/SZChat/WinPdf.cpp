@@ -65,8 +65,13 @@ QByteArray drawn(const PdfPage &page) {
 	auto bytes = QByteArray(qsizetype(reader.UnconsumedBufferLength()), Qt::Uninitialized);
 	const auto first = reinterpret_cast<uint8_t*>(bytes.data());
 	reader.ReadBytes(winrt::array_view<uint8_t>(first, first + bytes.size()));
-	const auto picture = QImage::fromData(bytes);
+	auto picture = QImage::fromData(bytes);
 	if (picture.isNull()) throw ChatUi::Damaged();
+	// Windows may draw it larger on a screen with a larger scale.
+	if (std::max(picture.width(), picture.height()) > int(kSide)) {
+		picture = picture.scaled(int(kSide), int(kSide), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+		if (picture.isNull()) throw std::bad_alloc();
+	}
 	auto flat = QImage(picture.size(), QImage::Format_RGB32);
 	if (flat.isNull()) throw std::bad_alloc();
 	flat.fill(Qt::white);
@@ -92,7 +97,11 @@ auto read(Work &&work) {
 }
 
 int ChatUi::pdfPages(const QByteArray &bytes) {
-	return read([&] { return int(opened(bytes).PageCount()); });
+	return read([&] {
+		const auto count = int(opened(bytes).PageCount());
+		if (count <= 0) throw Damaged();
+		return count;
+	});
 }
 
 QList<QByteArray> ChatUi::pdfPictures(const QByteArray &bytes, int count) {
