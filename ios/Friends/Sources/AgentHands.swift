@@ -43,14 +43,10 @@ extension Friends {
     }
 
     @MainActor private func glance(_ fields: JSON, as chat: String) async throws -> JSON {
+        // One at a time, or the snapshots couldn't be told apart.
+        guard glances[chat] == nil else { throw Refusal(code:"failed") }
         glances[chat] = []
-        do {
-            return try await subscribed(fields,chat)
-        } catch {
-            // What came meanwhile was for the page that the person opened.
-            (glances.removeValue(forKey:chat) ?? []).forEach(receive)
-            throw error
-        }
+        return try await subscribed(fields,chat)
     }
 
     @MainActor private func subscribed(_ fields: JSON, _ chat: String) async throws -> JSON {
@@ -61,7 +57,12 @@ extension Friends {
                 open = false
                 next.resume(with:result)
             }
-            call("subscribe",fields,showResultMessage:false,failure:{ end(.failure(Refusal(code:$0.text("code").nonempty ?? "failed"))) }) { [weak self] result in
+            // Also after the time is up, what came is kept until the answer: only that tells which snapshots are for the page
+            // that the person opened meanwhile.
+            call("subscribe",fields,showResultMessage:false,failure:{ [weak self] error in
+                if let self { (glances.removeValue(forKey:chat) ?? []).forEach(receive) }
+                end(.failure(Refusal(code:error.text("code").nonempty ?? "failed")))
+            }) { [weak self] result in
                 guard let self else { return }
                 let subscription = result.text("subscription")
                 let came = glances.removeValue(forKey:chat) ?? []
@@ -459,17 +460,44 @@ extension Friends {
         return result
     }
 
-    private func sender(_ chat: String, _ item: JSON) -> String {
-        item.text("direction") == "out" ? "the person" : MessageContent(item).sender.nonempty ?? title(chat)
+    /// `closed`: see there.
+    private func sender(_ chat: String, _ item: JSON, _ closed: Set<String>) -> String {
+        if item.text("direction") == "out" { return "the person" }
+        return closed.contains(item.text("sender_id")) ? "Member" : MessageContent(item).sender.nonempty ?? title(chat)
+    }
+
+    /// Who of these people in a group gets no name here: those the person blocked. By ID, as anybody can change their name,
+    /// and the library knows them also when they are no longer in the list of chats. Without an answer it's no name either.
+    func closed(_ chat: String, _ people: [String]) async -> Set<String> {
+        guard GroupChat.rawID(chat) != nil else { return [] }
+        // Nobody knows who that is.
+        var closed: Set = [""]
+        for person in Set(people) where !person.isEmpty && person != "you" {
+            let facts = try? await core.ask("person",["conversation_id":chat,"member_id":person])
+            if facts?.flag("blocked") != false { closed.insert(person) }
+        }
+        return closed
+    }
+
+    /// Who wrote these messages of a group, by message. What a search finds comes with a name only.
+    private func writers(_ chat: String, _ messages: [String]) async -> [String: String] {
+        guard let group = GroupChat.rawID(chat) else { return [:] }
+        var writers = [String: String]()
+        for message in messages where writers[message] == nil {
+            let page = try? await core.glance("group_conversation",HistorySearch.groupParams(group:group,message:message),as:chat)
+            for item in page?.rows("items") ?? [] { writers[item.text("history_id")] = item.text("direction") == "out" ? "you" : item.text("sender_id") }
+        }
+        return writers
     }
 
     private func messages(_ chat: String, _ count: Int) async throws -> JSON {
         var day = ""
-        let rows = try await items(chat).compactMap { item -> JSON? in
+        let items = try await items(chat), closed = await closed(chat,items.map { $0.text("sender_id") })
+        let rows = items.compactMap { item -> JSON? in
             if item.text("kind") == "day" { day = item.text("label") }
             guard ["message","transfer"].contains(item.text("kind")) else { return nil }
             let message = MessageContent(item)
-            var told: JSON = ["message":refs.message(chat,item.text("item_id")),"from":sender(chat,item)]
+            var told: JSON = ["message":refs.message(chat,item.text("item_id")),"from":sender(chat,item,closed)]
             if let body = message.body.nonempty { told["text"] = String(body.prefix(4000)) }
             if let quote = message.quote.nonempty { told["answers"] = short(quote,200) }
             if let name = message.name.nonempty { told["file"] = name }
@@ -491,8 +519,9 @@ extension Friends {
         var rows = [JSON]()
         for chat in open.prefix(25) {
             let items = try await items(chat).filter { ["message","transfer"].contains($0.text("kind")) }.suffix(count)
+            let closed = await closed(chat,items.map { $0.text("sender_id") })
             rows.append(["chat":refs.chat(chat),"name":title(chat),"messages_oldest_first":items.map { item in
-                sender(chat,item) + ": " + short(MessageContent(item).body.nonempty ?? VoiceText.words(item) ?? MessageContent(item).title,240)
+                sender(chat,item,closed) + ": " + short(MessageContent(item).body.nonempty ?? VoiceText.words(item) ?? MessageContent(item).title,240)
             }])
         }
         var result: JSON = ["chats":rows]
@@ -510,13 +539,20 @@ extension Friends {
         revealed = true
         guard let (token,fields) = search.begin() else { throw ToolFailure("This can’t be searched.") }
         search.finish(token,reply:try await core.ask("search_messages",fields))
-        let closed = chats.keys.count { !blocked.contains($0) && !reads($0) }
-        var result: JSON = ["found":search.results.filter { chats[$0.id.conversation] != nil && reads($0.id.conversation) }.map { hit -> JSON in
+        let shut = chats.keys.count { !blocked.contains($0) && !reads($0) }
+        let hits = search.results.filter { chats[$0.id.conversation] != nil && reads($0.id.conversation) }
+        var named = Set<ChatDestination>()
+        for (chat,hits) in Dictionary(grouping:hits,by:\.id.conversation) {
+            guard GroupChat.rawID(chat) != nil else { named.formUnion(hits.map(\.id)); continue }
+            let writers = await writers(chat,hits.compactMap(\.id.message)), closed = await closed(chat,Array(writers.values))
+            for hit in hits { if let writer = writers[hit.id.message ?? ""], !closed.contains(writer) { named.insert(hit.id) } }
+        }
+        var result: JSON = ["found":hits.map { hit -> JSON in
             let id = hit.id.conversation
-            return ["chat":refs.chat(id),"name":title(id),"message":refs.message(id,hit.id.message ?? ""),"from":hit.sender,"time":hit.time,
+            return ["chat":refs.chat(id),"name":title(id),"message":refs.message(id,hit.id.message ?? ""),"from":named.contains(hit.id) ? hit.sender : "Member","time":hit.time,
                     "text":hit.excerpt.map { $0.text("text") }.joined()]
         }]
-        if chat == nil && closed > 0 { result["not_searched"] = "\(closed) chats you may not read. Use ask_access if the task needs them." }
+        if chat == nil && shut > 0 { result["not_searched"] = "\(shut) chats you may not read. Use ask_access if the task needs them." }
         return result
     }
 

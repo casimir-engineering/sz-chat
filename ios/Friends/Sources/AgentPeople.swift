@@ -128,7 +128,8 @@ extension AgentHands {
         if named(chat) {
             revealed = true
             told["name"] = title(chat)
-            told["members"] = people.map { $0.flag("self") ? "the person" : $0.text("name").nonempty ?? "Member" }
+            let closed = await closed(chat,people.map { $0.text("conversation_id") })
+            told["members"] = people.map { $0.flag("self") ? "the person" : closed.contains($0.text("conversation_id")) ? "Member" : $0.text("name").nonempty ?? "Member" }
             if data.flag("has_more_members") { told["members_note"] = "These are only some of them." }
         } else { told["note"] = "Names are missing because you may not read this chat." }
         return told

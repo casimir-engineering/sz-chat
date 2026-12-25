@@ -559,7 +559,7 @@ final class Friends: ObservableObject {
         case "snapshot":
             let data = frame.object("data")
             if glanced.contains(frame.text("subscription")) { return }
-            if !glances.isEmpty, let chat = Self.previewed(frame), glances[chat] != nil { glances[chat]?.append(frame); return }
+            if !glances.isEmpty, frame.text("subscription") != conversation, let chat = Self.previewed(frame), glances[chat] != nil { glances[chat]?.append(frame); return }
             switch frame.text("view") {
             case "profile": loadLocal(data); profile = data; Stickers.shared.belong(to:folderAccount); PushWake.shared.sync()
             case "details": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
