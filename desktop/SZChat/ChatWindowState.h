@@ -353,7 +353,7 @@ private:
 	// Without the models that make pictures: those that write.
 	void chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done, ChatUi::PictureModels *pictures = nullptr);
 	void changePicture(QWidget *over, ChatUi::PictureChange change);
-	void pickPicture(QWidget *over, const QString &name, std::shared_ptr<ChatUi::NextPicture> next);
+	void pickPicture(QWidget *over, const QString &name, std::shared_ptr<ChatUi::NextPicture> next, bool group = false);
 	void askKey(QWidget *over, std::function<void(QString)> done);
 	bool keepKey(const QString &key);
 	ChatUi::PictureModels *pictureModels = nullptr;

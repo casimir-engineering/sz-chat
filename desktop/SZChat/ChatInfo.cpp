@@ -167,6 +167,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 		const auto now = obj(info.data, "avatar");
 		changePicture(w, {
 			.name = name(),
+			.group = true,
 			.own = str(now, "kind") == u"image",
 			.face = [=](int size) { return new Avatar(now, name(), size); },
 			.set = [=](const QJsonObject &value, std::function<void(bool)> done) { apply(u"picture"_q, value, std::move(done)); },

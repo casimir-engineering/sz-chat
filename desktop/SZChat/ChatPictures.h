@@ -1,11 +1,13 @@
 #pragma once
 
+#include "ChatFindPicture.h"
 #include "ChatPictureModels.h"
 #include "ChatStyle.h"
 
 #include <QtWidgets/QDialog>
 
 class QPlainTextEdit;
+class QScrollArea;
 class QStackedWidget;
 
 namespace ChatUi {
@@ -13,12 +15,16 @@ namespace ChatUi {
 // Where a folder or a group gets another picture.
 struct PictureChange {
 	QString name;
+	bool group = false; // Else a folder.
 	bool own = false; // It has a picture that can be removed.
 	std::function<Avatar*(int size)> face; // As it is now.
 	std::function<void(QJsonObject picture, std::function<void(bool)> done)> set;
 	std::function<QString()> key;
 	std::function<void(QDialog *over, std::function<void(QString)> done)> askKey;
 	std::function<void(QDialog *over, QString now, std::function<void(QString)> done)> chooseModel;
+	// Which model looks at pictures. It is asked again after `loadEyes`.
+	std::function<PictureEyes()> eyes;
+	std::function<void(std::function<void()> done)> loadEyes;
 	PictureModels *models = nullptr;
 };
 
@@ -49,9 +55,12 @@ private:
 	void pick(int icon);
 	void use(const QImage &picture);
 	void save(const QJsonObject &picture);
-	void make(const QString &key = {});
+	void withKey(std::function<void(QString)> go, bool another = false);
+	void make(const QString &key);
+	void find(const QString &key);
 	void showMaking();
 	void showModel();
+	void showFound();
 	[[nodiscard]] QString words() const;
 
 	PictureChange _change;
@@ -66,12 +75,17 @@ private:
 	bool _saving = false;
 
 	Preview *_preview = nullptr;
-	QLabel *_state = nullptr, *_problem = nullptr, *_model = nullptr, *_detail = nullptr;
+	Avatar *_small = nullptr;
+	QScrollArea *_view = nullptr;
+	QLabel *_state = nullptr, *_cost = nullptr, *_problem = nullptr, *_told = nullptr, *_model = nullptr, *_detail = nullptr;
 	QPlainTextEdit *_words = nullptr;
-	QPushButton *_back = nullptr, *_other = nullptr, *_newKey = nullptr, *_stop = nullptr, *_make = nullptr, *_take = nullptr;
+	QPushButton *_back = nullptr, *_other = nullptr, *_newKey = nullptr, *_stop = nullptr;
+	QPushButton *_find = nullptr, *_make = nullptr, *_take = nullptr;
 	QPointer<QObject> _job;
 	MadePicture _made;
 	bool _stopped = false;
+	PictureFinder *_finder = nullptr;
+	bool _found = false; // The picture on show was found, not made.
 
 };
 

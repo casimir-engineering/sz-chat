@@ -11,6 +11,9 @@ class QNetworkAccessManager;
 
 namespace ChatUi {
 
+// What one request cost, short.
+[[nodiscard]] QString dollars(double value);
+
 struct MadePicture {
 	QImage image;
 	QString cost;

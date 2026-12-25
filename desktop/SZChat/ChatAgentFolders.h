@@ -61,12 +61,12 @@ public:
 		QStringList add;
 	};
 	[[nodiscard]] const QList<Step> &steps() const { return _steps; }
-	[[nodiscard]] const QHash<QString, QStringList> &leave() const { return _leave; } // Folder to the chats that leave it.
+	[[nodiscard]] const QHash<QString, QStringList> &leave() const { return _leaving; } // Folder to the chats that leave it.
 
 private:
 	Folders _base;
 	QList<Step> _steps;
-	QHash<QString, QStringList> _leave;
+	QHash<QString, QStringList> _leaving;
 	QHash<QString, QString> _created;
 
 };

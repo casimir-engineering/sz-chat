@@ -1,4 +1,5 @@
 #include "ChatPictures.h"
+#include "ChatFindPictureFinish.h"
 #include "ChatPreview.h"
 #include "ChatSecret.h"
 #include "ChatWindowState.h"
@@ -11,6 +12,7 @@
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QRadioButton>
 #include <QtWidgets/QScrollArea>
+#include <QtWidgets/QScrollBar>
 
 using namespace ChatUi;
 
@@ -25,17 +27,7 @@ constexpr auto kLargest = 48 * 1024;
 constexpr auto kInRow = 8;
 constexpr auto kWords = 400;
 
-struct Named {
-	const char *name;
-	QRgb color;
-};
 // The words are what screen readers say.
-constexpr Named kColors[] = {
-	{ QT_TRANSLATE_NOOP("QObject", "Blue"), 0xFF2F74B5 }, { QT_TRANSLATE_NOOP("QObject", "Teal"), 0xFF1E786A },
-	{ QT_TRANSLATE_NOOP("QObject", "Green"), 0xFF3F8440 }, { QT_TRANSLATE_NOOP("QObject", "Orange"), 0xFFB8601A },
-	{ QT_TRANSLATE_NOOP("QObject", "Red"), 0xFFC04343 }, { QT_TRANSLATE_NOOP("QObject", "Pink"), 0xFFA8447F },
-	{ QT_TRANSLATE_NOOP("QObject", "Purple"), 0xFF764F9D }, { QT_TRANSLATE_NOOP("QObject", "Gray"), 0xFF5D6773 },
-};
 constexpr const char *kIcons[] = {
 	QT_TRANSLATE_NOOP("QObject", "Work"), QT_TRANSLATE_NOOP("QObject", "Office"), QT_TRANSLATE_NOOP("QObject", "Home"),
 	QT_TRANSLATE_NOOP("QObject", "Family"), QT_TRANSLATE_NOOP("QObject", "Person"), QT_TRANSLATE_NOOP("QObject", "Smile"),
@@ -72,7 +64,7 @@ QImage middle(const QImage &picture, int side) {
 // An icon becomes an ordinary picture, so that every device can show it.
 QImage iconPicture(int icon, int color) {
 	auto result = QImage(kSide, kSide, QImage::Format_RGB32);
-	result.fill(QColor::fromRgb(kColors[color].color));
+	result.fill(QColor::fromRgb(kPictureColors[color].color));
 	auto p = QPainter(&result);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
 	p.drawPixmap(QRect(kSide / 4, kSide / 4, kSide / 2, kSide / 2), whiteIcon(icon));
@@ -193,7 +185,9 @@ PictureDialog::PictureDialog(QWidget *parent, PictureChange change, const Colors
 	setAttribute(Qt::WA_DeleteOnClose);
 	setWindowModality(Qt::WindowModal);
 	setWindowTitle(QObject::tr("Change picture"));
-	setFixedSize(kWidth, std::min(kHeight, parent->window()->height()));
+	// As high as it needs, within the window. What doesn’t fit can be scrolled to.
+	setFixedWidth(kWidth);
+	resize(kWidth, std::min(kHeight, parent->window()->height()));
 	const auto box = new QVBoxLayout(this);
 	box->setContentsMargins(0, 0, 0, 0);
 	_pages = new QStackedWidget();
@@ -204,12 +198,13 @@ PictureDialog::PictureDialog(QWidget *parent, PictureChange change, const Colors
 }
 
 PictureDialog::~PictureDialog() {
+	delete _finder;
 	if (_job) delete _job;
 }
 
 void PictureDialog::reject() {
 	if (_saving) return;
-	if (_job) _stop->click();
+	if (_job || _finder->busy()) _stop->click();
 	else if (_pages->currentIndex()) _pages->setCurrentIndex(0);
 	else QDialog::reject();
 }
@@ -252,9 +247,11 @@ QWidget *PictureDialog::buildFirst() {
 		_choices.append(result);
 	};
 	choice(u"choosePhoto"_q, QObject::tr("Choose photo"), u"picture-camera"_q, [this] { choosePhoto(); });
-	choice(u"generatePicture"_q, QObject::tr("Generate a picture"), u"picture-art"_q, [this] {
+	choice(u"generatePicture"_q, QObject::tr("Find or generate a picture"), u"picture-art"_q, [this] {
 		_change.models->load();
 		showModel();
+		showFound();
+		_change.loadEyes([this, guard = QPointer<QDialog>(this)] { if (guard) showFound(); });
 		showMaking();
 		_pages->setCurrentIndex(1);
 		_words->setFocus();
@@ -275,14 +272,14 @@ QWidget *PictureDialog::buildFirst() {
 	grid->setSpacing(st::unit);
 	auto drawn = QList<Option*>();
 	for (auto i = 0; i != int(std::size(kIcons)); ++i) {
-		const auto option = new Option(kIcons[i], QColor::fromRgb(kColors[_color].color), i, _c.text);
+		const auto option = new Option(kIcons[i], QColor::fromRgb(kPictureColors[_color].color), i, _c.text);
 		grid->addWidget(option, i / kInRow, i % kInRow);
 		QObject::connect(option, &QRadioButton::toggled, this, [=, this](bool on) { if (on) pick(i); });
 		drawn.append(option);
 	}
-	for (auto i = 0; i != int(std::size(kColors)); ++i) {
-		const auto color = QColor::fromRgb(kColors[i].color);
-		const auto option = new Option(kColors[i].name, color, -1, _c.text);
+	for (auto i = 0; i != int(std::size(kPictureColors)); ++i) {
+		const auto color = QColor::fromRgb(kPictureColors[i].color);
+		const auto option = new Option(kPictureColors[i].name, color, -1, _c.text);
 		option->setChecked(!i);
 		line->addWidget(option, 0, i);
 		QObject::connect(option, &QRadioButton::toggled, this, [=, this](bool on) {
@@ -315,24 +312,57 @@ QWidget *PictureDialog::buildFirst() {
 
 QWidget *PictureDialog::buildMaking() {
 	const auto page = new QWidget();
-	const auto box = new QVBoxLayout(page);
-	box->setContentsMargins(st::margin, st::inset, st::margin, st::margin);
-	box->setSpacing(st::gap);
+	const auto whole = new QVBoxLayout(page);
+	whole->setContentsMargins(st::margin, st::inset, st::margin, st::margin);
+	whole->setSpacing(st::gap);
 	const auto head = new QHBoxLayout();
 	_back = iconButton(u"pictureBack"_q, QObject::tr("Back"), u"back"_q);
 	setIcon(_back, u"back"_q, _c);
 	QObject::connect(_back, &QPushButton::clicked, this, [this] { _pages->setCurrentIndex(0); });
 	head->addWidget(_back);
-	head->addWidget(label(QObject::tr("Generate a picture"), u"title"_q), 1);
-	box->addLayout(head);
+	head->addWidget(label(QObject::tr("Find or generate a picture"), u"title"_q), 1);
+	whole->addLayout(head);
+	_view = new QScrollArea();
+	_view->setFrameShape(QFrame::NoFrame);
+	_view->setWidgetResizable(true);
+	_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	const auto inside = new QWidget();
+	const auto box = new QVBoxLayout(inside);
+	box->setContentsMargins(0, st::unit, st::inset, 0);
+	box->setSpacing(st::gap);
+	_finder = new PictureFinder(this, { .group = _change.group, .name = _change.name, .dark = _c.dark }, [this] {
+		if (!_finder->busy() && _finder->problem().isEmpty() && !_finder->stopped()) _found = true;
+		showMaking();
+	});
+	const auto pictures = new QHBoxLayout();
+	pictures->setSpacing(st::margin);
 	_preview = new Preview(_c);
 	_preview->setObjectName(u"madePicture"_q);
-	_preview->setAccessibleName(QObject::tr("The generated picture"));
-	box->addWidget(_preview, 0, Qt::AlignCenter);
+	// As it will look in the list.
+	_small = new Avatar({}, {}, st::avatar);
+	_small->setObjectName(u"smallPicture"_q);
+	pictures->addStretch();
+	pictures->addWidget(_preview);
+	pictures->addWidget(_small);
+	pictures->addStretch();
+	box->addLayout(pictures);
 	_state = label({}, u"meta"_q, true);
 	_state->setObjectName(u"pictureState"_q);
 	_state->setAlignment(Qt::AlignCenter);
 	box->addWidget(_state);
+	_problem = label({}, {}, true);
+	_problem->setObjectName(u"pictureProblem"_q);
+	box->addWidget(_problem);
+	_newKey = button(QObject::tr("Enter another key"), u"anotherKey"_q);
+	QObject::connect(_newKey, &QPushButton::clicked, this, [this] {
+		if (_finder->keyRefused()) withKey([this](const QString &key) { find(key); }, true);
+		else withKey([this](const QString &key) { make(key); }, true);
+	});
+	box->addWidget(_newKey, 0, Qt::AlignLeft);
+	_cost = label({}, u"meta"_q, true);
+	_cost->setObjectName(u"pictureCost"_q);
+	_cost->setAlignment(Qt::AlignCenter);
+	box->addWidget(_cost);
 	box->addWidget(label(QObject::tr("Describe the picture"), u"section"_q));
 	_words = new QPlainTextEdit(_change.name);
 	_words->setObjectName(u"pictureWords"_q);
@@ -355,8 +385,9 @@ QWidget *PictureDialog::buildMaking() {
 		showMaking();
 	});
 	box->addWidget(_words);
-	box->addWidget(label(QObject::tr("OpenRouter and the company behind the model get this description. We ask them not to keep it."),
-		u"meta"_q, true));
+	_told = label({}, u"meta"_q, true);
+	_told->setObjectName(u"pictureTold"_q);
+	box->addWidget(_told);
 	const auto model = new QHBoxLayout();
 	const auto lines = new QVBoxLayout();
 	lines->setSpacing(st::line);
@@ -377,42 +408,33 @@ QWidget *PictureDialog::buildMaking() {
 	});
 	model->addWidget(_other);
 	box->addLayout(model);
-	_problem = label({}, {}, true);
-	_problem->setObjectName(u"pictureProblem"_q);
-	box->addWidget(_problem);
-	_newKey = button(QObject::tr("Enter another key"), u"anotherKey"_q);
-	const auto askKey = [this] {
-		_change.askKey(this, [this, guard = QPointer<QDialog>(this)](const QString &key) {
-			if (guard) make(key);
-		});
-	};
-	QObject::connect(_newKey, &QPushButton::clicked, this, askKey);
-	box->addWidget(_newKey, 0, Qt::AlignLeft);
+	box->addStretch();
+	_view->setWidget(inside);
+	whole->addWidget(_view, 1);
 	const auto failed = label(QObject::tr("Couldn’t change the picture. Try again."), {}, true);
 	failed->hide();
 	_failed.append(failed);
-	box->addWidget(failed);
-	box->addStretch();
+	whole->addWidget(failed);
 	const auto foot = new QHBoxLayout();
 	foot->addStretch();
 	_stop = button(QObject::tr("Stop"), u"stopPicture"_q);
 	QObject::connect(_stop, &QPushButton::clicked, this, [this] {
+		if (_finder->busy()) return _finder->stop();
 		if (_job) delete _job;
 		_stopped = true;
 		showMaking();
 	});
 	foot->addWidget(_stop);
-	_make = button({}, u"makePicture"_q, u"primary"_q);
-	QObject::connect(_make, &QPushButton::clicked, this, [=, this] {
-		const auto key = _change.key();
-		if (key.isEmpty()) askKey();
-		else make(key);
-	});
+	_find = button({}, u"findPicture"_q);
+	QObject::connect(_find, &QPushButton::clicked, this, [this] { withKey([this](const QString &key) { find(key); }); });
+	foot->addWidget(_find);
+	_make = button({}, u"makePicture"_q);
+	QObject::connect(_make, &QPushButton::clicked, this, [this] { withKey([this](const QString &key) { make(key); }); });
 	foot->addWidget(_make);
 	_take = button(QObject::tr("Use"), u"useMade"_q, u"primary"_q);
-	QObject::connect(_take, &QPushButton::clicked, this, [this] { use(_made.image); });
+	QObject::connect(_take, &QPushButton::clicked, this, [this] { use(_found ? _finder->picture() : _made.image); });
 	foot->addWidget(_take);
-	box->addLayout(foot);
+	whole->addLayout(foot);
 	return page;
 }
 
@@ -437,7 +459,7 @@ void PictureDialog::pick(int icon) {
 	_photo = {};
 	_failed.first()->hide();
 	_next->setPicture({});
-	_next->setIcon(iconFile(icon), QColor::fromRgb(kColors[_color].color), Qt::white);
+	_next->setIcon(iconFile(icon), QColor::fromRgb(kPictureColors[_color].color), Qt::white);
 	_face->hide();
 	_next->show();
 	_use->show();
@@ -466,9 +488,29 @@ QString PictureDialog::words() const {
 	return _words->toPlainText().trimmed();
 }
 
-void PictureDialog::make(const QString &key) {
-	if (_job || key.isEmpty() || words().isEmpty()) return;
+// Asks for a key where there is none, and goes on by itself.
+void PictureDialog::withKey(std::function<void(QString)> go, bool another) {
+	const auto key = _change.key();
+	if (!key.isEmpty() && !another) return go(key);
+	_change.askKey(this, [go = std::move(go), guard = QPointer<QDialog>(this)](const QString &entered) {
+		if (guard) go(entered);
+	});
+}
+
+void PictureDialog::find(const QString &key) {
+	if (_job || _finder->busy() || key.isEmpty() || (words().isEmpty() && _change.name.isEmpty())) return;
 	_stopped = false;
+	_made.problem.clear();
+	_failed.last()->hide();
+	_view->verticalScrollBar()->setValue(0);
+	_finder->start(words(), key, _change.eyes());
+}
+
+void PictureDialog::make(const QString &key) {
+	if (_job || _finder->busy() || key.isEmpty() || words().isEmpty()) return;
+	_stopped = false;
+	_finder->quiet();
+	_view->verticalScrollBar()->setValue(0);
 	_made.problem.clear();
 	_failed.last()->hide();
 	_job = _change.models->make(key, _change.models->chosen(), words(), [this, guard = QPointer<QDialog>(this)](const MadePicture &made) {
@@ -476,6 +518,7 @@ void PictureDialog::make(const QString &key) {
 		_job = nullptr;
 		if (made.problem.isEmpty()) {
 			_made = made;
+			_found = false;
 		} else {
 			// The one before stays.
 			_made.problem = made.problem;
@@ -487,30 +530,69 @@ void PictureDialog::make(const QString &key) {
 }
 
 void PictureDialog::showMaking() {
-	const auto busy = !_job.isNull();
-	const auto there = !_made.image.isNull();
-	_preview->show(_made.image, busy);
-	_state->setText(busy ? QObject::tr("This can take a minute or two.")
-		: there && !_made.cost.isEmpty() ? QObject::tr("This picture cost %1.").arg(_made.cost) : QString());
+	const auto making = !_job.isNull(), finding = _finder->busy();
+	const auto busy = making || finding;
+	const auto &image = _found ? _finder->picture() : _made.image;
+	const auto there = !image.isNull();
+	_preview->show(image, busy);
+	_preview->setAccessibleName(_found ? QObject::tr("The picture that was found") : QObject::tr("The generated picture"));
+	_small->setVisible(there);
+	if (there) {
+		auto small = QImage(st::avatar * 2, st::avatar * 2, QImage::Format_RGB32);
+		small.fill(_c.wash);
+		auto p = QPainter(&small);
+		p.setOpacity(busy ? .35 : 1.);
+		p.drawImage(0, 0, middle(image, small.width()));
+		p.end();
+		_small->setPicture(small);
+	}
+	_state->setText(making ? QObject::tr("This can take a minute or two.") : finding ? QObject::tr("Looking for a picture that fits…")
+		: !there ? QString() : _found ? QObject::tr("From %1").arg(_finder->site())
+		: _made.cost.isEmpty() ? QString() : QObject::tr("This picture cost %1.").arg(_made.cost));
 	_state->setVisible(!_state->text().isEmpty());
-	_problem->setText(busy ? QString() : _stopped ? QObject::tr("Stopped. OpenRouter may still charge for it.") : _made.problem);
+	_problem->setText(busy ? QString() : _stopped || _finder->stopped() ? QObject::tr("Stopped. OpenRouter may still charge for it.")
+		: _finder->problem().isEmpty() ? _made.problem : _finder->problem());
 	_problem->setVisible(!_problem->text().isEmpty());
-	_newKey->setVisible(!busy && !_stopped && !_made.problem.isEmpty() && _made.key);
+	_newKey->setVisible(!busy && !_stopped && !_finder->stopped() && (_finder->keyRefused() || (!_made.problem.isEmpty() && _made.key)));
+	_cost->setText(!busy && !_finder->cost().isEmpty() && ((there && _found) || !_finder->problem().isEmpty())
+		? QObject::tr("This search cost %1.").arg(_finder->cost()) : QString());
+	_cost->setVisible(!_cost->text().isEmpty());
 	_words->setEnabled(!busy);
 	_other->setEnabled(!busy);
 	_back->setEnabled(!busy);
 	_stop->setVisible(busy);
+	const auto described = !words().isEmpty();
+	const auto named = [](QPushButton *view, const QString &text) {
+		view->setText(text);
+		view->setAccessibleName(text);
+	};
+	const auto kind = [](QPushButton *view, const QString &kind) {
+		if (view->property("kind").toString() == kind) return;
+		view->setProperty("kind", kind);
+		view->style()->unpolish(view);
+		view->style()->polish(view);
+	};
+	named(_find, _found && _finder->same(words()) ? QObject::tr("Another one") : QObject::tr("Find"));
+	_find->setVisible(!busy);
+	_find->setEnabled(described || !_change.name.isEmpty());
+	kind(_find, there ? QString() : u"primary"_q);
+	named(_make, there && !_found ? QObject::tr("Try again") : QObject::tr("Generate"));
 	_make->setVisible(!busy);
-	_make->setText(there ? QObject::tr("Try again") : QObject::tr("Generate"));
-	_make->setAccessibleName(_make->text());
-	const auto kind = there ? QString() : u"primary"_q;
-	if (_make->property("kind").toString() != kind) {
-		_make->setProperty("kind", kind);
-		_make->style()->unpolish(_make);
-		_make->style()->polish(_make);
-	}
-	_make->setEnabled(!words().isEmpty());
+	_make->setEnabled(described);
 	_take->setVisible(!busy && there);
+}
+
+// What leaves this computer, before the first click.
+void PictureDialog::showFound() {
+	const auto eyes = _change.eyes();
+	const auto price = eyes.price.isEmpty() ? QString() : eyes.price.startsWith(u'$') ? QObject::tr(", usually for about %1 each time").arg(eyes.price)
+		: QObject::tr(", usually for %1 each time").arg(eyes.price);
+	const auto what = _change.name.isEmpty() ? QObject::tr("your description") : _change.group
+		? QObject::tr("your description and the name of the group") : QObject::tr("your description and the name of the folder");
+	_told->setText(QObject::tr("“Find” has %1 choose a picture from the internet%2. OpenRouter and the company behind %1 get %3. "
+		"Bing and Openverse get only a few search words. The pictures are loaded from the websites they are on.").arg(eyes.name, price, what)
+		+ u"\n\n"_q + QObject::tr("“Generate” makes a new picture. OpenRouter and the company behind the model below get your description.")
+		+ u"\n\n"_q + QObject::tr("We ask OpenRouter and these companies not to keep any of it."));
 }
 
 void PictureDialog::showModel() {
@@ -536,15 +618,18 @@ void ChatWindow::State::changePicture(QWidget *over, PictureChange change) {
 	change.chooseModel = [this](QDialog *popup, const QString &now, std::function<void(QString)> done) {
 		chooseModel(popup, now, std::move(done), pictureModels);
 	};
+	change.eyes = [this] { return pictureEyes(assistantModels, assistantModel); };
+	change.loadEyes = [this](std::function<void()> done) { loadModels([=](bool) { done(); }); };
 	const auto popup = new PictureDialog(over, std::move(change), palette);
 	if (!dialog) dialog = popup;
 	popup->show();
 }
 
 // For something that isn’t made yet. The picture waits in `next` until it is.
-void ChatWindow::State::pickPicture(QWidget *over, const QString &name, std::shared_ptr<NextPicture> next) {
+void ChatWindow::State::pickPicture(QWidget *over, const QString &name, std::shared_ptr<NextPicture> next, bool group) {
 	changePicture(over, {
 		.name = name,
+		.group = group,
 		.own = !next->field.isEmpty(),
 		.face = [=](int size) {
 			const auto result = new Avatar({}, name, size);
@@ -571,8 +656,8 @@ void ChatWindow::State::askKey(QWidget *over, std::function<void(QString)> done)
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::inset);
 	box->addWidget(label(ChatSecret::kept()
-		? tr("Create a key at openrouter.ai/keys. It is saved on this computer. The assistant, translations and pictures you generate use its credit.")
-		: tr("Create a key at openrouter.ai/keys. SZ Chat keeps it until you quit. The assistant, translations and pictures you generate use its credit."),
+		? tr("Create a key at openrouter.ai/keys. It is saved on this computer. The assistant, translations and pictures you find or generate use its credit.")
+		: tr("Create a key at openrouter.ai/keys. SZ Chat keeps it until you quit. The assistant, translations and pictures you find or generate use its credit."),
 		{}, true));
 	const auto key = new QLineEdit();
 	key->setObjectName(u"pictureKey"_q);
