@@ -122,7 +122,11 @@ struct AssistantTurn {
 	bool user = false;
 	QString text, told;
 	bool apart = false; // An answer from while the agent couldn’t read chats.
+	QList<QByteArray> pictures; // In memory only, by the name of their album.
+	QString album;
+	int gone = 0; // So many there were before the app was closed.
 };
+[[nodiscard]] QJsonArray turnsForModel(const QList<AssistantTurn> &turns, bool sees);
 // Tells simplified from traditional Chinese.
 QString fullLanguage(const QString &code);
 // The first of the person’s own languages that is on the list.

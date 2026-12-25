@@ -143,6 +143,7 @@ void ChatWindow::State::Agent::settings() {
 		if (!s->confirm(tr("Clear this conversation?"), tr("%1 won’t remember it.").arg(str(s->assistantAgentData, "name")), tr("Clear"))) return;
 		s->talk.turns.clear();
 		s->talk.ready = true;
+		s->talk.pending.remove(s->talkFile());
 		s->assistantComposer->clear();
 		leave();
 		refs = {};
@@ -165,6 +166,7 @@ void ChatWindow::State::Agent::settings() {
 			Rights::forget(owner, id);
 			s->talk.turns.clear();
 			s->talk.ready = true;
+			s->talk.pending.remove(s->talkFile());
 			s->assistantComposer->clear();
 			s->keepTalk();
 			s->leaveTalk();

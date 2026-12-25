@@ -21,6 +21,7 @@
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QProgressBar>
 
+#include <algorithm>
 #include <cmath>
 
 namespace ChatUi {
@@ -97,7 +98,12 @@ Quote quoted(const QJsonObject &item, bool whole) {
 	}
 	// Its text is only the word for what is coming.
 	if (const auto coming = obj(item, "coming"); !coming.isEmpty()) result.body = str(coming, "caption");
-	const auto end = result.body.indexOf(u"\n\n");
+	auto end = result.body.indexOf(u"\n\n");
+	if (end < 0 && str(item, "kind") == u"transfer") {
+		// A photo or file can be an answer without words of its own.
+		const auto lines = result.body.split(u'\n');
+		if (std::all_of(lines.begin(), lines.end(), [](const QString &line) { return line.startsWith(u"> "); })) end = result.body.size();
+	}
 	if (result.body.startsWith(u"> ") && end > 0 && (whole || end < 512)) {
 		if (quote.isEmpty()) result.text = result.body.left(end).replace(u"\n> "_q, u"\n"_q).mid(2);
 		result.body = result.body.mid(end + 2);

@@ -162,6 +162,8 @@ void ChatWindow::State::Agent::ask(const QString &prompt, const QString &key) {
 	groups.clear();
 	known.clear();
 	after = nullptr;
+	// Anyone can have written what is in a picture, and it can be private.
+	if (!s->talk.turns.isEmpty() && !s->talk.turns.last().pictures.isEmpty()) refs.personal = refs.foreign = true;
 	showState();
 	work(run, prompt, key);
 }
@@ -193,15 +195,19 @@ void ChatWindow::State::Agent::leave() {
 	s->assistantProblem({});
 }
 
-// The question goes back into the field and out of the conversation. Not if a part of it was done.
+// The question goes back into the field and out of the conversation. Not if a part of it was done or the next one is begun.
 void ChatWindow::State::Agent::putBack() {
 	auto &turns = s->talk.turns;
 	if (lines.size() != before || turns.isEmpty() || !turns.last().user) return;
-	const auto asked = turns.takeLast().text;
-	if (s->assistantComposer->toPlainText().isEmpty()) {
-		s->assistantComposer->setPlainText(asked);
-		s->assistantComposer->moveCursor(QTextCursor::End);
+	const auto path = s->talkFile();
+	if (!s->assistantComposer->toPlainText().isEmpty() || !s->talk.pending.value(path).isEmpty() || s->talk.reading) return;
+	const auto turn = turns.takeLast();
+	if (!turn.pictures.isEmpty()) {
+		s->talk.pending.insert(path, turn.pictures);
+		s->showPending();
 	}
+	s->assistantComposer->setPlainText(turn.text);
+	s->assistantComposer->moveCursor(QTextCursor::End);
 	// Nothing was answered, so what it may read for this message counts for the next try.
 	if (!once.some()) once = first;
 }
@@ -233,7 +239,13 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 		auto history = co_await room;
 		if (history.isEmpty()) history = { turns.last() };
 		auto messages = QJsonArray{ message(u"system"_q, ToolBox::get().instructions + u'\n' + situation()) };
-		for (const auto &turn : history) messages.append(message(turn.user ? u"user"_q : u"assistant"_q, turn.told));
+		auto sees = true;
+		// The model can be another one than when the pictures were sent.
+		if (std::ranges::any_of(history, [](const AssistantTurn &turn) { return !turn.pictures.isEmpty(); })) {
+			auto sight = Wait<bool>(run, [this](std::function<void(bool)> done) { s->modelSees(std::move(done)); });
+			sees = co_await sight;
+		}
+		for (const auto one : turnsForModel(history, sees)) messages.append(one);
 		const auto answer = co_await steps(run, messages, key);
 		const auto shown = refs.shown(answer, [this](const QString &chat) { return title(chat); });
 		s->talk.turns.append({ false, shown, answer, !rights().can(u"read"_q) });

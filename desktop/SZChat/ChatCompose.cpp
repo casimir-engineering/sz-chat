@@ -467,7 +467,9 @@ void ChatWindow::State::sendDraft() {
 	const auto key = draftKey;
 	auto &draft = drafts[key];
 	const auto linked = linkedChat();
-	const auto text = !draft.text.trimmed().isEmpty();
+	const auto written = !draft.text.trimmed().isEmpty();
+	// A photo or file can be an answer without words of its own.
+	const auto text = written || (!linked && !draft.quote.isEmpty() && !draft.paths.isEmpty());
 	auto body = draft.text;
 	if (!linked && text && !draft.quote.isEmpty()) {
 		// Ordinary chats carry what is answered in front of the text.
@@ -486,7 +488,8 @@ void ChatWindow::State::sendDraft() {
 	const auto nonce = draft.nonce;
 	const auto editing = draft.editing;
 	if (text && draft.paths.size() > 20) {
-		notify(tr("A message can contain up to 20 files. Send more files without text."));
+		notify(written ? tr("A message can contain up to 20 files. Send more files without text.")
+			: tr("A reply can contain up to 20 files."));
 		return;
 	}
 	const auto words = grouped && draft.paths.isEmpty();

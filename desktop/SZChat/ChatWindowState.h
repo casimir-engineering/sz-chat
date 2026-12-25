@@ -604,7 +604,22 @@ private:
 		QWidget *readsLine = nullptr, *onceLine = nullptr;
 		QPushButton *fixButton = nullptr;
 		std::function<void()> fix;
+		// Pictures by conversation: those of the next message, and those of messages that were sent.
+		QHash<QString, QList<QByteArray>> pending;
+		QHash<QString, QHash<QString, QList<QByteArray>>> albums;
+		QHBoxLayout *pictures = nullptr;
+		QWidget *picturesLine = nullptr;
+		int reading = 0; // Pictures that are being made ready.
+		bool after = false; // Sent meanwhile. It goes out once they are.
+		bool seen = false; // The model can look at them.
+		bool sightless = false; // It says that the model can’t.
 	} talk;
+	bool takePictures(const QMimeData *data, bool commit);
+	void showPending();
+	void modelSees(std::function<void(bool)> done);
+	void saySightless();
+	void appendPictures(const ChatUi::AssistantTurn &turn);
+	void lookAt(const QByteArray &picture);
 	void loadAssistantAgents(QString select = {});
 	void selectAssistantAgent(const QString &id);
 	void submitAssistantPrompt();
