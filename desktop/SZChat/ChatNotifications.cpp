@@ -26,7 +26,6 @@ void ChatWindow::State::installAlerts() {
 	connect(host, &FriendsClient::notification, this, &State::incomingAlert);
 	connect(host, &FriendsClient::withdrawal, this, &State::withdrawAlerts);
 	connect(host, &FriendsClient::closing, this, [this] {
-		finishFolder();
 		clearAlerts({}, true);
 	});
 	ChatScreen::watch(this, [this] { focusAlerts(); });

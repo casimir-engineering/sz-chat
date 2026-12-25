@@ -51,7 +51,10 @@ void ChatWindow::State::loadFolders(std::function<void()> then) {
 			if (then) then();
 			return;
 		}
+		const auto folders = result[u"folders"_q].toArray();
+		const auto left = std::ranges::any_of(folders, [this](const QJsonValue &folder) { return folder[u"id"].toString() == leavingFolder; });
 		takeFolders(result);
+		if (left && !noticeOver) finishFolder();
 		if (!currentFolder.isEmpty() && !inArchive() && sourceApp().isEmpty() && folder(currentFolder).isEmpty()) currentFolder.clear();
 		refreshList();
 		if (then) then();

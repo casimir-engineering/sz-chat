@@ -233,25 +233,29 @@ void ChatWindow::State::renameFolder(const QString &key) {
 }
 
 // For as long as “Undo” is offered, the folder is only out of sight. So everything about it can come back.
+// If the app is closed before that, it goes with the next start.
 void ChatWindow::State::deleteFolder(const QString &key) {
 	const auto name = str(folder(key), "name");
 	if (name.isEmpty() || !confirm(tr("Delete folder “%1”?").arg(name), tr("Its chats won’t be deleted."), tr("Delete"))) return;
 	finishFolder();
 	leavingFolder = key;
+	saveKept();
 	if (currentFolder == key) currentFolder.clear();
 	takeFolders(folderState);
 	refreshList();
 	offer(tr("Folder “%1” deleted").arg(name), tr("Undo"), [=, this] {
 		if (leavingFolder != key) return;
 		leavingFolder.clear();
+		saveKept();
 		loadFolders();
 	}, [=, this] { if (leavingFolder == key) finishFolder(); });
 }
 
 void ChatWindow::State::finishFolder() {
+	if (leavingFolder.isEmpty() || !online) return;
 	const auto key = std::exchange(leavingFolder, {});
-	if (key.isEmpty() || !online) return;
-	if (kept.pins.removeOne(folderRef(key))) saveKept();
+	kept.pins.removeOne(folderRef(key));
+	saveKept();
 	applyFolders({ QJsonObject{ { u"op"_q, u"delete"_q }, { u"folder_id"_q, key } } });
 }
 
