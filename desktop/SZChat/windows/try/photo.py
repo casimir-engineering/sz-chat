@@ -55,34 +55,28 @@ time.sleep(4)
 say("after Mark as read:", left())
 
 
-@step("with words")
-def _():
-    path = picture("words.jpg", (1200, 800))
-    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Our boat this morning",
-           attachments=[{"path": str(path), "display_name": path.name}])
-    toast = screen.toast("Our boat")
-    say("words:", [w.element_info.name for w in toast.descendants(control_type="Text")])
-    shot("photo-words")
-    say("files:", left())
-    keyboard.send_keys("{VK_LWIN down}a{VK_LWIN up}")  # what Windows keeps, with the pictures of those put away
-    time.sleep(3)
-    shot("kept")
-    keyboard.send_keys("{ESC}")
-    time.sleep(2)
-
-
-@step("taken back")
-def _():
-    path = picture("secret.jpg", (1200, 800))
-    before = {i.get("item_id") for i in bo.views[view]["items"]}
-    toast = send(path)
-    item = [i for i in bo.views[view]["items"] if i.get("item_id") not in before and i.get("direction") == "out"][-1]
-    say("its actions:", [a.get("action") for a in item.get("actions", [])])
-    bo.ask("recall_message", conversation_id=chat, item_id=item["item_id"])
-    time.sleep(5)
-    shot("taken-back")
-    say("after it was taken back:", left(), "kept by Windows:", screen.notices())
-
-
+path = picture("words.jpg", (1200, 800))
+bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Our boat this morning",
+       attachments=[{"path": str(path), "display_name": path.name}])
+toast = screen.toast("Bo Lindgren")
+say("words:", [w.element_info.name for w in toast.descendants(control_type="Text")])
+shot("photo-words")
+say("Bo's side:", [(i.get("text"), i.get("media"), i.get("direction")) for i in bo.views[view]["items"]][-3:])
+press(toast, "Move this notification")
+time.sleep(3)
+keyboard.send_keys("{VK_LWIN down}a{VK_LWIN up}")  # what Windows keeps, and whether the pictures are still in it
+time.sleep(3)
+shot("kept")
+keyboard.send_keys("{ESC}")
+time.sleep(2)
+path = picture("secret.jpg", (1200, 800))
+before = {i.get("item_id") for i in bo.views[view]["items"]}
+toast = send(path)
+item = [i for i in bo.views[view]["items"] if i.get("item_id") not in before and i.get("direction") == "out"][-1]
+say("its actions:", [a.get("action") for a in item.get("actions", [])])
+bo.ask("recall_message", conversation_id=chat, item_id=item["item_id"])
+time.sleep(5)
+shot("taken-back")
+say("after it was taken back:", left(), "kept by Windows:", screen.notices())
 say("done")
 os._exit(0)

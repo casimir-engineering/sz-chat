@@ -105,7 +105,7 @@ def _():
 
 @step("numbers on a folder")
 def _():
-    click(text="New folder")
+    click("manageFolders")
     time.sleep(1)
     click("folderName")
     screen.typed("Fun")
