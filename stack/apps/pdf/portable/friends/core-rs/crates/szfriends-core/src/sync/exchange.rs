@@ -59,6 +59,9 @@ pub struct ServeBlocks {
 
 pub struct SyncExchange {
     peer_key: [u8; 32],
+    since: std::time::Instant,
+    /// Something waits for what the other device says it can.
+    held: bool,
     sent: Vector,
     peer_vector: Option<Vector>,
     outstanding: usize,
@@ -83,6 +86,15 @@ impl std::fmt::Debug for SyncExchange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SyncExchange").field("peer_key", &self.peer_key).finish_non_exhaustive()
     }
+}
+
+/// How long another device of the person has to say that messages go away there at their end.
+const TELLS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A linked app's message that disappears by itself. A device that does not know that would keep it.
+fn ends(body: &[u8]) -> bool {
+    let has = |what: &[u8]| body.windows(what.len()).any(|at| at == what);
+    has(b"\nSZP2 {") && has(b"\"expires\":{")
 }
 
 fn put_id(out: &mut Vec<u8>, transfer_id: &str) {
@@ -125,6 +137,8 @@ impl SyncExchange {
     pub fn new(peer_key: [u8; 32]) -> Self {
         Self {
             peer_key,
+            since: std::time::Instant::now(),
+            held: false,
             sent: Vector::new(),
             peer_vector: None,
             outstanding: 0,
@@ -211,6 +225,10 @@ impl SyncExchange {
     /// the peer itself does not count: its last HELLO or ACK may be from before that.
     pub fn peer_lacks(&self, engine: &SyncEngine, store: &Store) -> bool {
         self.outstanding > 0 || !engine.events_missing_from(store, &self.sent, 1).is_empty()
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
     }
 
     pub fn hello_received(&self) -> bool {
@@ -379,6 +397,7 @@ impl SyncExchange {
         if self.stopped || !self.hello_received {
             return;
         }
+        self.held = false;
         while self.outstanding < WINDOW {
             let events = engine.events_missing_from(store, &self.sent, EVENTS_PER_MESSAGE);
             if events.is_empty() {
@@ -387,19 +406,31 @@ impl SyncExchange {
             let mut message = vec![EVENTS, 0, 0];
             let mut count: u16 = 0;
             for event in &events {
-                let size = 2 + event.header.len() + 1 + event.body.as_ref().map_or(0, |b| 4 + b.len());
+                let mut body = event.body.as_ref();
+                if body.is_some_and(|body| ends(body)) && !crate::store::linked::takes_ends(&store.conn, &self.peer_key) {
+                    // It says soon that it can, or it is an older one: that gets it as one that is gone already.
+                    if self.since.elapsed() < TELLS_WITHIN {
+                        self.held = true;
+                        break;
+                    }
+                    body = None;
+                }
+                let size = 2 + event.header.len() + 1 + body.map_or(0, |b| 4 + b.len());
                 if count > 0 && message.len() + size > MESSAGE_MAX {
                     break;
                 }
                 message.extend_from_slice(&(event.header.len() as u16).to_be_bytes());
                 message.extend_from_slice(&event.header);
-                message.push(u8::from(event.body.is_some()));
-                if let Some(body) = &event.body {
+                message.push(u8::from(body.is_some()));
+                if let Some(body) = body {
                     message.extend_from_slice(&(body.len() as u32).to_be_bytes());
                     message.extend_from_slice(body);
                 }
                 self.sent.insert(event.author, event.seq);
                 count += 1;
+            }
+            if count == 0 {
+                break;
             }
             message[1..3].copy_from_slice(&count.to_be_bytes());
             self.outstanding += 1;

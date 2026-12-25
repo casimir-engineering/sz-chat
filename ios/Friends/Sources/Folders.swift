@@ -8,7 +8,7 @@ extension Friends {
             if self.folderAccount == account { self.foldersFailed = true }
         }) { response in
             guard self.folderAccount == account else { return }
-            guard let book = FolderBook(response) else { self.foldersFailed = true; return }
+            guard let book = FolderBook(response,nested:self.nestsFolders) else { self.foldersFailed = true; return }
             guard book.revision >= self.folderBook?.revision ?? 0 else { return }
             self.folderBook = book
         }
@@ -41,11 +41,13 @@ extension Friends {
             self.editingFolders = false
             let stale = error.text("code") == "conflict"
             if stale { self.refreshFolders() }
-            done(stale ? "Folders changed. Reopen to review." : "Couldn’t save. Check folder names and chats.")
+            // The library says these for the person.
+            let said = ["folder_loop","name_taken","not_found"].contains(error.text("code")) ? error.text("message").nonempty : nil
+            done(stale ? "Folders changed. Reopen to review." : said ?? "Couldn’t save. Check folder names and chats.")
         }) { result in
             guard self.folderAccount == account else { return }
             self.editingFolders = false
-            guard let next = FolderBook(result) else {
+            guard let next = FolderBook(result,nested:self.nestsFolders) else {
                 self.refreshFolders()
                 done("Refresh folders to check your changes.")
                 return
@@ -123,6 +125,10 @@ struct FolderRow: View {
     let folder: ChatFolder
     /// Those that aren’t archived.
     let chats: [JSON]
+    /// The folders it is in, where it isn’t shown inside them.
+    var path = ""
+    /// Nil where a folder can’t be in another one.
+    var move: (() -> Void)?
     let info: () -> Void
 
     static func time(_ row: JSON) -> Int { (row["timestamp_ms"] as? NSNumber)?.intValue ?? 0 }
@@ -157,7 +163,9 @@ struct FolderRow: View {
                         Text(verbatim:newest?.text("time_label") ?? "").shown().font(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
-                        if let newest {
+                        if !path.isEmpty {
+                            Text(verbatim:path).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                        } else if let newest {
                             Self.preview(newest)
                                 .font(.subheadline).lineLimit(2)
                         }
@@ -169,7 +177,12 @@ struct FolderRow: View {
                     }
                 }
             }
-        }.rowPage("Folder settings",info).listRowBackground(Color.clear)
+        }.rowPage("Folder settings",info)
+            .contextMenu {
+                if let move { Button(action:move) { Label("Move to folder",systemImage:"folder.badge.gearshape").shown() } }
+                Button(action:info) { Label("Edit folder",systemImage:"folder").shown() }
+            }
+            .listRowBackground(Color.clear)
     }
 }
 
@@ -177,6 +190,8 @@ struct FolderEdit: Identifiable {
     let id = UUID()
     let book: FolderBook
     var selected: Set<String> = []
+    /// The folder the new one goes into.
+    var parent: String?
 }
 
 struct FolderManager: View {
@@ -186,6 +201,8 @@ struct FolderManager: View {
     @State private var deleting: ChatFolder?
     @State private var problem: String?
     @State private var query = ""
+    /// Shows a folder where it was again, after a drop that changed nothing.
+    @State private var drops = 0
     var body: some View {
         List {
             if let book = core.folderBook {
@@ -198,11 +215,16 @@ struct FolderManager: View {
                         Button { self.shown = folder.id } label: {
                             HStack {
                                 FolderIcon(folder:folder,size:32)
-                                Text(verbatim:folder.name).foregroundStyle(.primary)
+                                VStack(alignment:.leading,spacing:2) {
+                                    Text(verbatim:folder.name).foregroundStyle(.primary)
+                                    if !query.isEmpty, folder.parent != nil {
+                                        Text(verbatim:book.path(folder)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                                    }
+                                }
                                 Spacer()
                                 Text(folder.ids.filter(core.shows).count.formatted()).foregroundStyle(.secondary)
                                 Image(systemName:"chevron.right").shown().font(.caption.bold()).foregroundStyle(.tertiary)
-                            }
+                            }.padding(.leading,query.isEmpty ? CGFloat(min(book.above(folder).count,6)) * 20 : 0)
                         }
                         .swipeActions {
                             Button(role:.destructive) { deleting = folder } label: { Label("Delete",systemImage:"trash").shown() }
@@ -210,9 +232,8 @@ struct FolderManager: View {
                     }
                     .onMove { indices, to in
                         guard let from = indices.first, indices.count == 1 else { return }
-                        let index = to > from ? to - 1 : to
-                        guard index != from else { return }
-                        core.updateFolders(book, actions:[["op":"move","folder_id":book.folders[from].id,"index":index]]) { problem = $0 }
+                        guard let action = book.moved(from,to) else { drops += 1; return }
+                        core.updateFolders(book, actions:[action]) { problem = $0; if $0 != nil { drops += 1 } }
                     }
                     // Places in a searched list are not places in the whole one.
                     .moveDisabled(!query.isEmpty)
@@ -226,6 +247,7 @@ struct FolderManager: View {
             }
             if core.supportsPlugins { PluginSettings() }
         }
+        .id(drops)
         .disabled(core.editingFolders)
         .screen("Chat folders").navigationBarTitleDisplayMode(.inline)
         .scanButton()
@@ -249,9 +271,11 @@ private struct DeleteFolder: ViewModifier {
             }
             Button("Cancel",role:.cancel) {}
         } message: { folder in
+            let filled = core.folderBook?.inside(folder.id).isEmpty == false
             // An app’s chats were never in the main list.
-            Text(folder.ids.allSatisfy(LinkedChat.isRef) ? "Its chats stay."
-                : "Its chats stay. They show in the main list again, unless they’re in another folder.")
+            let back = !folder.ids.allSatisfy(LinkedChat.isRef)
+            if filled { Text(back ? "Its chats and the folders in it stay. The chats show in the main list again, unless they’re in another folder." : "Its chats and the folders in it stay.") }
+            else { Text(back ? "Its chats stay. They show in the main list again, unless they’re in another folder." : "Its chats stay.") }
         }
     }
 }
@@ -343,7 +367,7 @@ struct FolderEditor: View {
     }
 
     private func save() {
-        let edits = FolderBook.edits(nil,name:name,ids:selected)
+        let edits = FolderBook.edits(nil,name:name,ids:selected,parent:edit.parent)
         // The first try can have made the folder without its picture.
         if let folder = core.folderBook?.folders.first(where:{ $0.name == ChatFolder.title(name) }) { paint(folder); return }
         saving = true
@@ -369,7 +393,7 @@ struct FolderEditor: View {
                 Section {
                     FolderName(name:$name,book:edit.book,own:nil)
                     if let problem { Text(problem).foregroundStyle(.red) }
-                }
+                } header: { if let parent = core.folderBook?.folder(edit.parent) { Text(verbatim:"In “\(parent.name)”").textCase(nil) } }
                 FolderChats(selected:$selected)
             }
             .screen("New folder").navigationBarTitleDisplayMode(.inline)
@@ -398,6 +422,7 @@ struct FolderSettings: View {
     @State private var deleting: ChatFolder?
     @State private var problem: String?
     @State private var saving = false
+    @State private var moving: ChatFolder?
 
     private var changed: Bool { before.map { name != $0.name || selected != $0.ids } ?? false }
 
@@ -435,6 +460,18 @@ struct FolderSettings: View {
                     FolderName(name:$name,book:book,own:id)
                     if let problem { Text(problem).foregroundStyle(.red) }
                 }
+                if book.nested {
+                    Section {
+                        Button { moving = folder } label: {
+                            VStack(alignment:.leading,spacing:2) {
+                                Words("Move to folder")
+                                if folder.parent != nil {
+                                    Text(verbatim:"Now in " + book.path(folder)).font(.subheadline).foregroundStyle(Color.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
                 Section { Button(words:"Delete folder",role:.destructive) { deleting = folder } }
                 FolderChats(selected:$selected)
             }
@@ -451,6 +488,7 @@ struct FolderSettings: View {
                 }
             }
         }
+        .coveredSheet(item:$moving) { FolderMover(folder:$0) { _ in } }
         .modifier(DeleteFolder(folder:$deleting) { error in if let error { problem = error } else { done() } })
         .onChange(of:folder,initial:true) { _,folder in if before == nil, let folder { start(folder) } }
         .onChange(of:folder == nil && core.folderBook != nil) { _,gone in if gone { done() } }
@@ -477,15 +515,11 @@ private struct FolderName: View {
     /// The folder that has this name already.
     let own: String?
 
-    private static func taken(_ name: String, _ book: FolderBook, own: String?) -> Bool {
-        guard let cleaned = ChatFolder.title(name) else { return false }
-        return book.folders.contains { $0.id != own && $0.name.lowercased() == cleaned.lowercased() }
-    }
-    static func fits(_ name: String, _ book: FolderBook, own: String?) -> Bool { ChatFolder.title(name) != nil && !taken(name,book,own:own) }
+    static func fits(_ name: String, _ book: FolderBook, own: String?) -> Bool { ChatFolder.title(name) != nil && !book.has(name,own:own) }
 
     var body: some View {
         TextField("Folder name",text:$name).submitLabel(.done)
-        if Self.taken(name,book,own:own) { Words("Choose a different name.").foregroundStyle(.red) }
+        if book.has(name,own:own) { Words("Choose a different name.").foregroundStyle(.red) }
         else if !name.isEmpty && ChatFolder.title(name) == nil { Words("Use 1–80 characters.").foregroundStyle(.red) }
     }
 }

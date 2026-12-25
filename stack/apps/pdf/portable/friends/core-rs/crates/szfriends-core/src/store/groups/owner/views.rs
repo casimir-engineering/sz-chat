@@ -79,6 +79,12 @@ fn page(c: &Connection, gid: &str, offset: usize) -> Result<Value> {
         members::describe(c, gid, &key, &mut member)?;
         members.push(member);
     }
+    if !t.owner() && members.len() <= 500 {
+        let before: i64 = c.query_row("SELECT count(*) FROM group_members WHERE gid=?1", [gid], |r| r.get(0))?;
+        let from = offset.saturating_sub(before as usize);
+        let room = 501 - members.len();
+        members.extend(mentions::guest_rows(c, gid)?.into_iter().skip(from).take(room));
+    }
     let more = members.len() > 500;
     members.truncate(500);
     Ok(json!({"members":members,"member_offset":offset,"has_more_members":more}))

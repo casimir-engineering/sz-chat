@@ -22,6 +22,8 @@ pub(super) struct Area {
     /// When this device was reachable again, and when one of the person's others was.
     up: Option<Instant>,
     own: Option<Instant>,
+    /// Whoever is in the person's groups has heard who else is.
+    pub(super) told: bool,
 }
 
 impl State {
@@ -87,14 +89,15 @@ impl State {
         let Some(gid) = group["group_id"].as_str().map(str::to_owned) else { return };
         let app = &builder.audience().app_name;
         let can = self.store.group_members_can(&gid);
+        let mention = (group["can_send"] == true).then_some("mention");
         let features: &[&str] = match can {
             Members::Change => &["add", "remove", "leave"],
             Members::Leave | Members::Update => &["leave"],
             _ => &[],
         };
-        if !features.is_empty() {
+        if !features.is_empty() || mention.is_some() {
             let mut all = group["features"].as_array().cloned().unwrap_or_default();
-            all.extend(features.iter().map(|f| json!(f)));
+            all.extend(features.iter().copied().chain(mention).map(|f| json!(f)));
             group["features"] = Value::Array(all);
         }
         let note = match can {

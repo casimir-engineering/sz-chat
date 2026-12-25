@@ -11,6 +11,7 @@ pub(super) mod media;
 pub(super) mod link;
 mod more;
 pub(super) mod needs;
+mod ends;
 mod notes;
 mod person;
 pub(super) mod shelf;
@@ -257,6 +258,12 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_ends'", [])? {
+        tx.execute_batch(ends::SCHEMA).map_err(internal)?;
+        let again = linked::carries(ends::CARRIED);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
     needs::again(&tx)?;
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
         return tx.commit().map_err(internal);
@@ -324,6 +331,8 @@ struct Item<'a> {
     removed: bool,
     /// It says what became of a picture that was still on its way.
     settles: bool,
+    /// How long it stays, and its end.
+    expires: Option<(i64, i64)>,
 }
 impl<'a> Item<'a> {
     fn parse(v: &'a Value) -> Result<Self> {
@@ -379,6 +388,7 @@ impl<'a> Item<'a> {
             notice: kind == EVENT && v["notice"] == true,
             removed: kind == EVENT && v["recalled"] == true && v["removed"] == true,
             settles: coming::said(v),
+            expires: ends::time(&v["expires"]),
         })
     }
     fn insert(&self, c: &Connection, seq: i64, peer: &str, outgoing: bool) -> Result<()> {
@@ -421,6 +431,10 @@ impl<'a> Item<'a> {
             )
             .map_err(internal)?;
             media::instead(c, &app, &before, &picture(media::named(c, shown, &[&app, self.thread])))?;
+            return Ok(());
+        }
+        let kept_for = self.kind == REPLY || self.kind == EVENT && !outgoing;
+        if kept_for && ends::note(c, &app, self.thread, self.event, self.expires)? {
             return Ok(());
         }
         let search = format!("{}\n{}\n{}", self.title, self.sender, self.body).to_lowercase();
@@ -874,8 +888,10 @@ fn requests(state: &State, req: &Value) -> Answer {
             if extra["quote"].is_object() {
                 one["quote"] = json!({"event_id":extra["quote"]["event_id"]});
             }
-            if extra["mentions"].is_array() {
-                one["mentions"] = extra["mentions"].clone();
+            for key in ["mentions", "expires"] {
+                if !extra[key].is_null() {
+                    one[key] = extra[key].clone();
+                }
             }
             if extra["media"].is_object() {
                 // Only once the file is whole.
@@ -917,12 +933,13 @@ fn requests(state: &State, req: &Value) -> Answer {
         items.push((r.get::<_, i64>(6).map_err(internal)?, one));
     }
     items.sort_by_key(|(seq, _)| *seq);
-    let level: i64 = c
-        .query_row("SELECT level FROM szp_apps WHERE app=?1", [app_id(peer, source)], |r| r.get(0))
+    let (level, can): (i64, String) = c
+        .query_row("SELECT level,can FROM szp_apps WHERE app=?1", [app_id(peer, source)], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
         .map_err(internal)?
-        .unwrap_or(1);
-    Ok(json!({"level":level,"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
+        .unwrap_or((1, String::new()));
+    let can: Value = serde_json::from_str(&can).unwrap_or_else(|_| json!([]));
+    Ok(json!({"level":level,"can":can,"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
 }
 
 /// Up to 64 messages of a source in one step.
@@ -933,14 +950,14 @@ fn send_all(state: &mut State, req: &Value) -> Answer {
     for item in items {
         let text = item["text"].as_str().filter(|t| !t.is_empty() && t.len() <= 32768).ok_or_else(invalid)?;
         let press = item["client_token"].as_str().filter(|t| (16..=64).contains(&t.len())).ok_or_else(invalid)?;
-        all.push((text.to_owned(), press.to_owned()));
+        all.push((text.to_owned(), press.to_owned(), item["forget"] == true));
     }
     let accepted = all.len();
     let _ = state.store.begin_batch();
     let mut outcome = Ok(());
-    for (text, press) in all {
+    for (text, press, forget) in all {
         if state.store.outbox_entries_with_client_token(&press).unwrap_or_default().is_empty() {
-            outcome = state.queue_text(&peer, text, press).map(|_| ());
+            outcome = state.queue_text(&peer, text, press).and_then(|sent| ends::forget(state, forget, &sent));
             if outcome.is_err() {
                 break;
             }

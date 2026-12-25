@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use szfriends_identity::{identity::verify, Identity};
 
 /// What the app of a device takes in groups, as the device tells it to others: 4 is files, 5 is
-/// [`members`] too. Library 57 said 2 whatever its app could show, so that counts as nothing.
+/// [`members`] too, 6 the list of them ([`mentions`]). Library 57 said 2 whatever its app could show, so that counts as nothing.
 pub(super) const TAKES: u8 = 4;
 /// The highest one of the apps here has announced. Remembered, as a phone is also woken without its app.
 const APP: &str = "group_app";
@@ -160,9 +160,11 @@ impl Store {
     /// An app introduced itself; `has`: what it announced. Until one shows files in groups, others send only the words, as
     /// to an earlier app. Whether that was news.
     pub fn group_app(&mut self, has: impl Fn(&str) -> bool) -> Result<bool> {
-        let now = match (has("groups.files"), has("groups.members")) {
-            (true, true) => members::TAKES,
-            (true, false) => TAKES,
+        // Each says that the app has those before it too.
+        let now = match (has("groups.files"), has("groups.members"), has("groups.mention")) {
+            (true, true, true) => mentions::TAKES,
+            (true, true, false) => members::TAKES,
+            (true, false, _) => TAKES,
             _ => 0,
         };
         if now <= app_level(&self.conn) {
@@ -583,13 +585,14 @@ impl Store {
         media: &Media,
         path: &Path,
         token: &str,
+        chosen: &Value,
     ) -> Result<(String, Vec<String>)> {
         if !self.group_takes_files(gid) {
             return Err(StoreError::Invalid(NEEDS_UPDATE));
         }
         let path = self.kept_path(path);
         self.write(|c| {
-            let (mid, targets) = owner::say(c, identity, gid, &media.line(), token)?;
+            let (mid, targets) = owner::say(c, identity, gid, &media.line(), token, chosen)?;
             let text = media.json().to_string();
             let named = json!(hex::encode(own::name(c)?));
             let signature = hex::encode(identity.sign(&signed_words(gid, &mid, &named, &text), DOMAIN));

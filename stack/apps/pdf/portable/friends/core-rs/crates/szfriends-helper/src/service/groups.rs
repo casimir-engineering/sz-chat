@@ -179,9 +179,13 @@ impl State {
         for (conversation, devices, level) in self.said_group_levels() {
             if self.store.friend_group_level(&conversation, devices, level).unwrap_or(false) {
                 self.changed();
+                self.group_members.told = false;
             }
         }
         targets.extend(self.store.tell_group_devices(None).unwrap_or_default());
+        if !std::mem::replace(&mut self.group_members.told, true) {
+            targets.extend(self.store.tell_group_people().unwrap_or_default());
+        }
         if news {
             targets.extend(self.store.tell_group_changes().unwrap_or_default());
         }
@@ -349,9 +353,9 @@ impl State {
         self.group_changed(targets);
         Ok(json!({}))
     }
-    pub(super) fn send_group_message(&mut self, gid: String, text: String, token: String) -> Answer {
+    pub(super) fn send_group_message(&mut self, gid: String, text: String, token: String, mentions: &Value) -> Answer {
         let (mid, targets) =
-            self.store.send_signed_group_message(&self.identity, &gid, &text, &token).map_err(error)?;
+            self.store.send_group_words(&self.identity, &gid, &text, &token, mentions).map_err(error)?;
         self.group_changed(targets);
         Ok(json!({"message_id":mid}))
     }
@@ -422,7 +426,9 @@ impl State {
                 (What::Edit, words)
             }
         };
-        let targets = self.store.change_group_message(&self.identity, gid, what, item, &text).map_err(|e| match e {
+        let mentions = req.get("mentions").filter(|m| m.is_array());
+        let changed = self.store.change_group_message(&self.identity, gid, what, item, &text, mentions);
+        let targets = changed.map_err(|e| match e {
             StoreError::Stale => IntentError::new("unavailable"),
             e => error(e),
         })?;
@@ -442,6 +448,8 @@ impl State {
         let at = (szfriends_core::store::unix_now() * 1000.0) as i64;
         linked::mark_read(c, &mute_name(gid), (at & !1) + i64::from(muted)).map_err(error)?;
         self.changed();
+        #[cfg(feature = "online")]
+        self.mutes_changed();
         Ok(json!({}))
     }
     pub(super) fn group_muted(&self, gid: &str) -> bool {

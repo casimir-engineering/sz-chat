@@ -89,12 +89,16 @@ struct FolderSheet: View {
     private func row(_ folder: ChatFolder) -> some View {
         let state = inside(folder)
         let count = folder.ids.filter(core.shows).count
+        let path = core.folderBook?.path(folder) ?? ""
         return Button { ticks[folder.id] = state != true } label: {
             HStack(spacing:12) {
                 FolderIcon(folder:folder,size:40)
                 VStack(alignment:.leading,spacing:2) {
                     Text(verbatim:folder.name).foregroundStyle(Color.primary).lineLimit(2)
-                    Text(count == 0 ? "No chats" : count == 1 ? "1 chat" : "\(count) chats").shown().font(.subheadline).foregroundStyle(Color.secondary)
+                    HStack(spacing:0) {
+                        if !path.isEmpty { Text(verbatim:path).truncationMode(.head); Text(verbatim:" · ").shown() }
+                        Text(count == 0 ? "No chats" : count == 1 ? "1 chat" : "\(count) chats").shown().fixedSize()
+                    }.font(.subheadline).foregroundStyle(Color.secondary).lineLimit(1)
                 }
                 Spacer()
                 Image(systemName:state == nil ? "minus.square.fill" : state == true ? "checkmark.square.fill" : "square").shown()
@@ -115,7 +119,11 @@ struct FolderNote: ViewModifier {
         self.change = nil
         guard let book = core.folderBook else { return }
         let made = change.made.flatMap { name in book.folders.first { $0.name == name } }
-        let known = change.back.filter { book.folder($0.text("folder_id")) != nil }
+        let known = change.back.filter { book.folder($0.text("folder_id")) != nil }.map { action in
+            // The folder it was in can be gone since.
+            guard action["parent_id"] != nil, book.folder(action.text("parent_id")) == nil else { return action }
+            return FolderBook.place(action.text("folder_id"),nil)
+        }
         let actions = known + (made.map { [["op":"delete","folder_id":$0.id]] } ?? [])
         guard !actions.isEmpty else { return }
         core.updateFolders(book,actions:actions) { if let error = $0 { core.notice = error } }

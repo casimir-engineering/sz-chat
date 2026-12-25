@@ -17,6 +17,8 @@ pub(in crate::service) struct Wakes {
     beside: Option<Instant>,
     /// When the app last said that it stops running until a push (`push_rest`).
     slept: Option<f64>,
+    /// Who waits for the host to know the muted chats (`push_mutes`).
+    mutes: Vec<(u64, Instant, Reply)>,
 }
 
 struct Refresh {
@@ -50,6 +52,8 @@ const CALLER_WAIT: Duration = Duration::from_secs(30);
 const FROZEN: f64 = 8.0;
 /// What waits for somebody who can't be reached keeps the app running this long.
 const WAITS: f64 = 86_400.0;
+/// An iPhone gives an app that was closed about half a minute.
+const MUTES_WAIT: Duration = Duration::from_secs(20);
 /// A device of the person's own that was just added gets the history from the others.
 const NEW_DEVICE: f64 = 1800.0;
 
@@ -139,6 +143,11 @@ impl State {
         if frame["type"] == "push_rest" {
             return self.push_rest(frame, reply);
         }
+        if frame["type"] == "push_mutes" {
+            // The person muted or unmuted a chat and may close the app: it keeps running until this is answered.
+            self.wakes.mutes.push((client, Instant::now(), reply));
+            return self.answer_mutes();
+        }
         if frame["type"] == "push_refresh" && uuid(&frame["event"]) {
             self.woke_from_rest();
             let from = key(&frame["from"]);
@@ -188,6 +197,17 @@ impl State {
         reply.ok(json!({"moving":moving,"waiting":waiting,"asked":asked,"rests":rests}));
     }
 
+    fn answer_mutes(&mut self) {
+        let told = self.mailbox.knows_mutes();
+        for (client, since, reply) in std::mem::take(&mut self.wakes.mutes) {
+            if told || since.elapsed() >= MUTES_WAIT || !self.clients.contains_key(&client) {
+                reply.ok(json!({"told":told}));
+            } else {
+                self.wakes.mutes.push((client, since, reply));
+            }
+        }
+    }
+
     /// The host connection died while the app stood still, and nothing says so: a new one at once, instead of finding
     /// that out first.
     fn woke_from_rest(&mut self) {
@@ -208,6 +228,7 @@ impl State {
             || self.mailbox.outgoing.is_some()
             || self.mailbox.preparing.is_some()
             || self.mailbox.incoming.is_some()
+            || self.mailbox.telling_mutes()
             || self.channels_fetching()
             || self.devices.links.keys().any(|d| self.device_sends_more(d) || self.device_lacks_more(d))
             || self.has_new_device()
@@ -311,6 +332,7 @@ impl State {
 
     pub(in crate::service) fn wake_tick(&mut self) {
         self.siblings_tick();
+        self.answer_mutes();
         let others = self.devices.engine.other_device_keys(&self.store);
         let linked = others.iter().any(|d| self.devices.links.contains_key(d));
         self.wakes.beside = self.wakes.beside.filter(|_| linked).or(linked.then(Instant::now));

@@ -95,6 +95,8 @@ pub mod shows {
     pub const PRESENCE: u32 = 1 << 1;
     /// What a linked app says of the moment: NOTE goes to nobody else.
     pub const NOTES: u32 = 1 << 2;
+    /// Messages of a linked app go away at their end. Said for this one device, whatever its others can.
+    pub const ENDS: u32 = 1 << 3;
 }
 
 /// `vpn` flag bits.

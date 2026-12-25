@@ -45,6 +45,8 @@ pub struct LinkedChat {
     pub mentioned: bool,
     /// The emoji one may react with, or "any"; null: the usual ones.
     pub reaction_choices: Value,
+    /// How many seconds a message stays that is written here, or 0 for good.
+    pub expires_s: i64,
     /// A picture that didn't come can be asked for again.
     pub loads: bool,
     /// The newest message's time in milliseconds, or 0.
@@ -475,6 +477,9 @@ impl SnapshotBuilder {
         data["features"] = json!(chat.features);
         if !chat.reaction_choices.is_null() {
             data["reaction_choices"] = chat.reaction_choices.clone();
+        }
+        if chat.expires_s > 0 {
+            data["expires_s"] = json!(chat.expires_s);
         }
         with_app(data, &chat.app)
     }

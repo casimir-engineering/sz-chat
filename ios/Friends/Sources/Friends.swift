@@ -8,6 +8,7 @@ final class Friends: ObservableObject {
     let plugin = FriendsPlugin()
     @Published var ready = false
     private(set) var supportsPushWake = false
+    private(set) var supportsPushMutes = false
     @Published var profile: JSON = [:]
     @Published var list: JSON = [:]
     @Published var supportsCalls = false
@@ -15,6 +16,8 @@ final class Friends: ObservableObject {
     @Published var supportsGroupMedia = false
     @Published var supportsGroups = false
     @Published var supportsFolders = false
+    /// A folder can be in another one.
+    private(set) var nestsFolders = false
     @Published var folderBook: FolderBook?
     @Published var editingFolders = false
     @Published var foldersFailed = false
@@ -383,6 +386,7 @@ final class Friends: ObservableObject {
             supportsPlugins = (frame["capabilities"] as? [String] ?? []).contains("chat.plugins")
             supportsLinkedChats = supportsPlugins && (frame["capabilities"] as? [String] ?? []).contains("chat.plugins2")
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
+            nestsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders.nested")
             supportsFeedback = (frame["capabilities"] as? [String] ?? []).contains("feedback.v1")
             deletesChats = (frame["capabilities"] as? [String] ?? []).contains("chats.delete")
             translatesSingle = (frame["capabilities"] as? [String] ?? []).contains("translate.v2")
@@ -390,6 +394,7 @@ final class Friends: ObservableObject {
             supportsVoiceText = (frame["capabilities"] as? [String] ?? []).contains("voice.text.v1")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
+            supportsPushMutes = (frame["capabilities"] as? [String] ?? []).contains("push.mutes.v1")
             canSetFocus = (frame["capabilities"] as? [String] ?? []).contains("notifications")
             canPreview = (frame["capabilities"] as? [String] ?? []).contains("conversation.preview")
             ready = true
@@ -433,6 +438,7 @@ final class Friends: ObservableObject {
             supportsFolders = false
             reconcileRelay()
             supportsPushWake = false
+            supportsPushMutes = false
             conversation = nil
             previews.removeAll()
             warm.removeAll()

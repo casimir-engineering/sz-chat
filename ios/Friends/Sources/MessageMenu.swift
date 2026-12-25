@@ -233,7 +233,7 @@ struct MuteChat: View {
     private func change(_ value: Bool) {
         wanted = value
         failed = false
-        core.call("set_muted",["conversation_id":id,"muted":value],showResultMessage:false,failure:{ _ in
+        core.mute(id,value,showResultMessage:false,failure:{ _ in
             wanted = nil
             failed = true
         }) { _ in if core.chat.flag("muted") == value { wanted = nil } }

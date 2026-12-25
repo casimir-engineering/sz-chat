@@ -114,6 +114,9 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
         if !about.is_empty() {
             out["person"]["details"] = json!(about);
         }
+        if let Some(after) = ends::of_chat(v) {
+            out["expires_s"] = json!(after);
+        }
         if v["reaction_choices"] == "any" {
             out["reaction_choices"] = json!("any");
         } else if let Some(all) = v["reaction_choices"].as_array() {
@@ -160,6 +163,9 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
             out["quote"] = json!({"event_id":ident(quote,"event_id").unwrap_or(""),
                 "sender":line(quote,"sender",120).unwrap_or_default(),"text":line(quote,"text",240).unwrap_or_default()});
         }
+        if let Some((after, _)) = ends::time(&v["expires"]).filter(|_| kind == REPLY) {
+            out["expires"] = json!({"after_s":after / 1000});
+        }
         if let Some(all) = v["mentions"].as_array() {
             let known: Vec<Value> = all
                 .iter()
@@ -195,7 +201,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             _ => Ok(false),
         };
     }
-    if !["members", "reactions", "app", "request", "media", "action", "hello"].contains(&kind) {
+    if !["members", "reactions", "app", "request", "media", "action", "hello", "read"].contains(&kind) {
         return Ok(false);
     }
     c.execute(
@@ -211,7 +217,9 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             let level = v["level"].as_i64().unwrap_or(1).clamp(1, 1000);
             c.execute("UPDATE szp_apps SET level=max(level,?2) WHERE app=?1 AND level<?2", params![app, level])
                 .map_err(internal)?;
+            ends::take_can(c, &app, v)?;
         }
+        "read" if !outgoing && !thread.is_empty() && !event.is_empty() => ends::take_read(c, &app, thread, event, v)?,
         "members" if !outgoing && !thread.is_empty() => {
             let Some(ts) = ts else { return Ok(true) };
             for m in v["members"].as_array().into_iter().flatten().take(200) {
