@@ -39,6 +39,10 @@ bool pack(const QString &folder, const QString &path) {
 	auto all = QDirIterator(folder, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
 	while (all.hasNext()) {
 		const auto item = all.next();
+#ifdef Q_OS_WIN
+		// The installer adds what removes the app again. It makes no empty folders, so only files count.
+		if (root.relativeFilePath(item).startsWith(u"unins000.") || all.fileInfo().isDir()) continue;
+#endif
 		items.push_back({ QFile::encodeName(root.relativeFilePath(item)), item });
 	}
 	std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.name < b.name; });
@@ -56,7 +60,9 @@ bool pack(const QString &folder, const QString &path) {
 		} else {
 			auto source = QFile(item.path);
 			if (!info.isFile() || !source.open(QIODevice::ReadOnly)) return false;
+#ifndef Q_OS_WIN
 			if (info.permissions() & QFile::ExeOwner) kind = Program;
+#endif
 			data = source.readAll();
 			if (data.size() != info.size()) return false;
 		}
@@ -117,16 +123,23 @@ bool unpack(const QString &path, const QString &folder) {
 
 }
 
-bool ApplyUpdateDifference(const QString &app, const UpdateDifference &difference, const QString &result, const QString &work) {
-	if (difference.size < 1 || difference.size > kLargest || QFileInfo::exists(result)) return false;
+bool RebuildUpdate(const QString &app, const UpdateDifference &difference, const QString &result, const QString &work) {
+	if (difference.size < 1 || difference.size > kLargest) return false;
 	// A file written through memory takes its room only then, and a full disk would end the app. So: room for the installed app
 	// as a file, for what it becomes, and for that unpacked.
 	if (QStorageInfo(work).bytesAvailable() < 3 * difference.size + kSpare) return false;
-	const auto before = work + QStringLiteral("/before.app-file"), after = work + QStringLiteral("/after.app-file");
+	const auto before = work + QStringLiteral("/before.app-file");
 	const auto good = pack(app, before) && digest(before) == difference.from
-		&& rebuild(before, difference, after) && digest(after) == difference.sha256
-		&& unpack(after, result);
+		&& rebuild(before, difference, result) && digest(result) == difference.sha256;
 	QFile::remove(before);
+	if (!good) QFile::remove(result);
+	return good;
+}
+
+bool ApplyUpdateDifference(const QString &app, const UpdateDifference &difference, const QString &result, const QString &work) {
+	if (QFileInfo::exists(result)) return false;
+	const auto after = work + QStringLiteral("/after.app-file");
+	const auto good = RebuildUpdate(app, difference, after, work) && unpack(after, result);
 	QFile::remove(after);
 	if (!good) QDir(result).removeRecursively();
 	return good;

@@ -2,12 +2,14 @@
 // a day. Nothing is installed before the person agrees. The counterpart of MacUpdate.swift and MacUpdateFeed.swift.
 #include "MacUpdate.h"
 #include "DesktopPch.h"
+#include "UpdateDifference.h"
 #include "WinUpdatePieces.h"
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QEventLoop>
+#include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QPointer>
@@ -68,11 +70,19 @@ QList<QUrl> mirrors() {
 
 enum class Failure { None, Unavailable, Invalid, Storage };
 
+// What changed since this build, and the installer it leads to. That one is not packed, so it isn't the published one.
+struct Change {
+	qint64 size = 0;
+	QByteArray sha256;
+	UpdateDifference leads;
+};
+
 struct Release {
 	int build = 0;
 	qint64 size = 0;
 	QByteArray sha256;
 	QString notes;
+	std::optional<Change> change;
 };
 
 struct Answer {
@@ -124,6 +134,27 @@ bool signedBy(const QByteArray &payload, const QByteArray &der, const QByteArray
 	return good;
 }
 
+// Only a shortcut: whatever is wrong with it, the whole package is still there.
+std::optional<Change> changeIn(const QJsonObject &fields, qint64 most) {
+	const auto digest = [](const QJsonValue &value) {
+		static const auto valid = QRegularExpression(u"^[0-9a-f]{64}\\z"_q);
+		return valid.match(value.toString()).hasMatch() ? value.toString().toLatin1() : QByteArray();
+	};
+	const auto target = fields[u"target"].toObject();
+	for (const auto &item : fields[u"deltas"].toArray()) {
+		const auto delta = item.toObject();
+		if (delta[u"format"].toString() != u"zstd-patch-1" || delta[u"from"].toInteger() != SZCHAT_BUILD) continue;
+		auto result = Change{ delta[u"size"].toInteger(), digest(delta[u"sha256"]) };
+		result.leads.from = digest(delta[u"from_sha256"]);
+		result.leads.size = target[u"size"].toInteger();
+		result.leads.sha256 = digest(target[u"sha256"]);
+		if (result.size < 1 || result.size >= most || result.sha256.isEmpty() || result.leads.from.isEmpty()
+			|| result.leads.size < 1 || result.leads.sha256.isEmpty()) return {};
+		return result;
+	}
+	return {};
+}
+
 std::optional<Release> verified(const QByteArray &data) {
 	const auto strict = [](const QJsonValue &value) {
 		const auto result = QByteArray::fromBase64Encoding(value.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
@@ -144,6 +175,7 @@ std::optional<Release> verified(const QByteArray &data) {
 		|| result.size < 1 || result.size > kPackageMax
 		|| !digest.match(QString::fromLatin1(result.sha256)).hasMatch()
 		|| version.trimmed().isEmpty() || version.toUcs4().size() > 64 || result.notes.toUcs4().size() > 1000) return {};
+	result.change = changeIn(fields, result.size);
 	return result;
 }
 
@@ -173,8 +205,8 @@ QUrl followed(const QUrl &url, const QByteArray &location, const QString &filena
 	return next;
 }
 
-QUrl mirrored(const QUrl &root, int build) {
-	return root.resolved(QUrl(u"builds/%1/%2%3"_q.arg(build).arg(kAsset, kExtension)));
+QUrl mirrored(const QUrl &root, int build, const QString &name = kAsset + kExtension) {
+	return root.resolved(QUrl(u"builds/%1/%2"_q.arg(build).arg(name)));
 }
 
 QString folder() {
@@ -192,6 +224,7 @@ public:
 		Failure failure = Failure::Unavailable;
 		Release release;
 		QString file; // Checked, if this build is newer.
+		QByteArray sha256; // Of that file.
 	};
 	Fetch(int minimum, std::function<void(QString, int)> tell) : _minimum(minimum), _tell(std::move(tell)) {}
 	~Fetch() override {
@@ -310,14 +343,19 @@ private:
 		if (!QDir().mkpath(folder())) return Failure::Storage;
 		const auto name = folder() + u'/' + QString::fromLatin1(outcome.release.sha256);
 		for (const auto &old : QDir(folder()).entryInfoList(QDir::Files)) {
-			if (old.completeBaseName() != QString::fromLatin1(outcome.release.sha256)) QFile::remove(old.filePath());
+			const auto is = old.completeBaseName().toLatin1();
+			const auto &change = outcome.release.change;
+			if (is != outcome.release.sha256 && !(change && (is == change->sha256 || is == change->leads.sha256))) QFile::remove(old.filePath());
 		}
 		const auto whole = name + kExtension, part = name + u".part"_q, pieces = name + u".pieces"_q, list = name + u".list"_q;
+		outcome.sha256 = outcome.release.sha256;
 		if (checked(whole)) {
 			outcome.file = whole;
 			return Failure::None;
 		}
 		QFile::remove(whole);
+		if (!QFileInfo(part).size() && !begun(list) && changed(source, name + u".tried"_q)) return Failure::None;
+		if (_stopped) return Failure::Unavailable;
 		if (!QFileInfo(part).size()) {
 			const auto fetched = Pieces(_network, pieces, list, outcome.release.size).run(sources,
 				[](const QUrl &url, const QByteArray &location, QUrl *pin) { return followed(url, location, kAsset + kExtension, pin); },
@@ -405,11 +443,62 @@ private:
 		return Failure::Unavailable;
 	}
 
+	static bool begun(const QString &list) {
+		auto file = QFile(list);
+		return file.open(QIODevice::ReadOnly) && !file.readAll().replace('\0', "").isEmpty();
+	}
+
+	// The new installer from the installed files and what changed. False whenever that doesn't work: the whole package does.
+	bool changed(const QUrl &source, const QString &tried) {
+		const auto &change = outcome.release.change;
+		if (!change) return false;
+		const auto made = folder() + u'/' + QString::fromLatin1(change->leads.sha256) + kExtension;
+		if (!checked(made, change->leads.size, change->leads.sha256)) {
+			// Stays behind when this fails, or when the app doesn't live to the end of it: then not again for this version.
+			if (QFile::exists(tried)) {
+				QFile::remove(made);
+				return false;
+			}
+			const auto name = kAsset + u"-from-%1.zst"_q.arg(current());
+			auto places = QList<WinUpdatePieces::Place>();
+			auto github = folderOf(source);
+			for (const auto &root : mirrors()) {
+				if (mirrored(root, outcome.release.build) == source) github = kBase;
+				places.append({ mirrored(root, outcome.release.build, name), true });
+			}
+			places.prepend({ github.resolved(QUrl(name)), false });
+			auto difference = change->leads;
+			difference.file = folder() + u'/' + QString::fromLatin1(change->sha256) + u".pieces"_q;
+			const auto list = folder() + u'/' + QString::fromLatin1(change->sha256) + u".list"_q;
+			const auto fetched = WinUpdatePieces(_network, difference.file, list, change->size).run(places,
+				[&](const QUrl &url, const QByteArray &location, QUrl *pin) { return followed(url, location, name, pin); },
+				[this] { return _stopped.load(); },
+				[this](int percent) { _tell(u"downloading"_q, percent); });
+			if (fetched != WinUpdatePieces::Result::Whole) return false;
+			const auto good = checked(difference.file, change->size, change->sha256);
+			if (good) {
+				if (!QFile(tried).open(QIODevice::WriteOnly)) return false;
+				if (!RebuildUpdate(QCoreApplication::applicationDirPath(), difference, made, folder())) return false;
+				QFile::remove(tried);
+			}
+			QFile::remove(difference.file);
+			QFile::remove(list);
+			if (!good) return false;
+		}
+		outcome.file = made;
+		outcome.sha256 = change->leads.sha256;
+		return true;
+	}
+
 	bool checked(const QString &path) const {
+		return checked(path, outcome.release.size, outcome.release.sha256);
+	}
+
+	static bool checked(const QString &path, qint64 size, const QByteArray &sha256) {
 		auto file = QFile(path);
-		if (!file.open(QIODevice::ReadOnly) || file.size() != outcome.release.size) return false;
+		if (!file.open(QIODevice::ReadOnly) || file.size() != size) return false;
 		auto hash = QCryptographicHash(QCryptographicHash::Sha256);
-		return hash.addData(&file) && hash.result().toHex() == outcome.release.sha256;
+		return hash.addData(&file) && hash.result().toHex() == sha256;
 	}
 
 	const int _minimum;
@@ -475,7 +564,7 @@ public:
 		auto check = QFile(_ready);
 		auto hash = QCryptographicHash(QCryptographicHash::Sha256);
 		if (file != INVALID_HANDLE_VALUE && check.open(QIODevice::ReadOnly) && hash.addData(&check)
-			&& hash.result().toHex() == _release.sha256) {
+			&& hash.result().toHex() == _sha256) {
 			check.close();
 			auto settings = QSettings();
 			settings.setValue(u"update/installing"_q, _release.build);
@@ -533,6 +622,7 @@ private:
 			if (result.release.build > current()) {
 				_release = result.release;
 				_ready = result.file;
+				_sha256 = result.sha256;
 			}
 		} else {
 			_nextTry = QDateTime::currentSecsSinceEpoch() + _delay;
@@ -547,6 +637,7 @@ private:
 	QTimer _timer;
 	Release _release;
 	QString _ready;
+	QByteArray _sha256;
 	qint64 _nextTry = 0;
 	qint64 _delay = 60;
 	bool _approved = false;
