@@ -56,11 +56,11 @@ def _():
     peer.ask("send_message", conversation_id=key, client_token=secrets.token_hex(16), text="", attachments=[{"path": str(real), "display_name": "Who comes?.pdf"}])
     find(text="Who comes?.pdf", seconds=60)
     time.sleep(2)
-    for _ in range(2):
-        ask = [b for b in parts(control_type="Button") if b.is_visible() and b.element_info.name == "Accept"]
-        if ask:
-            ask[-1].click_input()
-            time.sleep(2)
+    ask = [b for b in parts(control_type="Button") if b.is_visible() and b.element_info.name == "Accept"]
+    if ask:
+        ask[-1].click_input()
+        time.sleep(1)
+        click(text="Accept", kind="Button")
     say("saved:", until(["Saved to"], 40))
     [w for w in parts(control_type="Text") if "Who comes" in (w.element_info.name or "") and w.is_visible()][-1].click_input(button="right")
     time.sleep(1)
@@ -70,9 +70,6 @@ def _():
     from pywinauto import Desktop
     asks = [w for w in Desktop(backend="win32").windows() if w.class_name() == "#32770" and w.is_visible()]
     say("dialog:", [w.window_text() for w in asks], "suggests:", [c.window_text() for w in asks for c in w.descendants(class_name="Edit")])
-    folder = work / "kept"
-    folder.mkdir(exist_ok=True)
-    before = {f for f in pathlib.Path.home().joinpath("Downloads").iterdir()}
     send_keys("{ENTER}")
     time.sleep(2)
     shot("saved-as")
