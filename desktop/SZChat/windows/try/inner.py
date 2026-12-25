@@ -66,6 +66,7 @@ def _():
     shot("move")
     click(text="Work", kind="ListItem")
     time.sleep(0.4)
+    shot("move-chosen")
     click("moveHere")
     time.sleep(1)
     say("told:", told(), "main list:", rows())
@@ -124,6 +125,15 @@ def _():
     on_row("Site", "left")
 
 
+def accept(button):
+    """The question that comes first has a button of the same name, and stands before the window behind it."""
+    before = len(parts(control_type="Button"))
+    button.click_input()
+    time.sleep(0.8)
+    if len(parts(control_type="Button")) > before:
+        click(text="Accept", kind="Button")
+
+
 @step("Starting…")
 def _():
     screen.chat("Dora Quist")
@@ -139,7 +149,7 @@ def _():
     if not offers:
         return
     status = lambda: [n for n in names() if any(k in n for k in ("Starting", "Receiving", "Received", " of ", "Try again", "Waiting"))]
-    offers[0].click_input()
+    accept(offers[0])
     shot("just-clicked")
     say("0.3 s after the click:", status())
     time.sleep(8)
@@ -147,7 +157,7 @@ def _():
     shot("first-done")
     peer.process.kill()
     time.sleep(1)
-    [b for b in parts(control_type="Button") if b.is_visible() and (b.element_info.name or "").startswith(("Accept", "Download"))][-1].click_input()
+    accept([b for b in parts(control_type="Button") if b.is_visible() and (b.element_info.name or "").startswith(("Accept", "Download"))][-1])
     time.sleep(1.5)
     say("the other side is gone:", status())
     shot("starting")
