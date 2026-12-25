@@ -197,23 +197,6 @@ def _():
     shot("long-translated")
 
 
-@step("too long")
-def _():
-    write("更" + LONG * 4)
-    bubble("更昨天下午")
-    time.sleep(1)
-    bubble("更昨天下午")
-    keyboard.send_keys("{PGDN}")
-    shot("too-long-before")
-    item = bubble("更昨天下午")
-    box, area = item.element_info.rectangle, screen.window().element_info.rectangle
-    screen.mouse.click("right", (box.left + 40, max(box.top + 10, area.top + 200)))
-    time.sleep(1)
-    click(text="Translate", kind="MenuItem")
-    say("too long:", until(["too long to translate"], 20))
-    shot("too-long")
-
-
 @step("server away")
 def _():
     kept = HOSTS.read_text()
@@ -235,6 +218,23 @@ def _():
     time.sleep(1)
     say("again, with the server:", until(["Where"], 60))
     shot("again")
+
+
+@step("too long")
+def _():
+    write("更" + LONG * 4)
+    bubble("更昨天下午")
+    time.sleep(1)
+    bubble("更昨天下午")
+    keyboard.send_keys("{PGDN}")
+    shot("too-long-before")
+    item = bubble("更昨天下午")
+    box, area = item.element_info.rectangle, screen.window().element_info.rectangle
+    screen.mouse.click("right", (box.left + 40, max(box.top + 10, area.top + 200)))
+    time.sleep(1)
+    click(text="Translate", kind="MenuItem")
+    say("too long:", until(["too long to translate"], 20))
+    shot("too-long")
 
 
 @step("whole chat")
@@ -285,6 +285,36 @@ def _():
     keyboard.send_keys("{ESC}")
 
 
+@step("a group takes no files yet")
+def _():
+    global cy
+    cy = Peer(helper, work, "cy")
+    cy.ask("set_name", name="Cy Lindgren")
+    box = cy.sub("list")
+    click("addFriends")
+    click("friendsId")
+    keyboard.send_keys("^a")
+    paste(cy.friends_id())
+    keyboard.send_keys("{ENTER}")
+    cy.ask("accept_request", conversation_id=asking(cy.wait(box, asking, 120))[0]["conversation_id"])
+    time.sleep(6)
+    click("closeAdd")
+    screen.chat("Bo Lindgren")
+    say("with a friend: paper clip", bool(there("attach")), "microphone", bool(there("recordVoice")))
+    click("newGroup")
+    click("groupName")
+    typed("Harbour")
+    for name in ("Bo Lindgren", "Cy Lindgren"):
+        click(text=name, kind="ListItem")
+        keyboard.send_keys("{SPACE}")
+    click("create_group")
+    time.sleep(3)
+    screen.chat("Harbour")
+    time.sleep(2)
+    say("in a group: paper clip", bool(there("attach")), "microphone", bool(there("recordVoice")))
+    shot("group")
+
+
 @step("delete the chat")
 def _():
     screen.chat("Bo Lindgren")
@@ -326,7 +356,9 @@ class No(BaseHTTPRequestHandler):
 @step("busy, and the day used up")
 def _():
     leave()
-    subprocess.run(["taskkill", "/F", "/IM", "szchat-helper.exe"], stdout=subprocess.DEVNULL)
+    # Only the app's own helper: Bo has one too.
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "Get-Process szchat-helper | Where-Object Path -like '*Programs*SZ Chat*' | Stop-Process -Force"])
     time.sleep(2)
     server = HTTPServer(("127.0.0.1", 8765), No)
     threading.Thread(target=server.serve_forever, daemon=True).start()
