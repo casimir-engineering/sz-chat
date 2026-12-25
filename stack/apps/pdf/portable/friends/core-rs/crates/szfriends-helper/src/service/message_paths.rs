@@ -46,7 +46,7 @@ impl State {
     }
 
     /// Whether the other side's system acknowledged what we wrote on session `id`, whatever the app there does.
-    fn reached(&self, id: u64) -> Option<bool> {
+    pub(in crate::service) fn reached(&self, id: u64) -> Option<bool> {
         let meta = &self.sessions.map.get(&id)?.meta;
         match (&meta.iroh_rx, meta.tcp_fd) {
             (Some(rx), _) => Some(meta.asked.is_none_or(|before| (rx.0)() > before)),

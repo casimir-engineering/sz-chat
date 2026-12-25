@@ -98,6 +98,12 @@ pub(super) fn covers(state: &State, app: &str, thread: &str) -> bool {
         && exists(state.store.connection(), open, [app, thread]).unwrap_or(false)
 }
 
+/// Since when the app has an open request.
+pub(super) fn since(state: &State, app: &str) -> Option<i64> {
+    let open = "SELECT since FROM szp_needs WHERE app=?1 AND done=0";
+    state.store.connection().query_row(open, [app], |r| r.get(0)).ok()
+}
+
 fn known(state: &State) -> bool {
     exists(state.store.connection(), "SELECT 1 FROM sqlite_master WHERE name='szp_needs'", []).unwrap_or(false)
 }
