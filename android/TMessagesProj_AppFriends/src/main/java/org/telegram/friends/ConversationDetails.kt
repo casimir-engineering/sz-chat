@@ -225,6 +225,7 @@ internal fun ConversationDetails(
                 if (row?.has("muted") == true && request == null) MuteButton(id, muted, ready && !busy) { error = it }
                 if (ready) ProfileCall(row)
             }, {
+                lastSeen(row)?.let { ProfileLine(it) }
                 route?.let {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         ProfileLine(it.label)

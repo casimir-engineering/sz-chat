@@ -140,6 +140,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         if (enabled && !picking && reading == 0 && !paused) ({ looking = null; submit() }) else null)
     val voice = rememberVoiceInput(id, draftState, features == null || "voice" in features, enabled && !picking && reading == 0 && !paused,
         report, ::submit)
+    if (group == null && features == null && deliver == null) TellTyping(id, draftState, voice)
     // Everything that belongs to the message is in one floating part, with the round button beside its last row.
     Box(Modifier.fillMaxWidth().keepClear().padding(bottom = Sizes.fieldBottom)) {
     val end = Sizes.fieldSide + Sizes.field + 6.dp

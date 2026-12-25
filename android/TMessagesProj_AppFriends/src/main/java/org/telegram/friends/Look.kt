@@ -39,6 +39,7 @@ internal object Tones {
     val barIcon = Tone(0xFF404E56, 0xFFFFFFFF) // actionBarDefaultIcon
     val barTitle = Tone(0xFF333333, 0xFFFFFFFF) // actionBarDefaultTitle
     val barSubtitle = Tone(0xFF79817E, 0x73F2F2F2) // actionBarDefaultSubtitle
+    val barStatus = Tone(0xFF0785D9, 0xFF74BDF9) // chat_status
 
     // Pages with cards, as the settings are.
     val page = Tone(0xFFF1F1F3, 0xFF000000) // windowBackgroundGray
@@ -60,6 +61,7 @@ internal object Tones {
     val chatSender = Tone(0xFF298ACF, 0xFFEBEBEB) // chats_nameMessage
     val chatAttachment = Tone(0xFF2E8CCF, 0xFF828282) // chats_attachMessage
     val chatDraft = Tone(0xFAE32246, 0xD9FC474A) // chats_draft
+    val chatAction = Tone(0xFF2E8CCF, 0xFF64AFE9) // chats_actionMessage
     val chatDate = Tone(0xFF848688, 0xFF787878) // chats_date
     val chatCheck = Tone(0xFF1A9FEF, 0xFF46ADF3) // chats_sentCheck, chats_sentReadCheck
     val chatClock = Tone(0x7B96B4C6, 0xFF6E6E6E) // chats_sentClock

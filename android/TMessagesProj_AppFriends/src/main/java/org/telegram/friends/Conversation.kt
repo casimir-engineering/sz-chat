@@ -101,6 +101,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
             .put("group", data?.optBoolean("group") == true)
     }
     val route = header?.optJSONObject("route")
+    val here = presenceLine(data ?: firstRow, route)
     val request = data?.optJSONObject("request")
     val composer = remember(data) {
         data?.optJSONObject("composer")?.let { if (channel == null) it else JSONObject(it.toString()).put("max_characters", CHANNEL_CHARACTERS) }
@@ -197,6 +198,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                         // How a friend is connected takes a moment to find out. Its place is kept, so that the name doesn't move.
                         .ifBlank { if (linked || request != null) "" else "\u200B" },
                 home, connection(route, firstRow?.optJSONObject("found")),
+                status = if (here == null) null else ({ PresenceLine(here) }),
                 onTitleClick = if (ready && header != null) ({ more(request) }) else null,
                 face = { HeaderFace(face) }) {
                 if (channel != null && ready) FilterChip(openOnly, {
@@ -232,6 +234,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
                     place.Follow(list, history, later, depth)
                     pins.Follow(list, history, target)
+                    if (data != null && !linked && channel == null) TellSeen(id, list, history, search.list || forward != null)
                     var away by remember { mutableStateOf(false) }
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                     away = followMessages(list, history, sent, target, quiet, maxHeight)

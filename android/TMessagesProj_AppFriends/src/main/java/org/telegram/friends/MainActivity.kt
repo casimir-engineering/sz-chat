@@ -150,6 +150,7 @@ private sealed interface Page {
     data object Notifications : Page
     data object Storage : Page
     data object Privacy : Page
+    data class FriendsSee(val from: Page) : Page
     data object Lock : Page
     data object Calls : Page
     data object Mesh : Page
@@ -180,6 +181,7 @@ private sealed interface Page {
         Notifications -> "Notifications and sounds"
         Storage -> "Data and storage"
         Privacy -> "Privacy"
+        is FriendsSee -> "What friends can see"
         Lock -> "App lock"
         Calls -> "Calls"
         Mesh -> "Help people nearby"
@@ -493,6 +495,7 @@ private fun MessengerScreens() {
             is Page.Person -> page = current.from
             is Page.Shared -> page = current.from
             is Page.Devices -> page = current.from
+            is Page.FriendsSee -> page = current.from
             is Page.Assistant -> { dismissInput(); page = current.from }
             is Page.Translation -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
@@ -509,7 +512,7 @@ private fun MessengerScreens() {
     // Subscribe on entry to Settings so its child pages can draw immediately.
     // Discard private account data when leaving this branch or switching users.
     val accountPages = page == Page.Settings || page == Page.Profile || page is Page.Devices ||
-        page == Page.Notifications || page == Page.Storage || page == Page.Mesh
+        page == Page.Notifications || page == Page.Storage || page == Page.Mesh || page == Page.Privacy || page is Page.FriendsSee
     val profileData = if (accountPages) nativeView("profile") else null
     val settingsData = if (accountPages) nativeView("settings") else null
     val translating = androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -542,6 +545,7 @@ private fun MessengerScreens() {
                     (to == (from as? Page.Person)?.from) ||
                     (to == (from as? Page.Shared)?.from) ||
                     (to == (from as? Page.Devices)?.from) ||
+                    (to == (from as? Page.FriendsSee)?.from) ||
                     (to == (from as? Page.Folders)?.from) ||
                     (to == (from as? Page.Assistant)?.from) ||
                     (to == (from as? Page.Translation)?.from) ||
@@ -565,6 +569,7 @@ private fun MessengerScreens() {
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, plugins, { page = Page.NewGroup(account) },
                             { id, target -> page = Page.Group(account, id, target) },
+                            { page = Page.FriendsSee(current) },
                             { connecting = it }, { ref ->
                                 val id = ref.substringAfter(':')
                                 page = when {
@@ -598,7 +603,8 @@ private fun MessengerScreens() {
                             { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) },
                             { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy }, { page = Page.Lock }, { page = Page.Calls })
                     }
-                    Page.Privacy -> PrivacySettings(back)
+                    Page.Privacy -> key(account) { PrivacySettings(settingsData, { page = Page.FriendsSee(current) }, back) }
+                    is Page.FriendsSee -> key(account) { PresenceSettings(settingsData, page == current, back) }
                     Page.Lock -> AppLockSettings(account, back)
                     Page.Calls -> CallList(back) { past -> page = if (past.group) Page.Group(account, past.peer) else Page.Chat(past.peer) }
                     is Page.Translation -> key(account) { TranslationSettings(back) }
@@ -691,7 +697,8 @@ internal fun HeaderFace(chat: JSONObject?) {
 
 @Composable
 fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, route: Connection? = null,
-           onTitleClick: (() -> Unit)? = null, shrinks: Boolean = false, face: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+           onTitleClick: (() -> Unit)? = null, shrinks: Boolean = false, face: (@Composable () -> Unit)? = null,
+           status: (@Composable RowScope.() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
     // Keep room for the title when several buttons share a narrow screen.
     val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 380
     CompositionLocalProvider(LocalButtonWidth provides if (shrinks && narrow) 38.dp else if (narrow) 42.dp else 48.dp) { Row(
@@ -709,9 +716,9 @@ fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, rou
             if (subtitle.isNotBlank() || route != null) Row(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                val status = route?.label?.ifBlank { subtitle } ?: subtitle
-                val spokenByIndicator = route?.description?.contains(status) == true
-                Text(status, modifier = Modifier.weight(1f, fill = false).then(
+                val words = route?.label?.ifBlank { subtitle } ?: subtitle
+                val spokenByIndicator = route?.description?.contains(words) == true
+                if (status != null) status() else Text(words, modifier = Modifier.weight(1f, fill = false).then(
                     if (spokenByIndicator) Modifier.clearAndSetSemantics {} else Modifier),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

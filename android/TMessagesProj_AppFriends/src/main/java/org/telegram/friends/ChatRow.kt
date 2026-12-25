@@ -61,7 +61,11 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
         NewestState(row.string("newest_state"))
         Text(row.string("time_label").asLabel(), style = Texts.chatTime, color = Tones.chatDate.now, maxLines = 1)
     }, message = {
-        if (draft != null && row.isNull("waiting")) {
+        val typing = typingLabel(row)
+        if (typing != null) {
+            TypingDots(Tones.chatAction.now, Modifier.align(Alignment.CenterVertically).padding(end = 3.dp))
+            Text(typing, style = Texts.chatMessage, color = Tones.chatAction.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else if (draft != null && row.isNull("waiting")) {
             Text("Draft: ", style = Texts.chatMessage, color = Tones.chatDraft.now)
             Text(draft.body.ifBlank { draft.files.firstOrNull()?.let(::fileLabel) ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" },
                 style = Texts.chatMessage, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Tones.chatMessage.now)

@@ -3,13 +3,13 @@ package org.telegram.friends
 import android.content.Context
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.edit
+import org.json.JSONObject
 
 /** Whether keyboards are asked to forget what is written in a message. Some then offer no voice typing, so it is off at first. */
 internal class KeyboardPrivacy(context: Context) {
@@ -35,11 +35,14 @@ internal fun EditText.forgetful(value: Boolean) {
 }
 
 @Composable
-internal fun PrivacySettings(back: () -> Unit) {
+internal fun PrivacySettings(settings: JSONObject?, friends: () -> Unit, back: () -> Unit) {
     val keyboard = KeyboardPrivacy.of(LocalContext.current)
-    Column {
-        Header("Privacy", back = back)
-        Preference("Keyboard doesn’t learn from what I type", keyboard.on,
-            "Asks your keyboard not to remember your messages. Voice typing may be missing while this is on.", keyboard::set)
+    val shared = settings?.optJSONObject("privacy")
+    SettingsPage("Privacy", back) {
+        if (shared != null) SettingsCard { SettingsRow(shared.string("label"), open = friends) }
+        SettingsCard {
+            SettingsSwitch("Keyboard doesn’t learn from what I type", keyboard.on,
+                note = "Asks your keyboard not to remember your messages. Voice typing may be missing while this is on.", set = keyboard::set)
+        }
     }
 }

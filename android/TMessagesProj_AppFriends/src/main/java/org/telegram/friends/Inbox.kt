@@ -50,6 +50,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
     groups: GroupFeed?, plugins: PluginStore,
     newGroup: () -> Unit, openGroup: (String, String?) -> Unit,
+    whatFriendsSee: () -> Unit,
     openConnection: (String) -> Unit = {}, info: (String) -> Unit = {}, over: String?, active: Boolean, open: (String, String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -426,7 +427,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                         }
                     }
                     if (groups?.failure == true) TextButton(onClick = { groups.revision++ }) { Text("Retry loading groups") }
-                    if (search == null && !archive && localIds.isEmpty() && combined?.entries("rows").orEmpty().any {
+                    val question = presenceQuestion(data)
+                    if (question != null && search == null && !archive && folder == null && app == null && localIds.isEmpty()) PresenceQuestion(question, whatFriendsSee)
+                    else if (search == null && !archive && localIds.isEmpty() && combined?.entries("rows").orEmpty().any {
                             it.string("drop_label").isNotBlank() && it.string("kind") != "you" }) SleepOffer()
                     library.warning?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
                     HorizontalPager(pager, Modifier.weight(1f), key = { tabs.getOrNull(it)?.id ?: "chats:$it" },
