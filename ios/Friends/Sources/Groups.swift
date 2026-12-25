@@ -251,7 +251,7 @@ struct GroupInfo: View {
 
     var body: some View {
         List {
-            let members = roster.people.filter { !$0.flag("left") }.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
+            let members = roster.people.filter { !$0.flag("left") && (!guest || $0.flag("self") || $0.flag("creator")) }.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
             Section {
                 GroupIdentity(id:id,chat:chat,row:row) { message(id) }
                 if guest {

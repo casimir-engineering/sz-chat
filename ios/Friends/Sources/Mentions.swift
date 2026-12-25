@@ -5,8 +5,14 @@ struct Mentioned: Codable, Equatable {
     let id: String
     let name: String
 
+    /// As the library takes them. A group of SZ Chat’s own names people as its members are named.
+    static func fields(_ people: [Mentioned], in text: String, of chat: String) -> [JSON] {
+        let key = GroupChat.rawID(chat) == nil ? "id" : "conversation_id"
+        return still(people,in:text).map { [key:$0.id,"name":$0.name] }
+    }
+
     /// Those whose name still is in the text, in the order they are in it.
-    static func still(_ people: [Mentioned], in text: String) -> [JSON] {
+    static func still(_ people: [Mentioned], in text: String) -> [Mentioned] {
         var taken = [Range<String.Index>]()
         var found = [(Range<String.Index>, Mentioned)]()
         // “@Ann” is also the beginning of “@Anna”.
@@ -20,7 +26,7 @@ struct Mentioned: Codable, Equatable {
                 break
             }
         }
-        return found.sorted { $0.0.lowerBound < $1.0.lowerBound }.map { ["id":$0.1.id,"name":$0.1.name] }
+        return found.sorted { $0.0.lowerBound < $1.0.lowerBound }.map(\.1)
     }
 }
 
@@ -46,6 +52,8 @@ final class FieldCursor {
 /// The people of a group whose names fit what was typed after “@”.
 struct MentionList: View {
     let people: [JSON]
+    /// Names that more than one member has.
+    var twice: Set<String> = []
     let choose: (JSON) -> Void
     @ScaledMetric private var line = 44.0
 
@@ -57,7 +65,7 @@ struct MentionList: View {
                     Button { choose(person) } label: {
                         HStack(spacing:10) {
                             Avatar(row:["avatar":person.object("avatar")],size:30)
-                            Text(verbatim:person.text("name")).foregroundStyle(Color.primary).lineLimit(1)
+                            Text(verbatim:shown(person)).foregroundStyle(Color.primary).lineLimit(1)
                             Spacer(minLength:0)
                         }.padding(.horizontal,12).frame(height:line).contentShape(Rectangle())
                     }.buttonStyle(.plain)
@@ -66,6 +74,17 @@ struct MentionList: View {
         }
         .frame(height:line * min(Double(people.count),4.5))
         .background(.background,in:RoundedRectangle(cornerRadius:16)).clipShape(RoundedRectangle(cornerRadius:16))
+    }
+
+    /// Of two with the same name, those who aren’t friends show the sign that stands above their messages too.
+    private func shown(_ person: JSON) -> String {
+        let name = person.text("name")
+        return twice.contains(name) ? person.text("mark").nonempty ?? name : name
+    }
+
+    static func twice(_ people: [JSON]) -> Set<String> {
+        var seen = Set<String>()
+        return Set(people.map { $0.text("name") }.filter { !seen.insert($0).inserted })
     }
 
     /// Names that begin with what was typed come first.

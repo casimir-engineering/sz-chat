@@ -107,7 +107,7 @@ enum GroupChat {
             ?? (active && !data.text("preview").isEmpty ? data.text("preview") : status(data))
         let updated = Int(((data["updated_at"] as? NSNumber)?.doubleValue ?? 0) * 1000)
         return ["conversation_id":id, "title":data.text("title"), "avatar":data.object("avatar"), "group_state":data.text("state"), "subtitle":subtitle, "group_summary":status(data),
-                "muted":data.flag("muted"), "chat_deleted":data.flag("chat_deleted"), "features":data["features"] as? [String] ?? [],
+                "muted":data.flag("muted"), "mentioned":data.flag("mentioned"), "chat_deleted":data.flag("chat_deleted"), "features":data["features"] as? [String] ?? [],
                 "unread":data.text("state") == "invited" || data.flag("unread"),
                 "unread_count":max(0, data["unread_count"] as? Int ?? 0),
                 "latest_history_id":data.text("latest_history_id"), "time_label":ChatTime.list(updated), "timestamp_ms":updated]
