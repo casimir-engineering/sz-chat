@@ -30,10 +30,6 @@ final class Friends: ObservableObject {
     let assistant = AssistantSession()
     var folderAccount: String { device }
     var choices: [ChatChoice] { ChatChoice.available(groupRows + personRows) }
-    var agentChoices: [ChatChoice] {
-        let excluded = Set(apps.map(\.peer)).union(carrierIDs)
-        return choices.filter { $0.canShare && !excluded.contains($0.id) }
-    }
     @Published var supportsPlugins = false
     @Published var apps = [LinkedApp]()
     @Published var appsLoaded = false
@@ -166,7 +162,7 @@ final class Friends: ObservableObject {
     }
     private let saves = DispatchQueue(label: "app.shenzhen.messenger.cache")
     private var saveTask: DispatchWorkItem?
-    private var selected: String?
+    private(set) var selected: String?
     private(set) var sceneActive = false
     private var canSetFocus = false
     private(set) var focusedThread: String?
@@ -248,6 +244,10 @@ final class Friends: ObservableObject {
     private var warm: [String: String] = [:]
     private var selection = UUID()
     private var failures: [String: (JSON) -> Void] = [:]
+    /// Views that were looked at once, for the Assistant. They never reach the screen.
+    /// Their snapshots come before the reply that says whose they are, so they wait here, by chat.
+    var glances: [String: [JSON]] = [:]
+    var glanced = Set<String>()
     private var pending: [String: (JSON) -> Void] = [:]
     private var silentResults = Set<String>()
     private var request = 1
@@ -461,6 +461,8 @@ final class Friends: ObservableObject {
             supportsGroupCalls = false
             supportsGroupMedia = false
             failures.removeAll()
+            glances.removeAll()
+            glanced.removeAll()
             silentResults.removeAll()
             supportsGroups = false
             supportsGroupSearch = false
@@ -484,6 +486,8 @@ final class Friends: ObservableObject {
             }
         case "snapshot":
             let data = frame.object("data")
+            if glanced.contains(frame.text("subscription")) { return }
+            if !glances.isEmpty, let chat = Self.previewed(frame), glances[chat] != nil { glances[chat]?.append(frame); return }
             switch frame.text("view") {
             case "profile": loadLocal(data); profile = data; PushWake.shared.sync()
             case "details": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
@@ -514,8 +518,8 @@ final class Friends: ObservableObject {
                 PrivateNotifications.shared.deliver()
             case "group_conversation" where supportsGroups:
                 guard let data = GroupChat.snapshot(data), selected == data.text("conversation_id") else { return }
-                chat = data.withRows("items")
                 conversation = frame.text("subscription")
+                chat = data.withRows("items")
             case "conversation_preview":
                 let id = data.text("conversation_id")
                 if warm[id] != nil { previews[id] = data }
@@ -529,9 +533,9 @@ final class Friends: ObservableObject {
                 PushWake.shared.sync()
             case "nearby" where nearbySession != nil: nearby = data
             case "conversation" where data.text("conversation_id") == selected:
+                conversation = frame.text("subscription")
                 chat = data.withRows("items")
                 CallHistory.shared.learn(data)
-                conversation = frame.text("subscription")
             default: break
             }
         case "call_changed": DirectCalls.shared.changed()
@@ -691,6 +695,9 @@ final class Friends: ObservableObject {
         chat = [:]
         waiting?.open()
     }
+
+    /// Whether older messages of this chat can be asked for. Not while only its preview is shown.
+    func reaches(_ id: String) -> Bool { reading && conversation != nil && chat.text("conversation_id") == id }
 
     func earlier(failed: (() -> Void)? = nil) {
         guard let conversation else { failed?(); return }

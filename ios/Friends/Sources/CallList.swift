@@ -58,7 +58,7 @@ struct CallList: View {
                 HStack(spacing:12) {
                     Avatar(row:chat ?? ["conversation_id":call.chat,"avatar":["initials":String(name.prefix(1))]],size:46)
                     VStack(alignment:.leading,spacing:2) {
-                        Text(verbatim:name).fontWeight(.medium).lineLimit(1).foregroundStyle(call.missed ? Color.red : .primary)
+                        Text(name:name).fontWeight(.medium).lineLimit(1).foregroundStyle(call.missed ? Color.red : .primary)
                         HStack(spacing:5) {
                             Image(systemName:call.video ? "video.fill" : call.outgoing ? "phone.arrow.up.right" : "phone.arrow.down.left").shown().font(.caption)
                             Text(call.label).shown().lineLimit(1)

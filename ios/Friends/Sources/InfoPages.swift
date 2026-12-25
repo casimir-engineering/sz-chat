@@ -104,7 +104,7 @@ private struct ChannelInfo: View {
             Section {
                 VStack(spacing:10) {
                     ChannelIcon(size:132)
-                    Text(verbatim:title.nonempty ?? name).font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(name:title.nonempty ?? name).font(.title2.bold()).multilineTextAlignment(.center)
                     Button(action:message) { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
                 }.frame(maxWidth:.infinity).padding(.vertical,8)
             }

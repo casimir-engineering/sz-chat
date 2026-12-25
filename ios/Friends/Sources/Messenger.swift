@@ -779,11 +779,12 @@ struct ChatList: View {
                     Button { quiet.forEach { MuteTimes.shared.unmute($0.text("conversation_id")) }; finishSelection() } label: { Label("Unmute",systemImage:"bell").shown() }
                 } else { Button { muting = Set(quiet.map { $0.text("conversation_id") }) } label: { Label("Mute",systemImage:"bell.slash").shown() } }
             }
-            if activeApp == nil && !ids.contains(where:LinkedChat.outside) && ids.isSubset(of:Set(core.agentChoices.map(\.id))) {
+            if !ids.contains(where:{ LinkedChat.outside($0) && !LinkedChat.isRef($0) }) {
                 Button {
                     assistantChats = ids.sorted()
                     finishSelection()
                 } label: { Label("Assistant",systemImage:"sparkles").shown() }
+                    .disabled(!ids.isSubset(of:Set(core.assistant.chats(core).map(\.id))))
             }
         }
     }
@@ -869,7 +870,7 @@ struct ChatList: View {
                 Avatar(row:row,marked:!((activeApp ?? chosen.flatMap(core.tab)).map { LinkedChat.inApp(entry.id,$0.id) } ?? false),size:60)
             }
         } title: {
-            Text(row.text("title")).font(.callout.weight(.semibold)).lineLimit(1)
+            Text(name:row.text("title")).font(.callout.weight(.semibold)).lineLimit(1)
             if row.flag("muted") {
                 Image(systemName:"bell.slash.fill").shown().font(.caption).foregroundStyle(.tertiary).accessibilityLabel("Muted")
             }

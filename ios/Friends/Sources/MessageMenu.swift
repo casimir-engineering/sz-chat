@@ -222,7 +222,7 @@ struct ChatMembersPage: View {
             Section {
                 VStack(spacing:10) {
                     PersonPicture(avatar:[header.object("avatar"),row.object("avatar")].first { !$0.isEmpty } ?? [:],name:header.text("title").nonempty ?? row.text("title"))
-                    Text(verbatim:header.text("title").nonempty ?? row.text("title")).font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(name:header.text("title").nonempty ?? row.text("title")).font(.title2.bold()).multilineTextAlignment(.center)
                     if total > 0 { Text(verbatim:"\(total.formatted()) members").foregroundStyle(.secondary) }
                     Button { message(id) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
                 }.frame(maxWidth:.infinity).padding(.vertical,8)
@@ -241,7 +241,7 @@ struct ChatMembersPage: View {
                     } label: {
                         HStack(spacing:12) {
                             Avatar(row:["avatar":person.object("avatar")],size:36)
-                            Text(verbatim:person.flag("self") ? "You" : person.text("name"))
+                            Text(name:person.flag("self") ? "You" : person.text("name"))
                         }
                     }
                 }

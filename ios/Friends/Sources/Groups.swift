@@ -126,7 +126,7 @@ struct NewGroup: View {
                         } label: {
                             HStack {
                                 Avatar(row:person.row)
-                                Text(verbatim:person.row.text("title")).foregroundStyle(Color.primary)
+                                Text(name:person.row.text("title")).foregroundStyle(Color.primary)
                                 Spacer()
                                 Image(systemName:chosen ? "checkmark.circle.fill" : "circle").shown()
                                     .font(.title2).foregroundStyle(chosen ? Color.accentColor : .secondary)
@@ -277,7 +277,7 @@ struct GroupInfo: View {
                     let member = members[i]
                     let label = Label {
                         VStack(alignment:.leading, spacing:4) {
-                            Text(verbatim:member.flag("self") ? "You" : member.text("name"))
+                            Text(name:member.flag("self") ? "You" : member.text("name"))
                             Text(Self.state(member)).font(.caption).foregroundStyle(.secondary)
                         }
                     } icon: { Image(systemName:member.flag("joined") ? "person.fill.checkmark" : "person").shown() }
@@ -393,7 +393,7 @@ private struct AddMembers: View {
                         Button { if chosen { selected.remove(person.id) } else { selected.insert(person.id) } } label: {
                             HStack {
                                 Avatar(row:person.row)
-                                Text(verbatim:person.row.text("title")).foregroundStyle(Color.primary)
+                                Text(name:person.row.text("title")).foregroundStyle(Color.primary)
                                 Spacer()
                                 Image(systemName:chosen ? "checkmark.circle.fill" : "circle").shown()
                                     .font(.title2).foregroundStyle(chosen ? Color.accentColor : .secondary)
@@ -460,7 +460,7 @@ private struct GroupIdentity: View {
         VStack(spacing:10) {
             RoundPicture(path:avatar.text("kind") == "image" ? avatar.text("path") : "",name:title,size:132,
                          change:features.contains("picture") ? { painting = true } : nil) { picture(132) }
-            Text(verbatim:title).font(.title2.bold()).multilineTextAlignment(.center)
+            Text(name:title).font(.title2.bold()).multilineTextAlignment(.center)
             Text(verbatim:header.text("subtitle")).foregroundStyle(.secondary).multilineTextAlignment(.center)
             HStack(spacing:20) {
                 Button(action:message) { Label("Message",systemImage:"bubble.left").shown() }

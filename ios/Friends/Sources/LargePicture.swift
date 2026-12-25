@@ -113,7 +113,7 @@ private struct LargePicture: View {
             Button { close() } label: { Image(systemName:"xmark").shown().font(.headline).frame(width:44,height:44).contentShape(Rectangle()) }
                 .accessibilityLabel("Close")
             Spacer()
-            Text(verbatim:name).font(.headline).lineLimit(1)
+            Text(name:name).font(.headline).lineLimit(1)
             Spacer()
             Color.clear.frame(width:44,height:44)
         }.buttonStyle(.plain).foregroundStyle(.white).padding(.horizontal,8).opacity(pulled > 0 ? 0 : 1)

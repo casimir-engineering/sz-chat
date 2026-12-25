@@ -152,7 +152,7 @@ struct FolderMover: View {
                         ForEach(shown) { place in
                             Button { move(place) } label: {
                                 HStack(spacing:12) {
-                                    FolderIcon(folder:place,size:40)
+                                    FolderIcon(folder:place,size:40,marked:true)
                                     VStack(alignment:.leading,spacing:2) {
                                         FolderTitle(place.name).foregroundStyle(Color.primary).lineLimit(2)
                                         if place.parent != nil {

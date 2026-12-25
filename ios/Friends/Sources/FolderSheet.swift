@@ -96,7 +96,7 @@ struct FolderSheet: View {
         let path = core.folderBook?.path(folder) ?? ""
         return Button { ticks[folder.id] = state != true } label: {
             HStack(spacing:12) {
-                FolderIcon(folder:folder,size:40)
+                FolderIcon(folder:folder,size:40,marked:true)
                 VStack(alignment:.leading,spacing:2) {
                     FolderTitle(folder.name).foregroundStyle(Color.primary).lineLimit(2)
                     HStack(spacing:0) {

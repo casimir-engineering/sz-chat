@@ -1,0 +1,163 @@
+import CryptoKit
+import Foundation
+
+// The library keeps an agent's access for the person's own chats only and refuses those of linked apps, so that agents
+// from outside never get them. What the Assistant here may read of them is kept on this phone, sealed.
+
+/// What the agent of this app may do beyond the access that the library keeps.
+@MainActor struct AgentRights {
+    /// Whether "All chats", or a folder, also means the chats of linked apps.
+    enum Reach: String, Codable { case unasked, yes, no }
+    struct Kept: Codable, Equatable {
+        /// The access was given for names and whole conversations. Before that it was less.
+        var reads = false
+        var linked = Reach.unasked
+        /// Chats of linked apps that were chosen one by one.
+        var chats = Set<String>()
+    }
+    private let vault: LocalVault?
+    private let agent: String
+    private(set) var kept: Kept
+
+    init(_ core: Friends, _ agent: String) {
+        vault = core.vault
+        self.agent = agent
+        kept = (try? core.vault?.rights(agent)) ?? Kept()
+    }
+
+    /// False if it couldn't be saved. Then nothing changed.
+    @discardableResult mutating func change(_ edit: (inout Kept) -> Void) -> Bool {
+        var next = kept
+        edit(&next)
+        guard next != kept else { return true }
+        guard let vault, (try? vault.keep(next,agent)) != nil else { return false }
+        kept = next
+        return true
+    }
+
+    /// What the agent may read until that is changed, with the chats of linked apps that were chosen one by one.
+    func whole(_ scope: AssistantContext) -> AssistantContext {
+        guard !kept.chats.isEmpty else { return scope }
+        var all = scope
+        all.selected.formUnion(kept.chats)
+        all.titles = true
+        all.excerpts = true
+        return all
+    }
+
+    /// `scope` in words, for the person.
+    func summary(_ scope: AssistantContext, _ core: Friends) -> String {
+        guard scope.all, kept.linked != .yes, !core.linkedRows.isEmpty else { return scope.summary }
+        let few = named(core)
+        return few == 0 ? "all chats except your linked apps" : "all chats, but only \(few) from your linked apps"
+    }
+
+    /// The chats of linked apps that were chosen one by one and are still there.
+    func named(_ core: Friends) -> Int {
+        kept.chats.isEmpty ? 0 : core.assistant.chats(core).filter { kept.chats.contains($0.id) }.count
+    }
+
+    /// What an agent can read, for the person.
+    static func reading(_ core: Friends, _ agent: AssistantProfile) -> String {
+        let rights = AgentRights(core,agent.id)
+        let scope = rights.whole(agent.scope).live(core)
+        let chats = rights.summary(scope,core)
+        if !scope.coversChats || !scope.titles && !scope.excerpts { return "Can’t read your chats" }
+        if rights.kept.reads { return "Can read: \(chats), until you turn it off" }
+        return scope.titles ? "Can see the names of: " + chats : "Can’t read your chats"
+    }
+}
+
+extension AssistantContext {
+    /// Without the chats and folders that are gone.
+    @MainActor func live(_ core: Friends) -> AssistantContext {
+        guard let book = core.folderBook, !core.list.isEmpty else { return self }
+        var now = self
+        now.folderIDs.formIntersection(book.folders.map(\.id))
+        now.selected = selected.filter(core.shows)
+        return now
+    }
+}
+
+extension LocalVault {
+    func rightsFile(_ agent: String) -> URL { conversation(agent).appendingPathExtension("access") }
+
+    func rights(_ agent: String) throws -> AgentRights.Kept {
+        let box = try AES.GCM.SealedBox(combined:Data(contentsOf:rightsFile(agent)))
+        return try JSONDecoder().decode(AgentRights.Kept.self,from:AES.GCM.open(box,using:key,authenticating:context + Data(("access" + agent).utf8)))
+    }
+
+    func keep(_ rights: AgentRights.Kept, _ agent: String) throws {
+        let box = try AES.GCM.seal(JSONEncoder().encode(rights),using:key,authenticating:context + Data(("access" + agent).utf8))
+        guard let data = box.combined else { throw VaultError.missingBox }
+        var file = rightsFile(agent)
+        try data.write(to:file,options:[.atomic,.completeFileProtection])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? file.setResourceValues(values)
+    }
+}
+
+extension AssistantSession {
+    /// Every chat the Assistant can act on: with friends, groups, and those of linked apps, also the older ones that the
+    /// list leaves out. Feedback channels stay outside it.
+    @MainActor func chats(_ core: Friends) -> [ChatChoice] {
+        let hidden = core.carrierIDs
+        let own = core.choices.filter {
+            !hidden.contains($0.id) && ($0.isGroup ? ["active","invited"].contains($0.row.text("group_state")) : !LinkedChat.outside($0.id))
+        }
+        let linked = core.linkedChoices
+        let known = Set(linked.map(\.id))
+        return own + linked + older.filter { !known.contains($0.id) && core.shows($0.id) }
+    }
+
+    /// The older chats of linked apps are on this phone already: nothing is fetched for them, and none of their messages is loaded.
+    @MainActor func loadOlder(_ core: Friends) async {
+        guard core.moreChats else { older = []; olderAt = nil; return }
+        guard olderAt != core.pluginsRevision || olderAt == nil else { return }
+        let now = core.pluginsRevision
+        var found = [JSON]()
+        do {
+            for app in core.linkedApps {
+                var read = 0
+                while read < 5000 {
+                    let page = try await core.ask("plugin_threads",["app_id":app.id,"offset":read])
+                    let rows = page.rows("threads")
+                    read += rows.count
+                    for row in rows where LinkedChat.isRef(row.text("ref")) {
+                        let unread = row["unread"] as? Int ?? 0
+                        found.append(["conversation_id":row.text("ref"),"title":row.text("title"),"subtitle":row.text("text"),
+                                      "avatar":row.object("avatar"),"timestamp_ms":row["timestamp_ms"] ?? 0,"unread_count":unread,"unread":unread > 0,
+                                      "group":row.flag("group"),"can_send":row.flag("can_reply"),
+                                      "app":["id":app.id,"name":app.name,"icon":app.icon] as JSON])
+                    }
+                    if !page.flag("more") || rows.isEmpty { break }
+                }
+            }
+        } catch { return } // Those in the list are there.
+        older = ChatChoice.available(found)
+        olderAt = now
+    }
+
+    /// Saves what the agent may read from now on. A new choice of all chats or of a folder is `wider`: it includes linked apps.
+    /// What went wrong, or nil.
+    @MainActor func allow(_ agent: AssistantProfile, _ next: AssistantContext, wider: Bool, core: Friends) async -> String? {
+        var rights = AgentRights(core,agent.id)
+        let linked = next.selected.filter(LinkedChat.isRef)
+        // What is taken away is gone even if the rest can't be saved.
+        guard rights.change({ $0.chats.formIntersection(linked) }) else { return "Couldn’t save this. Try again." }
+        var own = next
+        own.selected.subtract(linked)
+        own.folders = false
+        if !own.coversChats { own = AssistantContext() }
+        let problem = await withCheckedContinuation { done in
+            save(agent,name:agent.name,model:agent.model,grant:own,core:core) { done.resume(returning:$0) }
+        }
+        if let problem { return problem }
+        return rights.change {
+            $0.chats = linked
+            if wider { $0.linked = .yes }
+            $0.reads = true
+        } ? nil : "Couldn’t save this. Try again."
+    }
+}

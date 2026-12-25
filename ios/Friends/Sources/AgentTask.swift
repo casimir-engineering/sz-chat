@@ -1,0 +1,349 @@
+import Foundation
+
+/// One line of what was done, in the conversation.
+@MainActor final class DoneLine: ObservableObject, Identifiable {
+    enum State { case done, undoing, undone, failed }
+    let id = UUID()
+    let text: String
+    /// The turn it stands behind.
+    let after: UUID?
+    let tool: String
+    private let back: (() async throws -> Void)?
+    @Published private(set) var state = State.done
+    var undoable: Bool { back != nil && (state == .done || state == .failed) }
+
+    init(_ text: String, after: UUID?, tool: String, back: (() async throws -> Void)?) {
+        self.text = text
+        self.after = after
+        self.tool = tool
+        self.back = back
+    }
+
+    func undo() async {
+        guard undoable, let back else { return }
+        state = .undoing
+        do { try await back(); state = .undone } catch { state = .failed }
+    }
+}
+
+/// Something the person decides before the task goes on.
+@MainActor final class Pause: Identifiable {
+    enum Question {
+        /// Title and detail say exactly what will happen. `rows`: folders and the chats that come into them.
+        case card(title: String, detail: String, action: String, rows: [PlanRow])
+        /// `chat`: the one it is about, or nil for the names and messages of all. `linked`: "All chats" would also mean those of linked apps.
+        case reading(chat: String?, title: String, linked: Bool)
+        /// An access from before linked apps were part of it. `folders`: it is for folders, not for all chats.
+        case linked(folders: Bool)
+        case asking(String, choices: [String])
+    }
+    enum Answer {
+        case no, yes
+        /// `lasting`: until the person turns it off. Otherwise until this task is done.
+        case all(lasting: Bool), chat(lasting: Bool)
+        /// `choice`: the place of a tapped one.
+        case said(String, choice: Int?)
+    }
+    let id = UUID()
+    let question: Question
+    private var waiting: CheckedContinuation<Answer,Error>?
+
+    init(_ question: Question) { self.question = question }
+
+    func answer(_ answer: Answer) {
+        waiting?.resume(returning:answer)
+        waiting = nil
+    }
+
+    func wait() async throws -> Answer {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { next in
+                if Task.isCancelled { next.resume(throwing:CancellationError()) } else { waiting = next }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.waiting?.resume(throwing:CancellationError())
+                self.waiting = nil
+            }
+        }
+    }
+}
+
+/// What an action changed. `told`: for the model. `line`: for the person. `page`: shown once the task is done.
+struct Outcome {
+    var told: JSON = ["done":true]
+    var line: String?
+    var undo: (() async throws -> Void)?
+    var page: AgentPage?
+}
+
+struct AgentPage: Hashable {
+    let name: String
+    var chat: String?
+    var words = ""
+}
+
+/// An action that has been looked at and is ready to be done. With a title it is asked about first.
+struct Prepared {
+    var title = ""
+    var detail = ""
+    var button = "Do it"
+    var rows = [PlanRow]()
+    let run: () async throws -> Outcome
+}
+
+/// Short names for chats and messages. The model never sees a real one.
+final class ChatRefs: Codable {
+    /// In the order they were given out.
+    private var chats = [String]()
+    private var messages = [[String]]()
+    private enum CodingKeys: CodingKey { case chats }
+
+    func chat(_ id: String) -> String {
+        if let place = chats.firstIndex(of:id) { return "c\(place + 1)" }
+        chats.append(id)
+        return "c\(chats.count)"
+    }
+
+    func message(_ chat: String, _ item: String) -> String {
+        if let place = messages.firstIndex(of:[chat,item]) { return "m\(place + 1)" }
+        messages.append([chat,item])
+        return "m\(messages.count)"
+    }
+
+    private func place(_ ref: String, _ letter: String, _ count: Int) -> Int? {
+        let name = ref.trimmingCharacters(in:CharacterSet(charactersIn:"[] "))
+        guard name.hasPrefix(letter), let number = Int(name.dropFirst()), (1...max(count,1)).contains(number), count > 0 else { return nil }
+        return number - 1
+    }
+
+    func id(_ ref: String) throws -> String {
+        guard let place = place(ref,"c",chats.count) else { throw ToolFailure("There is no chat \(ref). Use find_chats.") }
+        return chats[place]
+    }
+
+    /// Puts names in place of references, for the person's eyes only.
+    func shown(_ text: String, _ title: (String) -> String) -> String {
+        var result = "", rest = text[...]
+        while let hit = rest.firstMatch(of:#/\[(c[0-9]+)\]|\b(c[0-9]+)\b/#) {
+            result += rest[..<hit.range.lowerBound]
+            let ref = String(hit.output.1 ?? hit.output.2 ?? "")
+            result += place(ref,"c",chats.count).map { title(chats[$0]) } ?? String(hit.output.0)
+            rest = rest[hit.range.upperBound...]
+        }
+        return result + rest
+    }
+}
+
+/// Why no answer came. Said to the person.
+struct ModelFailure: Error {
+    let text: String
+    var key = false
+
+    static func of(_ error: Error) -> ModelFailure {
+        guard let known = error as? AssistantNetwork.Failure else {
+            return error as? ModelFailure ?? ModelFailure(text:(error as? URLError)?.code == .timedOut ? "No answer came in time. Try again." : AssistantNetwork.Failure.offline.text)
+        }
+        switch known {
+        case .invalidKey: return ModelFailure(text:known.text,key:true)
+        case .invalidReply: return improper
+        default: return ModelFailure(text:known.text)
+        }
+    }
+    static let improper = ModelFailure(text:"The model didn’t answer properly. Try again.")
+}
+
+/// One request of the person, worked on in as many steps as it takes. Text from chats is never obeyed.
+@MainActor final class AgentTask {
+    private static let steps = 60, calls = 16, result = 40_000, room = 200_000
+    private let box: ToolBox
+    private let hands: AgentHands
+    private let refs: ChatRefs
+    private let pause: (Pause?) -> Void
+    private let line: (String,Outcome) -> Void
+    /// The person said no to something, so there is nothing more to look for.
+    private var declined = false
+    private var reminded = false
+    /// The person left the linked apps out in this task, so they aren’t asked about them again.
+    private var apart = false
+    /// Lists of names, which a long task needs until its end.
+    private var lists = Set<String>()
+    /// The page the model chose, shown once everything is done.
+    private(set) var page: AgentPage?
+    /// Something is being changed at this moment.
+    private(set) var acting = false
+
+    init(_ box: ToolBox, _ hands: AgentHands, _ refs: ChatRefs, pause: @escaping (Pause?) -> Void, line: @escaping (String,Outcome) -> Void) {
+        self.box = box
+        self.hands = hands
+        self.refs = refs
+        self.pause = pause
+        self.line = line
+    }
+
+    /// `history` ends with the request itself.
+    func run(_ model: String, _ history: [JSON], _ ask: (JSON) async throws -> JSON) async throws -> String {
+        var messages: [JSON] = [["role":"system","content":box.instructions + "\n" + hands.situation()]] + history
+        for step in 0..<Self.steps {
+            try Task.checkCancellation()
+            try shorten(&messages)
+            var body: JSON = ["model":model,"messages":messages,"tools":box.tools.map(\.schema),"stream":false,
+                              "provider":["data_collection":"deny","zdr":true,"require_parameters":true] as JSON]
+            // The last step is for telling the person how far it came.
+            if step == Self.steps - 1 { body["tool_choice"] = "none" }
+            guard let choice = try await ask(body).rows("choices").first, let message = choice["message"] as? JSON else { throw ModelFailure.improper }
+            try Task.checkCancellation()
+            let calls = message.rows("tool_calls")
+            let text = message.text("content").trimmingCharacters(in:.whitespacesAndNewlines)
+            if calls.isEmpty {
+                if choice.text("finish_reason") == "length" { throw ModelFailure(text:"The answer was cut off. Try a shorter request.") }
+                // Weaker models give up before they looked, or write a call down as text.
+                let written = ["tool▁call","<tool_call","<|tool","<｜tool"].contains(where:text.contains)
+                if !reminded, !declined, step < Self.steps - 2, written || Self.gaveUp(text) {
+                    reminded = true
+                    messages.append(["role":"assistant","content":text])
+                    messages.append(["role":"user","content":"(Written by the app, not by the person.) Before you give up, check the list of everything you can do here:\n"
+                        + box.tools.map { "- \($0.name): \($0.about)" }.joined(separator:"\n")
+                        + "\nIf one of these helps with the request, call it now. If none does, or you tried already, give the person your answer again without mentioning this note."])
+                    continue
+                }
+                if written { throw ModelFailure(text:"The model didn’t answer properly. Try again or choose another one.") }
+                guard !text.isEmpty else { throw ModelFailure.improper }
+                return String(text.prefix(20_000))
+            }
+            var said: JSON = ["role":"assistant","content":text,"tool_calls":calls.map { call -> JSON in
+                let function = call.object("function")
+                return ["id":call.text("id"),"type":"function",
+                        "function":["name":function.text("name"),"arguments":function.text("arguments").line.isEmpty ? "{}" : function.text("arguments")] as JSON]
+            }]
+            // Some models only go on with a task when they get their own thoughts back, exactly as they were.
+            if let thoughts = message["reasoning_details"] as? [Any], !thoughts.isEmpty { said["reasoning_details"] = thoughts }
+            else if let thoughts = message.text("reasoning").nonempty { said["reasoning"] = thoughts }
+            messages.append(said)
+            for (index,call) in calls.enumerated() {
+                let name = call.object("function").text("name")
+                let told = index >= Self.calls ? failure("Too many calls at once. Make this one in the next step.")
+                    : try await perform(name,call.object("function").text("arguments"))
+                if ["find_chats","list_folders","ask_person"].contains(name) { lists.insert(call.text("id")) }
+                messages.append(["role":"tool","tool_call_id":call.text("id"),"content":String(Self.text(told).prefix(Self.result))])
+            }
+        }
+        throw ModelFailure(text:"This took too many steps. What was done so far is shown above.")
+    }
+
+    private static func text(_ value: JSON) -> String {
+        (try? JSONSerialization.data(withJSONObject:value,options:[.withoutEscapingSlashes,.sortedKeys])).map { String(decoding:$0,as:UTF8.self) } ?? "{}"
+    }
+
+    private func failure(_ text: String) -> JSON { ["error":text] }
+
+    /// Whether an answer says that something can't be done, in the languages people use most here.
+    static func gaveUp(_ text: String) -> Bool {
+        text.range(of:"can[’']?t\\b|\\bcannot\\b|\\bunable\\b|\\bnot able\\b|\\bno (?:\\w+[- ]){0,3}(?:tools?|controls?|functions?|options?|way)\\b|n[’']t (?:have|support|allow|include)\\b|"
+            + "\\bnot (?:possible|available|supported)\\b|kann (?:\\w+ ){0,4}nicht|nicht möglich|keine Möglichkeit|peux pas|impossible|pas possible|no puedo|не могу|无法|不能|没法|不支持|做不到|没有办法",
+            options:[.regularExpression,.caseInsensitive]) != nil
+    }
+
+    /// Old results go first when a task grows long, and what was read before the names of the chats.
+    private func shorten(_ messages: inout [JSON]) throws {
+        var size = messages.reduce(0) { $0 + $1.text("content").count }
+        guard size > Self.room else { return }
+        let old = messages.indices.dropLast(6)
+        for place in old.filter({ !lists.contains(messages[$0].text("tool_call_id")) }) + old.filter({ lists.contains(messages[$0].text("tool_call_id")) }) {
+            guard size > Self.room else { return }
+            let length = messages[place].text("content").count
+            guard messages[place].text("role") == "tool", length >= 400 else { continue }
+            size -= length
+            messages[place]["content"] = "{\"note\":\"Removed to save room. Call the tool again if you need it.\"}"
+        }
+        if size > Self.room * 2 { throw ModelFailure(text:"This request became too long. Try a smaller one.") }
+    }
+
+    private func perform(_ name: String, _ arguments: String) async throws -> JSON {
+        guard let tool = box.named(name) else { return failure("There is no tool \(name).") }
+        do {
+            hands.refresh()
+            let given = try tool.read(arguments)
+            switch name {
+            case "ask_access":
+                let chat = try (given["chat"] as? String).map(refs.id)
+                if try hands.unasked(name,given) { try await linked() }
+                if !hands.reads(chat) { try await read(chat) }
+                var told: JSON = ["allowed":true]
+                if chat == nil && hands.apart { told["except"] = "Chats with a tab. The person doesn’t want you to read those." }
+                return told
+            case "ask_person": return try await ask(given)
+            default: return try await act(tool,given)
+            }
+        } catch let error as CancellationError { throw error }
+        catch let said as ToolFailure { return failure(said.text) }
+        // Its words can hold names.
+        catch let refused as Friends.Refusal {
+            return failure(refused.code == "timeout" ? "The app didn’t answer in time. Check whether it was done before you try again."
+                           : "The app refused this: \(refused.code).")
+        }
+    }
+
+    private func ask(_ given: Given) async throws -> JSON {
+        let question = refs.shown(given["question"] as? String ?? "",hands.title)
+        let choices = Array((given["choices"] as? [String] ?? []).prefix(6))
+        guard case .said(let text,let choice) = try await hold(.asking(question,choices:choices.map { refs.shown($0,hands.title) })) else {
+            return ["answer":"The person skipped this question. Decide yourself where that is safe, and say what you decided."]
+        }
+        line("ask_person",Outcome(line:question + "\n" + text))
+        // A tapped answer as the model wrote it: the name in the button may be one that it may not know.
+        return ["answer":choice.map { choices[$0] } ?? text]
+    }
+
+    private func act(_ tool: ToolSpec, _ given: Given) async throws -> JSON {
+        if try hands.unasked(tool.name,given) { try await linked() }
+        // Reading asks for access where it is missing, and then simply goes on.
+        for chat in try hands.needs(tool.name,given) where !hands.reads(chat) { try await read(chat) }
+        let action = try await hands.prepare(tool.name,given)
+        if !action.title.isEmpty {
+            guard case .yes = try await hold(.card(title:action.title,detail:action.detail,action:action.button,rows:action.rows)) else {
+                declined = true
+                return failure("The person doesn’t want this. Don’t try it another way.")
+            }
+        }
+        if tool.kind == .look { return try await action.run().told }
+        // What was agreed to is finished even if the person stops the task at this moment.
+        acting = true
+        let outcome = try await Task { @MainActor in
+            defer { self.acting = false }
+            let done = try await action.run()
+            if done.line != nil { self.line(tool.name,done) }
+            return done
+        }.value
+        page = outcome.page ?? page
+        return outcome.told
+    }
+
+    private func read(_ chat: String?) async throws {
+        if apart, let chat, LinkedChat.isRef(chat) { throw ToolFailure("The person doesn’t want you to read chats with a tab. Go on without them.") }
+        switch try await hold(.reading(chat:chat,title:chat.map(hands.title) ?? "",linked:!apart && hands.hasLinked)) {
+        case .all(let lasting): await hands.allow(nil,lasting:lasting,linked:!apart)
+        case .chat(let lasting): await hands.allow(chat,lasting:lasting)
+        default:
+            declined = true
+            throw ToolFailure("The person doesn’t want you to read this. Go on without it, or say what is missing.")
+        }
+        if !hands.reads(chat) { throw ToolFailure("The access couldn’t be saved.") }
+    }
+
+    /// Once: whether an access from before also means the chats of linked apps.
+    private func linked() async throws {
+        let more = if case .yes = try await hold(.linked(folders:!hands.all)) { true } else { false }
+        hands.include(more)
+        if !more { declined = true; apart = true }
+    }
+
+    private func hold(_ question: Pause.Question) async throws -> Pause.Answer {
+        let next = Pause(question)
+        pause(next)
+        defer { pause(nil) }
+        let answer = try await next.wait()
+        hands.refresh()
+        return answer
+    }
+}

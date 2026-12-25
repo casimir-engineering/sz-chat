@@ -11,59 +11,104 @@ final class AssistantSession: ObservableObject {
     @Published var saving = false
     var model: String { active?.model ?? Self.defaultModel }
     @Published var turns: [AssistantTurn] = []
+    /// What was done in this conversation, and what the person is asked now.
+    @Published private(set) var lines: [DoneLine] = []
+    @Published private(set) var pause: Pause?
+    /// What is being written.
+    @Published var draft = ""
+    /// The pictures that go with it.
+    @Published var pictures = [PastedPicture]()
+    /// The pictures of what was sent, by turn, until the app closes.
+    @Published private(set) var sent = [UUID: [SentPicture]]()
+    /// Those of the message that is worked on. They go back into the field with it.
+    private var asked = [PastedPicture]()
+    /// What can be read for the next message only, and then for the one that is worked on. Never saved.
+    @Published var once = AssistantContext()
+    @Published var using = AssistantContext()
+    /// `using` is all chats but those of linked apps.
+    @Published var apart = false
+    /// What was being written to an agent when its conversation closed.
+    private var unsent = [String: (text: String, pictures: [PastedPicture])]()
     /// The agent whose conversation was read from this device.
     private var restored: String?
-    @Published var plan: AssistantPlan?
-    @Published var busy = false
-    @Published var applying = false
+    @Published private(set) var busy = false
     @Published var problem: String?
     /// The key is what stands in the way.
     @Published private(set) var refusedKey = false
-    /// A question that wasn’t answered goes back into the field.
-    @Published var returned: String?
+    /// The page the agent chose to show. Only while its conversation is on screen.
+    @Published var page: AgentPage?
+    var shown = false
+    /// Older chats of linked apps, which the list leaves out.
+    @Published var older: [ChatChoice] = []
+    var olderAt: Int?
+    private var refs = ChatRefs()
     private var revision = UUID()
-    private var network: Task<Void, Never>?
+    private var work: Task<Void, Never>?
+    private var task: AgentTask?
 
-    func resetPlan() {
+    private func halt() {
         revision = UUID()
-        network?.cancel()
-        network = nil
+        work?.cancel()
+        work = nil
+        task = nil
         busy = false
-        applying = false
-        plan = nil
+        pause = nil
         problem = nil
         refusedKey = false
+        using = AssistantContext()
+        apart = false
     }
 
-    /// Stops what is under way, or answers a suggestion with no.
-    func dismiss() {
-        if busy { takeBack() } else if plan != nil { note("The person declined this suggestion. Nothing changed.") }
-        resetPlan()
+    /// Stops what is under way. A question that nothing was done for yet goes back into the field.
+    @MainActor func stop() {
+        guard busy else { return }
+        let acting = task?.acting == true
+        halt()
+        problem = "Stopped."
+        if acting { drop() } else { takeBack() }
     }
 
-    private func takeBack() {
-        guard let last = turns.last, last.outgoing else { return }
+    func settled() { if !busy { problem = nil; refusedKey = false } }
+
+    @discardableResult private func takeBack() -> Bool {
+        guard draft.isEmpty, pictures.isEmpty, let last = turns.last, last.outgoing, !lines.contains(where:{ $0.after == last.id }) else { drop(); return false }
         turns.removeLast()
-        returned = last.text
+        sent[last.id] = nil
+        draft = last.text
+        pictures = asked
+        asked = []
         store()
+        return true
     }
 
-    private func note(_ text: String) {
-        guard let last = turns.indices.last, !turns[last].outgoing else { return }
-        turns[last].more = text
-        store()
+    /// The app's own copies of what was sent.
+    private func drop() {
+        asked.forEach { $0.remove() }
+        asked = []
     }
 
     private func close() {
-        resetPlan()
+        halt()
+        drop()
+        if let agent = active?.id, !draft.isEmpty || !pictures.isEmpty { unsent[agent] = (draft,pictures) }
+        once = AssistantContext()
         epoch = UUID()
         turns.removeAll()
+        lines.removeAll()
+        refs = ChatRefs()
+        draft = ""
+        pictures = []
+        page = nil
         restored = nil
     }
 
     /// The agent forgets what was said here.
     func clear(core: Friends) {
         guard let agent = active?.id, let vault = core.vault else { problem = "Couldn’t clear this chat. Try again."; return }
+        draft = ""
+        pictures.forEach { $0.remove() }
+        pictures = []
+        turns.forEach { sent[$0.id] = nil }
         close()
         try? FileManager.default.removeItem(at:vault.conversation(agent))
         restored = agent
@@ -73,123 +118,177 @@ final class AssistantSession: ObservableObject {
     func restore(core: Friends) {
         guard let agent = active?.id, restored != agent, let vault = core.vault else { return }
         restored = agent
-        turns = ((try? vault.turns(agent)) ?? []) + turns
+        let waiting = unsent.removeValue(forKey:agent)
+        if draft.isEmpty { draft = waiting?.text ?? "" }
+        if pictures.isEmpty { pictures = waiting?.pictures ?? [] }
+        // What waited when the app ended is gone like the words with it.
+        if pictures.isEmpty && asked.isEmpty { PastedPicture.forget(AssistantPictures.place(agent),account:core.folderAccount) }
+        guard let saved = try? vault.talk(agent) else { return }
+        turns = saved.turns + turns
+        refs = saved.refs
     }
 
     private func add(_ turn: AssistantTurn) {
+        restore(core:Friends.shared)
         turns.append(turn)
-        let core = Friends.shared
-        restore(core:core)
         store()
     }
 
     private func store() {
         guard let agent = active?.id, restored == agent, let vault = Friends.shared.vault else { return }
         if turns.count > 200 { turns.removeFirst(turns.count - 200) }
-        try? vault.keep(turns,agent)
+        try? vault.keep(LocalVault.Talk(turns:turns,refs:refs),agent)
     }
 
-    func send(_ request: AssistantRequest, core: Friends) {
-        guard !busy, !saving, active == request.agent, !key.isEmpty, !request.prompt.contains(key), !request.model.contains(key),
-              request.current(account:core.folderAccount, book:core.folderBook, choices:core.agentChoices) else {
-            problem = "Check your key and chat selection."
-            return
+    @MainActor func undo(_ line: DoneLine) {
+        let token = epoch
+        Task {
+            await line.undo()
+            guard line.state == .undone, token == epoch, let last = turns.lastIndex(where:{ !$0.outgoing }) else { return }
+            // So that the model knows it with the next request.
+            turns[last].more = [turns[last].more ?? "","(The person undid what \(line.tool) had changed.)"].filter { !$0.isEmpty }.joined(separator:"\n")
+            store()
         }
-        resetPlan()
+    }
+
+    /// Works on what the person asks for until it is done. It goes on while they look at something else in the app.
+    @MainActor func ask(_ prompt: String, core: Friends) {
+        guard !busy, !saving, let agent = active, let box = ToolBox.shared else { return }
+        halt()
+        restore(core:core)
         let token = revision
-        let credential = key
+        let given = once
+        let files = pictures
+        let attached = chats(core).map(\.id).filter { given.includes($0,core.folderBook?.folders ?? []) }
+        let turn = AssistantTurn(outgoing:true,text:prompt,more:attached.isEmpty ? nil : given.all ? "(For this request only, the person lets you read all chats.)" : "(Attached chats: " + attached.prefix(200).map(refs.chat).joined(separator:", ") + ")",pictures:files.isEmpty ? nil : files.count)
+        if !files.isEmpty { sent[turn.id] = files.map { SentPicture(small:$0.small) } }
+        add(turn)
         busy = true
-        add(AssistantTurn(outgoing:true,text:request.prompt,more:request.shared.isEmpty ? nil : "Chats shared with this message:\n" + request.shared))
-        func fail(_ text: String) {
-            guard self.revision == token else { return }
-            self.takeBack()
-            self.problem = text
-            self.busy = false
-        }
-        func refused(_ error: JSON) {
-            if error.text("code") == "conflict" { core.refreshFolders(); self.refresh(core:core) }
-            fail("Try fewer chats or turn off previews. Check your model and message length.")
-        }
-        core.call("assistant_prepare", request.fields, showResultMessage:false, failure:refused) { [weak self] result in
-            guard let self, self.revision == token else { return }
-            let ticket = result.text("ticket")
-            guard !ticket.isEmpty else { fail("Couldn’t verify access. Nothing was sent."); return }
-            // The library makes the request. What was said before goes in after its instructions.
-            var body = result.object("body")
-            var messages = body.rows("messages")
-            let size = (try? JSONSerialization.data(withJSONObject:body).count) ?? 0
-            // About three bytes to a token, and half of what the model takes stays free.
-            let room = min(220_000 - size,(MainActor.assumeIsolated { RouterModels.known(request.model)?.context } ?? 32_000) * 3 / 2)
-            messages.insert(contentsOf:AssistantTurn.recent(request.earlier,bytes:room),at:min(1,messages.count))
-            body["messages"] = messages
-            self.network = Task { @MainActor [weak self] in
-                do {
-                    try Task.checkCancellation()
-                    let content = try await AssistantNetwork.send(body:body, key:credential)
-                    try Task.checkCancellation()
-                    guard let self, token == self.revision else { return }
-                    var fields = request.fields
-                    fields["ticket"] = ticket
-                    fields["content"] = content
-                    core.call("assistant_plan", fields, showResultMessage:false, failure:refused) { [weak self] result in
-                        guard let self, token == self.revision else { return }
-                        guard let proposal = AssistantPlan(result,request:request,ticket:ticket) else {
-                            return fail("That action isn’t available. Nothing changed.")
-                        }
-                        self.busy = false
-                        if !proposal.reply.isEmpty { self.add(AssistantTurn(outgoing:false,text:proposal.reply)) }
-                        if !proposal.review.isEmpty { self.plan = proposal }
+        draft = ""
+        pictures = []
+        asked = files
+        once = AssistantContext()
+        using = given
+        let place = turns.last?.id
+        let refs = refs
+        work = Task {
+            // Without it the system may stop the app between two steps as soon as another one is opened.
+            let time = UIApplication.shared.beginBackgroundTask(withName:"Assistant")
+            defer { UIApplication.shared.endBackgroundTask(time) }
+            do {
+                if let place, !files.isEmpty {
+                    if await RouterModels.shared.sees(agent.model) == false { throw ModelFailure(text:AssistantPictures.blind) }
+                    guard let bytes = await AssistantPictures.ready(files.map(\.url)) else {
+                        throw ModelFailure(text:files.count == 1 ? "Couldn’t read this picture. Remove it and try another one." : "Couldn’t read one of these pictures. Remove it and try another one.")
                     }
-                } catch let error as AssistantNetwork.Failure {
-                    fail(error.text)
-                    if case .invalidKey = error, let self, token == self.revision { self.refusedKey = true }
+                    guard revision == token else { return }
+                    look(place,bytes)
                 }
-                catch { fail(AssistantNetwork.Failure.offline.text) }
+                await loadOlder(core)
+                // A folder counts with the chats that are in it now. What comes into it later doesn't become readable.
+                var fixed = given
+                if !given.all {
+                    fixed.selected = Set(chats(core).map(\.id).filter { given.includes($0,core.folderBook?.folders ?? []) })
+                    fixed.folderIDs = []
+                }
+                let hands = AgentHands(core,self,box,refs,words:prompt,once:fixed,agent:agent.id)
+                let conversation = epoch
+                let task = AgentTask(box,hands,refs,pause:{ [weak self] next in
+                    if self?.revision == token { self?.pause = next }
+                }) { [weak self] tool,done in
+                    // Also after a tap on Stop: what was agreed to is finished.
+                    if let self, self.epoch == conversation { lines.append(DoneLine(done.line ?? "",after:place,tool:tool,back:done.undo)) }
+                }
+                guard revision == token else { return }
+                self.task = task
+                let answer = try await task.run(agent.model,history(agent.model)) { body in
+                    let key = self.key
+                    // The pictures hold no words to look through.
+                    let plain = body.merging(["messages":AssistantPictures.words(body.rows("messages"))]) { _,new in new }
+                    guard let sent = try? JSONSerialization.data(withJSONObject:plain), let text = String(data:sent,encoding:.utf8) else { throw ModelFailure.improper }
+                    if text.contains("sk-or-v1-") || !key.isEmpty && text.contains(key) {
+                        throw ModelFailure(text:"A chat or folder that would go along contains an OpenRouter key. Remove the key there, or clear this chat.")
+                    }
+                    return try await AssistantNetwork.step(body,key:key)
+                }
+                guard revision == token else { return }
+                drop()
+                add(AssistantTurn(outgoing:false,text:refs.shown(answer,hands.title),told:answer))
+                halt()
+                if shown { page = task.page }
+            } catch {
+                guard revision == token else { return }
+                let why = ModelFailure.of(error)
+                halt()
+                problem = why.text
+                refusedKey = why.key
+                // Nothing was answered, so what it may read for this message counts for the next try.
+                if takeBack(), !once.coversChats { once = given }
             }
         }
     }
 
-    func apply(_ proposal: AssistantPlan, core: Friends, open: @escaping ([AssistantInstruction]) -> Void) {
-        guard !busy, !saving, active == proposal.request.agent, proposal.id == plan?.id, core.ready, core.vault != nil,
-              proposal.request.current(account:core.folderAccount,book:core.folderBook,choices:core.agentChoices) else {
-            problem = "Your chats changed. Ask again to review a fresh suggestion."
-            plan = nil
+    /// As much of the conversation as the model takes in.
+    @MainActor private func history(_ model: String) async -> [JSON] {
+        let tools = 40_000, small = 72_000, all = turns.reduce(0) { $0 + $1.size }
+        var most = small
+        if tools + all > small {
+            await RouterModels.shared.load()
+            // A token is three bytes or more. Without knowing the model, stay below what nearly all can take in.
+            if let context = RouterModels.known(model)?.context { most = min((context - 12_000) * 3,400_000) }
+        }
+        // Another model may have been chosen since.
+        let blind = sent.values.contains { $0.contains { $0.bytes != nil } } ? await RouterModels.shared.sees(model) == false : false
+        let seen = blind ? [:] : sent.compactMapValues { all -> [Data]? in
+            let bytes = all.compactMap(\.bytes)
+            return bytes.isEmpty ? nil : bytes
+        }
+        let found = AssistantTurn.recent(turns,bytes:max(most - tools,20_000),sent:seen)
+        return found.isEmpty ? AssistantTurn.recent(turns.suffix(1),bytes:.max,sent:seen) : found
+    }
+
+    /// The model looks again at the pictures of the newest two messages that have some. Older ones stay on the screen only.
+    private func look(_ turn: UUID, _ bytes: [Data]) {
+        for (place,one) in bytes.enumerated() where sent[turn]?.indices.contains(place) == true { sent[turn]?[place].bytes = one }
+        let newest = Set(turns.map(\.id).filter { sent[$0] != nil }.suffix(2))
+        for id in sent.keys where !newest.contains(id) { sent[id] = sent[id]?.map { SentPicture(small:$0.small) } }
+    }
+
+    /// A picture that was pasted. Nil: it can't be opened.
+    @MainActor func paste(_ media: PendingMedia?, core: Friends) {
+        guard let agent = active else { return }
+        guard pictures.count < AssistantPictures.most else { problem = "Add up to \(AssistantPictures.most) pictures to one message."; return }
+        guard let picture = media.flatMap({ PastedPicture.keep($0,for:AssistantPictures.place(agent.id),account:core.folderAccount) }) else {
+            problem = "This picture couldn’t be opened. Try another one."
             return
         }
-        let token = revision
-        busy = true
-        applying = true
-        let finish: (String?) -> Void = { [weak self] error in
-            guard let self, self.revision == token else { return }
-            self.busy = false
-            self.applying = false
-            if let error { self.problem = error; return }
-            self.note("The person applied this suggestion.")
-            self.plan = nil
-            let changes = proposal.instructions.filter { !$0.opens }
-            if !changes.isEmpty {
-                core.edit { $0.applyAssistant(changes) }
-                core.flush()
-                if changes.contains(where: { $0.control == .ringing }) { PushWake.shared.sync() }
-            }
-            open(proposal.instructions.filter(\.opens))
+        settled()
+        pictures.append(picture)
+        Task {
+            if await RouterModels.shared.sees(agent.model) == false, active == agent, !pictures.isEmpty, !busy { problem = AssistantPictures.blind }
         }
-        core.updateFolders(proposal.request.book, proposal:proposal, done:finish)
+    }
+
+    func remove(_ picture: PastedPicture) {
+        picture.remove()
+        pictures.removeAll { $0 == picture }
+        settled()
     }
 }
 
 extension AssistantSession {
     func disconnect() {
         close()
+        sent.removeAll()
         agents.removeAll()
         active = nil
         saving = false
     }
 
     func select(_ agent: AssistantProfile) {
-        guard !applying, !saving, agents.contains(agent), agent != active else { return }
+        guard !saving, agents.contains(agent), agent != active else { return }
         // With another model or other access it is still the same conversation.
-        if agent.id != active?.id { close() }
+        if agent.id != active?.id { close() } else if agent.model != active?.model { settled() }
         active = agent
     }
 
@@ -221,16 +320,23 @@ extension AssistantSession {
     }
 
     func delete(_ agent: AssistantProfile, core: Friends, done: @escaping (String?) -> Void) {
-        change("assistant_agent_delete",fields:agent.reference,core:core) { error in
-            if error == nil, let vault = core.vault { try? FileManager.default.removeItem(at:vault.conversation(agent.id)) }
+        let account = core.folderAccount
+        change("assistant_agent_delete",fields:agent.reference,core:core) { [weak self] error in
+            if error == nil {
+                self?.unsent[agent.id] = nil
+                PastedPicture.forget(AssistantPictures.place(agent.id),account:account)
+            }
+            if error == nil, let vault = core.vault {
+                try? FileManager.default.removeItem(at:vault.conversation(agent.id))
+                try? FileManager.default.removeItem(at:vault.rightsFile(agent.id))
+            }
             done(error)
         }
     }
 
     private func change(_ operation: String, fields: JSON, core: Friends, done: @escaping (String?) -> Void) {
         let account = core.folderAccount
-        guard !applying, !saving, !account.isEmpty else { done("Wait for the current change."); return }
-        resetPlan()
+        guard !saving, !account.isEmpty else { done("Wait for the current change."); return }
         saving = true
         core.call(operation,fields,showResultMessage:false,failure:{ [weak self] error in
             guard let self, core.folderAccount == account else { return }
@@ -263,13 +369,20 @@ extension LocalVault {
         return url.deletingLastPathComponent().appendingPathComponent("assistant-" + name)
     }
 
-    func turns(_ agent: String) throws -> [AssistantTurn] {
-        let box = try AES.GCM.SealedBox(combined:Data(contentsOf:conversation(agent)))
-        return try JSONDecoder().decode([AssistantTurn].self,from:AES.GCM.open(box,using:key,authenticating:context + Data(agent.utf8)))
+    struct Talk: Codable {
+        let turns: [AssistantTurn]
+        let refs: ChatRefs
     }
 
-    func keep(_ turns: [AssistantTurn], _ agent: String) throws {
-        let box = try AES.GCM.seal(JSONEncoder().encode(turns),using:key,authenticating:context + Data(agent.utf8))
+    func talk(_ agent: String) throws -> Talk {
+        let box = try AES.GCM.SealedBox(combined:Data(contentsOf:conversation(agent)))
+        let data = try AES.GCM.open(box,using:key,authenticating:context + Data(agent.utf8))
+        // Until version 46 there were only the turns.
+        return try (try? JSONDecoder().decode(Talk.self,from:data)) ?? Talk(turns:JSONDecoder().decode([AssistantTurn].self,from:data),refs:ChatRefs())
+    }
+
+    func keep(_ talk: Talk, _ agent: String) throws {
+        let box = try AES.GCM.seal(JSONEncoder().encode(talk),using:key,authenticating:context + Data(agent.utf8))
         guard let data = box.combined else { throw VaultError.missingBox }
         var file = conversation(agent)
         try data.write(to:file,options:[.atomic,.completeFileProtection])

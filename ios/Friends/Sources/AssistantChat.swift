@@ -1,39 +1,38 @@
 import SwiftUI
 
 struct AssistantChat: View {
+    /// Choosing chats: for the next message only, or for what the agent can always read.
+    private struct Picking: Identifiable { let lasting: Bool; var id: Bool { lasting } }
     @EnvironmentObject private var core: Friends
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var session: AssistantSession
     @ObservedObject private var router = Translation.shared
-    @State private var prompt = ""
-    @State private var context = AssistantContext()
+    @AppStorage("assistantTold") private var told = false
     @State private var settings = false
     @State private var choosing = false
-    @State private var picking = false
+    @State private var picking: Picking?
     @State private var clearing = false
-    /// Whether that is about every message or only the next.
-    @State private var lasting = false
-    @State private var confirmDelete = false
     @State private var confirmUndo = false
     /// What was written waits here for the key it needs.
     @State private var unsent = false
     @State private var changesKey = false
     @State private var nextKey = ""
-    @State private var shortcuts: [AssistantInstruction] = []
-    @State private var applied = ""
-    @State private var newGroup = false
-    @State private var groupChat: String?
+    @State private var opened = false
+    @State private var looking: PreviewStart?
     @FocusState private var focused: Bool
 
+    private let selected: Set<String>
     /// Opened to write something at once.
     private let writing: Bool
 
     init(session: AssistantSession, selected: Set<String> = [], writing: Bool = false) {
         self.session = session
+        self.selected = selected
         self.writing = writing
-        _context = State(initialValue:AssistantContext(selected:selected))
     }
+
+    private var idle: Bool { !session.busy && !session.saving && session.active != nil }
 
     var body: some View {
         transcript
@@ -44,22 +43,25 @@ struct AssistantChat: View {
             .toolbar {
                 ToolbarItem(placement:.principal) {
                     Button { choosing = true } label: {
-                        HStack(spacing:5) {
-                            Text(verbatim:session.active?.name ?? "Assistant").font(.headline).lineLimit(1).modifier(FeedbackCover())
-                            Image(systemName:"chevron.down").shown().font(.caption.bold())
-                        }.foregroundStyle(.primary)
-                    }.accessibilityLabel("Switch agent").disabled(session.applying || session.saving)
+                        VStack(spacing:1) {
+                            HStack(spacing:5) {
+                                Text(verbatim:session.active?.name ?? "Assistant").font(.headline).lineLimit(1).modifier(FeedbackCover())
+                                Image(systemName:"chevron.down").shown().font(.caption.bold())
+                            }.foregroundStyle(Color.primary)
+                            if session.busy { Words(session.pause == nil ? "Working…" : "Waiting for you").font(.caption).foregroundStyle(Color.secondary) }
+                        }
+                    }.accessibilityLabel("Switch agent").disabled(!idle)
                 }
                 ToolbarItem(placement:.topBarTrailing) {
                     Menu {
                         Button { choosing = true } label: { Label("Manage agents",systemImage:"person.2").shown() }
-                        Button { lasting = true; picking = true } label: { Label("Chat access",systemImage:"lock.shield").shown() }
+                        Button { picking = Picking(lasting:true) } label: { Label("What it can read",systemImage:"lock.shield").shown() }
                         Button { settings = true } label: { Label("Assistant settings", systemImage:"gearshape").shown() }
                         if core.canUndoAssistant {
-                            Button { confirmUndo = true } label: { Label("Undo all assistant changes", systemImage:"arrow.uturn.backward").shown() }
+                            Button { confirmUndo = true } label: { Label("Undo earlier assistant changes", systemImage:"arrow.uturn.backward").shown() }
                         }
                         Button(role:.destructive) { clearing = true } label: { Label("Clear chat", systemImage:"trash").shown() }
-                    } label: { Image(systemName:"ellipsis.circle").shown() }.accessibilityLabel("Assistant menu").disabled(session.applying)
+                    } label: { Image(systemName:"ellipsis.circle").shown() }.accessibilityLabel("Assistant menu").disabled(!idle)
                 }
             }
             .coveredSheet(isPresented:$choosing) { AgentChooser(session:session) }
@@ -67,122 +69,103 @@ struct AssistantChat: View {
                 if unsent && !session.key.isEmpty { send() }
                 unsent = false
             }) { AssistantSettings(session:session) }
-            .coveredSheet(isPresented:$picking) { [lasting] in
-                if let profile = session.active { ContextPicker(context:$context,session:session,profile:profile,lasting:lasting) }
+            .coveredSheet(item:$picking) { next in
+                if let profile = session.active { ContextPicker(session:session,profile:profile,lasting:next.lasting,core:core) }
             }
-            .coveredSheet(isPresented:$newGroup) { NewGroup { groupChat = $0 } }
-            .navigationDestination(item:$groupChat) { Chat(id:$0) }
+            .fullScreenCover(item:$looking) { start in
+                SendPreview(start:start,pictures:$session.pictures,words:$session.draft,title:session.active?.name ?? "Assistant",ready:idle && !empty) {
+                    guard looking != nil else { return }
+                    looking = nil
+                    Task { await ScreenCover.settled(); send() }
+                }.modifier(FeedbackCover())
+            }
+            .navigationDestination(item:$session.page) { AgentPageView(page:$0) }
             .alert("Clear this chat?",isPresented:$clearing) {
-                Button("Clear chat",role:.destructive) {
-                    session.clear(core:core)
-                    context = AssistantContext()
-                    prompt = ""
-                    applied = ""
-                    shortcuts = []
-                }
+                Button("Clear chat",role:.destructive) { session.clear(core:core) }
                 Button("Cancel",role:.cancel) {}
             } message: { Text("What you and this agent wrote is deleted from this device.") }
-            .alert("Delete the listed folders?",isPresented:$confirmDelete) {
-                Button("Apply and delete folders",role:.destructive) { apply() }
+            .alert("Undo earlier assistant changes?",isPresented:$confirmUndo) {
+                Button("Undo all",role:.destructive) { core.undoAllAssistant { session.problem = $0 ?? "Assistant changes undone." } }
                 Button("Cancel",role:.cancel) {}
-            } message: { Text("Chats stay in place.") }
-            .alert("Undo all assistant changes?",isPresented:$confirmUndo) {
-                Button("Undo all changes",role:.destructive) {
-                    core.undoAllAssistant { error in
-                        if let error { session.problem = error }
-                        else { shortcuts = []; applied = "Changes undone" }
-                    }
-                }
-                Button("Cancel",role:.cancel) {}
-            } message: { Text("Restores folders, drafts and settings. Later manual edits stay in place.") }
-            .onChange(of:session.epoch) { _,_ in
-                context = AssistantContext()
-                applied = ""
-                prompt = ""
-                shortcuts = []
-                settings = false
-                picking = false
-                choosing = false
-            }
-            .onChange(of:session.returned) { _,text in
-                guard let text else { return }
-                if prompt.isEmpty { prompt = text }
-                session.returned = nil
-            }
+            } message: { Text("This takes back what your agents changed before the last update of SZ Chat. Your own later changes stay.") }
             .alert("OpenRouter key",isPresented:$changesKey) {
                 SecureField("OpenRouter key",text:$nextKey)
                 Button("Cancel",role:.cancel) { nextKey = "" }
                 Button("Save") {
                     let kept = router.keep(nextKey.trimmingCharacters(in:.whitespacesAndNewlines))
                     nextKey = ""
-                    if kept { session.resetPlan() } else { session.problem = "Couldn’t save the key. Try again." }
+                    if kept { session.settled() } else { session.problem = "Couldn’t save the key. Try again." }
                 }.disabled(!Translation.valid(nextKey.trimmingCharacters(in:.whitespacesAndNewlines)))
             } message: { Text("The assistant, translations and pictures you generate use its credit.") }
             .onAppear {
+                session.shown = true
+                guard !opened else { return }
+                opened = true
                 if session.key.isEmpty { router.readKey() }
-                if writing && !session.key.isEmpty { focused = true }
+                if !selected.isEmpty {
+                    session.once.selected.formUnion(selected)
+                    session.once.titles = true
+                    session.once.excerpts = true
+                }
+                if writing && !session.key.isEmpty && !session.busy { focused = true }
             }
+            .onDisappear { session.shown = false }
+            .onChange(of:session.pause?.id) { _,next in if next != nil { focused = false } }
             .onChange(of:"\(session.active?.id ?? "") \(core.vault == nil)",initial:true) { _,_ in session.restore(core:core) }
             .onChange(of:core.folderAccount) { _,_ in dismiss() }
+            .task(id:core.pluginsRevision) { await session.loadOlder(core) }
     }
 
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing:7) {
-                    if session.turns.isEmpty {
-                        MessageBubble(item:["kind":"message", "direction":"in",
-                                            "text":"Ask a question or organize your chats. What you write here goes to OpenRouter and the company behind the model. Use the paperclip to share chats too."])
-                        if session.active == nil {
-                            Button(words:"Reload agents") { session.refresh(core:core) }
-                        } else if session.key.isEmpty {
-                            Button(words:"Set up OpenRouter") { settings = true }.buttonStyle(.borderedProminent)
-                        }
-                    }
+                    if session.turns.isEmpty { welcome }
                     ForEach(session.turns) { turn in
-                        MessageBubble(item:["kind":"message", "direction":turn.outgoing ? "out":"in",
-                                            "text":turn.text, "time_label":turn.time.formatted(date:.omitted,time:.shortened)])
+                        if let count = turn.pictures { SentPictures(pictures:session.sent[turn.id] ?? [],count:count) }
+                        if turn.pictures == nil || !turn.text.isEmpty {
+                            MessageBubble(item:["kind":"message", "direction":turn.outgoing ? "out":"in",
+                                                "text":turn.text, "time_label":turn.time.formatted(date:.omitted,time:.shortened)])
+                        }
+                        ForEach(session.lines.filter { $0.after == turn.id }) { line in DoneRow(line:line) { session.undo(line) } }
                     }
-                    if session.busy && !session.applying {
+                    if let pause = session.pause {
+                        PauseCard(pause:pause).id(pause.id).transition(.opacity.combined(with:.offset(y:8)))
+                    } else if session.busy {
                         HStack(spacing:8) {
                             ProgressView().controlSize(.small)
-                            Words("Thinking…")
-                            Button(words:"Stop") { session.dismiss() }
-                        }.font(.subheadline).padding(10).background(.regularMaterial,in:Capsule())
-                    }
-                    if let plan = session.plan {
-                        review(plan).transition(.opacity.combined(with:.offset(y:8)))
+                            Words("Working…")
+                        }.font(.subheadline).padding(10).background(.regularMaterial,in:Capsule()).frame(maxWidth:.infinity,alignment:.leading)
                     }
                     if let problem = session.problem { notice(problem) }
-                    if !applied.isEmpty || !shortcuts.isEmpty {
-                        VStack(alignment:.leading,spacing:10) {
-                            if !applied.isEmpty { Label(applied,systemImage:"checkmark.circle.fill").font(.headline) }
-                            ForEach(shortcuts) { item in
-                                if item.control == .newGroup {
-                                    Button(item.review) { newGroup = true }
-                                } else {
-                                    NavigationLink { destination(item) } label: {
-                                        Label(item.review, systemImage:"arrow.right.circle")
-                                    }
-                                }
-                            }
-                            if core.canUndoAssistant { Button(words:"Undo all assistant changes") { confirmUndo = true } }
-                        }.padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:16))
-                    }
                     Color.clear.frame(height:1).id("latest")
                 }.padding(10)
                     .animation(reduced ? nil : .easeOut(duration:0.2),value:scrollKey)
-            }.scrollDismissesKeyboard(.interactively)
+            }.scrollDismissesKeyboard(.interactively).defaultScrollAnchor(.bottom)
                 .onChange(of:scrollKey, initial:true) { previous, next in
-                    withAnimation(reduced || previous == next ? nil : .easeOut(duration:0.2)) {
-                        proxy.scrollTo(session.plan == nil ? "latest" : "review",anchor:session.plan == nil ? .bottom : .top)
-                    }
+                    withAnimation(reduced || previous == next ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("latest",anchor:.bottom) }
                 }
         }
     }
 
     private var scrollKey: String {
-        "\(session.turns.count).\(session.busy).\(session.plan?.id.uuidString ?? "").\(session.problem ?? "").\(applied)"
+        "\(session.turns.count).\(session.lines.count).\(session.busy).\(session.pause?.id.uuidString ?? "").\(session.once.coversChats || session.using.coversChats).\(session.problem ?? "")"
+    }
+
+    private var welcome: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Words("Tell me what to do in SZ Chat: sort chats into folders, find a message, sum up a chat, change a setting or prepare a draft. I ask you before I do anything that can’t be undone.")
+            if !told {
+                Words("What you write and the pictures you add here go to OpenRouter and the company that runs the model, together with this conversation, the names of your folders and the chats you let me read. We ask them not to keep it.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if session.active == nil { Button(words:"Reload agents") { session.refresh(core:core) } }
+            else {
+                if session.key.isEmpty { Button(words:"Set up OpenRouter") { settings = true }.buttonStyle(.borderedProminent) }
+                if reads.hasPrefix("Can’t") { Button(words:"Choose chats I can read") { picking = Picking(lasting:true) } }
+            }
+        }.fixedSize(horizontal:false,vertical:true).padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+            .frame(maxWidth:.infinity,alignment:.leading)
     }
 
     private func notice(_ error: String) -> some View {
@@ -190,118 +173,103 @@ struct AssistantChat: View {
             Text(error)
             if session.refusedKey { Button(words:"Enter another key") { changesKey = true } }
         }.font(.callout).padding(10).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14))
+            .frame(maxWidth:.infinity,alignment:.leading)
     }
 
-    private func review(_ plan: AssistantPlan) -> some View {
-        VStack(alignment:.leading,spacing:10) {
-            Label("Needs your input",systemImage:"checklist").shown().font(.headline)
-            ForEach(plan.review.indices,id:\.self) { index in
-                Text(verbatim:plan.review[index]).fixedSize(horizontal:false,vertical:true)
-            }
-            HStack {
-                Button(words:"Apply") {
-                    if plan.deletes { confirmDelete = true } else { apply() }
-                }.buttonStyle(.borderedProminent)
-                Button(words:"Dismiss") { session.dismiss() }.buttonStyle(.bordered)
-            }.disabled(core.editingFolders || session.busy)
-        }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
-            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).id("review")
-    }
-
-    private func apply() {
-        guard let plan = session.plan else { return }
-        session.apply(plan,core:core) { items in
-            shortcuts = items
-            applied = plan.actions.isEmpty && items.count == plan.instructions.count ? "Ready to open" : "Changes applied"
-        }
-    }
-
-    @ViewBuilder private func destination(_ action: AssistantInstruction) -> some View {
-        switch action.control {
-        case .settings: Profile()
-        case .profile: OwnProfile()
-        case .appearance: AppearancePane()
-        case .updates: AppUpdateSettings()
-        case .notifications: NotificationsSettings()
-        case .devices: LinkedDevices()
-        case .relay: RelaySettings()
-        case .folders: FolderManager()
-        case .addFriend: AddFriend()
-        case .chat,.call:
-            if let id = action.ids.first, core.choices.contains(where:{ $0.id == id }) { Chat(id:id) }
-            else { Words("This chat is unavailable.") }
-        case .search: AssistantSearch(query:action.value)
-        default: EmptyView()
-        }
-    }
+    private var reads: String { session.active.map { AgentRights.reading(core,$0) } ?? "" }
 
     private var composer: some View {
-        VStack(spacing:5) {
-            if let grant = session.active?.scope, grant.set {
-                Button { lasting = true; picking = true } label: {
-                    HStack(spacing:6) {
-                        Text("Can read: " + grant.summary).foregroundStyle(Color.secondary).lineLimit(1)
-                        Words("Change")
-                        Spacer(minLength:0)
-                    }
-                }.padding(.horizontal,6).font(.subheadline)
+        VStack(spacing:7) {
+            // What it can read, and for how long. A tap opens the page for exactly that.
+            if session.active != nil, !reads.hasPrefix("Can’t") || !session.using.coversChats && !session.once.coversChats {
+                row(reads) { picking = Picking(lasting:true) }
             }
-            if context.set {
-                HStack {
-                    Button { lasting = false; picking = true } label: {
-                        Label("With this message: " + context.summary,systemImage:"bubble.left.and.bubble.right").lineLimit(1)
-                    }
-                    Spacer()
-                    Button { context = AssistantContext() } label: { Image(systemName:"xmark.circle.fill").shown() }
-                        .accessibilityLabel("Clear attachments")
-                }.padding(.horizontal,6).font(.subheadline)
+            if session.using.coversChats {
+                let named = session.apart ? session.active.map { AgentRights(core,$0.id).summary(session.using,core) } : nil
+                row("This message only: " + (named ?? session.using.summary),nil)
+            } else if session.once.coversChats {
+                HStack(spacing:10) {
+                    row("Next message only: " + session.once.summary) { picking = Picking(lasting:false) }
+                    Button { session.once = AssistantContext() } label: { Image(systemName:"xmark.circle.fill").shown().foregroundStyle(Color.secondary) }
+                        .accessibilityLabel("Don’t let it read these").disabled(!idle)
+                }
+            }
+            if !session.pictures.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing:6) {
+                        ForEach(session.pictures) { picture in
+                            FieldPicture(image:picture.small) { looking = PreviewStart(first:picture.id) } remove: { session.remove(picture) }
+                        }
+                    }.padding(.horizontal,8)
+                }.scrollIndicators(.hidden).fixedSize(horizontal:false,vertical:true)
             }
             HStack(alignment:.bottom) {
-                Button { lasting = false; picking = true } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
-                    .accessibilityLabel("Choose chats").disabled(session.applying || session.active == nil || session.saving)
-                ChatMessageField(text:$prompt,focused:$focused)
-                Button(action:send) { Image(systemName:"arrow.up.circle.fill").shown().font(.largeTitle) }
-                    .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || session.busy || session.plan != nil)
-                    .accessibilityLabel("Send")
+                Button { picking = Picking(lasting:false) } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
+                    .accessibilityLabel("Let it read chats for your next message").disabled(!idle)
+                ChatMessageField(text:$session.draft,focused:$focused,paste:session.active == nil ? nil : { session.paste($0,core:core) })
+                if session.busy {
+                    Button { session.stop() } label: { Image(systemName:"stop.circle.fill").shown().font(.largeTitle) }.accessibilityLabel("Stop")
+                } else {
+                    Button(action:send) { Image(systemName:"arrow.up.circle.fill").shown().font(.largeTitle) }
+                        .disabled(!idle || empty)
+                        .accessibilityLabel("Send")
+                }
             }
         }.padding(8).background(.bar)
+    }
+
+    private var empty: Bool { session.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && session.pictures.isEmpty }
+
+    private func row(_ text: String, _ change: (() -> Void)?) -> some View {
+        Button { change?() } label: {
+            HStack(spacing:8) {
+                Text(text).foregroundStyle(Color.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength:0)
+                if change != nil { Words("Change") }
+            }.contentShape(Rectangle())
+        }.disabled(change == nil || !idle).padding(.horizontal,6).font(.subheadline)
     }
 
     private func send() {
         if session.key.isEmpty { router.readKey() }
         guard !session.key.isEmpty || !router.keyClosed else { session.problem = Translation.closed + " Try again."; return }
         guard !session.key.isEmpty else { focused = false; unsent = true; settings = true; return }
-        guard !prompt.contains(session.key), !session.model.contains(session.key) else {
-            session.problem = "Remove your API key from the message or model name."
+        let prompt = session.draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard idle, !empty else { return }
+        guard prompt.count <= 8000 else { session.problem = "Use up to 8,000 characters."; return }
+        guard !prompt.contains(session.key), !prompt.contains("sk-or-v1-"), !session.model.contains(session.key) else {
+            session.problem = "Your message contains an OpenRouter key. Remove it before you send."
             return
         }
-        let controls = AssistantControl.allCases.filter {
-            switch $0 {
-            case .relay: return core.supportsMesh
-            case .call: return core.supportsCalls
-            case .newGroup: return core.supportsGroups
-            default: return true
-            }
-        }
-        guard let profile = session.active, let book = core.folderBook else { core.refreshFolders(); session.refresh(core:core); return }
-        let choices = core.agentChoices
-        let ids = profile.scope.resolved(in:book,choices:choices).union(context.resolved(in:book,choices:choices))
-        guard ids.count <= 2000 else {
-            session.problem = "Over 2,000 chats. Choose fewer chats or folders."
-            return
-        }
-        guard let request = AssistantRequest(prompt:prompt,agent:profile,account:core.folderAccount,book:book,once:context,
-                                             choices:choices,history:session.turns,options:controls) else {
-            session.problem = "Check your chats, model and message length."
-            core.refreshFolders()
-            return
-        }
-        session.send(request,core:core)
-        if session.busy && !session.applying {
-            applied = ""
-            shortcuts = []
-            prompt = ""
-            context = AssistantContext()
+        guard core.folderBook != nil || !core.supportsFolders else { core.refreshFolders(); session.problem = "Your chats aren’t ready yet. Try again in a moment."; return }
+        if !session.pictures.isEmpty, RouterModels.known(session.model)?.sees == false { session.problem = AssistantPictures.blind; return }
+        told = true
+        session.ask(prompt,core:core)
+    }
+}
+
+/// The page the agent opened when it was done.
+private struct AgentPageView: View {
+    let page: AgentPage
+    @EnvironmentObject private var core: Friends
+    @Environment(\.dismiss) private var dismiss
+    @State private var made: String?
+
+    var body: some View {
+        switch page.name {
+        case "chat": if let chat = page.chat { Chat(id:chat) }
+        case "folders": FolderManager()
+        case "search": AssistantSearch(query:page.words)
+        case "appearance": AppearancePane()
+        case "devices": LinkedDevices()
+        case "notifications": NotificationsSettings()
+        case "mesh relay": RelaySettings()
+        case "translation": TranslationSettings()
+        case "updates": AppUpdateSettings()
+        case "add friends": AddFriend()
+        case "new group":
+            if let made { Chat(id:made) } else { NewGroup { made = $0 } }
+        default: Profile()
         }
     }
 }
@@ -332,7 +300,7 @@ struct AssistantSettings: View {
                     TextField("Model",text:$model).textInputAutocapitalization(.never).autocorrectionDisabled()
                     NavigationLink(words:"Choose a model") { ModelPicker(model:$model) }
                 } header: { Words("Model") } footer: {
-                    Words("What you write to the assistant, and the chats you share with it, go to OpenRouter and the company behind the model.")
+                    Words("What you write to the assistant, the pictures you add and the chats you let it read go to OpenRouter and the company that runs the model.")
                 }
                 RouterKey()
                 if let problem { Text(problem).foregroundStyle(.red) }

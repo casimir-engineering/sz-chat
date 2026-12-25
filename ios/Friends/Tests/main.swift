@@ -839,95 +839,13 @@ do {
     precondition(ChatFolder.title("  ") == nil && ChatFolder.title(String(repeating:"x",count:81)) == nil)
     precondition(FolderBook.edits(book.folders.first,name:"Office",ids:[localID]).map { $0.text("op") } == ["rename","set"])
     precondition(FolderBook.edits(nil,name:" Work ",ids:["direct",localID]).first?.text("name") == "Work")
-    let turns = (0..<15).map { AssistantTurn(outgoing:$0.isMultiple(of:2),text:"Text \($0)") }
-    func agent(scope: AssistantContext = AssistantContext()) -> AssistantProfile {
-        AssistantProfile(["id":"agent-1","version":3,"name":"Example","model":"openai/gpt-4.1-mini","grant":scope.grant])!
-    }
-    func frozen(_ ids: Set<String>, titles: Bool = false, excerpts: Bool = false, folders: Bool = false) -> AssistantRequest? {
-        AssistantRequest(prompt:"Organize",agent:agent(),account:"account",book:book,
-                         once:AssistantContext(selected:ids,titles:titles,excerpts:excerpts,folders:folders,history:true),
-                         choices:choices,history:turns,options:AssistantControl.allCases)
-    }
-    let durable = AssistantContext(selected:["direct"],excerpts:true)
-    let once = AssistantContext(selected:[localID],titles:true)
-    let mixedConsent = AssistantRequest(prompt:"Organize",agent:agent(scope:durable),account:"account",book:book,
-                                       once:once,choices:choices,history:turns,options:AssistantControl.allCases)!
-    let entries = mixedConsent.fields.rows("chats")
-    precondition(entries[0].text("title").isEmpty && entries[0].text("excerpt") == "Hidden preview")
-    precondition(entries[1].text("title") == "Night sky" && entries[1]["excerpt"] == nil)
-    precondition(mixedConsent.fields.rows("history").isEmpty && mixedConsent.fields.text("agent_id") == "agent-1")
-    precondition(mixedConsent.fields["agent_version"] as? Int == 3 && mixedConsent.fields["ticket"] == nil)
-    let all = AssistantContext(all:true,titles:true)
-    let scoped = AssistantRequest(prompt:"Organize",agent:agent(scope:all),account:"account",book:book,
-                                 once:AssistantContext(),choices:choices,history:turns,options:[])!
-    precondition(scoped.fields.rows("chats").count == 2)
     let scope = AssistantContext(folderIDs:["stable"])
-    precondition(scope.resolved(in:book,choices:choices) == ["direct",localID])
-    let deleted = FolderBook(["revision":4,"folders":[JSON](),"can_undo":false])!
-    precondition(scope.resolved(in:deleted,choices:choices).isEmpty)
-    precondition(AssistantPlan(["reply":"Hi","actions":[],"controls":[],"ticket":"other"],request:scoped,ticket:"expected") == nil)
-    precondition(AssistantPlan(["reply":"Hi","actions":[],"controls":[],"ticket":"expected"],request:scoped,ticket:"expected") != nil)
-    print("Per-agent field unions, retired folder, unapproved history and ticket mismatch checks passed")
-    let blank = frozen(["direct",localID])!
-    precondition(blank.fields.rows("chats").count == 2)
-    let frozenFields = try JSONSerialization.data(withJSONObject:blank.fields,options:.sortedKeys)
-    let localNames = blank.fields.rows("chats").compactMap { blank.titles[$0.text("id")] }
-    precondition(localNames == ["Ari","Night sky"])
-    let afterReveal = try JSONSerialization.data(withJSONObject:blank.fields,options:.sortedKeys)
-    precondition(frozenFields == afterReveal && !localNames.contains { frozenFields.range(of:Data($0.utf8)) != nil })
-    precondition(AssistantContext().accessDetails.isEmpty)
-    precondition(AssistantContext(folders:true).accessDetails == "All folder names and selected memberships")
-    precondition(scope.accessDetails.contains("1 folder, including future chats"))
-    precondition(all.accessDetails.contains("All eligible chats, including future chats"))
-    precondition(durable.accessDetails.contains("Anonymous labels · Latest previews"))
-    precondition(!durable.accessDetails.contains("Chat titles") && !all.accessDetails.contains("Latest previews"))
-    print("On-device name reveal and ongoing access scope checks passed")
-    precondition(blank.fields.rows("chats").allSatisfy { $0.text("title").isEmpty && $0["excerpt"] == nil })
-    precondition(!blank.fields.flag("share_folders") && blank.fields.rows("history").count == 12)
-    precondition(frozen(["unknown"]) == nil && frozen(["blocked"]) == nil)
-    precondition(!blank.current(account:"another",book:book,choices:choices))
-    precondition(!blank.current(account:"account",book:book,choices:Array(choices.dropFirst())))
-    precondition(frozen(["direct"],titles:true)!.fields.rows("chats").first?["excerpt"] == nil)
-    let grant = frozen(["direct"],excerpts:true)!.fields.rows("chats")
-    precondition(grant.count == 1 && grant.first?.text("excerpt") == "Hidden preview" && grant.first?.text("title") == "")
-    let remove: JSON = ["op":"remove","folder_id":"stable","chat_ids":[localID]]
-    precondition(blank.reviewFolder(remove) == nil)
-    precondition(frozen([localID],folders:true)!.reviewFolder(remove)?.contains("Night sky") == true)
-    precondition(blank.reviewFolder(["op":"setting","key":"hops","value":"3","before":4,"label":"Hops · 3"]) == "Hops · 3")
-    func command(_ key: String, _ ids: [String] = [], _ text: String = "") -> AssistantInstruction? {
-        AssistantInstruction(["id":key,"chat_ids":ids,"value":text],request:blank)
-    }
-    precondition(command("send_message",["direct"],"Unsafe") == nil && command("call",["direct"])?.opens == true)
-    precondition(command("archive",["excluded"]) == nil && command("theme",[],"unexpected") == nil)
-    precondition(command("settings",["direct"]) == nil && command("draft",["direct",localID],"Text") == nil)
-    precondition(AssistantPlan(["reply":"Hi","actions":[remove],"controls":[],"ticket":"test"],request:blank,ticket:"test") == nil)
-    precondition(AssistantPlan(["reply":"Hi","actions":[],"controls":[["id":"arbitrary"]],"ticket":"test"],request:blank,ticket:"test") == nil)
-    let suite = "sz.organizer.tests." + UUID().uuidString
-    let prefs = UserDefaults(suiteName:suite)!
-    defer { prefs.removePersistentDomain(forName:suite) }
-    var before = ChatState()
-    before.toggleArchive("direct")
-    before.update(Draft(body:"Manual draft"),in:localID)
-    var edited = before
-    edited.applyAssistant([command("pin",["direct"])!,command("draft",[localID],"Proposed")!,
-                           command("theme",[],"night")!,command("sounds",[],"off")!],defaults:prefs)
-    precondition(edited.pinned.contains("direct") && edited.drafts[localID]?.body == "Proposed")
-    precondition(prefs.string(forKey:"appearance") == "Night" && !prefs.bool(forKey:"messageSounds"))
-    let encoded = try JSONEncoder().encode(edited)
-    var loaded = try JSONDecoder().decode(ChatState.self,from:encoded)
-    loaded.applyAssistant([command("theme",[],"sunset")!],defaults:prefs)
-    loaded.undoAssistant(defaults:prefs)
-    precondition(loaded == before && prefs.string(forKey:"appearance") == "System" && prefs.bool(forKey:"messageSounds"))
-    edited.togglePin("direct")
-    edited.update(Draft(body:"Later manual edit"),in:localID)
-    prefs.set("Day",forKey:"appearance")
-    edited.undoAssistant(defaults:prefs)
-    precondition(edited.drafts[localID]?.body == "Later manual edit" && edited.archived.isEmpty)
-    precondition(prefs.string(forKey:"appearance") == "Day")
+    precondition(scope.includes("direct",book.folders) && !scope.includes("excluded",book.folders))
+    precondition(scope.summary == "the chats in 1 folder" && AssistantContext().summary == "none of your chats")
     let old = Data(#"{"archived":[],"drafts":{},"pinned":[]}"#.utf8)
     let priorVersion = try JSONDecoder().decode(ChatState.self,from:old)
     precondition(priorVersion.assistantUndo == nil)
-    print("Folder selection, consent, allowlisted controls, repeated undo and later manual edits passed")
+    print("Folder selection and access scope checks passed")
 
     let body: JSON = ["provider":["data_collection":"deny","require_parameters":true,"zdr":true],
                       "model":"fixture/model","stream":false,"response_format":["type":"json_schema"],

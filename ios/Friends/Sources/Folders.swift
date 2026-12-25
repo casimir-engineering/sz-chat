@@ -14,7 +14,7 @@ extension Friends {
         }
     }
 
-    func updateFolders(_ book: FolderBook, actions: [JSON] = [], proposal: AssistantPlan? = nil, undo: Bool = false,
+    func updateFolders(_ book: FolderBook, actions: [JSON] = [], undo: Bool = false,
                        done: @escaping (String?) -> Void) {
         let account = folderAccount
         guard !editingFolders, !account.isEmpty, self.folderBook == book, ready, supportsFolders else {
@@ -23,16 +23,8 @@ extension Friends {
         }
         var fields: JSON = ["revision":book.revision]
         if !undo {
-            fields["agent"] = proposal != nil
-            fields["actions"] = proposal?.actions ?? actions
-            if let proposal {
-                guard assistant.active == proposal.request.agent, proposal.request.book == book else {
-                    done("The agent changed. Review again.")
-                    return
-                }
-                fields.merge(proposal.request.agent.reference) { _,new in new }
-                fields["ticket"] = proposal.ticket
-            }
+            fields["agent"] = false
+            fields["actions"] = actions
         }
         editingFolders = true
         call(undo ? "chat_folders_undo" : "chat_folders_apply", fields, showResultMessage:false,
@@ -65,7 +57,6 @@ extension Friends {
             self.edit { $0.undoAssistant() }
             if ringing { PushWake.shared.sync() }
             self.flush()
-            self.assistant.resetPlan()
             done(nil)
         }
         if book.canUndo { updateFolders(book, undo:true, done:finish) }
@@ -172,7 +163,7 @@ struct FolderRow: View {
         let newest = Self.newest(chats)
         let unread = Self.unread(chats.filter { !$0.flag("muted") })
         return ChatLine(time:newest?.text("time_label") ?? "",pinned:pinned) {
-            RowPicture(open:info) { FolderIcon(folder:folder,size:60) }
+            RowPicture(open:info) { FolderIcon(folder:folder,size:60,marked:true) }
         } title: {
             FolderTitle(folder.name).font(.callout.weight(.semibold)).lineLimit(1)
         } message: {
@@ -296,6 +287,8 @@ struct ChatSelectionRows: View {
     let choices: [ChatChoice]
     @Binding var selected: Set<String>
     var note: String?
+    /// Ticked for good, and named as such.
+    var allowed = Set<String>()
     @EnvironmentObject private var core: Friends
     @State private var query = ""
     var body: some View {
@@ -303,7 +296,7 @@ struct ChatSelectionRows: View {
         Section {
             PickSearch(query:$query,count:choices.count,prompt:"Search chats")
             if !matches.isEmpty {
-                let ids = Set(matches.map(\.id))
+                let ids = Set(matches.map(\.id)).subtracting(allowed)
                 let all = ids.isSubset(of:selected)
                 Button(all ? "Deselect shown" : "Select all shown") {
                     if all { selected.subtract(ids) } else { selected.formUnion(ids) }
@@ -314,15 +307,17 @@ struct ChatSelectionRows: View {
                     if !selected.insert(chat.id).inserted { selected.remove(chat.id) }
                 } label: {
                     HStack(spacing:12) {
-                        let active = selected.contains(chat.id)
+                        let before = allowed.contains(chat.id), active = before || selected.contains(chat.id)
                         Image(systemName:active ? "checkmark.circle.fill" : "circle").shown()
-                            .font(.title2).foregroundStyle(active ? Color.accentColor : .secondary)
+                            .font(.title2).foregroundStyle(active && !before ? Color.accentColor : .secondary)
                         Avatar(row:chat.row)
-                        Text(verbatim:chat.title).foregroundStyle(Color.primary).lineLimit(2)
-                            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(name:chat.title).foregroundStyle(Color.primary).lineLimit(2)
+                            if before { Words("Already allowed").font(.footnote).foregroundStyle(Color.secondary) }
+                        }.alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                         Spacer()
                     }.contentShape(Rectangle())
-                }.accessibilityAddTraits(selected.contains(chat.id) ? .isSelected : [])
+                }.disabled(allowed.contains(chat.id)).accessibilityAddTraits(allowed.contains(chat.id) || selected.contains(chat.id) ? .isSelected : [])
             }
             if matches.isEmpty && !query.isEmpty { NothingFound() }
         } header: { Text("Chats · \(selected.filter(core.shows).count) selected") }

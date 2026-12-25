@@ -35,18 +35,19 @@ enum AssistantNetwork {
         }
     }
 
-    static func request(body: JSON, key: String) throws -> URLRequest {
+    /// `task`: a step of a longer one with tools. Else the answer has a given form.
+    static func request(body: JSON, key: String, task: Bool = false) throws -> URLRequest {
         guard (1...512).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw Failure.invalidKey
         }
         let provider = body.object("provider")
         guard provider.text("data_collection") == "deny", provider.flag("zdr"), provider.flag("require_parameters"),
-              body.object("response_format").text("type") == "json_schema", body["stream"] as? Bool == false,
+              task ? !body.rows("tools").isEmpty : body.object("response_format").text("type") == "json_schema", body["stream"] as? Bool == false,
               !body.rows("messages").isEmpty, !body.text("model").isEmpty,
               let encoded = try? JSONSerialization.data(withJSONObject:body,options:.withoutEscapingSlashes),
-              encoded.count <= 262144 else { throw Failure.refused }
+              encoded.count <= (task ? 24_000_000 : 262_144) else { throw Failure.refused }
         var request = URLRequest(url:URL(string:"https://openrouter.ai/api/v1/chat/completions")!,
-                                 cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:60)
+                                 cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:task ? 180 : 60)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField:"Content-Type")
         request.setValue("Bearer " + key, forHTTPHeaderField:"Authorization")
@@ -67,10 +68,17 @@ enum AssistantNetwork {
         try parse(try await fetch(try request(body:body,key:key)))
     }
 
-    /// The models that can answer the assistant's requests: private ones that keep to a given form.
+    /// The whole answer to one step of a task.
+    static func step(_ body: JSON, key: String) async throws -> JSON {
+        let data = try await fetch(try request(body:body,key:key,task:true),seconds:240)
+        guard let envelope = try? JSONSerialization.jsonObject(with:data) as? JSON else { throw Failure.invalidReply }
+        return envelope
+    }
+
+    /// The models that can answer the assistant's requests: private ones that use tools and keep to a given form.
     static func models() async throws -> Data {
         var request = URLRequest(url:URL(string:"https://openrouter.ai/api/v1/models?output_modalities=text"
-            + "&supported_parameters=structured_outputs&endpoints=/api/v1/chat/completions&zdr=true")!,
+            + "&supported_parameters=structured_outputs,tools&endpoints=/api/v1/chat/completions&zdr=true")!,
             cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20)
         request.httpShouldHandleCookies = false
         return try await fetch(request)
@@ -83,8 +91,8 @@ enum AssistantNetwork {
         return try await fetch(request)
     }
 
-    private static func fetch(_ request: URLRequest) async throws -> Data {
-        let (http,data) = try await answer(request,largest:1048576,seconds:90)
+    private static func fetch(_ request: URLRequest, seconds: TimeInterval = 90) async throws -> Data {
+        let (http,data) = try await answer(request,largest:1048576,seconds:seconds)
         switch http.statusCode {
         case 401: throw Failure.invalidKey
         case 402: throw Failure.credit

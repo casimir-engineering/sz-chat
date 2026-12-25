@@ -84,7 +84,7 @@ struct ForwardSheet: View {
                         Button { target = row } label: {
                             HStack {
                                 Avatar(row: row)
-                                Text(verbatim: row.text("title")).foregroundStyle(Color.primary)
+                                Text(name:row.text("title")).foregroundStyle(Color.primary)
                                 Spacer()
                                 RouteBadge(row.object("route"))
                             }

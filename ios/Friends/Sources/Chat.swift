@@ -129,7 +129,7 @@ struct Chat: View {
     private func page(_ data: JSON, _ features: ChatFeatures) -> some View {
         let header = data.object("header")
         return messageHistory(data, features)
-        .overlay { if ChannelChat.isRef(id) { emptyChannel(data) } }
+        .overlay { if LinkedChat.outside(id) { emptyChat(data) } }
         .background(Wallpaper(chat: true).ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing:0) {
@@ -513,10 +513,18 @@ struct Chat: View {
         } else { bubble }
     }
 
-    @ViewBuilder private func emptyChannel(_ data: JSON) -> some View {
+    @ViewBuilder private func emptyChat(_ data: JSON) -> some View {
         if data.rows("items").isEmpty && data["items"] != nil {
             if data.object("channel").flag("loading") || data.flag("has_earlier") { ProgressView() }
             else if onlyOpen { ContentUnavailableView("Everything is done",systemImage:"checkmark.circle").shown() }
+            else if LinkedChat.isRef(id) {
+                let name = data.object("app").text("name")
+                ContentUnavailableView {
+                    Label("No messages here yet",systemImage:"bubble.left").shown()
+                } description: {
+                    Text(verbatim:"New messages appear here. Older ones may not be here yet" + (name.isEmpty ? "." : ": look for them in \(name).")).shown()
+                }
+            }
             else { ContentUnavailableView("No messages yet",systemImage:"bubble.left").shown() }
         }
     }
@@ -619,6 +627,8 @@ struct Chat: View {
                 keeper.seen = nil
                 keeper.top = nil
             }
+            // The preview of the chat was shown until now.
+            .onChange(of:core.reaches(id)) { _,now in if now { DispatchQueue.main.async { keeper.tell() } } }
             // Tapping the field goes to the end from there.
             .onChange(of:highlight,initial:true) { _,sought in if !sought.isEmpty { followingLatest = false } }
             .onChange(of:items.last?.text("item_id")) { _,last in if nearEnd, placed, let last { lastSeen = last } }
@@ -657,7 +667,7 @@ struct Chat: View {
     /// Asked for while the person is still well below the oldest message, so that it is there in time.
     private func loadEarlier() {
         let data = core.visibleChat(id)
-        guard placed, !earlierFailed, data.flag("has_earlier"), let oldest = data.rows("items").first(where:{ $0.text("kind") != "day" })?.text("item_id"), oldest != askedBefore else { return }
+        guard placed, !earlierFailed, core.reaches(id), data.flag("has_earlier"), let oldest = data.rows("items").first(where:{ $0.text("kind") != "day" })?.text("item_id"), oldest != askedBefore else { return }
         askedBefore = oldest
         core.earlier { earlierFailed = true; askedBefore = nil }
         Task {
@@ -676,7 +686,7 @@ struct Chat: View {
             if !header.text("title").isEmpty { Avatar(row:row,size:34) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(verbatim: header.text("title")).font(.headline).lineLimit(1)
+                    Text(name:header.text("title")).font(.headline).lineLimit(1)
                     if data.flag("muted") {
                         Image(systemName:"bell.slash.fill").shown().font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted")
                     }

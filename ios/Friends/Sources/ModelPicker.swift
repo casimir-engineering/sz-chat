@@ -8,6 +8,8 @@ struct RouterModel: Identifiable, Equatable {
     var created = 0
     /// How much it reads at once, in tokens.
     var context: Int?
+    /// It can look at pictures.
+    var sees = false
     private var month: String {
         created == 0 ? "" : Date(timeIntervalSince1970:TimeInterval(created))
             .formatted(.dateTime.month(.abbreviated).year().locale(Locale(identifier:"en")))
@@ -40,7 +42,8 @@ struct RouterModel: Identifiable, Equatable {
             let parts = split(row.text("name"))
             return RouterModel(id:id,name:parts.name,maker:parts.maker.isEmpty ? makers[family(id)] ?? "" : parts.maker,
                                price:price(row),created:(row["created"] as? NSNumber)?.intValue ?? 0,
-                               context:(row["context_length"] as? NSNumber)?.intValue)
+                               context:(row["context_length"] as? NSNumber)?.intValue,
+                               sees:(row.object("architecture")["input_modalities"] as? [String] ?? []).contains("image"))
         }.sorted {
             if $0.created != $1.created { return $0.created > $1.created }
             let order = $0.maker.localizedStandardCompare($1.maker)
@@ -87,6 +90,22 @@ struct RouterModel: Identifiable, Equatable {
     var typed: Bool { true }
 
     func fetch() async throws -> [RouterModel] { RouterModel.read(try await AssistantNetwork.models()) ?? [] }
+
+    /// Whether a model can look at pictures. Nil if that isn't known, as the list can't be loaded or doesn't have it.
+    func sees(_ id: String) async -> Bool? {
+        if models == nil {
+            await withTaskGroup(of:Void.self) { group in
+                group.addTask {
+                    await self.load()
+                    while await self.loading, !Task.isCancelled { try? await Task.sleep(for:.milliseconds(100)) }
+                }
+                group.addTask { try? await Task.sleep(for:.seconds(6)) }
+                await group.next()
+                group.cancelAll()
+            }
+        }
+        return Self.known(id)?.sees
+    }
 
     func load() async {
         guard models == nil, !loading else { return }

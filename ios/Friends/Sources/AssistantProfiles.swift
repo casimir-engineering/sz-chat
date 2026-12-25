@@ -10,45 +10,27 @@ struct AssistantContext: Equatable {
     var excerpts = false
     var folders = false
 
-    var set: Bool {
-        !selected.isEmpty || !folderIDs.isEmpty || all || folders
-    }
+    var coversChats: Bool { all || !selected.isEmpty || !folderIDs.isEmpty }
+
     var summary: String {
-        var parts: [String] = []
-        if all { parts.append("All chats") }
-        else {
-            if !selected.isEmpty { parts.append(selected.count == 1 ? "1 chat" : "\(selected.count) chats") }
-            if !folderIDs.isEmpty { parts.append(folderIDs.count == 1 ? "1 folder" : "\(folderIDs.count) folders") }
-        }
-        if folders { parts.append("Folder names") }
-        return parts.joined(separator:" · ")
+        if all { return "all chats" }
+        var parts = [String]()
+        if !selected.isEmpty { parts.append(selected.count == 1 ? "1 chat" : "\(selected.count) chats") }
+        if !folderIDs.isEmpty { parts.append(folderIDs.count == 1 ? "the chats in 1 folder" : "the chats in \(folderIDs.count) folders") }
+        return parts.isEmpty ? "none of your chats" : parts.joined(separator:" and ")
     }
 
-    var accessDetails: String {
-        var scope: [String] = []
-        var shared: [String] = []
-        if all {
-            scope.append("All chats, later ones too")
-        } else {
-            if !selected.isEmpty { scope.append(selected.count == 1 ? "1 chat" : "\(selected.count) chats") }
-            if !folderIDs.isEmpty {
-                scope.append((folderIDs.count == 1 ? "1 folder" : "\(folderIDs.count) folders") + ", with chats you add later")
-            }
-        }
-        if !scope.isEmpty {
-            shared.append(titles ? "Chat titles" : "Anonymous labels")
-            if excerpts { shared.append("Latest previews") }
-        }
-        if folders { shared.append("All folder names and selected memberships") }
-        return [scope.joined(separator:" and "), shared.joined(separator:" · ")].filter { !$0.isEmpty }.joined(separator:"\n")
+    /// What is left of this access for one message next to the lasting one.
+    func beyond(_ lasting: AssistantContext) -> AssistantContext {
+        guard !lasting.all, lasting.coversChats else { return AssistantContext() }
+        var left = self
+        left.selected.subtract(lasting.selected)
+        left.folderIDs.subtract(lasting.folderIDs)
+        return left.coversChats ? left : AssistantContext()
     }
 
-    func resolved(in book: FolderBook, choices: [ChatChoice]) -> Set<String> {
-        let available = Set(choices.map(\.id))
-        if all { return available }
-        var result = selected
-        for folder in book.folders where folderIDs.contains(folder.id) { result.formUnion(folder.ids) }
-        return result.intersection(available)
+    func includes(_ chat: String, _ folders: [ChatFolder]) -> Bool {
+        all || selected.contains(chat) || folders.contains { folderIDs.contains($0.id) && $0.ids.contains(chat) }
     }
 }
 
@@ -85,10 +67,4 @@ struct AssistantProfile: Equatable, Identifiable {
     }
 
     var reference: JSON { ["agent_id":id, "agent_version":version] }
-}
-
-extension ChatChoice {
-    var canShare: Bool {
-        isGroup ? row.text("group_state") == "active" : ChatState.canForward(row,from:"")
-    }
 }

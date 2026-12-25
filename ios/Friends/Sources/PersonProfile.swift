@@ -34,7 +34,7 @@ struct PersonProfile: View {
             Section {
                 VStack(spacing:10) {
                     PersonPicture(avatar:avatar,name:name)
-                    Text(verbatim:name).font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(name:name).font(.title2.bold()).multilineTextAlignment(.center)
                     if !here.isEmpty && here != name {
                         Text("In this group: \(here)").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }

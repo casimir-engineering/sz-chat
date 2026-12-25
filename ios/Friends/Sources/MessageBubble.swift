@@ -411,7 +411,7 @@ struct SenderName: View {
     let name: String
     let open: (() -> Void)?
     var body: some View {
-        let text = Text(verbatim:name).font(.subheadline.bold()).foregroundStyle(.tint).lineLimit(1)
+        let text = Text(name:name).font(.subheadline.bold()).foregroundStyle(.tint).lineLimit(1)
         if let open { Button(action:open) { text.contentShape(Rectangle()) }.buttonStyle(.plain).keepsTaps().accessibilityHint("Opens the profile") } else { text }
     }
 }

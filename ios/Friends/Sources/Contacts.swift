@@ -136,7 +136,7 @@ struct Contacts: View {
             HStack(spacing:11) {
                 Avatar(row:row,size:46)
                 VStack(alignment:.leading,spacing:2) {
-                    Text(verbatim:row.text("title")).fontWeight(.medium).lineLimit(1)
+                    Text(name:row.text("title")).fontWeight(.medium).lineLimit(1)
                     Text(verbatim:row.text("subtitle")).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength:0)
@@ -281,7 +281,7 @@ struct Contacts: View {
         return Button { go(ChatDestination(conversation:one.id,info:true)) } label: {
             HStack(spacing:11) {
                 Avatar(row:["avatar":avatar,"app":app.map { ["name":$0.name,"icon":$0.icon] } ?? [:]],marked:marked,size:46)
-                Text(verbatim:one.name).fontWeight(.medium).lineLimit(1)
+                Text(name:one.name).fontWeight(.medium).lineLimit(1)
                 Spacer(minLength:0)
             }.contentShape(Rectangle())
         }

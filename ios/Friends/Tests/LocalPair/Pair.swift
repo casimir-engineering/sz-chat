@@ -89,7 +89,7 @@ import UserNotifications
                             "client_token":UUID().uuidString])
     case "appLink", "appUnlink":
       guard let app = core.apps.first(where:{ $0.source == "pair." + value }),
-            app.linked == (op == "appUnlink"), !core.agentChoices.contains(where:{ $0.id == app.peer })
+            app.linked == (op == "appUnlink"), !core.assistant.chats(core).contains(where:{ $0.id == app.peer })
       else { done(["error":"unexpected app grant"]); return }
       core.syncApps(app)
       done()

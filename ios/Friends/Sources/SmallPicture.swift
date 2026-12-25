@@ -40,6 +40,9 @@ enum SmallPicture {
         return nil
     }
 
+    /// The same for a model that looks at it, large enough to read a screenshot.
+    static func readable(_ file: URL) -> Data? { photo(file,2048).map { jpeg($0,2048) } }
+
     /// Large enough to read what is in it. Slow, so not for the main queue.
     static func whole(_ file: URL) -> UIImage? { photo(file,2400).map { UIImage(cgImage:$0) } }
 

@@ -177,9 +177,11 @@ for token in ("URLSessionConfiguration.ephemeral", "config.urlCache = nil", "con
               '"https://openrouter.ai/api/v1/chat/completions"', 'first.text("finish_reason") == "stop"'):
     assert token in network, token
 session = Path("Sources/AssistantSession.swift").read_text()
-assert "assistant_prepare" in session and "assistant_plan" in session
-assert "send_message" not in session and "send_group_message" not in session
-assert 'call("assistant_prepare", request.fields, showResultMessage:false' in session
+agent = "".join(Path("Sources", name).read_text() for name in ("AgentHands.swift", "AgentTask.swift", "AgentRights.swift")) + session
+assert "send_message" not in agent and "send_group_message" not in agent
+task = Path("Sources/AgentTask.swift").read_text()
+assert '"data_collection":"deny","zdr":true' in task
+assert "completeFileProtection" in Path("Sources/AgentRights.swift").read_text()
 assert "UserDefaults" not in session and "AppStorage" not in session
 assert "SecureField(" in Path("Sources/Translation.swift").read_text()
 print("Privacy regression checks passed")

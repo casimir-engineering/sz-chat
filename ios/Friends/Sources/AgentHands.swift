@@ -1,0 +1,680 @@
+import Foundation
+
+extension Friends {
+    /// The library said no. Its words can hold names, so only the code is kept.
+    struct Refusal: Error { let code: String }
+
+    @MainActor func ask(_ op: String, _ fields: JSON = [:]) async throws -> JSON {
+        try await withCheckedThrowingContinuation { next in
+            var open = true
+            func end(_ result: Result<JSON,Error>) {
+                guard open else { return }
+                open = false
+                next.resume(with:result)
+            }
+            call(op,fields,showResultMessage:false,failure:{ end(.failure(Refusal(code:$0.text("code").nonempty ?? "failed"))) }) { end(.success($0)) }
+            DispatchQueue.main.asyncAfter(deadline:.now() + 30) { end(.failure(Refusal(code:"timeout"))) }
+        }
+    }
+
+    /// The chat whose content a snapshot is.
+    static func previewed(_ frame: JSON) -> String? {
+        switch frame.text("view") {
+        case "conversation_preview": frame.object("data").text("conversation_id").nonempty
+        case "group_conversation": GroupChat.snapshot(frame.object("data"))?.text("conversation_id")
+        default: nil
+        }
+    }
+
+    /// The newest part of a chat as it is now. This changes nothing in the account, not even what is unread.
+    @MainActor func glance(_ chat: String) async throws -> JSON {
+        // On screen now, so it is here.
+        if selected == chat && self.chat.text("conversation_id") == chat { return self.chat }
+        let group = GroupChat.rawID(chat)
+        let fields: JSON = group.map { ["view":"group_conversation","params":["group_id":$0]] } ?? ["view":"conversation_preview","params":["conversation_id":chat]]
+        glances[chat] = []
+        do {
+            return try await subscribed(fields,chat)
+        } catch {
+            // What came meanwhile was for the page that the person opened.
+            (glances.removeValue(forKey:chat) ?? []).forEach(receive)
+            throw error
+        }
+    }
+
+    @MainActor private func subscribed(_ fields: JSON, _ chat: String) async throws -> JSON {
+        try await withCheckedThrowingContinuation { next in
+            var open = true
+            func end(_ result: Result<JSON,Error>) {
+                guard open else { return }
+                open = false
+                next.resume(with:result)
+            }
+            call("subscribe",fields,showResultMessage:false,failure:{ end(.failure(Refusal(code:$0.text("code").nonempty ?? "failed"))) }) { [weak self] result in
+                guard let self else { return }
+                let subscription = result.text("subscription")
+                let came = glances.removeValue(forKey:chat) ?? []
+                if !subscription.isEmpty {
+                    glanced.insert(subscription)
+                    call("unsubscribe",["subscription":subscription],showResultMessage:false,failure:{ _ in }) { _ in }
+                }
+                came.filter { $0.text("subscription") != subscription }.forEach(receive)
+                guard let own = came.last(where:{ $0.text("subscription") == subscription }) else { end(.failure(Refusal(code:"failed"))); return }
+                let data = own.object("data")
+                end(.success(GroupChat.rawID(chat) == nil ? data : GroupChat.snapshot(data) ?? [:]))
+            }
+            DispatchQueue.main.asyncAfter(deadline:.now() + 15) { end(.failure(Refusal(code:"timeout"))) }
+        }
+    }
+}
+
+/// Does each tool of the table, in the same way as the app's own buttons.
+@MainActor final class AgentHands {
+    private let core: Friends
+    private let session: AssistantSession
+    private let box: ToolBox
+    private let refs: ChatRefs
+    /// What the person asked for.
+    private let words: String
+    /// What may be read until this task is done.
+    private var once: AssistantContext
+    /// `once` is all chats but those of linked apps.
+    private var without = false
+    private var rights: AgentRights
+    /// Every chat, newest first as in the list.
+    private var order = [String]()
+    private var chats = [String: JSON]()
+
+    init(_ core: Friends, _ session: AssistantSession, _ box: ToolBox, _ refs: ChatRefs, words: String, once: AssistantContext, agent: String) {
+        self.core = core
+        self.session = session
+        self.box = box
+        self.refs = refs
+        self.words = words
+        self.once = once
+        rights = AgentRights(core,agent)
+        refresh()
+    }
+
+    func refresh() {
+        let now = session.chats(core)
+        order = now.map(\.id)
+        chats = Dictionary(now.map { ($0.id,$0.row) }) { first,_ in first }
+    }
+
+    private var scope: AssistantContext { session.active?.scope ?? AssistantContext() }
+    private var folders: [ChatFolder] { core.folderBook?.folders ?? [] }
+
+    func situation() -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier:"en_US_POSIX")
+        format.dateFormat = "EEEE, yyyy-MM-dd HH:mm"
+        let attached = order.filter { covers(once,$0) }
+        let language = Locale(identifier:"en").localizedString(forLanguageCode:Locale.preferredLanguages.first ?? "en") ?? "English"
+        return "It is \(format.string(from:Date())), time zone \(TimeZone.current.identifier). The phone’s language is \(language)."
+            + (attached.isEmpty || once.all ? "" : " The person attached these chats to this request, and you may read them: " + attached.prefix(200).map(refs.chat).joined(separator:", ") + ".")
+            + (apart ? " You may read all chats except those with a tab." : own ? " You may read all chats." : "")
+    }
+
+    // What may be read
+
+    private func covers(_ access: AssistantContext, _ chat: String) -> Bool {
+        access.titles && access.excerpts && chats[chat] != nil && access.includes(chat,folders)
+    }
+    /// Whether the lasting access was given with this chat in mind.
+    private func meant(_ chat: String) -> Bool { !LinkedChat.isRef(chat) || rights.kept.linked == .yes || rights.kept.chats.contains(chat) }
+    var all: Bool { scope.all }
+    var hasLinked: Bool { chats.keys.contains(where:LinkedChat.isRef) }
+    private var everything: Bool { once.all && once.titles && once.excerpts }
+    /// All chats but those of linked apps.
+    private var own: Bool { everything || rights.kept.reads && scope.all && scope.titles && scope.excerpts }
+
+    /// Nil: all chats.
+    func reads(_ chat: String?) -> Bool {
+        guard let chat else { return everything || own && (rights.kept.linked != .unasked || !hasLinked) }
+        return covers(once,chat) && !(without && LinkedChat.isRef(chat) && !once.selected.contains(chat)) || always(chat)
+    }
+    /// Also after this task.
+    private func always(_ chat: String) -> Bool { rights.kept.reads && meant(chat) && covers(rights.whole(scope),chat) }
+    private func named(_ chat: String) -> Bool {
+        reads(chat) || scope.titles && meant(chat) && chats[chat] != nil && scope.includes(chat,folders)
+    }
+
+    /// This call needs chats of linked apps that an access from before would cover now, and the person wasn't asked about them yet.
+    func unasked(_ tool: String, _ given: Given) throws -> Bool {
+        guard rights.kept.reads, rights.kept.linked == .unasked else { return false }
+        func open(_ chat: String) -> Bool { LinkedChat.isRef(chat) && !reads(chat) && covers(scope,chat) }
+        switch tool {
+        // Words of the person are looked for everywhere anyway.
+        case "find_chats": return try !said(given["words"] as? String) && matching(given).contains(where:open)
+        case "read_last": return try list(given,"chats").contains(where:open)
+        case "read_chat": return try open(chat(given))
+        case "search_messages","ask_access":
+            guard let one = given["chat"] as? String else { return chats.keys.contains(where:open) }
+            return try open(refs.id(one))
+        default: return false
+        }
+    }
+    /// All chats may be read but those of linked apps.
+    var apart: Bool { hasLinked && rights.kept.linked != .yes && (everything ? without : own) }
+    func include(_ linked: Bool) { rights.change { $0.linked = linked ? .yes : .no } }
+
+    /// Nil: all chats. `lasting`: also after this task. `linked`: all chats also means those of linked apps.
+    func allow(_ chat: String?, lasting: Bool, linked: Bool = true) async {
+        if !lasting {
+            if let chat { once.selected.insert(chat); session.using.selected.insert(chat) }
+            else { once.all = true; session.using.all = true; without = !linked; session.apart = without }
+            once.titles = true
+            once.excerpts = true
+            return
+        }
+        guard let agent = session.active else { return }
+        var next = AssistantContext(all:chat == nil,titles:true,excerpts:true)
+        if let chat {
+            // An earlier choice covered names only, or the start of the newest message. It doesn't grow by itself.
+            if rights.kept.reads { next = rights.whole(scope) }
+            next.selected.insert(chat)
+            next.titles = true
+            next.excerpts = true
+        }
+        let problem = await session.allow(agent,next,wider:chat == nil && linked,core:core)
+        rights = AgentRights(core,agent.id)
+        if problem == nil && chat == nil && !linked { rights.change { $0.linked = .no } }
+    }
+
+    /// Chats that the agent could read for good once they are in the folder, and can't now.
+    private func opened(_ folder: ChatFolder, _ add: [String]) -> [String] {
+        guard rights.kept.reads, !all, scope.folderIDs.contains(folder.id), scope.excerpts else { return [] }
+        return add.filter { !always($0) && (!LinkedChat.isRef($0) || rights.kept.linked == .yes) }
+    }
+
+    /// The chats that a call can only be done with access to. Nil: all.
+    func needs(_ tool: String, _ given: Given) throws -> [String?] {
+        switch tool {
+        case "read_chat": return try [chat(given)]
+        case "read_last":
+            // Those the person left out are left out here too. Only a single one is asked for.
+            let asked = try list(given,"chats")
+            let missing = asked.filter { !reads($0) && (asked.count == 1 || !LinkedChat.isRef($0) || rights.kept.linked != .no) }
+            return missing.count > 1 ? [nil] : missing
+        case "search_messages":
+            if given["chat"] != nil { return try [chat(given)] }
+            return chats.keys.contains(where:reads) ? [] : [nil]
+        default: return []
+        }
+    }
+
+    // Looking things up
+
+    func title(_ chat: String) -> String { chats[chat]?.text("title").nonempty ?? "Unnamed chat" }
+    private func quoted(_ chat: String) -> String { "“\(title(chat))”" }
+    private func several(_ chats: [String]) -> String { chats.count == 1 ? quoted(chats[0]) : "\(chats.count) chats" }
+    private func row(_ chat: String) throws -> JSON {
+        guard let row = chats[chat] else { throw ToolFailure("This chat isn’t there any more.") }
+        return row
+    }
+    private func chat(_ given: Given) throws -> String {
+        let id = try refs.id(given["chat"] as? String ?? "")
+        _ = try row(id)
+        return id
+    }
+    private func list(_ given: Given, _ name: String) throws -> [String] { try held(given[name] as? [String] ?? []) }
+    private func held(_ names: [String]) throws -> [String] {
+        var seen = Set<String>()
+        return try names.map { name in
+            let id = try refs.id(name)
+            _ = try row(id)
+            return id
+        }.filter { seen.insert($0).inserted }
+    }
+    private func isGroup(_ chat: String) -> Bool { GroupChat.rawID(chat) != nil }
+    /// Also groups of linked apps, which are chats like any other everywhere else.
+    private func together(_ chat: String) -> Bool { isGroup(chat) || LinkedChat.isRef(chat) && chats[chat]?.flag("group") == true }
+
+    /// The folder the person means, also where they wrote its name a little differently.
+    private func folder(_ name: String) throws -> ChatFolder {
+        func letters(_ text: String) -> String { String(PickMatch.fold(text).filter { $0.isLetter || $0.isNumber }) }
+        var wanted = PickMatch.fold(name.trimmingCharacters(in:CharacterSet(charactersIn:" “”\"")))
+        if wanted.hasPrefix("the ") { wanted = String(wanted.dropFirst(4)) }
+        if wanted.hasSuffix(" folder") { wanted = String(wanted.dropLast(7)) }
+        let core = letters(wanted)
+        let ways: [(ChatFolder) -> Bool] = [
+            { $0.name == name }, { !core.isEmpty && letters($0.name) == core }, { !wanted.isEmpty && PickMatch.matches(wanted,$0.name) },
+            { letters($0.name).count > 2 && core.contains(letters($0.name)) }, { Self.nearly(letters($0.name),core) },
+        ]
+        let hits = ways.lazy.map { self.folders.filter($0) }.first { !$0.isEmpty } ?? []
+        if hits.count == 1 { return hits[0] }
+        if hits.count > 1 { throw ToolFailure("Several folders fit: \(hits.map(\.name).joined(separator:", ")). Ask the person which one they mean, unless their words say it.") }
+        if folders.isEmpty { throw ToolFailure("There are no folders yet. folder_create makes one.") }
+        throw ToolFailure("There is no folder \(name). There are: \(folders.map(\.name).joined(separator:", ")). If one of them is clearly meant, use it, else ask the person.")
+    }
+
+    /// One letter in five may be wrong, missing or too many.
+    private static func nearly(_ a: String, _ b: String) -> Bool {
+        let a = Array(a), b = Array(b), most = min(a.count,b.count) / 5
+        guard most > 0, abs(a.count - b.count) <= most else { return false }
+        var row = Array(0...b.count)
+        for i in a.indices {
+            var next = [i + 1]
+            for k in b.indices { next.append(min(next[k] + 1,row[k + 1] + 1,row[k] + (a[i] == b[k] ? 0 : 1))) }
+            row = next
+        }
+        return row.last! <= most
+    }
+
+    /// Changes the folders, once more if another device was quicker.
+    @discardableResult private func change(_ actions: (FolderBook) throws -> [JSON]) async throws -> FolderBook {
+        for _ in 0..<2 {
+            while core.editingFolders { try? await Task.sleep(for:.milliseconds(50)) }
+            guard let before = core.folderBook else { throw ToolFailure("Folders aren’t available right now.") }
+            let work = try actions(before)
+            let problem = await withCheckedContinuation { done in core.updateFolders(before,actions:work) { done.resume(returning:$0) } }
+            guard let problem else { return core.folderBook ?? before }
+            if let now = FolderBook(try await core.ask("chat_folders"),nested:core.nestsFolders), now.revision >= core.folderBook?.revision ?? 0 { core.folderBook = now }
+            if core.folderBook?.revision == before.revision { throw ToolFailure(problem) }
+        }
+        throw ToolFailure("The folders couldn’t be changed.")
+    }
+
+    private func items(_ chat: String) async throws -> [JSON] { try await core.glance(chat).rows("items") }
+
+    private func short(_ text: String, _ most: Int = 60) -> String { text.line.count <= most ? text.line : text.line.prefix(most) + "…" }
+
+    // The tools
+
+    func prepare(_ tool: String, _ given: Given) async throws -> Prepared {
+        func text(_ name: String) -> String { given[name] as? String ?? "" }
+        func look(_ read: @escaping () async throws -> JSON) -> Prepared { Prepared { Outcome(told:try await read()) } }
+        switch tool {
+        case "find_chats": return look { try self.find(given) }
+        case "read_chat":
+            let chat = try chat(given)
+            return look { try await self.messages(chat,given["count"] as? Int ?? 20) }
+        case "read_last":
+            let asked = try list(given,"chats")
+            return look { try await self.last(asked,given["count"] as? Int ?? 3) }
+        case "search_messages": return look { try await self.search(given) }
+        case "list_folders": return look { self.folderList() }
+        case "list_settings": return look { self.settings() }
+        case "change_setting": return Prepared { try self.setting(text("name"),text("value")) }
+        case "folder_plan": return try plan(given)
+        case "folder_create":
+            let chats = try list(given,"chats"), into = try (given["in"] as? String).map(folder)
+            return Prepared { try await self.create(text("name"),chats,into) }
+        case "folder_rename":
+            let folder = try folder(text("folder"))
+            return Prepared { try await self.rename(folder,text("name")) }
+        case "folder_chats":
+            let folder = try folder(text("folder")), add = try list(given,"add"), remove = try list(given,"remove")
+            let more = opened(folder,add.filter { !folder.ids.contains($0) })
+            return Prepared(title:more.isEmpty ? "" : "Put \(several(more)) into “\(folder.name)”?",
+                            detail:"I may read the chats in this folder, so I could read \(more.count == 1 ? "it" : "them") too.",button:"Put in") {
+                try await self.fill(folder,add,remove)
+            }
+        case "folder_move":
+            let folder = try folder(text("folder")), into = try (given["in"] as? String).map(self.folder)
+            return Prepared { try await self.move(folder,into,top:given["top"] as? Bool == true,place:(given["place"] as? Int).map { $0 - 1 }) }
+        case "folder_delete":
+            let folder = try folder(text("folder"))
+            return Prepared {
+                try await self.change { _ in [["op":"delete","folder_id":folder.id]] }
+                return Outcome(line:"Deleted the folder “\(folder.name)”. What was in it is still here.",undo:{ try await self.change { _ in [["op":"restore","folder_id":folder.id]] } })
+            }
+        case "chat_change":
+            let chats = try list(given,"chats")
+            guard (1...500).contains(chats.count) else { throw ToolFailure("Give 1 to 500 chats.") }
+            guard given["read"] as? Bool == true else {
+                if given["read"] != nil { throw ToolFailure("Chats can’t be marked as unread here.") }
+                return Prepared { try await self.change(chats,given) }
+            }
+            guard given.count == 2 else { throw ToolFailure("Marking as read can’t be undone, the rest can. Do them in two calls.") }
+            let new = chats.filter { (self.chats[$0]?["unread_count"] as? Int ?? 0) > 0 }
+            if new.isEmpty { return Prepared { Outcome(told:["done":true,"note":"Nothing had to change."]) } }
+            return Prepared(title:"Mark \(several(new)) as read?",detail:"People there may see that you’ve read their messages.",button:"Mark as read") { try await self.markRead(new) }
+        case "write_draft":
+            let chat = try chat(given)
+            return Prepared { try self.draft(chat,text("text")) }
+        case "open":
+            let page = text("page"), chat = try given["chat"] == nil ? nil : chat(given)
+            if page == "chat" && chat == nil { throw ToolFailure("Give the chat.") }
+            return Prepared { Outcome(told:["opens_after_your_answer":true],page:AgentPage(name:page,chat:chat,words:text("words"))) }
+        case "call":
+            let chat = try chat(given)
+            guard core.supportsCalls, !isGroup(chat), ChatState.canForward(try row(chat),from:"") else { throw ToolFailure("This chat can’t be called from here. Offer to open it.") }
+            return Prepared { Outcome(told:["opens_after_your_answer":true,"note":"The person starts the call with one tap on the phone."],page:AgentPage(name:"chat",chat:chat)) }
+        default: throw ToolFailure("There is no tool \(tool) here.")
+        }
+    }
+
+    /// What the person wrote may be looked for everywhere: it is no secret from the model.
+    private func said(_ query: String?) -> Bool {
+        guard let query = query.map({ PickMatch.fold($0).trimmingCharacters(in:.whitespaces) }) else { return false }
+        return query.count > 1 && PickMatch.fold(words).contains(query)
+    }
+
+    /// The chats that a call of find_chats is about, whatever their names.
+    private func matching(_ given: Given) throws -> [String] {
+        let folder = try (given["folder"] as? String).map(self.folder)
+        let local = core.local
+        let found = order.filter { id in
+            let row = chats[id] ?? [:]
+            let fits = switch given["only"] as? String {
+            case "unread": ChatSort.unread(row)
+            case "pinned": local.pinned.contains(id)
+            case "archived": local.archived.contains(id)
+            case "muted": row.flag("muted")
+            case "groups": together(id)
+            case "friends": !isGroup(id) && !LinkedChat.isRef(id)
+            case "no folder": !folders.contains { $0.ids.contains(id) }
+            default: true
+            }
+            return fits && folder?.ids.contains(id) != false
+        }
+        let times = Dictionary(uniqueKeysWithValues:found.map { ($0,FolderRow.time(chats[$0] ?? [:])) })
+        return found.sorted { times[$0]! > times[$1]! }
+    }
+
+    private func find(_ given: Given) throws -> JSON {
+        let query = given["words"] as? String, asked = said(query)
+        var hidden = 0, unnamed = 0
+        let rows = try matching(given).filter { id in
+            guard let query else { return true }
+            if asked || named(id) { return PickMatch.matches(query,chats[id]?.text("title") ?? "") }
+            hidden += 1
+            return false
+        }
+        let from = given["from"] as? Int ?? 0
+        let shown = rows.dropFirst(from).prefix(100)
+        let day = DateFormatter()
+        day.locale = Locale(identifier:"en_US_POSIX")
+        day.dateFormat = "yyyy-MM-dd"
+        var result: JSON = ["total":rows.count,"chats":shown.map { id -> JSON in
+            let row = chats[id] ?? [:]
+            var told: JSON = ["chat":refs.chat(id),"type":!together(id) ? LinkedChat.isRef(id) ? "chat" : "friend" : row.text("group_state") == "invited" ? "group invitation" : "group"]
+            if named(id) { told["name"] = row.text("title") } else { unnamed += 1 }
+            if let tab = row.object("app").text("name").nonempty { told["tab"] = tab }
+            if let count = row["unread_count"] as? Int, count > 0 { told["unread"] = count } else if ChatSort.unread(row) { told["unread"] = true }
+            if core.local.pinned.contains(id) { told["pinned"] = true }
+            if core.local.archived.contains(id) { told["archived"] = true }
+            if row.flag("muted") { told["muted"] = true }
+            let time = FolderRow.time(row)
+            if time > 0 { told["last_message"] = day.string(from:Date(timeIntervalSince1970:Double(time) / 1000)) }
+            let inside = folders.filter { $0.ids.contains(id) }.map(\.name)
+            if !inside.isEmpty { told["folders"] = inside }
+            return told
+        }]
+        if rows.count > from + shown.count { result["more_from"] = from + shown.count }
+        if unnamed > 0 { result["note"] = "You may not read the names of \(unnamed) of these. Act on them without names, or use ask_access if the task needs names." }
+        if hidden > 0 { result["not_searched"] = "\(hidden) chats whose names you may not read. Search with the person’s own words, or use ask_access." }
+        return result
+    }
+
+    private func sender(_ chat: String, _ item: JSON) -> String {
+        item.text("direction") == "out" ? "the person" : MessageContent(item).sender.nonempty ?? title(chat)
+    }
+
+    private func messages(_ chat: String, _ count: Int) async throws -> JSON {
+        var day = ""
+        let rows = try await items(chat).compactMap { item -> JSON? in
+            if item.text("kind") == "day" { day = item.text("label") }
+            guard ["message","transfer"].contains(item.text("kind")) else { return nil }
+            let message = MessageContent(item)
+            var told: JSON = ["message":refs.message(chat,item.text("item_id")),"from":sender(chat,item)]
+            if let body = message.body.nonempty { told["text"] = String(body.prefix(4000)) }
+            if let quote = message.quote.nonempty { told["answers"] = short(quote,200) }
+            if let name = message.name.nonempty { told["file"] = name }
+            if let kind = message.media.nonempty { told["kind"] = kind }
+            if let words = VoiceText.words(item) { told["spoken"] = String(words.prefix(4000)) }
+            if let time = [day,item.text("time_label")].filter({ !$0.isEmpty }).joined(separator:", ").nonempty { told["time"] = time }
+            return told
+        }
+        return ["name":title(chat),"messages_oldest_first":Array(rows.suffix(count))]
+    }
+
+    /// A few messages of many chats at once, short.
+    private func last(_ asked: [String], _ count: Int) async throws -> JSON {
+        let open = asked.filter(reads)
+        var rows = [JSON]()
+        for chat in open.prefix(25) {
+            let items = try await items(chat).filter { ["message","transfer"].contains($0.text("kind")) }.suffix(count)
+            rows.append(["chat":refs.chat(chat),"name":title(chat),"messages_oldest_first":items.map { item in
+                sender(chat,item) + ": " + short(MessageContent(item).body.nonempty ?? VoiceText.words(item) ?? MessageContent(item).title,240)
+            }])
+        }
+        var result: JSON = ["chats":rows]
+        if open.count > 25 {
+            result["not_read"] = open.dropFirst(25).map(refs.chat)
+            result["note"] = "Read those of not_read with another call."
+        }
+        if asked.count > open.count { result["not_allowed"] = asked.filter { !open.contains($0) }.map(refs.chat) }
+        return result
+    }
+
+    private func search(_ given: Given) async throws -> JSON {
+        let chat = try given["chat"] == nil ? nil : chat(given)
+        var search = HistorySearch(conversation:chat,query:String(((given["words"] as? String) ?? "").prefix(200)),paged:core.supportsGroupSearch)
+        guard let (token,fields) = search.begin() else { throw ToolFailure("This can’t be searched.") }
+        search.finish(token,reply:try await core.ask("search_messages",fields))
+        let closed = chats.keys.count { !reads($0) }
+        var result: JSON = ["found":search.results.filter { chats[$0.id.conversation] != nil && reads($0.id.conversation) }.map { hit -> JSON in
+            let id = hit.id.conversation
+            return ["chat":refs.chat(id),"name":title(id),"message":refs.message(id,hit.id.message ?? ""),"from":hit.sender,"time":hit.time,
+                    "text":hit.excerpt.map { $0.text("text") }.joined()]
+        }]
+        if chat == nil && closed > 0 { result["not_searched"] = "\(closed) chats you may not read. Use ask_access if the task needs them." }
+        return result
+    }
+
+    private func folderList() -> JSON {
+        ["folders":folders.map { folder -> JSON in
+            let beside = core.folderBook?.inside(folder.parent) ?? []
+            var told: JSON = ["name":folder.name,"place":(beside.firstIndex(of:folder) ?? 0) + 1,"has_picture":!folder.picture.isEmpty,
+                              "chats":order.filter(folder.ids.contains).prefix(60).map(refs.chat),"chat_count":folder.ids.count]
+            if let parent = core.folderBook?.folder(folder.parent) { told["in"] = parent.name }
+            return told
+        }]
+    }
+
+    // Settings
+
+    private static let kept = ["theme":"appearance","message_sounds":"messageSounds","ring_while_locked":"backgroundCallRinging","screen_text_priority":"screenTextPriority"]
+
+    private func value(_ name: String) -> String { AssistantUndo.read(Self.kept[name] ?? "",.standard).lowercased() }
+    private func set(_ name: String, _ value: String) {
+        guard let key = Self.kept[name] else { return }
+        AssistantUndo.write(key,name == "theme" ? value.capitalized : value,.standard)
+        if name == "ring_while_locked" { PushWake.shared.sync() }
+    }
+
+    private func settings() -> JSON {
+        ["settings":box.settings.map { ["name":$0.name,"label":$0.label,"value":value($0.name),"can_be":$0.values] as JSON }]
+    }
+
+    private func setting(_ name: String, _ raw: String) throws -> Outcome {
+        guard let spec = box.settings.first(where:{ $0.name == name.lowercased().replacingOccurrences(of:" ",with:"_") }) else {
+            throw ToolFailure("There is no setting \(name). There are: \(box.settings.map(\.name).joined(separator:", ")).")
+        }
+        let read = try spec.field.read(raw)
+        let next = (read as? Bool).map { $0 ? "on" : "off" } ?? read as? String ?? ""
+        let before = value(spec.name)
+        if next == before { return Outcome(told:["done":true,"note":"It was set to this already."]) }
+        set(spec.name,next)
+        return Outcome(line:"\(spec.label): \(next), was \(before)",undo:{ self.set(spec.name,before) })
+    }
+
+    // Folders
+
+    private func valid(_ name: String) throws -> String {
+        guard let title = ChatFolder.title(name) else { throw ToolFailure("A name has 1 to 80 letters.") }
+        return title
+    }
+
+    private func create(_ name: String, _ chats: [String], _ into: ChatFolder?) async throws -> Outcome {
+        let name = try valid(name)
+        if core.folderBook?.has(name) == true { throw ToolFailure("There is a folder \(name) already. Every name can be there only once, also in different folders.") }
+        let before = Set(folders.map(\.id))
+        let now = try await change { _ in FolderBook.edits(nil,name:name,ids:Set(chats),parent:into?.id) }
+        let made = now.folders.first { !before.contains($0.id) }?.id
+        return Outcome(line:"Created the folder “\(name)”" + (into.map { " in “\($0.name)”" } ?? "") + (chats.isEmpty ? "" : " with " + several(chats)),
+                       undo:made.map { id in { try await self.change { _ in [["op":"delete","folder_id":id]] } } })
+    }
+
+    private func rename(_ folder: ChatFolder, _ name: String) async throws -> Outcome {
+        let name = try valid(name)
+        try await change { _ in [["op":"rename","folder_id":folder.id,"name":name]] }
+        return Outcome(line:"Renamed “\(folder.name)” to “\(name)”",undo:{ try await self.change { _ in [["op":"rename","folder_id":folder.id,"name":folder.name]] } })
+    }
+
+    private func fill(_ folder: ChatFolder, _ add: [String], _ remove: [String]) async throws -> Outcome {
+        let more = add.filter { !folder.ids.contains($0) }, less = remove.filter(folder.ids.contains)
+        if more.isEmpty && less.isEmpty { return Outcome(told:["done":true,"note":"Nothing had to change."]) }
+        func edit(_ more: [String], _ less: [String]) -> [JSON] {
+            (more.isEmpty ? [] : [["op":"add","folder_id":folder.id,"chat_ids":more]]) + (less.isEmpty ? [] : [["op":"remove","folder_id":folder.id,"chat_ids":less]])
+        }
+        try await change { _ in edit(more,less) }
+        let line = [more.isEmpty ? "" : "Added \(several(more)) to “\(folder.name)”",less.isEmpty ? "" : "Took \(several(less)) out of “\(folder.name)”"].filter { !$0.isEmpty }.joined(separator:". ")
+        return Outcome(line:line,undo:{
+            self.refresh()
+            // One that is gone meanwhile can't be put back.
+            let back = edit(less.filter { self.chats[$0] != nil },more)
+            if !back.isEmpty { try await self.change { _ in back } }
+        })
+    }
+
+    private func move(_ folder: ChatFolder, _ into: ChatFolder?, top: Bool, place: Int?) async throws -> Outcome {
+        guard let book = core.folderBook, book.nested else { throw ToolFailure("Folders aren’t available right now.") }
+        if into == nil && !top && place == nil { throw ToolFailure("Give in, top or place.") }
+        let parent = into?.id ?? (top ? nil : folder.parent)
+        if let parent, book.within(folder.id).contains(parent) { throw ToolFailure("A folder can’t go into itself or a folder inside it.") }
+        let old = book.inside(folder.parent).firstIndex(of:folder)
+        if parent == folder.parent && (place == nil || place == old) { return Outcome(told:["done":true,"note":"It is there already."]) }
+        let now = try await change { _ in [FolderBook.place(folder.id,parent,place)] }
+        let line = parent == folder.parent ? "Moved “\(folder.name)” to place \((now.inside(parent).firstIndex { $0.id == folder.id } ?? 0) + 1)"
+            : into.map { "Moved “\(folder.name)” into “\($0.name)”" } ?? "Moved “\(folder.name)” out of “\(book.folder(folder.parent)?.name ?? "")”"
+        return Outcome(line:line,undo:{ try await self.change { _ in [FolderBook.place(folder.id,folder.parent,old)] } })
+    }
+
+    /// Many folders and chats at once: one card with all of it, one Undo.
+    private func plan(_ given: Given) throws -> Prepared {
+        guard let before = core.folderBook else { throw ToolFailure("Folders aren’t available right now.") }
+        let asked = try (given["folders"] as? [PlannedFolder] ?? []).map { PlannedFolder(name:$0.name,parent:$0.parent,chats:try held($0.chats)) }
+        let plan = try FolderPlan(before,asked,take:given["move"] as? Bool == true,find:folder)
+        if plan.empty { throw ToolFailure("Nothing would change: all of this is so already.") }
+        let count = plan.chats.count
+        let sorted = count == 0 ? "" : count == 1 ? "1 chat" : "\(count) chats"
+        let made = plan.made == 0 ? "" : plan.made == 1 ? "1 new folder" : "\(plan.made) new folders"
+        var detail = [String]()
+        let gone = plan.leave.values.reduce(into:Set<String>()) { $0.formUnion($1) }
+        if !gone.isEmpty {
+            detail.append((gone.count == 1 ? "1 chat leaves" : "\(gone.count) chats leave") + " the folders they are in now: "
+                + before.folders.filter { plan.leave[$0.id] != nil }.map(\.name).joined(separator:", ") + ".")
+        }
+        var seen = Set<String>()
+        let widened = plan.steps.flatMap { step in step.folder.map { opened($0,step.add) } ?? [] }.filter { seen.insert($0).inserted }
+        if !widened.isEmpty { detail.append("I may read some of these folders, so I could then also read: \(widened.map(title).joined(separator:", ")).") }
+        let question = sorted.isEmpty ? "Arrange your folders like this?" : made.isEmpty ? "Sort \(sorted) like this?" : "Sort \(sorted), with \(made)?"
+        return Prepared(title:question,detail:detail.joined(separator:"\n"),rows:plan.rows(title)) {
+            @MainActor func back() async throws {
+                self.refresh()
+                func way(_ now: FolderBook) -> [JSON] { plan.back(now) { self.chats[$0] != nil } }
+                guard let now = self.core.folderBook, !way(now).isEmpty else { return }
+                try await self.change { now in
+                    let actions = way(now)
+                    if actions.isEmpty { throw ToolFailure("The folders changed.") }
+                    return actions
+                }
+            }
+            if self.core.folderBook?.revision != before.revision { throw ToolFailure("The folders changed meanwhile. Look at them again and make a new plan.") }
+            do { try await plan.run { actions in try await self.change { _ in actions } } }
+            catch {
+                let whole = (try? await back()) != nil
+                throw ToolFailure([(error as? ToolFailure)?.text ?? "",whole ? "Nothing was changed." : "A part of the plan was done and stays. Tell the person, and look at the folders again."]
+                    .filter { !$0.isEmpty }.joined(separator:" "))
+            }
+            let line = sorted.isEmpty ? "Arranged your folders" + (made.isEmpty ? "" : ", with " + made) : "Sorted " + sorted + (made.isEmpty ? "" : " and made " + made)
+            return Outcome(line:line,undo:back)
+        }
+    }
+
+    // Chats
+
+    private func markRead(_ chats: [String]) async throws -> Outcome {
+        for chat in chats {
+            let row = try row(chat)
+            if let group = GroupChat.rawID(chat) {
+                _ = try await core.ask("mark_group_read",["group_id":group,"through_history_id":row.text("latest_history_id")])
+            } else { _ = try await core.ask("mark_read",["conversation_id":chat]) }
+        }
+        return Outcome(line:"Marked \(several(chats)) as read")
+    }
+
+    private func mute(_ chat: String, _ on: Bool) async throws {
+        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void,Error>) in
+            core.mute(chat,on,showResultMessage:false,failure:{ next.resume(throwing:Friends.Refusal(code:$0.text("code").nonempty ?? "failed")) }) { _ in next.resume() }
+        }
+    }
+
+    private func change(_ chats: [String], _ given: Given) async throws -> Outcome {
+        var lines = [String](), back = [() async throws -> Void](), skipped = [String]()
+        let pinned = given["pinned"] as? Bool, archived = given["archived"] as? Bool
+        if pinned == true && archived == true { throw ToolFailure("A chat is either pinned or in the archive.") }
+        if pinned != nil || archived != nil {
+            let before = core.local
+            core.edit { state in
+                for chat in chats {
+                    if let pinned, state.pinned.contains(chat) != pinned { state.togglePin(chat) }
+                    if let archived, state.archived.contains(chat) != archived { state.toggleArchive(chat) }
+                }
+            }
+            let after = core.local
+            let pins = chats.filter { before.pinned.contains($0) != after.pinned.contains($0) }
+            let shelf = chats.filter { before.archived.contains($0) != after.archived.contains($0) }
+            if pinned != nil && !pins.isEmpty { lines.append((pinned == true ? "Pinned " : "Unpinned ") + several(pins)) }
+            if archived != nil && !shelf.isEmpty { lines.append((archived == true ? "Archived " : "Took out of the archive: ") + several(shelf)) }
+            back.append {
+                self.core.edit { state in
+                    // Only where the person hasn't changed it since.
+                    for chat in Set(pins + shelf) where state.pinned.contains(chat) == after.pinned.contains(chat) && state.archived.contains(chat) == after.archived.contains(chat) {
+                        state.pinned.remove(chat)
+                        state.archived.remove(chat)
+                        if before.pinned.contains(chat) { state.pinned.insert(chat) }
+                        if before.archived.contains(chat) { state.archived.insert(chat) }
+                    }
+                }
+            }
+        }
+        if let muted = given["muted"] as? Bool {
+            var changed = [String]()
+            for chat in chats {
+                let row = try row(chat)
+                if isGroup(chat) && !core.mutesGroups { skipped.append("\(refs.chat(chat)) is a group, and groups can’t be muted here yet"); continue }
+                // The older chats of linked apps come without it.
+                let was = row["muted"] == nil && LinkedChat.isRef(chat) ? try await core.glance(chat).flag("muted") : row.flag("muted")
+                if was == muted { continue }
+                do { try await mute(chat,muted) } catch { skipped.append("\(refs.chat(chat)) couldn’t be changed"); continue }
+                changed.append(chat)
+            }
+            if !changed.isEmpty {
+                lines.append((muted ? "Muted " : "Notifications on for ") + several(changed))
+                back.append { for chat in changed { try await self.mute(chat,!muted) } }
+            }
+        }
+        var told: JSON = ["done":!lines.isEmpty]
+        if !skipped.isEmpty { told["not_possible"] = skipped } else if lines.isEmpty { told["note"] = "Nothing had to change." }
+        return lines.isEmpty ? Outcome(told:told) : Outcome(told:told,line:lines.joined(separator:". "),undo:{ for step in back.reversed() { try await step() } })
+    }
+
+    private func draft(_ chat: String, _ text: String) throws -> Outcome {
+        if let now = core.local.drafts[chat], !now.body.isEmpty || !now.quote.isEmpty { throw ToolFailure("The person has an unsent text in this chat. It stays as it is.") }
+        guard !text.isEmpty else { throw ToolFailure("The message is empty.") }
+        guard text.utf8.count <= 4096 else { throw ToolFailure("The message is too long.") }
+        if text.contains("sk-or-v1-") || !session.key.isEmpty && text.contains(session.key) { throw ToolFailure("The message contains a key.") }
+        let draft = Draft(body:text)
+        core.edit { $0.update(draft,in:chat) }
+        return Outcome(line:"Draft in \(quoted(chat)): \(short(text))",undo:{
+            // Not if the person has gone on writing.
+            guard self.core.local.drafts[chat] == draft else { throw ToolFailure("The draft was changed.") }
+            self.core.edit { $0.update(Draft(),in:chat) }
+        })
+    }
+}

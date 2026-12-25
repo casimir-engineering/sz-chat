@@ -681,7 +681,7 @@ private struct CallPanel: View {
                 if stage {
                     HStack(spacing:8) {
                         Image(systemName:call.conference ? "person.3.fill" : "lock.fill").shown()
-                        Text(verbatim:call.name).font(.headline).lineLimit(1)
+                        Text(name:call.name).font(.headline).lineLimit(1)
                         Spacer(minLength:0)
                         if call.conference {
                             Text("\(call.participants) in call").shown().font(.caption)
@@ -701,7 +701,7 @@ private struct CallPanel: View {
                         Text("Some people may disconnect if you leave.").shown().font(.caption)
                     } else if call.continuing { Text("Host left · Call continues").shown().font(.caption) }
                 } else {
-                    Text(verbatim:call.name).font(.largeTitle.bold()).lineLimit(2)
+                    Text(name:call.name).font(.largeTitle.bold()).lineLimit(2)
                     if call.state == .active { Text(phone.since, style:.timer).shown().monospacedDigit().font(.title3) }
                     else { Text(call.state == .incoming ? "Incoming call" : call.connecting ? "Connecting…" : "Calling…").shown().font(.title3) }
                 }

@@ -7,10 +7,13 @@ struct FolderIcon: View {
     let size: CGFloat
     /// Chosen, but not saved yet.
     var draft: ProfilePhoto?
+    /// In lists where chats look the same.
+    var marked = false
 
     var body: some View {
         if let image = draft?.image ?? ChatPictures.image(folder?.picture ?? "") {
-            Image(uiImage:image).resizable().scaledToFill().frame(width:size,height:size).clipShape(Circle()).accessibilityHidden(true)
+            let picture = Image(uiImage:image).resizable().scaledToFill().frame(width:size,height:size)
+            Group { if marked { picture.modifier(FolderMark(size:size)) } else { picture.clipShape(Circle()) } }.accessibilityHidden(true)
         } else {
             Image(systemName:"folder.fill").shown().font(.system(size:size * 0.42)).foregroundStyle(.tint)
                 .frame(width:size,height:size).background(Color.accentColor.opacity(0.14),in:Circle()).accessibilityHidden(true)

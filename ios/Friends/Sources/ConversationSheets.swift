@@ -57,7 +57,7 @@ struct ConversationDetails: View {
                 let route = details.object("route").isEmpty ? row.object("route") : details.object("route")
                 VStack(spacing: 10) {
                     PersonPicture(avatar: avatar, name: title)
-                    Text(verbatim: title).font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(name:title).font(.title2.bold()).multilineTextAlignment(.center)
                     // Its place stays when there is nothing to say yet, so the buttons don’t move.
                     HStack(spacing: 5) {
                         RouteBadge(route)
@@ -433,7 +433,7 @@ struct HistoryResults: View {
         VStack(alignment: .leading, spacing: 6) {
             if conversation == nil {
                 HStack(spacing:6) {
-                    Text(verbatim: hit.title).font(.headline).lineLimit(1)
+                    Text(name:hit.title).font(.headline).lineLimit(1)
                     if let app = core.linkedApps.first(where:{ LinkedChat.inApp(hit.id.conversation,$0.id) }) {
                         AppIcon(name:app.name,size:18,icon:app.icon)
                     }
