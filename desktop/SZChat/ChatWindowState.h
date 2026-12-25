@@ -113,6 +113,7 @@ private:
 		QString nonce;
 		QJsonObject quote; // The message this answers.
 		QString editing; // The message whose text this replaces.
+		QJsonArray mentions; // Chosen after an @ in a linked chat, by ID and name.
 		bool sending = false;
 	};
 	using Handler = std::function<void(bool, QJsonObject)>;
@@ -254,7 +255,7 @@ private:
 	void showPerson(const QString &member = {}, const QString &chat = {});
 	void loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done);
-	[[nodiscard]] QStringList mentionNames() const;
+	[[nodiscard]] QJsonArray mentionPeople() const;
 	void suggestMembers();
 	void takeSuggestion();
 	struct {

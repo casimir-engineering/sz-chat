@@ -418,6 +418,23 @@ void ChatWindow::State::stopExtras() {
 	composer->setFocus();
 }
 
+// Those of the chosen people whose “@Name” is still in the text, in its order.
+static QJsonArray mentionedIn(const QString &text, QJsonArray chosen) {
+	auto result = QJsonArray();
+	for (auto at = text.indexOf(u'@'); at >= 0; at = text.indexOf(u'@', at + 1)) {
+		auto best = -1;
+		auto length = qsizetype(0);
+		for (auto i = 0; i < chosen.size(); ++i) {
+			const auto name = chosen[i][u"name"].toString();
+			if (name.size() <= length || !QStringView(text).mid(at + 1).startsWith(name)) continue;
+			best = i;
+			length = name.size();
+		}
+		if (best >= 0) result.append(chosen.takeAt(best));
+	}
+	return result;
+}
+
 void ChatWindow::State::sendDraft() {
 	if (!sendButton->isEnabled() || !(composerBar->isVisible() || voice.kept->isVisible()) || !online) return;
 	const auto key = draftKey;
@@ -458,6 +475,8 @@ void ChatWindow::State::sendDraft() {
 		if (!quote.isEmpty()) args.insert(u"quote_item_id"_q, quote);
 		const auto whole = text || !quote.isEmpty();
 		if (whole) args.insert(u"text"_q, body);
+		const auto called = linked ? mentionedIn(body, draft.mentions) : QJsonArray();
+		if (!called.isEmpty()) args.insert(u"mentions"_q, called);
 		if (!draft.paths.isEmpty()) {
 			auto files = QJsonArray();
 			for (const auto &path : draft.paths) {
@@ -732,17 +751,19 @@ static QString mentionWord(const QPlainTextEdit *edit, int *start = nullptr) {
 }
 
 // In the person’s own groups: the members, as far as this device knows them, and whoever wrote what is shown.
-QStringList ChatWindow::State::mentionNames() const {
-	auto result = QStringList();
-	const auto add = [&](const QString &name) {
-		if (!name.isEmpty() && !result.contains(name)) result.append(name);
+QJsonArray ChatWindow::State::mentionPeople() const {
+	auto result = QJsonArray();
+	// Two people of a linked chat can have the same name. The ID tells them apart there.
+	const auto add = [&](const QString &name, const QString &key = {}) {
+		const auto person = QJsonObject{ { u"id"_q, key }, { u"name"_q, name } };
+		if (!name.isEmpty() && !result.contains(person)) result.append(person);
 	};
 	const auto guest = grouped && str(conversation, "distribution") == u"owner" && !flag(conversation, "is_creator");
 	const auto people = grouped && mentions.list.isEmpty() ? conversation[u"members"].toArray() : mentions.list;
 	for (const auto value : people) {
 		const auto person = value.toObject();
 		if (flag(person, "self") || flag(person, "left") || (guest && !flag(person, "creator"))) continue;
-		add(str(person, "name"));
+		add(str(person, "name"), grouped ? QString() : str(person, "id"));
 	}
 	if (guest) for (const auto value : shownItems()) {
 		const auto item = value.toObject();
@@ -774,19 +795,21 @@ void ChatWindow::State::suggestMembers() {
 			suggestMembers();
 		});
 	}
-	const auto names = mentionNames();
+	const auto known = mentionPeople();
 	mentions.box->clear();
-	for (const auto &name : names) {
-		if (!ListSearch::matches(name, word.mid(1))) continue;
-		mentions.box->addItem(name);
+	for (const auto value : known) {
+		const auto person = value.toObject();
+		if (!ListSearch::matches(str(person, "name"), word.mid(1))) continue;
+		const auto item = new QListWidgetItem(str(person, "name"), mentions.box);
+		item->setData(Qt::UserRole, person);
 		if (mentions.box->count() == 30) break;
 	}
-	if (names.isEmpty() && (!whole || mentions.known)) {
+	if (known.isEmpty() && (!whole || mentions.known)) {
 		const auto nobody = new QListWidgetItem(tr("No members found"), mentions.box);
 		nobody->setFlags(Qt::NoItemFlags);
 	}
 	if (!mentions.box->count()) return;
-	mentions.box->setCurrentRow(names.isEmpty() ? -1 : 0);
+	mentions.box->setCurrentRow(known.isEmpty() ? -1 : 0);
 	mentions.box->setFixedHeight(std::min(mentions.box->count(), 5) * mentions.box->sizeHintForRow(0) + st::gap);
 	mentions.box->show();
 }
@@ -800,6 +823,8 @@ void ChatWindow::State::takeSuggestion() {
 	auto cursor = composer->textCursor();
 	cursor.setPosition(start);
 	cursor.setPosition(start + int(word.size()), QTextCursor::KeepAnchor);
+	const auto person = item->data(Qt::UserRole).toJsonObject();
+	if (!str(person, "id").isEmpty()) drafts[draftKey].mentions.append(person);
 	const auto spaced = composer->document()->characterAt(start + int(word.size())) == u' ';
 	cursor.insertText(u"@"_q + item->text() + (spaced ? QString() : u" "_q));
 	if (spaced) cursor.movePosition(QTextCursor::NextCharacter);
