@@ -115,6 +115,10 @@ def _():
         say("updated by itself from", before, "to", version(), "window back:", bool(screen.windows()))
         time.sleep(8)
         say("chats:", rows())
+        if any("Bo Lindgren" in r for r in rows()):
+            screen.chat("Bo Lindgren")
+            time.sleep(3)
+            say("the message is there:", any("A message from before" in n for n in names()), "files:", files(), seen())
         shot("updated")
     else:
         keyboard.send_keys("{ESC}")

@@ -162,10 +162,15 @@ def _():
     say("the other side is gone:", status())
     shot("starting")
     began_here = time.monotonic()
-    while time.monotonic() - began_here < 45 and any("Starting" in n or "Receiving" in n for n in names()):
-        time.sleep(1)
-    say("after", round(time.monotonic() - began_here), "s:", status(), told())
+    time.sleep(45)
+    say("45 s later:", status(), told())
     shot("not-started")
+    again = Peer(helper, work, "Dora")
+    began_here = time.monotonic()
+    while time.monotonic() - began_here < 120 and len([n for n in names() if "Saved to" in n]) < 2:
+        time.sleep(1)
+    say("the friend is back;", round(time.monotonic() - began_here), "s later:", [n for n in names() if "Saved to" in n], status())
+    shot("friend-back")
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
