@@ -1,5 +1,4 @@
 #include "FriendsClient.h"
-#include "ChatListener.h"
 #include "ChatTranslator.h"
 
 #include <QCoreApplication>
@@ -143,7 +142,7 @@ QJsonObject hello(bool calls) {
 	// Our own server translates where the system can’t.
 	caps.append("translate.relay");
 #endif
-	if (ChatListener::offered()) caps.append("voice.text.v1");
+	caps.append("voice.text.v1");
 #if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
 	caps.append("szchat.updates");
 	caps.append("szchat.notifications");

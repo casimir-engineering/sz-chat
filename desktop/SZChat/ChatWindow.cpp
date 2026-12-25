@@ -624,8 +624,9 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	presence.chat.clear();
 	translation.single = translation.supported && capabilities.contains(u"translate.v2"_q);
 	translationSettingsButton->setVisible(translation.supported);
-	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
-	languagesButton->setVisible(voiceText.supported || (translation.supported && ChatTranslator::offered()));
+	voiceText.supported = capabilities.contains(u"voice.text.v1"_q);
+	voiceText.here = ChatListener::offered();
+	languagesButton->setVisible((voiceText.supported && voiceText.here) || (translation.supported && ChatTranslator::offered()));
 	online = true;
 	reconnect.stop();
 	connectedFor.start();

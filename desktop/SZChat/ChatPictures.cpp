@@ -664,10 +664,11 @@ void ChatWindow::State::askKey(QWidget *over, std::function<void(QString)> done)
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::inset);
-	box->addWidget(label(ChatSecret::kept()
-		? tr("Create a key at openrouter.ai/keys. It is saved on this computer. The assistant, translations and pictures you find or generate use its credit.")
-		: tr("Create a key at openrouter.ai/keys. SZ Chat keeps it until you quit. The assistant, translations and pictures you find or generate use its credit."),
-		{}, true));
+	const auto uses = voiceText.supported && !voiceText.here
+		? tr("The assistant, translations, the text of voice messages and pictures you find or generate use its credit.")
+		: tr("The assistant, translations and pictures you find or generate use its credit.");
+	box->addWidget(label((ChatSecret::kept() ? tr("Create a key at openrouter.ai/keys. It is saved on this computer.")
+		: tr("Create a key at openrouter.ai/keys. SZ Chat keeps it until you quit.")) + u' ' + uses, {}, true));
 	const auto key = new QLineEdit();
 	key->setObjectName(u"pictureKey"_q);
 	key->setAccessibleName(tr("OpenRouter key"));

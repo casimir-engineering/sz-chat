@@ -44,6 +44,7 @@ void ChatWindow::State::voiceTextAction(const QJsonObject &item, const QString &
 		ChatListener::stopFetching(voiceText.fetching.take(key));
 		return showVoiceStage(key, {});
 	}
+	if (!voiceText.here) return command == u"voice_language"_q ? chooseSpoken(place) : hearOnline(place, {});
 	const auto guard = QPointer<State>(this);
 	ChatListener::languages([=, this](ChatListener::Languages known) {
 		if (!guard || id != place.chat) return;
