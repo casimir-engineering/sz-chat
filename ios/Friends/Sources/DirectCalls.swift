@@ -670,13 +670,11 @@ private struct CallPanel: View {
         let call = phone.current
         let stage = video.local == .camera || video.viewing
         return ZStack {
-            LinearGradient(colors:[Color(uiColor:UIColor(rgb:0x367ba1)), Color(uiColor:UIColor(rgb:0x112038))],
-                           startPoint:.topLeading, endPoint:.bottomTrailing).ignoresSafeArea()
+            CallBackground(active:call.state == .active,lost:call.reconnecting)
             VStack(spacing:stage ? 10 : 16) {
                 if !stage {
                     Spacer()
-                    Image(systemName:call.conference ? "person.3.fill" : "person.fill").shown().font(.system(size:50)).frame(width:112, height:112)
-                        .background(.white.opacity(0.18), in:Circle()).accessibilityHidden(true)
+                    CallPicture(row:picture,waiting:call.state != .active)
                 }
                 if stage {
                     HStack(spacing:8) {
@@ -701,9 +699,9 @@ private struct CallPanel: View {
                         Text("Some people may disconnect if you leave.").shown().font(.caption)
                     } else if call.continuing { Text("Host left · Call continues").shown().font(.caption) }
                 } else {
-                    Text(name:call.name).font(.largeTitle.bold()).lineLimit(2)
-                    if call.state == .active { Text(phone.since, style:.timer).shown().monospacedDigit().font(.title3) }
-                    else { Text(call.state == .incoming ? "Incoming call" : call.connecting ? "Connecting…" : "Calling…").shown().font(.title3) }
+                    Text(name:call.name).font(.title).lineLimit(2)
+                    if call.state == .active { Text(phone.since, style:.timer).shown().monospacedDigit() }
+                    else { Text(call.state == .incoming ? "Incoming call" : call.connecting ? "Connecting…" : "Calling…").shown() }
                 }
                 if call.conference && !stage {
                     if call.reconnecting {
@@ -726,21 +724,21 @@ private struct CallPanel: View {
                             .font(.footnote).fixedSize(horizontal:false,vertical:true)
                     }
                 } else if !stage { Label(phone.withCamera ? "Video call" : "Voice call", systemImage:"lock.fill").shown().font(.subheadline) }
-                if !stage && !call.transport.isEmpty {
-                    Text(call.transport + " · Opus" + (call.bitrate > 0 ? " · \(call.bitrate / 1000) kbps" : "")).shown()
-                        .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+                if !stage && !call.conference && call.state == .active {
+                    if call.reconnecting { Label("Reconnecting…",systemImage:"arrow.triangle.2.circlepath").shown().font(.subheadline.bold()) }
+                    else if !call.way.isEmpty { Text(call.way).shown().font(.subheadline).foregroundStyle(.white.opacity(0.86)) }
                 }
                 if let problem = phone.problem { Text(problem) }
                 if stage { VideoStage(video:video) } else { Spacer() }
-                if call.state == .active { VideoControls(video:video,name:call.name,canPublish:call.canPublish,conference:call.conference) }
-                HStack(alignment:.top, spacing:28) {
+                if call.state == .active { VideoControls(video:video,name:call.name,canPublish:call.canPublish,conference:call.conference).dynamicTypeSize(...DynamicTypeSize.xxLarge) }
+                HStack(alignment:.top, spacing:call.state == .active ? 24 : 72) {
                     if call.state == .active {
                         control(phone.muted ? "Unmute" : "Mute", symbol:phone.muted ? "mic.slash.fill" : "mic.fill",
-                                color:phone.muted ? .blue : .white.opacity(0.2), action:phone.mute)
+                                chosen:phone.muted, action:phone.mute)
                     }
-                    control(call.state == .incoming ? "Decline" : call.conference && (call.conferenceMedia || !call.host) ? "Leave" : "End", symbol:"phone.down.fill", color:.red, action:phone.hangUp)
+                    control(call.state == .incoming ? "Decline" : call.conference && (call.conferenceMedia || !call.host) ? "Leave" : "End", symbol:"phone.down.fill", color:Color(uiColor:UIColor(rgb:0xFF3B30)), action:phone.hangUp)
                     if call.state == .incoming {
-                        control("Answer", symbol:"phone.fill", color:.green, action:phone.accept).disabled(phone.busy)
+                        control("Answer", symbol:"phone.fill", color:Color(uiColor:UIColor(rgb:0x34C759)), action:phone.accept).disabled(phone.busy)
                     } else if call.state == .active {
                         SoundButton(phone:phone)
                     }
@@ -749,16 +747,22 @@ private struct CallPanel: View {
             }
             .padding().multilineTextAlignment(.center).foregroundStyle(.white)
         }
+        // The page doesn’t scroll, and its buttons must always be there.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .animation(reduced ? nil : .spring(response:0.3, dampingFraction:0.94), value:call.state)
     }
 
-    private func control(_ title: String, symbol: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action:action) {
-            VStack {
-                Image(systemName:symbol).shown().font(.title2).frame(width:64,height:64).background(color, in:Circle())
-                Text(title).shown().font(.caption)
-            }
-        }
-        .accessibilityLabel(title)
+    /// The chat of the call. For one that isn’t in the list, the first letters of the name stand in.
+    private var picture: JSON {
+        let call = phone.current, core = Friends.shared
+        let id = call.conference ? "group:" + call.group : call.conversation
+        return (call.conference ? core.groupRows : core.chatRows).first { $0.text("conversation_id") == id }
+            ?? ["title":call.name,"group":call.conference]
+    }
+
+    private func control(_ title: String, symbol: String, color: Color = .white.opacity(0.2), chosen: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action:action) { CallFace(title:title,symbol:symbol,color:color,chosen:chosen) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
     }
 }

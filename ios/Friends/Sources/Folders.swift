@@ -16,7 +16,7 @@ extension Friends {
         }
     }
 
-    func updateFolders(_ book: FolderBook, actions: [JSON] = [], undo: Bool = false,
+    func updateFolders(_ book: FolderBook, actions: [JSON] = [], undo: Bool = false, new: Set<String> = [],
                        done: @escaping (String?) -> Void) {
         let account = folderAccount
         guard !editingFolders, !account.isEmpty, self.folderBook == book, ready, supportsFolders else {
@@ -26,7 +26,7 @@ extension Friends {
         var fields: JSON = ["revision":book.revision]
         if !undo {
             fields["agent"] = false
-            fields["actions"] = actions
+            fields["actions"] = staying(book,actions,new:new)
         }
         editingFolders = true
         call(undo ? "chat_folders_undo" : "chat_folders_apply", fields, showResultMessage:false,

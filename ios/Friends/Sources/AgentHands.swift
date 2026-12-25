@@ -306,12 +306,12 @@ extension Friends {
     }
 
     /// Changes the folders, once more if another device was quicker.
-    @discardableResult private func change(_ actions: (FolderBook) throws -> [JSON]) async throws -> FolderBook {
+    @discardableResult private func change(new: Set<String> = [], _ actions: (FolderBook) throws -> [JSON]) async throws -> FolderBook {
         for _ in 0..<2 {
             while core.editingFolders { try? await Task.sleep(for:.milliseconds(50)) }
             guard let before = core.folderBook else { throw ToolFailure("Folders aren’t available right now.") }
             let work = try actions(before)
-            let problem = await withCheckedContinuation { done in core.updateFolders(before,actions:work) { done.resume(returning:$0) } }
+            let problem = await withCheckedContinuation { done in core.updateFolders(before,actions:work,new:new) { done.resume(returning:$0) } }
             guard let problem else { return core.folderBook ?? before }
             if let now = FolderBook(try await core.ask("chat_folders"),nested:core.nestsFolders), now.revision >= core.folderBook?.revision ?? 0 { core.folderBook = now }
             if core.folderBook?.revision == before.revision { throw ToolFailure(problem) }
@@ -636,7 +636,7 @@ extension Friends {
         let now = try await change { _ in [FolderBook.place(folder.id,parent,place)] }
         let line = parent == folder.parent ? "Moved “\(folder.name)” to place \((now.inside(parent).firstIndex { $0.id == folder.id } ?? 0) + 1)"
             : into.map { "Moved “\(folder.name)” into “\($0.name)”" } ?? "Moved “\(folder.name)” out of “\(book.folder(folder.parent)?.name ?? "")”"
-        return Outcome(line:line,undo:{ try await self.change { _ in [FolderBook.place(folder.id,folder.parent,old)] } })
+        return Outcome(line:line,undo:{ try await self.change { _ in [FolderBook.place(folder.id,folder.parent,old,tab:folder.tab)] } })
     }
 
     /// Many folders and chats at once: one card with all of it, one Undo.
@@ -670,7 +670,7 @@ extension Friends {
                 }
             }
             if self.core.folderBook?.revision != before.revision { throw ToolFailure("The folders changed meanwhile. Look at them again and make a new plan.") }
-            do { try await plan.run { actions in try await self.change { _ in actions } } }
+            do { try await plan.run { actions in try await self.change(new:plan.newFolders) { _ in actions } } }
             catch {
                 let whole = (try? await back()) != nil
                 throw ToolFailure([(error as? ToolFailure)?.text ?? "",whole ? "Nothing was changed." : "A part of the plan was done and stays. Tell the person, and look at the folders again."]

@@ -73,10 +73,6 @@ struct SoundButton: View {
     }
 
     private func face(_ title: String, _ symbol: String) -> some View {
-        VStack {
-            Image(systemName:symbol).shown().font(.title2).frame(width:64,height:64)
-                .background(phone.speaker ? Color.blue : .white.opacity(0.2),in:Circle())
-            Text(verbatim:title).shown().font(.caption).lineLimit(1).frame(maxWidth:84)
-        }
+        CallFace(title:title,symbol:symbol,chosen:phone.speaker)
     }
 }

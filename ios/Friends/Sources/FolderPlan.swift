@@ -51,6 +51,8 @@ struct PlanRow {
     let leave: [String: Set<String>]
     /// The folders it made, by name.
     private var created = [String: String]()
+    /// The folders it has made so far.
+    var newFolders: Set<String> { Set(created.values) }
 
     private static func key(_ name: String) -> String { name.trimmingCharacters(in:.whitespaces).lowercased() }
     private func key(_ name: String) -> String { Self.key(name) }
@@ -191,7 +193,7 @@ struct PlanRow {
                 let place = before.compactMap { one in beside.firstIndex(of:one.id) }.max().map { $0 + 1 } ?? 0
                 beside.insert(live.id,at:place)
                 order[parent] = beside
-                actions.append(FolderBook.place(live.id,parent,place))
+                actions.append(FolderBook.place(live.id,parent,place,tab:old.tab))
             }
             let gone = step.add.filter(live.ids.contains)
             if !gone.isEmpty { actions.append(["op":"remove","folder_id":live.id,"chat_ids":gone]) }
