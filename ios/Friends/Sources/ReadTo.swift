@@ -2,6 +2,9 @@ import UIKit
 
 /// Tells how far the chat with a friend was read: up to the newest message on screen once the list is at rest.
 @MainActor final class ReadTo {
+    /// Off until all apps do it alike. Then the library isn't told of it and nothing of it is used, whatever the library offers.
+    nonisolated static let on = false
+
     /// The chat that is in front, or nil while something else is.
     var chat: String? {
         didSet {

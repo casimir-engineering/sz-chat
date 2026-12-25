@@ -2,7 +2,7 @@ name: SZMessenger
 settings:
   base:
     MARKETING_VERSION: "0.5.0"
-    CURRENT_PROJECT_VERSION: "45"
+    CURRENT_PROJECT_VERSION: "47"
 options:
   deploymentTarget:
     iOS: "17.0"

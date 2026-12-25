@@ -169,7 +169,7 @@ struct FolderRow: View {
                 RowPicture(open:info) { FolderIcon(folder:folder,size:52) }
                 VStack(alignment:.leading,spacing:4) {
                     HStack {
-                        Text(verbatim:folder.name).font(.headline).lineLimit(1)
+                        FolderTitle(folder.name).font(.headline).lineLimit(1)
                         Spacer()
                         Text(verbatim:newest?.text("time_label") ?? "").shown().font(.caption).foregroundStyle(.secondary)
                     }
@@ -203,6 +203,8 @@ struct FolderEdit: Identifiable {
     var selected: Set<String> = []
     /// The folder the new one goes into.
     var parent: String?
+    /// The linked app in whose tab the new one is to be: only its chats go into it, and at least one.
+    var app: LinkedApp?
 }
 
 struct FolderManager: View {
@@ -227,7 +229,7 @@ struct FolderManager: View {
                             HStack {
                                 FolderIcon(folder:folder,size:32)
                                 VStack(alignment:.leading,spacing:2) {
-                                    Text(verbatim:folder.name).foregroundStyle(.primary)
+                                    FolderTitle(folder.name).foregroundStyle(.primary)
                                     if !query.isEmpty, folder.parent != nil {
                                         Text(verbatim:book.path(folder)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                                     }
@@ -285,7 +287,10 @@ private struct DeleteFolder: ViewModifier {
             let filled = core.folderBook?.inside(folder.id).isEmpty == false
             // An app’s chats were never in the main list.
             let back = !folder.ids.allSatisfy(LinkedChat.isRef)
-            if filled { Text(back ? "Its chats and the folders in it stay. The chats show in the main list again, unless they’re in another folder." : "Its chats and the folders in it stay.") }
+            if !folder.ids.isEmpty, let app = core.tab(of:folder) {
+                Text(filled ? "Its chats and the folders in it stay. The chats show under “\(app.name)” again, unless they’re in another folder."
+                     : "Its chats stay. They show under “\(app.name)” again, unless they’re in another folder.")
+            } else if filled { Text(back ? "Its chats and the folders in it stay. The chats show in the main list again, unless they’re in another folder." : "Its chats and the folders in it stay.") }
             else { Text(back ? "Its chats stay. They show in the main list again, unless they’re in another folder." : "Its chats stay.") }
         }
     }
@@ -405,13 +410,14 @@ struct FolderEditor: View {
                     FolderName(name:$name,book:edit.book,own:nil)
                     if let problem { Text(problem).foregroundStyle(.red) }
                 } header: { if let parent = core.folderBook?.folder(edit.parent) { Text(verbatim:"In “\(parent.name)”").textCase(nil) } }
-                FolderChats(selected:$selected)
+                footer: { if let app = edit.app { Text(selected.isEmpty ? "Choose at least one chat." : "Chats in a folder no longer show under “\(app.name)”.") } }
+                FolderChats(selected:$selected,app:edit.app)
             }
             .screen("New folder").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button(words:"Save",action:save).disabled(saving || !FolderName.fits(name,edit.book,own:nil) || core.editingFolders)
+                    Button(words:"Save",action:save).disabled(saving || !FolderName.fits(name,edit.book,own:nil) || core.editingFolders || edit.app != nil && selected.isEmpty)
                 }
             }
         }
@@ -537,9 +543,14 @@ private struct FolderName: View {
 
 private struct FolderChats: View {
     @Binding var selected: Set<String>
+    var app: LinkedApp?
     @EnvironmentObject private var core: Friends
     var body: some View {
-        ChatSelectionRows(choices:core.choices + core.channelChoices + core.linkedChoices,selected:$selected,note:"Chats in a folder no longer show in the main list.")
+        if let app {
+            ChatSelectionRows(choices:core.linkedChoices.filter { LinkedChat.inApp($0.id,app.id) },selected:$selected)
+        } else {
+            ChatSelectionRows(choices:core.choices + core.channelChoices + core.linkedChoices,selected:$selected,note:"Chats in a folder no longer show in the main list.")
+        }
         if core.moreChats { MoreChats() }
     }
 }

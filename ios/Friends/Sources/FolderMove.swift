@@ -103,7 +103,7 @@ struct FolderMover: View {
                                 HStack(spacing:12) {
                                     FolderIcon(folder:place,size:40)
                                     VStack(alignment:.leading,spacing:2) {
-                                        Text(verbatim:place.name).foregroundStyle(Color.primary).lineLimit(2)
+                                        FolderTitle(place.name).foregroundStyle(Color.primary).lineLimit(2)
                                         if place.parent != nil {
                                             Text(verbatim:book.path(place)).font(.subheadline).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.head)
                                         }

@@ -94,7 +94,7 @@ struct FolderSheet: View {
             HStack(spacing:12) {
                 FolderIcon(folder:folder,size:40)
                 VStack(alignment:.leading,spacing:2) {
-                    Text(verbatim:folder.name).foregroundStyle(Color.primary).lineLimit(2)
+                    FolderTitle(folder.name).foregroundStyle(Color.primary).lineLimit(2)
                     HStack(spacing:0) {
                         if !path.isEmpty { Text(verbatim:path).truncationMode(.head); Text(verbatim:" · ").shown() }
                         Text(count == 0 ? "No chats" : count == 1 ? "1 chat" : "\(count) chats").shown().fixedSize()

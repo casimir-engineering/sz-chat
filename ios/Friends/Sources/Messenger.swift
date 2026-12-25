@@ -240,7 +240,9 @@ struct ChatList: View {
 
     /// Chats in a folder are found there, and wherever chats are searched or archived.
     private var filed: Set<String> {
-        guard home, query.isEmpty, !showArchive else { return [] }
+        guard !inside, query.isEmpty else { return [] }
+        // A chat that is in a folder of Chats stays in its app's tab too: it isn't found inside that tab otherwise.
+        if let app = activeApp { return core.topFolders(app.id).reduce(into:Set()) { $0.formUnion($1.all) } }
         return (core.folderBook?.folders ?? []).reduce(into:Set()) { $0.formUnion($1.ids) }
     }
 
@@ -261,21 +263,32 @@ struct ChatList: View {
     }
 
     private var folders: [Entry] {
-        guard home || currentFolder != nil, !selecting, !showArchive, core.chatsReady, let book = core.folderBook else { return [] }
+        guard !selecting, !showArchive, core.chatsReady, let book = core.folderBook else { return [] }
         let all = allRows.filter { !core.local.archived.contains($0.text("conversation_id")) }
         let within = currentFolder.map { book.within($0).subtracting([$0]) }
-        let shown = query.isEmpty ? book.inside(currentFolder)
-            : book.folders.filter { within?.contains($0.id) != false && $0.name.localizedCaseInsensitiveContains(query) }
+        let shown = query.isEmpty ? currentFolder == nil ? core.topFolders(activeApp?.id) : book.inside(currentFolder)
+            : book.folders.filter {
+                within?.contains($0.id) != false && $0.name.localizedCaseInsensitiveContains(query) && (activeApp == nil || core.tab(of:$0)?.id == activeApp?.id)
+            }
         return shown.map { folder in .folder(folder,all.filter { folder.all.contains($0.text("conversation_id")) }) }
     }
 
     /// The main list: what is pinned, then friends in the library’s order, with groups and folders among them by time.
     private var entries: [Entry] {
         let chats = rows.map(Entry.chat)
-        guard home, query.isEmpty, !showArchive else { return folders + chats }
+        guard !inside, query.isEmpty else { return folders + chats }
         let folders = folders
         let pinned = chats.filter { core.local.pinned.contains($0.id) }
         let others = chats.filter { !core.local.pinned.contains($0.id) }
+        if activeApp != nil {
+            var timed = folders.filter { $0.time > 0 }[...], list = pinned
+            timed.sort { $0.time > $1.time }
+            for chat in others {
+                while let next = timed.first, next.time > chat.time { list.append(next); timed.removeFirst() }
+                list.append(chat)
+            }
+            return list + timed + folders.filter { $0.time == 0 }
+        }
         var timed = (folders.filter { $0.time > 0 } + others.filter { GroupChat.rawID($0.id) != nil })
             .enumerated().sorted { $0.element.time == $1.element.time ? $0.offset < $1.offset : $0.element.time > $1.element.time }
             .map(\.element)[...]
@@ -288,7 +301,7 @@ struct ChatList: View {
     }
 
     private var rows: [ChatRow] {
-        guard !home || core.chatsReady else { return [] }
+        guard inside || core.chatsReady else { return [] }
         let filed = filed
         let visible = allRows.filter {
             // Somebody who wants to be friends waits for an answer in the main list.
@@ -304,6 +317,12 @@ struct ChatList: View {
         guard inside || chats.contains(where:{ LinkedChat.isRef($0.id) }) else { return chats }
         return chats.filter { core.local.pinned.contains($0.id) } +
             chats.filter { !core.local.pinned.contains($0.id) }.sorted { $0.time > $1.time }
+    }
+
+    /// Chats of this folder that are not here yet.
+    private var awaited: Bool {
+        guard let folder = chosen else { return false }
+        return core.moreChats && !folder.all.filter(LinkedChat.isRef).subtracting(core.linkedRows.map { $0.text("conversation_id") }).filter(core.shows).isEmpty
     }
 
     private func shownHit(_ id: String) -> Bool {
@@ -352,10 +371,10 @@ struct ChatList: View {
                 case .chat(let entry): chatItem(entry)
                 }
             }
-            if activeApp != nil && query.isEmpty && rows.isEmpty && core.ready && !core.moreChats {
+            if activeApp != nil && query.isEmpty && rows.isEmpty && (selecting || folders.isEmpty) && core.ready && core.chatsReady && !core.moreChats {
                 Words("No conversations yet").foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
-            if core.moreChats && !showArchive && activeApp != nil { MoreChats() }
+            if core.moreChats && !showArchive && (activeApp != nil || awaited) { MoreChats() }
             if !selecting, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, core.ready {
                 Section(words:"Messages") {
                     HistoryResults(model: history, archivedOnly: showArchive, includes: shownHit)
@@ -433,8 +452,8 @@ struct ChatList: View {
         .scrollContentBackground(.hidden)
         .background(Wallpaper(chat: false).ignoresSafeArea())
         .overlay {
-            if !core.ready || (home && !core.chatsReady) { ProgressView().accessibilityLabel("Starting SZ Chat") }
-            else if let folder = chosen, rows.isEmpty && folders.isEmpty && query.isEmpty && !showArchive && !selecting {
+            if !core.ready || (!inside && !core.chatsReady) { ProgressView().accessibilityLabel("Starting SZ Chat") }
+            else if let folder = chosen, rows.isEmpty && folders.isEmpty && query.isEmpty && !showArchive && !selecting && !awaited {
                 ContentUnavailableView {
                     Label("No chats here",systemImage:"folder").shown()
                 } actions: {
@@ -477,7 +496,7 @@ struct ChatList: View {
         .coveredSheet(item:$moving) { FolderMover(folder:$0) { folderChange = $0 } }
         .coveredSheet(item:$folderPick,onDismiss:{ editor = nextEditor; nextEditor = nil }) { pick in
             FolderSheet(chats:pick.chats,title:pick.title) { folderChange = $0; finishSelection() } create: {
-                nextEditor = FolderEdit(book:core.folderBook ?? pick.book,selected:pick.chats)
+                nextEditor = FolderEdit(book:core.folderBook ?? pick.book,selected:pick.chats,app:activeApp)
                 folderPick = nil
             }
         }
@@ -496,6 +515,9 @@ struct ChatList: View {
                             if activeApp == nil || core.supportsLinkedChats {
                                 Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle").shown() }
                                     .disabled(rows.isEmpty)
+                            }
+                            if let app = activeApp, core.supportsLinkedChats, let book = core.folderBook {
+                                Button { editor = FolderEdit(book:book,app:app) } label: { Label("New folder",systemImage:"folder.badge.plus").shown() }
                             }
                             Button { manage = true } label: { Label("Chat folders",systemImage:"folder").shown() }
                         } label: { Words("Edit") }
@@ -657,7 +679,7 @@ struct ChatList: View {
         let draft = core.local.drafts[entry.id]
         return HStack(spacing: 12) {
             RowPicture(open:info) {
-                Avatar(row: row, marked: activeApp == nil)
+                Avatar(row: row, marked: activeApp == nil && chosen.flatMap(core.tab) == nil)
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
