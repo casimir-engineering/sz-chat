@@ -58,6 +58,7 @@ void StartMacUpdates(
 		weak->setProperty("updateBuild", ready ? int(value) : 0);
 		weak->setProperty("updateNotes", QString::fromNSString(notes));
 		weak->setText(title);
+		weak->setAccessibleName(title);
 		weak->setToolTip(message.isEmpty() ? check : message);
 		weak->setEnabled(!busy);
 		action->setEnabled(!busy);

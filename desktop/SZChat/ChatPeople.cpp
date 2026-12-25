@@ -30,6 +30,10 @@ void ChatWindow::State::showProfile() {
 #if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
 	const auto update = button(tr("Check for updates"), u"appUpdate"_q, {});
 	top->addWidget(update);
+#endif
+	column->addLayout(top);
+#if defined(SZCHAT_MAC_UPDATES) || defined(SZCHAT_WIN_UPDATES)
+	// Only now does the button know its window, which gets a menu item for it on the Mac.
 	StartMacUpdates(update, [this](const QString &prompt) {
 		const auto busy = [this] { return ringing || !currentCall.isEmpty() || waitingForDial; };
 		if (busy()) {
@@ -49,7 +53,6 @@ void ChatWindow::State::showProfile() {
 		return confirm(tr("Update SZ Chat"), prompt, tr("Restart")) && !busy();
 	}, [this](const QString &message) { notify(message); });
 #endif
-	column->addLayout(top);
 	column->addStretch();
 	const auto card = panel(u"card"_q);
 	card->setMaximumWidth(st::columnWidth);

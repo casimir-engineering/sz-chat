@@ -61,7 +61,7 @@ Open My profile and choose Check for updates. New build hints from Friends trigg
 
 Choose Restart to update to install. An active call or pending draft blocks the restart. The updater checks the P-256 signature on the release metadata, package size, SHA-256, increasing build number and macOS compatibility. It verifies the candidate app and helper against their respective installed signing requirements. The app needs a writable installation directory for the atomic swap. If the new executable fails to start or exits within three seconds, SZ Chat attempts to restore the previous app. The isolated test client and Linux builds omit this updater.
 
-Run `python3 -B SZChat/tests/update.py` from the desktop checkout with the adjacent `updates/` release tools and a Developer ID Application identity. The GitHub loopback emulator test uses a temporary release key and disposable signed executables. It exercises a push ahead of the daily deadline, an interrupted transfer, resumption, tamper rejection, failed launch rollback and installation. The test never launches the installed app.
+Run `python3 -B SZChat/tests/update.py` from the desktop checkout with the adjacent `updates/` release tools and a Developer ID Application identity. The GitHub loopback emulator test uses a temporary release key and disposable signed executables. It exercises a push ahead of the daily deadline, an interrupted transfer, resumption, tamper rejection, failed launch rollback and installation. The test never launches the installed app. It dates from before the Mac fetched updates in pieces, and its list of expected requests has not been brought up to date, so expect it to fail there.
 
 ## Connection indicators
 

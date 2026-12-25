@@ -8,7 +8,7 @@ Android 29 and Mac 31 have GitHub-only updaters. If GitHub is blocked, those ins
 
 ## Signed mirrors
 
-The clients have two fixed HTTPS roots from Friends host list v4. They try GitHub first, then the mirrors as needed. No peer can select an update URL. Mirror responses cannot redirect. A configured address does not guarantee that a mirror has synced a particular release. Check each origin separately.
+The clients have two fixed HTTPS roots from Friends host list v4. They look for a new version on GitHub first, then on the mirrors as needed. The package comes from all three at once, in pieces of 4 MiB, so a slow source holds up nobody. If the finished file is wrong, or no source gives parts of it, they fetch it again from one source after the other. No peer can select an update URL. Mirror responses cannot redirect. A configured address does not guarantee that a mirror has synced a particular release. Check each origin separately.
 
 - `https://friends.meerkat.orgabots.com/sz-chat/`
 - `https://friends-iroh.numberslabs.com/sz-chat/`
