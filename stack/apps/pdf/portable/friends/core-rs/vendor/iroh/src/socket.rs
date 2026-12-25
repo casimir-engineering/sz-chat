@@ -1013,8 +1013,12 @@ impl EndpointInner {
             span: span.clone(),
         });
 
-        let mut endpoint_config =
-            noq::EndpointConfig::new(Arc::new(Blake3HmacKey::new(&mut rand::rng())));
+        // szf: the same keys in every run of this endpoint, so that it can tell a peer of an earlier run at once.
+        let (reset_key, cid_key) = crate::szf::restart_keys(&secret_key);
+        let mut endpoint_config = noq::EndpointConfig::new(Arc::new(reset_key));
+        endpoint_config.cid_generator(Arc::new(move || {
+            Box::new(noq_proto::HashedConnectionIdGenerator::from_key(cid_key))
+        }));
         // Setting this to false means that noq will ignore packets that have the QUIC fixed bit
         // set to 0. The fixed bit is the 3rd bit of the first byte of a packet.
         // For performance reasons and to not rewrite buffers we pass non-QUIC UDP packets straight

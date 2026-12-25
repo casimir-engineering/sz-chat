@@ -262,6 +262,7 @@ impl State {
         meta.iroh_path = stream.path_watch();
         meta.iroh_paths = stream.paths_watch();
         meta.iroh_rx = stream.rx_watch();
+        meta.iroh_close = stream.closer();
         meta.datagrams = stream.datagrams();
         let bluetooth = route == szfriends_core::wire::RouteMethod::Bluetooth;
         let fast =

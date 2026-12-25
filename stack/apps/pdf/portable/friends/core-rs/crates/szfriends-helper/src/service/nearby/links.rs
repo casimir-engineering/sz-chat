@@ -109,6 +109,8 @@ pub struct LinkMeta {
     pub iroh_paths: Option<crate::nearby::stream::PathsWatch>,
     /// What counts the datagrams its iroh connection received (`repeated.rs`, probing a session the peer lost).
     pub iroh_rx: Option<crate::nearby::stream::RxWatch>,
+    /// What ends its iroh connection at once (`repeated.rs`).
+    pub iroh_close: Option<crate::nearby::stream::Closer>,
     /// Its iroh connection's datagrams, for a call's media.
     pub datagrams: Option<crate::nearby::stream::Datagrams>,
     /// The datagrams its iroh connection had received when the silence watch last looked (`sessions.rs`).
@@ -464,9 +466,10 @@ impl State {
             }
             Rival::Same(current) => current,
         };
-        // They dialed beside it: over iroh the peer may have restarted and left it (repeated.rs).
-        if !self.sessions.map.get(&id).is_some_and(|s| s.channel.is_initiator()) {
-            self.probe_beside(current);
+        // Whoever dialed: over iroh the peer may have restarted and left the older ones (repeated.rs).
+        match self.sessions.map.get(&id).and_then(|s| s.channel.remote_identity().copied()) {
+            Some(device) => self.probe_device(&device, Some(id)),
+            None => self.probe_beside(current),
         }
         // Every route at once (both sides set bit 11): nothing is replaced because it ranks lower. The new session
         // joins the group of the one it met as a member, unless the group has a live link on its route already.

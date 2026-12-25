@@ -256,6 +256,8 @@ impl State {
                 }
                 #[cfg(feature = "feedback")]
                 self.feedback_woke();
+                #[cfg(feature = "translate")]
+                self.translate_network_changed(true);
                 self.routes.network_changed();
                 self.last_known_soon();
                 if let Some(online) = &self.online {

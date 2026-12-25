@@ -20,6 +20,10 @@ const RETRY_FIRST: f64 = 2.0;
 /// While a request waits for its answer, and later.
 const RETRY_ASKING: f64 = 30.0;
 const RETRY_MAX: f64 = 900.0;
+/// With the app in front, while something waits for them or their link is shown.
+const RETRY_LOOKING: f64 = 15.0;
+/// After a wake, a network change, or when the app is in front again.
+const RETRY_AGAIN: f64 = 1.0;
 /// An address a request came from is kept this long.
 const ANSWER_WITHIN: f64 = 600.0;
 const ANSWERS_MAX: usize = 32;
@@ -31,6 +35,8 @@ pub struct Known {
     until: Option<f64>,
     failures: u32,
     next: f64,
+    /// The same while the person looks on ([`RETRY_LOOKING`]).
+    soon: f64,
     dialing: bool,
     live: bool,
 }
@@ -64,7 +70,7 @@ impl State {
 
     fn know(&mut self, device: [u8; 32], conversation: &str, addr: PeerAddr, until: Option<f64>, next: f64) {
         let conversation = conversation.to_owned();
-        let known = Known { addr, conversation, until, failures: 0, next, dialing: false, live: false };
+        let known = Known { addr, conversation, until, failures: 0, next, soon: next, dialing: false, live: false };
         self.nearby.known.insert(device, known);
         self.schedule_reconsider_after(next - unix_now());
     }
@@ -86,14 +92,19 @@ impl State {
                 continue;
             };
             let live = self.sessions.live_for(&conversation).is_some();
+            let looking = !live
+                && !self.phone_in_background()
+                && (self.link_shown(&conversation) || self.notify_focused(&conversation) || self.has_deliverable(&person));
             let known = self.nearby.known.get_mut(&device).expect("listed above");
             if std::mem::replace(&mut known.live, live) != live && !live {
                 known.next = now + OTHERS_FIRST;
+                known.soon = known.next;
             }
             if live || known.dialing {
                 continue;
             }
-            let (next, addr) = (known.next, known.addr.clone());
+            let next = if looking { known.next.min(known.soon) } else { known.next };
+            let addr = known.addr.clone();
             if next > now {
                 self.schedule_reconsider_after(next - now);
                 continue;
@@ -114,6 +125,18 @@ impl State {
             };
             let Some(options) = options else { continue };
             self.dial_known(device, addr, token, options);
+        }
+    }
+
+    /// The way may be open again: whoever has no session is asked now, whatever the waits had grown to.
+    pub(super) fn known_again(&mut self) {
+        let at = unix_now() + RETRY_AGAIN;
+        let mut any = false;
+        for known in self.nearby.known.values_mut().filter(|k| !k.live && k.next > at) {
+            (known.failures, known.next, known.soon, any) = (0, at, at, true);
+        }
+        if any {
+            self.schedule_reconsider_after(RETRY_AGAIN);
         }
     }
 
@@ -157,9 +180,11 @@ impl State {
         let wait = (RETRY_FIRST * 2f64.powi(known.failures.min(10) as i32)).min(most);
         // Reached or not: only a session that lasts makes the next wait short again.
         known.failures += 1;
-        known.next = unix_now() + if found.is_some() { wait.max(OTHERS_FIRST) } else { wait };
-        let next = known.next;
-        self.schedule_reconsider_after(next - unix_now());
+        let least = if found.is_some() { OTHERS_FIRST } else { 0.0 };
+        known.next = unix_now() + wait.max(least);
+        known.soon = unix_now() + wait.min(RETRY_LOOKING).max(least);
+        let soon = known.soon;
+        self.schedule_reconsider_after(soon - unix_now());
         // Another route may have brought them meanwhile.
         let Some((stream, route)) = found.filter(|_| self.sessions.live_for(&conversation).is_none()) else { return };
         options.route = route;

@@ -66,6 +66,18 @@ impl State {
         self.send_on(current, &Frame::new(FrameType::Ping));
     }
 
+    /// Something for `device` stays without an answer, or it just came with a new connection (`new`): every other one
+    /// open with it is asked whether it is still there, and closes if not. The device may have been ended and started
+    /// again without a word.
+    pub(crate) fn probe_device(&mut self, device: &[u8; 32], new: Option<u64>) {
+        let open = |s: &crate::service::sessions::Session| {
+            s.channel.remote_identity() == Some(device) && !s.meta.superseded && !s.channel.is_closed()
+        };
+        let old: Vec<u64> =
+            self.sessions.map.iter().filter(|(id, s)| Some(**id) != new && open(s)).map(|(id, _)| *id).collect();
+        old.into_iter().for_each(|id| self.probe_beside(id));
+    }
+
     /// Settles the probes under way (every tick): an answer clears one, silence past `PROBE_ANSWER` closes its session.
     pub(crate) fn probes_tick(&mut self) {
         let mut silent = Vec::new();
@@ -76,6 +88,16 @@ impl State {
             } else if at.elapsed() >= PROBE_ANSWER {
                 s.meta.liveness_probe = None;
                 silent.push(*id);
+            }
+        }
+        // A call judges its own connection, and gives it longer.
+        silent.retain(|&id| !self.calls.runs_on(id));
+        let any = !silent.is_empty();
+        // None of them takes over from another, which would end the working links beside them.
+        for id in &silent {
+            let head = self.sessions.groups.head_of.get(id).copied();
+            if let Some(group) = head.and_then(|head| self.sessions.groups.by_head.get_mut(&head)) {
+                group.lanes.lane_down(*id);
             }
         }
         for id in silent {
@@ -93,15 +115,23 @@ impl State {
                 s.meta.peer_left = true;
             } else {
                 s.meta.superseded = true; // the peer left it; nobody failed to reach anyone
-                s.meta.adopted = false;
             }
             self.nearby.trace.say(
                 &format!("probe|{id}"),
                 format!(
-                    "race {who}: #{id} closed: no answer within {PROBE_ANSWER:?} after they dialed again beside it"
+                    "race {who}: #{id} closed: it did not answer within {PROBE_ANSWER:?}"
                 ),
             );
+            let end = s.meta.iroh_close.clone();
             self.close(id, CloseReason::Expired);
+            if let Some(end) = end {
+                (end.0)();
+            }
+        }
+        if any {
+            // What waited on them goes on a new one now.
+            self.last_known_soon();
+            self.reach_online();
         }
     }
 

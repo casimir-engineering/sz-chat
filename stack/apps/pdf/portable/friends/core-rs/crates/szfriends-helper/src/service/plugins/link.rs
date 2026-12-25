@@ -1,6 +1,6 @@
 //! Whether the person's computer that runs a linked app's connector can be heard from here (plugins/PROTOCOL.md, **Is the
 //! link working?**). Looked at only while an app that shows it is in front. Never an old "ok": who stood still, or
-//! changed the network, asks again first.
+//! changed the network, asks again first. A message that just came in from the app says by itself that all of it works.
 use super::chats::App;
 use super::*;
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ use szfriends_core::wire::{Frame, FrameType};
 
 pub(in crate::service) const CAPABILITY: &str = "link_state";
 /// Silent for so long, it is down.
-const SILENT: i64 = 120_000;
+pub(super) const SILENT: i64 = 120_000;
 /// How often a quiet link is asked, and how long the answer may take.
 const ASK_EVERY: Duration = Duration::from_secs(20);
 const ANSWER: Duration = Duration::from_secs(8);
@@ -41,6 +41,10 @@ pub(in crate::service) struct Links {
     at: i64,
     generation: u64,
     no_host: Option<i64>,
+    /// By app: when its newest message came in here, if it had just been written over there.
+    fresh: std::collections::BTreeMap<String, i64>,
+    /// The version of the store they were read from.
+    read: Option<u64>,
 }
 
 impl Link {
@@ -76,6 +80,38 @@ impl State {
         let _ = self.link_look();
     }
 
+    /// Which apps' messages just came in. Whether that changed what is shown.
+    fn fresh_look(&mut self, now: i64) -> Result<bool> {
+        let version = self.store.version();
+        let mut fresh = std::mem::take(&mut self.connects.links.fresh);
+        let before: Vec<String> = fresh.keys().cloned().collect();
+        if self.connects.links.read != Some(version) {
+            // The newest one the app sent as it was written: what is fetched later from its past proves nothing.
+            const NEWEST: &str = "SELECT a.app,CAST(m.received_at*1000 AS INTEGER),i.ts FROM szp_apps a JOIN szp_items i ON i.seq=
+                (SELECT max(seq) FROM szp_items WHERE seq>(SELECT max(seq)-500 FROM szp_items) AND app=a.app
+                    AND kind=?1 AND outgoing=0 AND ts>?2)
+                JOIN messages m ON m.seq=i.seq WHERE a.linked=1";
+            let rows: Vec<(String, i64, i64)> = self
+                .store
+                .connection()
+                .prepare(NEWEST)
+                .and_then(|mut q| {
+                    q.query_map(params![EVENT, now - 2 * SILENT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+                })
+                .map_err(internal)?;
+            fresh = rows
+                .into_iter()
+                .filter(|(_, came, written)| came - written <= SILENT)
+                .map(|(app, came, _)| (app, came.min(now)))
+                .collect();
+            self.connects.links.read = Some(version);
+        }
+        fresh.retain(|_, came| now - *came <= SILENT);
+        let changed = !fresh.keys().eq(before.iter());
+        self.connects.links.fresh = fresh;
+        Ok(changed)
+    }
+
     fn link_look(&mut self) -> Result<()> {
         let now = now();
         let c = self.store.connection();
@@ -86,6 +122,7 @@ impl State {
             .prepare(&format!("SELECT DISTINCT a.peer FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE a.linked=1 AND {USABLE}"))
             .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
             .map_err(internal)?;
+        let news = self.fresh_look(now)?;
         let mut links = std::mem::take(&mut self.connects.links);
         let generation = self.routes.generation();
         let anew = links.at == 0 || !(0..=SLEPT).contains(&(now - links.at)) || generation != links.generation;
@@ -93,7 +130,7 @@ impl State {
         links.no_host = if self.lacks_host() { links.no_host.or(Some(now)) } else { None };
         let offline = links.no_host.is_some_and(|at| now - at >= NO_INTERNET);
         links.of.retain(|peer, _| peers.contains(peer));
-        let mut changed = false;
+        let mut changed = news;
         for peer in peers {
             let link = links.of.entry(peer.clone()).or_insert_with(|| {
                 let _ = self.store.connection().execute_batch(SCHEMA);
@@ -163,16 +200,25 @@ pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Valu
         if link.heard > 0 {
             row["heard_ms"] = json!(link.told.1);
         }
-        if link.told.0 == "down" {
-            row["since_ms"] = json!(link.told.1);
+        match link.told.0 {
+            "down" => (row["since_ms"], row["cause"]) = (json!(link.told.1), json!("computer")),
+            "starting" => (row["since_ms"], row["cause"]) = (json!(link.told.1.max(link.looking)), json!("looking")),
+            _ => {}
         }
+        let came = state.connects.links.fresh.get(&facts.id).copied();
         if let Some(since) = needs::since(state, &facts.id) {
             row["state"] = json!("needs_you");
             row["since_ms"] = json!(since);
+            if let Some(row) = row.as_object_mut() {
+                row.remove("cause");
+            }
         } else if link.told.0.is_empty() {
             continue;
         } else {
-            notes::join(state, &facts.id, &mut row);
+            if let Some(came) = came {
+                row = json!({"app_id":facts.id,"state":"ok","heard_ms":came.max(link.told.1)});
+            }
+            notes::join(state, &facts.id, &mut row, came);
         }
         out.push(row);
     }

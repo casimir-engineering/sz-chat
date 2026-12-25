@@ -14,7 +14,7 @@ use super::plugins::chats;
 use super::views::ViewKind;
 use super::{intents::Answer, Input, State};
 use crate::server::{Connection, Reply};
-pub(crate) use arrive::{Line, HOLD};
+pub(crate) use arrive::{Line, LONGEST as HOLD};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -46,6 +46,10 @@ const PATIENCE: Duration = Duration::from_secs(150);
 /// A request that failed sooner than this never got through: it is made once more, a second later. After a longer wait
 /// it may have been answered, and paid for.
 const REFUSED: Duration = Duration::from_secs(5);
+
+/// Our server closes a connection that was quiet for 75 seconds, which a phone that slept or changed networks is not
+/// told: one that was quiet for this long, in seconds, is not used again.
+const QUIET: f64 = 60.0;
 
 /// There was nothing to translate after all: the message is shown as it is.
 const NOTHING: &str = "same";
@@ -119,6 +123,7 @@ struct Piece {
 struct Out {
     id: u64,
     pieces: Vec<Piece>,
+    began: Instant,
     until: Instant,
     cancel: Option<Cancel>,
     /// It is out for the second time.
@@ -138,7 +143,8 @@ pub(crate) struct Translate {
     /// `None`: its tables could not be made, and there is no translation.
     settings: Option<Settings>,
     relay: Option<relay::Config>,
-    http: Option<(Http, Cancel)>,
+    /// The connection to our server, and since when it is quiet.
+    http: Option<(Http, Cancel, f64)>,
     /// The next one first.
     queue: VecDeque<Piece>,
     out: Option<Out>,
@@ -1024,7 +1030,9 @@ impl State {
         if self.translate.out.as_ref().is_some_and(|out| out.until > Instant::now()) {
             return Value::Null;
         }
-        self.translate.out = None;
+        if let Some(out) = self.translate.out.take() {
+            self.translate.arrivals.ended(out.began.elapsed(), false);
+        }
         let settings = self.translate.settings.clone().unwrap_or_default();
         let Some(engine) = settings.engine else { return Value::Null };
         // Our server takes its time for each: one by one, so that each is seen when it is there.
@@ -1032,6 +1040,11 @@ impl State {
         let mut pieces: Vec<Piece> = Vec::new();
         let mut length = 0;
         while let Some(next) = self.translate.queue.front() {
+            if !self.translate_still(&settings, next) {
+                self.translate.queue.pop_front();
+                self.changed();
+                continue;
+            }
             length += next.words.chars().count();
             if !pieces.is_empty() && (pieces.len() >= many || length > long) {
                 break;
@@ -1067,8 +1080,34 @@ impl State {
             self.translate_failed(pieces, "offline", 60);
             return Value::Null;
         }
-        self.translate.out = Some(Out { id, pieces, until: Instant::now() + PATIENCE, cancel, again: false });
+        self.translate.arrivals.began(&pieces);
+        let began = Instant::now();
+        self.translate.out = Some(Out { id, pieces, began, until: began + PATIENCE, cancel, again: false });
         job
+    }
+
+    /// Whether `piece` is still to be translated: its message is there as it was, and somebody asked for it or its chat
+    /// is still translated.
+    fn translate_still(&self, settings: &Settings, piece: &Piece) -> bool {
+        let (chat, item) = &piece.key;
+        let item = item.strip_prefix("q:").unwrap_or(item);
+        stored(&self.store, &piece.key, piece.group).as_ref() == Some(&piece.stored)
+            && (piece.asked
+                || chats::app_of(chat).is_none_or(|app| chats::is_app(self, app))
+                    && settings.covers(&self.store, chat).has(&self.store, chat, item))
+    }
+
+    /// The connection to our server went with the network it was on, and so did what was asked over it: that is asked
+    /// again, or once there is a network (`there`).
+    pub(super) fn translate_network_changed(&mut self, there: bool) {
+        self.translate.http = None;
+        // Dropped, it is cancelled, and its connection is not kept.
+        if let Some(mut out) = self.translate.out.take_if(|out| out.cancel.is_some()) {
+            std::mem::take(&mut out.pieces).into_iter().rev().for_each(|p| self.translate.queue.push_front(p));
+        }
+        if there && self.translate.settings.as_ref().and_then(|s| s.engine) == Some(Engine::Relay) {
+            self.translate_next(false);
+        }
     }
 
     fn translate_by_relay(&mut self, id: u64, pieces: &[Piece]) -> Option<Cancel> {
@@ -1077,7 +1116,8 @@ impl State {
         }
         let config = self.translate.relay.as_ref()?;
         let sealed = relay::seal(config, pieces)?;
-        let (mut http, cancel) = self.translate.http.take().unwrap_or_else(|| config.client());
+        let kept = self.translate.http.take().filter(|(.., since)| (unix_now() - since).abs() < QUIET);
+        let (mut http, cancel) = kept.map_or_else(|| config.client(), |(http, cancel, _)| (http, cancel));
         let (input, back) = (self.input.clone(), cancel.clone());
         let work = move || {
             let began = Instant::now();
@@ -1090,7 +1130,7 @@ impl State {
             }
             let _ = input.send(Input::Deferred(Box::new(move |state| {
                 if !back.is_cancelled() {
-                    state.translate.http = Some((http, back));
+                    state.translate.http = Some((http, back, unix_now()));
                 }
                 state.translate_relayed(id, answer);
             })));
@@ -1100,7 +1140,7 @@ impl State {
     }
 
     fn translate_relayed(&mut self, id: u64, answer: std::result::Result<Vec<String>, relay::Refusal>) {
-        let Some(pieces) = self.translate_back(id) else { return };
+        let Some(pieces) = self.translate_back(id, answer.is_ok()) else { return };
         match answer {
             Ok(texts) => self.translate_done(pieces, texts),
             Err((reason, wait)) => self.translate_failed(pieces, reason, wait),
@@ -1109,9 +1149,10 @@ impl State {
     }
 
     /// The pieces of work `id`, unless it is no longer wanted.
-    fn translate_back(&mut self, id: u64) -> Option<Vec<Piece>> {
+    fn translate_back(&mut self, id: u64, worked: bool) -> Option<Vec<Piece>> {
         let mut out = self.translate.out.take_if(|out| out.id == id)?;
         out.cancel = None;
+        self.translate.arrivals.ended(out.began.elapsed(), worked);
         Some(std::mem::take(&mut out.pieces))
     }
 
@@ -1127,7 +1168,7 @@ impl State {
                 return Ok(json!({"job":{"job":id,"engine":"openrouter","body":body,"after":1}}));
             }
         }
-        if let Some(mut pieces) = self.translate_back(id) {
+        if let Some(mut pieces) = self.translate_back(id, req["error"].is_null()) {
             // The system may know the language better.
             if let (Some(from), [piece]) = (req["from"].as_str().and_then(text::known), &mut pieces[..]) {
                 piece.from = from.to_owned();

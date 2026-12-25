@@ -1457,6 +1457,9 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
         }
         "conversation_members" => {
             let offset = req["offset"].as_i64().unwrap_or(0).max(0);
+            if offset == 0 && chat.group {
+                person::look_at(state, &app.facts.id, &thread)?;
+            }
             let c = state.store.connection();
             let mut people: Vec<(String, String, bool, String)> = c
                 .prepare(

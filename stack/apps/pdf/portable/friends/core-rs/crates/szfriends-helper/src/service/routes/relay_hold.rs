@@ -50,6 +50,8 @@ pub(crate) struct RelayHold {
     quiet: HashMap<String, Instant>,
     /// Whether this app was in the background at the last pass (a phone's; a computer never says so).
     background: bool,
+    /// Whether the friends heard of this run's start.
+    greeted: bool,
 }
 
 impl RelayHold {
@@ -115,6 +117,12 @@ impl State {
         let background = self.phone_in_background();
         if std::mem::replace(&mut self.routes.hold.background, background) && !background {
             self.last_known_again();
+            self.greet_friends();
+        }
+        // A phone may have been started by a push: its platform says whether it is in front.
+        if !self.routes.hold.greeted && !background && (!phone() || self.routes.told) {
+            self.routes.hold.greeted = true;
+            self.greet_friends();
         }
         let live = self.sessions.map.iter().filter_map(|(id, s)| Some((*id, s.conversation.clone()?)));
         let live: Vec<(u64, String)> = live.collect();

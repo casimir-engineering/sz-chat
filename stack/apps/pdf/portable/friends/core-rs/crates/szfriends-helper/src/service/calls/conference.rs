@@ -235,6 +235,10 @@ impl State {
     }
 }
 impl Room {
+    pub(super) fn has_leg(&self, link: u64) -> bool {
+        self.legs.contains_key(&link)
+    }
+
     // Check the actual carrier and roster before accepting, counting or
     // delivering audio. A revoked guest must never activate a microphone.
     fn prune(&mut self, state: &mut State) {

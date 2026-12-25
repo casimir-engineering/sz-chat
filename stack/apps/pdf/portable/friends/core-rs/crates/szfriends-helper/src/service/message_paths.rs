@@ -40,9 +40,10 @@ impl State {
     /// side may be gone from where this session reaches it (an app a push starts again). A busy link still answers.
     pub(in crate::service) fn unanswered(&self, head: u64) -> bool {
         let now = szfriends_core::session::monotonic_now();
-        self.sessions.map.get(&head).is_some_and(|s| {
-            s.receipts.values().any(|r| r.paths.len() >= 2) && now.saturating_sub(s.channel.last_heard()) >= CONFIRMED
-        }) && !self.answers(head)
+        let Some(s) = self.sessions.map.get(&head) else { return false };
+        let twice = s.receipts.values().any(|r| r.paths.len() >= 2);
+        let call = s.channel.remote_identity().is_some_and(|device| self.call_unanswered(device));
+        now.saturating_sub(s.channel.last_heard()) >= CONFIRMED && (call || (twice && !self.answers(head)))
     }
 
     /// Whether the other side's system acknowledged what we wrote on session `id`, whatever the app there does.
@@ -184,6 +185,9 @@ impl State {
         for (head, wire) in due {
             let last = self.sessions.map.get(&head).and_then(|s| s.receipts.get(&wire)?.paths.last().copied());
             let answers = last.is_some_and(|path| self.answers(path));
+            if let (false, Some(online)) = (answers, &self.online) {
+                online.check_host();
+            }
             let Some(s) = self.sessions.map.get_mut(&head) else { continue };
             let Some(mut receipt) = s.receipts.remove(&wire) else { continue };
             let Some(token) = s.expecting.get(&wire) else { continue };
@@ -247,6 +251,10 @@ impl State {
                 if let Some(path) = self.retry_message(head, &entry, &wire, &receipt.paths) {
                     receipt.paths.push(path);
                     self.last_known_soon();
+                    let device = self.sessions.map.get(&head).and_then(|s| s.channel.remote_identity().copied());
+                    if let Some(device) = device.filter(|_| !answers) {
+                        self.probe_device(&device, None);
+                    }
                 }
             }
             self.sessions.map.get_mut(&head).unwrap().receipts.insert(wire, receipt);

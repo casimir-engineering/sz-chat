@@ -8,8 +8,12 @@ use szfriends_core::presentation::{Audience, ItemFacts, ItemKind, LinkedItem, Pe
 
 /// Said by an app that takes work it did not ask for: its list's `translate_work` goes up, and it asks `translate_next`.
 pub(super) const CAPABILITY: &str = "translate.arrive";
-/// How long the list, the chat and the notification wait for a translation.
-pub(crate) const HOLD: Duration = Duration::from_secs(5);
+/// How long the list, the chat and the notification wait for a translation once an engine has it.
+const HOLD: Duration = Duration::from_secs(5);
+/// The same from when the message came, with its time in the queue.
+pub(crate) const LONGEST: Duration = Duration::from_secs(8);
+/// How long one is taken to need until the last two are known.
+const USUAL: Duration = Duration::from_millis(1500);
 /// The newest of each chat that came at once; the others when they are on screen.
 const MOST: usize = 40;
 /// What was written longer ago is history, or came after a long time without a connection.
@@ -22,9 +26,48 @@ pub(super) struct Arrivals {
     version: Option<u64>,
     /// How the app that shows the chats is spoken to: its words are the ones to translate.
     audience: Option<Audience>,
-    at: HashMap<Key, Instant>,
+    at: HashMap<Key, Came>,
+    /// How long the last two pieces of work took.
+    took: [Option<Duration>; 2],
     /// Goes up with work for the app.
     pub work: u64,
+}
+
+/// When a message came, and when an engine got it.
+struct Came {
+    at: Instant,
+    began: Option<Instant>,
+}
+
+impl Came {
+    fn holds(&self) -> bool {
+        self.at.elapsed() < LONGEST && self.began.is_none_or(|at| at.elapsed() < HOLD)
+    }
+}
+
+impl Arrivals {
+    pub fn began(&mut self, pieces: &[Piece]) {
+        for piece in pieces {
+            if let Some(came) = self.at.get_mut(&piece.key) {
+                came.began = Some(Instant::now());
+            }
+        }
+    }
+
+    /// What failed at once says nothing about how long a translation takes.
+    pub fn ended(&mut self, took: Duration, worked: bool) {
+        if worked || took >= HOLD {
+            self.took = [self.took[1], Some(took)];
+        }
+    }
+
+    /// Whether a translation with `before` others to do first can be there in time. One slow one alone says little: it
+    /// may have been long, or the first over a new connection.
+    fn in_time(&self, before: usize) -> bool {
+        let [one, other] = self.took.map(|took| took.unwrap_or(USUAL));
+        let each = one.min(other);
+        each < HOLD && each * (before as u32 + 1) < LONGEST
+    }
 }
 
 /// What stands for a message where only a line of it shows.
@@ -38,7 +81,7 @@ impl State {
     /// After every input, before notifications: what came in since is put in the queue.
     pub(crate) fn translate_pass(&mut self) {
         let before = self.translate.arrivals.at.len();
-        self.translate.arrivals.at.retain(|_, at| at.elapsed() < HOLD);
+        self.translate.arrivals.at.retain(|_, came| came.holds());
         if before != self.translate.arrivals.at.len() {
             self.changed();
         }
@@ -101,6 +144,7 @@ impl State {
             return;
         }
         let relay = settings.engine == Some(Engine::Relay);
+        let together = if settings.engine == Some(Engine::OpenRouter) { TOGETHER.0 } else { 1 };
         let there = match relay {
             true => self.translate.relay.is_some() && !self.mobile_data_off(),
             false => self.clients.values().any(|c| {
@@ -135,9 +179,13 @@ impl State {
                 if self.translate.waits(&piece.key) {
                     continue;
                 }
-                self.translate.arrivals.at.insert(piece.key.clone(), Instant::now());
                 let queue = &mut self.translate.queue;
                 let at = queue.iter().rposition(|p| p.asked || p.arrived).map_or(0, |n| n + 1);
+                let before = (at + usize::from(self.translate.out.is_some())) / together;
+                // Else the original is shown at once, and the translation when it is there.
+                if self.translate.arrivals.in_time(before) {
+                    self.translate.arrivals.at.insert(piece.key.clone(), Came { at: Instant::now(), began: None });
+                }
                 queue.insert(at, Piece { arrived: true, ..piece });
                 queued = true;
             }
@@ -156,7 +204,13 @@ impl State {
     /// Whether the translation of a message that has just come is still on its way.
     pub(in crate::service) fn translate_holds(&self, chat: &str, item: &str) -> bool {
         let key = (chat.to_owned(), item.to_owned());
-        self.translate.arrivals.at.get(&key).is_some_and(|at| at.elapsed() < HOLD) && self.translate.waits(&key)
+        self.translate.arrivals.at.get(&key).is_some_and(Came::holds) && self.translate.waits(&key)
+    }
+
+    /// Nothing waits for its translation any longer: the app may stop now.
+    pub(in crate::service) fn translate_holds_nothing(&mut self) {
+        self.translate.arrivals.at.clear();
+        self.changed();
     }
 
     /// Whether an engine is at work, which ends if the app stops.

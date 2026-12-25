@@ -96,6 +96,11 @@ impl crypto::HandshakeTokenKey for RustlsTokenKey {
 pub(crate) struct Blake3HmacKey([u8; 32]);
 
 impl Blake3HmacKey {
+    /// szf: a key the caller derived.
+    pub(crate) fn from_bytes(key: [u8; 32]) -> Self {
+        Self(key)
+    }
+
     pub(crate) fn new(rng: &mut impl rand::CryptoRng) -> Self {
         let mut key = [0u8; 32];
         rng.fill_bytes(&mut key);

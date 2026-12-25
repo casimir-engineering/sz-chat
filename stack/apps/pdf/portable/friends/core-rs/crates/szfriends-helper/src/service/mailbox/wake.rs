@@ -43,6 +43,9 @@ const ALONE: Duration = Duration::from_secs(6);
 /// phone, arrives within it.
 const EMPTY: Duration = Duration::from_secs(3);
 
+/// The app is told by then, whatever is still on its way: its system gives it little more.
+const LATEST: Duration = Duration::from_secs(13);
+
 /// How long the host remembers whom this person asked, and wakes them for the answer.
 const ASKED: f64 = 7.0 * 86_400.0;
 
@@ -359,12 +362,16 @@ impl State {
             }
             refresh.checked = refresh.checked.filter(|_| checked).or(checked.then(Instant::now));
             // The phone may sleep after the answer, and takes it that what came is announced: nothing is held back then.
+            let late = refresh.start.elapsed() >= LATEST;
             let empty = refresh.checked.is_some_and(|at| at.elapsed() >= EMPTY) && !self.wake_expects_more();
             if !self.clients.contains_key(&refresh.client) || self.removed_computer() {
                 refresh.reply.error("not_allowed", None, json!({}));
             } else if !self.notify_holds() && (changed && !fetching && refresh.since.elapsed() >= SETTLED || empty)
-                || refresh.start.elapsed() >= Duration::from_secs(13)
+                || late
             {
+                if late {
+                    self.notify_now();
+                }
                 refresh.reply.ok(json!({"changed":changed,"checked":checked}));
             } else {
                 self.wakes.refresh = Some(refresh);

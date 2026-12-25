@@ -48,6 +48,13 @@ pub(super) const ENDPOINT: &str = "known addresses";
 const WOKEN_FOR: usize = 8;
 /// For how long after such a push.
 const WOKEN: f64 = 10.0;
+/// An app that is back goes to its latest friends this often at most, and to this many of their devices over the
+/// Internet, for as long as the Friends host may take to answer.
+const GREET_APART: f64 = 30.0;
+#[cfg(feature = "online")]
+const GREET_DEVICES: usize = 8;
+#[cfg(feature = "online")]
+const GREET_WITHIN: f64 = 20.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Tried {
@@ -65,6 +72,9 @@ pub struct LastKnown {
     woken_until: f64,
     /// Until when a push has this app try as if it were in front.
     awake_until: f64,
+    /// When this app last told its friends that it is back, and until when it still does over the Internet.
+    greeted_at: f64,
+    greet_until: f64,
 }
 
 struct Target {
@@ -113,6 +123,48 @@ impl State {
     pub(crate) fn last_known_again(&mut self) {
         self.nearby.last_known.tried.clear();
         self.last_known_soon();
+        self.known_again();
+    }
+
+    /// The app started, or is in front again: its latest friends hear of it now, not when somebody writes or calls. Until
+    /// then a friend may still hold the connection of its last run, or find nobody and wait.
+    pub(crate) fn greet_friends(&mut self) {
+        let now = unix_now();
+        if (now - self.nearby.last_known.greeted_at).abs() < GREET_APART {
+            return;
+        }
+        self.nearby.last_known.greeted_at = now;
+        self.nearby.last_known.woken_until = now + WOKEN;
+        self.last_known_soon();
+        #[cfg(feature = "online")]
+        {
+            self.nearby.last_known.greet_until = now + GREET_WITHIN;
+            self.greet_online();
+        }
+    }
+
+    /// The same over the Internet, once the Friends host is there.
+    #[cfg(feature = "online")]
+    pub(crate) fn greet_online(&mut self) {
+        let Some(online) = self.online.as_ref().filter(|o| o.is_available()) else { return };
+        if self.nearby.last_known.greet_until < unix_now() || self.mobile_data_off() || self.phone_in_background() {
+            return;
+        }
+        // Woken by a push, not opened by its person: that one message or call is what it is up for.
+        if crate::service::routes::phone() && self.nearby.last_known.awake_until > unix_now() {
+            return;
+        }
+        self.nearby.last_known.greet_until = 0.0;
+        let people = self.store.people_by_latest_interaction().unwrap_or_default();
+        let friends = people.into_iter().filter(|p| p.relation == Relation::Friend && !p.key_change_pending);
+        let away = friends.take(WOKEN_FOR).filter(|p| self.sessions.live_for(&p.conversation_id).is_none());
+        let devices = away.flat_map(|p| {
+            let others = self.friend_other_devices(&p);
+            p.identity_key.into_iter().chain(others.into_iter().map(|d| d.device_key))
+        });
+        for device in devices.take(GREET_DEVICES) {
+            online.online.reach_now(device);
+        }
     }
 
     /// A push woke this app: every known address is tried again now, also toward the latest friends when the push does
@@ -179,7 +231,8 @@ impl State {
             if answers || self.nearby.kept_elsewhere.contains_key(conversation) {
                 continue;
             }
-            let waiting = (self.has_deliverable(&person) && !self.left_to_mailbox(&person))
+            let waiting = self.calls.dialing(conversation)
+                || (self.has_deliverable(&person) && !self.left_to_mailbox(&person))
                 || !self.store.unfinished_incoming_transfers(conversation).unwrap_or_default().is_empty()
                 || self.link_shown(conversation);
             if !waiting && !(woken && index < WOKEN_FOR) {

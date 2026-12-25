@@ -119,6 +119,8 @@ pub(crate) struct RoutesArea {
     /// On a computer, whether it is on a Wi-Fi network, as read with `platform` (`None` before the first read).
     pub(crate) wifi_standing: Option<Option<szfriends_core::nearby::WifiStanding>>,
     background: bool,
+    /// Whether the platform said so yet.
+    told: bool,
     gathered_at: Option<Instant>,
     /// Bumped by every network change: tries before it count as made on other inputs.
     network_generation: u64,
@@ -161,6 +163,7 @@ impl Default for RoutesArea {
             platform: Default::default(),
             wifi_standing: None,
             background: false,
+            told: false,
             gathered_at: None,
             network_generation: 0,
             network_dirty: true,
