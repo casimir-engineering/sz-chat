@@ -237,10 +237,10 @@ void post(const QString &token, const QJsonObject &info) {
 	const auto call = info.value("kind") == "call";
 	const auto sound = info.value("sound").toBool();
 	const auto category = info.value("category").toString();
-	// What brings no window to the front is asked for as that.
+	// Also for a reply: when it can't go out, the window has to come to the front with its text.
 	const auto button = [&](const QString &text, const QString &action, const QString &more = {}) {
-		return u"<action activationType=\"%1\" content=\"%2\" arguments=\"%3|%4\"%5/>"_q
-			.arg(call ? u"foreground"_q : u"background"_q, escaped(text), action, token, more);
+		return u"<action activationType=\"foreground\" content=\"%1\" arguments=\"%2|%3\"%4/>"_q
+			.arg(escaped(text), action, token, more);
 	};
 	auto actions = QString();
 	if (call) {
