@@ -128,7 +128,7 @@ bool RebuildUpdate(const QString &app, const UpdateDifference &difference, const
 	// A file written through memory takes its room only then, and a full disk would end the app. So: room for the installed app
 	// as a file, for what it becomes, and for that unpacked.
 	if (QStorageInfo(work).bytesAvailable() < 3 * difference.size + kSpare) return false;
-	const auto before = work + u"/before.app-file";
+	const auto before = work + QStringLiteral("/before.app-file");
 	const auto good = pack(app, before) && digest(before) == difference.from
 		&& rebuild(before, difference, result) && digest(result) == difference.sha256;
 	QFile::remove(before);
@@ -138,7 +138,7 @@ bool RebuildUpdate(const QString &app, const UpdateDifference &difference, const
 
 bool ApplyUpdateDifference(const QString &app, const UpdateDifference &difference, const QString &result, const QString &work) {
 	if (QFileInfo::exists(result)) return false;
-	const auto after = work + u"/after.app-file";
+	const auto after = work + QStringLiteral("/after.app-file");
 	const auto good = RebuildUpdate(app, difference, after, work) && unpack(after, result);
 	QFile::remove(after);
 	if (!good) QDir(result).removeRecursively();
