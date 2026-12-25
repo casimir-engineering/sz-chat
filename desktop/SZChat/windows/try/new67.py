@@ -39,6 +39,22 @@ def heard(text):
     return [n for n in screen.notices() if text in n]
 
 
+def opened(when):
+    click("changeOwnPicture")
+    time.sleep(1.5)
+    shot("change-picture")
+    say(when, "windows:", [(w.window_text(), w.element_info.class_name) for w in screen.windows()], [n for n in names() if n in ("Choose a photo", "Choose an animal", "Choose photo", "Cancel")])
+    animal = [w for w in parts() if w.is_visible() and w.element_info.name.startswith("Choose an animal")]
+    if animal:
+        animal[0].click_input()
+        time.sleep(1.5)
+        shot("animals")
+        keyboard.send_keys("{ESC}")
+        time.sleep(0.6)
+    keyboard.send_keys("{ESC}")
+    time.sleep(0.8)
+
+
 @step("the row on the Profile page")
 def _():
     click("menu")
@@ -46,24 +62,15 @@ def _():
     find("showOwnCode")
     shot("profile")
     say("row:", [w.element_info.name for w in there("changeOwnPicture") + there("showOwnCode") + there("editName")])
+    opened("first")
+    opened("again")
     click("showOwnCode")
     time.sleep(6)
     shot("own-code")
     say("code:", [w.element_info.name for w in there("ownCodePicture") + there("ownCodeWords")], [n for n in names() if "@" in n or "QR code" in n or "scans" in n])
     click("closeOwnCode")
     time.sleep(1)
-    click("changeOwnPicture")
-    time.sleep(1.5)
-    shot("change-picture")
-    say("choice:", [n for n in names() if n in ("Take a photo", "Choose a photo", "Choose an animal", "Change picture")])
-    animal = [w for w in parts() if w.is_visible() and w.element_info.name.startswith("Choose an animal")]
-    if animal:
-        animal[0].click_input()
-        time.sleep(1.5)
-        shot("animals")
-    for _ in range(3):
-        keyboard.send_keys("{ESC}")
-        time.sleep(0.6)
+    opened("after the code")
 
 
 @step("a folder is muted")
@@ -71,6 +78,7 @@ def _():
     menu_of("Bo Lindgren")
     click(text="Add to folder", kind="MenuItem")
     time.sleep(1)
+    shot("add-to-folder")
     typed("Boats")
     time.sleep(0.6)
     click(text="New folder “Boats”")
@@ -115,7 +123,7 @@ def _():
 
 @step("searched words in the list")
 def _():
-    click(text="Search chats")
+    click("search")
     typed("harbour")
     time.sleep(3)
     shot("search")

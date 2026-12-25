@@ -73,9 +73,16 @@ def moves(box):
     return False
 
 
+def media(file):
+    """What an own program may leave out: the small picture, when it is one that moves."""
+    made = Media.of(file, sticker=True)
+    print(made.kind, made.mime, made.width, made.height, made.size, len(made.preview or b""), flush=True)
+    return made
+
+
 @step("stickers in a chat")
 def _():
-    app.thread("room", title="Weekend 周末", group=True, can_reply=True, features=("photo", "sticker", "quote", "react"))
+    app.thread("room", title="Weekend 周末", group=True, can_reply=True, features=("photo", "quote", "react"))
     threading.Thread(target=app.serve, args=(handle,), daemon=True).start()
     still, moving, gif = work / "still.webp", work / "moving.webp", work / "ball.gif"
     frames("red", 1)[0].save(still, lossless=True)
@@ -84,7 +91,7 @@ def _():
     first, *rest = [f.convert("RGB") for f in frames("orange", 7)]
     first.save(gif, save_all=True, append_images=rest, duration=120, loop=0)
     for number, file in enumerate((still, moving, gif)):
-        app.publish("room", f"s{number}", thread="Weekend 周末", sender="Mei", sender_id="mei", group=True, can_reply=True, media=Media.of(file, sticker=True),
+        app.publish("room", f"s{number}", thread="Weekend 周末", sender="Mei", sender_id="mei", group=True, can_reply=True, media=media(file),
                     message_timestamp_ms=int(time.time() * 1000))
     screen.chat("Weekend 周末")
     time.sleep(12)
