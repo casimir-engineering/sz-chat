@@ -279,6 +279,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.picking = choosing;
 			options.original = translation.original.contains(handle);
 			options.everywhere = flag(obj(conversation, "translate"), "on");
+			if (arriving(item)) translation.arriving.insert(handle);
+			else options.arrived = translation.arriving.remove(handle);
 			options.answered = answered(quoted(item));
 			options.keyless = str(obj(conversation, "translate"), "engine") == u"openrouter" && translationKey().isEmpty();
 			options.slow = str(obj(conversation, "translate"), "engine") == u"relay";
@@ -482,5 +484,6 @@ QJsonObject ChatWindow::State::asGetting(QJsonObject item, const QString &key) {
 	item.insert(u"actions"_q, rest);
 	item.insert(u"state"_q, u"receiving"_q);
 	item.insert(u"status_label"_q, tr("Starting…"));
+	item.insert(u"progress"_q, QJsonObject{ { u"determinate"_q, false } });
 	return item;
 }

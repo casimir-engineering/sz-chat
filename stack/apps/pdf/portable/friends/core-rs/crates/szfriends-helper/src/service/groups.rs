@@ -445,8 +445,7 @@ impl State {
         if !c.query_row(here, [gid], |r| r.get(0)).unwrap_or(false) {
             return Err(IntentError::new("not_found"));
         }
-        let at = (szfriends_core::store::unix_now() * 1000.0) as i64;
-        linked::mark_read(c, &mute_name(gid), (at & !1) + i64::from(muted)).map_err(error)?;
+        linked::set_switch(c, &mute_name(gid), muted).map_err(error)?;
         self.changed();
         #[cfg(feature = "online")]
         self.mutes_changed();

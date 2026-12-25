@@ -25,7 +25,7 @@ pub(super) const NEWEST: &[&str] = &["\"username\":", "\"phone\":", "\"chat\":",
 pub(super) const CARDS: &[&str] = &["\"card\":{", "\"scheme\":"];
 /// And the one after that.
 pub(super) const COMING: &[&str] = &["\"coming\":{", "\"details\":[", "\"reaction_choices\":", "\"load\"", "\"contact\"", "\"partial\":true"];
-const FEATURES: [&str; 11] = ["photo", "file", "voice", "quote", "mention", "react", "recall", "edit", "read", "load", "contact"];
+const FEATURES: [&str; 12] = ["typing", "photo", "file", "voice", "quote", "mention", "react", "recall", "edit", "read", "load", "contact"];
 /// Base64 of 12 KiB, and of 16 KiB.
 pub(super) const PREVIEW: usize = 16_400;
 const ICON: usize = 21_900;

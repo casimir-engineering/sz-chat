@@ -4,6 +4,7 @@
 //! person's own key (`openrouter`, sent by the app), or our own server (`relay`). There is never a silent change from one
 //! to another, and what leaves the device does so only for messages, chats or all chats the person chose. Compiled in with the `translate`
 //! feature only, which SZ Chat's builds turn on. Nothing of a text or a chat is ever logged.
+mod arrive;
 mod ask;
 mod relay;
 mod text;
@@ -13,6 +14,7 @@ use super::plugins::chats;
 use super::views::ViewKind;
 use super::{intents::Answer, Input, State};
 use crate::server::{Connection, Reply};
+pub(crate) use arrive::{Line, HOLD};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -109,6 +111,8 @@ struct Piece {
     parts: Vec<String>,
     /// The person asked for this very message.
     asked: bool,
+    /// It has just come, whether or not anybody looks.
+    arrived: bool,
 }
 
 /// The piece of work an engine has now.
@@ -145,12 +149,14 @@ pub(crate) struct Translate {
     pause: Option<Instant>,
     /// Languages this device can't translate from yet.
     missing: HashSet<String>,
+    arrivals: arrive::Arrivals,
 }
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS translate_meta(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS translate_chats(chat TEXT NOT NULL,engine TEXT NOT NULL,mode INTEGER NOT NULL,
  PRIMARY KEY(chat,engine)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS translate_apps(app TEXT NOT NULL,engine TEXT NOT NULL,PRIMARY KEY(app,engine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS translate_done(n INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT NOT NULL,item TEXT NOT NULL,
  source BLOB NOT NULL,language TEXT NOT NULL,target TEXT NOT NULL,text TEXT NOT NULL,doubtful INTEGER NOT NULL,
  UNIQUE(item,chat));
@@ -178,7 +184,14 @@ CREATE TRIGGER IF NOT EXISTS translate_quote_deleted AFTER DELETE ON messages
 
 /// Tables that come into being later than this one's, and what is forgotten with their rows. A group message's handle
 /// is its row's number, which a later message can be given again.
-const LATER: [(&str, &str); 8] = [
+const LATER: [(&str, &str); 9] = [
+    (
+        "szp_apps",
+        "CREATE TRIGGER IF NOT EXISTS translate_app_unlinked AFTER DELETE ON szp_apps
+        BEGIN DELETE FROM translate_apps WHERE app=old.app; END;
+        CREATE TRIGGER IF NOT EXISTS translate_app_off AFTER UPDATE OF linked ON szp_apps WHEN new.linked=0
+        BEGIN DELETE FROM translate_apps WHERE app=old.app; END;",
+    ),
     (
         "group_history",
         "CREATE TRIGGER IF NOT EXISTS translate_group_quote_edited AFTER UPDATE OF body ON group_history
@@ -344,12 +357,25 @@ impl Settings {
         let sql = "SELECT mode FROM translate_chats WHERE chat=?1 AND engine=?2";
         let mode = store.connection().query_row(sql, [chat, engine.name()], |r| r.get::<_, bool>(0));
         let mode = mode.optional().ok().flatten();
-        if !mode.unwrap_or(self.everywhere() && !channel(chat)) {
+        let kept_out = || {
+            // A chat somebody turned off stays off when another engine is chosen.
+            let sql = "SELECT 1 FROM translate_chats WHERE chat=?1 AND mode=0";
+            store.connection().query_row(sql, [chat], |_| Ok(())).optional().ok().flatten().is_some()
+        };
+        let all = || self.everywhere() && !channel(chat) || self.covers_app(store, chat, engine);
+        if !mode.unwrap_or_else(|| all() && !kept_out()) {
             return Covered::None;
         }
         let sql = "SELECT at FROM translate_since WHERE chat=?1";
         let since = store.connection().query_row(sql, [chat], |r| r.get::<_, f64>(0)).optional().ok().flatten();
         since.filter(|_| mode == Some(true)).map_or(Covered::All, Covered::From)
+    }
+
+    /// Whether every chat of the linked app `chat` is from is translated by `engine`.
+    fn covers_app(&self, store: &Store, chat: &str, engine: Engine) -> bool {
+        let sql = "SELECT 1 FROM translate_apps WHERE app=?1 AND engine=?2";
+        let on = |app| store.connection().query_row(sql, [app, engine.name()], |_| Ok(())).optional().ok().flatten();
+        chats::app_of(chat).and_then(on).is_some()
     }
 
     /// The language most of the newest messages others wrote are in, if it is one the reader wants translated. Found
@@ -435,8 +461,19 @@ fn own_words(said: &str) -> &str {
 
 /// The translation of `said` with its quote written as in every message: engines lose the space or the line between.
 fn quoted_again(said: &str, translated: String) -> String {
-    if !said.starts_with("> ") || !translated.starts_with('>') {
+    if !said.starts_with("> ") {
         return translated;
+    }
+    if !translated.starts_with('>') {
+        // They lose the marks before it as well, and rarely the quote itself: then there is nothing to mark.
+        let whole = translated.split("\n\n").count() >= said.split("\n\n").count();
+        return match translated.split_once("\n\n").filter(|_| whole) {
+            Some((quote, rest)) => {
+                let quote: Vec<String> = quote.lines().map(|line| format!("> {}", line.trim())).collect();
+                format!("{}\n\n{rest}", quote.join("\n"))
+            }
+            None => translated,
+        };
     }
     let lines: Vec<&str> = translated.lines().collect();
     let end = lines.iter().position(|line| !line.starts_with('>')).unwrap_or(lines.len());
@@ -560,7 +597,12 @@ impl State {
                     self.translate.failed.get(&key).filter(|(of, reason, _)| *of == source && *reason != NOTHING)?;
                 Some(json!({"state":"failed","reason":reason,"from":from}))
             };
-            let waiting = || self.translate.waits(&key).then(|| json!({"state":"waiting"}));
+            let waiting = || {
+                self.translate.waits(&key).then(|| match self.translate_holds(chat, item) {
+                    true => json!({"state":"waiting","new":true}),
+                    false => json!({"state":"waiting"}),
+                })
+            };
             if let Some(shown) = ready.or_else(waiting).or_else(failed) {
                 row["translation"] = shown;
             }
@@ -596,6 +638,8 @@ impl State {
             "translate_state" => Ok(self.translate_state(device, second, ours)),
             "translate_set" => self.translate_set(req, device, second, ours),
             "translate_chat" => self.translate_chat(req, second),
+            "translate_app" if second => self.translate_app(req),
+            "translate_next" if second => Ok(json!({"job":self.translate_next(device)})),
             "translate_message" if second => self.translate_message(connection.id(), req, device),
             "translate_visible" => self.translate_visible(connection.id(), req, device),
             "translate_retry" => self.translate_retry(connection.id(), req, device),
@@ -625,6 +669,13 @@ impl State {
             "languages":text::LANGUAGES.map(|(code, _)| code)});
         if second {
             state["all"] = json!(settings.everywhere());
+            let sql = "SELECT app FROM translate_apps WHERE engine=?1 ORDER BY app";
+            let apps = self
+                .store
+                .connection()
+                .prepare(sql)
+                .and_then(|mut q| q.query_map([engine], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>());
+            state["apps"] = json!(apps.unwrap_or_default());
         }
         state
     }
@@ -729,14 +780,41 @@ impl State {
         Ok(json!({}))
     }
 
+    /// `translate_app {app, on, agreed}`: all chats of a linked app, those that come later too. A chat turned off stays off.
+    fn translate_app(&mut self, req: &Value) -> Answer {
+        let app = req["app"].as_str().filter(|app| chats::is_app(self, app)).ok_or_else(|| field("app"))?;
+        let on = req["on"].as_bool().ok_or_else(|| field("on"))?;
+        if on {
+            let settings = self.translate.settings.as_ref().filter(|s| s.on);
+            let engine = settings.and_then(|s| s.engine).ok_or_else(|| IntentError::new("not_allowed"))?;
+            if engine != Engine::Device && req["agreed"] != true {
+                return Err(IntentError::new("not_allowed"));
+            }
+            let sql = "INSERT OR IGNORE INTO translate_apps(app,engine) VALUES(?1,?2)";
+            self.store.connection().execute(sql, [app, engine.name()]).map_err(internal)?;
+        } else {
+            // For every engine: one chosen before must not find it on when it is chosen again.
+            let sql = "DELETE FROM translate_apps WHERE app=?1";
+            self.store.connection().execute(sql, [app]).map_err(internal)?;
+            self.translate.forget_work();
+        }
+        self.changed();
+        Ok(json!({}))
+    }
+
     /// What `items` of `chat` leave to translate, the newest first, as the app `client` was last shown them.
     fn translate_wanted(&self, client: u64, chat: &str, items: &HashSet<&str>, asked: bool) -> Vec<Piece> {
+        let Some((group, data)) = self.translate_open(client, chat) else { return Vec::new() };
+        self.translate_found(chat, group, data, items, asked)
+    }
+
+    /// The same for a view of the chat.
+    fn translate_found(&self, chat: &str, group: bool, data: &Value, items: &HashSet<&str>, asked: bool) -> Vec<Piece> {
         let Some(settings) = self.translate.settings.as_ref() else { return Vec::new() };
         let covered = settings.covers(&self.store, chat);
         if !covered.is_on() {
             return Vec::new();
         }
-        let Some((group, data)) = self.translate_open(client, chat) else { return Vec::new() };
         let mut wanted = Vec::new();
         let never = |from: &str| text::same(from, &settings.to) || settings.never.iter().any(|l| text::same(l, from));
         for row in rows(data).iter().rev().filter(|row| row["translation"]["state"] != "ready") {
@@ -813,7 +891,7 @@ impl State {
         let from = own.filter(|own| !asked || !text::same(own, &settings.to)).or_else(whole)?.to_owned();
         let stored = stored(&self.store, &key, group)?;
         let (source, to) = (digest(said), settings.to.clone());
-        Some(Piece { key, source, stored, group, from, to, words, parts, asked: false })
+        Some(Piece { key, source, stored, group, from, to, words, parts, asked: false, arrived: false })
     }
 
     /// `translate_message {conversation_id, item_ids}`: these very messages, whoever wrote them and whether or not the
@@ -886,7 +964,7 @@ impl State {
         let items = req["item_ids"].as_array().filter(|i| i.len() <= VISIBLE).ok_or_else(|| field("item_ids"))?;
         let items: HashSet<&str> = items.iter().filter_map(Value::as_str).collect();
         let before = self.translate.queue.len();
-        self.translate.queue.retain(|p| p.asked);
+        self.translate.queue.retain(|p| p.asked || p.arrived);
         if items.is_empty() {
             // Closed: what failed is tried again the next time it is on screen.
             self.translate.failed.clear();
@@ -1092,6 +1170,7 @@ impl State {
                 self.translate.failed.insert(piece.key, (piece.source, "failed", piece.from));
                 continue;
             };
+            let text = quoted_again(&piece.words, text);
             let sql = "INSERT OR REPLACE INTO translate_done(chat,item,source,language,target,text,doubtful)
                 VALUES(?1,?2,?3,?4,?5,?6,?7)";
             let (chat, item) = &piece.key;

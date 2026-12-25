@@ -939,7 +939,7 @@ fn requests(state: &State, req: &Value) -> Answer {
         .map_err(internal)?
         .unwrap_or((1, String::new()));
     let can: Value = serde_json::from_str(&can).unwrap_or_else(|_| json!([]));
-    Ok(json!({"level":level,"can":can,"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
+    Ok(json!({"level":level,"can":can,"typing":notes::writing(state, peer, source),"replies":items.into_iter().map(|(_, one)| one).collect::<Vec<_>>()}))
 }
 
 /// Up to 64 messages of a source in one step.

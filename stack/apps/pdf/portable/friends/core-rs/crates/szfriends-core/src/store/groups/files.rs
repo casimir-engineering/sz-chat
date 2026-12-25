@@ -554,7 +554,7 @@ impl Store {
     pub fn copy_for_group(&self, source: &Path, name: &str, fid: &str) -> Result<(PathBuf, u64, [u8; 32])> {
         let folder = self.group_file_folder(fid);
         crate::store::transfer_files::ensure_private_directory(&folder)?;
-        let path = folder.join(crate::store::sanitized_file_name(name));
+        let path = folder.join(crate::store::transfer_files::name_on_disk(name));
         let missing = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::NotFound => StoreError::FileMissing,
             _ => StoreError::from(e),

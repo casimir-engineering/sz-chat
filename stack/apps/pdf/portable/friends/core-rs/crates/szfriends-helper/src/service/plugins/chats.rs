@@ -136,6 +136,7 @@ impl<'c> Reader<'c> {
             muted: is_muted(state, app, thread),
             reaction_choices: if has("react") { extra["reaction_choices"].clone() } else { Value::Null },
             loads: has("load"),
+            writes: notes::who_writes(state, id, thread),
             expires_s: extra["expires_s"].as_i64().unwrap_or(0),
             mentioned: count(&mut self.mentioned)?.unwrap_or(0) != 0,
             at: count(&mut self.newest)?.unwrap_or(0),
@@ -638,6 +639,11 @@ fn rows(state: &State, builder: &SnapshotBuilder, shown: &Subscription, time: f6
             listed += 1;
             let newest = page(state, id, &thread, 1, None)?.0.pop();
             let newest = newest.and_then(|row| item(state, builder, &app, &thread, &chat, row, Look::Row));
+            #[cfg(feature = "translate")]
+            let newest = newest.map(|mut item| {
+                state.translate_linked(Some(&builder.new_message()), &chat.id, &mut item);
+                item
+            });
             out.push((chat.at, builder.linked_row(&chat, newest.as_ref(), time)));
         }
     }
@@ -984,6 +990,7 @@ fn send(state: &mut State, app: &App, thread: &str, head: &Head, reply: &str, ou
         return Err(IntentError::field("invalid_field", "text"));
     }
     let sent = state.send_text(&app.peer, wire, format!("szp2.{reply}"))?;
+    state.writes_in(&format!("{REF}{}:{thread}", app.facts.id), 0);
     sync(state.store.connection())?;
     Ok(sent["message_id"].as_str().unwrap_or_default().to_owned())
 }
@@ -1168,7 +1175,7 @@ fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
         "set_muted" => {
             let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
             let name = person_name(&person).ok_or_else(unavailable)?;
-            linked::mark_read(c, &name, (now() & !1) + i64::from(muted)).map_err(internal)?;
+            linked::set_switch(c, &name, muted).map_err(internal)?;
             #[cfg(feature = "online")]
             state.mutes_changed();
         }
@@ -1394,7 +1401,7 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
             let name = shared_name(state, &app, &thread).ok_or_else(unknown)?;
             let c = state.store.connection();
-            linked::mark_read(c, &format!("{}{name}", linked::MUTE), (now() & !1) + i64::from(muted)).map_err(internal)?;
+            linked::set_switch(c, &format!("{}{name}", linked::MUTE), muted).map_err(internal)?;
             state.changed();
             #[cfg(feature = "online")]
             state.mutes_changed();
@@ -1760,6 +1767,12 @@ pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i6
     let sender = row.sender.clone();
     let quiet = seen || chat.muted || row.own() || needs::covers(state, &app.facts.id, &thread);
     let item = item(state, builder, &app, &thread, &chat, row, Look::Row)?;
+    #[cfg(feature = "translate")]
+    let item = {
+        let mut item = item;
+        state.translate_linked(None, &chat.id, &mut item);
+        item
+    };
     let text = builder.linked_said(&item);
     let text = if chat.group && !sender.is_empty() { format!("{sender}: {text}") } else { text };
     Some(Note { conversation: chat.id, text, quiet })
@@ -1806,6 +1819,37 @@ pub(in crate::service) fn is_settled(state: &State, seq: i64) -> Option<bool> {
 /// Whether an app is linked behind this contact: its files are never news of their own.
 pub(in crate::service) fn carries(state: &State, peer: &str) -> bool {
     exists(state.store.connection(), "SELECT 1 FROM szp_apps WHERE peer=?1 AND linked=1", [peer]).unwrap_or(false)
+}
+
+/// The linked app a chat is from.
+#[cfg(feature = "translate")]
+pub(in crate::service) fn app_of(chat: &str) -> Option<&str> {
+    Some(chat.strip_prefix(REF)?.split_once(':')?.0)
+}
+#[cfg(feature = "translate")]
+pub(in crate::service) fn is_app(state: &State, app: &str) -> bool {
+    exists(state.store.connection(), "SELECT 1 FROM szp_apps WHERE app=?1 AND linked=1", [app]).unwrap_or(false)
+}
+
+/// The chat and item of what somebody wrote in a linked app, new or in other words now, that came as `body` at `seq`
+/// from the contact `peer`.
+#[cfg(feature = "translate")]
+pub(in crate::service) fn arrived(state: &State, seq: i64, peer: &str, body: &str) -> Option<(String, String)> {
+    let v: Value = serde_json::from_str(body.rsplit_once(MARK)?.1).ok()?;
+    if v["kind"] != "event" || v["history"] == true || v["from_me"] == true || v["recalled"] == true {
+        return None;
+    }
+    let (app, thread) = (app_id(peer, v["source"].as_str()?), v["thread_id"].as_str()?);
+    if !is_app(state, &app) {
+        return None; // its chats are not shown
+    }
+    let item = if v["update"] == true {
+        message_of(state, &app, thread, v["event_id"].as_str()?).filter(|(.., own)| !own)?.0
+    } else {
+        let sql = "SELECT item_id FROM messages WHERE seq=?1";
+        state.store.connection().query_row(sql, [seq], |r| r.get(0)).ok()?
+    };
+    Some((format!("{REF}{app}:{thread}"), item))
 }
 
 /// The words a chat's notification has, and whether one can answer in it.

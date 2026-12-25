@@ -180,6 +180,8 @@ pub struct Store {
     /// Transfers published into a folder of their own instead of the received folder: copies from a friend's shared
     /// folder (ADR 0029), by transfer id. Kept by the helper, given again at every start.
     pub(crate) publish_folders: std::collections::HashMap<String, PathBuf>,
+    /// What could not be finished as the store opened, for the log.
+    pub left_over: Vec<String>,
 }
 
 impl fmt::Debug for Store {
@@ -222,13 +224,17 @@ impl Store {
             return Err(StoreError::OpenFailed("the store could not switch to WAL".into()));
         }
         let schema_version = migrate::migrate(&conn, &db_path, &migrations)?;
-        moved::follow(&conn, &state_dir)?;
+        // What only tidies up never keeps the store from opening (a full disk): it is done at a later start.
+        let mut left_over = vec![];
+        let moved = moved::follow(&conn, &state_dir);
+        let paths_hold = moved.is_ok();
+        left_over.extend(moved.err().map(|error| format!("paths of a moved folder: {error}")));
         trust::prepare(&conn)?;
         let_in::prepare(&conn)?;
         mailbox_keys::prepare(&conn)?;
         let search_uses_index = search::prepare(&conn, !options.disable_trigram)?;
         // An entry caught mid-send after a crash is sent again under the same id; the recipient deduplicates.
-        conn.execute(
+        let queued = conn.execute(
             "UPDATE outbox SET state = ?1, updated_at = ?2 WHERE state IN (?3, ?4)",
             rusqlite::params![
                 OutboxState::Queued as i64,
@@ -236,7 +242,8 @@ impl Store {
                 OutboxState::Connecting as i64,
                 OutboxState::Sending as i64
             ],
-        )?;
+        );
+        left_over.extend(queued.err().map(|error| format!("entries caught mid-send: {error}")));
         let received_defaults =
             options.received.clone().unwrap_or_else(|| destination::ReceivedDefaults::contained(&state_dir));
         let mut store = Self {
@@ -248,9 +255,13 @@ impl Store {
             receiving: Default::default(),
             batch: None,
             publish_folders: std::collections::HashMap::new(),
+            left_over,
             received_defaults,
         };
-        store.recover_transfers()?;
+        // Files are looked for only where they are: a wrong path would give one up that is there.
+        if paths_hold {
+            store.recover_transfers();
+        }
         Ok(store)
     }
 

@@ -414,7 +414,7 @@ void ChatWindow::State::startReply(const QJsonObject &item) {
 void ChatWindow::State::startEdit(const QJsonObject &item) {
 	auto &draft = drafts[draftKey];
 	if (!composerBar->isVisible() || draft.sending) return;
-	if (!draft.text.trimmed().isEmpty() && draft.editing.isEmpty()) {
+	if (draft.editing.isEmpty() && (!draft.text.trimmed().isEmpty() || !draft.paths.isEmpty())) {
 		notify(tr("Send or clear what you were writing first."));
 		return;
 	}

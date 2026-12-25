@@ -221,6 +221,10 @@ impl State {
 
     /// Something is on its way that ends if the app stops: a file, a call, a copy to or from another device of theirs.
     fn rest_moves(&self) -> bool {
+        #[cfg(feature = "translate")]
+        if self.translate_moves() {
+            return true;
+        }
         self.sessions.moving()
             || self.pulls.current.is_some()
             || self.boost.active()
@@ -230,6 +234,7 @@ impl State {
             || self.mailbox.incoming.is_some()
             || self.mailbox.telling_mutes()
             || self.channels_fetching()
+            || self.notify_holds()
             || self.devices.links.keys().any(|d| self.device_sends_more(d) || self.device_lacks_more(d))
             || self.has_new_device()
     }
@@ -353,11 +358,11 @@ impl State {
                 self.mailbox.list_again();
             }
             refresh.checked = refresh.checked.filter(|_| checked).or(checked.then(Instant::now));
+            // The phone may sleep after the answer, and takes it that what came is announced: nothing is held back then.
             let empty = refresh.checked.is_some_and(|at| at.elapsed() >= EMPTY) && !self.wake_expects_more();
             if !self.clients.contains_key(&refresh.client) || self.removed_computer() {
                 refresh.reply.error("not_allowed", None, json!({}));
-            } else if changed && !fetching && refresh.since.elapsed() >= SETTLED
-                || empty
+            } else if !self.notify_holds() && (changed && !fetching && refresh.since.elapsed() >= SETTLED || empty)
                 || refresh.start.elapsed() >= Duration::from_secs(13)
             {
                 refresh.reply.ok(json!({"changed":changed,"checked":checked}));

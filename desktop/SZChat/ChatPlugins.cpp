@@ -302,6 +302,7 @@ void ChatWindow::State::linkApp(QJsonObject app) {
 		if (!ok) { notify(tr("Couldn’t update this app.")); return; }
 		plugin.appsRequest.clear();
 		plugin.apps=result["apps"].toArray();
+		loadTranslation();
 		if (!grouped && (id==peer || (linked && (id.startsWith(u"app:"_q+key+u":"_q) || id.startsWith(u"request:"_q+key+u":"_q))))) closeConversation();
 		if (!linked) chooseFolder(u"app:"_q+key);
 		else refreshList();

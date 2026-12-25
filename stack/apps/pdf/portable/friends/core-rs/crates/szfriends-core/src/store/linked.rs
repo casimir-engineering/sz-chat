@@ -116,8 +116,18 @@ pub fn refuses_files(conn: &Connection, friend: &[u8; 32]) -> bool {
     is_muted(conn, &files_name(friend))
 }
 pub fn set_refuses_files(conn: &Connection, friend: &[u8; 32], refuses: bool) -> super::Result<bool> {
-    let now = (super::unix_now() * 1000.0) as i64;
-    mark_read(conn, &files_name(friend), (now & !1) + i64::from(refuses))
+    set_switch(conn, &files_name(friend), refuses)
+}
+
+/// A switch the person moved on this device, under [`MUTE`]: odd for on. Their last word counts whatever the clocks
+/// say, so it is always later than the one held, which may come from a clock that was ahead.
+pub fn set_switch(conn: &Connection, name: &str, on: bool) -> super::Result<bool> {
+    let held = match super::sync_log::state(conn, name) {
+        Ok(Value::Integer(held)) => held,
+        _ => 0,
+    };
+    let at = held.saturating_add(1).max((super::unix_now() * 1000.0) as i64);
+    mark_read(conn, name, if (at & 1 == 1) == on { at } else { at.saturating_add(1) })
 }
 
 /// `name` with its prefix. Whether that was news.

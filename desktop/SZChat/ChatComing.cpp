@@ -64,7 +64,8 @@ Place placeOf(const QJsonObject &item, bool inPlace) {
 	if (!accept.isEmpty()) return { Place::State::Waiting, -1, {}, accept };
 	if (str(item, "state") != u"receiving") return {};
 	const auto progress = obj(item, "progress");
-	return { Place::State::Busy, flag(progress, "determinate") ? std::clamp(progress[u"fraction"].toDouble(), 0., 1.) : -1.,
+	// Without any progress nobody is there to send it, so nothing moves either.
+	return { Place::State::Busy, progress.isEmpty() ? 0. : flag(progress, "determinate") ? std::clamp(progress[u"fraction"].toDouble(), 0., 1.) : -1.,
 		{}, offerOf(item, u"cancel_transfer") };
 }
 

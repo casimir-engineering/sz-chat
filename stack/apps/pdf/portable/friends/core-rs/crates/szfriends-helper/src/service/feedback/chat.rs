@@ -227,6 +227,11 @@ impl State {
                 }
             };
             let newest = newest.map(|(id, item)| self.channel_line(builder, &channel.id, &marks, &id, &item));
+            #[cfg(feature = "translate")]
+            let newest = newest.map(|mut line| {
+                self.translate_linked(Some(&builder.new_message()), &chat.id, &mut line);
+                line
+            });
             let mut row = builder.linked_row(&chat, newest.as_ref(), now);
             row["channel"] = json!({"id":channel.id,"loading":self.channel_loading(channel)?});
             Ok(row)
@@ -415,8 +420,7 @@ impl State {
             }
             "mark_read" => self.channel_seen(&channel),
             "set_muted" => req["muted"].as_bool().ok_or_else(|| field("muted")).and_then(|muted| {
-                let at = (now_ms() & !1) + i64::from(muted);
-                linked::mark_read(self.store.connection(), &mute_name(&channel), at).map_err(internal)?;
+                linked::set_switch(self.store.connection(), &mute_name(&channel), muted).map_err(internal)?;
                 self.schedule_sync_capture();
                 self.changed();
                 #[cfg(feature = "online")]

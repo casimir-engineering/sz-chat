@@ -110,6 +110,8 @@ struct Quote {
 Quote quoted(const QJsonObject &item, bool whole = false);
 // The words of a message in the reader’s language, if they are there.
 QString translated(const QJsonObject &item);
+// It came just now, and its words wait a few seconds for their translation.
+[[nodiscard]] bool arriving(const QJsonObject &item);
 // The same for the words it answers, where they were translated with it.
 QString translatedQuote(const QJsonObject &item);
 // What a voice message says, once it is written down.
@@ -157,6 +159,7 @@ struct Bubble {
 	bool joined = false; // Right after one of the same person.
 	bool translate = false; // This message can be translated by itself.
 	bool slow = false; // Our server takes a while for a long one.
+	bool arrived = false; // Its translation has just taken the place of the gray lines.
 	bool quiet = false; // The person didn’t want to download this message’s language.
 	bool person = false; // The sender’s name opens their profile.
 	bool inPlace = false; // What isn’t here yet comes after a click on its place. Nobody has to be asked.

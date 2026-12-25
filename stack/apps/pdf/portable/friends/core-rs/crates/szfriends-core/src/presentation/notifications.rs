@@ -99,6 +99,11 @@ impl SnapshotBuilder {
         self.title_for_person(person)
     }
 
+    /// Stands for a message whose words are not shown.
+    pub fn new_message(&self) -> String {
+        self.strings.text("notify.message.hidden.one")
+    }
+
     /// Messages in one conversation, oldest first, that land in one burst: one notification for the newest. Without
     /// previews it says how many, never what.
     pub fn notify_messages(&self, person: &PersonFacts, texts: &[&str], preview: bool) -> NotificationWords {

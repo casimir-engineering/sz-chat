@@ -428,6 +428,8 @@ private:
 		bool passing = false; // It couldn’t be saved, so it is gone when the app quits.
 		QString chat; // Whose messages the library knows to be on screen, and which.
 		QStringList seen;
+		QSet<QString> arriving; // Messages that wait for their translation before they show any words.
+		int work = -1; // How many messages the library has had for this app to translate.
 		QSet<QString> original; // Messages that were switched back to what was written.
 		QSet<QString> quiet;
 		bool single = false; // One message at a time, and the bar above a chat.
@@ -464,6 +466,9 @@ private:
 	void changeTranslation(const QJsonObject &fields);
 	void offerTranslation(QMenu *menu);
 	void turnTranslation(bool on, bool next = false);
+	[[nodiscard]] bool translatesApp(const QString &app) const;
+	void translateApp(const QJsonObject &app, bool on);
+	void firstTranslation(std::function<void()> then);
 	void translateMessages(const QStringList &keys);
 	void getTranslationLanguage(const QString &from, const QString &to, std::function<void(bool)> done);
 	void showVoiceLanguages(QWidget *list, std::function<void()> fit);

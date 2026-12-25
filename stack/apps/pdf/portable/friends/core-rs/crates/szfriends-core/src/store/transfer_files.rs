@@ -215,10 +215,44 @@ pub fn sanitized_file_name(proposed: &str) -> String {
     }
 }
 
+/// The name `proposed` gets as a file here, which is not always the one the person sees: [`sanitized_file_name`], and
+/// on Windows without what no file may be called there.
+pub(super) fn name_on_disk(proposed: &str) -> String {
+    let safe = sanitized_file_name(proposed);
+    if cfg!(windows) {
+        windows_name(&safe)
+    } else {
+        safe
+    }
+}
+
+/// Whether a file here can have the name `path` ends with. Windows would open a device for some.
+pub(super) fn can_exist(path: &Path) -> bool {
+    !cfg!(windows) || path.file_name().and_then(|n| n.to_str()).is_some_and(|name| windows_name(name) == name)
+}
+
+/// `? * " < > |` replaced, no dot or space at the end, and no device's name (CON, NUL, COM1), which an extension
+/// doesn't free.
+fn windows_name(name: &str) -> String {
+    let mut clean: String =
+        name.chars().map(|c| if matches!(c, '?' | '*' | '"' | '<' | '>' | '|') { '-' } else { c }).collect();
+    clean.truncate(clean.trim_end_matches(['.', ' ']).len());
+    if clean.is_empty() {
+        return "Untitled".to_owned();
+    }
+    let stem = clean.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    let numbered = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let port = numbered.is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| "0123456789¹²³".contains(c)));
+    if port || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        clean.insert(0, '_');
+    }
+    clean
+}
+
 /// A path inside `directory` that overwrites nothing ("Site photos (2).pdf"); a symlink, even a dangling one, counts as
 /// taken. Never leaves the directory, whatever `name` holds.
 pub fn unique_destination(directory: &Path, name: &str) -> PathBuf {
-    let safe = sanitized_file_name(name);
+    let safe = name_on_disk(name);
     let taken = |path: &Path| fs::symlink_metadata(path).is_ok();
     let candidate = directory.join(&safe);
     if !taken(&candidate) {

@@ -60,13 +60,7 @@ pub(super) fn prepare(conn: &Connection, allow_trigram: bool) -> Result<bool> {
         if allow_trigram {
             return Err(StoreError::NoTrigram);
         }
-        let stale =
-            "INSERT INTO meta(key, value) VALUES ('search_stale', '1') ON CONFLICT(key) DO UPDATE SET value = '1'";
-        conn.execute_batch(&format!(
-            "CREATE TEMP TRIGGER IF NOT EXISTS szf_stale_ai AFTER INSERT ON main.messages BEGIN {stale}; END;\
-             CREATE TEMP TRIGGER IF NOT EXISTS szf_stale_ad AFTER DELETE ON main.messages BEGIN {stale}; END;\
-             CREATE TEMP TRIGGER IF NOT EXISTS szf_stale_au AFTER UPDATE OF folded ON main.messages BEGIN {stale}; END;"
-        ))?;
+        without_index(conn)?;
         return Ok(false);
     }
     let exists: i64 =
@@ -85,13 +79,31 @@ pub(super) fn prepare(conn: &Connection, allow_trigram: bool) -> Result<bool> {
                  CREATE TEMP TRIGGER IF NOT EXISTS szf_search_au AFTER UPDATE OF folded ON main.messages BEGIN \
                  INSERT INTO search(search, rowid, folded) VALUES ('delete', old.seq, old.folded); \
                  INSERT INTO search(rowid, folded) VALUES (new.seq, new.folded); END;";
-    let transaction = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    transaction.execute_batch(setup)?;
-    if !fresh {
-        rebuild(&transaction)?;
+    let made = (|| -> Result<()> {
+        let transaction = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(setup)?;
+        if !fresh {
+            rebuild(&transaction)?;
+        }
+        Ok(transaction.commit()?)
+    })();
+    // An index that can't be made (a full disk) is no reason to show no chats.
+    if made.is_err() {
+        without_index(conn)?;
     }
-    transaction.commit()?;
-    Ok(true)
+    Ok(made.is_ok())
+}
+
+/// Searches read every message, and the index is made again at the next start.
+fn without_index(conn: &Connection) -> Result<()> {
+    let stale =
+        "INSERT INTO meta(key, value) VALUES ('search_stale', '1') ON CONFLICT(key) DO UPDATE SET value = '1'";
+    conn.execute_batch(&format!(
+        "CREATE TEMP TRIGGER IF NOT EXISTS szf_stale_ai AFTER INSERT ON main.messages BEGIN {stale}; END;\
+         CREATE TEMP TRIGGER IF NOT EXISTS szf_stale_ad AFTER DELETE ON main.messages BEGIN {stale}; END;\
+         CREATE TEMP TRIGGER IF NOT EXISTS szf_stale_au AFTER UPDATE OF folded ON main.messages BEGIN {stale}; END;"
+    ))?;
+    Ok(())
 }
 
 /// Rebuilds the index from the messages table and clears the stale mark.

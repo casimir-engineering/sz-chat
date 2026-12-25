@@ -79,16 +79,15 @@ impl State {
         match kind {
             "set_privacy" => {
                 let conn = self.store.connection();
-                let mut bits = presence::shared(conn).unwrap_or(0);
+                let mut said = vec![];
                 for (field, choice) in [("read", bit::READ), ("typing", bit::TYPING), ("last_seen", bit::LAST_SEEN)] {
                     match &req[field] {
                         Value::Null => {}
-                        Value::Bool(true) => bits |= choice,
-                        Value::Bool(false) => bits &= !choice,
+                        Value::Bool(on) => said.push((choice, *on)),
                         _ => return Err(IntentError::field("invalid_field", field)),
                     }
                 }
-                presence::share(conn, bits).map_err(|_| IntentError::new("internal"))?;
+                presence::share(conn, &said).map_err(|_| IntentError::new("internal"))?;
                 self.changed();
             }
             "set_typing" => {
@@ -100,6 +99,7 @@ impl State {
                 };
                 let chat = req["conversation_id"].as_str().unwrap_or_default();
                 self.writes_in(chat, what);
+                self.notes_tick();
             }
             _ => {
                 let active = req["active"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "active"))?;
@@ -116,6 +116,19 @@ impl State {
         } else if self.presence.writes.len() < 64 {
             self.presence.writes.insert(conversation.to_owned(), (what, Instant::now() + WRITES));
         }
+    }
+
+    /// The chats of linked apps the person writes in now, and whether they record. Nothing if they don't share that.
+    pub(super) fn writes_linked(&self) -> Vec<(String, bool)> {
+        if self.shares() & bit::TYPING == 0 {
+            return vec![];
+        }
+        let now = Instant::now();
+        let linked = self.presence.writes.iter().filter(|(chat, (_, until))| super::plugins::chats::is_linked(chat) && *until > now);
+        linked.map(|(chat, (what, _))| (chat.clone(), *what == bit::RECORDING)).collect()
+    }
+    pub(super) fn shows_writing(&self) -> bool {
+        self.shares() & bit::TYPING != 0
     }
 
     /// Whether the person is here now: their phone's app is in front, or on a computer an app says so.

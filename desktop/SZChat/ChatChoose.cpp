@@ -11,6 +11,8 @@ using namespace ChatUi;
 
 namespace {
 
+constexpr auto kBack = 8; // How many deleted folders the library can bring back.
+
 bool isFolder(const QString &ref) {
 	return ref.startsWith(u"folder:"_q);
 }
@@ -173,16 +175,20 @@ void ChatWindow::State::deleteChosen() {
 			: tr("Their chats won’t be deleted."), tr("Delete"))) return;
 		stopChoosing();
 		finishFolder();
+		while (refs.contains(u"folder:"_q + currentFolder)) currentFolder = parentOf(currentFolder);
 		auto actions = QJsonArray(), back = QJsonArray();
 		for (const auto &ref : refs) {
 			actions.append(QJsonObject{ { u"op"_q, u"delete"_q }, { u"folder_id"_q, ref.mid(7) } });
 			back.prepend(QJsonObject{ { u"op"_q, u"restore"_q }, { u"folder_id"_q, ref.mid(7) } });
 		}
 		return applyFolders(actions, [=, this] {
-			offer(tr("%1 folders deleted").arg(count), tr("Undo"), [=, this] { applyFolders(back); }, [=, this] {
+			const auto gone = [=, this] {
 				kept.pins.removeIf([&](const QString &ref) { return refs.contains(ref) && folder(ref.mid(7)).isEmpty(); });
 				saveKept();
-			});
+			};
+			if (count <= kBack) return offer(tr("%1 folders deleted").arg(count), tr("Undo"), [=, this] { applyFolders(back); }, gone);
+			notify(tr("%1 folders deleted").arg(count));
+			gone();
 		});
 	}
 	if (count == 1) {

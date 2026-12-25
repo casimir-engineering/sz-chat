@@ -114,6 +114,11 @@ QString translated(const QJsonObject &item) {
 	return quoted({ { u"text"_q, str(state, "text") } }, true).body;
 }
 
+bool arriving(const QJsonObject &item) {
+	const auto state = obj(item, "translation");
+	return str(state, "state") == u"waiting" && flag(state, "new");
+}
+
 QString translatedQuote(const QJsonObject &item) {
 	const auto state = obj(item, "translation");
 	if (str(state, "state") != u"ready" || flag(state, "uncertain")) return {};
@@ -230,6 +235,13 @@ public:
 		updateGeometry();
 	}
 
+	// Gray lines in place of the words, as long as they are.
+	void setArriving() {
+		_arriving = true;
+		_links.clear();
+		setAccessibleName(QObject::tr("New message"));
+	}
+
 	QUrl linkAt(QPoint point) const {
 		if (_links.isEmpty()) return {};
 		auto area = QTextLayout();
@@ -265,6 +277,19 @@ protected:
 		}
 		area.setFormats(formats);
 		arrange(area, width());
+		if (_arriving) {
+			painter.setRenderHint(QPainter::Antialiasing);
+			for (auto i = 0; i < area.lineCount(); ++i) {
+				const auto line = area.lineAt(i).naturalTextRect();
+				const auto high = line.height() * .55;
+				auto shape = QPainterPath();
+				shape.addRoundedRect(QRectF(line.x(), line.center().y() - high / 2, line.width(), high), high / 2, high / 2);
+				painter.setClipPath(shape);
+				drawEmpty(painter, line, true);
+			}
+			drawAgain(this);
+			return;
+		}
 		area.draw(&painter, {});
 	}
 
@@ -309,6 +334,7 @@ private:
 	QList<Link> _links;
 	QUrl _pressed;
 	QLabel *_time = nullptr;
+	bool _arriving = false;
 
 };
 
@@ -658,7 +684,7 @@ void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &
 				: QObject::tr("Translated automatically from %1 · Show original").arg(from);
 			command = u"switch_translation"_q;
 		}
-	} else if (state == u"waiting" && options.slow) {
+	} else if (state == u"waiting" && options.slow && !arriving(item)) {
 		text = QObject::tr("Translating…");
 	} else if (state == u"failed") {
 		const auto reason = str(data, "reason");
@@ -787,7 +813,8 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto bare = sticker && quote.text.isEmpty() && quote.sender.isEmpty() && quote.body.isEmpty() && !options.note;
 	const auto card = new BubbleCard(bare ? u"sticker"_q : mine ? u"outgoing"_q : u"incoming"_q, limit);
 	card->setProperty("joined", options.joined);
-	card->setAccessibleName(str(item, "accessibility_label"));
+	const auto waits = arriving(item);
+	card->setAccessibleName(waits ? QObject::tr("New message") : str(item, "accessibility_label"));
 	const auto column = new QVBoxLayout(card);
 	column->setContentsMargins(st::bubbleSide, st::gap, st::bubbleSide, st::gap);
 	column->setSpacing(st::unit);
@@ -874,6 +901,8 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto switched = !meaning.isEmpty() && !doubtful && !options.original;
 	const auto body = words.isEmpty() ? nullptr : new MessageText(switched ? meaning : words);
 	if (body) column->addWidget(body);
+	if (body && waits) body->setArriving();
+	if (body && options.arrived) reveal(body);
 	const auto rest = obj(item, "partial");
 	if (body && !rest.isEmpty()) addRest(column, item, options);
 	if (body && !options.picking && rest.isEmpty()) addTranslation(column, item, options, doubtful ? meaning : QString());

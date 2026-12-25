@@ -65,6 +65,9 @@ struct Burst {
     counted: bool,
 }
 
+/// Group, title, message, words, time, sender and row.
+type GroupPost = (String, String, String, String, f64, String, i64);
+
 /// A notification as it was posted, and what it is about.
 struct Posted {
     request: Request,
@@ -92,6 +95,8 @@ pub struct NotifyArea {
     /// Files accepted automatically, notified once they arrive: transfer id to (conversation, sent at).
     awaiting: HashMap<String, Awaited>,
     bursts: Vec<Burst>,
+    /// Posts of groups whose translation is on its way.
+    posts: Vec<GroupPost>,
     posted: VecDeque<Posted>,
     /// Threads with delivered notifications, and whether their conversation was seen unread since.
     delivered: HashMap<String, bool>,
@@ -122,6 +127,7 @@ impl NotifyArea {
             join_ids: HashSet::new(),
             awaiting: HashMap::new(),
             bursts: Vec::new(),
+            posts: Vec::new(),
             posted: VecDeque::new(),
             delivered: HashMap::new(),
             requests: 0,
@@ -276,19 +282,32 @@ impl State {
              LEFT JOIN friends f ON f.conversation_id=m.conv AND f.identity_pk=h.sender
              WHERE {which} AND ?2=?2 AND h.token IS NULL AND h.body NOT IN('',char(0)) ORDER BY h.seq DESC LIMIT ?3",
              szfriends_core::store::groups::friend_name());
-        type Post = (String, String, String, String, f64, String, i64);
         let rows = self.store.connection().prepare(&sql).and_then(|mut q| {
             q.query_map(rusqlite::params![after, since, most], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
             })?
-            .collect::<rusqlite::Result<Vec<Post>>>()
+            .collect::<rusqlite::Result<Vec<GroupPost>>>()
         });
+        #[cfg(feature = "translate")]
+        self.translate_pass();
         for post in rows.unwrap_or_default().into_iter().rev() {
             self.notify_group_post(post);
         }
     }
 
-    fn notify_group_post(&mut self, post: (String, String, String, String, f64, String, i64)) {
+    fn notify_group_post(&mut self, post: GroupPost) {
+        #[cfg(feature = "translate")]
+        let post = {
+            use super::translate::Line;
+            let mut post = post;
+            match self.translate_line(&post.0, &format!("h{}", post.6)) {
+                Line::Original => {}
+                // It waits a moment, and is looked at again after every input.
+                Line::Waiting => return self.notify.posts.push(post),
+                Line::Translated(text) => post.3 = text,
+            }
+            post
+        };
         let (id, title, mid, text, sent, sender, seq) = post;
         let thread = format!("group:{id}");
         // Somebody who mentions the person reaches them in a muted group too.
@@ -328,6 +347,9 @@ impl State {
             self.notify_scan_joins(now);
             self.notify_withdraw_read();
         }
+        for post in std::mem::take(&mut self.notify.posts) {
+            self.notify_group_post(post);
+        }
         self.notify_flush(now, false);
     }
 
@@ -336,7 +358,7 @@ impl State {
     }
 
     /// When this device joined the profile: history from before it was copied, never news.
-    fn joined_at(&self) -> f64 {
+    pub(super) fn joined_at(&self) -> f64 {
         self.store
             .connection()
             .query_row(
@@ -693,14 +715,18 @@ impl State {
 
     /// Posts the bursts whose second is up (all of them with `all`).
     pub(crate) fn notify_flush(&mut self, now: f64, all: bool) {
-        if !self.notify.bursts.iter().any(|b| all || now - b.first_at >= BURST_SECONDS) {
+        let due = |b: &Burst| all || now - b.first_at >= BURST_SECONDS && !self.notify_waits(b, now);
+        if !self.notify.bursts.iter().any(due) {
             return;
         }
         let (due, kept): (Vec<Burst>, Vec<Burst>) =
-            std::mem::take(&mut self.notify.bursts).into_iter().partition(|b| all || now - b.first_at >= BURST_SECONDS);
+            self.notify.bursts.iter().cloned().partition(due);
         self.notify.bursts = kept;
         let builder = self.notification_builder();
-        for burst in due {
+        #[cfg_attr(not(feature = "translate"), allow(unused_mut))]
+        for mut burst in due {
+            #[cfg(feature = "translate")]
+            self.notify_in_yours(&builder, &mut burst);
             // Read meanwhile, or opened in a window: nothing to say any more.
             if self.notify_focused(&burst.conversation) || !self.notify.may_post() {
                 continue;
@@ -721,6 +747,42 @@ impl State {
             } else if let Some(request) = self.burst_request(&builder, &facts, &burst) {
                 self.notify.post_about(request, Some(burst));
             }
+        }
+    }
+
+    /// Something is about to be said, and only this app running can still say it.
+    pub(in crate::service) fn notify_holds(&self) -> bool {
+        !self.notify.bursts.is_empty() || !self.notify.posts.is_empty()
+    }
+
+    /// Whether something in it is about to be there in the reader's language. Never for longer than a few seconds.
+    #[cfg(feature = "translate")]
+    fn notify_waits(&self, burst: &Burst, now: f64) -> bool {
+        now - burst.first_at < super::translate::HOLD.as_secs_f64()
+            && burst.kind == BurstKind::Messages
+            && burst.entries.iter().any(|e| self.translate_holds(&burst.conversation, &e.id))
+    }
+    #[cfg(not(feature = "translate"))]
+    fn notify_waits(&self, _: &Burst, _: f64) -> bool {
+        false
+    }
+
+    /// Messages say what they say in the reader's language, where their chat is translated.
+    #[cfg(feature = "translate")]
+    fn notify_in_yours(&self, builder: &SnapshotBuilder, burst: &mut Burst) {
+        let chat = &burst.conversation;
+        for entry in burst.entries.iter_mut().filter(|_| burst.kind == BurstKind::Messages) {
+            let Some(text) = self.translate_ready(chat, &entry.id) else { continue };
+            entry.text = if chats::is_linked(chat) {
+                let sql = "SELECT seq FROM messages WHERE item_id=?1";
+                let seq = self.store.connection().query_row(sql, [&entry.id], |r| r.get(0)).ok();
+                seq.and_then(|seq| chats::note(self, builder, seq)).map_or(text, |note| note.text)
+            } else if is_channel(chat) {
+                // Who wrote it stands before the words.
+                entry.text.split_once(": ").map_or(text.clone(), |(who, _)| format!("{who}: {text}"))
+            } else {
+                text
+            };
         }
     }
 

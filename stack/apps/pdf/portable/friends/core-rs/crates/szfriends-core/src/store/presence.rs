@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use szfriends_wire::presence::bit;
 
-use super::linked::{is_muted, mark_read, MUTE};
+use super::linked::{is_muted, set_switch, MUTE};
 use super::{sync_history, sync_log, unix_now, Result};
 
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS presence(
@@ -28,10 +28,10 @@ pub fn shared(conn: &Connection) -> Option<u8> {
     })
 }
 
-pub fn share(conn: &Connection, bits: u8) -> Result<()> {
-    let now = (unix_now() * 1000.0) as i64;
-    for choice in CHOICES {
-        mark_read(conn, &name(choice), (now & !1) + i64::from(bits & choice != 0))?;
+/// What the person chose now. The others are not said again: another device may have changed them meanwhile.
+pub fn share(conn: &Connection, choices: &[(u8, bool)]) -> Result<()> {
+    for (choice, on) in choices {
+        set_switch(conn, &name(*choice), *on)?;
     }
     Ok(())
 }

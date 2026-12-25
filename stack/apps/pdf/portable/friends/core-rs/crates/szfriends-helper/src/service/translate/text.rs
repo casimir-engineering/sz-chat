@@ -217,13 +217,14 @@ pub(super) fn put_back(source: &str, parts: &[String], translated: &str) -> Opti
     }
     let bare = |text: &str| (1..=parts.len()).fold(text.to_owned(), |text, n| text.replace(&mark(n), " "));
     let mut found = numbers(&bare(&text));
-    let mut doubtful = !numbers(&bare(source)).into_iter().all(|n| match found.iter().position(|f| *f == n) {
-        Some(at) => {
-            found.swap_remove(at);
-            true
-        }
-        None => false,
-    });
+    let mut doubtful =
+        !numbers(&bare(&spelled(source))).into_iter().all(|n| match found.iter().position(|f| *f == n) {
+            Some(at) => {
+                found.swap_remove(at);
+                true
+            }
+            None => false,
+        });
     // From the last: what was taken out may look like a mark itself.
     for (n, part) in parts.iter().enumerate().rev() {
         let mark = mark(n + 1);
@@ -231,6 +232,32 @@ pub(super) fn put_back(source: &str, parts: &[String], translated: &str) -> Opti
         text = text.replace(&mark, part);
     }
     Some((text, doubtful))
+}
+
+/// `text` with Chinese decimals in digits: 一点八伏 is 1.8. A time of day, 三点二十, stays as it is.
+fn spelled(text: &str) -> String {
+    let digit =
+        |c: &char| Some("零一二三四五六七八九".chars().position(|d| d == *c)? as u32).or((*c == '〇').then_some(0));
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut at) = (String::new(), 0);
+    while at < chars.len() {
+        let after = chars.get(at + 2..).unwrap_or_default();
+        let n = after.iter().take_while(|c| digit(c).is_some()).count();
+        let whole = digit(&chars[at]).filter(|_| at == 0 || !"十百千万".contains(chars[at - 1]));
+        let time = after.get(n).is_some_and(|c| "十分刻半".contains(*c));
+        match whole.filter(|_| chars.get(at + 1) == Some(&'点') && n > 0 && !time) {
+            Some(whole) => {
+                out += &format!("{whole}.");
+                out.extend(after[..n].iter().filter_map(|c| char::from_digit(digit(c)?, 10)));
+                at += 2 + n;
+            }
+            None => {
+                out.push(chars[at]);
+                at += 1;
+            }
+        }
+    }
+    out
 }
 
 /// The digits of each number, without how they are grouped. A month may be a word on the other side.
