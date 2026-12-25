@@ -6,9 +6,38 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 153004
+# Try 153529
 jobs:
-  ring:
+  ring59:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51743960009 -n helper -D out/helper
+          gh run download 51743960009 -n installer -D out/release
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
+      - name: A sound cable instead of loudspeaker and microphone
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - name: Let programs use the microphone
+        shell: pwsh
+        run: |
+          foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone') {
+            New-Item $k -Force | Out-Null
+            Set-ItemProperty $k Value Allow
+          }
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/ring.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-ring59, path: shots, retention-days: 3 }
+  ring60:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -33,7 +62,7 @@ jobs:
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/ring.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p 4
+          python desktop/SZChat/windows/try/ring.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-ring, path: shots, retention-days: 3 }
+        with: { name: shots-ring60, path: shots, retention-days: 3 }

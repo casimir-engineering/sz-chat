@@ -44,9 +44,61 @@ def over(call):
     time.sleep(3)
 
 
+listed = bo.sub("list")
+
+
+def presence(wait=0.05):
+    """What Bo's list says about the app's side now."""
+    try:
+        bo.next(time.monotonic() + wait)
+    except TimeoutError:
+        pass
+    row = [r for r in bo.views.get(listed, {}).get("rows", []) if r.get("conversation_id") == chat]
+    return (row[0].get("presence") or {}).get("label") if row else None
+
+
+def follow(wanted, seconds):
+    """Every change until it says so, or not any more."""
+    began, told = time.monotonic(), []
+    while time.monotonic() - began < seconds:
+        now = presence()
+        if not told or told[-1][1] != now:
+            told.append((round(time.monotonic() - began, 1), now))
+        if wanted(now or ""):
+            return True, told
+    return False, told
+
+
 state()
 time.sleep(4)
 for number in range(times):
+    @step(f"Bo calls the moment the connection is there, {number + 1}")
+    def _():
+        leave()
+        say("after quitting, Bo's list:", follow(lambda t: "Online" not in t, 40)[1])
+        launched = launch()
+        there_, told = follow(lambda t: "Online" in t, 60)
+        say("after the start, Bo's list:", told)
+        if not there_:
+            return
+        call = bo.ask("call_start", conversation_id=chat)["call_id"]
+        called, rang = time.monotonic(), None
+        while time.monotonic() - called < 32 and state(call)["state"] != "idle":
+            if screen.windows() and (yes := button("Answer")):
+                rang = round(time.monotonic() - called, 1)
+                break
+            time.sleep(0.1)
+        say("called", round(called - launched, 1), "s after the start; rings after:", rang)
+        shot(f"moment-{number + 1}")
+        if rang is not None:
+            yes[-1].click_input()
+            say("answered:", answers(call))
+            time.sleep(2)
+            say("still there after 2 s:", state(call)["state"])
+        over(call)
+
+
+for number in range(1):
     @step(f"Bo calls right after a start, {number + 1}")
     def _():
         leave()
@@ -63,8 +115,9 @@ for number in range(times):
                     time.sleep(0.1)
                     continue
             now = state(call)
-            if not story or story[-1][1] != now["state"]:
-                story.append((round(time.monotonic() - launched, 1), now["state"], now.get("reason")))
+            now["reason"] = presence(0.01)
+            if not story or story[-1][1:] != (now["state"], now["reason"]):
+                story.append((round(time.monotonic() - launched, 1), now["state"], now["reason"]))
             if now["state"] == "idle":
                 break
             if screen.windows() and (there := button("Answer")):
