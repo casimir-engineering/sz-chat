@@ -41,6 +41,11 @@ def _():
     screen.chat("Bo Lindgren")
     click("composer")
     time.sleep(1)
+    keyboard.send_keys("{VK_LWIN down}{SPACE}{VK_LWIN up}")  # the next keyboard, as a person switches it
+    time.sleep(4)
+    shot("switched")
+    import win32api, win32gui, win32process
+    say("keyboard:", hex(win32api.GetKeyboardLayout(win32process.GetWindowThreadProcessId(win32gui.GetForegroundWindow())[0]) & 0xffffffff))
     keys("nihao")
     time.sleep(1.5)
     shot("composing")
