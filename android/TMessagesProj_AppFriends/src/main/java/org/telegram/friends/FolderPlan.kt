@@ -117,7 +117,7 @@ internal class FolderPlan(private val base: Folders, given: List<PlannedFolder>,
                 // Behind the nearest one that stood before it.
                 val place = base.inside(step.folder.parent).takeWhile { it.id != live.id }.maxOfOrNull { beside.indexOf(it.id) + 1 } ?: 0
                 beside.add(place, live.id)
-                add(placeFolder(live.id, parent, place))
+                add(placeFolder(live.id, parent, place, step.folder.tab))
             }
             step.add.filter { it in live.chats }.takeIf { it.isNotEmpty() }?.let { add(folderAction("remove", live.id, it)) }
         }

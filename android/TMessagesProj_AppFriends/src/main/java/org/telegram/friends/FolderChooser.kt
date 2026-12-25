@@ -38,11 +38,12 @@ internal fun ChatFolder.holds(chats: Set<String>) = when (this.chats.count(chats
 
 /**
  * Puts [chats] into folders and takes them out. Nothing changes before Done, or before a new folder is made.
- * [label] says which chats these are, and [shows] which chats of a folder can be seen now. A new folder is made in [open].
+ * [label] says which chats these are, and [shows] which chats of a folder can be seen now. A new folder is made in [open],
+ * or in [tab].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String, open: ChatFolder?, shows: (String) -> Boolean,
+internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String, open: ChatFolder?, tab: String?, shows: (String) -> Boolean,
                            close: () -> Unit, create: () -> Unit, done: (FolderChange?) -> Unit) {
     val state = store.state ?: return
     val folders = state.items
@@ -75,7 +76,7 @@ internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String
             null -> Unit
         }
         if (name != null) {
-            actions += folderAction("create", name = name, chats = chats, parent = open?.id)
+            actions += folderAction("create", name = name, chats = chats, parent = open?.id, tab = tab)
             put += name
         }
         if (actions.isEmpty()) {

@@ -109,11 +109,12 @@ internal class DirectCalls(
         }
     }
 
-    private fun hangUp(key: CallKey) {
+    /** [unanswered]: it stopped ringing here, and the person didn't decline it. */
+    private fun hangUp(key: CallKey, unanswered: Boolean = false) {
         // Queue the decline before the next idle poll. Otherwise the helper
         // can return the same invitation and ring again while ending it.
         FriendsHost.scope.launch(Dispatchers.Main.immediate) {
-            gate.withLock { runCatching { request("call_end", key.fields()) } }
+            gate.withLock { runCatching { request("call_end", key.fields().apply { if (unanswered) put("unanswered", true) }) } }
         }
     }
 
@@ -141,13 +142,13 @@ internal class DirectCalls(
     /** Without a [reason] it is the person who hangs up. */
     override fun end(reason: String?) {
         if (reason == null) call?.let { CallHistory.declined(it.key.id) }
-        stop(reason)
+        stop(reason, declined = reason == null)
     }
 
-    private fun stop(reason: String? = null) {
-        val key = call?.key
+    private fun stop(reason: String? = null, declined: Boolean = false) {
+        val last = call
         reset()
-        if (key != null) hangUp(key)
+        if (last != null) hangUp(last.key, unanswered = last.phase == Phase.Incoming && !declined)
         error = reason
         BackgroundCalls.refresh()
     }
@@ -233,7 +234,7 @@ internal class DirectCalls(
         }
         if (!current() || !polling || !next.usable(consent) || call?.key?.let { it != next.key } == true ||
             (audio != null && next.phase != Phase.Active)) {
-            hangUp(next.key)
+            hangUp(next.key, unanswered = next.phase == Phase.Incoming)
             reset()
             return
         }
@@ -406,7 +407,7 @@ internal class DirectCalls(
                         if (missed == null) end("Connection lost. Call ended.") else {
                             reset()
                             BackgroundCalls.missed(missed)
-                            hangUp(missed.key)
+                            hangUp(missed.key, unanswered = true)
                         }
                     }
                 }

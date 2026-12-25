@@ -32,6 +32,7 @@ import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 /** One call this phone made or was offered. [seconds] is null when nobody was on the line, or when Android ended the app
  *  during the call: then only [answered] is known. [elsewhere]: another device of the person's took it. */
@@ -136,11 +137,31 @@ internal object CallHistory {
             val lines = try { snapshotOf("conversation_preview", JSONObject().put("conversation_id", peer))?.entries("items").orEmpty() }
                 catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { continue }
             for (past in missed) {
-                val state = lines.firstOrNull { it.string("item_id") == past.id }?.optJSONObject("call")?.string("state") ?: continue
+                val state = lines.firstOrNull { it.string("item_id").let { id -> id == past.id || missedLine(id) == past.id } }?.optJSONObject("call")?.string("state") ?: continue
                 if (state == "talked" || state == "declined") change(past.id) { it.copy(missed = false, elsewhere = state == "talked") }
             }
             if (calls.firstOrNull { it.peer == peer && !it.group }?.missed != true) IncomingNotifications.cancelMissed(context, noticeTag(account, peer))
         }
+    }
+
+    /** A missed call's line in the chat has an ID of its own, made from the call's. */
+    private fun missedLine(call: String) = MessageDigest.getInstance("SHA-256").digest("missed\u0000$call".toByteArray())
+        .take(16).joinToString("") { "%02x".format(it) }
+
+    fun knows(line: String) = calls.any { it.id == line || missedLine(it.id) == line }
+
+    /** Calls from [peer] that never reached this phone, while it was off for instance: [count] of them, up to [line] in the chat. */
+    suspend fun away(peer: String, name: String, line: String, count: Int) {
+        val owner = account
+        val lines = try { snapshotOf("conversation_preview", JSONObject().put("conversation_id", peer))?.entries("items").orEmpty() }
+            catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { return }
+        if (owner != account) return
+        val missed = lines.filter { it.optJSONObject("call")?.optBoolean("missed") == true }.sortedBy { it.optLong("timestamp_ms") }
+        val new = missed.take(missed.indexOfLast { it.string("item_id") == line } + 1).takeLast(count).filterNot { knows(it.string("item_id")) }.map {
+            PastCall(it.string("item_id"), peer, name, group = false, outgoing = false, at = it.optLong("timestamp_ms"), missed = true,
+                video = it.optJSONObject("call")?.optBoolean("video") == true)
+        }
+        if (new.isNotEmpty()) save((calls + new).sortedByDescending { it.at })
     }
 
     fun forget(id: String) = save(calls.filter { it.id != id })

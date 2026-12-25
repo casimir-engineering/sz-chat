@@ -675,7 +675,7 @@ internal class AgentHands(
             into != null -> "Moved “${folder.name}” into “${into.name}”"
             else -> "Moved “${folder.name}” out of “${base.named(folder.parent)?.name.orEmpty()}”"
         }
-        return done(line) { folders { listOf(placeFolder(folder.id, folder.parent, old)) } }
+        return done(line) { folders { listOf(placeFolder(folder.id, folder.parent, old, folder.tab)) } }
     }
 
     private suspend fun folderMove(folder: ChatFolder, place: Int): Outcome {

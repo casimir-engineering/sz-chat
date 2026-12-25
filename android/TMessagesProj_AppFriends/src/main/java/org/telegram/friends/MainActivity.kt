@@ -310,7 +310,9 @@ private fun MessengerScreens() {
     val supportsFolders = ready && account.isNotBlank() && "chat.folders" in FriendsHost.helperCapabilities()
     // Counts what changed on any of the person's devices. Only libraries that keep folders the same everywhere have it.
     val folderChanges = list?.opt("folders_revision")
-    LaunchedEffect(folders, supportsFolders, folderChanges) {
+    // The tab of a folder can come and go with its app.
+    val tabChanges = if (supportsFolders && folderTabs()) list?.opt("plugins_revision") else null
+    LaunchedEffect(folders, supportsFolders, folderChanges, tabChanges) {
         if (supportsFolders) {
             while (folders.busy) kotlinx.coroutines.delay(100)
             folders.load()

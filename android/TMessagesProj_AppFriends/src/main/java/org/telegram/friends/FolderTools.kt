@@ -25,11 +25,11 @@ internal fun folderKey(id: String) = "folder/$id"
 
 /**
  * What can be done with the selected [folders], in the place where chats have it. [keys] is all that is selected:
- * with [chats] among it, only what fits both is there. They are in the folder [from], or in the main list. [done] ends the selection.
+ * with [chats] among it, only what fits both is there. They are in the folder [from], or in the list of a tab. [done] ends the selection.
  */
 @Composable
 internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List<ChatFolder>, keys: Set<String>,
-                         chats: Set<String>, from: ChatFolder?, done: () -> Unit) {
+                         chats: Set<String>, from: ChatFolder?, plugins: PluginStore, done: () -> Unit) {
     val only = folders.singleOrNull()?.takeIf { keys.size == 1 }
     var more by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<ChatFolder?>(null) }
@@ -37,7 +37,7 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
     var deleting by remember { mutableStateOf(emptyList<ChatFolder>()) }
     var moving by remember { mutableStateOf(false) }
     if (nestedFolders()) TelegramButton(R.drawable.msg_addfolder, "Move to folder", enabled = !store.busy) { moving = true }
-    if (moving) FolderMover(store, folders, chats, from, { moving = false }) { change ->
+    if (moving) FolderMover(store, folders, chats, from, plugins, { moving = false }) { change ->
         moving = false
         store.changed = change
         done()

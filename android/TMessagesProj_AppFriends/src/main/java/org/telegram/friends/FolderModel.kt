@@ -35,12 +35,20 @@ internal fun newestFirst(rows: List<JSONObject>, pins: List<String>): List<JSONO
     return pinned.sortedBy { pins.indexOf(listKey(it)) } + others.sortedByDescending { it.optLong("timestamp_ms") }
 }
 
-/** [chats] are those directly in it, [all] also those of the folders in it. [parent] is the folder it is in. */
+/**
+ * [chats] are those directly in it, [all] also those of the folders in it. [parent] is the folder it is in.
+ * [tab] is where the person put one that is in no folder: [IN_CHATS] or a linked app's ID. Null: they never said.
+ */
 internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>, val picture: String = "",
-                               val parent: String? = null, val all: Set<String> = chats)
+                               val parent: String? = null, val all: Set<String> = chats, val tab: String? = null)
+
+internal const val IN_CHATS = "chats"
 
 /** Whether a folder can be in another one. */
 internal fun nestedFolders() = "chat.folders.nested" in FriendsHost.helperCapabilities()
+
+/** Whether the person can choose the tab that a folder is in. */
+internal fun folderTabs() = "chat.folders.tabs" in FriendsHost.helperCapabilities()
 
 /** The one of [apps] that all of [chats] come from. */
 internal fun tabOf(chats: Set<String>, apps: List<String>): String? =
@@ -52,8 +60,15 @@ internal data class Folders(val revision: Long, val items: List<ChatFolder>, val
     fun inside(id: String?) = items.filter { it.parent == id }
     /** The folders that [folder] is in, the outermost first. */
     fun above(folder: ChatFolder) = generateSequence(named(folder.parent)) { named(it.parent) }.take(items.size).toList().asReversed()
-    /** The linked app in whose tab a folder is, with all that it is in: all the chats there are that app's. Null: it is in Chats. [apps] have a tab. */
-    fun tabOf(folder: ChatFolder, apps: List<String>) = tabOf((above(folder).firstOrNull() ?: folder).all, apps)
+    /**
+     * The linked app in whose tab a folder is, with all that it is in. Null: it is in Chats. [apps] have a tab.
+     * Unless the person has put it somewhere, it is in an app's tab if all the chats there are that app's.
+     */
+    fun tabOf(folder: ChatFolder, apps: List<String>) = (above(folder).firstOrNull() ?: folder).let { top ->
+        if (top.tab != null) top.tab.takeIf { it in apps } else tabOf(top.all, apps)
+    }
+    /** All chats in the folders of the tab of [app]. */
+    fun chatsUnder(app: String, apps: List<String>): Set<String> = shown(null, app, apps).flatMapTo(hashSetOf()) { it.all }
     /** The folders to show among the chats: those in [folder], or the top ones of Chats, or of the tab of [app]. */
     fun shown(folder: ChatFolder?, app: String?, apps: List<String>) =
         if (folder != null) inside(folder.id) else inside(null).filter { tabOf(it, apps) == app }
@@ -74,7 +89,8 @@ internal data class Folders(val revision: Long, val items: List<ChatFolder>, val
             val items = data.entries("folders").map {
                 ChatFolder(it.getString("id"), it.getString("name"), it.strings("chat_ids").toSet(),
                     it.optJSONObject("avatar")?.takeIf { face -> face.string("kind") == "image" }?.string("path").orEmpty(),
-                    it.string("parent_id").ifEmpty { null }, if (it.has("all_chat_ids")) it.strings("all_chat_ids").toSet() else it.strings("chat_ids").toSet())
+                    it.string("parent_id").ifEmpty { null }, if (it.has("all_chat_ids")) it.strings("all_chat_ids").toSet() else it.strings("chat_ids").toSet(),
+                    it.string("tab").ifEmpty { null })
             }
             return Folders(data.getLong("revision"), items, data.getBoolean("can_undo"))
         }
@@ -87,20 +103,24 @@ internal fun JSONObject.strings(field: String): List<String> {
 }
 
 internal fun folderAction(op: String, id: String? = null, chats: Collection<String>? = null,
-                          name: String? = null, index: Int? = null, parent: String? = null) = JSONObject().put("op", op).apply {
+                          name: String? = null, index: Int? = null, parent: String? = null, tab: String? = null) = JSONObject().put("op", op).apply {
     id?.let { put("folder_id", it) }
     chats?.let { put("chat_ids", JSONArray(it)) }
     name?.let { put("name", it.trim()) }
     index?.let { put("index", it) }
-    parent?.let { put("parent_id", it) }
+    // One that is in a folder is where that folder is.
+    if (parent != null) put("parent_id", parent) else tab?.let { put("tab", it) }
 }
 
-/** Into [parent], or to the top. [index] counts among the folders there, without this one. */
-internal fun placeFolder(id: String, parent: String?, index: Int? = null) = folderAction("place", id, index = index, parent = parent)
+/**
+ * Into [parent], or to the top, there into [tab]. Without it, one that was at the top stays in its tab.
+ * [index] counts among the folders there, without this one.
+ */
+internal fun placeFolder(id: String, parent: String?, index: Int? = null, tab: String? = null) = folderAction("place", id, index = index, parent = parent, tab = tab)
 
-internal fun editFolder(folder: ChatFolder?, name: String, chats: Set<String>, parent: String? = null): List<JSONObject> = buildList {
+internal fun editFolder(folder: ChatFolder?, name: String, chats: Set<String>, parent: String? = null, tab: String? = null): List<JSONObject> = buildList {
     require(validGroupTitle(name))
-    if (folder == null) add(folderAction("create", name = name, chats = chats, parent = parent))
+    if (folder == null) add(folderAction("create", name = name, chats = chats, parent = parent, tab = tab))
     else {
         if (folder.name != name.trim()) add(folderAction("rename", folder.id, name = name))
         // The conversations of an unlinked app stay in the folder unseen, and a channel this phone has left. Name only what the person changed.
@@ -158,6 +178,10 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
         tab = appTab(id)
         archive = false
     }
+
+    /** The place of a new folder that is made in the open tab. Null: nothing to say, as there is only Chats. [apps] have a tab. */
+    fun here(apps: List<String>): String? =
+        if (!folderTabs() || apps.isEmpty()) null else apps.find { appTab(it) == under } ?: IN_CHATS
 
     /** Opens a folder from elsewhere than its row in a list. Back then leads to where it is. [apps] have a tab. */
     fun openFolder(id: String?, apps: List<String>) {

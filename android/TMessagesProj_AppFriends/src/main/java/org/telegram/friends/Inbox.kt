@@ -69,6 +69,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     // While the page of a deleted folder leaves the screen, it still looks as it did.
     val before = remember(over) { arrayOfNulls<ChatFolder>(1) }
     val folder = if (over == null || archive) null else base?.named(over)?.also { before[0] = it } ?: before[0]
+    // A folder in an app's tab can also hold other chats. They show nowhere else.
+    val guests = remember(base, appIds) { appIds.associateWith { id -> base?.chatsUnder(id, appIds).orEmpty().filterNotTo(hashSetOf()) { it.startsWith("${appTab(id)}:") } } }
     val needs = remember(data) { NeedsYou.of(data) }
     val links = remember(data) { LinkState.of(data) }
     val linkTime = rememberLinkClock(links.isNotEmpty())
@@ -83,9 +85,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                 for (i in 0 until results.length()) {
                     val hit = results.optJSONObject(i) ?: continue
                     val chat = hit.string("conversation_id")
-                    // An app's tab searches that app only, and a folder its own chats.
+                    // An app's tab searches that app and the folders there, and a folder its own chats.
                     val ref = hit.string("group_id").takeIf { it.isNotEmpty() }?.let { "group:$it" } ?: chat
-                    if (chat !in carriers && (app == null || chat.startsWith("${appTab(app.id)}:")) &&
+                    if (chat !in carriers && (app == null || chat.startsWith("${appTab(app.id)}:") || ref in guests[app.id].orEmpty()) &&
                         (folder == null || ref in folder.all)) visible.put(hit)
                 }
                 put("results", visible)
@@ -104,6 +106,11 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
     LaunchedEffect(combined) { MuteTimes.notice(combined?.entries("rows").orEmpty()) }
+    val guestsUnread = remember(guests, combined, index) {
+        if (guests.values.all { it.isEmpty() }) return@remember emptyMap<String, Int>()
+        val chats = index.rows(combined, null, false).filter { !incomingRequest(it) && it.optInt("unread_count") > 0 && !isAppRef(it.string("conversation_id")) }
+        guests.mapValues { (_, refs) -> chats.filter { chatRef(it) in refs }.sumOf { it.optInt("unread_count") } }
+    }
     // The folders come a moment after the chats. Until then the list doesn't show chats that are about to leave it.
     val unread = remember(combined, index, base) {
         val chats = combined?.entries("rows").orEmpty().filter { isUnread(it, index.reminders) }
@@ -131,7 +138,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     fun sorted(chats: List<JSONObject>) = if (first != null) unreadFirst(chats, index.pins, first) else newestFirst(chats, index.pins)
     // The linked apps come later too. Folders of their tabs, and the contacts that carry them, must not show in Chats first.
     val linked = remember(combined, base) {
-        combined?.entries("rows").orEmpty().any { isAppRef(it.string("conversation_id")) } || base?.items.orEmpty().any { it.all.any(::isAppRef) }
+        combined?.entries("rows").orEmpty().any { isAppRef(it.string("conversation_id")) } || base?.items.orEmpty().any { (it.tab ?: IN_CHATS) != IN_CHATS || it.all.any(::isAppRef) }
     }
     // Not for long: better a chat that moves once than a list that stays empty.
     var late by remember(store.account) { mutableStateOf(false) }
@@ -154,7 +161,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
         val chats = index.rows(combined, search, archive).filter { row ->
             val ref = row.string("conversation_id")
             when {
-                app != null -> ref.startsWith("${appTab(app.id)}:") && (incomingRequest(row) || ref !in sorted)
+                app != null -> if (ref.startsWith("${appTab(app.id)}:")) incomingRequest(row) || ref !in sorted
+                    else search != null && !incomingRequest(row) && chatRef(row) in guests[app.id].orEmpty()
                 folder != null -> chatRef(row) in if (search != null) folder.all else folder.chats
                 // The chats of linked apps have their own tabs. A search or the archive shows them all.
                 else -> search != null || archive || !isAppRef(ref) && (incomingRequest(row) || chatRef(row) !in sorted)
@@ -202,7 +210,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     // The chat that a swipe just put into the archive, or took out of it.
     var swiped by remember { mutableStateOf<String?>(null) }
     val into = filing
-    if (into != null) FolderChooser(store, into.first, into.second, folder, plugins::shows, { filing = null }, { filing = null; folders(into.first) }) { change ->
+    if (into != null) FolderChooser(store, into.first, into.second, folder, store.here(appIds), plugins::shows, { filing = null }, { filing = null; folders(into.first) }) { change ->
         filing = null
         picked = emptySet()
         swiped = null
@@ -313,7 +321,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                 val allArchived = localIds.all { it in index.archived }
                 fun batch(next: ChatIndex) { library.update(next); picked = emptySet() }
                 if (selectedFolders.isNotEmpty()) Header(localIds.size.toString(), back = { picked = emptySet() }) {
-                    FolderTools(store, library, selectedFolders, localIds, refs, folder) { picked = emptySet() }
+                    FolderTools(store, library, selectedFolders, localIds, refs, folder, plugins) { picked = emptySet() }
                 } else Header(localIds.size.toString(), back = { picked = emptySet() }) {
                     if (base != null) TelegramButton(R.drawable.msg_addfolder, "Add to folder") {
                         filing = refs to (selectedRows.singleOrNull()?.string("title") ?: "${refs.size} chats")
@@ -382,7 +390,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                     AppIcon(item.source, item.name, 20.dp, icon = item.icon.ifBlank { icons[item.id].orEmpty() })
                                     LinkDot(links[item.id], needs.any { it.app == item.id }, linkTime, about)
                                     Text(item.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (item.unread > 0) Text("· ${item.unread}".asLabel())
+                                    val waits = item.unread + (guestsUnread[item.id] ?: 0)
+                                    if (waits > 0) Text("· $waits".asLabel())
                                 }
                             })
                         }

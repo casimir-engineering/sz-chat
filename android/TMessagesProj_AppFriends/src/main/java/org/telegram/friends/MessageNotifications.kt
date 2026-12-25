@@ -138,6 +138,8 @@ internal object MessageNotifications : NotificationPresenter {
     private fun linkedGroup(thread: String) = isLinkedRef(thread) && FriendsHost.list.value?.entries("rows")
         ?.any { it.string("conversation_id") == thread && it.optBoolean("group") } == true
 
+    private fun missedCall(item: Request) = item.key.startsWith("missed_call:")
+
     private fun isGroup(item: Request) = item.kind == "group" || linkedGroup(item.thread)
 
     fun open(intent: Intent?) {
@@ -186,6 +188,15 @@ internal object MessageNotifications : NotificationPresenter {
             val tag = noticeTag(account, request.thread)
             if (!recent.remember(tag, request.key)) return@launch
             if (focus.thread == request.thread || (launcherVisible && request.kind in setOf("link", "request"))) return@launch
+            if (missedCall(request)) {
+                // It never rang here. If it did, this phone has told of it already.
+                CallHistory.open(context, account)
+                val line = request.key.substringAfter(':')
+                if (CallHistory.knows(line)) return@launch
+                if (Notifications.allowed(context)) IncomingNotifications.missed(context, tag, request.body, request.title)
+                CallHistory.away(request.thread, request.title, line, request.body.substringBefore(' ').toIntOrNull() ?: 1)
+                return@launch
+            }
             val batch = pending.getOrPut(tag) { mutableListOf() }
             batch.add(request)
             if (batch.size > 1) return@launch
@@ -220,7 +231,7 @@ internal object MessageNotifications : NotificationPresenter {
             waiting?.removeAll { it.key in keys }
             if (waiting?.isEmpty() == true) pending.remove(tag)
             val coming = waiting.orEmpty().map { it.key }
-            val standing = left.filter { it.key !in coming }
+            val standing = left.filter { it.key !in coming && !missedCall(it) }
             // One that the person dismissed stays away.
             if (context.notifier().activeNotifications.none { it.id == CHILD && it.tag == tag }) return@launch
             if (standing.isEmpty()) {
@@ -386,9 +397,10 @@ internal object MessageNotifications : NotificationPresenter {
                 }
             for (item in batch.takeLast(10)) {
                 val writer = noticeWriter(item, group)
-                val sender = writer ?: if (group) latest.title else item.title
+                val sender = writer?.name ?: if (group) latest.title else item.title
                 val text = if (group) item.body.substringAfter(": ") else item.body
-                val person = Person.Builder().setName(sender.ifBlank { latest.title })
+                // Two people with the same name are not one: the key keeps their messages apart.
+                val person = Person.Builder().setName(sender.ifBlank { latest.title }).setKey(writer?.id)
                     .setIcon(writer?.let(faces::of)?.let(IconCompat::createWithBitmap) ?: icon).build()
                 val timestamp = runCatching { Instant.parse(item.time).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
                 style.addMessage(previewWords(if (group) ownWords(text) else splitReply(text)?.body ?: text), timestamp, person)

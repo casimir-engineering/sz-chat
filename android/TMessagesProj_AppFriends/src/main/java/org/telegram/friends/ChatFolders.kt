@@ -45,8 +45,14 @@ internal suspend fun changePicture(context: android.content.Context, change: sus
 private fun pictureNotice(context: android.content.Context) =
     android.widget.Toast.makeText(context, "Couldn’t change the picture. Try again.", android.widget.Toast.LENGTH_SHORT).show()
 
-/** [parent] is the folder that a new one is made in, [app] the linked app whose tab it is made in. */
-private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val selected: Set<String>, val parent: ChatFolder? = null, val app: String? = null)
+/**
+ * [parent] is the folder that a new one is made in, [tab] the tab that it is made in, as in [ChatFolder.tab].
+ * [app]: the tab of this linked app, where it can only be with chats of that app.
+ */
+private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val selected: Set<String>, val parent: ChatFolder? = null, val app: String? = null, val tab: String? = null) {
+    /** The linked app whose tab a new one will be in. */
+    val under get() = app ?: tab.takeIf { it != IN_CHATS }
+}
 
 @Composable
 internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>, initial: Set<String>?,
@@ -61,16 +67,19 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
     }
     var query by remember { mutableStateOf("") }
     // With [only], this page is for that one folder.
-    var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it, base.named(store.tab).takeIf { nestedFolders() },
-        // A new folder made in an app's tab is to be there. Without a chat of the app it would be in Chats.
-        plugins.tabs.firstOrNull { app -> appTab(app) == store.tab && it.all { chat -> chat.startsWith("${appTab(app)}:") } }) }
+    var edit by remember { mutableStateOf(initial?.let {
+        val parent = base.named(store.tab).takeIf { nestedFolders() }
+        val tab = if (parent == null) store.here(plugins.tabs) else null
+        // A new folder made in an app's tab is to be there. If that can't be said, it would be in Chats without a chat of the app.
+        FolderEdit(base, null, it, parent, if (tab != null) null else
+            plugins.tabs.firstOrNull { app -> appTab(app) == store.tab && it.all { chat -> chat.startsWith("${appTab(app)}:") } }, tab) }
         ?: base.named(only)?.let { FolderEdit(base, it, it.chats) }) }
     fun cancel() { if (initial != null || only != null) back() else edit = null }
     BackHandler(edit != null) { cancel() }
     PageChange(edit, { _, to -> to == null }, "Folder editor") { editing ->
         if (editing != null) EditFolder(store, editing, directory, plugins, shared, ::cancel) { saved ->
             if (initial != null) {
-                if (editing.app == null) store.openFolder(saved?.id, plugins.tabs)
+                if (editing.under == null) store.openFolder(saved?.id, plugins.tabs)
                 open()
             } else cancel()
         } else Column {
@@ -206,11 +215,16 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
     val changed = name.trim() != old?.name || chats != old.chats
     // A change elsewhere doesn't matter here while this folder is as it was.
     val base = store.state?.takeIf { now -> old == null || now.named(old.id)?.let { it.name == old.name && it.chats == old.chats } == true } ?: edit.base
-    // The name of the tab where the folder is, or will be with these chats. Null: in Chats.
-    fun tabWith(chats: Set<String>): String? {
+    // Where these chats don't show while they are in the folder. Null: they show in their tab all the same.
+    fun hiddenFrom(chats: Set<String>): String? {
         val top = (old ?: edit.parent)?.let { base.above(it).firstOrNull() ?: it }
-        val app = tabOf(top?.all.orEmpty() - old?.chats.orEmpty() + chats, plugins.tabs)
-        return plugins.apps.firstOrNull { it.id == app }?.name
+        val said = if (top != null) top.tab else edit.tab
+        val id = if (said != null) said.takeIf { it in plugins.tabs } else tabOf(top?.all.orEmpty() - old?.chats.orEmpty() + chats, plugins.tabs)
+        val app = plugins.apps.firstOrNull { it.id == id }
+        val main = "in the main list"
+        if (said == null) return app?.let { "under “${it.name}”" } ?: main
+        val own = app?.takeIf { chats.isEmpty() || chats.any { chat -> chat.startsWith("${appTab(it.id)}:") } }?.let { "under “${it.name}”" }
+        return listOfNotNull(main.takeIf { app == null && chats.isEmpty() || !chats.all(::isAppRef) }, own).joinToString(" or ").ifEmpty { null }
     }
     val stale = !saving && base.revision != store.state?.revision
     fun save() {
@@ -220,7 +234,7 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
             var done = false
             try {
                 if (changed) {
-                    if (!store.apply(base, editFolder(old, name, chats, edit.parent?.id))) return@launch
+                    if (!store.apply(base, editFolder(old, name, chats, edit.parent?.id, edit.tab))) return@launch
                     kept = store.state?.items?.find { if (old == null) base.named(it.id) == null else it.id == old.id }
                 }
                 // Only a folder that exists can get a picture. If that fails, the page stays with it, for another try.
@@ -260,17 +274,20 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
         }
         error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
         Text(if (edit.app != null && chats.isEmpty()) "Choose at least one chat."
-            else "Chats in a folder no longer show ${tabWith(chats)?.let { "under “$it”" } ?: "in the main list"}.", Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            else hiddenFrom(chats)?.let { "Chats in a folder no longer show $it." }.orEmpty(), Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Clearing the selection must not drop conversations that aren't listed now.
         val unseen = edit.selected.filterNotTo(linkedSetOf(), plugins::shows)
-        val offered = remember(directory, edit.app) { if (edit.app == null) directory else directory.filterKeys { it.startsWith("${appTab(edit.app)}:") } }
+        val offered = remember(directory, edit) {
+            val (own, others) = edit.under?.let { app -> directory.entries.partition { it.key.startsWith("${appTab(app)}:") } } ?: return@remember directory
+            (if (edit.app == null) own + others else own).associate { it.key to it.value }
+        }
         ChatPicker(offered, chats, Modifier.weight(1f), ready) { chats = it + unseen }
     }
     if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = {
-            val list = tabWith(old.chats)?.let { "under “$it”" } ?: "in the main list"
-            Text(if (store.state?.inside(old.id).orEmpty().isEmpty()) "Its chats stay. They show $list again, unless they’re in another folder."
-                else "Its chats and the folders inside stay. The chats show $list again, unless they’re in another folder.") },
+            val alone = store.state?.inside(old.id).orEmpty().isEmpty()
+            Text((if (alone) "Its chats stay." else "Its chats and the folders inside stay.") + hiddenFrom(old.chats)?.let {
+                " ${if (alone) "They" else "The chats"} show $it again, unless they’re in another folder." }.orEmpty()) },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         confirmButton = { TextButton(enabled = !store.busy, onClick = {
             deleting = false

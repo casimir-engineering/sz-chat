@@ -33,17 +33,20 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal class NoticeFaces(
     private val size: Int, val mark: String? = null,
-    private val chat: Bitmap? = null, private val writers: Map<String, Bitmap> = emptyMap(),
+    private val chat: Bitmap? = null, private val writers: Map<NoticeWriter, Bitmap> = emptyMap(),
 ) {
     fun chat(title: String) = chat ?: NoticePictures.initials(size, null, title)
-    fun of(writer: String) = writers[writer] ?: NoticePictures.initials(size, null, writer)
-    fun covers(names: Set<String>) = chat != null && writers.keys.containsAll(names)
+    fun of(writer: NoticeWriter) = writers[writer] ?: NoticePictures.initials(size, null, writer.name)
+    fun covers(people: Set<NoticeWriter>) = chat != null && writers.keys.containsAll(people)
     operator fun plus(newer: NoticeFaces) = NoticeFaces(size, newer.mark ?: mark, newer.chat ?: chat, writers + newer.writers)
 }
 
+/** [id]: their own in the group of a linked app, where the library tells it. */
+internal data class NoticeWriter(val name: String, val id: String?)
+
 /** Who wrote in a group, as the notification names them. Null outside a group, and where only the group is named. */
 internal fun noticeWriter(item: Request, group: Boolean) =
-    if (group) item.body.substringBefore(": ", "").ifBlank { null } else null
+    if (group) item.body.substringBefore(": ", "").ifBlank { null }?.let { NoticeWriter(it, item.senderId?.ifBlank { null }) } else null
 
 /**
  * Pictures for notifications: the photo or animal that the chat list shows, otherwise the initials. There is always one,
@@ -69,16 +72,16 @@ internal object NoticePictures {
     fun size(context: Context) = (48 * context.resources.displayMetrics.density).toInt().coerceIn(48, 192)
 
     /** What is known after [wait] milliseconds at the latest. */
-    suspend fun of(context: Context, latest: Request, writers: Set<String>, wait: Long): NoticeFaces {
+    suspend fun of(context: Context, latest: Request, writers: Set<NoticeWriter>, wait: Long): NoticeFaces {
         val size = size(context)
         val avatar = known(latest.thread)
         val mark = mark(avatar)
         val chat = AtomicReference<Bitmap>()
-        val drawn = ConcurrentHashMap<String, Bitmap>()
+        val drawn = ConcurrentHashMap<NoticeWriter, Bitmap>()
         val work = reading.launch {
             launch { attempt { draw(context, size, avatar, latest.title) }?.let(chat::set) }
             if (writers.isNotEmpty()) attempt { people(latest.thread, writers) }?.let { known ->
-                for (name in writers) launch { attempt { draw(context, size, known[name], name) }?.let { drawn[name] = it } }
+                for (writer in writers) launch { attempt { draw(context, size, known[writer], writer.name) }?.let { drawn[writer] = it } }
             }
         }
         withTimeoutOrNull(wait) { work.join() }
@@ -90,9 +93,10 @@ internal object NoticePictures {
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { null }
 
-    /** Pictures of the people in a group by name. A name that two people have gets none: it could be the wrong one. */
-    private suspend fun people(thread: String, names: Set<String>): Map<String, JSONObject> {
+    /** Pictures of the people in a group. Where only their name is known, one that two people have gets none: it could be the wrong one. */
+    private suspend fun people(thread: String, writers: Set<NoticeWriter>): Map<NoticeWriter, JSONObject> {
         val found = mutableListOf<Triple<String, String, JSONObject?>>()
+        var everybody = true
         if (thread.startsWith("group:")) {
             val friends = FriendsHost.list.value?.entries("rows").orEmpty().associateBy { it.string("conversation_id") }
             val group = snapshotOf("group_conversation", JSONObject().put("group_id", thread.removePrefix("group:")))
@@ -102,22 +106,21 @@ internal object NoticePictures {
             }
         } else if (isAppRef(thread)) {
             var offset = 0
-            var more = true
             for (page in 1..5) {
                 val answer = FriendsHost.call("conversation_members", JSONObject().put("conversation_id", thread).put("offset", offset))
                 val members = answer.entries("members")
                 members.filterNot { it.optBoolean("self") }
                     .mapTo(found) { Triple(it.string("name"), it.string("id"), it.optJSONObject("avatar")) }
                 offset += members.size
-                more = answer.optBoolean("more")
-                if (members.isEmpty() || !more) break
+                everybody = !answer.optBoolean("more") && offset >= answer.optInt("member_count")
+                if (members.isEmpty() || !answer.optBoolean("more") || writers.all { it.id != null && found.any { person -> person.second == it.id } }) break
             }
-            // Somebody of the same name may be among those not read.
-            if (more) return emptyMap()
         }
-        return found.filter { it.first in names }.groupBy { it.first }
-            .filterValues { same -> same.distinctBy { it.second }.size == 1 }
-            .mapNotNull { (name, same) -> same.last().third?.let { name to it } }.toMap()
+        return writers.mapNotNull { writer ->
+            // Somebody of the same name may be among those not listed yet.
+            val same = found.filter { if (writer.id != null) it.second == writer.id else everybody && it.first == writer.name }
+            same.lastOrNull()?.third?.takeIf { same.distinctBy { it.second }.size == 1 }?.let { writer to it }
+        }.toMap()
     }
 
     private suspend fun draw(context: Context, size: Int, avatar: JSONObject?, name: String): Bitmap {

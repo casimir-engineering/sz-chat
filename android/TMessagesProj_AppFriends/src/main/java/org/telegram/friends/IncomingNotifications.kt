@@ -330,17 +330,19 @@ internal object IncomingNotifications {
         return builder.build()
     }
 
+    fun missed(context: Context, call: DirectCall) =
+        missed(context, MessageNotifications.callTag(call), "Missed ${callType(call)}", caller(call))
+
+    /** One for each chat. */
     @SuppressLint("MissingPermission")
-    fun missed(context: Context, call: DirectCall) {
+    fun missed(context: Context, tag: String, title: String, who: String) {
         ensureChannels(context)
         if (!manager(context).areNotificationsEnabled()) return
-        val title = "Missed ${callType(call)}"
-        val tag = MessageNotifications.callTag(call)
         val inbox = MessageNotifications.openChat(context, tag)
         val notification = base(context, MISSED_CHANNEL)
             .setCategory(Notification.CATEGORY_MISSED_CALL)
             .setContentTitle(title)
-            .setContentText(if (AppLock.check()) null else caller(call))
+            .setContentText(if (AppLock.check()) null else who)
             .setContentIntent(inbox)
             .setAutoCancel(true)
             .inGroup(MISSED_GROUP)
