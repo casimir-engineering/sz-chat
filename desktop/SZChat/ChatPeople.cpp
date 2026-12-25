@@ -186,6 +186,7 @@ void ChatWindow::State::newGroup() {
 	const auto explanation = label({}, u"meta"_q, true);
 	box->addWidget(explanation);
 	const auto contacts = new QListWidget();
+	contacts->setObjectName(u"newGroupMembers"_q);
 	contacts->setUniformItemSizes(true);
 	contacts->setSelectionMode(QAbstractItemView::NoSelection);
 	for (const auto value : inbox[u"rows"].toArray()) {

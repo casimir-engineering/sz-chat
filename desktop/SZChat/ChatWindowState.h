@@ -137,6 +137,34 @@ private:
 	void chooseTheme();
 	void refreshList();
 	void buildAddPage();
+	void buildContacts();
+	void contacts();
+	void shareMuted();
+	bool sharedMute = false; // A muted group is muted on all of the person’s devices.
+	void loadContacts();
+	void loadPeople(const QString &app, int offset, QList<ChatUi::Contact> found);
+	void renderContacts();
+	QPixmap contactFace(const QString &ref);
+	void askFaces();
+	void forgetContacts();
+	struct {
+		QWidget *page = nullptr, *actions = nullptr;
+		QLineEdit *search = nullptr;
+		QTabBar *tabs = nullptr;
+		QLabel *note = nullptr;
+		QListWidget *list = nullptr;
+		QHBoxLayout *strip = nullptr;
+		QString tab; // The linked app, or empty for one’s own friends.
+		QHash<QString, QList<ChatUi::Contact>> people; // A linked app that has not answered yet is missing.
+		QSet<QString> failed;
+		QHash<QString, QJsonObject> avatars;
+		QHash<QString, qint64> asked;
+		QHash<QString, std::pair<QJsonObject, QPixmap>> pictures;
+		QHash<QString, int> places;
+		QStringList drawn;
+		QTimer again, faces;
+		qint64 revision = -2;
+	} book;
 	void addFriends(const QString &person = {});
 	void showOwnId(const QJsonObject &info);
 	void renderPeople();
@@ -218,7 +246,7 @@ private:
 		QStringList keys;
 		QWidget *bar = nullptr;
 		QLabel *count = nullptr;
-		QPushButton *copy = nullptr, *forward = nullptr, *remove = nullptr;
+		QPushButton *copy = nullptr, *translate = nullptr, *forward = nullptr, *remove = nullptr;
 	} picked;
 	struct {
 		QWidget *bar = nullptr, *kept = nullptr;
@@ -335,6 +363,10 @@ private:
 		QStringList seen;
 		QSet<QString> original; // Messages that were switched back to what was written.
 		QSet<QString> quiet;
+		bool single = false; // One message at a time, and the bar above a chat.
+		QJsonObject state; // What was chosen for all chats.
+		QWidget *bar = nullptr;
+		QPushButton *turn = nullptr;
 		QSet<QString> notNow; // Languages the person didn’t want to download.
 		QTimer timer;
 		QNetworkAccessManager *network = nullptr;
@@ -359,6 +391,14 @@ private:
 	QPushButton *translationSettingsButton = nullptr;
 	QPushButton *languagesButton = nullptr;
 	void languagesPage();
+	void loadTranslation(std::function<void(bool)> then = {});
+	QString readingLanguage() const;
+	void buildTranslateBar(QVBoxLayout *chat);
+	void changeTranslation(const QJsonObject &fields);
+	void offerTranslation(QMenu *menu);
+	void turnTranslation(bool on, bool next = false);
+	void translateMessages(const QStringList &keys);
+	void getTranslationLanguage(const QString &from, const QString &to, std::function<void(bool)> done);
 	void showVoiceLanguages(QWidget *list, std::function<void()> fit);
 	[[nodiscard]] QString translationKey();
 	void forgetTranslationKey(const QString &owner);
@@ -550,7 +590,18 @@ private:
 		QString from; // The first one that is not read yet.
 		QString last;
 		bool placed = false;
+		bool opening = false; // Until everything has its height.
 	} fresh;
+	// Where the person reads, while the messages are drawn anew.
+	struct {
+		QString key; // The first message in view.
+		int below = 0; // How far it is below the top.
+		bool end = true;
+		bool waiting = false;
+		QString asked; // The first message there was when earlier ones were last asked for.
+	} place;
+	void loadAbove();
+	[[nodiscard]] QWidget *lineOf(const QString &key) const;
 	void buildDown();
 	bool findNew();
 	void noteNew(bool atEnd);

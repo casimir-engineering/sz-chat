@@ -149,8 +149,24 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	showTranslation();
 	const auto first = messages->count() == 0;
 	const auto bar = history->verticalScrollBar();
-	const auto atEnd = first || bar->maximum() - bar->value() < st::row;
 	const auto position = bar->value();
+	if (first) {
+		place = {};
+		fresh.opening = !jumping;
+	} else if (!place.waiting) {
+		place.end = bar->maximum() - position < st::row;
+		place.key.clear();
+		for (auto i = 0; i < messages->count() && !place.end; ++i) {
+			const auto line = messages->itemAt(i)->widget();
+			const auto key = line ? line->property("item").toString() : QString();
+			if (key.isEmpty() || line->y() + line->height() <= position) continue;
+			place.key = key;
+			place.below = line->y() - position;
+			break;
+		}
+	}
+	place.waiting = true;
+	const auto atEnd = place.end;
 	const auto previous = bar->maximum();
 	const auto complete = findNew();
 	if (!first) noteNew(atEnd);
@@ -224,6 +240,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			passes &= written || !filePath(item).isEmpty();
 		}
 		picked.copy->setVisible(words);
+		picked.translate->setVisible(translation.single && words && picked.keys.size() <= 40);
 		picked.forward->setVisible(passes);
 		picked.remove->setVisible(linkedChat());
 	}
@@ -255,6 +272,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.picking = choosing;
 			options.original = translation.original.contains(handle);
 			options.keyless = str(obj(conversation, "translate"), "engine") == u"openrouter" && translationKey().isEmpty();
+			options.slow = str(obj(conversation, "translate"), "engine") == u"relay";
+			options.translate = translation.single && !handle.isEmpty();
 			options.quiet = translation.notNow.contains(str(obj(item, "translation"), "from"));
 			options.picked = picked.keys.contains(handle);
 			options.hears = voiceText.supported && !grouped && !linkedChat();
@@ -263,7 +282,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 				if (chatToken == active) onMessageAction(item, command, offer);
 			};
 			const auto row = bubble(item, options);
-			row->setProperty("item", handle);
+			// The line with the day keeps its key wherever it goes, so nothing is found by it.
+			if (str(item, "kind") != u"day") row->setProperty("item", handle);
 			row->setProperty("incoming", str(item, "direction") == u"in");
 			if (!handle.isEmpty() && handle == fresh.line) {
 				begin = label(tr("New messages"), u"day"_q);
@@ -292,13 +312,22 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	// A centred widget gets no height for the lines that wrap.
 	if (requestCard) requestCard->setFixedHeight(requestCard->layout()->totalHeightForWidth(requestCard->width()));
 	messages->activate();
+	const auto openAt = [=, this] {
+		const auto line = lineOf(fresh.line);
+		bar->setValue(line ? line->y() - st::row : bar->maximum());
+		// Until now nothing had a height, which looked like the end.
+		if (line) fresh.from = fresh.line;
+	};
 	QTimer::singleShot(0, this, [=, this] {
 		if (chatToken != active) return;
+		place.waiting = false;
 		if (jumping && match) {
 			const auto height = history->viewport()->height();
 			bar->setValue(match->y() - std::max(0, (height - match->height()) / 2));
-		} else if (begin && !std::exchange(fresh.placed, true)) {
-			bar->setValue(begin->y() - st::row);
+		} else if (fresh.opening || (begin && !std::exchange(fresh.placed, true))) {
+			openAt();
+		} else if (const auto line = jumping || atEnd ? nullptr : lineOf(place.key)) {
+			bar->setValue(line->y() - place.below);
 		} else {
 			bar->setValue(jumping || atEnd ? bar->maximum() : position + bar->maximum() - previous);
 		}
@@ -310,9 +339,9 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	if (first && !jumping) {
 		QTimer::singleShot(48, this, [=, this] {
 			if (chatToken != active) return;
-			bar->setValue(begin ? begin->y() - st::row : bar->maximum());
-			// Until now nothing had a height, which looked like the end.
-			if (begin) fresh.from = fresh.line;
+			openAt();
+			fresh.placed = lineOf(fresh.line);
+			fresh.opening = false;
 			showDown();
 		});
 	}
@@ -341,6 +370,7 @@ void ChatWindow::State::onMessageAction(
 		if (!translation.original.remove(handle)) translation.original.insert(handle);
 		return refreshThread();
 	}
+	if (command == u"translate_message") return translateMessages({ handle });
 	if (command == u"translate_again") return translateAgain(item);
 	if (command == u"forward") return forward({ handle });
 	if (command == u"pick") return pick(handle);

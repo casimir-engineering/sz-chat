@@ -121,12 +121,12 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QPushButton[kind="send"], QPushButton[kind="icon"] { padding: 0; border-radius: $round; }
 		QPushButton#assistant:checked, QPushButton#channelOpen:checked { color: $contrast; background: $accent; }
 		QComboBox#assistantAgentChooser { color: $text; font-weight: 600; border: none; background: $surface; padding: $gap; }
-		QTabBar#appTabs { background: transparent; }
-		QTabBar#appTabs::tab { color: $muted; font-size: $small; font-weight: 600; background: transparent; border: none;
+		QTabBar { background: transparent; }
+		QTabBar::tab { color: $muted; font-size: $small; font-weight: 600; background: transparent; border: none;
 			border-radius: $curve; padding: $pad $gap; margin: $pad 0 0 $gap; min-height: $icon; }
-		QTabBar#appTabs::tab:selected { color: $ink; background: $wash; }
-		QTabBar#appTabs::tab:hover:!selected { background: $hover; }
-		QTabBar#appTabs::tab:focus { border: $line solid $ink; }
+		QTabBar::tab:selected { color: $ink; background: $wash; }
+		QTabBar::tab:hover:!selected { background: $hover; }
+		QTabBar::tab:focus { border: $line solid $ink; }
 		QPushButton#profile { padding: 0; margin: 0; }
 		QPushButton:disabled { color: $muted; background: $wash; }
 		QPushButton[kind="file"] { background: $accent; padding: 0; border-radius: $round; min-height: $side; }

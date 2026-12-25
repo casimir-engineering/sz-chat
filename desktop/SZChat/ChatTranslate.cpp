@@ -106,13 +106,17 @@ QString languageName(const QString &code) {
 QString engineNote(const QString &engine) {
 	return engine == u"device" ? QObject::tr("Messages stay on your device. You’re asked before a language is downloaded.")
 		: engine == u"openrouter" ? QObject::tr("You choose the model and pay with your own key. Messages go to OpenRouter and the company behind the model.")
-		: engine == u"relay" ? QObject::tr("Free, with a daily limit. Messages go through our relay to Microsoft.")
+		: engine == u"relay" ? QObject::tr("Free. Messages are sent to our server, which translates them and doesn’t keep them.")
 		: QString();
 }
 
 }
 
 namespace ChatUi {
+
+QString serverNote() {
+	return QObject::tr("The messages you translate and the chats you turn on, including what others wrote to you, go to our server, encrypted on the way. It translates them for free and doesn’t keep them.");
+}
 
 // Chinese in either script is one language to its readers.
 QString spokenLanguage(const QString &code) {
@@ -178,15 +182,6 @@ void ChatWindow::State::askQuietly(const QString &command, const QJsonObject &fi
 	callbacks.insert(key, std::move(done));
 }
 
-void ChatWindow::State::showTranslation() {
-	const auto here = obj(conversation, "translate");
-	translateButton->setVisible(translation.supported && !here.isEmpty());
-	if (here.isEmpty()) return;
-	const auto on = flag(here, "on");
-	translateButton->setCheckable(true);
-	translateButton->setChecked(on);
-}
-
 void ChatWindow::State::translationMenu() {
 	const auto here = obj(conversation, "translate");
 	if (here.isEmpty()) return;
@@ -195,25 +190,31 @@ void ChatWindow::State::translationMenu() {
 	menu->setAttribute(Qt::WA_DeleteOnClose);
 	const auto chat = id;
 	const auto on = flag(here, "on");
-	const auto entry = menu->addAction(tr("Translate this chat"), this, [=, this] {
-		send(u"translate_chat"_q, { { u"conversation_id"_q, chat }, { u"on"_q, !on } }, [this](bool ok, QJsonObject) {
-			if (ok) translation.seen.clear();
-			if (ok) watchVisible();
+	if (translation.single && !on) {
+		offerTranslation(menu);
+	} else if (translation.single) {
+		menu->addAction(tr("Show original messages"), this, [this] { turnTranslation(false); });
+	} else {
+		const auto entry = menu->addAction(tr("Translate this chat"), this, [=, this] {
+			send(u"translate_chat"_q, { { u"conversation_id"_q, chat }, { u"on"_q, !on } }, [this](bool ok, QJsonObject) {
+				if (ok) translation.seen.clear();
+				if (ok) watchVisible();
+			});
 		});
-	});
-	entry->setObjectName(u"translateChat"_q);
-	entry->setCheckable(true);
-	entry->setChecked(on);
-	const auto engine = str(here, "engine");
-	const auto who = engine == u"openrouter" ? tr("Messages others write here go to OpenRouter and the company behind the model.")
-		: engine == u"relay" ? tr("Messages others write here go through our relay to Microsoft.") : QString();
-	if (!who.isEmpty()) {
-		const auto note = label(who, u"meta"_q, true);
-		note->setContentsMargins(st::inset, 0, st::inset, st::gap);
-		note->setFixedWidth(st::sideMin);
-		const auto line = new QWidgetAction(menu);
-		line->setDefaultWidget(note);
-		menu->addAction(line);
+		entry->setObjectName(u"translateChat"_q);
+		entry->setCheckable(true);
+		entry->setChecked(on);
+		const auto engine = str(here, "engine");
+		const auto who = engine == u"openrouter" ? tr("Messages others write here go to OpenRouter and the company behind the model.")
+			: engine == u"relay" ? tr("Messages others write here are sent to our server, which translates them and doesn’t keep them.") : QString();
+		if (!who.isEmpty()) {
+			const auto note = label(who, u"meta"_q, true);
+			note->setContentsMargins(st::inset, 0, st::inset, st::gap);
+			note->setFixedWidth(st::sideMin);
+			const auto line = new QWidgetAction(menu);
+			line->setDefaultWidget(note);
+			menu->addAction(line);
+		}
 	}
 	menu->addSeparator();
 	menu->addAction(tr("Translation settings…"), this, &State::translationSettings);
@@ -328,20 +329,10 @@ void ChatWindow::State::translateAgain(const QJsonObject &item) {
 	if (str(state, "reason") == u"key") return translationSettings();
 	if (str(state, "reason") != u"language") return again();
 	const auto from = str(state, "from");
-	askQuietly(u"translate_state"_q, {}, [=, this, guard = QPointer<State>(this)](bool ok, QJsonObject now) {
+	askQuietly(u"translate_state"_q, {}, [=, this](bool ok, QJsonObject now) {
 		if (!ok || from.isEmpty()) return again();
 		// It helps every message in that language, not only this one.
-		const auto to = str(now, "to");
-		ChatTranslator::download(w, from, to, [=, this] {
-			ChatTranslator::ready({ from }, to, [=, this](QStringList here) {
-				if (!guard) return;
-				if (here.isEmpty()) translation.notNow.insert(from);
-				else translation.notNow.remove(from);
-				QSettings().setValue(u"translate/notNow"_q, QStringList(translation.notNow.values()));
-				saveTranslation({});
-				refreshThread();
-			});
-		});
+		getTranslationLanguage(from, str(now, "to"), [this](bool) { saveTranslation({}); });
 	});
 }
 
@@ -395,7 +386,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 	for (const auto value : now[u"engines"].toArray()) {
 		const auto engine = value.toString();
 		const auto name = engine == u"device" ? tr("This Mac") : engine == u"openrouter" ? tr("OpenRouter")
-			: engine == u"relay" ? tr("Microsoft, through SZ Chat") : QString();
+			: engine == u"relay" ? tr("SZ Chat") : QString();
 		if (!name.isEmpty()) engines->addItem(name, engine);
 	}
 	engines->setCurrentIndex(std::max(0, engines->findData(str(now, "engine"))));
@@ -449,7 +440,10 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 		if (!translationKey().isEmpty()) notify(tr("Couldn’t delete your key. Try again."));
 	});
 	rest->addWidget(service);
-	const auto chats = label(tr("Now turn on “Translate this chat” in the chats you want."), u"meta"_q, true);
+	const auto all = settingCheck(rest, u"translateAll"_q, tr("Translate all chats"), flag(now, "all"));
+	all->setVisible(translation.single);
+	const auto chats = label(translation.single ? tr("Or click “Translate” above a chat in another language, or right-click a message.")
+		: tr("Now turn on “Translate this chat” in the chats you want."), u"meta"_q, true);
 	rest->addWidget(chats);
 
 	rest->addWidget(label(tr("Never translate"), u"section"_q));
@@ -467,12 +461,13 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 	}
 	rest->addWidget(never, 1);
 
-	const auto update = [=] {
+	const auto update = [=, this] {
 		const auto engine = engines->currentData().toString();
 		more->setVisible(on->isChecked());
 		about->setText(engineNote(engine));
 		service->setVisible(engine == u"openrouter");
-		chats->setVisible(engine != u"device" && (engine != str(now, "engine") || !now[u"chats"].toInt()));
+		chats->setVisible(translation.single ? !all->isChecked()
+			: engine != u"device" && (engine != str(now, "engine") || !now[u"chats"].toInt()));
 		// One’s own language is never translated anyway.
 		for (auto i = 0; i < never->count(); ++i) {
 			never->item(i)->setHidden(never->item(i)->data(Qt::UserRole).toString().section(u'-', 0, 0)
@@ -487,6 +482,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 		popup->adjustSize();
 	};
 	connect(on, &QCheckBox::toggled, popup, update);
+	connect(all, &QCheckBox::toggled, popup, update);
 	connect(engines, &QComboBox::currentIndexChanged, popup, update);
 	connect(to, &QComboBox::currentIndexChanged, popup, update);
 
@@ -528,9 +524,20 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 				yes = tr("Use OpenRouter");
 			}
 		} else if (engine == u"relay" && engine != str(now, "engine")) {
-			title = tr("Send messages to Microsoft?");
-			body = tr("In the chats you turn on, our relay and Microsoft can read the messages they translate, including what others wrote to you. Neither keeps them. Your other chats stay as private as before.");
-			yes = tr("Use Microsoft");
+			title = tr("Send messages to our server?");
+			body = serverNote();
+			yes = tr("Translate");
+		}
+		if (translation.single) {
+			fields.insert(u"all"_q, all->isChecked());
+			const auto same = flag(now, "all") && engine == str(now, "engine") && fields[u"model"] == now[u"model"];
+			if (all->isChecked() && !same && engine != u"device") {
+				title = tr("Translate all chats?");
+				body = engine == u"openrouter"
+					? tr("OpenRouter and the company behind %1 receive what others write to you in all your chats. We ask them not to keep it. You can turn a chat off in its details.").arg(str(fields, "model"))
+					: tr("What others write to you in all your chats will be sent to our server, which translates it and doesn’t keep it. You can turn a chat off in its details.");
+				yes = tr("Translate all chats");
+			}
 		}
 		if (!title.isEmpty()) {
 			if (!confirm(title, body, yes) || !online || dialog != popup) return;
@@ -546,12 +553,14 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 void ChatWindow::State::saveTranslation(const QJsonObject &fields) {
 	const auto guard = QPointer<QDialog>(dialog);
 	if (guard) guard->setEnabled(false);
-	send(u"translate_set"_q, fields, [=, this](bool ok, QJsonObject) {
+	send(u"translate_set"_q, fields, [=, this](bool ok, QJsonObject now) {
 		if (guard) guard->setEnabled(true);
 		if (!ok) return;
+		translation.state = now;
 		translation.original.clear();
 		translation.seen.clear();
 		if (guard) guard->accept();
+		showTranslation();
 		watchVisible();
 	});
 }
