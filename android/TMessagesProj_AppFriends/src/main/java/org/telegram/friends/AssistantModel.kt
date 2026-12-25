@@ -1,10 +1,14 @@
 package org.telegram.friends
 
 import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -12,9 +16,29 @@ import java.net.URL
 import java.net.HttpURLConnection
 
 internal const val DEFAULT_MODEL = "openai/gpt-4.1-mini"
-internal data class Turn(val user: Boolean, val text: String) {
-    fun encode() = JSONObject().put("role", if (user) "user" else "assistant").put("content", text)
+/** One message of a conversation. [told] is what the model reads where that is more than the person sees. */
+internal data class Turn(val user: Boolean, val text: String, val told: String = text) {
+    fun encode() = JSONObject().put("role", if (user) "user" else "assistant").put("content", told)
+    val size get() = told.toByteArray().size
 }
+
+/** The newest of these turns that fit in [bytes], starting with a question. */
+internal fun List<Turn>.newest(bytes: Int): List<Turn> {
+    var left = bytes
+    return takeLastWhile { left -= it.size; left >= 0 }.dropWhile { !it.user }
+}
+
+/** How much of the conversation goes along with a request that is already [used] bytes long. */
+private suspend fun room(model: String, used: Int, wanted: Int): Int {
+    // A token is three bytes or more. Without knowing the model, stay below what nearly all can take in.
+    if (used + wanted <= SMALL) return wanted
+    try { Models.load() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { }
+    val context = Models.list?.firstOrNull { it.id == model }?.context ?: 0
+    val most = if (context <= 0) SMALL.toLong() else minOf((context - 12_000L) * 3, LARGE.toLong())
+    return (most - used).coerceIn(0, wanted.toLong()).toInt()
+}
+private const val SMALL = 72_000
+private const val LARGE = 400_000
 
 private fun String.limit(points: Int): String = if (length <= points) this
     else substring(0, offsetByCodePoints(0, minOf(points, codePointCount(0, length))))
@@ -44,18 +68,25 @@ internal fun sharedChats(directory: Map<String, JSONObject>, base: Folders,
     }
 }
 
-// Immutable values displayed in the native consent dialog. The Rust helper replaces private
-// chat and folder IDs with temporary references before constructing the only outbound body.
+// The Rust helper replaces private chat and folder IDs with temporary references before it
+// makes the request. The earlier turns of the same conversation are added to that.
 internal data class Question(
     val base: Folders, val prompt: String, val agent: Agent, val once: Access,
     val chats: List<SharedChat>, val history: List<Turn>, val tools: List<Tool>,
 ) {
     val model get() = agent.model
     val shareFolders get() = agent.grant.shareFolders || once.shareFolders
+    /** The prompt with what was attached to it, for the questions that follow. */
+    fun told(attached: Set<String>): String {
+        val rows = chats.filter { it.ref in attached && (it.title.isNotEmpty() || it.excerpt != null) }
+        return if (rows.isEmpty()) prompt else prompt + "\n\nChats attached to this message:\n" + JSONArray(rows.map { row ->
+            JSONObject().put("title", row.title).apply { row.excerpt?.let { put("excerpt", it) } }
+        })
+    }
     // Reject accidental pastes before even constructing the local IPC frame.
     fun containsCredential(key: String): Boolean {
         fun secret(value: String) = "sk-or-v1-" in value || (key.length >= 8 && key in value)
-        return secret(prompt) || secret(model) || history.any { secret(it.text) } ||
+        return secret(prompt) || secret(model) || history.any { secret(it.told) } ||
             chats.any { secret(it.title) || secret(it.excerpt.orEmpty()) } ||
             shareFolders && base.items.any { secret(it.name) }
     }
@@ -63,7 +94,7 @@ internal data class Question(
     fun fields(): JSONObject = agent.identify().put("once", once.encode()).put("prompt", prompt).put("model", model)
         .put("revision", base.revision).put("share_folders", shareFolders)
         .put("chats", JSONArray(chats.map(SharedChat::encode)))
-        .put("history", JSONArray(history.map(Turn::encode)))
+        .put("history", JSONArray())
         .put("controls", JSONArray(tools.map(Tool::descriptor)))
 }
 
@@ -101,6 +132,8 @@ internal data class Proposal(val base: Folders, val agent: Agent, val ticket: St
     }
 }
 
+internal const val KEY_REFUSED = "OpenRouter doesn’t accept your key."
+
 internal class ModelFailure(val reason: String, val code: Int = 0, val wait: Long? = null) : Exception()
 
 internal fun completion(response: JSONObject): String {
@@ -114,7 +147,9 @@ internal fun validSecret(key: String) = key.length in 1..512 && key.all { it.cod
 
 // One fixed HTTPS host, no redirects, no app retries or user-supplied headers.
 // Keep the bearer credential out of IPC, chat turns, errors and all saved state.
-internal suspend fun openRouter(key: String, body: JSONObject): String = withContext(Dispatchers.IO) {
+internal suspend fun openRouter(key: String, body: JSONObject): String = completion(openRouterAnswer(key, body))
+
+internal suspend fun openRouterAnswer(key: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
     require(validSecret(key))
     val policy = body.getJSONObject("provider")
     require(policy.string("data_collection") == "deny" && policy.opt("zdr") == true)
@@ -135,8 +170,9 @@ internal suspend fun openRouter(key: String, body: JSONObject): String = withCon
         currentCoroutineContext().ensureActive()
         connection.outputStream.use { it.write(bytes) }
         when (connection.responseCode) {
-            200 -> Unit
-            401, 403 -> throw ModelFailure("Check your OpenRouter key and model access.", 401)
+            200 -> Translation.answered(key, true)
+            401 -> { Translation.answered(key, false); throw ModelFailure(KEY_REFUSED, 401) }
+            403 -> throw ModelFailure("OpenRouter refused this request. Try other words or another model.", 403)
             402 -> throw ModelFailure("OpenRouter needs more credits.", 402)
             429 -> throw ModelFailure("Too many requests. Try again later.", 429, connection.getHeaderField("Retry-After")?.toLongOrNull())
             400, 404 -> throw ModelFailure("Choose a model with private routing and structured replies.")
@@ -153,7 +189,7 @@ internal suspend fun openRouter(key: String, body: JSONObject): String = withCon
                 response.write(buffer, 0, count)
             }
         }
-        completion(JSONObject(response.toString("UTF-8")))
+        JSONObject(response.toString("UTF-8"))
     } finally {
         connection.disconnect()
     }
@@ -163,8 +199,10 @@ internal suspend fun askAssistant(
     account: String, question: Question, directory: Map<String, JSONObject>,
     complete: suspend (JSONObject) -> String,
 ): Proposal {
-    fun checkAccount() = check(account.isNotBlank() &&
-        account == FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id"))
+    // While the library starts again there is no account for a moment.
+    suspend fun checkAccount() = check(account.isNotBlank() && account == withTimeoutOrNull(15_000) {
+        FriendsHost.list.map { it?.optJSONObject("footer")?.string("friends_id").orEmpty() }.first { it.isNotBlank() }
+    })
     checkAccount()
     val prepared = try { FriendsHost.call("assistant_prepare", question.fields()) }
     catch (_: app.shenzhen.friends.plugin.FriendsException) {
@@ -173,7 +211,15 @@ internal suspend fun askAssistant(
     val ticket = prepared.getString("ticket")
     require(ticket.isNotBlank())
     checkAccount()
-    val content = complete(prepared.getJSONObject("body"))
+    val body = prepared.getJSONObject("body")
+    val messages = body.getJSONArray("messages")
+    val earlier = question.history.newest(room(question.model, body.toString().toByteArray().size, question.history.sumOf(Turn::size)))
+    // After the instructions, before the new question.
+    body.put("messages", JSONArray().put(messages.get(0)).apply {
+        earlier.forEach { put(it.encode()) }
+        for (index in 1 until messages.length()) put(messages.get(index))
+    })
+    val content = complete(body)
     checkAccount()
     val result = FriendsHost.call("assistant_plan", question.fields().put("ticket", ticket).put("content", content))
     checkAccount()

@@ -105,7 +105,7 @@ internal fun TranslationSettings(back: () -> Unit) {
                         setup = Setup("openrouter", "", false)
                         step = Step.Model
                     }
-                    SettingRow("OpenRouter key", if (Translation.secret.isEmpty()) "Not added yet" else "Saved on this phone", !busy) { step = Step.Key }
+                    SettingRow("OpenRouter key", keyState(), !busy) { step = Step.Key }
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -179,13 +179,63 @@ private fun EngineRow(engine: String, chosen: Boolean, enabled: Boolean, choose:
     }
 }
 
+internal fun keyState() = when {
+    Translation.secret.isNotEmpty() -> if (Translation.refused) "OpenRouter doesn’t accept it" else "Saved on this phone"
+    Translation.closed -> "Can’t be opened right now"
+    else -> "Not added yet"
+}
+
+/** Asks for the key, saves it for everything that uses OpenRouter, and goes on with what needed it. */
+@Composable
+internal fun AskKey(close: () -> Unit, saved: () -> Unit = {}) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    KeyDialog(busy, close) { key ->
+        busy = true
+        scope.launch {
+            try {
+                Translation.keep(key)
+                close()
+                if (key.isNotEmpty()) saved()
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { android.widget.Toast.makeText(context, "Couldn’t save the key. Try again.", android.widget.Toast.LENGTH_SHORT).show() }
+            finally { busy = false }
+        }
+    }
+}
+
 @Composable
 internal fun KeyDialog(busy: Boolean, close: () -> Unit,
-    why: String = "Create a key at openrouter.ai/keys. It is saved on this phone. Translations and pictures you generate use its credit.", save: (String) -> Unit) {
+    why: String = "Create a key at openrouter.ai/keys. You enter it once, and it is saved on this phone. The assistant, translations, " +
+        "pictures you generate and the text of voice messages use its credit.", save: (String) -> Unit) {
     var secret by remember { mutableStateOf("") }
+    var another by remember { mutableStateOf(false) }
+    if (Translation.closed && !another) {
+        val scope = rememberCoroutineScope()
+        var trying by remember { mutableStateOf(true) }
+        var told by remember { mutableStateOf(false) }
+        suspend fun open() {
+            trying = true
+            try { if (Translation.reopen() && Translation.secret.isNotEmpty()) save(Translation.secret) }
+            finally { trying = false; told = true }
+        }
+        LaunchedEffect(Unit) { open() }
+        if (!told) return
+        AlertDialog(onDismissRequest = close, title = { Text("OpenRouter key") },
+            text = { Text("Your saved key can’t be opened right now. Try again. If that doesn’t help, restart the phone.") },
+            dismissButton = { TextButton({ another = true }, enabled = !trying) { Text("Enter a key") } },
+            confirmButton = { TextButton({ scope.launch { open() } }, enabled = !trying && !busy) { Text("Try again") } })
+        return
+    }
     AlertDialog(onDismissRequest = close, title = { Text("OpenRouter key") }, text = {
         Column {
-            Text(why)
+            Text(when {
+                Translation.secret.isEmpty() -> why
+                Translation.refused -> "OpenRouter doesn’t accept your saved key. Enter another one. You can create it at openrouter.ai/keys."
+                else -> "Your key is saved on this phone. The assistant, translations, pictures you generate and the text of voice messages use it. " +
+                    "To replace it, enter another one. If you forget it, all of them stop until you enter a key again."
+            })
             SecretField(secret) { secret = it }
             if (Translation.secret.isNotEmpty()) TextButton({ save("") }, enabled = !busy) { Text("Forget key") }
         }
@@ -264,8 +314,9 @@ internal fun TranslationLine(translation: JSONObject, original: Boolean, switch:
             else -> "Translated automatically from $from · Show original" to switch
         }
         "failed" -> when (translation.string("reason")) {
-            "key" -> if (Translation.secret.isEmpty()) "Add your OpenRouter key to translate · Settings" to settings
-                else "OpenRouter doesn’t accept your key · Settings" to settings
+            "key" -> if (Translation.secret.isEmpty()) {
+                if (Translation.closed) "Not translated · Try again" to retry else "Add your OpenRouter key to translate · Settings" to settings
+            } else "OpenRouter doesn’t accept your key · Settings" to settings
             "credit" -> "Your OpenRouter credit is used up" to null
             "day" -> "No more translations today" to null
             "month" -> "No more translations this month" to null

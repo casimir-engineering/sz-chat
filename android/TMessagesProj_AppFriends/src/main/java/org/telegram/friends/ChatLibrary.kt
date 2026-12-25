@@ -89,9 +89,9 @@ internal class SealedFile(context: Context, private val alias: String, folder: S
     private val name = MessageDigest.getInstance("SHA-256").digest(scope).joinToString("") { "%02x".format(it) }
     val path = File(context.noBackupFilesDir, "$folder/$name")
     private val file = AtomicFile(path)
+    private val saved: SecretKey? get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as? SecretKey
     private val key: SecretKey by lazy {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        store.getKey(alias, null) as? SecretKey ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
+        saved ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256).build())
@@ -103,7 +103,8 @@ internal class SealedFile(context: Context, private val alias: String, folder: S
         val bytes = file.readFully()
         require(bytes.size >= 28)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
+        // Reading never makes a new key: it would replace the one that opens this file.
+        cipher.init(Cipher.DECRYPT_MODE, checkNotNull(saved), GCMParameterSpec(128, bytes, 0, 12))
         cipher.updateAAD(scope)
         return cipher.doFinal(bytes, 12, bytes.size - 12)
     }

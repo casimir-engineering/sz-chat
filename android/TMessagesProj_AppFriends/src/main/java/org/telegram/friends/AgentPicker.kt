@@ -31,7 +31,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
         validModel(model) && session.agents.none { it.id != original?.id && it.name.equals(name.trim(), true) }
     AlertDialog(onDismissRequest = { if (!session.saving) close() }, title = { Text(dialogTitle) },
         text = { Column {
-            Text("Switching agents or changing access clears this chat and its key.",
+            if (!editing && session.agents.size > 1) Text("Each agent has its own conversation.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
             session.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (editing) {
@@ -40,7 +40,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
                 OutlinedTextField(model, { model = it.take(128) }, label = { Text("Model") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, isError = !validModel(model))
                 TextButton({ choosing = true }) { Text("Choose a model") }
-                if (original == null) Text("Starts with no access.", Modifier.padding(top = 8.dp), fontSize = 14.sp)
+                if (original == null) Text("It can’t read your chats until you allow it in the Assistant settings.", Modifier.padding(top = 8.dp), fontSize = 14.sp)
             } else LazyColumn {
                 item { ListSearch(query, session.agents.size, Modifier.padding(top = 8.dp)) { query = it } }
                 val shown = session.agents.filter { found(query, it.name, it.model) }
@@ -74,7 +74,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
     if (choosing) ModelPicker(model, { choosing = false }) { model = it; choosing = false }
     deleting?.let { agent ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${agent.name}?") },
-            text = { Text("Revoke all access and remove this agent. Previous changes remain available to Undo.") },
+            text = { Text("This deletes the agent and your conversation with it. You can still undo what it changed.") },
             confirmButton = { TextButton(enabled = !session.saving, onClick = {
                 deleting = null
                 scope.launch { if (session.delete(agent)) close() }
@@ -94,14 +94,11 @@ private fun Choice(label: String, chosen: Boolean, change: (Boolean) -> Unit) {
 
 @Composable
 internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folders,
-                           directory: Map<String, JSONObject>, back: () -> Unit) {
+                           directory: Map<String, JSONObject>, permanent: Boolean, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     var once by remember { mutableStateOf(session.once.copy(chats = (session.once.chats + session.initial).intersect(directory.keys))) }
     var saved by remember { mutableStateOf(agent.grant) }
-    var permanent by remember { mutableStateOf(agent.grant.granted && !once.granted && !session.history) }
     val access = if (permanent) saved else once
-    var history by remember { mutableStateOf(session.history) }
-    var confirm by remember { mutableStateOf<Access?>(null) }
     var query by remember { mutableStateOf("") }
     var tab by remember { mutableIntStateOf(if (access.all) 2 else 0) }
     fun change(next: Access) { if (permanent) saved = next else once = next }
@@ -109,42 +106,35 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
     val colors = MaterialTheme.colorScheme
     val tooMany = !access.all && (access.chats.size > 2000 || access.folders.size > 512)
     Column(Modifier.fillMaxSize()) {
-        Header("Agent access", "${agent.name} · $count chats", back) {
-            if (agent.grant.granted) TextButton({ confirm = Access() }, enabled = !session.saving) { Text("Revoke") }
-            TelegramButton(R.drawable.input_done, "Confirm context", enabled = !session.saving && !tooMany) {
+        fun allow(next: Access) { scope.launch { if (session.save(agent, agent.name, agent.model, next)) back() } }
+        Header(if (permanent) "Can read" else "Attach chats",
+            (if (permanent) "${agent.name} · " else "For your next message · ") + if (count == 1) "1 chat" else "$count chats", back) {
+            if (permanent && agent.grant.granted) TextButton({ allow(Access()) }, enabled = !session.saving) { Text("Nothing") }
+            TelegramButton(R.drawable.input_done, if (permanent) "Allow" else "Attach", enabled = !session.saving && !tooMany) {
                 val next = when {
                     access.all -> access.copy(chats = emptySet(), folders = emptySet())
                     access.coversChats -> access
                     else -> access.copy(titles = false, excerpts = false)
                 }
-                if (permanent && next != agent.grant) confirm = next
+                if (permanent && next != agent.grant) allow(next)
                 else {
                     if (!permanent) {
                         session.once = next
-                        session.history = history
                         session.proposal = null
                     }
                     back()
                 }
             }
         }
-        Row(Modifier.padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!permanent, { permanent = false }, { Text("Next prompt only") })
-            FilterChip(permanent, {
-                if (!saved.granted && once.granted) saved = once
-                permanent = true
-            }, { Text("Until revoked") })
-        }
         Column(Modifier.heightIn(max = 184.dp).verticalScroll(rememberScrollState())) {
             Choice("Chat titles", access.titles) { change(access.copy(titles = it)) }
             Choice("Latest message previews", access.excerpts) { change(access.copy(excerpts = it)) }
-            Choice("All folder names and selected memberships", access.shareFolders) { change(access.copy(shareFolders = it)) }
-            if (!permanent && session.turns.isNotEmpty()) Choice("Last 12 assistant messages", history) { history = it }
+            Choice("Folder names, and which of these chats are in them", access.shareFolders) { change(access.copy(shareFolders = it)) }
         }
         if (tooMany || count > 2000) Text("Choose up to 2,000 chats and 512 folders per request.",
             Modifier.padding(horizontal = 16.dp), color = colors.error, fontSize = 13.sp)
         if (access.coversChats && !access.titles && !access.excerpts)
-            Text("Only temporary references will be sent for these chats.", Modifier.padding(horizontal = 16.dp),
+            Text("Without titles or messages, the agent can’t tell these chats apart.", Modifier.padding(horizontal = 16.dp),
                 color = colors.onSurfaceVariant, fontSize = 13.sp)
         session.failure?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.error) }
         PrimaryTabRow(tab) {
@@ -172,14 +162,5 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
                 }
             }
         }
-    }
-    confirm?.let { grant ->
-        AlertDialog(onDismissRequest = { confirm = null }, title = { Text(if (grant.granted) "Allow until revoked?" else "Revoke access?") },
-            text = { Text("${agent.name} · ${grant.summary()}\n\nThis clears the current chat, key and pending plan.") },
-            dismissButton = { TextButton({ confirm = null }) { Text("Cancel") } },
-            confirmButton = { TextButton(enabled = !session.saving, onClick = {
-                confirm = null
-                scope.launch { if (session.save(agent, agent.name, agent.model, grant)) back() }
-            }) { Text(if (grant.granted) "Allow" else "Revoke") } })
     }
 }
