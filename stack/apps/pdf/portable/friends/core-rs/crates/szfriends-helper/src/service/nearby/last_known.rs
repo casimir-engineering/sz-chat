@@ -13,7 +13,7 @@
 //! Never from a phone to a released computer whose online attempt it is answering: that attempt takes the first
 //! connection that comes for its own, whichever of our dials made it (`szfriends_iroh::connecting`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(feature = "quic")]
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -55,6 +55,9 @@ const GREET_APART: f64 = 30.0;
 const GREET_DEVICES: usize = 8;
 #[cfg(feature = "online")]
 const GREET_WITHIN: f64 = 20.0;
+/// A lost connection is asked for again at once this often at most: their side may close each one.
+#[cfg(feature = "online")]
+const ASK_APART: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Tried {
@@ -75,6 +78,10 @@ pub struct LastKnown {
     /// When this app last told its friends that it is back, and until when it still does over the Internet.
     greeted_at: f64,
     greet_until: f64,
+    /// The devices it went to for that alone.
+    greeted: HashSet<[u8; 32]>,
+    /// When a lost Internet connection to each device was last asked for again at once.
+    asked_again: HashMap<[u8; 32], f64>,
 }
 
 struct Target {
@@ -138,6 +145,10 @@ impl State {
         self.last_known_soon();
         #[cfg(feature = "online")]
         {
+            // Woken by a push, not opened by its person: that one message or call is what it is up for.
+            if crate::service::routes::phone() && self.nearby.last_known.awake_until > now {
+                return;
+            }
             self.nearby.last_known.greet_until = now + GREET_WITHIN;
             self.greet_online();
         }
@@ -150,10 +161,6 @@ impl State {
         if self.nearby.last_known.greet_until < unix_now() || self.mobile_data_off() || self.phone_in_background() {
             return;
         }
-        // Woken by a push, not opened by its person: that one message or call is what it is up for.
-        if crate::service::routes::phone() && self.nearby.last_known.awake_until > unix_now() {
-            return;
-        }
         self.nearby.last_known.greet_until = 0.0;
         let people = self.store.people_by_latest_interaction().unwrap_or_default();
         let friends = people.into_iter().filter(|p| p.relation == Relation::Friend && !p.key_change_pending);
@@ -162,9 +169,32 @@ impl State {
             let others = self.friend_other_devices(&p);
             p.identity_key.into_iter().chain(others.into_iter().map(|d| d.device_key))
         });
-        for device in devices.take(GREET_DEVICES) {
-            online.online.reach_now(device);
+        let devices: Vec<_> = devices.take(GREET_DEVICES).collect();
+        for device in &devices {
+            online.online.reach_now(*device);
         }
+        self.nearby.last_known.greeted = devices.into_iter().collect();
+    }
+
+    /// Whether an attempt with `device` that met nobody was only this app's greeting, or one a call has replaced: neither
+    /// says to the person that a friend was not reached.
+    #[cfg(feature = "online")]
+    pub(crate) fn only_greeted(&mut self, person: &szfriends_core::store::Person, device: &[u8; 32]) -> bool {
+        let greeted = self.nearby.last_known.greeted.remove(device);
+        let conversation = &person.conversation_id;
+        self.calls.dialing(conversation)
+            || (greeted && !self.has_deliverable(person) && !self.link_shown(conversation) && !self.notify_focused(conversation))
+    }
+
+    #[cfg(feature = "online")]
+    pub(crate) fn ask_again(&mut self, device: &[u8; 32]) -> bool {
+        let now = unix_now();
+        let last = self.nearby.last_known.asked_again.get(device);
+        let due = last.is_none_or(|at| (now - at).abs() >= ASK_APART);
+        if due {
+            self.nearby.last_known.asked_again.insert(*device, now);
+        }
+        due
     }
 
     /// A push woke this app: every known address is tried again now, also toward the latest friends when the push does
@@ -174,6 +204,9 @@ impl State {
         self.rest_interrupted();
         self.nearby.last_known.tried.clear();
         self.nearby.last_known.awake_until = unix_now() + WOKEN;
+        if crate::service::routes::phone() {
+            self.nearby.last_known.greet_until = 0.0;
+        }
         if !named {
             self.nearby.last_known.woken_until = unix_now() + WOKEN;
         }

@@ -446,6 +446,9 @@ impl State {
         if let Some(s) = self.sessions.map.get_mut(&id) {
             s.conversation = Some(conversation.to_owned());
         }
+        if let Some(device) = self.sessions.map.get(&id).and_then(|s| s.channel.remote_identity().copied()) {
+            self.hand_over_closed(id, &device);
+        }
         if let Rival::Same(current) = self.sessions.rival(conversation, id) {
             // Only now that the new one is there: one that was only slow has confirmed meanwhile, and stays.
             if self.sessions.map.get(&current).is_some_and(|s| s.meta.replaceable) && self.unanswered(current) {

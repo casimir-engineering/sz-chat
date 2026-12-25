@@ -50,7 +50,8 @@ def ring(turn, before):
     over(call)
 
 
-for number in range(4):
+short = os.environ.get("SHORT")
+for number in range(1 if short else 4):
     @step("start alone")
     def _():
         mark("== start alone", number + 1)
@@ -62,7 +63,7 @@ for number in range(4):
         results.setdefault("connected after a start alone", []).append(round(time.monotonic() - started, 1) if there_ else None)
         mark("connected:", there_, results)
         time.sleep(3)
-for turn, before, times_ in (("call in the second of the start", 0, 5), ("call waiting for 5 s", 5, 4), ("call the moment it is connected", None, 4)):
+for turn, before, times_ in (("call in the second of the start", 0, 2 if short else 5), ("call waiting for 5 s", 5, 1 if short else 4), ("call the moment it is connected", None, 1 if short else 4)):
     for number in range(times_):
         @step(turn)
         def _():
