@@ -117,16 +117,16 @@ struct ProfilePhotoPicker: View {
     @State private var pending: ProfilePhoto?
     @State private var photoAccount = ""
     @State private var busy = false
+    @State private var choosing = false
 
     var body: some View {
         VStack(spacing: 6) {
-            ProfileAvatar(avatar: avatar)
-            PhotosPicker(selection: $selection, matching: .images) {
-                Label("Set photo", systemImage: "camera").shown()
-            }.disabled(busy || !core.ready || account.isEmpty)
+            RoundPicture(path:avatar.text("kind") == "image" ? avatar.text("path") : "",name:core.profile.object("name").text("value"),size:86,
+                         change:busy || !core.ready || account.isEmpty ? nil : { choosing = true }) { ProfileAvatar(avatar: avatar) }
             if busy { ProgressView() }
         }
         .padding(.vertical, 8)
+        .photosPicker(isPresented:$choosing,selection:$selection,matching:.images)
         .onChange(of: account) {
             pending = nil
             selection = nil

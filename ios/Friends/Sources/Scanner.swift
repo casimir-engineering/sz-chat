@@ -173,7 +173,7 @@ struct Scanner: View {
     }
 
     @ViewBuilder private func connection(_ app: AppCode) -> some View {
-        let current = core.connections.first { $0.source == app.source }
+        let current = core.connections.last { $0.source == app.source }
         let status = current?.status
         let ended = connecting && current?.ended == true
         ContentUnavailableView {
@@ -218,7 +218,8 @@ struct Scanner: View {
 
     private func openConnected() {
         guard connecting, case .app(let app) = code,
-              let connection = core.connections.first(where:{ $0.source == app.source && $0.status == .connected }) else { return }
+              // The one just made is the last: the same app can be there from another computer already.
+              let connection = core.connections.last(where:{ $0.source == app.source }), connection.status == .connected else { return }
         if !connection.app.isEmpty {
             if core.linkedApps.contains(where:{ $0.id == connection.app }) { finish(.app(connection.app)) }
             return

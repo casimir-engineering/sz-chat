@@ -448,7 +448,8 @@ private struct GroupIdentity: View {
         let avatar = chat.isEmpty ? row.object("avatar") : chat.object("avatar")
         let picture = { Avatar(row:["conversation_id":id,"avatar":avatar],size:$0) }
         VStack(spacing:10) {
-            if features.contains("picture") { ChangeablePicture(size:132,change:{ painting = true }) { picture(132) } } else { picture(132) }
+            RoundPicture(path:avatar.text("kind") == "image" ? avatar.text("path") : "",name:title,size:132,
+                         change:features.contains("picture") ? { painting = true } : nil) { picture(132) }
             Text(verbatim:title).font(.title2.bold()).multilineTextAlignment(.center)
             Text(verbatim:header.text("subtitle")).foregroundStyle(.secondary).multilineTextAlignment(.center)
             HStack(spacing:20) {

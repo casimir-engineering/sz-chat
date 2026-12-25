@@ -31,7 +31,7 @@ struct MessageMenu {
         let message = MessageContent(item)
         var rows = [UIMenuElement]()
         if features.react && !item.text("item_id").isEmpty {
-            rows.append(UIMenu(title:"React",image:UIImage(systemName:"face.smiling"),children:["👍","❤️","😂","😮","😢","🙏"].map { emoji in
+            rows.append(UIMenu(title:"React",image:UIImage(systemName:"face.smiling"),children:features.reactions.map { emoji in
                 UIAction(title:emoji) { _ in act(.react(emoji)) }
             }))
         }
@@ -70,11 +70,18 @@ struct MessageMenu {
 /// The system's Share for the file of a message.
 enum MessageShare {
     static func open(_ path: String) {
-        guard PrivateMedia.directory(of:path) != nil,
-              let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+        guard PrivateMedia.directory(of:path) != nil else { return }
+        show(URL(fileURLWithPath:path))
+    }
+
+    /// The photo of a person or a group that is open.
+    static func open(_ image: UIImage) { show(image) }
+
+    private static func show(_ item: Any) {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
               var page = window.rootViewController else { return }
         while let next = page.presentedViewController, !next.isBeingDismissed { page = next }
-        let share = UIActivityViewController(activityItems:[URL(fileURLWithPath:path)],applicationActivities:nil)
+        let share = UIActivityViewController(activityItems:[item],applicationActivities:nil)
         // An iPad shows it at a place of the page.
         share.popoverPresentationController?.sourceView = page.view
         share.popoverPresentationController?.sourceRect = CGRect(x:page.view.bounds.midX,y:page.view.bounds.midY,width:1,height:1)
@@ -96,10 +103,19 @@ enum MessageClipboard {
 
     static func copy(_ text: String) { UIPasteboard.general.string = text }
 
+    /// The photo of a person or a group.
+    static func save(picture path: String, done: @escaping (Bool) -> Void) {
+        guard ChatPictures.image(path) != nil else { done(false); return }
+        add(URL(fileURLWithPath:path),video:false,done)
+    }
+
     static func save(_ path: String, done: @escaping (Bool) -> Void) {
         guard PrivateMedia.shows(path) else { done(false); return }
         let file = URL(fileURLWithPath:path)
-        let video = PrivateMedia.videos.contains(file.pathExtension.lowercased())
+        add(file,video:PrivateMedia.videos.contains(file.pathExtension.lowercased()),done)
+    }
+
+    private static func add(_ file: URL, video: Bool, _ done: @escaping (Bool) -> Void) {
         PHPhotoLibrary.requestAuthorization(for:.addOnly) { status in
             guard status == .authorized || status == .limited else { DispatchQueue.main.async { done(false) }; return }
             PHPhotoLibrary.shared().performChanges({
@@ -157,7 +173,7 @@ struct ChatMembersPage: View {
             let total = chat["member_count"] as? Int ?? 0
             Section {
                 VStack(spacing:10) {
-                    PersonPicture(avatar:[header.object("avatar"),row.object("avatar")].first { !$0.isEmpty } ?? [:])
+                    PersonPicture(avatar:[header.object("avatar"),row.object("avatar")].first { !$0.isEmpty } ?? [:],name:header.text("title").nonempty ?? row.text("title"))
                     Text(verbatim:header.text("title").nonempty ?? row.text("title")).font(.title2.bold()).multilineTextAlignment(.center)
                     if total > 0 { Text(verbatim:"\(total.formatted()) members").foregroundStyle(.secondary) }
                     Button { message(id) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)

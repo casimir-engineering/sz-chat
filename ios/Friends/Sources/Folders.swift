@@ -323,31 +323,7 @@ struct FolderPick: Identifiable {
     let id = UUID()
     let book: FolderBook
     let chats: Set<String>
-}
-
-/// Calls back without a folder for a new one.
-struct FolderChooser: View {
-    let folders: [ChatFolder]
-    let choose: (ChatFolder?) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    var body: some View {
-        NavigationStack {
-            List {
-                let shown = folders.filter { PickMatch.matches(query,$0.name) }
-                PickSearch(query:$query,count:folders.count,prompt:"Search folders")
-                Button { choose(nil); dismiss() } label: { Label("New folder",systemImage:"folder.badge.plus").shown() }
-                if shown.isEmpty { NothingFound() }
-                ForEach(shown) { folder in
-                    Button { choose(folder); dismiss() } label: {
-                        Label { Text(verbatim:folder.name).foregroundStyle(.primary) } icon: { FolderIcon(folder:folder,size:28) }
-                    }
-                }
-            }
-            .screen("Add to folder").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button(words:"Cancel") { dismiss() } }
-        }
-    }
+    let title: String
 }
 
 /// Asks for the name, the picture and the chats of a new folder.

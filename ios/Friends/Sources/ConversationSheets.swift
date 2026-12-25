@@ -56,7 +56,7 @@ struct ConversationDetails: View {
                 let avatar = details.object("avatar").isEmpty ? row.object("avatar") : details.object("avatar")
                 let route = details.object("route").isEmpty ? row.object("route") : details.object("route")
                 VStack(spacing: 10) {
-                    PersonPicture(avatar: avatar)
+                    PersonPicture(avatar: avatar, name: title)
                     Text(verbatim: title).font(.title2.bold()).multilineTextAlignment(.center)
                     // Its place stays when there is nothing to say yet, so the buttons don’t move.
                     HStack(spacing: 5) {

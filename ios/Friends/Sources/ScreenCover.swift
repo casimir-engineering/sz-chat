@@ -58,6 +58,10 @@ extension View {
         sheet(isPresented:isPresented,onDismiss:onDismiss) { content().modifier(FeedbackCover()) }
     }
 
+    func coveredFull<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
+        fullScreenCover(isPresented:isPresented) { content().modifier(FeedbackCover()) }
+    }
+
     func coveredSheet<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
                                                          @ViewBuilder content: @escaping (Item) -> Content) -> some View {
         sheet(item:item,onDismiss:onDismiss) { content($0).modifier(FeedbackCover()) }
@@ -106,7 +110,7 @@ enum ScreenCover {
         "Delete folder", "Delete agent", "Apply and delete folders", "Call group", "Change picture", "Decline", "Revoke", "Save", "Start video",
         "Add friends", "Add to folder", "Assistant settings", "Chat access", "Chat folders", "Choose picture", "Choose video…", "Clear chat", "Contacts", "Copy", "Copy link", "Copy text", "Copy translation", "Edit folder",
         "Files", "Forward", "Info", "Manage agents", "Mark as done", "Mark as open", "Mark as read", "Mute", "New group", "Photo", "Photo or video", "Pin video", "Pin video…",
-        "React", "Remove from chats", "Rename group", "Remove from folder", "Reply", "Save to Photos", "Select", "Select chats", "Share",
+        "React", "Remove from chats", "Rename group", "Remove from folder", "Reply", "Save to Photos", "Select", "Select chats", "Search folders", "Share",
         "Translate", "Undo all assistant changes", "Unmute", "Use our server", "Translate all", "All messages", "From the next message on", "Use OpenRouter", "Use the app’s own picture"]
 
     static let fixed: Set<String> = [

@@ -258,6 +258,7 @@ struct MessageBubble: View {
                     } else if !message.body.isEmpty {
                         TranslatedText(item:item,text:message.body,original:original,whole:translated) { translation?($0) }
                     }
+                    if let rest = item.object("partial").text("label").nonempty { Text(verbatim:rest).font(.footnote).foregroundStyle(.secondary) }
                     if !item.rows("actions").isEmpty {
                         Actions(item: item, key: message.isFile ? "transfer_id" : "item_id")
                     }
@@ -347,11 +348,13 @@ struct MessageBubble: View {
                 .buttonStyle(.plain).accessibilityLabel("Photo")
         } else if message.path == nil, ["photo","video"].contains(message.media), let size = BubblePictures.place(thumbnail) {
             // The picture itself isn’t here yet. Its preview takes the same place, also before that has arrived.
+            // One that never can be here has nothing to tap.
+            let never = item.flag("too_big")
             Button(action:get) {
                 ZStack {
                     if let image = ChatPictures.image(thumbnail.text("path")) {
                         Image(uiImage:image).resizable().scaledToFill()
-                        if message.media == "video" {
+                        if message.media == "video" && !never {
                             Image(systemName:"play.fill").shown().font(.title).foregroundStyle(.white).shadow(radius:3)
                         }
                     } else {
@@ -359,7 +362,7 @@ struct MessageBubble: View {
                         Image(systemName:message.icon).shown().font(.title2).foregroundStyle(.secondary)
                     }
                 }.frame(width:size.width,height:size.height).clipShape(RoundedRectangle(cornerRadius:11))
-            }.buttonStyle(.plain).accessibilityLabel(message.media == "video" ? "Video" : "Photo")
+            }.buttonStyle(.plain).allowsHitTesting(!never).accessibilityLabel(message.media == "video" ? "Video" : "Photo")
         } else {
             let row = HStack(spacing:10) {
                 Image(systemName:message.icon).shown().font(.title2).foregroundStyle(.tint)

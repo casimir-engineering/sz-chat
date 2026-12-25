@@ -1,0 +1,144 @@
+import SwiftUI
+
+/// What was just done with folders, with the way back.
+struct FolderChange: Equatable {
+    let id = UUID()
+    let words: String
+    /// Undoes it. A folder made by it goes by its name, as its number comes from the library.
+    let back: [JSON]
+    var made: String?
+    static func == (a: FolderChange, b: FolderChange) -> Bool { a.id == b.id }
+
+    static func words(_ added: [String], _ removed: [String]) -> String {
+        switch (added.count,removed.count) {
+        case (1,0): return "Added to “\(added[0])”"
+        case (0,1): return "Removed from “\(removed[0])”"
+        case (_,0): return "Added to \(added.count) folders"
+        case (0,_): return "Removed from \(removed.count) folders"
+        default: return "Folders changed"
+        }
+    }
+}
+
+/// In which folders one or more chats are. Nothing changes before Done.
+struct FolderSheet: View {
+    let chats: Set<String>
+    /// The chat’s name, or how many.
+    let title: String
+    let done: (FolderChange?) -> Void
+    /// Opens the page for a new folder with these chats.
+    let create: () -> Void
+    @EnvironmentObject private var core: Friends
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var ticks = [String:Bool]()
+    @State private var problem: String?
+
+    /// Nil when only some of the chats are in it.
+    private func inside(_ folder: ChatFolder) -> Bool? {
+        if let tick = ticks[folder.id] { return tick }
+        let there = folder.ids.intersection(chats).count
+        return there == 0 ? false : there == chats.count ? true : nil
+    }
+
+    private func save(new: String? = nil, _ after: @escaping () -> Void) {
+        guard let book = core.folderBook else { return }
+        var actions = [JSON](), back = [JSON](), added = [String](), removed = [String]()
+        for folder in book.folders {
+            guard let tick = ticks[folder.id] else { continue }
+            let ids = (tick ? chats.subtracting(folder.ids) : chats.intersection(folder.ids)).sorted()
+            guard !ids.isEmpty else { continue }
+            actions.append(["op":tick ? "add" : "remove","folder_id":folder.id,"chat_ids":ids])
+            back.append(["op":tick ? "remove" : "add","folder_id":folder.id,"chat_ids":ids])
+            if tick { added.append(folder.name) } else { removed.append(folder.name) }
+        }
+        if let new { actions.append(["op":"create","name":new,"chat_ids":chats.sorted()]); added.append(new) }
+        guard !actions.isEmpty else { done(nil); after(); return }
+        problem = nil
+        core.updateFolders(book,actions:actions) { error in
+            if let error { problem = error; return }
+            done(FolderChange(words:FolderChange.words(added,removed),back:back,made:new))
+            after()
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                let folders = core.folderBook?.folders ?? []
+                let shown = folders.filter { PickMatch.matches(query,$0.name) }
+                let typed = ChatFolder.title(query)
+                Section {
+                    if let problem { Text(problem).foregroundStyle(.red) }
+                    if shown.isEmpty, let typed {
+                        Button { save(new:typed) { dismiss() } } label: { Label("New folder “\(typed)”",systemImage:"folder.badge.plus") }
+                    } else {
+                        Button { save { create() } } label: { Label("New folder",systemImage:"folder.badge.plus").shown() }
+                    }
+                    ForEach(shown) { row($0) }
+                } header: { Text(verbatim:title).textCase(nil) }
+            }
+            .disabled(core.editingFolders)
+            .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:ScreenCover.own("Search folders"))
+            .screen("Add to folder").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button(words:"Done") { save { dismiss() } }.disabled(core.editingFolders) } }
+        }
+        .onChange(of:core.folderAccount) { _,_ in dismiss() }
+    }
+
+    private func row(_ folder: ChatFolder) -> some View {
+        let state = inside(folder)
+        let count = folder.ids.filter(core.shows).count
+        return Button { ticks[folder.id] = state != true } label: {
+            HStack(spacing:12) {
+                FolderIcon(folder:folder,size:40)
+                VStack(alignment:.leading,spacing:2) {
+                    Text(verbatim:folder.name).foregroundStyle(Color.primary).lineLimit(2)
+                    Text(count == 0 ? "No chats" : count == 1 ? "1 chat" : "\(count) chats").shown().font(.subheadline).foregroundStyle(Color.secondary)
+                }
+                Spacer()
+                Image(systemName:state == nil ? "minus.square.fill" : state == true ? "checkmark.square.fill" : "square").shown()
+                    .font(.title2).foregroundStyle(state == false ? Color.secondary : .accentColor)
+            }.contentShape(Rectangle())
+        }
+        .accessibilityElement(children:.combine)
+        .accessibilityValue(state == nil ? "Some of the chats" : "").accessibilityAddTraits(state == true ? .isSelected : [])
+    }
+}
+
+/// For five seconds at the bottom of the list.
+struct FolderNote: ViewModifier {
+    @Binding var change: FolderChange?
+    @EnvironmentObject private var core: Friends
+
+    private func undo(_ change: FolderChange) {
+        self.change = nil
+        guard let book = core.folderBook else { return }
+        let made = change.made.flatMap { name in book.folders.first { $0.name == name } }
+        let known = change.back.filter { book.folder($0.text("folder_id")) != nil }
+        let actions = known + (made.map { [["op":"delete","folder_id":$0.id]] } ?? [])
+        guard !actions.isEmpty else { return }
+        core.updateFolders(book,actions:actions) { if let error = $0 { core.notice = error } }
+    }
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment:.bottom) {
+            if let change {
+                HStack {
+                    Text(verbatim:change.words).lineLimit(2)
+                    Spacer()
+                    Button(words:"Undo") { undo(change) }.bold().frame(minHeight:44)
+                }
+                .font(.subheadline).padding(.horizontal,16).padding(.vertical,3)
+                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).shadow(color:.black.opacity(0.15),radius:6,y:2)
+                .padding(.leading,16).padding(.trailing,72).padding(.bottom,16)
+                .transition(.move(edge:.bottom).combined(with:.opacity))
+                .task(id:change.id) {
+                    UIAccessibility.post(notification:.announcement,argument:change.words)
+                    guard (try? await Task.sleep(for:.seconds(5))) != nil else { return }
+                    self.change = nil
+                }
+            }
+        }.animation(.snappy(duration:0.25),value:change)
+    }
+}
