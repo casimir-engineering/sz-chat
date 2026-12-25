@@ -164,6 +164,7 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 		draft.nonce.clear();
 		refreshComposer();
 		suggestMembers();
+		tellTyping(composer->toPlainText().isEmpty() ? u"none"_q : u"text"_q);
 	});
 	connect(composer, &QPlainTextEdit::cursorPositionChanged, this, [this] {
 		if (mentions.box->isVisible()) suggestMembers();
@@ -548,6 +549,7 @@ void ChatWindow::State::sendDraft() {
 				filling = true;
 				composer->clear();
 				filling = false;
+				tellTyping(u"none"_q);
 				if (!editing.isEmpty()) {}
 				else if (flag(conversation, "has_later") || !highlighted.isEmpty()) jumpToMessage({});
 				else history->verticalScrollBar()->setValue(history->verticalScrollBar()->maximum());
@@ -618,6 +620,7 @@ void ChatWindow::State::buildVoice(QVBoxLayout *chat) {
 	connect(&voice.tick, &QTimer::timeout, this, [this] {
 		voice.time->setText(voiceTime(voice.length + ChatVoice::seconds()));
 		voice.meter->add(ChatVoice::level());
+		tellTyping(u"voice"_q);
 		if (!ChatVoice::running() || !currentCall.isEmpty() || !online) stopVoice(true);
 	});
 }
@@ -675,6 +678,7 @@ void ChatWindow::State::recordVoice() {
 void ChatWindow::State::stopVoice(bool keep) {
 	if (voice.chat.isEmpty()) return;
 	voice.tick.stop();
+	tellTyping(u"none"_q);
 	const auto length = ChatVoice::seconds();
 	ChatVoice::end();
 	const auto chat = std::exchange(voice.chat, {});

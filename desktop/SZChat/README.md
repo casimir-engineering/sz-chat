@@ -25,7 +25,7 @@ Choose **Folders** to name a folder, tick direct chats or groups and save. A cha
 
 Drag a pinned chat or folder up or down to change the order. Folders inside an open folder can be dragged as well. To do something with several chats at once, right-click one and choose **Select**, or Command-click it, then click the others: add them to a folder, pin, mute, mark as read, archive or delete. Several folders can be pinned or deleted together.
 
-Chats and groups are in one list, the newest first. A folder is a row in it, with the newest message and the unread count of its chats, and moves with them. Scan an app's QR code to connect it. It then has its own tab above the list with all its chats, and the tab goes when you unlink the app. Its chats can also go in any folder, where the app's icon marks them. They open in the same page as any chat, and searching the chats finds them too. A control for something the app can't do, such as reactions, is not there. Friend requests from a linked app are in **Add friends** with the others. Linked chats are never offered to an assistant.
+Chats and groups are in one list, the newest first. A folder is a row in it, with the newest message and the unread count of its chats, and moves with them. Scan an app's QR code to connect it. It then has its own tab above the list with all its chats, and the tab goes when you unlink the app. Its chats can also go in any folder, where the app's icon marks them. A folder whose chats are all from one linked app stands in that app’s tab, together with the folders in it (`tabOf` in `ChatFolders.cpp`). Every other folder is in **Chats**. **New folder** in a tab offers only that app’s chats. The sign on a tab shows whether messages come in. Click it, or the line above the chats, to read more (`ChatLink.cpp`). They open in the same page as any chat, and searching the chats finds them too. A control for something the app can't do, such as reactions, is not there. Friend requests from a linked app are in **Add friends** with the others. An agent may read linked chats only once you say so.
 
 ## Messages and files
 
@@ -39,7 +39,7 @@ The **Scan QR code** button beside the chat search reads a code from the camera,
 
 One OpenRouter key serves the assistant, translations and generated pictures. It is in the system’s store for passwords (`ChatSecret.h`). Conversations are in `SZChat/Assistant`, one encrypted file for each agent (`ChatAssistantTalk.cpp`).
 
-Review changes before applying. **Folders → Undo assistant changes** restores reversible folder and relay edits across agents while preserving later manual edits. Undo cannot retract provider requests or calls.
+An agent can search and read the chats you allow, and sort chats into folders, pin, mute, archive and change settings. Each change has its own **Undo** in the conversation until you quit. What can’t be undone, such as marking chats as read, asks first. The app runs these tools itself (`ChatAgent*.cpp`, described to the model in `assistant-tools.json`), and names of chats an agent may not read stay out of what it is sent. **Folders → Undo assistant changes** restores reversible folder and relay edits across agents while preserving later manual edits. Undo cannot retract provider requests or calls.
 
 ## Your devices
 

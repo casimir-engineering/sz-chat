@@ -122,8 +122,6 @@ struct AssistantTurn {
 	bool user = false;
 	QString text, told;
 };
-// What an agent can read, in a few words. Empty if nothing.
-QString accessSummary(const QJsonObject &grant);
 // Tells simplified from traditional Chinese.
 QString fullLanguage(const QString &code);
 // The first of the person’s own languages that is on the list.

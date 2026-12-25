@@ -40,6 +40,8 @@ void ChatWindow::State::installAlerts() {
 }
 
 void ChatWindow::State::focusAlerts() {
+	watchSeen();
+	tellActive();
 	const auto focused = online && w->isActiveWindow() && w->isVisible() && !w->isMinimized()
 		&& qApp->applicationState() == Qt::ApplicationActive && !ChatScreen::away()
 		&& !flag(conversation, "has_later") && thread->isVisible() && !id.isEmpty() && !QApplication::activeModalWidget();
@@ -321,7 +323,7 @@ bool ChatWindow::State::openAlertThread(const QString &target) {
 		if (!currentCall.isEmpty()) showCall(false);
 		const auto app = target.mid(6);
 		search->clear();
-		if (!sourceApp().isEmpty() && sourceApp() != app) chooseFolder();
+		if (!tabApp().isEmpty() && tabApp() != app) chooseFolder();
 		list->verticalScrollBar()->setValue(0);
 		answerNeed(app);
 		return true;
@@ -345,7 +347,7 @@ bool ChatWindow::State::openAlertThread(const QString &target) {
 	const auto app = str(obj(row, "app"), "id");
 	if (target.startsWith(u"app:") && sourceApp() != app) {
 		if (!folder(currentFolder)[u"chat_ids"].toArray().contains(target)) chooseFolder(u"app:"_q + app);
-	} else if (app != sourceApp() && !sourceApp().isEmpty()) {
+	} else if (app != tabApp() && !tabApp().isEmpty()) {
 		chooseFolder();
 	}
 	open(key, room, row);

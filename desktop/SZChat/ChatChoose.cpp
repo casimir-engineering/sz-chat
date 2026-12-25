@@ -175,7 +175,7 @@ void ChatWindow::State::deleteChosen() {
 			: tr("Their chats won’t be deleted."), tr("Delete"))) return;
 		stopChoosing();
 		finishFolder();
-		while (refs.contains(u"folder:"_q + currentFolder)) currentFolder = parentOf(currentFolder);
+		while (refs.contains(u"folder:"_q + currentFolder)) currentFolder = outOf(currentFolder);
 		auto actions = QJsonArray(), back = QJsonArray();
 		for (const auto &ref : refs) {
 			actions.append(QJsonObject{ { u"op"_q, u"delete"_q }, { u"folder_id"_q, ref.mid(7) } });

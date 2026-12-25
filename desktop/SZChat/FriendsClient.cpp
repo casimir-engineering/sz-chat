@@ -134,6 +134,10 @@ QJsonObject hello(bool calls) {
 	auto caps = QJsonArray{ "drop.files", "list.menu", "nearby.found",
 		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups", "groups.search", "groups.files", "groups.members", "groups.mention", "mesh.relay",
 		"feedback.v1", "chats.linked", "chats.channels", "translate.v1", "translate.v2", "translate.arrive", "needs_you", "link_state" };
+	if (kSharesPresence) {
+		caps.append("chats.presence");
+		caps.append("chats.seen");
+	}
 	if (ChatTranslator::offered()) caps.append("translate.device");
 #ifdef Q_OS_WIN
 	// Our own server translates where the system can’t.

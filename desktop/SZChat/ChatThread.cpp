@@ -26,6 +26,7 @@ static bool unsent(const QJsonObject &item) {
 
 void ChatWindow::State::closeConversation() {
 	stopVoice(true);
+	tellTyping(u"none"_q);
 	VoicePlayer::get().stop();
 	closeSearch();
 	stop(jump.token);
@@ -191,7 +192,12 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	} else {
 		refreshHeaderRoutes();
 		const auto status = str(header, "subtitle");
-		subtitle->setText(!status.isEmpty() || linkedChat() ? status : route(header));
+		// The way to a friend stays in the signs next to it. Anything else that is said there is more important.
+		const auto way = status.isEmpty() || status == str(obj(header, "route"), "label");
+		const auto friendly = obj(conversation, "presence");
+		const auto now = str(friendly, "label");
+		subtitle->setText(!now.isEmpty() && (way || !str(friendly, "typing").isEmpty()) ? now
+			: !status.isEmpty() || linkedChat() ? status : route(header));
 		const auto request = obj(conversation, "request");
 		if (!request.isEmpty()) {
 			const auto card = panel(u"card"_q);
@@ -355,6 +361,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		}
 		showDown();
 		markGroupRead();
+		watchSeen();
 		watchVisible();
 	});
 	if (first && !sidebar->currentIndex() && composerBar->isVisible()) composer->setFocus();

@@ -120,6 +120,8 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QPushButton[kind="primary"]:hover, QPushButton[kind="send"]:hover { background: $pressed; }
 		QPushButton[kind="send"], QPushButton[kind="icon"] { padding: 0; border-radius: $round; }
 		QPushButton#assistant:checked, QPushButton#channelOpen:checked { color: $contrast; background: $accent; }
+		QPushButton[choice="true"]:checked { background: $wash; }
+		QPushButton[choice="true"]:!checked { color: $muted; }
 		QComboBox#assistantAgentChooser { color: $text; font-weight: 600; border: none; background: $surface; padding: $gap; }
 		QTabBar { background: transparent; }
 		QTabBar::tab { color: $muted; font-size: $small; font-weight: 600; background: transparent; border: none;
@@ -380,13 +382,24 @@ void drawApp(QPainter &p, QRectF box, const QString &source, const QString &name
 	p.restore();
 }
 
+// Not by its color alone: what is wrong carries a “!”.
+void drawLinkDot(QPainter &p, const QRect &dot, const QString &link) {
+	const auto wrong = link == u"down" || link == u"needs_you";
+	p.setPen(Qt::NoPen);
+	p.setBrush(wrong ? QColor(0xD94A4F) : link == u"ok" ? QColor(0x3FAE5A) : QColor(0xE8962E));
+	p.drawEllipse(dot);
+	if (!wrong) return;
+	p.setPen(Qt::white);
+	p.setFont(font(dot.height() * 4 / 5, true));
+	p.drawText(dot, Qt::AlignCenter, u"!"_q);
+}
+
 QIcon appIcon(const QString &source, const QString &name, const QString &link) {
 	auto result = QPixmap(72, 72);
 	result.fill(Qt::transparent);
 	auto p = QPainter(&result);
 	drawApp(p, result.rect(), source, name);
 	if (!link.isEmpty()) {
-		// Not by its color alone: what is wrong carries a “!”.
 		const auto wrong = link == u"down" || link == u"needs_you";
 		const auto side = wrong ? 40 : 28;
 		const auto dot = QRect(72 - side, 72 - side, side, side);
@@ -396,13 +409,7 @@ QIcon appIcon(const QString &source, const QString &name, const QString &link) {
 		p.setBrush(Qt::black);
 		p.drawEllipse(dot.adjusted(-5, -5, 5, 5));
 		p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-		p.setBrush(wrong ? QColor(0xD94A4F) : link == u"ok" ? QColor(0x3FAE5A) : QColor(0xE8962E));
-		p.drawEllipse(dot);
-		if (wrong) {
-			p.setPen(Qt::white);
-			p.setFont(font(32, true));
-			p.drawText(dot, Qt::AlignCenter, u"!"_q);
-		}
+		drawLinkDot(p, dot, link);
 	}
 	p.end();
 	result.setDevicePixelRatio(3.);

@@ -196,6 +196,10 @@ private:
 	void linkApp(QJsonObject app);
 	[[nodiscard]] QString parentOf(const QString &folder) const;
 	[[nodiscard]] bool inside(QString folder, const QString &outer) const; // Also true for the folder itself.
+	[[nodiscard]] QString chatsFrom(const QString &folder) const;
+	[[nodiscard]] QString tabOf(QString folder) const;
+	[[nodiscard]] QString tabApp() const;
+	[[nodiscard]] QString outOf(const QString &folder) const;
 	[[nodiscard]] QString folderPath(const QString &folder) const;
 	void moveFolder(const QString &key);
 	void chooseFolder(const QString &folder = {}); // A folder’s id, app:<id> or nothing for the main list.
@@ -394,6 +398,10 @@ private:
 	void renderNeeds();
 	// Whether a linked app’s messages come in, as the library knows it: “ok”, “starting”, “down” or “needs_you”.
 	[[nodiscard]] QJsonObject linkOf(const QString &app) const;
+	[[nodiscard]] QString linkWords(const QString &state) const;
+	[[nodiscard]] bool onLinkDot(QPoint point) const;
+	void buildLink();
+	void aboutLink(const QString &app);
 	void refreshLink();
 	void answerNeed(const QString &app);
 	void renderConnections();
@@ -408,6 +416,7 @@ private:
 		QSet<QString> carriers; // Contacts that belong to a connection.
 		qint64 revision = -1;
 		bool more = false;
+		bool known = false; // Which apps are linked. Until then nobody can say whose tab a folder is in.
 		struct {
 			QString source;
 			QString app;
@@ -549,20 +558,20 @@ private:
 	void buildAssistantPage();
 	void assistantSettings();
 	void assistantContext();
-	QJsonObject assistantRequest(const QString &prompt, QString *told);
+	// The Assistant at work, see ChatAgent.h.
+	struct Agent;
+	Agent *agent = nullptr;
 	void openTalk();
 	void keepTalk();
 	void leaveTalk();
 	void forgetTalks(const QString &owner);
 	void showTalk();
 	void showAccess();
-	void dropPlan();
-	void stopAsking(const QString &why, const QString &action = {}, std::function<void()> fix = {});
 	void assistantProblem(const QString &text, const QString &action = {}, std::function<void()> fix = {});
 	void tellAssistant(const QString &words);
 	void withRoom(const QString &model, qint64 used, const QList<ChatUi::AssistantTurn> &turns,
 		std::function<void(QList<ChatUi::AssistantTurn>)> done);
-	void sendToModel(const QString &key, const QByteArray &body, std::function<void(QString)> done);
+	void sendToModel(const QString &key, const QByteArray &body, std::function<void(int, QByteArray)> done);
 	void loadModels(std::function<void(bool)> done);
 	void withKey(QWidget *over, std::function<void(QString)> done);
 	[[nodiscard]] QString talkFile() const;
@@ -571,7 +580,6 @@ private:
 		QList<ChatUi::AssistantTurn> turns;
 		QHash<QString, QByteArray> kept; // As last saved, by file.
 		bool ready = false; // What was saved before is here.
-		bool asking = false; // The last turn waits for its answer.
 		bool warned = false;
 		QTimer timer;
 		QLabel *reads = nullptr;
@@ -583,8 +591,6 @@ private:
 	void selectAssistantAgent(const QString &id);
 	void submitAssistantPrompt();
 	void appendAssistantTurn(const QString &role, const QString &content);
-	void applyAssistantPlan(const QJsonObject &plan);
-	void runAssistantControl(const QJsonObject &control);
 	void applyMesh(const QJsonObject &settings);
 	void open(const QString &id, bool group, const QJsonObject &summary);
 	void closeConversation();
@@ -664,6 +670,9 @@ private:
 	ChatUi::LongCombo *assistantAgentChooser = nullptr;
 	QTabBar *appTabs = nullptr;
 	QLabel *linkLine = nullptr;
+	struct {
+		std::function<void()> update; // While the window about a linked app’s connection is open.
+	} linkSheet;
 	QJsonObject drawnList; // What the list shows, to leave it alone when nothing changed.
 	QLineEdit *search = nullptr;
 	QStackedWidget *sidebar = nullptr;
@@ -680,6 +689,23 @@ private:
 		bool placed = false;
 		bool opening = false; // Until everything has its height.
 	} fresh;
+	// Which messages were on the screen: a friend sees “Read” up to the newest of them.
+	struct {
+		bool supported = false;
+		QTimer timer;
+		QString chat, newest;
+		QSet<QString> told; // The friend’s messages that were in view at the last call.
+	} seen;
+	// What friends learn of the person, and what was told last.
+	struct {
+		bool supported = false;
+		QPushButton *button = nullptr;
+		QJsonObject settings;
+		bool answering = false; // An answer is on its way, so the question is gone.
+		bool here = false;
+		QString chat, doing; // Where the person types or records.
+		QElapsedTimer since;
+	} presence;
 	// Where the person reads, while the messages are drawn anew.
 	struct {
 		QString key; // The first message in view.
@@ -694,6 +720,14 @@ private:
 	bool findNew();
 	void noteNew(bool atEnd);
 	void showDown();
+	void watchSeen();
+	void applyPrivacy(const QJsonObject &settings);
+	QWidget *privacyCard(const QJsonObject &question);
+	void savePrivacy(const QJsonObject &choice);
+	void privacySettings();
+	void tellActive();
+	void tellTyping(const QString &what);
+	void reportSeen();
 	bool groupSearch = false;
 	struct MessageSearch {
 		QLineEdit *field = nullptr;
@@ -770,7 +804,6 @@ private:
 	QString leavingFolder; // Deleted, and can still come back.
 	QJsonArray assistantAgents;
 	QJsonObject assistantAgentData;
-	QJsonObject assistantOnce;
 	QNetworkAccessManager *assistantNetwork = nullptr;
 	QJsonArray assistantModels; // Kept until the app closes.
 	QWidget *assistantPage = nullptr;
@@ -781,16 +814,9 @@ private:
 	QLabel *assistantStatus = nullptr;
 	QPushButton *assistantCancel = nullptr;
 	QLabel *assistantContextSummary = nullptr;
-	QPointer<QWidget> assistantReviewCard;
-	QJsonArray pendingAssistantActions;
-	QJsonArray pendingAssistantControls;
 	QString assistantModel = u"openai/gpt-4.1-mini"_q;
-	QString assistantTicket;
 	QString assistantAgentId;
 	int assistantAgentVersion = 0;
-	quint64 assistantEpoch = 0;
-	bool assistantWaitingReview = false;
-	bool assistantApplyPending = false;
 	int folderRevision = 0;
 	QString currentFolder;
 	bool online = false;

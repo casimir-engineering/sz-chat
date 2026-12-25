@@ -96,10 +96,13 @@ void ChatWindow::State::showProfile() {
 	translationSettingsButton = control(u"translationSettings"_q, tr("Translation"), [this] { translationSettings(); });
 	translationSettingsButton->hide();
 	links->addWidget(translationSettingsButton);
+	presence.button = control(u"privacySettings"_q, {}, [this] { privacySettings(); });
+	presence.button->hide();
 	languagesButton = control(u"languages"_q, tr("Languages"), [this] { languagesPage(); });
 	languagesButton->hide();
 	links->addWidget(languagesButton);
 	info->addLayout(links);
+	info->addWidget(presence.button, 0, Qt::AlignHCenter);
 #ifdef Q_OS_WIN
 	const auto start = settingCheck(info, u"startWithWindows"_q, tr("Open SZ Chat when I sign in to Windows"), WinApp::startsAtSignIn());
 	connect(start, &QCheckBox::clicked, this, [](bool on) { WinApp::setStartsAtSignIn(on); });

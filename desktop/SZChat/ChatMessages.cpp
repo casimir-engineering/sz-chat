@@ -330,7 +330,16 @@ void ChatWindow::State::chatMembers(QVBoxLayout *box, const QString &chat, QLabe
 			inside->addWidget(label(tr("Couldn’t load the members. Go back and try again."), u"meta"_q, true));
 		}
 		list->setVisible(!ok || !people.isEmpty());
-		if (!people.isEmpty()) count->setText(tr("%1 members").arg(people.size()));
+		// Without a list nothing else takes the room below.
+		if (!list->isVisibleTo(list->parentWidget())) box->addStretch(1);
+		// In a large group the two numbers may never quite meet. Then a few that are missing are no news.
+		const auto known = int(people.size());
+		const auto listed = std::ranges::any_of(people, [](const QJsonValue &one) { return flag(one.toObject(), "self"); }) ? known : known + 1;
+		const auto here = str(conversation, "conversation_id") == chat ? conversation[u"member_count"].toInt() : 0;
+		const auto all = here ? here : row(chat)[u"member_count"].toInt();
+		const auto partly = ok && all > listed && (all - listed) * 20 > all;
+		if (partly) count->setText(known ? tr("%1 of %2 members so far").arg(known).arg(all) : tr("The %1 members aren’t listed yet").arg(all));
+		else if (known) count->setText(tr("%1 members").arg(std::max(known, all)));
 		for (const auto value : people) {
 			const auto person = value.toObject();
 			const auto name = str(person, "name");

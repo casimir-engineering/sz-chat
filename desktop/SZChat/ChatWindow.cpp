@@ -272,6 +272,12 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	connect(appTabs, &QTabBar::currentChanged, this, [this](int index) {
 		if (index >= 0) chooseFolder(appTabs->tabData(index).toString());
 	});
+	// The open tab leads back out of its folders.
+	connect(appTabs, &QTabBar::tabBarClicked, this, [this](int index) {
+		if (index < 0 || index != appTabs->currentIndex()) return;
+		const auto key = appTabs->tabData(index).toString();
+		if (key != currentFolder) chooseFolder(key);
+	});
 	appTabs->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(appTabs, &QWidget::customContextMenuRequested, this, [this](QPoint pos) {
 		const auto index = appTabs->tabAt(pos);
@@ -288,6 +294,10 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 			all->setChecked(translatesApp(str(app, "app_id")));
 			menu->addSeparator();
 		}
+		const auto source = str(app, "app_id");
+		if (const auto state = str(linkOf(source), "state"); !state.isEmpty() && state != u"needs_you") {
+			menu->addAction(tr("About the connection"), this, [=, this] { aboutLink(source); })->setObjectName(u"aboutLinkAction"_q);
+		}
 		menu->addAction(tr("Unlink %1…").arg(str(app, "name")), this, [=, this] { linkApp(app); })
 			->setObjectName(u"unlinkAction"_q);
 		menu->popup(appTabs->mapToGlobal(pos));
@@ -298,12 +308,15 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	linkLine->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
 	linkLine->hide();
 	left->addWidget(linkLine);
+	buildLink();
 	const auto folderRow = new QHBoxLayout();
 	folderRow->setContentsMargins(st::gap, st::gap, st::gap, st::gap);
 	folderRow->addWidget(control(u"contacts"_q, tr("Contacts"), [this] { contacts(); }));
 	folderButton = button(tr("Folders"), u"manageFolders"_q);
 	folderButton->hide();
-	connect(folderButton, &QPushButton::clicked, this, [this] { manageFolders(); });
+	connect(folderButton, &QPushButton::clicked, this, [this] {
+		manageFolders({}, {}, tabApp().isEmpty() || !sourceApp().isEmpty() ? QString() : currentFolder);
+	});
 	folderRow->addWidget(folderButton);
 	assistantButton = button(tr("Assistant"), u"assistant"_q);
 	assistantButton->hide();
@@ -546,6 +559,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	plugin.answering.clear();
 	plugin.poll.stop();
 	plugin.apps = {};
+	plugin.known = false;
 	plugin.rows = {};
 	plugin.more = false;
 	drawnList = {};
@@ -598,6 +612,10 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	sharedMute = capabilities.contains(u"groups.mute"_q);
 	deletes = capabilities.contains(u"chats.delete"_q);
+	seen.supported = kSharesPresence && capabilities.contains(u"chats.seen"_q);
+	presence.supported = kSharesPresence && capabilities.contains(u"chats.presence"_q);
+	presence.here = presence.answering = false;
+	presence.chat.clear();
 	translation.single = translation.supported && capabilities.contains(u"translate.v2"_q);
 	translationSettingsButton->setVisible(translation.supported);
 	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
@@ -613,6 +631,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	settingsToken = host->subscribe(u"settings"_q);
 	linking.token = host->subscribe(u"join"_q);
 	refreshList();
+	tellActive();
 }
 
 void ChatWindow::State::onDisconnect(const QString &reason) {
@@ -703,7 +722,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		const auto revision = data.value(u"plugins_revision"_q).toInteger(-1);
 		// A Mac removed from the profile may only read the chats it has.
 		if (plugin.enabled && obj(data, "removed").isEmpty() && !plugin.refresh.isActive()
-			&& (revision < 0 || revision != plugin.revision)) plugin.refresh.start(100);
+			&& (revision < 0 || revision != plugin.revision)) plugin.refresh.start(plugin.known ? 100 : 0);
 		plugin.revision = revision;
 		// Messages that have come wait to be translated, also while no chat is open.
 		if (const auto work = data.value(u"translate_work"_q).toInt(-1); work > std::exchange(translation.work, work)) {
@@ -737,6 +756,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 	} else if (key == settingsToken && view == u"settings") {
 		applyMesh(obj(data, "mesh"));
 		applyNotifications(obj(data, "notifications"));
+		applyPrivacy(obj(data, "privacy"));
 		linking.offer = obj(obj(data, "join"), "action").isEmpty() ? QJsonObject() : obj(data, "join");
 		renderDevices();
 	} else if (key == linking.token && view == u"join") {
