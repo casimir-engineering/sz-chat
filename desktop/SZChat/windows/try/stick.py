@@ -12,6 +12,7 @@ source = pathlib.Path(__file__).with_name("needs.py").read_text(encoding="utf-8"
 exec(compile(source[:source.index("taps, asked = [], store.asked")], "needs.py", "exec"))
 from connector import Media
 from PIL import Image, ImageDraw
+from pywinauto import mouse
 from screen import parts
 
 failed = []
@@ -103,20 +104,26 @@ def _():
     say("in the chat:", [(w.element_info.control_type, w.element_info.name, str(w.element_info.rectangle)) for w in cards()])
 
 
+def shapes():
+    return sorted({(w.element_info.rectangle.left, w.element_info.rectangle.top, w.element_info.rectangle.right, w.element_info.rectangle.bottom) for w in cards() if w.element_info.rectangle.width() == 160})
+
+
 @step("kept")
 def _():
-    edge = screen.window().element_info.rectangle
-    shapes = sorted({(w.element_info.rectangle.left, w.element_info.rectangle.top, w.element_info.rectangle.right, w.element_info.rectangle.bottom) for w in cards()})
-    say("moving:", [(s, moves(s)) for s in shapes])
-    pictures = sorted((w for w in parts() if w.is_visible() and (w.element_info.name or "").startswith("Picture ")), key=lambda w: w.element_info.rectangle.top) or cards()
-    for place, card in enumerate(pictures[-3:]):
-        card.click_input(button="right")
+    say("moving:", [(s, moves(s)) for s in shapes()])
+    for place in range(3):
+        left, top, right, bottom = shapes()[-3:][place]
+        if bottom > screen.window().element_info.rectangle.bottom - 90:
+            mouse.scroll((left + 80, 400), -10)
+            time.sleep(1.5)
+            left, top, right, bottom = shapes()[-1]
+        mouse.click("right", (left + 40, (top + bottom) // 2))
         time.sleep(1)
         say("menu:", [w.element_info.name for w in parts(control_type="MenuItem") if w.is_visible()])
         if not place:
             shot("menu")
         click(text="Add to my stickers", kind="MenuItem")
-        time.sleep(1)
+        time.sleep(4)
         say("told:", [n for n in names() if "your stickers" in n])
 
 
@@ -161,6 +168,8 @@ def _():
         subprocess.Popen([str(home)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         screen.window(60)
         time.sleep(5)
+        click(text="Example Chat")
+        time.sleep(1)
         screen.chat("Weekend 周末")
         time.sleep(4)
 

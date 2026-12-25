@@ -1,10 +1,12 @@
 #include "WinFiles.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
+#include <QtGui/QImageReader>
 #include <QtWidgets/QWidget>
 
 #include <windows.h>
@@ -12,6 +14,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -216,7 +219,22 @@ QByteArray readPrivate(const QString &given, int limit) {
 	return bytes;
 }
 
+// Not every Windows knows WebP. Qt's reader comes with the app.
+QImage webp(const QByteArray &bytes, int side, bool checked) {
+	auto buffer = QBuffer();
+	buffer.setData(bytes);
+	if (!buffer.open(QIODevice::ReadOnly)) return {};
+	auto reader = QImageReader(&buffer, "webp");
+	const auto size = reader.size();
+	if (size.isEmpty() || (checked && (size.width() > 8192 || size.height() > 8192 || qint64(size.width()) * size.height() > 50000000))) return {};
+	if (std::max(size.width(), size.height()) > side) reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio).expandedTo({ 1, 1 }));
+	return reader.read();
+}
+
 QImage decode(const QByteArray &bytes, int side, bool checked) {
+	if (bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP") {
+		if (const auto result = webp(bytes, side, checked); !result.isNull()) return result;
+	}
 	const auto ready = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	const auto result = read(bytes, side, checked);
 	if (SUCCEEDED(ready)) CoUninitialize();
