@@ -48,7 +48,8 @@ time.sleep(4)
 # The library that keeps a log, in place of the released one, which keeps none.
 subprocess.run([str(home / "SZ Chat.exe"), "--quit"], timeout=30)
 time.sleep(4)
-shutil.copy(helper, home / "szchat-helper.exe")
+if not os.environ.get("KEEP"):
+    shutil.copy(helper, home / "szchat-helper.exe")
 launch()
 screen.window(60)
 time.sleep(10)
