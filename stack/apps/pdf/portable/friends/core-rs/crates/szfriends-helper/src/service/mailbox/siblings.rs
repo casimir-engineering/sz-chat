@@ -113,6 +113,7 @@ impl Siblings {
         for chat in fronts.into_iter().filter(|c| state.notify_focused(c)).cloned().collect::<Vec<_>>() {
             let read = "UPDATE friends SET unread_count=0 WHERE conversation_id=?1 AND unread_count>0";
             if state.store.connection().execute(read, [&chat]).is_ok_and(|n| n > 0) {
+                state.shown_in_front(&chat);
                 state.changed();
             }
         }

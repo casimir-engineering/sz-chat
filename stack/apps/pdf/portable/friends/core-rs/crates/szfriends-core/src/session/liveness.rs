@@ -60,12 +60,13 @@ impl SecureChannel {
         self.send_ping(szfriends_wire::tag::STATUS, status, now)
     }
 
-    /// Sends a PING carrying PRESENCE, the same way.
-    pub fn send_presence(&mut self, presence: Vec<u8>, now: Duration) -> bool {
-        self.send_ping(szfriends_wire::tag::PRESENCE, presence, now)
+    /// Sends a PING carrying PRESENCE and READ_SPAN, the same way.
+    pub fn send_presence(&mut self, presence: Vec<u8>, span: [u8; 16], now: Duration) -> bool {
+        use szfriends_wire::tag::{PRESENCE, READ_SPAN};
+        self.send_ping_frame(Frame::new(FrameType::Ping).with(PRESENCE, presence).with(READ_SPAN, span), now)
     }
 
-    /// The newest PRESENCE the peer sent since the last call.
+    /// The newest PRESENCE the peer sent since the last call, with its READ_SPAN after it.
     pub fn take_peer_presence(&mut self) -> Option<Vec<u8>> {
         self.liveness.peer_presence.take()
     }
@@ -81,10 +82,12 @@ impl SecureChannel {
     }
 
     fn send_ping(&mut self, field: u8, value: Vec<u8>, now: Duration) -> bool {
+        self.send_ping_frame(Frame::new(FrameType::Ping).with(field, value), now)
+    }
+    fn send_ping_frame(&mut self, frame: Frame, now: Duration) -> bool {
         if self.state != State::Established {
             return false;
         }
-        let frame = Frame::new(FrameType::Ping).with(field, value);
         let Ok(plaintext) = frame.encode() else { return false };
         self.control_queue.push_back(plaintext);
         self.liveness.sent_at = now;

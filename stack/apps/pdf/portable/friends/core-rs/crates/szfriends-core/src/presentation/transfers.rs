@@ -303,7 +303,8 @@ impl SnapshotBuilder {
                     s.text("linked.transfer.gone")
                 }
                 TransferState::Failed if item.failure_reason.as_deref() == Some(failure::TOO_BIG) => {
-                    s.text("linked.transfer.too_big")
+                    let app = item.event_arguments.get("app").map_or("", String::as_str);
+                    s.text_with("linked.transfer.too_big", &[("app", app)])
                 }
                 TransferState::Failed if not_downloaded(item) => s.text("linked.transfer.failed"),
                 TransferState::Failed => s.text("linked.status.failed"),

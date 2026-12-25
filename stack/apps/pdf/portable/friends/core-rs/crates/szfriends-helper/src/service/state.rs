@@ -22,6 +22,7 @@ impl State {
         #[cfg(not(feature = "online"))]
         let online = online::OnlineRoutes::from_environment(&identity, &mut store, input.clone());
         let _ = szfriends_core::store::carried::prepare(store.connection());
+        let _ = szfriends_core::store::presence::prepare(store.connection());
         let devices = devices::DeviceArea::new(&identity, store.state_dir().join("received"));
         let responses = std::sync::Mutex::new(input.clone());
         let responder: crate::notify::Responder = Arc::new(move |response| {
@@ -175,6 +176,7 @@ impl State {
             thumbnails: Default::default(),
             dirty: false,
             views_at: None,
+            views_due: None,
             moving_shown: Vec::new(),
             carrying_shown: Vec::new(),
             settled_shown: Vec::new(),
@@ -211,7 +213,14 @@ impl State {
                     }
                 }
             }
-            Input::Intent(connection, frame, reply) => self.intent(&connection, &frame, reply),
+            Input::Intent(connection, frame, reply) => {
+                let before = std::mem::take(&mut self.dirty);
+                self.intent(&connection, &frame, reply);
+                if self.dirty {
+                    self.views_at_once(); // what a person did shows without a wait
+                }
+                self.dirty |= before;
+            }
             Input::Disconnected(id) => {
                 self.calls_disconnected(id);
                 self.presence_gone(id);

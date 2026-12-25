@@ -24,6 +24,12 @@ use szfriends_core::{
 const INVITE: u8 = 1;
 const ACCEPT: u8 = 2;
 const END: u8 = 3;
+/// With an END to a device that still rings (tag REASON, which older apps skip): another of the person's devices took the
+/// call, or declined it.
+const TAKEN: u8 = 1;
+const REFUSED: u8 = 2;
+/// With the END of a device that stops ringing by itself: nobody declined it.
+const UNANSWERED: u8 = 3;
 const AUDIO: u8 = 4;
 const PULSE: u8 = 5;
 const PATH: u8 = 6;
@@ -44,12 +50,14 @@ pub(super) struct Calls {
     running: Option<history::Running>,
     /// The last call that ended because the other side's app is from before (`connect.rs`).
     outdated: Option<String>,
+    /// The last call that rang here until another of the person's devices answered or declined it.
+    elsewhere: Option<([u8; 16], &'static str)>,
     /// A call that came before the app did.
     early: Option<early::Early>,
     /// When a call was answered here.
     answered: Option<Instant>,
-    /// The last call declined here: a late invitation to it doesn't ring.
-    declined: Option<([u8; 16], Instant)>,
+    /// The last call declined here, or left unanswered (`true`): a late invitation to it doesn't ring.
+    declined: Option<([u8; 16], Instant, bool)>,
     /// The devices the online driver was told we are calling.
     #[cfg(feature = "online")]
     called: Vec<[u8; 32]>,
@@ -99,6 +107,10 @@ fn idle() -> Answer {
     Ok(json!({"state":"idle"}))
 }
 impl Calls {
+    /// Whether it rang here until another of the person's devices took or declined it.
+    pub(super) fn over_elsewhere(&self, call: &str) -> bool {
+        self.elsewhere.is_some_and(|(id, _)| hex(&id) == call)
+    }
     /// Whether a call runs or rings on session `link`; one that is still looking for its person has none yet.
     pub(super) fn runs_on(&self, link: u64) -> bool {
         self.current.as_ref().is_some_and(|c| c.link == link) || self.room.as_ref().is_some_and(|r| r.has_leg(link))
@@ -223,9 +235,10 @@ impl State {
         })
     }
     /// An END counts as an answer only from a device that was heard, and the first PULSE comes later than a quick hand.
-    fn decline_on(&mut self, link: u64, id: [u8; 16]) {
+    fn decline_on(&mut self, link: u64, id: [u8; 16], unanswered: bool) {
         self.call_send(link, &control(id, PULSE));
-        self.call_send(link, &control(id, END));
+        let end = control(id, END);
+        self.call_send(link, &if unanswered { end.with(tag::REASON, [UNANSWERED]) } else { end });
     }
     fn end_call(&mut self) {
         if let Some(c) = self.calls.current.take() {
@@ -352,9 +365,9 @@ impl State {
                 c.group_media = self.media_capable(owner, link);
                 c.guest = Some(guest);
             }
-            let declined = self.calls.declined.is_some_and(|(last, at)| last == id && at.elapsed() < DECLINED);
-            if step == INVITE && declined {
-                self.decline_on(link, id);
+            let declined = self.calls.declined.filter(|(last, at, _)| *last == id && at.elapsed() < DECLINED);
+            if let Some((.., unanswered)) = declined.filter(|_| step == INVITE) {
+                self.decline_on(link, id, unanswered);
                 return;
             }
             if self.calls.dial.is_some() {
@@ -394,7 +407,7 @@ impl State {
             return;
         }
         if self.calls.dial.is_some() {
-            self.dial_frame(link, id, step, data);
+            self.dial_frame(link, id, step, data, f.get(tag::REASON) == Some(&[UNANSWERED]));
             return;
         }
         if self.calls.current.as_ref().is_some_and(|c| c.link == link && c.id == id) {
@@ -405,7 +418,16 @@ impl State {
                 return;
             }
         }
+        let rings = |c: &Call| c.id == id && c.phase == Phase::Incoming && c.guest.is_none();
+        let rang = step == END && self.calls.current.as_ref().is_some_and(rings);
         self.leg_frame(link, id, step, data);
+        if rang && self.calls.current.is_none() {
+            self.calls.elsewhere = match f.get(tag::REASON) {
+                Some(&[TAKEN]) => Some((id, "answered_elsewhere")),
+                Some(&[REFUSED]) => Some((id, "declined_elsewhere")),
+                _ => None,
+            };
+        }
     }
     fn leg_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8]) {
         if matches!(step, ACCEPT | END | PULSE | PATH) && self.calls.current.as_ref().is_some_and(|c| c.id == id) {
@@ -485,6 +507,12 @@ impl State {
         let mut result = self.do_call_command(client, kind, v);
         self.call_history();
         self.trim_pipes();
+        // Asked about a call that rang here: why it is over, where the caller's app says it.
+        if let Some((_, reason)) = self.calls.elsewhere.filter(|(id, _)| kind == "call_poll" && v["call_id"] == hex(id)) {
+            if let Some(answer) = result.as_mut().ok().filter(|a| a["state"] == "idle") {
+                answer["reason"] = json!(reason);
+            }
+        }
         if kind == "call_poll" && self.calls.listener == Some(client) {
             // Said on every idle answer: an app may stop asking only where a library tells it of the next call.
             self.calls.events = v["events"] == true;
@@ -572,11 +600,15 @@ impl State {
                 }
             }
             "call_end" if supplied.is_some() => {
-                self.call_declined();
+                // The app gave up, or the system silenced it: the person declined nothing, so they missed it.
+                let unanswered = v["unanswered"] == true;
+                if !unanswered {
+                    self.call_declined();
+                }
                 let rings = |c: &&Call| c.phase == Phase::Incoming && c.guest.is_none();
                 if let Some((link, id)) = self.calls.current.as_ref().filter(rings).map(|c| (c.link, c.id)) {
-                    self.calls.declined = Some((id, Instant::now()));
-                    self.decline_on(link, id);
+                    self.calls.declined = Some((id, Instant::now(), unanswered));
+                    self.decline_on(link, id, unanswered);
                     self.calls.current = None;
                     return idle();
                 }

@@ -60,7 +60,8 @@ const SENDER_KEY: FieldRule = rule(tag::SENDER_KEY, 32 + 96 + 64, 32 + 96 + 64, 
 const MAILBOX_KEY: FieldRule = rule(tag::MAILBOX_KEY, 32, 32, 0);
 
 const RADIO_RELAY: &[FieldRule] = &[ID, rule(tag::DATA, 1, 4160, REQUIRED)];
-const CALL: &[FieldRule] = &[ID, rule(tag::STEP, 1, 1, REQUIRED), rule(tag::DATA, 1, 600, 0)];
+const CALL: &[FieldRule] =
+    &[ID, rule(tag::STEP, 1, 1, REQUIRED), rule(tag::DATA, 1, 600, 0), rule(tag::REASON, 1, 1, 0)];
 const PROFILE: &[FieldRule] = &[
     rule(tag::NAME, 0, NAME_MAX, 0),
     rule(tag::FRIENDS_ID, 0, FRIENDS_ID_MAX, 0),
@@ -98,6 +99,7 @@ const MESSAGE: &[FieldRule] = &[
     rule(tag::QUOTE, 16, 16, 0),
     rule(tag::CHANGE, 25, 25, 0),
     rule(tag::READ_TO, 8, 8, 0),
+    rule(tag::READ_SPAN, 16, 16, 0),
     SENDER_KEY,
     MAILBOX_KEY,
 ];
@@ -178,6 +180,7 @@ const PING: &[FieldRule] = &[
     rule(tag::STATUS, 0, crate::status::STATUS_MAX, 0),
     rule(tag::PRESENCE, 1, 64, 0),
     rule(tag::NOTE, 1, 1024, 0),
+    rule(tag::READ_SPAN, 16, 16, 0),
 ];
 
 /// Fields of which a type needs at least one, beyond each field's own rule: WANT names blocks, pieces or both.

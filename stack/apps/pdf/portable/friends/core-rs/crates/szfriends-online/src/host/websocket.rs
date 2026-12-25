@@ -124,15 +124,68 @@ impl Write for TlsWriter {
     }
 }
 
+/// Which way a connection leaves this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Way {
+    /// The system's route, through a VPN that holds it.
+    System,
+    /// The physical interface beneath a VPN.
+    Around,
+}
+
+/// Whether there is a VPN here that a connection to the host may go around. Computers only: a phone's VPN decides
+/// itself what leaves outside it.
+pub(super) fn can_go_around() -> bool {
+    #[cfg(all(feature = "quic", target_os = "macos"))]
+    return szfriends_iroh::can_connect_around();
+    #[cfg(not(all(feature = "quic", target_os = "macos")))]
+    false
+}
+
+fn connect_tcp(address: &std::net::SocketAddr, timeout: Duration, way: Way) -> std::io::Result<TcpStream> {
+    match way {
+        Way::System => TcpStream::connect_timeout(address, timeout),
+        #[cfg(all(feature = "quic", target_os = "macos"))]
+        Way::Around => szfriends_iroh::connect_around(*address, timeout),
+        #[cfg(not(all(feature = "quic", target_os = "macos")))]
+        Way::Around => Err(ErrorKind::Unsupported.into()),
+    }
+}
+
+/// Where a name led last. A VPN that carries nothing often answers no lookup either, so the way around it goes there.
+static LED_TO: Mutex<Vec<(String, Vec<std::net::SocketAddr>)>> = Mutex::new(Vec::new());
+
+fn addresses(endpoint: &Endpoint, way: Way) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    let known = || LED_TO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let name = format!("{}:{}", endpoint.host, endpoint.port);
+    if way == Way::Around {
+        if let Some((_, addresses)) = known().iter().find(|(n, _)| *n == name) {
+            return Ok(addresses.clone());
+        }
+    }
+    let found: Vec<_> = (endpoint.host.as_str(), endpoint.port).to_socket_addrs()?.collect();
+    // A proxy's made-up addresses (198.18.0.0/15) lead nowhere around it: the real one known before stays.
+    let made_up = |a: &std::net::SocketAddr| {
+        matches!(a.ip(), std::net::IpAddr::V4(v4) if v4.octets()[0] == 198 && v4.octets()[1] & 0xfe == 18)
+    };
+    if found.iter().all(made_up) {
+        return Ok(found);
+    }
+    let mut known = known();
+    known.retain(|(n, _)| *n != name);
+    known.push((name, found.clone()));
+    Ok(found)
+}
+
 type Halves = (Box<dyn Read + Send>, Box<dyn Write + Send>, TcpStream, Option<Arc<Mutex<Option<Instant>>>>);
 
 /// The TCP connection (any address for `wss://`, loopback only for `ws://`) and, for `wss://`, TLS over it.
-fn open(endpoint: &Endpoint, roots: &Roots, timeout: Duration) -> std::io::Result<Halves> {
-    let addresses = (endpoint.host.as_str(), endpoint.port).to_socket_addrs()?;
+fn open(endpoint: &Endpoint, roots: &Roots, timeout: Duration, way: Way) -> std::io::Result<Halves> {
+    let addresses = addresses(endpoint, way)?;
     let mut last = std::io::Error::other("not a loopback host");
     let mut stream = None;
-    for address in addresses.filter(|a| endpoint.tls || a.ip().is_loopback()) {
-        match TcpStream::connect_timeout(&address, timeout) {
+    for address in addresses.into_iter().filter(|a| endpoint.tls || a.ip().is_loopback()) {
+        match connect_tcp(&address, timeout, way) {
             Ok(connected) => {
                 stream = Some(connected);
                 break;
@@ -201,7 +254,18 @@ impl Socket {
         events: impl Fn(SocketEvent) + Send + 'static,
         timeout: Duration,
     ) -> std::io::Result<Self> {
-        let (reader, mut out, shutdown, deadline) = open(endpoint, roots, timeout)?;
+        Self::connect_by(endpoint, roots, events, timeout, Way::System)
+    }
+
+    /// The same, by the way given.
+    pub(super) fn connect_by(
+        endpoint: &Endpoint,
+        roots: &Roots,
+        events: impl Fn(SocketEvent) + Send + 'static,
+        timeout: Duration,
+        way: Way,
+    ) -> std::io::Result<Self> {
+        let (reader, mut out, shutdown, deadline) = open(endpoint, roots, timeout, way)?;
         let mut key = [0u8; 16];
         szfriends_crypto::random_bytes(&mut key);
         let key = crate::b64::encode_standard(&key);

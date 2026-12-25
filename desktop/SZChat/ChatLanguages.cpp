@@ -1,9 +1,10 @@
+#include "ChatFind.h"
 #include "ChatWindowState.h"
 #include "ChatTranslator.h"
 
 #include <QtCore/QUrl>
+#include <QtGui/QCursor>
 #include <QtGui/QDesktopServices>
-#include <QtWidgets/QMenu>
 
 using namespace ChatUi;
 
@@ -126,24 +127,20 @@ void ChatWindow::State::showVoiceLanguages(QWidget *list, std::function<void()> 
 		others.removeIf([&](const QString &language) { return known.installed.contains(language) || coming.contains(language); });
 		if (!others.isEmpty()) {
 			lines->addWidget(control(u"addLanguage"_q, tr("Download a language…"), [=, this] {
-				const auto menu = new QMenu(w);
-				menu->setObjectName(u"addLanguageMenu"_q);
-				menu->setAttribute(Qt::WA_DeleteOnClose);
-				for (const auto &language : others) {
-					menu->addAction(fullLanguage(language), list, [=, this] {
-						if (!wantsVoiceLanguage(language, known.costly) || !guard) return;
-						// Goes on when this page is closed.
-						const auto key = u"page:"_q + language;
-						voiceText.fetching.insert(key, language);
-						ChatListener::fetch(language, [=, this, state = QPointer<State>(this)](bool ok) {
-							if (!state || voiceText.fetching.take(key).isEmpty()) return;
-							if (!ok) notify(tr("Couldn’t download %1. Try again.").arg(fullLanguage(language)));
-							again();
-						});
+				auto choices = QList<Choice>();
+				for (const auto &language : others) choices.append({ language, fullLanguage(language) });
+				pickFrom(list, QCursor::pos(), st::sideMin, choices, [=, this](QString language) {
+					if (!guard || !wantsVoiceLanguage(language, known.costly) || !guard) return;
+					// Goes on when this page is closed.
+					const auto key = u"page:"_q + language;
+					voiceText.fetching.insert(key, language);
+					ChatListener::fetch(language, [=, this, state = QPointer<State>(this)](bool ok) {
+						if (!state || voiceText.fetching.take(key).isEmpty()) return;
+						if (!ok) notify(tr("Couldn’t download %1. Try again.").arg(fullLanguage(language)));
 						again();
 					});
-				}
-				menu->popup(QCursor::pos());
+					again();
+				});
 			}), 0, Qt::AlignLeft);
 		}
 		fit();

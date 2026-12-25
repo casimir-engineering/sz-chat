@@ -1,3 +1,4 @@
+#include "ChatFind.h"
 #include "ChatWindowState.h"
 #include "ChatModels.h"
 #include "ChatSecret.h"
@@ -379,7 +380,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 	rest->setSpacing(st::gap);
 	auto known = QStringList();
 	for (const auto value : now[u"languages"].toArray()) known.append(value.toString());
-	const auto to = new QComboBox();
+	const auto to = new LongCombo();
 	to->setObjectName(u"translateTo"_q);
 	for (const auto &code : known) to->addItem(languageName(code), code);
 	const auto own = str(now, "to").isEmpty() ? ownLanguage(known) : str(now, "to");
@@ -468,6 +469,25 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 		item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
 		item->setCheckState(left.contains(code) ? Qt::Checked : Qt::Unchecked);
 	}
+	// One’s own language is never translated anyway.
+	const auto mine = [=](const QListWidgetItem *item) {
+		return item->data(Qt::UserRole).toString().section(u'-', 0, 0) == to->currentData().toString().section(u'-', 0, 0);
+	};
+	const auto findNever = new ListSearch(never, [=](const QString &query) {
+		auto count = ListSearch::Count();
+		for (auto i = 0; i < never->count(); ++i) {
+			const auto item = never->item(i);
+			const auto shown = !mine(item) && ListSearch::matches(item->text(), query);
+			item->setHidden(!shown);
+			if (mine(item)) continue;
+			++count.all;
+			count.shown += shown ? 1 : 0;
+		}
+		return count;
+	});
+	findNever->setPlaceholderText(tr("Search languages"));
+	findNever->setAccessibleName(findNever->placeholderText());
+	rest->addWidget(findNever);
 	rest->addWidget(never, 1);
 
 	const auto update = [=, this] {
@@ -477,11 +497,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 		service->setVisible(engine == u"openrouter");
 		chats->setVisible(translation.single ? !all->isChecked()
 			: engine != u"device" && (engine != str(now, "engine") || !now[u"chats"].toInt()));
-		// One’s own language is never translated anyway.
-		for (auto i = 0; i < never->count(); ++i) {
-			never->item(i)->setHidden(never->item(i)->data(Qt::UserRole).toString().section(u'-', 0, 0)
-				== to->currentData().toString().section(u'-', 0, 0));
-		}
+		findNever->refresh();
 #ifdef Q_OS_WIN
 		const auto whole = rest->totalHeightForWidth(popup->width() - 2 * st::margin - st::gap);
 		scroll->setFixedHeight(std::min(whole, w->screen()->availableGeometry().height() - 4 * st::header));
@@ -515,7 +531,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 		auto languages = QJsonArray();
 		for (auto i = 0; i < never->count(); ++i) {
 			const auto item = never->item(i);
-			if (!item->isHidden() && item->checkState() == Qt::Checked) languages.append(item->data(Qt::UserRole).toString());
+			if (!mine(item) && item->checkState() == Qt::Checked) languages.append(item->data(Qt::UserRole).toString());
 		}
 		fields.insert(u"never"_q, languages);
 		auto title = QString();

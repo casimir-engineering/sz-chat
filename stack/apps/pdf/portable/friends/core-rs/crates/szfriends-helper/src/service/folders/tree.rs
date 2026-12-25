@@ -6,6 +6,13 @@ use std::collections::{BTreeMap, HashMap};
 use szfriends_core::store::carried::{self, FOLDERS};
 
 pub(super) const PLACE: &str = "fo/in/";
+/// In place of a folder: Chats itself, or a linked app's tab with this before its name. To a helper that knows neither
+/// it is a folder that is gone, so there the folder is at the top.
+pub(super) const CHATS: &str = "chats";
+pub(super) const APP: &str = "app-";
+fn is_tab(place: &str) -> bool {
+    place == CHATS || place.starts_with(APP)
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Place {
@@ -30,9 +37,16 @@ pub(super) fn any(conn: &Connection) -> Result<bool> {
     Ok(!places(conn)?.is_empty())
 }
 
+struct Tree {
+    parents: HashMap<String, String>,
+    /// Of the folders that are in no other one, where the person put them.
+    tabs: HashMap<String, String>,
+    over: HashSet<String>,
+}
+
 /// The parent of each folder, and the moves that do not count. Moves made on two devices apart can close a loop: the one
 /// made first stands, and the folder of the last one goes to the top. So nothing changes that nobody moved. A folder that is gone lets what was in it up one level.
-fn tree(places: &Places, folders: &[Folder]) -> (HashMap<String, String>, HashSet<String>) {
+fn tree(places: &Places, folders: &[Folder]) -> Tree {
     let mut moves: Vec<(&String, &Place)> = places.iter().collect();
     moves.sort_by(|a, b| a.1.at.cmp(&b.1.at).then(a.0.cmp(b.0)));
     let mut up: HashMap<&str, &str> = HashMap::new();
@@ -50,23 +64,27 @@ fn tree(places: &Places, folders: &[Folder]) -> (HashMap<String, String>, HashSe
         }
     }
     let here: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
-    let mut parents = HashMap::new();
+    let (mut parents, mut tabs) = (HashMap::new(), HashMap::new());
     for id in &here {
         let mut at = up.get(id).copied();
-        while at.is_some_and(|folder| !here.contains(folder)) {
+        while at.is_some_and(|folder| !here.contains(folder) && !is_tab(folder)) {
             at = at.and_then(|folder| up.get(folder).copied());
         }
         if let Some(parent) = at {
-            parents.insert((*id).to_owned(), parent.to_owned());
+            let of = if is_tab(parent) { &mut tabs } else { &mut parents };
+            of.insert((*id).to_owned(), parent.to_owned());
         }
     }
-    (parents, over)
+    Tree { parents, tabs, over }
 }
 
 /// Where the records say the folders are.
 pub(super) fn read(conn: &Connection, folders: &mut Vec<Folder>) -> Result<()> {
-    let (mut parents, _) = tree(&places(conn)?, folders);
-    folders.iter_mut().for_each(|f| f.parent_id = parents.remove(&f.id));
+    let mut tree = tree(&places(conn)?, folders);
+    for folder in folders.iter_mut() {
+        folder.parent_id = tree.parents.remove(&folder.id);
+        folder.tab = tree.tabs.remove(&folder.id);
+    }
     in_order(folders);
     Ok(())
 }
@@ -77,8 +95,10 @@ pub(super) fn record(conn: &Connection, folders: &[Folder]) -> Result<bool> {
     let mut news = false;
     // Once is enough: what is written is the tree as it is, which has no loop.
     for _ in 0..=folders.len() {
-        let (parents, over) = tree(&places, folders);
-        let wrong = |f: &&Folder| parents.get(&f.id) != f.parent_id.as_ref() || over.contains(&f.id);
+        let Tree { parents, tabs, over } = tree(&places, folders);
+        let wrong = |f: &&Folder| {
+            parents.get(&f.id) != f.parent_id.as_ref() || tabs.get(&f.id) != f.tab.as_ref() || over.contains(&f.id)
+        };
         let wrong: Vec<&Folder> = folders.iter().filter(wrong).collect();
         if wrong.is_empty() {
             break;
@@ -88,7 +108,7 @@ pub(super) fn record(conn: &Connection, folders: &[Folder]) -> Result<bool> {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let at = places.values().map(|p| p.at.saturating_add(1)).fold(now, i64::max);
         for folder in wrong {
-            let place = Place { parent: folder.parent_id.clone(), at };
+            let place = Place { parent: folder.parent_id.clone().or_else(|| folder.tab.clone()), at };
             news |= write(conn, &folder.id, &place)?;
             places.insert(folder.id.clone(), place);
         }
@@ -129,6 +149,9 @@ pub(super) fn in_order(folders: &mut Vec<Folder>) {
         if steps > folders.len() || lost {
             folders[i].parent_id = None;
         }
+        if folders[i].parent_id.is_some() {
+            folders[i].tab = None;
+        }
     }
     let mut inside: HashMap<Option<String>, Vec<Folder>> = HashMap::new();
     for folder in folders.drain(..).rev() {
@@ -141,7 +164,8 @@ pub(super) fn in_order(folders: &mut Vec<Folder>) {
     }
 }
 
-/// Folder `id` goes to position `index` among those in `parent`, with what is in it.
+/// Folder `id` goes to position `index` among those in `parent`, with what is in it. One that is at the top and stays
+/// there keeps its tab.
 pub(super) fn place(folders: &mut Vec<Folder>, id: &str, parent: Option<&str>, index: Option<usize>) -> Result<()> {
     let missing = |field: &'static str| IntentError::field("not_found", field);
     let from = folders.iter().position(|f| f.id == id).ok_or_else(|| missing("folder_id"))?;
@@ -159,6 +183,21 @@ pub(super) fn place(folders: &mut Vec<Folder>, id: &str, parent: Option<&str>, i
     let to = index.and_then(|index| siblings.nth(index)).unwrap_or(folders.len());
     folders.insert(to, folder);
     in_order(folders);
+    Ok(())
+}
+
+/// The same, and into a tab if one is named.
+pub(super) fn put(
+    folders: &mut Vec<Folder>,
+    id: &str,
+    parent: Option<&str>,
+    index: Option<usize>,
+    tab: &Option<String>,
+) -> Result<()> {
+    place(folders, id, parent, index)?;
+    if let Some(folder) = folders.iter_mut().find(|f| f.id == id && tab.is_some()) {
+        folder.tab = tab.clone();
+    }
     Ok(())
 }
 
@@ -186,7 +225,7 @@ pub(super) fn take_out(folders: &mut Vec<Folder>, id: &str) {
     folders
         .iter_mut()
         .filter(|f| f.parent_id.as_deref() == Some(id))
-        .for_each(|f| f.parent_id = gone.parent_id.clone());
+        .for_each(|f| (f.parent_id, f.tab) = (gone.parent_id.clone(), gone.tab.clone()));
     in_order(folders);
 }
 
@@ -215,6 +254,7 @@ pub(super) struct Deleted {
     #[serde(default)]
     pub(super) picture: Option<String>,
 }
+/// At least; all of one step's, however many it deletes.
 const REMEMBERED: usize = 8;
 
 impl Book {
@@ -227,9 +267,12 @@ impl Book {
         let picture = carry::picture(conn, id)?;
         self.deleted.retain(|d| d.folder.id != id);
         self.deleted.push(Deleted { folder, index, inside, waiting, picture });
-        let many = self.deleted.len().saturating_sub(REMEMBERED);
-        self.deleted.drain(..many);
         Ok(())
+    }
+    /// After a step that deleted `now` folders.
+    pub(super) fn forget_old(&mut self, now: usize) {
+        let many = self.deleted.len().saturating_sub(REMEMBERED.max(now));
+        self.deleted.drain(..many);
     }
     pub(super) fn restore(&mut self, conn: &Connection, id: &str) -> Result<()> {
         let missing = || IntentError::field("not_found", "folder_id");
@@ -252,7 +295,8 @@ impl Book {
             place(folders, id, parent, Some(index))?;
             for child in &inside {
                 // Not one that has been moved since.
-                if folders.iter().any(|f| f.id == *child && f.parent_id.as_deref() == parent) {
+                let stayed = |f: &Folder| f.id == *child && f.parent_id.as_deref() == parent && f.tab == folder.tab;
+                if folders.iter().any(stayed) {
                     place(folders, child, Some(id), None)?;
                 }
             }

@@ -33,6 +33,7 @@ RELAY_WAIT = 12            # a helper that has just started finds its relay in t
 STRANGERS_MAX = 10         # requests answered in an hour while no code is shown
 BATCH = 64
 BYTES = 262144             # in one step to a device
+LOOK = 0.1                 # seconds between two looks at whether the helper wrote something
 MARK = "\nSZP2 "
 FAILURES = (sink.SinkError, OSError, sqlite3.Error, ValueError, zlib.error, bridge.InvalidTag)
 
@@ -51,7 +52,9 @@ class Hub:
         self.handled = set()   # pair messages, by their own ID: positions are used again after a deletion
         self.deaf = False      # the helper may ignore a second request from someone it heard
         self.given_out = {}    # files with the helper, and when we last asked about them
-        self.restarted = self.looked = self.asked = self.polled = self.swept = -1e9
+        self.restarted = self.looked = self.asked = self.polled = self.swept = self.reminded = -1e9
+        self.written = None    # the version of the helper's database when we last looked
+        self.news = False      # it wrote since the last turn: a device may have asked for something
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     # From other threads: the four calls
@@ -98,8 +101,9 @@ class Hub:
         while not self.stopping.is_set():
             try:
                 with sink.FriendsIpc(self.helper, self.folder.sender, sink.helper_mode(self.helper)) as self.ipc:
+                    self.store.helper_knows(self.ipc.capabilities)
                     self.ipc.call('set_name', name=self.about['name'][:40])
-                    self.db, self.given_out = None, {}
+                    self.db, self.given_out, self.noted, self.typed = None, {}, {}, {}
                     while not self.stopping.is_set():
                         try:
                             self.begin()
@@ -123,6 +127,20 @@ class Hub:
             path = quote(str(self.ipc.state / 'friends.sqlite'))
             self.db = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=5)
         return self.db.execute(sql, args).fetchall()
+
+    def wrote(self):
+        """Whether the helper wrote to its database since the last look. Costs next to nothing."""
+        version = self.read('PRAGMA data_version')[0][0]
+        before, self.written = self.written, version
+        return version != before
+
+    def rest(self, seconds):
+        """Until there is something to do: from the source, or from a device."""
+        end = time.monotonic() + seconds
+        while not self.ready.wait(max(0, min(LOOK, end - time.monotonic()))) and time.monotonic() < end:
+            if self.wrote():
+                self.news = True
+                return
 
     def begin(self):
         if self.mark is None:
@@ -152,6 +170,7 @@ class Hub:
                     if time.monotonic() >= self.blocked.get(device['id'], 0):
                         busy |= self.deliver(device)
                         self.replies(device)
+                        self.note(device)
                 except sink.Rejected as problem:
                     # Only this device waits.
                     print(f"{device['name'] or 'A device'}: {problem}", file=sys.stderr, flush=True)
@@ -159,9 +178,14 @@ class Hub:
             self.asked = time.monotonic() if self.asking() else self.asked
             self.results()
             self.files()
+            self.news = False
             self.store.publish_echoes()
+            self.store.end()
+            if time.monotonic() - self.reminded > 15:
+                self.reminded = time.monotonic()
+                self.store.remind()
         if not busy:
-            self.ready.wait(0.4 if self.waiting or self.leaving or self.live() else 1)
+            self.rest(0.4 if self.waiting or self.leaving or self.live() else 1)
 
     def deliver(self, device):
         found = self.store.next(device['id'], BATCH)
@@ -176,18 +200,34 @@ class Hub:
                 batch, size = [], 0
         return bool(found)
 
+    def note(self, device):
+        """Whether messages come in, to a device that is connected now. Nobody keeps it."""
+        link = self.store.link_now()
+        if link and 'chat.notes' in self.ipc.capabilities and self.noted.get(device['id']) != link:
+            self.ipc.call('plugin_note', peer_id=device['conversation'], source=self.store.source, link=link)
+            self.noted[device['id']] = link
+        for said, about in list(self.store.typed) if self.store.types else ():
+            if said > self.typed.get(device['id'], 0):
+                self.typed[device['id']] = said
+                if time.monotonic() - said < 10:
+                    self.ipc.call('plugin_note', peer_id=device['conversation'], source=self.store.source, typing=about)
+
     def asking(self):
         # Every second while the source waits for replies, or a device may want a picture.
         near = time.monotonic() - self.polled < 20 or any(d['level'] > 1 for d in self.store.devices())
-        return time.monotonic() - self.asked >= (1 if near else 15)
+        return self.news or time.monotonic() - self.asked >= (1 if near else 15)
 
     def replies(self, device):
         if not self.asking():
             return
         found = self.ipc.call('plugin_requests', peer_id=device['conversation'], source=self.store.source)
-        level = found.get('level', 1)
+        level, can = found.get('level', 1), found.get('can', [])
+        if type(can) is list and set(can) != device['can']:
+            self.store.learned(device['id'], can)
         if type(level) is int and level != device['level']:
             self.store.understands(device['id'], level)
+        if self.store.types:
+            self.store.writes_here(device['id'], found.get('typing', []))
         for item in found.get('replies', []):
             try:
                 self.store.asked(item, device['id'])
@@ -214,6 +254,7 @@ class Hub:
 
     def files(self):
         """Gives the helper the files that devices asked for, and removes each once it is there."""
+        news = self.news
         if time.monotonic() - self.swept > 600:
             self.swept = time.monotonic()
             self.store.sweep()
@@ -228,7 +269,7 @@ class Hub:
                         self.ipc.call('plugin_media_send', source=self.store.source, media_id=item['media_id'],
                                       part=item['part'], path=str(path), **about)
                         self.given_out[item['reply_id']] = 0
-                    if time.monotonic() - self.given_out[item['reply_id']] < 1:
+                    if not news and time.monotonic() - self.given_out[item['reply_id']] < 1:
                         continue
                     self.given_out[item['reply_id']] = time.monotonic()
                     state = self.ipc.call('plugin_media_state', **about).get('state')

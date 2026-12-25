@@ -1,3 +1,4 @@
+#include "ChatFind.h"
 #include "ChatWindowState.h"
 #include "ChatTranslator.h"
 
@@ -53,12 +54,16 @@ void ChatWindow::State::buildTranslateBar(QVBoxLayout *chat) {
 		const auto menu = new QMenu(w);
 		menu->setObjectName(u"translateBarMenu"_q);
 		menu->setAttribute(Qt::WA_DeleteOnClose);
-		const auto others = menu->addMenu(tr("Translate to another language"));
-		for (const auto value : translation.state[u"languages"].toArray()) {
-			const auto code = value.toString();
-			if (code == readingLanguage()) continue;
-			others->addAction(fullLanguage(code), this, [=, this] { changeTranslation({ { u"to"_q, code } }); });
-		}
+		menu->addAction(tr("Translate to another language…"), this, [=, this] {
+			auto choices = QList<Choice>();
+			for (const auto value : translation.state[u"languages"].toArray()) {
+				const auto code = value.toString();
+				if (code != readingLanguage()) choices.append({ code, fullLanguage(code) });
+			}
+			if (choices.isEmpty()) return;
+			pickFrom(w, more->mapToGlobal(QPoint(more->width() - st::sideMin, more->height())), st::sideMin, choices,
+				[this](QString code) { changeTranslation({ { u"to"_q, code } }); });
+		})->setObjectName(u"translateOther"_q);
 		menu->addAction(tr("Never translate %1").arg(spokenLanguage(language)), this, [=, this] {
 			auto never = translation.state[u"never"].toArray();
 			never.append(language);

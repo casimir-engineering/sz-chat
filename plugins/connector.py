@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from urllib.parse import quote as percent, urlsplit
 
 import bridge
@@ -28,7 +29,9 @@ import pictures
 from bridge import check
 from source_api import AppSource
 
-FEATURES = bridge.FEATURES
+# The last three are no features of a chat: look here whether needs_you() and link() exist, and whether a text may have
+# bridge.LONGEST characters instead of 3,000.
+FEATURES = bridge.FEATURES + ('needs_you', 'link', 'long_text')
 ENCODED = 'b64.'
 
 
@@ -56,6 +59,15 @@ def _bytes(picture):
 def _short(text, most):
     """One line of at most `most` characters, or None."""
     text = ' '.join(''.join(c if c.isprintable() else ' ' for c in text or '').split())
+    return (text if len(text) <= most else text[:most - 1].rstrip() + '…') or None
+
+
+def _plain(text, most):
+    """One line of at most `most` characters without what steers how text is drawn, or None."""
+    steering = '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'
+    text = ''.join(' ' if unicodedata.category(c) in ('Cc', 'Zl', 'Zp') else c for c in text or ''
+                   if c not in steering and unicodedata.category(c) != 'Cs')
+    text = ' '.join(text.split())
     return (text if len(text) <= most else text[:most - 1].rstrip() + '…') or None
 
 
@@ -104,6 +116,8 @@ class Media:
     height: int | None = None
     duration_ms: int | None = None
     sticker: bool = False           # kind photo: a sticker or an animated picture, shown small; GIF and animated WebP play
+    too_big: bool = False           # you will never have it: SZ Chat says so and offers no download
+    on_tap: bool = False            # getting the original does something over there, it is played for instance: only when a person asks
 
     @classmethod
     def of(cls, path, kind=None, *, name=None, ref=None, duration_ms=None, sticker=False):
@@ -116,6 +130,16 @@ class Media:
 
 
 @dataclass(frozen=True)
+class Coming:
+    """In place of `media`: a picture that you don't have yet. Publish the message again with update=True and the media
+    once you do, or with failed=True when you give up. SZ Chat stops waiting by itself after a while."""
+    kind: str                       # photo, video or sticker
+    width: int | None = None
+    height: int | None = None
+    failed: bool = False
+
+
+@dataclass(frozen=True)
 class Member:
     id: str
     name: str
@@ -124,21 +148,22 @@ class Member:
     username: str | None = None     # as the person could show it, up to 64 characters
     phone: str | None = None        # as one could dial it, up to 32
     chat: str | None = None         # thread_id of the chat of two with them
+    start: bool = False             # only for contacts(): no chat yet, and you can open one
 
 
 @dataclass(frozen=True)
 class Action:
     """What the person did in SZ Chat. The IDs are yours, as you published them."""
-    kind: str                       # message, react, recall, edit, read, fetch, resolve, accept or decline
+    kind: str                       # message, react, recall, edit, read, fetch, resolve, load, accept, decline, start or typing
     thread_id: str
-    message_id: str | None          # the message it is about: quoted, reacted to, recalled, edited, read up to, fetched
+    message_id: str | None          # the message it is about: quoted, reacted to, recalled, edited, read up to, fetched. start: the contact
     reply_id: str                   # unique, the same when it comes again: use it as idempotency key
     text: str = field(repr=False)
     again: bool = False             # you got it before, and did not finish it: see whether it went out already
     media: Media | None = None      # message: a file to get with save(). fetch: what you published, with your `ref`
     mentions: tuple = ()            # member IDs
     emoji: str | None = None
-    on: bool = True                 # react: False takes it back
+    on: bool = True                 # react: False takes it back. typing: they write there now (text is 'text' or 'voice'), or have stopped
     part: str = 'original'          # fetch: original or preview
     event_id: str = ''              # what publish() returned for that message
     timestamp_ms: int = 0
@@ -165,12 +190,19 @@ class Connector(AppSource):
 
     def _frame(self, **fields):
         frame = {k: v for k, v in dict(fields, source=self._source).items() if v is not None and v is not False}
+        if fields.get('coming') is False:
+            frame['coming'] = None
+        if fields.get('notice') is False and 'update' in frame:
+            frame['notice'] = False
+        check(frame.get('thread_id') != bridge.CONTACTS)
         frame.setdefault('timestamp_ms', bridge.now())
-        bridge.validate(frame, self._source)
+        bridge.validate(frame, self._source, longest=bridge.LONGEST)
         try:
             bridge.post(self._port, self._key, frame)
-        except ValueError:  # a bridge from before `person`, `sticker`, `card` and `scheme`, still running
-            older = {k: v for k, v in frame.items() if k not in ('person', 'card', 'scheme')}
+        except ValueError:  # a bridge from before these, still running
+            older = {k: v for k, v in frame.items() if k not in ('person', 'card', 'scheme', 'removed', 'coming', 'reaction_choices', 'for_older', 'partial', 'forget', 'expires_s')}
+            if {'load', 'contact', 'typing'} & set(frame.get('features', ())):
+                older['features'] = [feature for feature in frame['features'] if feature not in ('load', 'contact', 'typing')]
             if 'sticker' in frame.get('media', {}):
                 older['media'] = {k: v for k, v in frame['media'].items() if k != 'sticker'}
             if older == frame:
@@ -178,12 +210,22 @@ class Connector(AppSource):
             bridge.post(self._port, self._key, older)
 
     def publish(self, thread_id, message_id, *, thread, sender, text='', sender_id=None, media=None, card=None, older=None, quote=None,
-                mentions=(), mentions_me=False, notice=False, from_me=False, group=False, can_reply=False,
-                history=False, update=False, edited=False, reply_id=None, message_timestamp_ms=None):
+                mentions=(), mentions_me=False, notice=None, from_me=False, group=False, can_reply=False,
+                history=False, update=False, edited=False, reply_id=None, message_timestamp_ms=None, coming=None, for_older=False, partial=False,
+                expires=None, expires_at_ms=None, forget=False):
         """older: with a card and no text, what apps that know no cards show in place of its title ("🧧 Red packet").
-        media with a card: a photo that is the card's picture, if you have more than Card.picture."""
-        check(type(message_id) is str and message_id and (text or media or card))
-        described = media and self._media(thread_id, message_id, media)
+        media with a card: a photo that is the card's picture, if you have more than Card.picture.
+        notice: about the chat, not by a person. False with an update: it was one by mistake, and is a message of `sender`.
+        partial: text is only the beginning. Publish the message again with update=True and the whole text once you have it.
+        for_older: only for devices that know nothing of needs_you().
+        expires: it disappears so many seconds after it was read. expires_at_ms: when, once that is known; the earliest counts.
+        See can_expire() first. forget: the words stay in no profile on this computer once a device has them.
+        coming: a Coming, while the picture is still on its way; text is then only what the person wrote with it. False with an update: none will come, only the text."""
+        check(type(message_id) is str and message_id and (text or media or card or coming))
+        check(type(for_older) is bool and type(partial) is bool and not (partial and not text))
+        check(type(forget) is bool and (expires is not None or expires_at_ms is None))
+        check(not coming or not (media or card))
+        described, worded = media and self._media(thread_id, message_id, media), False
         about = card and self._card(card)
         if card:
             # An address that a card can't have is in the words, for all apps.
@@ -202,17 +244,26 @@ class Connector(AppSource):
         elif media and not text:
             text = media.name if media.kind == 'file' else 'Sticker' if media.sticker else bridge.MEDIA[media.kind]
             described['caption'] = False
+        elif coming and not text:
+            text, worded = 'Sticker' if coming.kind == 'sticker' else bridge.MEDIA[coming.kind], True
         if quote is not None:
             quote = {'event_id': self.event_id(thread_id, quote)} if type(quote) is str else dict(quote)
-        for flag in (mentions_me, notice, from_me, group, can_reply, history, update, edited):
+        for flag in (mentions_me, notice or False, from_me, group, can_reply, history, update, edited):
             check(type(flag) is bool)
         self._frame(
             app_name=self._name, thread_id=thread_id, event_id=self.event_id(thread_id, message_id), origin=message_id,
             thread=thread, sender=sender, text=text, sender_id=sender_id and _wire(sender_id), media=described, card=about, quote=quote,
             mentions=[{'id': _wire(i)} for i in mentions] or None, mentions_me=mentions_me, notice=notice, from_me=from_me,
             group=group, can_reply=can_reply, history=history, update=update or edited, edited=edited, reply_id=reply_id,
-            rev=self._tick() if update or edited else None, message_timestamp_ms=message_timestamp_ms)
+            rev=self._tick() if update or edited else None, message_timestamp_ms=message_timestamp_ms, for_older=for_older, partial=partial, forget=forget,
+            expires=None if expires is None else {'after_s': expires, **({'at_ms': expires_at_ms} if expires_at_ms else {})},
+            **({} if coming is None else {'coming': coming and dict(self._coming(coming), **({'caption': False} if worded else {}))}))
         return self.event_id(thread_id, message_id)
+
+    @staticmethod
+    def _coming(coming):
+        found = dict(kind=coming.kind, state='failed' if coming.failed else None, width=coming.width, height=coming.height)
+        return {k: v for k, v in found.items() if v}
 
     def _media(self, thread_id, message_id, media):
         described = dict(id=hashlib.sha256(bridge.encode([self._source, thread_id, message_id, media.ref, media.size])).hexdigest()[:32],
@@ -222,6 +273,10 @@ class Connector(AppSource):
             described['preview'] = base64.b64encode(media.preview).decode()
         if media.sticker:
             described['sticker'] = True
+        if media.too_big:
+            described['too_big'] = True
+        if media.on_tap:  # earlier apps get photos and voice messages by themselves, up to 10 MB
+            described.update(on_tap=True, size=max(media.size, 10_000_001))
         return described
 
     def _card(self, card):
@@ -252,11 +307,65 @@ class Connector(AppSource):
         except OSError:
             return None
 
+    def needs_you(self, id, *, title, text, text_desktop=None, open=None, chat=None):
+        """The app can't go on without the person: signed out over there, or something to confirm. They get a notification and
+        find it at the top of their chats until needs_you_done(id). A new request has a new id and replaces the last one; the
+        same id again changes the words. Reminders come by themselves.
+        text_desktop: the words on a computer, where no app can be opened. open: the scheme of the app on their phone and
+        nothing more ("example://"). chat: instead of open, a chat of yours that has more; its messages
+        make no notification of their own meanwhile, so say this first and publish them after it. Neither: only the words count.
+        Each tap gives you one `needs_you_tap` with the id in a.message_id: ask over there again if the last request has run out.
+        False: the bridge that runs now doesn't know this yet."""
+        return self._need(event_id=id, title=title, text=text, text_desktop=text_desktop, open=open, thread_id=chat)
+
+    def needs_you_done(self, id):
+        """It is done, or no longer wanted: it goes everywhere. Say it after a restart too if nothing is open."""
+        return self._need(event_id=id, done=True)
+
+    def link(self, state, since=None, checked=None):
+        """Whether messages come in from the app: `ok`, `starting` (also while it tries again) or `down`. Say it at every
+        change, and with `ok` about once a minute: after five minutes without a word it counts as down. since: with `down`, when the last look worked. checked: with `ok`, when
+        you last really looked over there; leave it out if you didn't. Both in ms. Waiting for the person is needs_you().
+        False: the bridge that runs now doesn't know this yet."""
+        try:
+            self._frame(kind='link', event_id='link', state=state, since_ms=since, checked_ms=checked)
+        except ValueError:
+            frame = dict(kind='link', source=self._source, event_id='link', timestamp_ms=bridge.now(), state=state, since_ms=since, checked_ms=checked)
+            bridge.validate({k: v for k, v in frame.items() if v is not None}, self._source)  # raises if it is you
+            return False
+        return True
+
+    def typing(self, thread_id, what='text', name=None):
+        """Somebody writes in this chat now: `text`, `voice` while they record, `none` when they stop. Say it again every few
+        seconds while it goes on; after twelve without a word it is over, and also once their message is there. name: who, in
+        a group. False: the bridge that runs now doesn't know this yet."""
+        try:
+            self._frame(kind='typing', event_id='typing', thread_id=thread_id, what=what, name=name)
+        except ValueError:
+            frame = dict(kind='typing', source=self._source, event_id='typing', thread_id=thread_id, what=what, timestamp_ms=bridge.now(), **({'name': name} if name else {}))
+            bridge.validate(frame, self._source)  # raises if it is you
+            return False
+        return True
+
+    def _need(self, **fields):
+        try:
+            self._frame(kind='needs_you', app_name=self._name, rev=self._tick(), **fields)
+        except ValueError:
+            frame = {k: v for k, v in dict(fields, kind='needs_you', app_name=self._name, rev=1, source=self._source, timestamp_ms=bridge.now()).items() if v is not None}
+            bridge.validate(frame, self._source)  # raises if it is you
+            return False
+        return True
+
     def recall(self, thread_id, message_id, history=False):
         """Someone took this message back. history: long ago, found during an import."""
         check(type(history) is bool)
         self._frame(kind='recall', thread_id=thread_id, event_id=self.event_id(thread_id, message_id), rev=self._tick(),
                     history=history)
+
+    def remove(self, thread_id, message_id):
+        """This message was your mistake, stored twice for instance: it goes without a trace and without a notification.
+        Not for what a person took back, that is recall(). Apps from before this show it as taken back."""
+        self._frame(kind='recall', thread_id=thread_id, event_id=self.event_id(thread_id, message_id), rev=self._tick(), removed=True)
 
     def reactions(self, thread_id, message_id, reactions):
         """All reactions to a message now: {'👍': ['ada', 'bo']} with member IDs, or a number where nobody knows whose."""
@@ -266,28 +375,58 @@ class Connector(AppSource):
                     rev=self._tick(), reactions=listed)
 
     def thread(self, thread_id, *, title, group=False, can_reply=False, features=(), picture=None, member_count=None,
-               username=None, phone=None):
+               username=None, phone=None, details=(), reaction_choices=None, expires=None):
         """A chat, or what changed about it. features: what the person can do there besides text, of FEATURES.
-        username, phone: of the other person in a chat of two."""
+        username, phone: of the other person in a chat of two. details: what else your app shows about them, in its order,
+        up to 12 pairs [('Region', 'Lisbon')]. All three count anew with every call.
+        reaction_choices: the emoji one may react with, up to 100, or 'any'. None: the usual six.
+        expires: what is written in it disappears so many seconds after it was read; None or 0: it stays."""
         eid = hashlib.sha256(bridge.encode([self._source, thread_id])).hexdigest()
         check(type(group) is bool and type(can_reply) is bool)
+        lines = [dict(label=_plain(label, 40), value=_plain(value, 500)) for label, value in details]
+        lines = [about for about in lines if about['label'] and about['value']]
         self._frame(kind='thread', app_name=self._name, thread_id=thread_id, event_id=eid, thread=title, group=group,
                     can_reply=can_reply, features=sorted(features) or None, picture=self._picture(picture),
                     member_count=member_count, timestamp_ms=self._tick(),
-                    person={k: v for k, v in (('username', username), ('phone', phone)) if v} or None)
+                    person={k: v for k, v in (('username', username), ('phone', phone), ('details', lines)) if v} or None,
+                    reaction_choices=reaction_choices if reaction_choices in (None, 'any') else list(reaction_choices), expires_s=expires or None)
         return eid
+
+    def read(self, thread_id, message_id):
+        """The person read this chat in the app itself, up to this message: then it is read here too."""
+        self._frame(kind='read', thread_id=thread_id, event_id=self.event_id(thread_id, message_id), rev=self._tick())
+
+    def can_expire(self):
+        """Whether every connected device takes away a message at its end. Until then publish in its place that there is one,
+        without its words: a device that can't gets nothing of a message with `expires`."""
+        try:
+            answer = self._call('/v1/devices', bridge.seal(self._key, dict(source=self._source, timestamp_ms=bridge.now())))
+        except ValueError:  # a bridge from before this, still running
+            return False
+        return 'expires' in (answer or {}).get('can', ())
 
     def members(self, thread_id, members, *, complete=True, left=()):
         """Who is in a chat. Whoever is missing from a complete list has left; with complete=False only `left` have."""
+        check(thread_id != bridge.CONTACTS)
+        self._people(thread_id, members, complete, left)
+
+    def contacts(self, members, *, complete=True, left=()):
+        """The app's whole contact list, up to 5,000, also those you have no chat with. Give it as often as you like: only what
+        is new travels. An ID stays the same while they are a contact, and is that of a member of a group only if you are sure.
+        With Member(start=True) you get `start` when somebody wants to write to them: publish a thread() without messages,
+        give the contact again with `chat`, then finish. Tell nobody before the first message."""
+        self._people(bridge.CONTACTS, members, complete, left)
+
+    def _people(self, thread_id, members, complete, left):
         listed = [{k: v for k, v in dict(id=_wire(m.id), name=m.name, picture=self._picture(m.picture), me=m.me,
-                                               username=m.username, phone=m.phone, chat=m.chat).items() if v}
+                                               username=m.username, phone=m.phone, chat=m.chat, start=m.start).items() if v}
                   for m in members]
-        bridge.people(listed, 5000, optional=bridge.MEMBER)
+        bridge.people(listed, 5000, optional=bridge.CONTACT if thread_id == bridge.CONTACTS else bridge.MEMBER)
         fields = dict(thread_id=thread_id, complete=complete, left=[_wire(i) for i in left])
         try:
             self._binary('/v1/members', dict(fields, members=listed))
-        except ValueError:  # a bridge from before `username`, `phone` and `chat`, still running
-            older = [{k: v for k, v in m.items() if k not in ('username', 'phone', 'chat')} for m in listed]
+        except ValueError:  # a bridge from before these fields, still running
+            older = [{k: v for k, v in m.items() if k not in ('username', 'phone', 'chat', 'start')} for m in listed]
             if older == listed:
                 raise
             self._binary('/v1/members', dict(fields, members=older))
@@ -311,7 +450,7 @@ class Connector(AppSource):
                 with tempfile.NamedTemporaryFile() as file:
                     file.write(data)
                     file.flush()
-                    data = pictures.small(file.name, bridge.PICTURE_MAX, 256)[0]
+                    data = pictures.small(file.name, bridge.PICTURE_MAX, 640)[0]
         except OSError:  # not the bridge: the same call would fail for ever
             return None
         if not data:
@@ -377,11 +516,13 @@ class Connector(AppSource):
         media, kind = data.get('media'), data.get('action', 'message')
         if media:
             media = Media(**{'ref': '', **{k: v for k, v in media.items() if k in Media.__dataclass_fields__}})
-        about = _own(data['event_id']) if kind in ('accept', 'decline') else data.get('message_id')
+        about = data['event_id'] if kind == 'needs_you_tap' else _own(data['event_id']) if kind in ('accept', 'decline', 'start') else data.get('message_id')
         action = Action(kind, data['thread_id'], about, data['reply_id'], data['text'], data.get('again', False), media,
                         tuple(_own(m['id']) for m in data.get('mentions', [])), data.get('emoji'), data.get('on', True),
                         data.get('part', 'original'), data.get('quote', {}).get('event_id', '') if kind == 'message' else data['event_id'],
                         data['timestamp_ms'])
+        if kind == 'typing':
+            return action  # nothing to finish
         with self._guard:
             self._held[action.reply_id] = action
         return action
@@ -391,6 +532,8 @@ class Connector(AppSource):
         message_id: the ID the app gave to the message, so that you can publish it like any other."""
         if not isinstance(action, Action):
             return super().finish(action, status)
+        if action.kind == 'typing':
+            return
         fields = dict(source=self._source, timestamp_ms=bridge.now(), reply_id=action.reply_id, status=status)
         if message_id:
             fields['message'] = dict(thread_id=action.thread_id, event_id=self.event_id(action.thread_id, message_id), origin=message_id)
@@ -398,8 +541,16 @@ class Connector(AppSource):
         self._release(action)
 
     def later(self, action):
-        """Not now: the same action comes again within 90 seconds."""
+        """Not now, and nothing of it was done: the same action comes again within 90 seconds, for up to 24 hours. Until then
+        it waits with a clock, and what the person wrote after it in that chat waits behind it. While you are signed out over
+        there this is the answer to every message."""
         self._release(action)
+        if action.kind == 'typing':
+            return
+        try:
+            self._call('/v1/results', bridge.seal(self._key, dict(source=self._source, timestamp_ms=bridge.now(), reply_id=action.reply_id, status='later')))
+        except (ValueError, OSError):  # a bridge from before this: it comes again too, marked `again`
+            pass
 
     def _release(self, action):
         with self._guard:
@@ -447,13 +598,13 @@ class Connector(AppSource):
 
     def serve(self, handle, workers=16):
         """Calls handle(action) for everything the person does, chats side by side, for ever. If handle() returns without
-        finish(), give() or later(), the action is finished as sent, a `fetch` or `resolve` as gone. If it fails with
+        finish(), give() or later(), the action is finished as sent, a `fetch`, `resolve` or `load` as gone. If it fails with
         an error, as failed."""
         free = threading.Semaphore(workers)
 
         def work(action):
             try:
-                status = 'gone' if action.kind in ('fetch', 'resolve') else 'sent'
+                status = 'gone' if action.kind in ('fetch', 'resolve', 'load') else 'sent'
                 try:
                     handle(action)
                 except Exception as problem:  # its kind, never its words: they may hold a message

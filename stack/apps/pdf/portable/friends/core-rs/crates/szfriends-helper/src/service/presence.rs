@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use szfriends_core::intents::IntentError;
-use szfriends_core::presentation::{PresenceFacts, SnapshotBuilder, PRESENCE};
+use szfriends_core::presentation::{PresenceFacts, SnapshotBuilder, PRESENCE, SEEN};
 use szfriends_core::session::monotonic_now;
 use szfriends_core::store::presence::{self, Told};
 use szfriends_core::store::sync_log::{set_state, state};
 use szfriends_core::store::{unix_now, Person, Relation};
-use szfriends_core::wire::presence::{bit, Presence};
+use szfriends_core::wire::presence::{bit, from_span, span, Presence};
 use szfriends_core::wire::{status::shows, tag, Frame, RouteMethod};
 
 use super::intents::Answer;
@@ -58,7 +58,7 @@ pub(crate) struct PresenceArea {
     heard: HashMap<[u8; 32], Heard>,
     last_here: i64,
     /// How far the person read each chat, worked out again once the store changed.
-    read_to: (u64, HashMap<String, i64>),
+    read: (u64, HashMap<String, (u64, u64)>),
     due: Option<Instant>,
     looked: Option<Instant>,
 }
@@ -67,6 +67,11 @@ impl State {
     /// This device's app asks the question and draws the rest.
     pub(super) fn shows_presence(&self) -> bool {
         self.clients.values().any(|c| c.audience.has(PRESENCE))
+    }
+
+    /// Before "read" is told: what was read until it was switched on is left out.
+    fn notice_sharing(&self) {
+        let _ = presence::notice_sharing(self.store.connection(), self.joined_at());
     }
 
     /// What the person shares; nothing before they answered.
@@ -87,8 +92,21 @@ impl State {
                         _ => return Err(IntentError::field("invalid_field", field)),
                     }
                 }
+                self.notice_sharing();
                 presence::share(conn, &said).map_err(|_| IntentError::new("internal"))?;
+                self.notice_sharing();
                 self.changed();
+            }
+            "seen" => {
+                let chat = req["conversation_id"].as_str().ok_or_else(|| IntentError::field("invalid_field", "conversation_id"))?;
+                let item = req["item_id"].as_str().ok_or_else(|| IntentError::field("invalid_field", "item_id"))?;
+                // Groups and linked chats have ways of their own.
+                if self.presence_friend(chat) {
+                    let news = presence::seen_item(self.store.connection(), chat, item).map_err(|_| IntentError::new("internal"))?;
+                    if news.ok_or_else(|| IntentError::field("not_found", "item_id"))? {
+                        self.changed();
+                    }
+                }
             }
             "set_typing" => {
                 let what = match req["what"].as_str() {
@@ -107,6 +125,23 @@ impl State {
             }
         }
         Ok(answer)
+    }
+
+    /// The person read a whole chat: they said so, or answered it.
+    pub(super) fn read_all(&self, conversation: &str) {
+        let _ = presence::seen_all(self.store.connection(), conversation);
+    }
+    /// `client` opened a chat: read, unless it will say what was on the screen.
+    pub(super) fn shown_by(&self, client: u64, conversation: &str) {
+        if self.clients.get(&client).is_some_and(|c| !c.audience.has(SEEN)) {
+            self.read_all(conversation);
+        }
+    }
+    /// Something arrived in a chat in front of the person: the same.
+    pub(super) fn shown_in_front(&self, conversation: &str) {
+        if self.notify_in_front_whole(conversation) {
+            self.read_all(conversation);
+        }
     }
 
     /// Also when a message went: then the person stopped.
@@ -144,7 +179,7 @@ impl State {
         let both = shares & presence::told(self.store.connection(), conversation).bits;
         let mut said = Presence { bits: shares, ..Default::default() };
         if both & bit::READ != 0 {
-            said.read_to = self.read_to(conversation) as u64;
+            (said.read_from, said.read_to) = self.read_span(conversation);
         }
         if both & bit::LAST_SEEN != 0 {
             said.bits |= if here { bit::ACTIVE } else { 0 };
@@ -156,17 +191,18 @@ impl State {
         said
     }
 
-    fn read_to(&mut self, conversation: &str) -> i64 {
+    fn read_span(&mut self, conversation: &str) -> (u64, u64) {
         let version = self.store.version();
-        if self.presence.read_to.0 != version {
-            self.presence.read_to = (version, HashMap::new());
+        if self.presence.read.0 != version {
+            self.presence.read = (version, HashMap::new());
         }
-        if let Some(at) = self.presence.read_to.1.get(conversation) {
-            return *at;
+        if let Some(read) = self.presence.read.1.get(conversation) {
+            return *read;
         }
-        let at = presence::read_to(self.store.connection(), conversation);
-        self.presence.read_to.1.insert(conversation.to_owned(), at);
-        at
+        let (from, to) = presence::read_span(self.store.connection(), conversation);
+        let read = (from.max(0) as u64, to.max(0) as u64);
+        self.presence.read.1.insert(conversation.to_owned(), read);
+        read
     }
 
     fn presence_friend(&self, conversation: &str) -> bool {
@@ -174,23 +210,29 @@ impl State {
         person.is_some_and(|p| p.relation == Relation::Friend && !p.key_change_pending)
     }
 
-    /// READ_TO on a message to a friend who shares it too.
+    /// READ_TO on a message to a friend who shares it too; READ_SPAN, which an older app skips, where some of it was
+    /// read before that was shared.
     pub(super) fn with_read(&mut self, conversation: &str, frame: Frame) -> Frame {
         let both = self.shares() & presence::told(self.store.connection(), conversation).bits;
         if both & bit::READ == 0 || !self.presence_friend(conversation) {
             return frame;
         }
-        let at = self.read_to(conversation) as u64;
-        frame.with(tag::READ_TO, at.to_be_bytes())
+        self.notice_sharing();
+        match self.read_span(conversation) {
+            (0, to) => frame.with(tag::READ_TO, to.to_be_bytes()),
+            (from, to) => frame.with(tag::READ_SPAN, span(from, to)),
+        }
     }
 
-    /// READ_TO of a friend's message.
+    /// READ_TO or READ_SPAN of a friend's message.
     pub(super) fn heard_read(&mut self, conversation: &str, frame: &Frame) {
-        let Some(at) = frame.integer(tag::READ_TO) else { return };
+        let read = frame.get(tag::READ_SPAN).and_then(from_span).or_else(|| Some((0, frame.integer(tag::READ_TO)?)));
+        let Some((from, to)) = read else { return };
+        let millis = |at: u64| i64::try_from(at).unwrap_or(0);
         let conn = self.store.connection();
         let held = presence::told(conn, conversation);
-        let news = Told { read_to: i64::try_from(at).unwrap_or(0), ..held };
-        if self.presence_friend(conversation) && presence::tell(conn, conversation, news).unwrap_or(false) {
+        let news = Told { read_from: millis(from), read_to: millis(to), ..held };
+        if self.presence_friend(conversation) && presence::tell_sent(conn, conversation, news).unwrap_or(false) {
             self.changed();
         }
     }
@@ -205,6 +247,7 @@ impl State {
         self.presence.looked = Some(now);
         self.presence.due = None;
         self.hear_presence(now);
+        self.notice_sharing();
         let here = self.here();
         self.note_here(here);
         self.presence.writes.retain(|_, (_, until)| *until > now);
@@ -241,7 +284,7 @@ impl State {
                 continue;
             }
             let session = self.sessions.map.get_mut(&id).expect("looked up above");
-            if session.channel.send_presence(said.encode(), monotonic_now()) {
+            if session.channel.send_presence(said.encode(), said.span(), monotonic_now()) {
                 self.flush_writes(id);
             }
             self.presence.sent.insert(id, (said, now));
@@ -295,10 +338,11 @@ impl State {
             }
             let told = Told {
                 bits: said.bits,
+                read_from: i64::try_from(said.read_from).unwrap_or(0),
                 read_to: i64::try_from(said.read_to).unwrap_or(0),
                 last_seen: i64::try_from(said.last_seen).unwrap_or(0),
             };
-            news |= presence::tell(self.store.connection(), &conversation, told).unwrap_or(false);
+            news |= presence::tell_live(self.store.connection(), &conversation, told, &device).unwrap_or(false);
             let heard = Heard { conversation, session: id, bits: said.bits, at: now };
             let before = self.presence.heard.insert(device, heard);
             news |= before.is_none_or(|b| b.bits != said.bits);
@@ -349,12 +393,9 @@ impl State {
         (facts != PresenceFacts::default()).then_some(facts)
     }
 
-    /// Up to when a friend read what the person wrote, as far as the person shares it too.
-    pub(super) fn friend_read_to(&self, conversation: &str) -> i64 {
-        if self.shares() & bit::READ == 0 {
-            return 0;
-        }
-        presence::told(self.store.connection(), conversation).read_to
+    /// Whether a friend read what the person wrote at `at`, as far as the person shares it too.
+    pub(super) fn friend_read(&self, conversation: &str, at: i64) -> bool {
+        self.shares() & bit::READ != 0 && presence::friend_read(self.store.connection(), conversation, at)
     }
 
     pub(super) fn privacy_views(&self, builder: &SnapshotBuilder, view: &mut Value, settings: bool, world: &super::views::World) {

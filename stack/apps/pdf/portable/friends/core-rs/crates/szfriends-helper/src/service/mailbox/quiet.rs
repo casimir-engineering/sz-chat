@@ -8,7 +8,7 @@
 use super::*;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
-use szfriends_core::store::{linked, sync_log};
+use szfriends_core::store::{calls, linked, sync_log};
 
 const MAX: usize = 512;
 
@@ -78,6 +78,11 @@ impl State {
                 // One that mentions the reader is under a key nobody mutes: it looks like any other to the host.
                 let kind = if self.store.group_entry_mentions(entry) { "mention" } else { "group" };
                 format!("{kind}\0{}", event[2].as_str()?)
+            }
+            // A call that never rang there is news as a message is.
+            OutboxKind::Change => {
+                calls::Unanswered::queued(entry).filter(|call| !call.rang)?;
+                String::new()
             }
             _ => return None,
         };

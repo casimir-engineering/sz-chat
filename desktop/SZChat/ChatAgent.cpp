@@ -88,6 +88,16 @@ QString Refs::chatOf(const QString &ref) const {
 	return _chats.at(at - 1);
 }
 
+QPair<QString, QString> Refs::messageOf(const QString &ref) const {
+	auto name = ref.trimmed();
+	name.remove(u'[');
+	name.remove(u']');
+	auto fine = name.startsWith(u'm');
+	const auto at = fine ? name.mid(1).toInt(&fine) : 0;
+	if (!fine || at < 1 || at > _messages.size()) throw Refusal{ u"There is no message %1. Use read_chat or search_messages."_q.arg(ref) };
+	return _messages.at(at - 1);
+}
+
 QString Refs::shown(const QString &text, const std::function<QString(const QString&)> &title) const {
 	static const auto known = QRegularExpression(u"\\[c([0-9]+)\\]|\\bc([0-9]+)\\b"_q);
 	auto result = QString();
@@ -103,7 +113,7 @@ QString Refs::shown(const QString &text, const std::function<QString(const QStri
 }
 
 QJsonObject Refs::save() const {
-	return { { u"chats"_q, QJsonArray::fromStringList(_chats) } };
+	return { { u"chats"_q, QJsonArray::fromStringList(_chats) }, { u"personal"_q, personal }, { u"foreign"_q, foreign } };
 }
 
 void Refs::load(const QJsonObject &data) {
@@ -112,6 +122,9 @@ void Refs::load(const QJsonObject &data) {
 	for (const auto value : data[u"chats"].toArray()) chats.append(value.toString());
 	for (const auto &one : _chats) if (!chats.contains(one)) chats.append(one);
 	_chats = chats;
+	// One from before this was kept may well hold some.
+	personal = personal || data[u"personal"].toBool(!chats.isEmpty());
+	foreign = foreign || data[u"foreign"].toBool(!chats.isEmpty());
 }
 
 QString Refs::renumbered(const QString &text, const Refs &before) const {
@@ -122,7 +135,8 @@ QString Refs::renumbered(const QString &text, const Refs &before) const {
 ChatWindow::State::Agent::Agent(State *state)
 : QObject(state)
 , s(state)
-, beside(std::make_shared<ChatAgent::Run>()) {
+, beside(std::make_shared<ChatAgent::Run>())
+, web(this) {
 	connect(s->host, &FriendsClient::snapshot, this, [this](QString token, QString, QJsonObject data) {
 		if (const auto done = looking.take(token)) done(data);
 	});
@@ -143,8 +157,9 @@ void ChatWindow::State::Agent::ask(const QString &prompt, const QString &key) {
 	before = lines.size();
 	now = given = first = std::exchange(once, {});
 	words = prompt;
-	foreign = declined = without = saidNo = false;
+	declined = without = saidNo = false;
 	groups.clear();
+	known.clear();
 	after = nullptr;
 	showState();
 	work(run, prompt, key);
@@ -377,6 +392,8 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::perform(Run run, QString 
 		}
 		co_return co_await act(run, tool, given);
 	} catch (const Refusal &no) {
+		// It can name chats and folders.
+		if (name != u"web_search" && name != u"web_page") refs.personal = true;
 		co_return failure(no.text);
 	} catch (const Refused &no) {
 		// Its words can hold names.
@@ -406,8 +423,9 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 	if (unasked(tool->name, given)) co_await askLinked(run);
 	// Reading asks for access where it is missing, and then simply goes on.
 	for (const auto &chat : needs(tool->name, given)) if (!reads(chat)) co_await askToRead(run, chat);
+	co_await mayGoOut(run, tool->name, given);
 	const auto action = co_await prepare(run, tool->name, given);
-	const auto known = rights().allowed().contains(tool->name);
+	const auto free = rights().allowed().contains(tool->name);
 	const auto card = [&](const QString &always, bool again) {
 		const auto result = std::make_shared<Pause>();
 		result->title = action.title;
@@ -419,9 +437,8 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 		return result;
 	};
 	if (tool->kind == ToolKind::Ask) {
-		const auto asked = foreign && askedFor(words, *tool, action.named);
-		if (!action.always || !known || (foreign && !asked)) {
-			const auto question = card(action.always && !known ? tool->always : QString(), action.always && known);
+		if (!action.always || !free || refs.foreign) {
+			const auto question = card(action.always && !free && !refs.foreign ? tool->always : QString(), action.always && free);
 			const auto reply = co_await hold(run, question);
 			if (reply.choice == Pause::kNo) {
 				declined = true;
@@ -430,7 +447,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 			if (reply.choice == Pause::kAlways) rights().allow(tool->name);
 		}
 	}
-	if (action.must || (action.opens && foreign)) {
+	if (action.must || (action.opens && refs.foreign)) {
 		const auto question = card({}, !action.must);
 		const auto reply = co_await hold(run, question);
 		if (reply.choice == Pause::kNo) {
@@ -446,8 +463,65 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 		if (!outcome.line.isEmpty()) addLine(tool->name, outcome.line, outcome.back);
 	}
 	if (outcome.open) after = outcome.open;
-	if (tool->name == u"read_chat" || tool->name == u"read_last" || tool->name == u"search_messages") foreign = true;
+	static const auto outside = QStringList{ u"read_chat"_q, u"read_last"_q, u"search_messages"_q, u"web_search"_q, u"web_page"_q };
+	if (outside.contains(tool->name)) refs.foreign = true;
 	co_return outcome.told;
+}
+
+// An address, or words that are searched for, can carry something away. Once there is something out of the person’s chats
+// or something others wrote in the conversation, only what they wrote themselves and what was found before goes out without asking.
+ChatAgent::Task<> ChatWindow::State::Agent::mayGoOut(Run run, QString tool, QVariantMap given) {
+	const auto search = tool == u"web_search";
+	if (!search && tool != u"web_page") co_return;
+	const auto wanted = search ? given[u"words"_q].toString() : Web::address(given[u"address"_q].toString());
+	if (wanted.isEmpty()) throw Refusal{ u"This address can’t be opened. Give a public website, such as example.com."_q };
+	if (!refs.personal && !refs.foreign) co_return;
+	static const auto between = QRegularExpression(u"[^\\p{L}\\p{N}]+"_q);
+	const auto own = plain(words);
+	if (search) {
+		const auto theirs = own.split(between, Qt::SkipEmptyParts);
+		const auto parts = plain(wanted).split(between, Qt::SkipEmptyParts);
+		if (std::ranges::all_of(parts, [&](const QString &part) {
+			// Languages without spaces have no single words to compare.
+			return theirs.contains(part) || (part.size() > 1 && part.front().unicode() >= 0x2E80 && own.contains(part));
+		})) co_return;
+	} else {
+		auto bare = plain(wanted.mid(8));
+		if (bare.endsWith(u'/')) bare.chop(1);
+		if (known.contains(wanted) || own.split(QRegularExpression(u"[\\s\"“”„«»<>()，。、]+"_q)).contains(bare)
+			|| own.contains(u"://"_q + bare)) co_return;
+	}
+	const auto question = std::make_shared<Pause>();
+	question->title = search ? tr("Search the web for this?") : tr("Open this page?");
+	question->detail = wanted;
+	question->action = search ? tr("Search") : tr("Open");
+	const auto reply = co_await hold(run, question);
+	if (reply.choice == Pause::kNo) {
+		declined = true;
+		throw Refusal{ u"The person doesn’t want this. Go on without it."_q };
+	}
+	if (!search) known.insert(wanted);
+}
+
+ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::searchWeb(Run run, QString words) {
+	const auto hits = co_await web.search(run, words);
+	auto list = QJsonArray();
+	for (const auto &hit : hits) {
+		known.insert(hit.address);
+		list.append(QJsonObject{ { u"title"_q, hit.label }, { u"address"_q, hit.address }, { u"text"_q, hit.text } });
+	}
+	co_return QJsonObject{ { u"results"_q, list } };
+}
+
+ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readPage(Run run, QString address) {
+	const auto page = co_await web.page(run, address);
+	known.insert(page.address);
+	auto links = QJsonArray();
+	for (const auto &link : page.links) {
+		known.insert(link.address);
+		if (links.size() < 60) links.append(QJsonObject{ { u"label"_q, link.label }, { u"address"_q, link.address } });
+	}
+	co_return QJsonObject{ { u"address"_q, page.address }, { u"title"_q, page.title }, { u"text"_q, page.text.left(14000) }, { u"links"_q, links } };
 }
 
 ChatAgent::Task<Pause::Reply> ChatWindow::State::Agent::hold(Run run, std::shared_ptr<Pause> question) {
@@ -571,6 +645,8 @@ const Folders &ChatWindow::State::Agent::folders() const {
 		for (const auto &folder : sorted.items) for (const auto &chat : folder.chats) homes[chat].insert(folder.id);
 	}
 	sorted.nested = s->nestedFolders;
+	sorted.tabs = { u"chats"_q };
+	for (const auto value : s->plugin.apps) if (flag(value.toObject(), "linked")) sorted.tabs.append(value[u"app_id"].toString());
 	return sorted;
 }
 

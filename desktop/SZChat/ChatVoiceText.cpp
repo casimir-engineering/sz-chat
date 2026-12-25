@@ -1,8 +1,8 @@
+#include "ChatFind.h"
 #include "ChatWindowState.h"
 #include "ChatListener.h"
 
 #include <QtGui/QCursor>
-#include <QtWidgets/QMenu>
 
 using namespace ChatUi;
 
@@ -62,22 +62,17 @@ bool ChatWindow::State::wantsVoiceLanguage(const QString &language, bool costly)
 }
 
 void ChatWindow::State::chooseVoiceLanguage(const VoicePlace &place, const ChatListener::Languages &known) {
-	const auto menu = new QMenu(w);
-	menu->setObjectName(u"voiceLanguageMenu"_q);
-	menu->setAttribute(Qt::WA_DeleteOnClose);
-	menu->addAction(tr("Which language is spoken?"))->setEnabled(false);
-	menu->addSeparator();
+	auto choices = QList<Choice>();
 	for (const auto &language : known.supported) {
-		const auto here = known.installed.contains(language);
 		const auto name = fullLanguage(language);
-		menu->addAction(here ? name : tr("%1 (download)…").arg(name), this, [=, this] {
-			if (here) return writeVoiceText(place, language);
-			const auto guard = QPointer<State>(this);
-			const auto agreed = wantsVoiceLanguage(language, known.costly);
-			if (guard && agreed) fetchVoiceLanguage(place, language);
-		});
+		choices.append({ language, known.installed.contains(language) ? name : tr("%1 (download)…").arg(name) });
 	}
-	menu->popup(QCursor::pos());
+	pickFrom(w, QCursor::pos(), st::sideMin, choices, [=, this](QString language) {
+		if (known.installed.contains(language)) return writeVoiceText(place, language);
+		const auto guard = QPointer<State>(this);
+		const auto agreed = wantsVoiceLanguage(language, known.costly);
+		if (guard && agreed) fetchVoiceLanguage(place, language);
+	}, tr("Which language is spoken?"));
 }
 
 void ChatWindow::State::fetchVoiceLanguage(const VoicePlace &place, const QString &language) {

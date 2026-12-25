@@ -183,6 +183,7 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         }
         facts.local_path = here(&found);
     }
+    facts.event_arguments.insert("app".to_owned(), app.facts.name.clone());
     facts.mailbox_label = None;
     facts.mailbox_commit_possible = false;
     facts.transfer_id = Some(facts.item_id.clone());

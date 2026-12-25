@@ -261,6 +261,8 @@ impl State {
             let mail = for_mailbox(self.store.connection(), conversation, now).unwrap_or_default();
             pending.any(|e| match e.kind {
                 OutboxKind::Answer => true,
+                // A change their apps don't take stays here, however long this one runs.
+                OutboxKind::Change if !person.identity_key.is_some_and(|root| super::send::change_goes(&self.store, e, &root)) => false,
                 _ => mail.contains(&e.entry_id) && !self.mailbox.rechecks.contains_key(&e.entry_id),
             })
         })

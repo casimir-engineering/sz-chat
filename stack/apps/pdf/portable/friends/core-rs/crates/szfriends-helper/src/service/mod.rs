@@ -151,10 +151,11 @@ const CAPABILITIES: &[&str] = &[
     "mesh.relay",
     "chat.folders",
     "chat.folders.nested",
+    folders::TABS,
     "chat.plugins",
     "chat.plugins2",
     "chats.linked",
-    "chats.captions", "files.auto", "chats.presence",
+    "chats.captions", "files.auto", "chats.presence", "chats.seen",
     plugins::contacts::CAPABILITY,
     "chats.delete",
     "chat.coming",
@@ -569,6 +570,8 @@ pub(crate) struct State {
     /// every view's snapshot after each one took most of a phone core (LAN copies held near 15 MB/s), so they are
     /// brought up to date at most every VIEWS_EVERY while a copy moves.
     pub views_at: Option<std::time::Instant>,
+    /// When the next view that was changed too soon after its last one is due (`State::update_views`).
+    pub views_due: Option<std::time::Instant>,
     /// The sessions moving file bytes when the views last heard (the route meter's): the route icons are coloured
     /// while they move, and turn grey once they stop, without waiting for another change.
     pub moving_shown: Vec<(u64, usize)>,
@@ -628,6 +631,9 @@ fn run(mut state: State, inbox: Receiver<Input>) {
         if state.dirty {
             let since = state.views_at.map_or(VIEWS_EVERY, |at| at.elapsed());
             wait = wait.min(VIEWS_EVERY.saturating_sub(since));
+        }
+        if let Some(due) = state.views_due {
+            wait = wait.min(due.saturating_duration_since(std::time::Instant::now()));
         }
         if woke_by_time && later.is_empty() && wait.is_zero() {
             wait = FLOOR;
@@ -727,7 +733,9 @@ fn run(mut state: State, inbox: Receiver<Input>) {
             state.dirty = false;
             state.views_at = Some(std::time::Instant::now());
             state.schedule_sync_capture();
-            state.update_views();
+            state.update_views(true);
+        } else if state.views_due.is_some_and(|due| due <= std::time::Instant::now()) {
+            state.update_views(false);
         }
         state.busy.store(moving, Ordering::SeqCst);
     }

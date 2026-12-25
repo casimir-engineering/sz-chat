@@ -10,6 +10,11 @@ use rusqlite::types::Value;
 /// How far a linked app's conversation was read, as the person's devices tell each other: this and a key only they
 /// can make, to a time in milliseconds. It only moves on.
 pub const READ: &str = "lr/";
+/// How far a friend's chat was read (`store/presence.rs`). A name of its own, which older helpers leave alone: they
+/// would cut a time of a friend's clock that is ahead, and tell theirs back without end.
+pub const SEEN: &str = "lp/";
+/// Under the same prefix, first in order: up to where a friend is never told that the person read.
+pub const UNSAID: &str = "lp/-";
 /// Whether it is muted, told the same way: the time it was said, even for sound and odd for none.
 pub const MUTE: &str = "lm/";
 
@@ -85,7 +90,7 @@ pub fn note_group_changes(conn: &Connection, device: &[u8; 32]) -> super::Result
 
 /// What each device tells the person's others about linked conversations.
 pub(crate) fn shared_marks(conn: &Connection) -> Vec<(String, i64)> {
-    [READ, MUTE, CHANGES, DELETED].into_iter().flat_map(|prefix| marks(conn, prefix)).collect()
+    [SEEN, READ, MUTE, CHANGES, DELETED].into_iter().flat_map(|prefix| marks(conn, prefix)).collect()
 }
 
 pub fn read_marks(conn: &Connection) -> Vec<(String, i64)> {

@@ -1,11 +1,13 @@
 """What the bridge of one app keeps on disk, all sealed: its messages, how far each device got, answers on their way."""
 import base64
+import collections
 import hashlib
 import os
 import secrets
 import shutil
 import sqlite3
 import threading
+import time
 
 import bridge
 from bridge import check, now
@@ -15,15 +17,26 @@ ECHO_WAIT = 60000          # for the source to publish a reply that went out
 PICTURES, PREVIEWS = 128 * 1024**2, 256 * 1024**2
 SENDING = 2 * bridge.CHUNK * 1024  # bytes of files on their way to a device, at most
 SPARE = 1024**3            # disk space never used up
-PRIVATE = {'origin', 'ref'}
-CARRIED = ('origin', 'sender_id', 'media', 'card', 'quote', 'notice')
-NEEDS = {'react': 'react', 'recall': 'recall', 'edit': 'edit', 'read': 'read'}
+PRIVATE = {'origin', 'ref', 'for_older'}
+LOST = 90 * bridge.DAY      # so long the name of a message that has ended is kept, and it stays away
+REMINDERS = (30 * 60000, 4 * 3600000)  # after so long the person is reminded of what the app needs them for
+SILENT = 300               # seconds without a word from a source that says once a minute that all is well
+WRITES, WRITES_AGAIN = 12, 4.5  # seconds: that the person writes counts so long, and is said again
+ASKS = {'load', 'contact'}  # features whose actions an earlier helper of ours drops without a word
+PART = ('source', 'app_name', 'thread_id', 'thread', 'sender', 'sender_id', 'origin', 'can_reply', 'from_me', 'group', 'history', 'notice', 'edited', 'for_older', 'expires', 'forget')
+CARRIED = ('origin', 'sender_id', 'media', 'coming', 'card', 'quote', 'notice', 'expires', 'forget')
+NEEDS = {'react': 'react', 'recall': 'recall', 'edit': 'edit', 'read': 'read', 'contact': 'contact'}
 
 
 class Store(bridge.Queue):
     def __init__(self, folder, key, source, connection):
         super().__init__(folder, key, source)
         self.people, self.last, self.files = {}, 0, threading.Lock()
+        self.types = False  # until our helper says that it passes on who writes
+        self.typed, self.writes = collections.deque(maxlen=64), {}  # who writes over there, and where the person does here
+        self.link, self.link_said = None, 0  # what the app last said of its own link, and when
+        self.starts = True  # until our own helper says that it can't pass on `start`
+        self.asks = False  # until it says that it passes on what ASKS stands for
         self.sending = folder / 'sending'
         self.sending.mkdir(mode=0o700, exist_ok=True)
         with self.lock, self.db:
@@ -37,9 +50,14 @@ class Store(bridge.Queue):
                 # The message of the app that a reply became.
                 'own(id BLOB PRIMARY KEY, message BLOB, frame BLOB)',
                 'people(room BLOB PRIMARY KEY, frame BLOB)',
+                'told(what TEXT PRIMARY KEY)',
+                # When a message disappears. `at` 0: nobody read it yet.
+                'ends(message BLOB PRIMARY KEY, room BLOB, at INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0)',
                 'images(id BLOB PRIMARY KEY, picture INTEGER, size INTEGER, used INTEGER, frame BLOB)'):
                 self.db.execute('CREATE TABLE IF NOT EXISTS ' + table)
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
+            if 'can' not in [row[1] for row in self.db.execute('PRAGMA table_info(devices)')]:
+                self.db.execute("ALTER TABLE devices ADD can TEXT NOT NULL DEFAULT ''")
             if version < 2:
                 # `record`: content of what is replaced as a whole and kept, such as a chat's title. `message`: what it is
                 # about. `level`: what an app must understand to get it. `behind`: how far a device got with level 2.
@@ -83,8 +101,44 @@ class Store(bridge.Queue):
             return self._room(thread)
         if kind == 'request':
             return self.tag(b'request', event['event_id'])
+        if kind == 'read':  # the newest of a chat
+            return self.tag(b'read', thread)
+        if kind == 'needs_you':  # one at a time
+            return self.tag(b'needs_you', '')
         return self._message(thread, event['event_id']) if not kind else self.tag(
             kind.encode(), thread if kind == 'members' else thread + '\0' + event['event_id'])
+
+    def link_now(self):
+        """Whether messages come in. A source that says no more that all is well has stopped."""
+        said = self.link
+        if said and said['state'] == 'ok' and time.monotonic() - self.link_said > SILENT:
+            return dict(state='down', since_ms=now() - int((time.monotonic() - self.link_said) * 1000))
+        return said
+
+    def writes_here(self, device, found):
+        """The chats this device's person writes in now: [{thread_id, what}]."""
+        with self.available:
+            now_ = {item['thread_id']: item['what'] for item in found if item['what'] in ('text', 'voice') and 'typing' in self._features(item['thread_id'])}
+            for thread, what in now_.items():
+                self.writes[thread] = dict(self.writes.get(thread, {'given': 0}), device=device, what=what, until=time.monotonic() + WRITES)
+            for thread, one in self.writes.items():
+                if one['device'] == device and thread not in now_:
+                    one['until'] = 0
+            if self.writes:
+                self.available.notify_all()
+
+    def moment(self):
+        clock = time.monotonic()
+        for thread, one in list(self.writes.items()):
+            on = one['until'] > clock
+            if not on:
+                del self.writes[thread]
+                if not one['given']:
+                    continue
+            elif one.get('said') == one['what'] and clock - one['given'] < WRITES_AGAIN:
+                continue
+            one.update(given=clock, said=one['what'])
+            return dict(action='typing', source=self.source, reply_id=secrets.token_hex(16), thread_id=thread, event_id='', text=one['what'], on=on, timestamp_ms=now())
 
     def _tick(self):
         self.last = max(now(), self.last + 1)
@@ -93,13 +147,97 @@ class Store(bridge.Queue):
     # Messages in
 
     def push(self, frame):
-        event = bridge.unseal(self.key, frame, self.source)
+        event = bridge.unseal(self.key, frame, self.source, longest=bridge.LONGEST)
         check(event.get('kind') != 'members' and not event.get('recalled'))
+        if event.get('kind') == 'needs_you':
+            return self._need(event)
+        if event.get('kind') == 'link':
+            self.link = {key: event[key] for key in ('state', 'since_ms', 'checked_ms') if key in event}
+            self.link_said = time.monotonic()
+            return False  # nothing to give out later
+        if event.get('kind') == 'typing':
+            about = dict(thread=event['thread_id'], what=event['what'], **({'name': event['name']} if 'name' in event else {}))
+            self.typed.append((time.monotonic(), about))
+            return False
         eid = self.event_tag(event)
         with self.lock, self.db:
             if self.db.execute('SELECT 1 FROM log WHERE id=?', (eid,)).fetchone():
                 return False
+            return self._take_all(event, eid)
+
+    # What the app needs the person for
+
+    def _needed(self):
+        row = self.db.execute('SELECT frame FROM log WHERE message=? AND record IS NOT NULL', (self.tag(b'needs_you', ''),)).fetchone()
+        return self._open(row[0]) if row else {}
+
+    def _need(self, event):
+        with self.lock, self.db:
+            old = self._needed()
+            same = old.get('event_id') == event['event_id']
+            for key in ('since_ms', 'reminder', 'alert'):
+                event.pop(key, None)
+            if event.get('done'):
+                if not same or old.get('done'):
+                    return False  # nothing of it is open
+            elif same and not old.get('done'):
+                about = ('title', 'text', 'text_desktop', 'open', 'thread_id')
+                if all(old.get(key) == event.get(key) for key in about):
+                    return False
+                event.update({key: old[key] for key in ('since_ms', 'reminder') if key in old})
+            else:
+                event.update(since_ms=now(), alert=True)
+            return self._say_need(event)
+
+    def _say_need(self, event):
+        event.update(rev=self._tick(), timestamp_ms=now())
+        return self._take(event, self.event_tag(event))
+
+    def remind(self):
+        with self.lock, self.db:
+            event = self._needed()
+            if not event or event.get('done'):
+                return
+            due = sum(now() - event['since_ms'] >= wait for wait in REMINDERS)
+            if due > event.get('reminder', 0):
+                self._say_need(dict(event, reminder=due, alert=True))
+
+    def _take_all(self, event, eid):
+        """A text too long for one message goes on in others right below it, which belong to it."""
+        if event.get('kind', 'recall') != 'recall':
             return self._take(event, eid)
+        text = event.get('text', '')
+        first, *more = bridge.pieces(text) if len(text) > bridge.TEXT else [text]
+        partial = more and event.pop('partial', False)
+        if not self._take(dict(event, text=first) if more else event, eid):
+            return False
+        about = dict(self._latest(event['thread_id'], event['event_id']))
+        rev = about.get('rev') or self._tick()
+        for number, text in enumerate(more, 1):
+            part = {key: about[key] for key in PART if key in about}
+            part.update(event_id=self._part(event, number)[0], text=text, update=True, rev=rev, timestamp_ms=event['timestamp_ms'],
+                        message_timestamp_ms=about.get('message_timestamp_ms', about['timestamp_ms']) + number,
+                        **({'partial': True} if partial and number == len(more) else {}))
+            self._take(part, self.event_tag(part))
+        number = len(more) + 1
+        while event.get('rev'):  # it was longer before
+            name, old = self._part(event, number)
+            if not old:
+                break
+            gone = dict(kind='recall', source=self.source, thread_id=event['thread_id'], event_id=name, rev=rev, timestamp_ms=event['timestamp_ms'], removed=True)
+            self._take(gone, self.event_tag(gone))
+            number += 1
+        return True
+
+    def _part(self, event, number):
+        """The ID of a part and what it says now. One that was removed stays so: the next one there gets another ID."""
+        name = f"{event['event_id']}/{number}"
+        while True:
+            found = hashlib.sha256(name.encode()).hexdigest()
+            old = self._latest(event['thread_id'], found)
+            if not old or not old.get('removed'):
+                return found, old
+            name += '+'
 
     def _latest(self, thread_id, event_id):
         row = self.db.execute('SELECT frame FROM log WHERE message=? AND frame IS NOT NULL ORDER BY seq DESC LIMIT 1',
@@ -108,15 +246,19 @@ class Store(bridge.Queue):
 
     def _take(self, event, eid):
         kind = event.get('kind')
+        if kind in (None, 'recall', 'reactions') and self._ended(event['thread_id'], event['event_id']):
+            return False
+        if kind == 'read':
+            self._read(event['thread_id'], event['event_id'], event['timestamp_ms'])
         if kind == 'recall':
             old = self._latest(event['thread_id'], event['event_id'])
-            if not old or old.get('recalled'):
+            if not old or old.get('removed') or old.get('recalled') and not event.get('removed'):
                 return False
-            for gone in ('media', 'card', 'quote', 'mentions', 'mentions_me', 'edited', 'history'):
+            for gone in ('media', 'coming', 'card', 'quote', 'mentions', 'mentions_me', 'edited', 'history', 'partial'):
                 old.pop(gone, None)
             old.setdefault('message_timestamp_ms', old['timestamp_ms'])
             event = dict(old, text='Message taken back', update=True, recalled=True, rev=event['rev'],
-                         timestamp_ms=event['timestamp_ms'], **({'history': True} if event.get('history') else {}))
+                         timestamp_ms=event['timestamp_ms'], **{key: True for key in ('history', 'removed') if event.get(key)})
         elif kind == 'reactions':
             self._names_in_reactions(event)
         elif not kind and not self._fill(event):
@@ -129,6 +271,9 @@ class Store(bridge.Queue):
                 if last and last[0] == record:
                     return False  # it says nothing new
                 self.db.execute('DELETE FROM log WHERE message=? AND record IS NOT NULL', (about,))
+        if 'expires' in event and not kind:
+            self.db.execute('INSERT INTO ends(message,room,at) VALUES (?,?,?) ON CONFLICT DO UPDATE SET at=excluded.at',
+                            (about, self._room(event['thread_id']), event['expires'].get('at_ms', 0)))
         media = event.get('media')
         seq = self.db.execute('INSERT INTO log(id,room,record,frame,message,media,level) VALUES (?,?,?,?,?,?,?)', (
             eid, self._room(event.get('thread_id', '')), record, bridge.seal(self.key, event), about,
@@ -154,14 +299,16 @@ class Store(bridge.Queue):
             if old:
                 if old.get('recalled') or old.get('rev', 0) > event['rev']:
                     return False
-                shown = [key for key in ('media', 'card') if key in event]
+                shown = [key for key in ('media', 'coming', 'card') if key in event]
                 for key in CARRIED:
-                    if key in old and not (shown and key in ('media', 'card')):
+                    if key in old and not (shown and key in ('media', 'coming', 'card')):
                         event.setdefault(key, old[key])
                 if shown == ['card'] and 'id' not in event['card'] and 'media' in old:
                     # It had a picture: that is the card's, and older apps go on showing it.
                     if old['media']['kind'] == 'photo' and 'sticker' not in old['media']:
                         event['media'] = {k: v for k, v in old['media'].items() if k != 'caption'}
+                if shown == ['coming'] and event['coming'] and old.get('coming', {}).get('kind') == event['coming']['kind']:
+                    event['coming'] = {**{k: old['coming'][k] for k in ('width', 'height') if k in old['coming']}, **event['coming']}
                 if not shown and event['text'] != old['text']:
                     for key in ('media', 'card'):
                         if key in event:
@@ -169,9 +316,15 @@ class Store(bridge.Queue):
                 if 'card' in shown and 'card' in old:  # what became known since, on top of what was
                     gone = {'caption', 'resolve', *(('id', 'has_preview') if 'media' in event else ())}
                     event['card'] = {**{k: v for k, v in old['card'].items() if k not in gone}, **event['card']}
+                if 'expires' in old:  # the earliest end counts
+                    both = old['expires'], event['expires']
+                    known = [one['at_ms'] for one in both if 'at_ms' in one]
+                    event['expires'] = dict(after_s=min(one['after_s'] for one in both), **({'at_ms': min(known)} if known else {}))
                 event.setdefault('message_timestamp_ms', old.get('message_timestamp_ms', old['timestamp_ms']))
                 if event.get('from_me') and 'reply_id' in old:
                     event.setdefault('reply_id', old['reply_id'])
+        if event.get('notice') is False:
+            del event['notice']
         if event.get('from_me') and 'reply_id' not in event:
             row = self.db.execute('SELECT frame FROM own WHERE message=?', (self._message(thread, event['event_id']),)).fetchone()
             if row:
@@ -184,7 +337,7 @@ class Store(bridge.Queue):
         quote = event.get('quote')
         if quote and 'event_id' in quote and 'text' not in quote:
             quoted = self._latest(thread, quote['event_id'])
-            if quoted:
+            if quoted and 'expires' not in quoted:  # of one that disappears no copy stays in the answer
                 text = bridge.plain_words(quoted['text'].strip())
                 if 'caption' in quoted.get('card', {}):
                     text = quoted['card']['title']
@@ -230,9 +383,12 @@ class Store(bridge.Queue):
                 return self._keep_image(fields['id'], 'original', data)
         bridge.shape(fields, {'thread_id', 'members', 'complete', 'left'})
         bridge.slug(fields['thread_id'])
-        bridge.people(fields['members'], 5000, optional=bridge.MEMBER)
+        bridge.people(fields['members'], 5000, optional=bridge.CONTACT if fields['thread_id'] == bridge.CONTACTS else bridge.MEMBER)
         bridge.people([{'id': i} for i in fields['left']], 5000)
         check(all('name' in m for m in fields['members']) and type(fields['complete']) is bool)
+        if not self.starts:  # nobody is offered what would never arrive. After an update of the helper the next list says it.
+            for member in fields['members']:
+                member.pop('start', None)
         with self.lock, self.db:
             self._set_members(**fields)
 
@@ -288,8 +444,8 @@ class Store(bridge.Queue):
 
     def devices(self):
         with self.lock:
-            rows = self.db.execute('SELECT id,conversation,name,connected,seen,level FROM devices ORDER BY connected,id')
-            return [dict(zip(('id', 'conversation', 'name', 'connected', 'seen', 'level'), row)) for row in rows]
+            rows = self.db.execute('SELECT id,conversation,name,connected,seen,level,can FROM devices ORDER BY connected,id')
+            return [dict(zip(('id', 'conversation', 'name', 'connected', 'seen', 'level', 'can'), (*row[:6], set(row[6].split())))) for row in rows]
 
     def connect(self, conversation, name):
         with self.lock, self.db:
@@ -309,6 +465,46 @@ class Store(bridge.Queue):
         with self.lock, self.db:
             self.db.execute('UPDATE devices SET level=? WHERE id=?', (level, device))
 
+    def learned(self, device, can):
+        """What this device can do beyond its level, in its own words."""
+        known = ' '.join(sorted({one for one in can if type(one) is str and bridge.SLUG.fullmatch(one)}))
+        with self.lock, self.db:
+            before = self.db.execute('SELECT can FROM devices WHERE id=?', (device,)).fetchone()
+            self.db.execute('UPDATE devices SET can=? WHERE id=?', (known, device))
+            if before and 'expires' in known.split() and 'expires' not in before[0].split():
+                self._again(lambda event: 'expires_s' in event)  # how long messages have in a chat was left out for it
+
+    def can(self):
+        """What every connected device can do."""
+        found = [device['can'] for device in self.devices()]
+        return sorted(set.intersection(*found)) if found else []
+
+    def helper_knows(self, capabilities):
+        """What our own helper passes on. Once it knows more than before, the chats that need it are given out again."""
+        self.starts = 'contacts.linked' in capabilities
+        self.asks = 'chat.coming' in capabilities
+        self.types = 'chat.typing' in capabilities
+        with self.lock, self.db:
+            if not self.types:
+                self.db.execute("DELETE FROM told WHERE what='types'")
+            elif self.db.execute("INSERT OR IGNORE INTO told VALUES ('types')").rowcount:
+                self._again(lambda event: 'typing' in event.get('features', ()))
+            if not self.asks:
+                self.db.execute("DELETE FROM told WHERE what='asks'")
+                return
+            if not self.db.execute("INSERT OR IGNORE INTO told VALUES ('asks')").rowcount:
+                return
+            self._again(lambda event: ASKS & set(event.get('features', ())))
+
+    def _again(self, wanted):
+        """Gives out these chats again, as they are."""
+        for seq, frame in self.db.execute('SELECT seq,frame FROM log WHERE level=1 AND record IS NOT NULL AND frame IS NOT NULL').fetchall():
+            event = self._open(frame)
+            if event.get('kind') == 'thread' and wanted(event):
+                self.db.execute('DELETE FROM log WHERE seq=?', (seq,))
+                event['timestamp_ms'] = self._tick()
+                self._take(event, self.event_tag(event))
+
     def forget_device(self, device):
         with self.lock, self.db:
             self.db.execute('DELETE FROM devices WHERE id=?', (device,))
@@ -316,10 +512,11 @@ class Store(bridge.Queue):
     def next(self, device, most=64):
         """[(position, event)] that this device gets next. The event is None where there is nothing for it."""
         with self.lock, self.db:
-            row = self.db.execute('SELECT start,cursor,level,behind FROM devices WHERE id=?', (device,)).fetchone()
+            row = self.db.execute('SELECT start,cursor,level,behind,can FROM devices WHERE id=?', (device,)).fetchone()
             if not row:
                 return []
-            start, cursor, level, behind = row
+            start, cursor, level, behind, can = row
+            can = can.split()
             rows = 'SELECT seq,frame FROM log WHERE frame IS NOT NULL AND '
             found = []
             if level > 1 and behind < cursor:  # its app was updated: what the older one could not show
@@ -333,9 +530,17 @@ class Store(bridge.Queue):
                 top = self.db.execute('SELECT max(seq) FROM log').fetchone()[0] or 0
                 if top > cursor:
                     self._sent(device, top)
-            return [(seq, self._for_device(device, seq, self._open(frame), seq <= start, level)) for seq, frame in found]
+            return [(seq, self._for_device(device, seq, self._open(frame), seq <= start, level, can)) for seq, frame in found]
 
-    def _for_device(self, device, seq, event, old, level):
+    def _for_device(self, device, seq, event, old, level, can):
+        if event.get('kind') == 'read' and 'read' not in can:
+            return None
+        if 'expires' not in can:
+            if 'expires' in event:  # it would stay there for good
+                return None
+            event.pop('expires_s', None)
+        if event.get('for_older') and level > 2:
+            return None
         if 'reply_id' in event:
             asked = self.db.execute('SELECT device,echo FROM asked WHERE id=?',
                                     (self.tag(b'reply', event['reply_id']),)).fetchone()
@@ -344,6 +549,10 @@ class Store(bridge.Queue):
                 return None
         if old and 'kind' not in event:
             event['history'] = True
+        if not self.asks and ASKS & set(event.get('features', ())):  # nobody is offered what would never arrive
+            event['features'] = [feature for feature in event['features'] if feature not in ASKS]
+        if not self.types and 'typing' in event.get('features', ()):
+            event['features'] = [feature for feature in event['features'] if feature != 'typing']
         media = event.get('media') or event.get('card')
         if media:
             media.pop('ref', None)
@@ -351,6 +560,8 @@ class Store(bridge.Queue):
                 preview = self._image(media['id'], 'preview')
                 if preview:
                     media['preview'] = base64.b64encode(preview).decode()
+        if 'expires' in event:
+            event['forget'] = True
         return {k: v for k, v in event.items() if k not in PRIVATE}
 
     def _sent(self, device, seq):
@@ -382,6 +593,8 @@ class Store(bridge.Queue):
             if self.db.execute('SELECT 1 FROM replies WHERE id=?', (tag,)).fetchone():
                 return
             action, state = item.get('action'), 'pending'
+            if action == 'read':
+                self._read(item['thread_id'], item['event_id'], min(item['timestamp_ms'], now()))
             self.db.execute('INSERT OR IGNORE INTO asked(id,device,frame) VALUES (?,?,?)',
                             (tag, device, None if action else bridge.seal(self.key, item)))
             try:
@@ -397,7 +610,7 @@ class Store(bridge.Queue):
             return item, 'pending'
         action, thread = item.get('action'), item['thread_id']
         was = [thread, item['event_id']]  # as the device said it: what the result is about
-        known = {'action', 'media', 'quote', 'mentions', 'emoji', 'on', 'target_reply_id', 'media_id', 'part'}
+        known = {'action', 'media', 'quote', 'mentions', 'emoji', 'on', 'target_reply_id', 'media_id', 'part', 'expires'}
         check(bridge.PLAIN <= set(item) <= bridge.PLAIN | known)
         item = dict(item, was=was)
         if action == 'fetch':
@@ -427,9 +640,16 @@ class Store(bridge.Queue):
             return item, 'pending'
         if action in ('accept', 'decline'):
             return item, 'pending'
-        if action == 'resolve':
+        if action == 'start':
+            about = self._people(thread).get(item['event_id'], {}) if thread == bridge.CONTACTS else {}
+            return item, 'pending' if about.get('start') else 'gone'
+        if action == 'resolve' and not thread:  # so every helper passes it on
+            open_ = self._needed()
+            item['action'] = 'needs_you_tap'
+            return item, 'pending' if open_.get('event_id') == item['event_id'] and not open_.get('done') else 'gone'
+        if action in ('resolve', 'load'):
             event = self._latest(thread, item['event_id'])
-            if not event or not event.get('card', {}).get('resolve'):
+            if not event or not (event.get('card', {}).get('resolve') if action == 'resolve' else event.get('coming') or event.get('partial')):
                 return item, 'gone'
             if 'origin' in event:
                 item['message_id'] = event['origin']
@@ -437,6 +657,8 @@ class Store(bridge.Queue):
         features = self._features(thread)
         if action:
             check(NEEDS[action] in features)
+            if action == 'contact':
+                return item, 'pending'
             about = item['event_id']
             if 'target_reply_id' in item:
                 bridge.token(item['target_reply_id'])
@@ -446,20 +668,29 @@ class Store(bridge.Queue):
                 if 'origin' in own:
                     item['message_id'] = own['origin']
             if action == 'react':
-                bridge.line(item['emoji'], 32)
                 check(type(item['on']) is bool)
+                if item['on'] or item['emoji'] != '':  # taken back: whichever it was
+                    bridge.line(item['emoji'], 32)
             check(action != 'edit' or item['text'].strip())
         else:
             about = item.get('quote', {}).get('event_id')
             check('quote' not in item or 'quote' in features and bridge.SLUG.fullmatch(about))
-            check('mentions' not in item or 'mention' in features)
-            bridge.people(item.get('mentions', []), 50)
+            mentions = item.pop('mentions', [])
+            if 'mention' in features:  # otherwise only the words go
+                bridge.people(mentions, 50)
+                named = bridge.named(item['text'], {m['id']: m['name'] for m in mentions if 'name' in m}, self._people(thread))
+                mentions = [m for m in mentions if m['id'] in named]
+                if mentions:
+                    item['mentions'] = mentions
             media = item.get('media')
             if media:
                 check({'video': 'photo'}.get(media['kind'], media['kind']) in features and type(media['path']) is str)
                 item['path'] = media['path']
                 item['media'] = {k: v for k, v in media.items() if k != 'path'}
             check(media or item['text'].strip())
+            if 'expires' in item:
+                bridge.shape(item['expires'], {'after_s'})
+                bridge.number(item['expires']['after_s'], 1, bridge.STAY)
         if about and 'message_id' not in item:
             event = self._latest(thread, about)
             if event and 'origin' in event:
@@ -512,9 +743,46 @@ class Store(bridge.Queue):
                              bridge.MEDIA.get(media and media['kind'], '[Message]'), from_me=True, can_reply=True,
                              reply_id=reply['reply_id'], message_timestamp_ms=reply['timestamp_ms'], timestamp_ms=now())
                 event.update((k, last[k]) for k in ('app_name', 'group') if last.get(k))
+                if 'expires' in reply:
+                    event['expires'] = dict(reply['expires'], at_ms=now() - ECHO_WAIT + reply['expires']['after_s'] * 1000)
                 if 'quote' in reply:
                     event['quote'] = {'event_id': reply['quote']['event_id']}
                 self._take(bridge.validate(event, self.source), self.event_tag(event))
+
+    # Messages that disappear
+
+    def _ended(self, thread_id, event_id):
+        row = self.db.execute('SELECT at,gone FROM ends WHERE message=?', (self._message(thread_id, event_id),)).fetchone()
+        return bool(row) and (row[1] or 0 < row[0] <= now())
+
+    def _read(self, thread_id, event_id, at):
+        """Everything up to this message was read, here or over there: from then on the time of each one runs."""
+        last = self.db.execute('SELECT min(seq) FROM log WHERE message=?', (self._message(thread_id, event_id),)).fetchone()[0]
+        for message, in self.db.execute('SELECT message FROM ends WHERE room=? AND at=0 AND gone=0', (self._room(thread_id),)).fetchall():
+            first, frame = self.db.execute('SELECT (SELECT min(seq) FROM log WHERE message=?1),frame FROM log WHERE message=?1 '
+                                           'AND frame IS NOT NULL ORDER BY seq DESC LIMIT 1', (message,)).fetchone() or (None, None)
+            if not frame or not last or first > last:
+                continue
+            event = self._open(frame)
+            event.update(update=True, rev=self._tick(), timestamp_ms=now())
+            event['expires'] = dict(event['expires'], at_ms=at + event['expires']['after_s'] * 1000)
+            self._take(event, self.event_tag(event))
+
+    def end(self):
+        """Takes out what has ended, with everything that was kept about it. The devices do the same by themselves."""
+        with self.lock, self.db:
+            for message, in self.db.execute('SELECT message FROM ends WHERE gone=0 AND at>0 AND at<=? LIMIT 500', (now(),)).fetchall():
+                rows = self.db.execute('SELECT frame FROM log WHERE message=? AND frame IS NOT NULL', (message,)).fetchall()
+                for frame, in rows:
+                    event = self._open(frame)
+                    picture = (event.get('media') or event.get('card') or {}).get('id')
+                    if picture:
+                        for part in ('original', 'preview'):
+                            self.db.execute('DELETE FROM images WHERE id=?', (self.tag(b'image', part + picture),))
+                    self.db.execute('DELETE FROM log WHERE message=?', (self.tag(b'reactions', event['thread_id'] + '\0' + event['event_id']),))
+                self.db.execute('UPDATE log SET frame=NULL,media=NULL WHERE message=?', (message,))
+                self.db.execute('UPDATE ends SET gone=1 WHERE message=?', (message,))
+            self.db.execute('DELETE FROM ends WHERE gone=1 AND at<?', (now() - LOST,))
 
     # Files. In plain only while they travel: from here to a device, and from a device until the source has them.
 

@@ -41,6 +41,10 @@ pub(super) const RESERVES_PER_CONNECTION: u32 = 20;
 pub enum HostInput {
     Connected(u64, Option<Socket>),
     Socket(u64, SocketEvent),
+    /// The connection that comes next goes around this side's VPN.
+    Around(u64),
+    /// One of those is not needed any more: the VPN's way works again.
+    ThroughWorks(u64),
 }
 
 /// Where the reader and connector threads report.
@@ -66,14 +70,16 @@ pub struct HostClient {
     app_version: String,
     pub(super) list: HostList,
     pinned: Vec<[u8; 32]>,
-    sink: HostSink,
+    pub(super) sink: HostSink,
     pub(super) id_provider: IdProvider,
     pub reserved: bool,
     pub(super) running: bool,
     pub(super) phase: Phase,
     mailbox: bool,
     mailbox_delivery: Option<(String, String)>,
-    generation: u64,
+    pub(super) generation: u64,
+    /// When a connection that goes around this side's VPN looks for the way through it again (`around.rs`).
+    pub(super) look: super::around::Look,
     pub(super) socket: Option<Socket>,
     candidates: Vec<(HostEntry, String)>,
     index: usize,
@@ -156,6 +162,7 @@ impl HostClient {
             mailbox: false,
             mailbox_delivery: None,
             generation: 0,
+            look: super::around::Look::default(),
             socket: None,
             candidates: Vec::new(),
             index: 0,
@@ -336,16 +343,15 @@ impl HostClient {
         self.phase = Phase::Opening;
         self.connect_deadline = self.now() + CONNECT_TIMEOUT.as_secs_f64();
         self.closed_since = false;
-        let (sink, roots) = (self.sink.clone(), self.tls_roots.clone());
+        let (sink, roots, may_go_around) = (self.sink.clone(), self.tls_roots.clone(), self.may_go_around());
         std::thread::spawn(move || {
-            let reader = sink.clone();
-            let socket = Endpoint::parse(&url).and_then(|endpoint| {
-                let events = move |event| reader(HostInput::Socket(generation, event));
-                let connected = Socket::connect(&endpoint, &roots, events, CONNECT_TIMEOUT);
-                note_unreachable(connected.as_ref().err());
-                connected.ok()
-            });
-            sink(HostInput::Connected(generation, socket));
+            match Endpoint::parse(&url) {
+                Some(endpoint) => {
+                    let error = super::around::connect(&endpoint, &roots, CONNECT_TIMEOUT, generation, may_go_around, &sink);
+                    note_unreachable(error.as_ref());
+                }
+                None => sink(HostInput::Connected(generation, None)),
+            }
         });
     }
 
@@ -376,6 +382,7 @@ impl HostClient {
         self.connect_deadline = f64::INFINITY;
         self.next_ping = f64::INFINITY;
         self.pong_due = f64::INFINITY;
+        self.look.at = f64::INFINITY;
         self.rest_closed();
         self.connection_closed_online();
     }
@@ -411,6 +418,8 @@ impl HostClient {
                 SocketEvent::Closed(Some(super::reservation::CLOSE_DEVICE_REVOKED)) => self.device_revoked(),
                 SocketEvent::Closed(_) => self.socket_closed(),
             },
+            HostInput::Around(generation) if generation == self.generation => self.went_around(),
+            HostInput::ThroughWorks(generation) if generation == self.generation => self.through_works(),
             _ => {}
         }
     }
@@ -434,7 +443,7 @@ impl HostClient {
     }
 
     pub fn next_deadline(&self) -> f64 {
-        let mut next = self.retry_at.min(self.connect_deadline).min(self.next_ping).min(self.pong_due);
+        let mut next = self.retry_at.min(self.connect_deadline).min(self.next_ping).min(self.pong_due).min(self.look.at);
         next = next.min(self.reserve_at).min(self.online.next_deadline()).min(self.reset.as_ref().map_or(f64::INFINITY, |r| r.0));
         next
     }
@@ -470,6 +479,7 @@ impl HostClient {
             }
             self.next_ping = now + PING_INTERVAL;
         }
+        self.look_through(now);
         self.reserve_again(now);
         self.tick_online(now);
     }
@@ -529,6 +539,11 @@ impl HostClient {
     /// The host this connection reached, as the signed list describes it.
     pub(super) fn connected_entry(&self) -> Option<&HostEntry> {
         self.candidates.get(self.index).map(|(entry, _)| entry)
+    }
+
+    /// Its address.
+    pub(super) fn connected_url(&self) -> Option<&str> {
+        self.candidates.get(self.index).map(|(_, url)| url.as_str())
     }
 
     fn receive_challenge(&mut self, message: &Value) {

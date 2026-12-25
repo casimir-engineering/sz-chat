@@ -17,7 +17,7 @@ use szfriends_core::nearby::merger::Candidate;
 use szfriends_core::nearby::racer::should_start;
 use szfriends_core::nearby::{is_better, Method};
 use szfriends_core::session::HandshakeOptions;
-use szfriends_core::store::{unix_now, OutboxEvent, OutboxState, Person, Relation};
+use szfriends_core::store::{changes, unix_now, OutboxEntry, OutboxEvent, OutboxKind, OutboxState, Person, Relation};
 use szfriends_core::wire::{Fields, Pattern, RouteMethod};
 
 use super::phone_dials::Dialed;
@@ -70,6 +70,12 @@ impl State {
         }
     }
 
+    /// A reaction, an edit or a missed call for somebody none of whose devices knows it waits here, and nobody is looked for.
+    fn taken(&self, entry: &OutboxEntry, person: &Person) -> bool {
+        let known = |root| changes::taken_by_one(self.store.connection(), root);
+        entry.kind != OutboxKind::Change || person.identity_key.as_ref().is_some_and(known)
+    }
+
     /// Something waits for this person: an outbox entry they may receive now, or a file asked again of them.
     pub(crate) fn has_deliverable(&self, person: &Person) -> bool {
         // An open call-capable chat can establish a normal Friends session
@@ -92,7 +98,7 @@ impl State {
                 .pending_outbox(&person.conversation_id)
                 .unwrap_or_default()
                 .iter()
-                .any(|e| deliverable(e, person))
+                .any(|e| deliverable(e, person) && self.taken(e, person))
             || (person.relation == Relation::Friend && self.has_asked_again(&person.conversation_id))
             || (person.relation == Relation::Friend && self.shares.waiting_for(&person.conversation_id))
     }

@@ -386,7 +386,7 @@ impl State {
         };
         item.read = item.outgoing
             && arrived
-            && (row.sent_at * 1000.0) as i64 <= self.friend_read_to(&row.conversation_id);
+            && self.friend_read(&row.conversation_id, (row.sent_at * 1000.0) as i64);
         item
     }
 

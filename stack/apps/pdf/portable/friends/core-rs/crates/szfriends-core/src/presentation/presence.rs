@@ -9,6 +9,8 @@ use super::SnapshotBuilder;
 
 /// What an app names when it asks the question and draws the rest.
 pub const PRESENCE: &str = "chats.presence";
+/// The app says which message was on the screen.
+pub const SEEN: &str = "chats.seen";
 
 /// What a friend shares right now, as far as the person shares it too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

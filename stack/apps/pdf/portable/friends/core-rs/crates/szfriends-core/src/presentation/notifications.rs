@@ -115,6 +115,16 @@ impl SnapshotBuilder {
         NotificationWords { title: self.title_for_person(person), body }
     }
 
+    /// Calls that never reached the person, `video` for each. It says no more than the call itself would have.
+    pub fn notify_missed_calls(&self, person: &PersonFacts, video: &[bool]) -> NotificationWords {
+        let body = match video {
+            [true] => self.strings.text("event.call.missed.video"),
+            [false] => self.strings.text("event.call.missed.voice"),
+            all => self.strings.text_with("notify.calls.missed.other", &[("count", &all.len().to_string())]),
+        };
+        NotificationWords { title: self.title_for_person(person), body }
+    }
+
     /// Files that came with words, which say more than the files' names.
     pub fn notify_captioned(&self, person: &PersonFacts, words: &str) -> NotificationWords {
         let body = self.strings.text_with("preview.file", &[("file", &self.notification_text(words))]);

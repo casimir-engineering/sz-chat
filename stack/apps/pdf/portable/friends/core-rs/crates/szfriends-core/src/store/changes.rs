@@ -306,12 +306,21 @@ pub(crate) fn from_sibling(conn: &Connection, name: &str, value: &[u8]) -> Resul
 
 /// Whether every device of this friend said it takes changes.
 pub fn taken_by(conn: &Connection, root: &[u8; 32]) -> bool {
-    let devices: Vec<[u8; 32]> = match super::devices::chain_for_root(conn, root) {
+    let devices = devices_of(conn, root);
+    !devices.is_empty() && devices.iter().all(|device| linked::takes_changes(conn, device))
+}
+
+/// Whether one of them did: a missed call ([`super::calls::Unanswered`]) goes to those, and only to those.
+pub fn taken_by_one(conn: &Connection, root: &[u8; 32]) -> bool {
+    devices_of(conn, root).iter().any(|device| linked::takes_changes(conn, device))
+}
+
+fn devices_of(conn: &Connection, root: &[u8; 32]) -> Vec<[u8; 32]> {
+    match super::devices::chain_for_root(conn, root) {
         Ok(Some(chain)) => chain.authorized_devices().map(|d| d.device_key).collect(),
         Ok(None) => vec![*root],
-        Err(_) => return false,
-    };
-    !devices.is_empty() && devices.iter().all(|device| linked::takes_changes(conn, device))
+        Err(_) => vec![],
+    }
 }
 
 impl Store {

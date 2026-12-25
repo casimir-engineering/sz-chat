@@ -4,6 +4,7 @@
 pub(super) const NOTIFICATIONS: &[(&str, &str)] = &[
     ("notify.message.hidden.one", "New message"),
     ("notify.message.hidden.other", "{count} new messages"),
+    ("notify.calls.missed.other", "{count} missed calls"),
     ("notify.reply", "Reply"),
     ("notify.reply.placeholder", "Message {name}"),
     ("notify.reply.send", "Send"),

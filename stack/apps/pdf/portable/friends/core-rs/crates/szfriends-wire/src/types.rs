@@ -267,6 +267,9 @@ pub mod tag {
     /// PING: what a linked app says of the moment, compact JSON, only to a device that shows it (`status::shows::NOTES`). An
     /// older helper reads a plain PING.
     pub const NOTE: u8 = 69;
+    /// PING next to PRESENCE, and MESSAGE in place of READ_TO: its writer has read what the other sent after the first
+    /// SENT_AT and up to the second, and says nothing of what came before ([`crate::presence::span`]).
+    pub const READ_SPAN: u8 = 70;
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {

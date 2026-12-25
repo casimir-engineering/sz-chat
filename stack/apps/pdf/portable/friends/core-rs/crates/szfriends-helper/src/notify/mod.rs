@@ -46,7 +46,7 @@ pub struct Reply {
 /// One notification, as ADR 0017 § The request gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
-    /// `message:<item id>`, `file:<transfer id>`, `request:<conversation id>:<n>`, `join:<join id>`, `link:<id>`.
+    /// `message:<item id>`, `missed_call:<item id>`, `file:<transfer id>`, `request:<conversation id>:<n>`, `join:<join id>`, `link:<id>`.
     pub key: String,
     /// `message`, `file`, `request`, `link`, `join`, `needs_you`.
     pub kind: &'static str,
@@ -62,6 +62,8 @@ pub struct Request {
     pub open: Open,
     /// With `needs_you`: the request as the chat list has it.
     pub needs_you: Option<serde_json::Value>,
+    /// In a linked app's group: who wrote the newest message, as `sender_id` of its item.
+    pub sender_id: Option<String>,
 }
 
 impl Request {
@@ -79,6 +81,13 @@ impl Request {
                 .and_then(|s|s.split_once(':')).and_then(|(n,_)|n.parse::<i64>().ok()){
                 request["history_id"]=serde_json::json!(format!("h{seq}"));
             }
+        }
+        // Its kind is `message`, as for every app from before: this tells one that writes its own words.
+        if self.key.starts_with("missed_call:") {
+            request["event"] = serde_json::json!("missed_call");
+        }
+        if let Some(id) = &self.sender_id {
+            request["sender_id"] = serde_json::json!(id);
         }
         if let Some(row) = &self.needs_you {
             request["needs_you"] = row.clone();

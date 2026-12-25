@@ -65,6 +65,7 @@ ListSearch *ListSearch::above(QListWidget *list, QVBoxLayout *box, const QString
 		result->setAccessibleName(placeholder);
 	}
 	box->insertWidget(box->indexOf(list), result);
+	result->refresh();
 	const auto later = [result] {
 		if (std::exchange(result->_waiting, true)) return;
 		QTimer::singleShot(0, result, [result] {
@@ -91,7 +92,8 @@ void ListSearch::expect(int count) {
 void ListSearch::refresh() {
 	const auto query = text().trimmed();
 	const auto count = _filter(query);
-	setVisible(std::max(count.all, _expected) > kShort || !text().isEmpty());
+	// Shown before it is in its window it would be one of its own for a moment, and closing that closes every open menu.
+	setVisible(parentWidget() && (std::max(count.all, _expected) > kShort || !text().isEmpty()));
 	_nothing->setVisible(!query.isEmpty() && !count.shown);
 	place();
 	if (!query.isEmpty() && loadMore) loadMore();
@@ -119,6 +121,8 @@ void ListSearch::keyPressEvent(QKeyEvent *event) {
 		}
 	}
 	QLineEdit::keyPressEvent(event);
+	// The window’s main button must not take it.
+	if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) event->accept();
 }
 
 QListWidgetItem *listCaption(QListWidget *list, const QString &text) {
@@ -132,7 +136,7 @@ void setSearchWords(QListWidgetItem *item, const QString &words) {
 	item->setData(kWords, words);
 }
 
-QWidget *pickFrom(QWidget *parent, QPoint place, int width, const QList<Choice> &choices, std::function<void(QString)> done) {
+QWidget *pickFrom(QWidget *parent, QPoint place, int width, const QList<Choice> &choices, std::function<void(QString)> done, const QString &title) {
 	const auto popup = ChatHide::plain(new QFrame(parent, Qt::Popup));
 	popup->setObjectName(u"longMenu"_q);
 	popup->setProperty("panel", true);
@@ -141,6 +145,7 @@ QWidget *pickFrom(QWidget *parent, QPoint place, int width, const QList<Choice> 
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::gap, st::gap, st::gap, st::gap);
 	box->setSpacing(st::gap);
+	if (!title.isEmpty()) box->addWidget(label(title, u"meta"_q, true));
 	const auto list = new QListWidget();
 	list->setObjectName(u"longMenuList"_q);
 	list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);

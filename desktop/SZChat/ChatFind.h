@@ -64,7 +64,7 @@ struct Choice {
 };
 
 // A long menu, with its search.
-QWidget *pickFrom(QWidget *parent, QPoint place, int width, const QList<Choice> &choices, std::function<void(QString)> done);
+QWidget *pickFrom(QWidget *parent, QPoint place, int width, const QList<Choice> &choices, std::function<void(QString)> done, const QString &title = {});
 
 // A dropdown that can be searched when it is long.
 class LongCombo final : public QComboBox {

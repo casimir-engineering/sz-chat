@@ -207,11 +207,8 @@ async fn serve(mut client: TcpStream) {
 async fn dial(host: &str, port: u16) -> Option<(TcpStream, bool)> {
     let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await.ok()?.collect();
     if let Some(index) = relay_index() {
-        // A TUN proxy's fake addresses (198.18.0.0/15) mean something only inside it.
-        let real =
-            |a: &&SocketAddr| !matches!(a.ip(), IpAddr::V4(v4) if v4.octets()[0] == 198 && v4.octets()[1] & 0xfe == 18);
         let mut tried = false;
-        for address in addresses.iter().filter(real) {
+        for address in addresses.iter().filter(|a| !fake(a)) {
             tried = true;
             if let Ok(stream) = connect(*address, Some(index)).await {
                 RELAY_FAILURES.store(0, Ordering::SeqCst);
@@ -230,7 +227,40 @@ async fn dial(host: &str, port: u16) -> Option<(TcpStream, bool)> {
     None
 }
 
-async fn connect(address: SocketAddr, index: Option<NonZeroU32>) -> io::Result<TcpStream> {
+/// A TUN proxy's fake addresses (198.18.0.0/15) mean something only inside it.
+fn fake(address: &SocketAddr) -> bool {
+    matches!(address.ip(), IpAddr::V4(v4) if v4.octets()[0] == 198 && v4.octets()[1] & 0xfe == 18)
+}
+
+/// Whether [`connect_around`] has an interface to use.
+pub fn can_connect_around() -> bool {
+    #[cfg(feature = "netsim")]
+    if test_around().is_some() {
+        return true;
+    }
+    interface().is_some()
+}
+
+/// A test's own way around: every connection around goes to this address (`SZFRIENDS_TEST_AROUND`).
+#[cfg(feature = "netsim")]
+fn test_around() -> Option<SocketAddr> {
+    std::env::var("SZFRIENDS_TEST_AROUND").ok()?.parse().ok()
+}
+
+/// A TCP connection on the physical interface beneath this side's VPN, for the Friends host. Blocks.
+pub fn connect_around(address: SocketAddr, timeout: Duration) -> io::Result<std::net::TcpStream> {
+    #[cfg(feature = "netsim")]
+    if let Some(address) = test_around() {
+        return std::net::TcpStream::connect_timeout(&address, timeout);
+    }
+    let index = interface().filter(|_| !fake(&address)).ok_or(io::ErrorKind::Unsupported)?;
+    let socket = bound(address, Some(index))?;
+    socket.connect_timeout(&address.into(), timeout)?;
+    Ok(socket.into())
+}
+
+/// A TCP socket for `address`, on interface `index` where one is given.
+fn bound(address: SocketAddr, index: Option<NonZeroU32>) -> io::Result<socket2::Socket> {
     let domain = if address.is_ipv6() { socket2::Domain::IPV6 } else { socket2::Domain::IPV4 };
     let socket = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -243,6 +273,11 @@ async fn connect(address: SocketAddr, index: Option<NonZeroU32>) -> io::Result<T
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let _ = index;
+    Ok(socket)
+}
+
+async fn connect(address: SocketAddr, index: Option<NonZeroU32>) -> io::Result<TcpStream> {
+    let socket = bound(address, index)?;
     socket.set_nonblocking(true)?;
     let socket = TcpSocket::from_std_stream(std::net::TcpStream::from(socket));
     let stream = tokio::time::timeout(CONNECT_TIMEOUT, socket.connect(address))

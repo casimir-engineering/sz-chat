@@ -151,7 +151,7 @@ impl State {
                 Err(e) => reply.error(e.code, None, json!({})),
             };
         }
-        if matches!(kind.as_str(), "set_auto_files" | "set_privacy" | "set_typing" | "set_active") {
+        if matches!(kind.as_str(), "set_auto_files" | "set_privacy" | "set_typing" | "set_active" | "seen") {
             let answer = match kind.as_str() {
                 "set_auto_files" => self.set_auto_files(frame),
                 _ => self.presence_intent(client, &kind, frame),
@@ -444,6 +444,7 @@ impl State {
                     .store
                     .connection()
                     .execute("UPDATE friends SET unread_count = 0 WHERE conversation_id = ?1", [&conversation_id]);
+                self.shown_by(client, &conversation_id);
                 self.notify_read(&conversation_id);
                 self.notify_remember(client);
                 let mut subscription = Subscription::new(ViewKind::Conversation, Some(conversation_id.clone()));

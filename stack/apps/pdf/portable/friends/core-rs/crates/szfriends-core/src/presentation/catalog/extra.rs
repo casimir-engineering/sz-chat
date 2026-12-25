@@ -237,7 +237,7 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.transfer.get", "Download"),
     ("linked.transfer.failed", "Couldn’t download this"),
     ("linked.transfer.gone", "No longer available"),
-    ("linked.transfer.too_big", "Too big to load here. Open it in the other app."),
+    ("linked.transfer.too_big", "Too big to load here. Open it in {app}."),
     ("linked.recalled.in", "{first} deleted a message"),
     ("linked.recalled.out", "You deleted a message"),
     ("event.recalled.in", "{first} deleted a message"),

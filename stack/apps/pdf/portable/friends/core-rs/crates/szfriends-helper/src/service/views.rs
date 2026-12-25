@@ -2,6 +2,8 @@
 //! is built for its client's audience, sent when it differs from the last one sent, with its revision counting up.
 //! The first snapshot goes before the reply that names the subscription.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{json, Value};
 use szfriends_core::presentation::{IdState, NearbyFacts, PersonFacts, ProfileFacts, Relation, SnapshotBuilder};
 use szfriends_core::store::sync_log::YOU;
@@ -65,6 +67,13 @@ impl ViewKind {
     }
 }
 
+/// A view of many chats is built at most this often, and takes at most a fifth of the time: a start brings dozens
+/// of changes within seconds, and everything the app asks meanwhile waits behind them. A change after a quiet moment shows
+/// at once.
+const BUNDLED: Duration = Duration::from_millis(300);
+const COST: u32 = 5;
+const BUNDLED_MOST: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Debug)]
 pub struct Subscription {
     pub view: ViewKind,
@@ -78,6 +87,10 @@ pub struct Subscription {
     pub open: bool,
     pub rev: u64,
     pub last: Option<Value>,
+    /// When the next one may be built, for a view that is bundled.
+    pub next: Option<Instant>,
+    /// Something changed since it was built.
+    pub waits: bool,
 }
 
 impl Subscription {
@@ -93,7 +106,13 @@ impl Subscription {
             open: false,
             rev: 0,
             last: None,
+            next: None,
+            waits: false,
         }
+    }
+
+    fn bundled(&self) -> bool {
+        matches!(self.view, ViewKind::List | ViewKind::Groups | ViewKind::ConversationPreview)
     }
 }
 
@@ -240,6 +259,7 @@ impl State {
 
     /// Sends `subscription`'s snapshot when it changed; returns whether one was sent.
     pub fn refresh(&mut self, client_id: u64, subscription_id: &str, world: &World) -> bool {
+        let began = Instant::now();
         let Some(client) = self.clients.get(&client_id) else { return false };
         let Some(subscription) = client.subscriptions.get(subscription_id) else { return false };
         let mut builder =
@@ -276,14 +296,14 @@ impl State {
         if self.devices.missing_seen.take() {
             self.schedule_sync_capture(); // a file moved or deleted here: our other devices hear it is gone
         }
-        let Some(subscription) = self.clients.get(&client_id).and_then(|c| c.subscriptions.get(subscription_id)) else {
-            return false;
-        };
+        let Some(client) = self.clients.get_mut(&client_id) else { return false };
+        let Some(subscription) = client.subscriptions.get_mut(subscription_id) else { return false };
+        if subscription.bundled() {
+            subscription.next = Some(Instant::now() + (began.elapsed() * COST).clamp(BUNDLED, BUNDLED_MOST));
+        }
         if subscription.last.as_ref() == Some(&data) {
             return false;
         }
-        let client = self.clients.get_mut(&client_id).expect("looked up above");
-        let subscription = client.subscriptions.get_mut(subscription_id).expect("looked up above");
         subscription.rev += 1;
         let frame = json!({"type": "snapshot", "subscription": subscription_id, "view": subscription.view.name(),
                            "rev": subscription.rev, "data": data});
@@ -291,18 +311,42 @@ impl State {
         client.connection.send(&frame)
     }
 
-    /// Brings every subscription up to date.
-    pub fn update_views(&mut self) {
+    /// No view waits for its time when it is brought up to date next.
+    pub(super) fn views_at_once(&mut self) {
+        let all = self.clients.values_mut().flat_map(|c| c.subscriptions.values_mut());
+        all.for_each(|one| one.next = None);
+    }
+
+    /// Brings the subscriptions up to date: all of them after a change, else those that waited for their time.
+    pub fn update_views(&mut self, changed: bool) {
+        self.views_due = None;
         if self.clients.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut due: Option<Instant> = None;
+        let mut all: Vec<(u64, String)> = vec![];
+        for (client, id, one) in self
+            .clients
+            .iter_mut()
+            .flat_map(|(client, c)| c.subscriptions.iter_mut().map(move |(id, one)| (*client, id, one)))
+        {
+            if !changed && !one.waits {
+                continue;
+            }
+            one.waits = one.next.is_some_and(|at| at > now);
+            if one.waits {
+                due = due.min(one.next).or(one.next);
+            } else {
+                all.push((client, id.clone()));
+            }
+        }
+        self.views_due = due;
+        if all.is_empty() {
             return;
         }
         self.idle.views();
         let world = self.world();
-        let all: Vec<(u64, String)> = self
-            .clients
-            .iter()
-            .flat_map(|(id, client)| client.subscriptions.keys().map(move |s| (*id, s.clone())))
-            .collect();
         for (client, subscription) in all {
             self.refresh(client, &subscription, &world);
         }

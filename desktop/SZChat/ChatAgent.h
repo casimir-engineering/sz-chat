@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ChatAgentFolders.h"
+#include "ChatAgentWeb.h"
 #include "ChatWindowState.h"
 
 #include <QtCore/QPair>
@@ -71,12 +72,18 @@ public:
 	QString chat(const QString &id);
 	QString message(const QString &chat, const QString &item);
 	[[nodiscard]] QString chatOf(const QString &ref) const;
+	[[nodiscard]] QPair<QString, QString> messageOf(const QString &ref) const;
 	// Puts names in place of references, for the person’s eyes only.
 	[[nodiscard]] QString shown(const QString &text, const std::function<QString(const QString&)> &title) const;
 	[[nodiscard]] QJsonObject save() const;
 	void load(const QJsonObject &data);
 	// Words that spoke of the chats by the numbers they had before.
 	[[nodiscard]] QString renumbered(const QString &text, const Refs &before) const;
+
+	// The conversation holds names or words out of the person’s chats, which an address could carry away.
+	bool personal = false;
+	// It holds something others wrote. What the model says from then on may be their idea.
+	bool foreign = false;
 
 private:
 	QStringList _chats; // c1 is the first.
@@ -133,6 +140,9 @@ struct Pause {
 	QPointer<QWidget> view;
 };
 
+// What can be done with a message besides its words, by the library’s names for it.
+[[nodiscard]] QJsonArray messageActions(const QJsonObject &item);
+
 // For how long it can read: this once, or until the person turns it off.
 [[nodiscard]] QWidget *howLong(const QString &brief, bool lasting, std::function<void(bool)> change);
 
@@ -146,7 +156,6 @@ struct Outcome {
 // Looked at and ready to be done.
 struct Prepared {
 	QString title, detail, button;
-	QStringList named; // What must stand in the person’s own words for it to count as asked for.
 	bool always = true;
 	bool opens = false; // Lets others in. Asked for once the work read what others wrote.
 	bool must = false; // Asked for each time.
@@ -254,7 +263,9 @@ private:
 	[[nodiscard]] QStringList matching(const QVariantMap &given) const;
 	QJsonObject findChats(const QVariantMap &given);
 	QJsonObject listFolders();
-	QJsonObject facts(const QString &chat);
+	Task<QJsonObject> facts(Run run, QString chat);
+	Task<QJsonObject> thread(Run run, QString chat); // The chat as its page shows it.
+	[[nodiscard]] static QJsonArray itemsOf(const QString &chat, const QJsonObject &view);
 	Task<QJsonArray> items(Run run, QString chat);
 	Task<QJsonObject> readChat(Run run, QString chat, int count);
 	Task<QJsonObject> readLast(Run run, QStringList asked, int count);
@@ -269,6 +280,30 @@ private:
 	ChatAgent::Prepared plan(const QVariantMap &given);
 	ChatAgent::Outcome page(const QVariantMap &given);
 	ChatAgent::Outcome dial(const QString &chat);
+
+	// Messages.
+	struct Live {
+		QString chat;
+		QJsonObject view, item;
+	};
+	[[nodiscard]] QString whom(const QString &chat) const;
+	Task<Live> live(Run run, QString ref); // As it is now.
+	Task<QString> deliver(Run run, QString chat, QString text, QString quote);
+	[[nodiscard]] ChatAgent::Outcome delivered(const QString &sign, const QString &sent, const QString &chat, const QString &text) const;
+	Task<ChatAgent::Prepared> writeMessage(Run run, QVariantMap given);
+	Task<ChatAgent::Prepared> forwardMessage(Run run, QVariantMap given);
+	Task<ChatAgent::Prepared> reactTo(Run run, QVariantMap given);
+	Task<ChatAgent::Prepared> editMessage(Run run, QVariantMap given);
+	Task<ChatAgent::Prepared> deleteMessage(Run run, QVariantMap given);
+	Task<ChatAgent::Prepared> messageAction(Run run, QVariantMap given);
+	Task<ChatAgent::Outcome> writeDraft(Run run, QString chat, QString text);
+	Task<QJsonArray> chatActions(Run run, QString chat);
+	Task<ChatAgent::Prepared> chatAction(Run run, QString chat, QString name);
+
+	// The web.
+	Task<> mayGoOut(Run run, QString tool, QVariantMap given);
+	Task<QJsonObject> searchWeb(Run run, QString words);
+	Task<QJsonObject> readPage(Run run, QString address);
 
 	// The settings, by their names in the table. One that isn’t there on this computer is missing.
 	[[nodiscard]] QMap<QString, QString> settingsNow() const;
@@ -297,10 +332,11 @@ private:
 	ChatAgent::Access first; // and without what they added during the work.
 	QString words; // The person’s own.
 	QSet<QString> groups; // Of tools, that were opened.
-	bool foreign = false; // Something others wrote was read.
+	QSet<QString> known; // Addresses that were found, or that the person agreed to.
 	bool declined = false; // The person said no to something, so there is nothing more to look for.
 	bool without = false; // “All chats” for this message leaves out linked apps.
 	bool saidNo = false; // The person left the linked apps out just now, so they aren’t asked about them again.
 	std::function<void()> after;
+	ChatAgent::Web web;
 
 };

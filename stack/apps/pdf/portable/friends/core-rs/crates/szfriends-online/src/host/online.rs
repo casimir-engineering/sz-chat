@@ -127,6 +127,11 @@ impl HostClient {
         self.online.publish_at = Some(self.now());
     }
 
+    /// Whether something is being arranged with others over this connection, which its end would cut off.
+    pub(super) fn arranging(&self) -> bool {
+        !self.online.sids.is_empty() || !self.online.pending.is_empty()
+    }
+
     /// The connected host's id while online messages may be sent.
     pub fn host_id(&self) -> Option<&str> {
         self.online.host_id.as_deref().filter(|_| self.online.available)

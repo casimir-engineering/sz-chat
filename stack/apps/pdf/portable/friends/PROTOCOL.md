@@ -1435,6 +1435,21 @@ call", the same with "Video call"), `timestamp_ms`, and `call: {outgoing, state,
 it is no missed call on another. It is never unread, is kept with the history and deleted with it, and brings a deleted chat
 back. Calls from before this version, and calls in groups, have no line.
 
+A call that reached none of the person's devices waits like a message, with the host too, and becomes a `missed` line with the
+time of the call once one of them connects. There is one line and at most one notification for it, none if the call is more
+than 7 days old. It goes only to devices whose version knows it; the caller sees nothing of it.
+The notification has `kind: "message"` and, from library 66, `event: "missed_call"` beside it: an app that writes its own words
+by the kind says "Missed call" there. Nothing in the chat becomes unread by it.
+
+When a call that rang here is over because another of the person's devices took or declined it, `call_poll` with its `call_id`
+answers `{"state":"idle","reason":"answered_elsewhere"}` or `"declined_elsewhere"`. Without `reason` the caller hung up, or
+their version doesn't say. On the wire it is REASON (1 taken, 2 declined) in the CALL frame that ends it, which older versions
+skip.
+
+`call_end` with `"unanswered": true` ends the ringing of a call the person did not decline: the app gave up, or the system
+silenced it. The line is `missed`, and nothing is announced. Their other devices ring on and hear of no decline. On the wire it
+is REASON 3 in the END the device sends the caller. Before library 66 the field is ignored and the line says `declined`.
+
 **A deleted chat leaves the list** (capability `chats.delete`). A friend and the chat with them are two things. After
 `delete_history` the friend's row in `list` has `chat_deleted: true` until something happens between the two again; the
 row stays, so a client can still offer the friend for a new chat, in a search or for a group, and leaves it out of its list
