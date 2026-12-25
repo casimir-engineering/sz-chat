@@ -289,6 +289,7 @@ private:
 	void startEdit(const QJsonObject &item);
 	void stopExtras();
 	void pick(const QString &key);
+	void pickAll(const QStringList &keys);
 	void stopPicking();
 	void copyItems(const QStringList &keys);
 	void forward(const QStringList &keys);

@@ -242,9 +242,11 @@ void ChatWindow::State::reportVisible() {
 			const auto line = messages->itemAt(i)->widget();
 			const auto key = line ? line->property("item").toString() : QString();
 			if (key.isEmpty() || !QRect(line->mapTo(view, QPoint()), line->size()).intersects(view->rect())) continue;
-			const auto item = itemWith(key);
-			keys.append(key);
-			seen.append(key + u'\n' + quoted(item).body + voiceWords(item));
+			for (const auto &each : keysOf(line)) {
+				const auto item = itemWith(each);
+				keys.append(each);
+				seen.append(each + u'\n' + quoted(item).body + voiceWords(item));
+			}
 		}
 	}
 	const auto chat = here ? id : QString();

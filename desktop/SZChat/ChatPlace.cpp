@@ -126,7 +126,7 @@ bool ChatWindow::State::findNew() {
 QWidget *ChatWindow::State::lineOf(const QString &key) const {
 	for (auto i = 0; i < messages->count() && !key.isEmpty(); ++i) {
 		const auto line = messages->itemAt(i)->widget();
-		if (line && line->property("item").toString() == key) return line;
+		if (keysOf(line).contains(key)) return line;
 	}
 	return nullptr;
 }
@@ -198,7 +198,7 @@ void ChatWindow::State::reportSeen() {
 		const auto kind = str(item, "kind");
 		if (kind != u"message" && kind != u"transfer") continue;
 		if (newest.isEmpty()) newest = key;
-		if (incoming(item)) theirs.insert(key);
+		if (incoming(item)) for (const auto &each : keysOf(line)) theirs.insert(each);
 	}
 	if (newest.isEmpty() || (newest == seen.newest && seen.told.contains(theirs))) return;
 	seen.newest = newest;
@@ -224,8 +224,11 @@ void ChatWindow::State::showDown() {
 			const auto line = messages->itemAt(i)->widget();
 			const auto key = line ? line->property("item").toString() : QString();
 			if (key.isEmpty()) continue;
-			counting |= key == fresh.from;
-			if (counting && line->y() + line->height() / 2 > end && line->property("incoming").toBool()) ++count;
+			const auto keys = keysOf(line);
+			counting |= keys.contains(fresh.from);
+			if (counting && line->y() + line->height() / 2 > end && line->property("incoming").toBool()) {
+				count += int(keys.size() - std::max(qsizetype(), keys.indexOf(fresh.from)));
+			}
 		}
 	}
 	static_cast<Down*>(latest)->setCount(count);

@@ -320,9 +320,22 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	} else if ((grouped && (str(conversation, "state") == u"active"
 			|| str(conversation, "state") == u"unavailable"))
 		|| (!grouped && obj(conversation, "request").isEmpty())) {
+		auto items = QList<QJsonObject>();
+		auto handles = QStringList();
+		auto writers = QStringList();
+		auto shapes = QList<QSize>();
+		const auto inPlace = [&](const QJsonObject &item) { return grouped || linkedChat() || comesOnClick(item); };
 		for (const auto value : data) {
 			const auto handle = itemKey(value.toObject());
 			const auto item = asGetting(grouped ? groupItem(value.toObject()) : value.toObject(), handle);
+			const auto kind = str(item, "kind");
+			const auto written = kind == u"message" || kind == u"transfer";
+			items.append(item);
+			handles.append(handle);
+			writers.append(!written ? QString() : str(item, "direction") + u'/' + senderKey(item) + u'/' + str(item, "sender"));
+			shapes.append(channelChat() || handle.isEmpty() ? QSize() : albumShape(item, inPlace(item)));
+		}
+		const auto optionsFor = [&](const QJsonObject &item, const QString &handle) {
 			auto options = Bubble();
 			options.limit = limit;
 			options.reply = composerBar->isVisible() && can("quote") && !(channelChat() && unsent(item));
@@ -346,18 +359,71 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.translate = translation.single && !handle.isEmpty();
 			options.quiet = translation.notNow.contains(str(obj(item, "translation"), "from"));
 			options.picked = picked.keys.contains(handle);
-			options.inPlace = grouped || linkedChat() || comesOnClick(item);
+			options.inPlace = inPlace(item);
 			options.hears = voiceText.supported && !grouped && !linkedChat();
 			options.hearing = voiceText.stages.value(handle);
 			options.action = [=, this](QString command, QJsonObject offer) {
 				if (chatToken == active) onMessageAction(item, command, offer);
 			};
-			const auto kind = str(item, "kind");
-			const auto written = kind == u"message" || kind == u"transfer";
-			const auto who = !written ? QString() : str(item, "direction") + u'/' + senderKey(item) + u'/' + str(item, "sender");
-			options.joined = written && who == writer && handle != fresh.line;
+			return options;
+		};
+		// One photo, or several in one frame with their words below.
+		const auto albumRow = [&](const QList<int> &members, bool joined) {
+			auto photos = QList<QJsonObject>();
+			auto sizes = QList<QSize>();
+			auto keys = QStringList();
+			auto all = true;
+			for (const auto at : members) {
+				photos.append(items[at]);
+				sizes.append(shapes[at]);
+				keys.append(handles[at]);
+				all &= picked.keys.contains(handles[at]);
+			}
+			const auto main = photos[albumWords(photos)];
+			const auto handle = keys[albumWords(photos)];
+			const auto lead = albumLead(photos);
+			auto options = optionsFor(lead, handle);
+			const auto places = mosaic(sizes, std::min(limit - 2 * st::bubbleSide, st::sideMin));
+			const auto frame = ChatHide::plain(new QWidget());
+			frame->setObjectName(u"album"_q);
+			auto area = QRect();
+			for (auto i = 0; i < photos.size(); ++i) {
+				auto own = optionsFor(photos[i], keys[i]);
+				own.tile = places[i].size();
+				const auto tile = bubble(photos[i], own);
+				tile->setParent(frame);
+				tile->move(places[i].topLeft());
+				area |= places[i];
+			}
+			frame->setFixedSize(area.size());
+			options.album = frame;
+			options.joined = joined;
+			options.picked = all;
+			options.forward = std::any_of(photos.begin(), photos.end(), [](const QJsonObject &photo) { return !filePath(photo).isEmpty(); });
+			options.action = [=, this](QString command, QJsonObject offer) {
+				if (chatToken != active) return;
+				if (command == u"forward") forward(keys);
+				else if (command == u"delete_item") removeItems(keys);
+				else if (command == u"pick") pickAll(keys);
+				else onMessageAction(main, command, offer);
+			};
+			const auto row = bubble(lead, options);
+			row->setProperty("items", keys);
+			return row;
+		};
+		for (const auto &members : albums(items, shapes, writers)) {
+			const auto item = items[members.front()];
+			// The newest of them, wherever it stands in the frame.
+			const auto handle = handles[*std::max_element(members.begin(), members.end())];
+			const auto has = [&](const QString &key) {
+				return !key.isEmpty() && std::any_of(members.begin(), members.end(), [&](int at) { return handles[at] == key; });
+			};
+			const auto who = writers[members.front()];
+			const auto joined = !who.isEmpty() && who == writer && !has(fresh.line);
 			writer = who;
-			const auto row = bubble(item, options);
+			auto options = members.size() == 1 ? optionsFor(item, handle) : Bubble();
+			options.joined = joined;
+			const auto row = members.size() == 1 ? bubble(item, options) : albumRow(members, joined);
 			if (handle == listenTo && !handle.isEmpty() && !filePath(item).isEmpty()) {
 				listenTo.clear();
 				// One that took long would start when nobody expects it any more.
@@ -366,12 +432,12 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			// The line with the day keeps its key wherever it goes, so nothing is found by it.
 			if (str(item, "kind") != u"day") row->setProperty("item", handle);
 			row->setProperty("incoming", str(item, "direction") == u"in");
-			if (!handle.isEmpty() && handle == fresh.line) {
+			if (has(fresh.line)) {
 				begin = label(tr("New messages"), u"day"_q);
 				begin->setObjectName(u"newMessages"_q);
 				messages->addWidget(begin, 0, Qt::AlignCenter);
 			}
-			if (!highlighted.isEmpty() && handle == highlighted) {
+			if (has(highlighted)) {
 				row->setObjectName(u"foundMessage"_q);
 				if (marked.isValid() && marked.elapsed() < kMarked + kFading) new JumpMark(row, int(marked.elapsed()));
 				match = row;

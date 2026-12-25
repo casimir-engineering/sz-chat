@@ -167,6 +167,8 @@ struct Bubble {
 	QString hearing; // How that is going.
 	QString mark; // “mark_done” or “mark_open”, where that can be chosen.
 	QWidget *note = nullptr; // Below the words.
+	QWidget *album = nullptr; // Photos that belong together, in place of one.
+	QSize tile; // One of those photos: only its picture, this large.
 	std::function<void(QString, QJsonObject)> action;
 };
 // A line about the chat itself, in the middle.
@@ -177,6 +179,16 @@ QStringList searchTerms(const QString &query);
 bool hasTerms(const QString &text, const QStringList &terms);
 // Colors them in the messages below `list` that have them all. No terms take the color away.
 void colorTerms(QWidget *list, const QStringList &terms);
+// How large a photo or video is that can stand among others. Empty for everything else.
+QSize albumShape(const QJsonObject &item, bool inPlace);
+// Which messages are shown together, in the order of the chat.
+QList<QList<int>> albums(const QList<QJsonObject> &items, const QList<QSize> &shapes, const QStringList &writers);
+QList<QRect> mosaic(const QList<QSize> &sizes, int width);
+// Which of them has the words.
+int albumWords(const QList<QJsonObject> &photos);
+QJsonObject albumLead(const QList<QJsonObject> &photos);
+// The messages that a line of the chat shows.
+QStringList keysOf(const QWidget *line);
 // How far one’s own message got: “waiting” (still on this device), “sent” (it left here or arrived), “read” or “failed”.
 QString signOf(const QJsonObject &item);
 // Draws it at the right end of `area` and tells how wide it is.
