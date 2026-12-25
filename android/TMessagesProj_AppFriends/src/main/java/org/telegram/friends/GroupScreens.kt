@@ -206,6 +206,10 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val invited = data?.string("state") == "invited"
     val send = loaded && canSendGroup(data)
     val title = summary?.string("title").orEmpty().ifBlank { "Group" }
+    val picture = summary?.optJSONObject("avatar")?.toString()
+    val face = remember(summary == null, picture) {
+        if (summary == null) null else JSONObject().put("kind", "group").putOpt("avatar", summary.optJSONObject("avatar"))
+    }
     var decline by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var forward by remember { mutableStateOf<List<Forwarded>?>(null) }
@@ -286,11 +290,11 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             }
             TelegramButton(R.drawable.msg_forward, "Forward") { forward = chosen.mapNotNull(::forwarded) }
         } else SearchHeader(search) {
-            Header(title, summary?.let(::groupSummary).orEmpty(), home) {
+            // The members and everything else about the group are behind its picture and name.
+            Header(title, summary?.let(::groupSummary).orEmpty(), home, onTitleClick = info.takeIf { data != null }, face = { HeaderFace(face) }) {
                 if (available) TelegramButton(R.drawable.msg_search, "Search messages",
                     enabled = draft.value.pending.isEmpty()) { search.edit("") }
                 GroupCallButton(id, feed)
-                TelegramButton(R.drawable.msg_groups, if (distributed(data)) "Group details" else "Group members", enabled = data != null, onClick = info)
             }
         }
         groupNotice(summary)?.let {

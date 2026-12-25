@@ -93,6 +93,12 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val data = snapshot.takeIf { ready }
     val display = data ?: cached
     val header = data?.optJSONObject("header") ?: firstRow.takeIf { ready }
+    // The row of the list is there at once, and has the same picture. A chat that isn't in the list brings its own.
+    val face = remember(id, firstRow, header, data) {
+        if (header == null) null else firstRow ?: JSONObject().put("conversation_id", id)
+            .putOpt("avatar", header.optJSONObject("avatar")).putOpt("app", data?.optJSONObject("app"))
+            .put("group", data?.optBoolean("group") == true)
+    }
     val route = header?.optJSONObject("route")
     val request = data?.optJSONObject("request")
     val composer = remember(data) {
@@ -182,9 +188,12 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         } else SearchHeader(search) {
             Header(header?.string("title") ?: "Chat",
                 display?.optInt("member_count")?.takeIf { linked && it > 0 && display.optBoolean("group") }?.let(::peopleLabel)
-                    ?: data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() },
+                    ?: data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() }
+                        // How a friend is connected takes a moment to find out. Its place is kept, so that the name doesn't move.
+                        .ifBlank { if (linked || request != null) "" else "\u200B" },
                 home, connection(route, firstRow?.optJSONObject("found")),
-                onTitleClick = if (ready && header != null) ({ more(request) }) else null) {
+                onTitleClick = if (ready && header != null) ({ more(request) }) else null,
+                face = { HeaderFace(face) }) {
                 if (channel != null && ready) FilterChip(openOnly, {
                     anchor = null
                     channel.openOnly = !openOnly
@@ -193,7 +202,6 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 if (ready && request == null) TelegramButton(R.drawable.msg_search, "Search messages",
                     enabled = draft.value.pending.isEmpty()) { search.edit("") }
                 if (ready) DirectCallButton(firstRow)
-                if (linked && can("members") && data?.optBoolean("group") == true) TelegramButton(R.drawable.msg_groups, "Group members") { more(null) }
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {

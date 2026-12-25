@@ -585,17 +585,29 @@ private fun DraftScreen(id: String, library: ChatLibrary, display: @Composable (
     }
 }
 
+/** Room for a name and the line below it, also with large text. */
+@Composable
+internal fun headerHeight() = with(androidx.compose.ui.platform.LocalDensity.current) { maxOf(60.dp, 24.sp.toDp() * 2 + 4.dp) }
+
+/** The picture of an open chat, beside its name. Until the chat is known, its place stays free, so that the name doesn't move. */
+@Composable
+internal fun HeaderFace(chat: JSONObject?) {
+    if (chat == null) Spacer(Modifier.size(40.dp)) else ChatAvatar(chat, 40.dp)
+}
+
 @Composable
 fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, route: Connection? = null,
-           onTitleClick: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+           onTitleClick: (() -> Unit)? = null, face: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
     // Keep room for the title when several buttons share a narrow screen.
     val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 380
     CompositionLocalProvider(LocalButtonWidth provides if (narrow) 42.dp else 48.dp) { Row(
-        Modifier.fillMaxWidth().keepClear().height(60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Modifier.fillMaxWidth().keepClear().height(headerHeight()).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (back != null) TelegramButton(R.drawable.msg_arrow_back, "Back", onClick = back)
         val click = if (onTitleClick == null) Modifier else Modifier.fillMaxHeight()
             .clickable(onClickLabel = "Conversation details and actions", onClick = onTitleClick)
-        Column(Modifier.weight(1f).then(click).padding(start = if (back == null) 12.dp else 4.dp),
+        Row(Modifier.weight(1f).then(click), verticalAlignment = Alignment.CenterVertically) {
+        face?.invoke()
+        Column(Modifier.weight(1f).padding(start = if (face != null) 10.dp else if (back == null) 12.dp else 4.dp),
             verticalArrangement = Arrangement.Center) {
             Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank() || route != null) Row(
@@ -609,6 +621,7 @@ fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, rou
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (route != null) RouteIndicator(route)
             }
+        }
         }
         actions()
         ScanButton()

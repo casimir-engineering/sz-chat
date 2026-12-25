@@ -12,6 +12,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -143,5 +144,6 @@ internal fun <T : View> AndroidView(factory: (android.content.Context) -> T, mod
 
 @Composable
 internal fun FriendsAvatar(avatar: JSONObject?, size: Dp) = Box(Modifier.cover(shape = CircleShape), Alignment.Center) {
-    app.shenzhen.friends.plugin.FriendsAvatar(avatar, size)
+    val animal = remember(avatar?.toString()) { AnimalPictures.of(avatar) }
+    if (animal != null) AnimalPicture(animal, size) else app.shenzhen.friends.plugin.FriendsAvatar(avatar, size)
 }

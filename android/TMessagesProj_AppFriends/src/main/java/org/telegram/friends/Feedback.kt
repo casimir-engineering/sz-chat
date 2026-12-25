@@ -59,6 +59,30 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
             }
         }
 
+        /**
+         * The same with the keyboard, from [frame], the whole display as the system shows it. Without personal content, only
+         * the keys come from there: the status bar, notifications and other apps are not in it, and what the keyboard
+         * suggests is covered. [whole]: the keyboard fills the screen and shows the text itself.
+         */
+        fun withKeyboard(windows: List<View>, frame: Bitmap, keyboard: Int, whole: Boolean): FeedbackPicture? {
+            val own = take(windows) ?: return null
+            val at = IntArray(2).also(windows.first()::getLocationOnScreen)
+            val width = own.hidden.width
+            val height = own.hidden.height
+            val top = keyboard - at[1]
+            if (at[0] < 0 || at[1] < 0 || at[0] + width > frame.width || at[1] + height > frame.height || top !in 0 until height) return null
+            val open = Bitmap.createBitmap(frame, at[0], at[1], width, height)
+            val hidden = own.hidden.copy(Bitmap.Config.ARGB_8888, true)
+            val density = windows.first().resources.displayMetrics.density
+            val words = if (whole || height - top > height * .65f) height - top else maxOf((56 * density).toInt(), (height - top) / 5)
+            val keys = android.graphics.Rect(0, minOf(top + words, height), width, height)
+            Canvas(hidden).apply {
+                drawBitmap(open, keys, keys, null)
+                drawRect(0f, top.toFloat(), width.toFloat(), keys.top.toFloat(), Paint().apply { color = android.graphics.Color.GRAY })
+            }
+            return FeedbackPicture(hidden, open)
+        }
+
         private fun draw(windows: List<View>, finish: (View, Canvas) -> Unit): Bitmap {
             val screen = windows.first()
             val origin = IntArray(2).also(screen::getLocationOnScreen)
@@ -107,7 +131,12 @@ internal class FeedbackPicture private constructor(val hidden: Bitmap, val open:
 }
 
 /** One feedback being written. */
-internal class FeedbackDraft(val picture: FeedbackPicture?, val screen: String, val owner: Class<*>) {
+internal class FeedbackDraft(picture: FeedbackPicture?, val screen: String, val owner: Class<*>, field: View?) {
+    var picture by mutableStateOf(picture)
+    /** Where the person was typing, while the picture doesn't show the keyboard. */
+    var field by mutableStateOf(field)
+    /** The form is away while the screen is as it was. */
+    var retaking by mutableStateOf(false)
     /** A screenshot the person chose instead. It can show what the app can't draw, and nothing in it is covered. */
     var own by mutableStateOf<Bitmap?>(null)
 }
@@ -124,7 +153,7 @@ internal object Feedback {
     fun open(activity: Activity, screen: String) {
         if (draft != null) return
         val windows = shownWindows(activity)
-        draft = FeedbackDraft(FeedbackPicture.take(windows), screen + layer(windows), activity.javaClass)
+        draft = FeedbackDraft(FeedbackPicture.take(windows), screen + layer(windows), activity.javaClass, typingIn(windows))
     }
 
     /** What is open above the screen, in the app's own words. */

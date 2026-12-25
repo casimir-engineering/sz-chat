@@ -1,10 +1,12 @@
 package org.telegram.friends
 
+import android.app.Activity
 import android.widget.Toast
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -91,10 +93,23 @@ internal fun FeedbackSheet() {
             catch (_: Exception) { unread = true }
         }
     }
+    var missed by remember(draft) { mutableStateOf(false) }
+    val question = rememberLauncherForActivityResult(StartActivityForResult()) { answer ->
+        val consent = answer.data
+        val field = draft.field
+        if (answer.resultCode != Activity.RESULT_OK || consent == null || field == null || activity == null) draft.retaking = false
+        else scope.launch {
+            try {
+                val whole = pictureWithKeyboard(activity, field, consent)
+                if (whole != null) { draft.picture = whole; draft.field = null } else missed = true
+            } finally { draft.retaking = false }
+        }
+    }
     val tooLong = Feedback.text.length > 8000
     val colors = MaterialTheme.colorScheme
     fun close() { if (!sending) Feedback.draft = null }
     var typing by remember { mutableStateOf(false) }
+    if (draft.retaking) return
     // Cancel and Send stay above the keyboard; the texts scroll, and the picture makes room.
     AlertDialog(onDismissRequest = ::close, modifier = Modifier.safeDrawingPadding(),
         properties = DialogProperties(dismissOnClickOutside = false, decorFitsSystemWindows = false),
@@ -104,6 +119,17 @@ internal fun FeedbackSheet() {
             if (picture != null) Image(remember(picture) { picture.asImageBitmap() }, "Screenshot that will be sent",
                 Modifier.align(Alignment.CenterHorizontally).heightIn(max = if (typing) 110.dp else 260.dp).border(1.dp, colors.outlineVariant)
                     .clickable(onClickLabel = "Enlarge") { large = true })
+            if (draft.field != null && own == null && include && !ProjectionService.busy) Column {
+                TextButton({
+                    missed = false
+                    draft.retaking = true
+                    try { question.launch(screenQuestion(context)) } catch (_: Exception) { draft.retaking = false; missed = true }
+                }, enabled = !sending, contentPadding = PaddingValues(vertical = 8.dp)) { Text("Show the keyboard too") }
+                Text(if (missed) "Couldn’t show the keyboard. The picture stays as it was."
+                    else "Android will ask to share your screen. The app takes one picture, then sharing stops.",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp,
+                    color = if (missed) colors.error else colors.onSurfaceVariant)
+            }
             OutlinedTextField(Feedback.text, { Feedback.text = it }, Modifier.fillMaxWidth(), enabled = !sending, minLines = 3,
                 maxLines = 8, isError = tooLong, placeholder = { Text("What went wrong, or what would you like?") })
             if (tooLong) Text("Message is too long.", color = colors.error)
