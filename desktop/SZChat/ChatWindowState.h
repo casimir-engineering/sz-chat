@@ -238,7 +238,7 @@ private:
 	void recall(const QJsonObject &item, const QJsonObject &offer);
 	void react(const QJsonObject &item, const QString &emoji);
 	void openFile(const QString &path);
-	void saveFile(const QJsonObject &item);
+	void saveFile(const QJsonObject &item, QWidget *over = nullptr);
 	void chatMembers(QVBoxLayout *box, const QString &chat, QLabel *count);
 	// The member who wrote this, as the library names them.
 	QString senderKey(const QJsonObject &item) const;
@@ -340,6 +340,9 @@ private:
 	void refreshConnections();
 	[[nodiscard]] QJsonObject needOf(const QString &app) const;
 	void renderNeeds();
+	// Whether a linked app’s messages come in, as the library knows it: “ok”, “starting”, “down” or “needs_you”.
+	[[nodiscard]] QJsonObject linkOf(const QString &app) const;
+	void refreshLink();
 	void answerNeed(const QString &app);
 	void renderConnections();
 	void openConnectedApp();
@@ -361,7 +364,7 @@ private:
 		} awaited;
 		QString appsRequest, connectionsRequest;
 		QString answering; // The app whose request is being answered.
-		QTimer refresh, poll;
+		QTimer refresh, poll, look;
 	} plugin;
 	void newGroup();
 	// What others wrote, in the person’s language.
@@ -591,6 +594,7 @@ private:
 	QPushButton *assistantButton = nullptr;
 	ChatUi::LongCombo *assistantAgentChooser = nullptr;
 	QTabBar *appTabs = nullptr;
+	QLabel *linkLine = nullptr;
 	QJsonObject drawnList; // What the list shows, to leave it alone when nothing changed.
 	QLineEdit *search = nullptr;
 	QStackedWidget *sidebar = nullptr;
@@ -660,6 +664,7 @@ private:
 	QWidget *composerBar = nullptr;
 	QWidget *attachmentBar = nullptr;
 	ChatUi::Elided *attachmentNames = nullptr;
+	QLabel *attachmentNote = nullptr;
 	ChatUi::Composer *composer = nullptr;
 	QPushButton *sendButton = nullptr;
 	QPushButton *attach = nullptr;

@@ -24,7 +24,7 @@ use szfriends_core::store::quotes::own_words;
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::{unix_now, Relation, Store, TransferState};
 
-use super::plugins::chats;
+use super::plugins::{chats, needs};
 use super::views::ViewKind;
 use super::State;
 use crate::notify::prefs::{Prefs, Target};
@@ -304,7 +304,7 @@ impl State {
             key: format!("{thread}:{seq}:{mid}"), kind: "group", channel: "messages",
             conversation_id: None, thread, title, body,
             time: szfriends_core::presentation::time::rfc3339(sent),
-            reply: None, open: self.notify_open(None),
+            reply: None, open: self.notify_open(None), needs_you: None,
         });
     }
 
@@ -322,6 +322,7 @@ impl State {
         }
         if dirty || items {
             self.notify_linked_requests();
+            self.notify_needs_you(now);
             self.notify_scan_people(now, &links);
             self.notify_scan_joins(now);
             self.notify_withdraw_read();
@@ -770,6 +771,7 @@ impl State {
             time: szfriends_core::presentation::time::rfc3339(newest.sent_at),
             reply,
             open: self.notify_open(Some(&conversation)),
+            needs_you: None,
         })
     }
 
@@ -860,6 +862,7 @@ impl State {
                 time: szfriends_core::presentation::time::rfc3339(now),
                 reply: None,
                 open: self.notify_open(Some(&conversation)),
+                needs_you: None,
             };
             self.notify.post(request);
         }
@@ -888,8 +891,39 @@ impl State {
                 time: szfriends_core::presentation::time::rfc3339(request.at as f64 / 1000.0),
                 reply: None,
                 open: self.notify_open(Some(&request.id)),
+                needs_you: None,
             };
             self.notify.post(post);
+        }
+    }
+
+    /// Linked apps that can't go on without the person: each request once, and once more for each reminder. Muted or not.
+    fn notify_needs_you(&mut self, now: f64) {
+        let (new, old) = needs::news(self, self.notify.may_post());
+        for thread in old {
+            // Also one from before a restart, which nothing here remembers.
+            self.notify.delivered.insert(thread.clone(), false);
+            self.notify.withdraw(&thread);
+        }
+        for row in new {
+            let text = |key: &str| row[key].as_str().unwrap_or("").to_owned();
+            let thread = format!("{}{}", needs::THREAD, text("app_id"));
+            if let Some(chat) = row["chat"].as_str() {
+                self.notify.withdraw(chat);
+            }
+            self.notify.post(Request {
+                key: format!("{thread}:{}:{}", text("id"), row["reminder"]),
+                kind: "needs_you",
+                channel: "messages",
+                conversation_id: row["chat"].as_str().map(str::to_owned),
+                thread,
+                title: text("title"),
+                body: text("text"),
+                time: szfriends_core::presentation::time::rfc3339(now),
+                reply: None,
+                open: self.notify_open(row["chat"].as_str()),
+                needs_you: Some(row),
+            });
         }
     }
 
@@ -919,6 +953,7 @@ impl State {
                 time: szfriends_core::presentation::time::rfc3339(join.received_at),
                 reply: None,
                 open: self.notify_open(None),
+                needs_you: None,
             };
             self.notify.post(request);
         }
@@ -930,7 +965,7 @@ impl State {
             .notify
             .delivered
             .iter()
-            .filter(|(t, _)| t.as_str() != JOIN_THREAD)
+            .filter(|(t, _)| t.as_str() != JOIN_THREAD && !t.starts_with(needs::THREAD))
             .map(|(t, s)| (t.clone(), *s))
             .collect();
         for (thread, seen_unread) in threads {

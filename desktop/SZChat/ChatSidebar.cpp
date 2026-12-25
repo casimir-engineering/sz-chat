@@ -204,10 +204,10 @@ void ChatWindow::State::renderChats() {
 			view.app = view.title;
 			view.appOnly = true;
 		}
-		if (draft.text.isEmpty() && draft.paths.isEmpty()) {
+		// Where the row speaks of something else, a sign would seem to belong to that.
+		if (draft.text.isEmpty() && draft.paths.isEmpty() && obj(summary, "waiting").isEmpty()) {
 			const auto newest = str(summary, "newest_state");
 			view.sign = newest == u"delivered" ? u"sent"_q : newest;
-			if (view.sign == u"sent" && flag(obj(summary, "last_status"), "read")) view.sign = u"read"_q;
 		}
 		const auto pin = kept.pins.indexOf(ref);
 		view.pinned = pin >= 0;

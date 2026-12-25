@@ -304,6 +304,7 @@ mod tests {
             body: "<b>bold</b> & more".into(),
             time: "2026-10-21T08:12:03Z".into(),
             reply: None,
+            needs_you: None,
             open: Open { url: "shenzhen3d://friends/conversation/c_mei".into(), app_id: "x".into(), app_path: None },
         }
     }

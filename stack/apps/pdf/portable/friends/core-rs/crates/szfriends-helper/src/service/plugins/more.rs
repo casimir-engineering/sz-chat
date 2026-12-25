@@ -218,6 +218,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             )
             .map_err(internal)?;
         }
+        "app" if !outgoing && v["needs_you"].is_object() => needs::take(c, &app, &v["needs_you"])?,
         "app" if !outgoing => {
             let icon = v["icon"].as_str().filter(|d| !d.is_empty() && d.len() <= ICON);
             if let (Some(icon), Some(ts)) = (icon, ts) {

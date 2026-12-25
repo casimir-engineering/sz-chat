@@ -183,11 +183,11 @@ QByteArray readPrivate(const QString &given, int limit) {
 		if (!path.startsWith(base + home + u'/', Qt::CaseInsensitive)) return {};
 		inside = parent.mid(base.size());
 		const auto folders = parent.mid(base.size() + home.size() + 1).split(u'/');
-		// The files of a linked chat are one folder deeper, each in its own.
+		// The files of a linked chat and of a group are one folder deeper, each in its own.
 		const auto own = folders[0] == u"received"_qs || folders[0] == u"thumbnails"_qs;
 		const auto files = (folders.size() == 1
 				&& (own || folders[0] == u"Downloads"_qs || folders[0] == u"avatars"_qs || folders[0] == u"pictures"_qs))
-			|| (own && folders.size() <= 3 && folders[1] == u"linked"_qs);
+			|| (own && folders.size() <= 3 && (folders[1] == u"linked"_qs || folders[1] == u"groups"_qs));
 		const auto feedback = folders.size() == 3 && folders[0] == u"feedback"_qs && folders[1] == u"in"_qs;
 		if (!files && !feedback) return {};
 	}

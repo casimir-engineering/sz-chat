@@ -402,12 +402,12 @@ void ChatWindow::State::onMessageAction(
 		: str(confirmData, "body");
 	// Getting a picture or file that was sent to you needs no second question in a linked chat,
 	// and one that is on another of your own devices needs none anywhere.
-	const auto direct = confirmData.isEmpty() && (linkedChat() || command == u"fetch_from_device");
+	const auto direct = confirmData.isEmpty() && (grouped || linkedChat() || command == u"fetch_from_device");
 	if (!direct && (!confirm(title, body, action) || active != chatToken)) return;
 	const auto available = [&] {
-		for (const auto value : conversation[u"items"].toArray()) {
+		for (const auto value : shownItems()) {
 			const auto current = value.toObject();
-			if (str(current, "item_id") == str(item, "item_id")
+			if (itemKey(current) == itemKey(item)
 				&& str(current, "transfer_id") == str(item, "transfer_id")
 				&& current[u"actions"].toArray().contains(offer)) {
 				return true;

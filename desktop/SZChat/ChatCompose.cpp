@@ -1,3 +1,4 @@
+#include "ChatRows.h"
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
 
@@ -100,7 +101,15 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	extraBar->hide();
 
 	attachmentBar = panel();
-	const auto files = new QHBoxLayout(attachmentBar);
+	const auto picking = new QVBoxLayout(attachmentBar);
+	picking->setContentsMargins(0, 0, 0, 0);
+	picking->setSpacing(st::unit);
+	attachmentNote = label({}, u"meta"_q, true);
+	attachmentNote->setObjectName(u"filesNote"_q);
+	const auto files = new QHBoxLayout();
+	picking->addLayout(files);
+	attachmentNote->setContentsMargins(st::inset, 0, st::inset, st::gap);
+	picking->addWidget(attachmentNote);
 	files->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
 	attachmentPictures = new QHBoxLayout();
 	attachmentPictures->setSpacing(st::unit);
@@ -244,6 +253,9 @@ void ChatWindow::State::refreshComposer() {
 		}
 		attachmentNames->setText(names.join(u" · "_q));
 	}
+	// Who can’t get them yet.
+	attachmentNote->setText(grouped ? str(conversation, "files_note") : QString());
+	attachmentNote->setVisible(!attachmentNote->text().isEmpty());
 	attachmentBar->setEnabled(!draft.sending);
 	auto prompt = str(entry, "placeholder");
 	// Nothing goes out before that. What is written meanwhile waits.
@@ -402,6 +414,8 @@ void ChatWindow::State::sendDraft() {
 		notify(tr("This message is too long. Shorten it or send it in parts."));
 		return;
 	}
+	// Left over from a version that let one pick them.
+	if (grouped && !kGroupFiles && !draft.paths.isEmpty()) return notify(tr("Photos and files can’t be sent to groups yet."));
 	if (!readyToSend(draft.paths)) return;
 	if (draft.nonce.isEmpty()) draft.nonce = token();
 	const auto nonce = draft.nonce;
@@ -410,8 +424,9 @@ void ChatWindow::State::sendDraft() {
 		notify(tr("A message can contain up to 20 files. Send more files without text."));
 		return;
 	}
-	auto args = QJsonObject{{ grouped ? u"group_id"_q : u"conversation_id"_q, id }};
-	auto command = grouped ? u"send_group_message"_q : u"send_message"_q;
+	const auto words = grouped && draft.paths.isEmpty();
+	auto args = QJsonObject{{ words ? u"group_id"_q : u"conversation_id"_q, grouped && !words ? u"group:"_q + id : id }};
+	auto command = words ? u"send_group_message"_q : u"send_message"_q;
 	if (!editing.isEmpty()) {
 		command = u"edit_message"_q;
 		args.insert(u"item_id"_q, editing);
@@ -422,7 +437,7 @@ void ChatWindow::State::sendDraft() {
 		if (!quote.isEmpty()) args.insert(u"quote_item_id"_q, quote);
 		const auto whole = text || !quote.isEmpty();
 		if (whole) args.insert(u"text"_q, body);
-		if (!draft.paths.isEmpty() && !grouped) {
+		if (!draft.paths.isEmpty()) {
 			auto files = QJsonArray();
 			for (const auto &path : draft.paths) {
 				const auto info = QFileInfo(path);

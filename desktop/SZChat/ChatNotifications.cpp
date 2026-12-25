@@ -60,9 +60,15 @@ void ChatWindow::State::markGroupRead() {
 	if (bar->value() != bar->maximum()) return;
 	const auto items = conversation[u"messages"].toArray();
 	if (items.isEmpty()) return;
-	const auto through = str(items.last().toObject(), "history_id");
+	// A line such as “Leo left” isn’t a message. Read is up to the last message before it.
+	auto through = QString();
+	for (auto i = items.size(); i-- > 0 && through.isEmpty();) {
+		const auto item = items[i].toObject();
+		if (str(item, "kind") != u"event") through = str(item, "history_id");
+	}
+	const auto latest = str(conversation, "latest_history_id");
 	if (through.isEmpty() || readThrough == through
-			|| through != str(conversation, "latest_history_id")
+			|| (through != latest && !latest.startsWith(u'e'))
 			|| conversation[u"unread_count"].toInt() <= 0) return;
 	readThrough = through;
 	host->send(u"mark_group_read"_q, {
@@ -196,6 +202,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 	const auto showName = notifications.names;
 	auto through = str(request, "history_id");
 	if (through.isEmpty() && kind == u"group") through = str(this->group(target.mid(6)), "latest_history_id");
+	if (through.startsWith(u'e')) through.clear();
 	const auto preview = alertText(request);
 	const auto batch = kind == "message" || kind == "group";
 	// The helper sends each entry in a burst so mobile clients can display

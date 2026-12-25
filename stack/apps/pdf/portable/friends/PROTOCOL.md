@@ -261,6 +261,7 @@ Lowercase dotted strings. Unknown ones are ignored on both sides.
 | `files.again` | The host sends `fetch_from_friend`: a file a friend sent that is on none of the person's computers anymore carries Get again (§ Getting a file again). Without it the item says so and offers nothing |
 | `mentions` | The host's views show mentions (§ Mentions): `@` in the composer, whose hint then includes "@ to mention someone", with `mentionable` on list rows and the composer's `mention_note`, and mentions in messages as links. Without it every mention arrives as plain text |
 | `notifications.focus` | The host sends `set_focus` (§ Notifications) |
+| `needs_you` | The host shows what a linked app needs the person for, above that app's chats (plugins/PROTOCOL.md, **A linked app needs the person**). Without it nothing of it is sent |
 | `notifications.ask` | The host shows the list's `notifications` banner with its `dismiss` action (macOS, iOS) |
 | `background.reachable` | An Android host that can keep Friends running in the background: Settings carries `notifications.background` |
 | `files.locate` | A phone app that can show a received file among the person's files (SZ Files, or another app beside it): with `files.share`, a received file carries Locate (`locate_file` with `path`) between Open and Share…; the view hands it to the host |

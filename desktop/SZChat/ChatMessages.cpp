@@ -1,4 +1,5 @@
 #include "ChatWindowState.h"
+#include "ChatRows.h"
 #include "ChatPreview.h"
 
 #include <QtCore/QFileInfo>
@@ -15,6 +16,7 @@ using namespace ChatUi;
 bool ChatWindow::State::can(const char *feature) const {
 	const auto name = QString::fromLatin1(feature);
 	const auto listed = conversation[u"features"].toArray().contains(name);
+	if (grouped && !kGroupFiles && (name == u"file" || name == u"photo" || name == u"voice")) return false;
 	if (linkedChat() || listed) return listed;
 	if (name == u"quote" || name == u"send") return true;
 	if (name == u"file" || name == u"photo" || name == u"voice") return !grouped && !id.isEmpty();
@@ -77,20 +79,37 @@ void ChatWindow::State::copyItems(const QStringList &keys) {
 void ChatWindow::State::openFile(const QString &path) {
 	if (path.isEmpty()) return notify(tr("This file is no longer on this Mac."));
 	auto photos = QStringList();
+	auto items = QHash<QString, QJsonObject>();
 	for (const auto value : shownItems()) {
-		const auto each = filePath(itemWith(itemKey(value.toObject())));
-		if (ChatPreview::isPicture(QFileInfo(each).suffix())) photos.append(each);
+		const auto item = itemWith(itemKey(value.toObject()));
+		const auto each = filePath(item);
+		if (!ChatPreview::isPicture(QFileInfo(each).suffix())) continue;
+		photos.append(each);
+		items.insert(each, item);
 	}
-	if (ChatPreview::show(w, path, {}, photos) || ChatPreview::open(path)) return;
+	auto choices = QList<ChatPreview::Choice>();
+	if (items.contains(path)) choices = {
+		{ u"savePhoto"_q, tr("Save as…"), [=, this](QDialog *over, const QString &shown) { saveFile(items.value(shown), over); } },
+		{ u"sharePhoto"_q, tr("Share…"), [=, this](QDialog *over, const QString &shown) {
+			if (!ChatPreview::share(over, shown)) notify(tr("This file is no longer on this Mac."));
+		} },
+		{ u"forwardPhoto"_q, tr("Forward…"), [=, this, chat = id](QDialog *over, const QString &shown) {
+			// The photo can stay open while the person goes on to another chat.
+			if (chat != id) return notify(tr("Open the photo’s chat again to forward it."));
+			over->close();
+			forward({ itemKey(items.value(shown)) });
+		} },
+	};
+	if (ChatPreview::show(w, path, {}, photos, choices) || ChatPreview::open(path)) return;
 	notify(QFileInfo::exists(path) ? tr("SZ Chat can’t open this kind of file. Use Save as… to keep a copy.")
 		: tr("This file is no longer on this Mac."));
 }
 
-void ChatWindow::State::saveFile(const QJsonObject &item) {
+void ChatWindow::State::saveFile(const QJsonObject &item, QWidget *over) {
 	const auto path = filePath(item);
 	const auto name = str(obj(item, "file"), "name");
 	const auto folder = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-	const auto target = QFileDialog::getSaveFileName(w, tr("Save as"),
+	const auto target = QFileDialog::getSaveFileName(over ? over : w, tr("Save as"),
 		folder + u"/"_q + QFileInfo(name.isEmpty() ? path : name).fileName());
 	if (target.isEmpty()) return;
 	notify(ChatPreview::save(path, target) ? tr("Saved") : tr("Couldn’t save this file."));
@@ -168,7 +187,7 @@ void ChatWindow::State::forward(const QStringList &keys) {
 	for (const auto value : inbox[u"rows"].toArray()) {
 		const auto row = value.toObject();
 		const auto key = str(row, "conversation_id");
-		if (str(row, "drop_label").isEmpty() || !obj(row, "waiting").isEmpty() || flag(row, "blocked") || carrier(key)) continue;
+		if (str(row, "drop_label").isEmpty() || !settled(row) || flag(row, "blocked") || carrier(key)) continue;
 		targets.append({ row, key, row[u"timestamp_ms"].toInteger() });
 	}
 	for (const auto value : plugin.rows) {
@@ -177,12 +196,12 @@ void ChatWindow::State::forward(const QStringList &keys) {
 		if (!flag(row, "can_send") || (files && (key.startsWith(u"channel:"_q) ? !pictures : str(row, "drop_label").isEmpty()))) continue;
 		targets.append({ row, key, row[u"timestamp_ms"].toInteger() });
 	}
-	if (!files) {
-		for (const auto value : groupList[u"groups"].toArray()) {
-			const auto row = value.toObject();
-			if (!flag(row, "can_send") || str(row, "state") != u"active") continue;
-			targets.append({ row, u"group:"_q + str(row, "group_id"), qint64(row[u"updated_at"].toDouble() * 1000) });
-		}
+	for (const auto value : groupList[u"groups"].toArray()) {
+		const auto row = value.toObject();
+		const auto takes = row[u"features"].toArray();
+		if (!flag(row, "can_send") || str(row, "state") != u"active"
+			|| (files && !kGroupFiles) || (files && !takes.contains(u"file"_q) && !(pictures && takes.contains(u"photo"_q)))) continue;
+		targets.append({ row, u"group:"_q + str(row, "group_id"), qint64(row[u"updated_at"].toDouble() * 1000) });
 	}
 	std::stable_sort(targets.begin(), targets.end(), [](const Target &a, const Target &b) { return a.moment > b.moment; });
 	for (const auto &target : targets) {
@@ -220,9 +239,10 @@ void ChatWindow::State::forward(const QStringList &keys) {
 			const auto &parcel = parcels[i];
 			auto &nonce = (*tokens)[ref + u'/' + QString::number(i)];
 			if (nonce.isEmpty()) nonce = token();
-			auto fields = QJsonObject{ { room ? u"group_id"_q : u"conversation_id"_q, room ? ref.mid(6) : ref },
+			const auto words = room && parcel.path.isEmpty();
+			auto fields = QJsonObject{ { words ? u"group_id"_q : u"conversation_id"_q, words ? ref.mid(6) : ref },
 				{ u"client_token"_q, nonce } };
-			auto command = room ? u"send_group_message"_q : u"send_message"_q;
+			auto command = words ? u"send_group_message"_q : u"send_message"_q;
 			if (!parcel.path.isEmpty() && parcel.text.isEmpty()) command = u"send_files"_q;
 			if (!parcel.text.isEmpty()) fields.insert(u"text"_q, parcel.text);
 			const auto slot = parcel.text.isEmpty() ? u"files"_q : u"attachments"_q;

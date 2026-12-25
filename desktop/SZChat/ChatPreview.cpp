@@ -85,10 +85,10 @@ QByteArray readPrivate(const QString &path, int limit) {
 	}
 	auto folders = saved ? QStringList() : path.mid(start + home.size()).split('/');
 	if (!saved) folders.removeLast();
-	// The files of a linked chat are one folder deeper, each in its own.
+	// The files of a linked chat and of a group are one folder deeper, each in its own.
 	const auto own = !folders.isEmpty() && (folders[0] == "received" || folders[0] == "thumbnails");
 	const auto files = (folders.size() == 1 && (own || folders[0] == "Downloads" || folders[0] == "avatars" || folders[0] == "pictures"))
-		|| (own && folders[1] == "linked" && folders.size() <= 3);
+		|| (own && (folders[1] == "linked" || folders[1] == "groups") && folders.size() <= 3);
 	const auto feedback = folders.size() == 3 && folders[0] == "feedback" && folders[1] == "in";
 	if (!files && !feedback && !saved) {
 		return {};
@@ -461,7 +461,8 @@ std::function<void(QByteArray)> addRecognition(QDialog *dialog, QHBoxLayout *bod
 }
 #endif
 
-void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const QByteArray &bytes, const QString &path, const QStringList &all) {
+void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const QByteArray &bytes, const QString &path, const QStringList &all,
+		const QList<Choice> &choices) {
 	auto *controls = new QWidget(dialog);
 	auto *toolbar = new QHBoxLayout(controls);
 	auto *body = new QHBoxLayout();
@@ -522,6 +523,14 @@ void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const Q
 	button(QObject::tr("Fit"), "Fit photo", QKeySequence("Ctrl+0"), [=] { view->fit(); });
 	button("+", "Zoom in", QKeySequence::ZoomIn, [=] { view->zoom(1.4); });
 	toolbar->addStretch();
+	const auto now = [=] { return *place >= 0 ? all.at(*place) : path; };
+	for (const auto &choice : choices) {
+		auto *item = new QPushButton(choice.words);
+		item->setObjectName(choice.name);
+		item->setAutoDefault(false);
+		toolbar->addWidget(item);
+		QObject::connect(item, &QPushButton::clicked, view, [=, run = choice.run] { run(dialog, now()); });
+	}
 #ifdef Q_OS_MACOS
 	*read = addRecognition(dialog, body, toolbar, bytes);
 #endif
@@ -649,7 +658,8 @@ bool share(QWidget *, const QString &path) {
 }
 #endif
 
-bool show(QWidget *parent, const QString &path, const QString &title, const QStringList &all) {
+bool show(QWidget *parent, const QString &path, const QString &title, const QStringList &all,
+		const QList<Choice> &choices) {
 	const auto extension = QFileInfo(path).suffix().toLower();
 	const auto text = title.isEmpty() && (extension == "txt");
 	if (title.isEmpty() && !text && !extension.isEmpty() && !isPicture(extension)) {
@@ -682,7 +692,7 @@ bool show(QWidget *parent, const QString &path, const QString &title, const QStr
 		layout->addWidget(buttons);
 		dialog->resize(720, 520);
 	} else {
-		addPhoto(dialog, layout, image, bytes, path, all);
+		addPhoto(dialog, layout, image, bytes, path, all, choices);
 		dialog->resize(940, 680);
 	}
 	dialog->show();

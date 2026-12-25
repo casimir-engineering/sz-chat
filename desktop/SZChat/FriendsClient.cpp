@@ -133,7 +133,7 @@ bool ourChild(qintptr descriptor, qint64 pid) {
 QJsonObject hello(bool calls) {
 	auto caps = QJsonArray{ "drop.files", "list.menu", "nearby.found",
 		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups", "groups.search", "mesh.relay",
-		"feedback.v1", "chats.linked", "chats.channels", "translate.v1", "translate.v2" };
+		"feedback.v1", "chats.linked", "chats.channels", "translate.v1", "translate.v2", "needs_you", "link_state" };
 	if (ChatTranslator::offered()) caps.append("translate.device");
 #ifdef Q_OS_WIN
 	// Our own server translates where the system can’t.

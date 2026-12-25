@@ -32,9 +32,13 @@ QJsonObject groupItem(const QJsonObject &message) {
 		: state == u"delivered" ? QObject::tr("Delivered")
 		: state == u"failed" ? QObject::tr("Failed")
 		: state == u"queued" ? QObject::tr("Queued") : QString();
-	if (str(result, "kind") != u"event") result.insert(u"kind"_q, u"message"_q);
+	const auto kind = str(result, "kind");
+	if (kind != u"event" && kind != u"transfer") result.insert(u"kind"_q, u"message"_q);
 	result.insert(u"direction"_q, mine ? u"out"_q : u"in"_q);
-	result.insert(u"status_label"_q, status);
+	// How far one’s own message is, but where the file is that somebody else sent.
+	const auto file = kind == u"transfer" && !mine;
+	if (file) result.insert(u"state"_q, str(result, "transfer_state"));
+	result.insert(u"status_label"_q, file ? str(result, "transfer_label") : status);
 	return result;
 }
 

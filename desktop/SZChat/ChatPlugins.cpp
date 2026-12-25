@@ -10,6 +10,9 @@ void ChatWindow::State::setupPlugins() {
 	for (auto timer : { &plugin.refresh, &plugin.poll }) timer->setSingleShot(true);
 	connect(&plugin.refresh, &QTimer::timeout, this, &State::refreshApps);
 	connect(&plugin.poll, &QTimer::timeout, this, &State::refreshConnections);
+	// After two minutes without a sign of life the dot must not stay green.
+	connect(&plugin.look, &QTimer::timeout, this, &State::updateTabs);
+	plugin.look.start(15000);
 }
 
 QString ChatWindow::State::sourceApp() const {
@@ -35,8 +38,8 @@ QJsonObject ChatWindow::State::linkedApp(const QString &app) const {
 
 // Chats and one tab for each linked app. Without a linked app there is nothing to choose from.
 void ChatWindow::State::updateTabs() {
-	struct Entry { QString key, text, source, name; };
-	auto entries=QList<Entry>{{{},tr("Chats"),{},{}}};
+	struct Entry { QString key, text, source, name, link; };
+	auto entries=QList<Entry>{{{},tr("Chats"),{},{},{}}};
 	for (const auto value : plugin.apps) {
 		const auto app=value.toObject();
 		if (!flag(app,"linked")) continue;
@@ -47,7 +50,7 @@ void ChatWindow::State::updateTabs() {
 		}
 		const auto name=str(app,"name");
 		entries.append({u"app:"_q+key,QString(name).replace(u'&',u"&&"_q)+(unread ? u" · "_q+TelegramUi::unread(unread) : QString()),
-			str(app,"source"),name});
+			str(app,"source"),name,str(linkOf(key),"state")});
 	}
 	const QSignalBlocker block(appTabs);
 	while (appTabs->count()>entries.size()) appTabs->removeTab(appTabs->count()-1);
@@ -57,12 +60,50 @@ void ChatWindow::State::updateTabs() {
 		if (i==appTabs->count()) appTabs->addTab({});
 		if (appTabs->tabText(i)!=entry.text) appTabs->setTabText(i,entry.text);
 		appTabs->setTabData(i,entry.key);
-		appTabs->setTabIcon(i,entry.source.isEmpty() ? QIcon() : appIcon(entry.source,entry.name));
+		appTabs->setTabIcon(i,entry.source.isEmpty() ? QIcon() : appIcon(entry.source,entry.name,entry.link));
+		appTabs->setAccessibleTabName(i,entry.link.isEmpty() ? QString() : entry.text+u", "_q
+			+(entry.link==u"ok" ? tr("connected") : entry.link==u"starting" ? tr("reconnecting")
+				: entry.link==u"down" ? tr("no new messages right now") : tr("needs you")));
 		if (entry.key==currentFolder) current=i;
 	}
 	if (!current && !sourceApp().isEmpty()) currentFolder.clear();
 	appTabs->setCurrentIndex(current);
 	appTabs->setVisible(entries.size()>1);
+	refreshLink();
+}
+
+QJsonObject ChatWindow::State::linkOf(const QString &app) const {
+	if (!online) return {};
+	for (const auto value : inbox[u"link_state"_q].toArray()) {
+		auto row=value.toObject();
+		if (str(row,"app_id")!=app) continue;
+		const auto heard=qint64(row[u"heard_ms"].toDouble());
+		if (str(row,"state")==u"ok" && heard && QDateTime::currentMSecsSinceEpoch()-heard>120000) row[u"state"]=u"starting"_q;
+		return row;
+	}
+	return {};
+}
+
+// The line above the open app’s chats. A card that asks for something takes its place.
+void ChatWindow::State::refreshLink() {
+	const auto app=sourceApp();
+	const auto link=app.isEmpty() ? QJsonObject() : linkOf(app);
+	const auto state=str(link,"state");
+	const auto clock=[&](const char *field) {
+		const auto moment=qint64(link[field].toDouble());
+		if (!moment) return QString();
+		const auto when=QDateTime::fromMSecsSinceEpoch(moment);
+		const auto time=QLocale().toString(when.time(),QLocale::ShortFormat);
+		return when.date()==QDate::currentDate() ? time : QLocale().toString(when.date(),u"d MMM"_q)+u" "_q+time;
+	};
+	const auto checked=clock("checked_ms"), since=clock("since_ms");
+	const auto text=state==u"ok" ? (checked.isEmpty() ? tr("Connected") : tr("Connected · checked %1").arg(checked))
+		: state==u"starting" ? tr("Reconnecting…")
+		: state!=u"down" ? QString()
+		: since.isEmpty() ? tr("No new messages right now. They will arrive when the connection is back.")
+		: tr("No new messages since %1. They will arrive when the connection is back.").arg(since);
+	linkLine->setText(text);
+	linkLine->setVisible(!text.isEmpty() && needOf(app).isEmpty());
 }
 
 void ChatWindow::State::refreshApps() {
@@ -191,10 +232,13 @@ void ChatWindow::State::renderNeeds() {
 		box->setSpacing(st::gap);
 		box->addWidget(ChatHide::personal(label(str(need,"title"),u"name"_q,true)));
 		box->addWidget(ChatHide::personal(label(str(need,"text"),u"meta"_q,true)));
-		const auto more=control(u"answerNeed"_q,str(need,"chat").isEmpty() ? tr("Ask my phone again") : tr("Open"),
-			[=,this] { answerNeed(app); },true);
-		more->setEnabled(plugin.answering!=app);
-		box->addWidget(more,0,Qt::AlignLeft);
+		const auto opens=!str(need,"chat").isEmpty();
+		if (opens || flag(need,"can_tap")) {
+			const auto more=control(u"answerNeed"_q,opens ? tr("Open") : tr("Ask my phone again"),
+				[=,this] { answerNeed(app); },true);
+			more->setEnabled(plugin.answering!=app);
+			box->addWidget(more,0,Qt::AlignLeft);
+		}
 		rows->addWidget(card);
 	}
 }
@@ -203,8 +247,13 @@ void ChatWindow::State::answerNeed(const QString &app) {
 	const auto need=needOf(app);
 	if (need.isEmpty() || !online || plugin.answering==app) return;
 	const auto chat=str(need,"chat");
+	const auto live=chat.isEmpty() ? QJsonObject() : row(chat);
+	if (!live.isEmpty()) open(chat,false,live);
+	if (!flag(need,"can_tap")) return;
+	// Once for each click: the other side acts on every one.
 	plugin.answering=app;
-	const auto req=host->send(u"needs_you_tap"_q,{{"app_id",app},{"id",need["id"]}});
+	refreshList();
+	const auto req=host->send(u"needs_you_tap"_q,{{"app_id",app},{"event_id",need["id"]}});
 	callbacks.insert(req,[=,this](bool ok,QJsonObject error) {
 		plugin.answering.clear();
 		refreshList();
@@ -212,9 +261,6 @@ void ChatWindow::State::answerNeed(const QString &app) {
 		if (ok) notify(tr("Now look at your phone."));
 		else if (str(error,"code")!=u"stale") notify(tr("Couldn’t ask your phone. Try again."));
 	});
-	const auto live=chat.isEmpty() ? QJsonObject() : row(chat);
-	if (!live.isEmpty()) open(chat,false,live);
-	else refreshList();
 }
 
 void ChatWindow::State::renderConnections() {
