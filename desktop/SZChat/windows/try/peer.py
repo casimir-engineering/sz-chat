@@ -30,7 +30,7 @@ class Pipe(asyncio.Protocol):
 
 class Peer:
     def __init__(self, helper, root, name, more=()):
-        self.more = list(more)
+        self.more = list(more) + os.environ.get("PEER_MORE", "").split()
         self.name, self.count, self.views, self.frames, self.alerts = name, 0, {}, queue.Queue(), []
         self.state = pathlib.Path(root) / name / "SZChat" / "Friends"
         self.state.mkdir(parents=True, exist_ok=True)

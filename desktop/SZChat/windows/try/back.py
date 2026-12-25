@@ -7,6 +7,9 @@ import pathlib
 import sys
 
 here = pathlib.Path(__file__)
+import os
+# As SZ Chat itself: photos in groups, words that belong to a photo, small ones come without being asked for.
+os.environ["PEER_MORE"] = "groups.files groups.members files.again files.auto chats.captions"
 source = here.with_name("agent.py").read_text(encoding="utf-8")
 source = source[:source.index('def speak(asked)')]
 exec(compile(source, str(here.with_name("agent.py")), "exec"))
@@ -39,6 +42,21 @@ def kept():
     script = """[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Shenzhen.SZChat') | ForEach-Object { $_.Content.InnerText + ' | photo: ' + $_.Content.GetXml().Contains('-photo.png') }"""
     return subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True).stdout.split("\n")[:-1]
+
+
+@step("a photo with words")
+def _():
+    screen.window().close()
+    time.sleep(9)
+    path = photo("Boat.jpg")
+    answer = bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Our boat this morning",
+                    attachments=[{"path": str(path), "display_name": path.name}])
+    toast = screen.toast("Bo Lindgren")
+    say("answer:", answer, "words:", [w.element_info.name for w in toast.descendants(control_type="Text")], "kept:", kept())
+    shot("photo-words")
+    press(toast, "Move this notification")
+    time.sleep(3)
+    start()
 
 
 @step("taken back while it shows")
