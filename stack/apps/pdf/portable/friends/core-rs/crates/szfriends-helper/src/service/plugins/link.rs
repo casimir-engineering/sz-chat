@@ -1,0 +1,175 @@
+//! Whether the person's computer that runs a linked app's connector can be heard from here (plugins/PROTOCOL.md, **Is the
+//! link working?**). Looked at only while an app that shows it is in front. Never an old "ok": who stood still, or
+//! changed the network, asks again first.
+use super::chats::App;
+use super::*;
+use std::time::{Duration, Instant};
+use szfriends_core::presentation::SnapshotBuilder;
+use szfriends_core::wire::{Frame, FrameType};
+
+pub(in crate::service) const CAPABILITY: &str = "link_state";
+/// Silent for so long, it is down.
+const SILENT: i64 = 120_000;
+/// How often a quiet link is asked, and how long the answer may take.
+const ASK_EVERY: Duration = Duration::from_secs(20);
+const ANSWER: Duration = Duration::from_secs(8);
+/// Ticks come every second: after such a gap this device slept.
+const SLEPT: i64 = 10_000;
+/// Without a host for so long, this device itself has no Internet.
+const NO_INTERNET: i64 = 20_000;
+/// An app is told a newer sign of life at least this often, and the disk keeps it.
+const TOLD_EVERY: i64 = 45_000;
+
+/// The last sign of life of each connector's computer.
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS szp_links(peer TEXT PRIMARY KEY NOT NULL,heard INTEGER NOT NULL)";
+
+#[derive(Default)]
+struct Link {
+    session: Option<u64>,
+    /// Heard since this device last slept, changed the network or began to look.
+    sure: bool,
+    asked: Option<Instant>,
+    heard: i64,
+    looking: i64,
+    /// What the apps were told, and which sign of life came with it.
+    told: (&'static str, i64),
+}
+
+#[derive(Default)]
+pub(in crate::service) struct Links {
+    of: std::collections::BTreeMap<String, Link>,
+    at: i64,
+    generation: u64,
+    no_host: Option<i64>,
+}
+
+impl Link {
+    /// `ok`, `starting`, `down`, or nothing to say.
+    fn state(&self, now: i64, offline: bool) -> &'static str {
+        if self.session.is_some() && self.sure && now - self.heard <= SILENT {
+            "ok"
+        } else if self.heard == 0 || self.session.is_none() && offline {
+            "" // no Internet here, or never talked to it itself: another device of the person's does
+        } else if now - self.heard.max(self.looking) <= SILENT {
+            "starting"
+        } else {
+            "down"
+        }
+    }
+}
+
+impl State {
+    /// Whether an app in front shows how this contact's computer is doing, so that a link to it is wanted.
+    pub(in crate::service) fn link_shown(&self, conversation: &str) -> bool {
+        self.connects.links.of.contains_key(conversation) && !self.phone_in_background()
+    }
+
+    /// Every second.
+    pub(in crate::service) fn link_tick(&mut self) {
+        if !self.clients.values().any(|c| c.audience.has(CAPABILITY)) {
+            self.connects.links = Links::default();
+            return;
+        }
+        if self.phone_in_background() {
+            return; // the gap says it when the app is back
+        }
+        let _ = self.link_look();
+    }
+
+    fn link_look(&mut self) -> Result<()> {
+        let now = now();
+        let c = self.store.connection();
+        if !exists(c, "SELECT 1 FROM sqlite_master WHERE name='szp_apps'", [])? {
+            return Ok(());
+        }
+        let peers: Vec<String> = c
+            .prepare(&format!("SELECT DISTINCT a.peer FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer WHERE a.linked=1 AND {USABLE}"))
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+            .map_err(internal)?;
+        let mut links = std::mem::take(&mut self.connects.links);
+        let generation = self.routes.generation();
+        let anew = links.at == 0 || !(0..=SLEPT).contains(&(now - links.at)) || generation != links.generation;
+        (links.at, links.generation) = (now, generation);
+        links.no_host = if self.lacks_host() { links.no_host.or(Some(now)) } else { None };
+        let offline = links.no_host.is_some_and(|at| now - at >= NO_INTERNET);
+        links.of.retain(|peer, _| peers.contains(peer));
+        let mut changed = false;
+        for peer in peers {
+            let link = links.of.entry(peer.clone()).or_insert_with(|| {
+                let _ = self.store.connection().execute_batch(SCHEMA);
+                let heard = "SELECT heard FROM szp_links WHERE peer=?1";
+                let heard = self.store.connection().query_row(heard, [&peer], |r| r.get(0)).unwrap_or(0);
+                Link { heard, looking: now, ..Link::default() }
+            });
+            if anew {
+                (link.sure, link.asked, link.looking) = (false, None, now);
+            }
+            let session = self.sessions.live_for(&peer);
+            if session != link.session {
+                if session.is_some() {
+                    (link.sure, link.heard) = (true, now); // it answered just now
+                }
+                (link.session, link.asked) = (session, None);
+            }
+            if let Some(id) = session {
+                match link.asked {
+                    Some(at) if self.reached(id) != Some(false) => {
+                        if !link.sure || at.elapsed() >= ASK_EVERY {
+                            link.asked = None;
+                        }
+                        (link.sure, link.heard) = (true, now);
+                    }
+                    Some(at) if at.elapsed() >= ANSWER => link.sure = false,
+                    _ => {}
+                }
+                if link.asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
+                    link.asked = Some(Instant::now());
+                    self.send_message_on(id, &Frame::new(FrameType::Ping));
+                }
+            }
+            let state = link.state(now, offline);
+            if state != link.told.0 || link.heard - link.told.1 >= TOLD_EVERY {
+                let keep = "INSERT INTO szp_links(peer,heard) VALUES(?1,?2) ON CONFLICT DO UPDATE SET heard=excluded.heard";
+                let _ = self.store.connection().execute(keep, params![peer, link.heard]);
+                link.told = (state, link.heard);
+                changed = true;
+            }
+        }
+        self.connects.links = links;
+        if anew {
+            self.last_known_again(); // at once, also after minutes of trying in vain
+        }
+        if changed {
+            self.changed();
+        }
+        Ok(())
+    }
+}
+
+/// Beside the rows of the chat list.
+pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Value) {
+    if !builder.audience().has(CAPABILITY) {
+        return;
+    }
+    let mut out = vec![];
+    for App { facts, peer, .. } in chats::linked_apps(state, None).unwrap_or_default() {
+        let Some(link) = state.connects.links.of.get(&peer) else { continue };
+        let mut row = json!({"app_id":facts.id,"state":link.told.0});
+        if link.heard > 0 {
+            row["heard_ms"] = json!(link.told.1);
+        }
+        if link.told.0 == "down" {
+            row["since_ms"] = json!(link.told.1);
+        }
+        if let Some(since) = needs::since(state, &facts.id) {
+            row["state"] = json!("needs_you");
+            row["since_ms"] = json!(since);
+        } else if link.told.0.is_empty() {
+            continue;
+        }
+        out.push(row);
+    }
+    if !out.is_empty() {
+        list["link_state"] = json!(out);
+    }
+}

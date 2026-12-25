@@ -513,6 +513,7 @@ impl State {
             })
             .filter(|p| {
                 (self.has_deliverable(p) && !self.left_to_mailbox(p))
+                    || self.link_shown(&p.conversation_id)
                     || !self.store.unfinished_incoming_transfers(&p.conversation_id).unwrap_or_default().is_empty()
                     || groups.is_some_and(|mine| !self.store.group_devices_told(&p.conversation_id, &mine))
             });
@@ -524,7 +525,7 @@ impl State {
             wanted.extend(person.identity_key);
             // Each of their other computers too: whichever one is online answers (nearby/friend_devices.rs).
             wanted.extend(self.friend_other_devices(person).iter().map(|d| d.device_key));
-            if self.looked_at_while_away(person) {
+            if self.looked_at_while_away(person) || self.link_shown(&person.conversation_id) {
                 watched.extend_from_slice(&wanted[first..]);
             }
         }
@@ -586,6 +587,11 @@ impl State {
     /// Whether friends can be tried over the Internet now.
     pub(crate) fn tries_online(&self) -> bool {
         self.online.as_ref().is_some_and(|online| online.available) && !self.mobile_data_off()
+    }
+
+    /// No connection to a host, so probably no Internet here.
+    pub(crate) fn lacks_host(&self) -> bool {
+        self.online.is_some() && !self.tries_online()
     }
 
     /// Without a connection of our own nobody is tried: that counts as a failed try at

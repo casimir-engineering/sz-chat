@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [60, 57];
+const SZCHAT_RELEASE: [u32; 2] = [61, 59];
 
 impl State {
     /// The STATUS each session brought since the last pass; the newest by `seq` is kept per session.

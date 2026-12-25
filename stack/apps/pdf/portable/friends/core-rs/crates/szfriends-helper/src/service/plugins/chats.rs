@@ -554,6 +554,7 @@ pub(in crate::service) fn list(state: &State, builder: &SnapshotBuilder, shown: 
     }
     list["more_linked"] = json!(more);
     needs::describe(state, builder, list);
+    link::describe(state, builder, list);
     if linked.is_empty() {
         return;
     }

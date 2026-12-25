@@ -7,6 +7,7 @@ pub(super) mod chats;
 mod connect;
 pub(super) mod contacts;
 pub(super) mod media;
+pub(super) mod link;
 mod more;
 pub(super) mod needs;
 mod person;

@@ -111,6 +111,7 @@ impl State {
         self.late_messages();
         self.nearby_tick();
         self.rest_tick();
+        self.link_tick();
         #[cfg(feature = "online")]
         self.mailbox_step(None);
         #[cfg(feature="online")]

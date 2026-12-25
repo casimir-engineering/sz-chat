@@ -1,5 +1,5 @@
-//! Dialing the addresses a device was last known at (ADR 0032): a friend something waits for, or another of our
-//! devices, with no session or one that leaves our messages unanswered. Every address it said over an authenticated
+//! Dialing the addresses a device was last known at (ADR 0032): a friend something waits for, one whose link an app in
+//! front shows (plugins/link.rs), or another of our devices, with no session or one that leaves our messages unanswered. Every address it said over an authenticated
 //! session (LAN and public, IPv4 and IPv6) is asked at once over iroh, without waiting for the LAN's discovery or the
 //! Friends host, and never over a relay (`known.rs` dials addresses a code or a request gave). Whoever holds the address now cannot answer unless it holds the device's iroh key, and IK then proves the Friends
 //! identity. Both sides do it, so a phone a push just woke reaches the computer, or the computer the phone.
@@ -180,11 +180,12 @@ impl State {
                 continue;
             }
             let waiting = (self.has_deliverable(&person) && !self.left_to_mailbox(&person))
-                || !self.store.unfinished_incoming_transfers(conversation).unwrap_or_default().is_empty();
+                || !self.store.unfinished_incoming_transfers(conversation).unwrap_or_default().is_empty()
+                || self.link_shown(conversation);
             if !waiting && !(woken && index < WOKEN_FOR) {
                 continue;
             }
-            let looking = self.notify_focused(conversation);
+            let looking = self.notify_focused(conversation) || self.link_shown(conversation);
             if let (Some(device), true) = (person.identity_key, person.static_key.is_some()) {
                 let options = self.ik_options(&person, RouteMethod::Lan);
                 let plan = plan(Purpose::Friend, conversation.clone(), options);

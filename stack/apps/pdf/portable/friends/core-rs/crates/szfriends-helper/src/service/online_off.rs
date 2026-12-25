@@ -53,6 +53,11 @@ impl State {
         false
     }
 
+    /// Nothing is known of the Internet here.
+    pub(crate) fn lacks_host(&self) -> bool {
+        false
+    }
+
     /// Nobody wakes this device from the Internet.
     pub(crate) fn expects_caller(&self, _person: &szfriends_core::store::Person) -> bool {
         false
