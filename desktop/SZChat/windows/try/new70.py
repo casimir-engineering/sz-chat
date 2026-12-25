@@ -1,4 +1,4 @@
-"""What came with 70: copying part of a message, a background for the chats, and a photo taken back while its notification shows.
+"""What came with 70: copying part of a message, a background for the chats.
 
 new70.py <published installer> <new installer> <helper> <folder>"""
 
@@ -164,47 +164,6 @@ def _():
     press(toast, "Move this notification")
     time.sleep(4)
     say("kept later:", kept())
-
-
-@step("taken back while it shows")
-def _():
-    global cy
-    start()
-    cy = Peer(helper, work, "cy")
-    cy.ask("set_name", name="Cy")
-    cybox, bobox = cy.sub("list"), bo.sub("list")
-    bo.ask("add_by_id", friends_id=cy.friends_id())
-    cy.ask("accept_request", conversation_id=asking(cy.wait(cybox, asking, 120))[-1]["conversation_id"])
-    third = lambda d: [r["conversation_id"] for r in d.get("rows", []) if '"Cy"' in json.dumps(r) and not r.get("actions")]
-    time.sleep(6)
-    group = bo.ask("create_group", distribution="owner", title="Weekend", conversation_ids=[chat, third(bo.wait(bobox, third, 60))[0]],
-                   client_token=secrets.token_hex(16))["group_id"]
-    seen = bo.sub("group_conversation", group_id=group)
-    screen.chat("Weekend")
-    time.sleep(2)
-    shot("invited")
-    [w for w in screen.window().descendants(control_type="Button") if w.element_info.name == "Join group"][0].click_input()
-    time.sleep(2)
-    shot("joined")
-    bo.wait(seen, lambda d: d.get("can_send") and d.get("joined_count", 0) >= 2, 60)
-    time.sleep(2)
-    screen.window().close()
-    time.sleep(9)
-    for turn, wait in enumerate((0, 6), 1):
-        path = photo(f"Secret{turn}.jpg")
-        bo.ask("send_group_message", group_id=group, text=f"Look at this {turn}", client_token=secrets.token_hex(16))
-        bo.ask("send_files", conversation_id="group:" + group, client_token=secrets.token_hex(16), files=[{"path": str(path), "display_name": path.name}])
-        toast = screen.toast("Look at this" if turn == 1 else f"this {turn}")
-        shot(f"both-{turn}")
-        say(turn, "both:", [w.element_info.name for w in toast.descendants(control_type="Text")], "kept while it shows:", kept())
-        time.sleep(wait)
-        item = [m for m in bo.views[seen]["messages"] if m.get("media") == "photo" or "photo" in json.dumps(m)][-1]
-        bo.ask("recall_message", conversation_id="group:" + group, item_id=item["history_id"])
-        for _ in range(3):
-            time.sleep(3)
-            say(turn, "after taking it back:", kept())
-        shot(f"back-{turn}")
-        time.sleep(4)
 
 
 @step("a link still opens")
