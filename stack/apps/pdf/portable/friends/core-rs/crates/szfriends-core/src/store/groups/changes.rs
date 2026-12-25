@@ -386,11 +386,15 @@ pub(super) fn describe(
 
 /// The newest message's words for a row, and whose it was when they took it back.
 pub(super) fn preview(c: &Connection, gid: &str) -> Result<(String, Option<Key>)> {
-    let sql = format!("SELECT body,sender FROM group_history h WHERE gid=?1 AND body!='' ORDER BY {NEWEST} LIMIT 1");
-    let row: Option<(String, Key)> = c.query_row(&sql, [gid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let sql = format!("SELECT body,sender,mid FROM group_history h WHERE gid=?1 AND body!='' ORDER BY {NEWEST} LIMIT 1");
+    let row: Option<(String, Key, String)> =
+        c.query_row(&sql, [gid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     Ok(match row {
-        Some((body, sender)) if body == GONE => (String::new(), Some(sender)),
-        Some((body, _)) => (crate::store::quotes::own_words(&body).chars().take(140).collect(), None),
+        Some((body, sender, _)) if body == GONE => (String::new(), Some(sender)),
+        Some((body, sender, mid)) => {
+            let body = files::row_words(c, gid, &sender, &mid, &body)?.unwrap_or(body);
+            (crate::store::quotes::own_words(&body).chars().take(140).collect(), None)
+        }
         None => (String::new(), None),
     })
 }

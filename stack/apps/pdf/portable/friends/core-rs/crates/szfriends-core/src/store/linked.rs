@@ -176,6 +176,15 @@ pub fn end_mutes(conn: &Connection) -> super::Result<bool> {
     Ok(ended)
 }
 
+/// What was muted as `gone` is `kept` now: the later word of the two stands, with its end. Whether that was news.
+pub fn follow_mute(conn: &Connection, gone: &str, kept: &str) -> super::Result<bool> {
+    let Ok(Value::Integer(at)) = super::sync_log::state(conn, gone) else { return Ok(false) };
+    if let Some(end) = super::sync_log::state_bytes(conn, &gone.replacen(MUTE, MUTE_END, 1))? {
+        note_mute_end(conn, &kept.replacen(MUTE, MUTE_END, 1), &end)?;
+    }
+    mark_read(conn, kept, at)
+}
+
 /// Whether the person switched "accept files" of a friend off: then photos don't come by themselves either. Told like
 /// a mute, under a name of its own. Never touched is not off.
 fn files_name(friend: &[u8; 32]) -> String {

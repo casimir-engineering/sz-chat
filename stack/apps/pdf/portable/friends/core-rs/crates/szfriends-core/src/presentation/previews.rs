@@ -8,7 +8,7 @@ use super::facts::{event, failure, ItemFacts, ItemKind, OutboxState, PersonFacts
 use super::mention_view::MentionDirectory;
 use super::text::{composed_range16, from_utf16, is_space_or_newline, utf16};
 use super::SnapshotBuilder;
-use crate::store::quotes::own_words;
+use crate::store::quotes::{own_words, words_with_file};
 
 /// Long previews are cut so a list snapshot never carries whole 32 KB messages; views truncate visually anyway.
 const PREVIEW_LENGTH: usize = 120;
@@ -92,6 +92,8 @@ impl SnapshotBuilder {
     pub(crate) fn said_file(&self, name: &str) -> String {
         if is_voice_file(name) {
             self.strings.text("file.voice")
+        } else if crate::store::stickers::sides(name).is_some() {
+            self.strings.text("file.sticker")
         } else {
             name.to_owned()
         }
@@ -180,20 +182,23 @@ impl SnapshotBuilder {
         };
         let message = item.kind == ItemKind::Message;
         // A mention previews as "@Name", never as its link.
+        let sticker = item.file_name.as_deref().is_some_and(|name| crate::store::stickers::sides(name).is_some());
         let (content, said_content) = if message {
             let text = self.preview_text(&self.plain_text_of(own_words(item.text.as_deref().unwrap_or("")), directory));
             (text.clone(), text)
-        } else if let Some(words) = item.said.as_deref().or(person.last_message_words.as_deref()) {
+        } else if let Some(words) = item.said.as_deref().or(person.last_message_words.as_deref()).and_then(words_with_file) {
             // The words sent with a file, or with the album it is part of.
             let text = self.preview_text(&self.plain_text_of(words, directory));
             (s.text_with("preview.file", &[("file", &text)]), text)
-        } else if person.last_message_files > 1 {
+        } else if person.last_message_files > 1 && !sticker {
             let text = s.text_with("preview.files", &[("count", &person.last_message_files.to_string())]);
             (text.clone(), text)
         } else {
             let name = link_file.clone().or_else(|| item.file_name.clone()).unwrap_or_default();
             if is_voice_file(&name) {
                 (s.text("linked.said.voice"), self.said_file(&name))
+            } else if crate::store::stickers::sides(&name).is_some() {
+                (s.text("linked.said.sticker"), self.said_file(&name))
             } else {
                 (s.text_with("preview.file", &[("file", &name)]), name)
             }

@@ -113,6 +113,12 @@ pub(super) fn words(extra: &Value, text: &str) -> String {
     unmarked(text)
 }
 
+/// The name of a file, where the chat shows it: a photo, a video or a voice message has none a reader knows.
+pub(super) fn file_name(media: &Value) -> Option<&str> {
+    let kind = media["kind"].as_str().unwrap_or("");
+    media["name"].as_str().filter(|_| media["sticker"] != true && linked_kind(kind).is_none())
+}
+
 /// Bridges from before wrote what has no words in brackets, and such messages stay in the history.
 pub(super) fn unmarked(text: &str) -> String {
     let kind = match text {

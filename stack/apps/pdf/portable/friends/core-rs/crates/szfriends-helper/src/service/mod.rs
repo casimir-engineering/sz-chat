@@ -88,6 +88,7 @@ mod routes;
 pub mod seed;
 mod serving;
 mod sessions;
+mod stickers;
 mod shares;
 mod shares_fs;
 mod shares_grants;
@@ -152,6 +153,8 @@ const CAPABILITIES: &[&str] = &[
     "chat.folders",
     "chat.folders.nested",
     folders::TABS,
+    folders::MUTE,
+    stickers::CAPABILITY,
     "chat.plugins",
     "chat.plugins2",
     "chats.linked",
@@ -486,6 +489,7 @@ pub use test_routes::{ENV_TEST_ROUTE_BUFFERS, ENV_TEST_ROUTE_DELAYS, ENV_TEST_RO
 pub(crate) struct State {
     assistant_tickets: folders::agents::Tickets,
     carry: folders::carry::Carry,
+    stickers: stickers::Stickers,
     connects: plugins::Connects,
     presence: presence::PresenceArea,
     #[cfg(feature = "feedback")]
@@ -717,6 +721,7 @@ fn run(mut state: State, inbox: Receiver<Input>) {
         plugins::pass(&mut state);
         state.group_files_pass();
         folders::carry::pass(&mut state);
+        stickers::pass(&mut state);
         #[cfg(feature = "feedback")]
         state.channels_carried();
         #[cfg(feature = "translate")]

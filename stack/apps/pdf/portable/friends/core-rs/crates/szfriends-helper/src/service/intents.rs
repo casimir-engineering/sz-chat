@@ -101,6 +101,25 @@ impl State {
             return reply.error("not_ready", None, json!({}));
         };
         let kind = frame["type"].as_str().unwrap_or_default().to_owned();
+        if kind == "send_sticker" || super::stickers::CALLS.contains(&kind.as_str()) {
+            if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
+                return reply.error("not_allowed", None, json!({}));
+            }
+            let answer = match kind.as_str() {
+                "send_sticker" => match super::stickers::to_send(self, frame) {
+                    Ok(send) => return self.intent(connection, &send, reply),
+                    refused => refused,
+                },
+                _ => super::stickers::answer(self, client, &kind, frame),
+            };
+            return match answer {
+                Ok(data) => reply.ok(data),
+                Err(e) => {
+                    let message = error_message(&e, &Strings::new(audience));
+                    reply.error(e.code, message.as_deref(), Value::Object(e.details))
+                }
+            };
+        }
         #[cfg(feature = "feedback")]
         let Some(reply) = self.feedback_intent(connection, &kind, frame, reply) else {
             return;
@@ -131,6 +150,18 @@ impl State {
                 return reply.error("not_allowed", None, json!({}));
             }
             return match super::folders::carry::set_picture(self, frame) {
+                Ok(done) => reply.ok(done),
+                Err(e) => {
+                    let message = error_message(&e, &Strings::new(audience));
+                    reply.error(e.code, message.as_deref(), Value::Object(e.details))
+                }
+            };
+        }
+        if kind == "set_folder_muted" {
+            if self.removed_computer() || !connection.client().is_some_and(|c| super::mesh::chat_app(&c.app_id)) {
+                return reply.error("not_allowed", None, json!({}));
+            }
+            return match super::folders::mute::set(self, frame) {
                 Ok(done) => reply.ok(done),
                 Err(e) => {
                     let message = error_message(&e, &Strings::new(audience));
@@ -584,7 +615,7 @@ impl State {
             }
             Intent::SearchMessages { query, conversation_id, group_id, include_groups, offset, limit } => {
                 let scope = szfriends_core::store::HistoryScope {
-                    conversation: conversation_id.as_deref(), group: group_id.as_deref(), include_groups, offset,
+                    conversation: conversation_id.as_deref(), group: group_id.as_deref(), include_groups, offset, translated: &[],
                 };
                 self.search(client, &query, scope, limit)
             }

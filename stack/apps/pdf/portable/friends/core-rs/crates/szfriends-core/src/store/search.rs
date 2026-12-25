@@ -136,6 +136,33 @@ pub struct HistoryScope<'a> {
     pub group: Option<&'a str>,
     pub include_groups: bool,
     pub offset: usize,
+    /// Messages whose translation has every term.
+    pub translated: &'a [SaidAgain],
+}
+
+/// A message in the reader's language, without the words it answers. `chat` is as in a hit: "group:" before a group's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaidAgain {
+    pub chat: String,
+    pub item: String,
+    pub text: String,
+}
+
+/// Puts `translated` where a search can join it. The rows are gone again once it has.
+fn lay_out(conn: &Connection, translated: &[SaidAgain], whole: &str) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS szf_again(chat TEXT NOT NULL, item TEXT NOT NULL, exact INTEGER NOT NULL,
+         PRIMARY KEY(chat, item)) WITHOUT ROWID; SAVEPOINT szf_again; DELETE FROM temp.szf_again;",
+    )?;
+    let filled = (|| -> Result<()> {
+        let mut insert = conn.prepare("INSERT OR IGNORE INTO temp.szf_again(chat, item, exact) VALUES (?1, ?2, ?3)")?;
+        for one in translated {
+            insert.execute(rusqlite::params![one.chat, one.item, fold(&one.text).contains(whole)])?;
+        }
+        Ok(())
+    })();
+    conn.execute_batch("RELEASE szf_again")?;
+    filled
 }
 
 pub(crate) struct HistoryHit {
@@ -211,11 +238,30 @@ fn search_page(
         clause.push_str(" AND search MATCH ?");
         binds.push(indexed.join(" AND ").into());
     }
+    let again = !scope.translated.is_empty();
+    if again {
+        lay_out(conn, scope.translated, &terms.join(" "))?;
+    }
     let mut sql = format!(
         "SELECT m.conversation_id AS cid, m.item_id AS mid, m.kind, m.sent_at AS sent, m.direction, m.body,
          instr(m.folded, ?1)>0 AS exact, NULL AS title, NULL AS name, NULL AS alias, NULL AS author
          FROM {from} WHERE {clause}"
     );
+    if again {
+        // What has the terms itself is a hit already.
+        sql.push_str(&format!(
+            " UNION ALL SELECT m.conversation_id, m.item_id, m.kind, m.sent_at, m.direction, m.body, s.exact, NULL, NULL,
+             NULL, NULL FROM temp.szf_again s CROSS JOIN messages m ON m.conversation_id = s.chat AND m.item_id = s.item
+             WHERE m.folded IS NOT NULL{} AND NOT ({})",
+            super::linked::not_linked_sql(conn),
+            vec!["instr(m.folded, ?) > 0"; terms.len()].join(" AND ")
+        ));
+        binds.extend(terms.iter().map(|term| term.to_string().into()));
+        if let Some(ids) = conversation_ids {
+            sql.push_str(&format!(" AND m.conversation_id IN ({})", vec!["?"; ids.len()].join(",")));
+            binds.extend(ids.iter().map(|id| id.clone().into()));
+        }
+    }
     if scope.include_groups || scope.group.is_some() {
         let me = super::groups::prepare_search(conn)?;
         if scope.group.is_some() {
@@ -229,9 +275,18 @@ fn search_page(
             // unanimous agreement. A guest cannot see the creator's roster.
             binds.push(me.to_vec().into());
             let key = binds.len();
+            let (rank, join, found) = if again {
+                (
+                    "max(instr(idx.folded,?1)>0, coalesce(s.exact,0))",
+                    " LEFT JOIN temp.szf_again s ON s.chat='group:'||h.gid AND s.item='h'||h.seq",
+                    "s.item IS NOT NULL OR ",
+                )
+            } else {
+                ("instr(idx.folded,?1)>0", "", "")
+            };
             sql.push_str(&format!(
                 "SELECT 'group:'||h.gid AS cid, 'h'||h.seq AS mid, 0, h.sent AS sent, h.sender=?{key},
-                 h.body, instr(idx.folded,?1)>0 AS exact, t.title, {},
+                 h.body, {rank} AS exact, t.title, {},
                  CASE WHEN m.conv IS NULL AND h.sender!=?{key} THEN p.alias END, h.sender
                  FROM group_history h JOIN group_search idx ON idx.seq=h.seq
                  JOIN group_threads t ON t.gid=h.gid
@@ -239,7 +294,7 @@ fn search_page(
                  LEFT JOIN group_distribution d ON d.gid=h.gid
                  LEFT JOIN group_posts p ON p.gid=h.gid AND p.mid=h.mid AND p.sender=h.sender
                  LEFT JOIN group_members m ON m.gid=h.gid AND m.root=h.sender
-                 LEFT JOIN friends f ON f.conversation_id=m.conv AND f.identity_pk=m.root
+                 LEFT JOIN friends f ON f.conversation_id=m.conv AND f.identity_pk=m.root{join}
                  WHERE h.body!='' AND ((d.gid IS NOT NULL AND p.wire IS NOT NULL) OR
                    (d.gid IS NULL AND m.root IS NOT NULL AND NOT EXISTS
                      (SELECT 1 FROM group_members mm WHERE mm.gid=h.gid AND mm.answer!=1)))",
@@ -249,15 +304,16 @@ fn search_page(
                 sql.push_str(" AND h.gid=?");
                 binds.push(gid.to_owned().into());
             }
-            for term in &terms {
-                sql.push_str(" AND instr(idx.folded,?)>0");
-                binds.push(term.to_string().into());
-            }
+            let all = vec!["instr(idx.folded,?)>0"; terms.len()].join(" AND ");
+            sql.push_str(&format!(" AND ({found}({all}))"));
+            binds.extend(terms.iter().map(|term| term.to_string().into()));
         }
     }
     sql.push_str(" ORDER BY exact DESC, sent DESC, mid DESC, cid DESC LIMIT ? OFFSET ?");
     binds.push((limit as i64).into());
     binds.push((scope.offset as i64).into());
+    let shown: std::collections::HashMap<(&str, &str), &str> =
+        scope.translated.iter().map(|one| ((one.chat.as_str(), one.item.as_str()), one.text.as_str())).collect();
     let mut statement = conn.prepare(&sql)?;
     let rows = statement.query_map(rusqlite::params_from_iter(binds), |row| {
         let mut hit = SearchHit {
@@ -275,6 +331,10 @@ fn search_page(
                 hit.text = words;
             }
         }
+        // The chat shows the translation.
+        if let Some(one) = shown.get(&(hit.conversation_id.as_str(), hit.item_id.as_str())) {
+            hit.text = (*one).to_owned();
+        }
         let group = if let Some(title) = row.get::<_,Option<String>>(7)? {
             let sender = if let Some(alias) = row.get::<_,Option<String>>(9)? {
                 super::groups::guest_name(&hit.conversation_id[6..], &row.get(10)?, &alias).0
@@ -285,5 +345,9 @@ fn search_page(
         } else { None };
         Ok(HistoryHit { hit, group })
     })?;
-    Ok(rows.collect::<std::result::Result<_, _>>()?)
+    let hits = rows.collect::<std::result::Result<_, _>>()?;
+    if again {
+        conn.execute("DELETE FROM temp.szf_again", [])?;
+    }
+    Ok(hits)
 }

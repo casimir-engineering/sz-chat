@@ -3,6 +3,7 @@
 pub(super) mod agents;
 mod assistant;
 pub(super) mod carry;
+pub(super) mod mute;
 mod settings;
 mod tree;
 
@@ -16,6 +17,7 @@ use szfriends_core::{intents::IntentError, store::new_identifier};
 const KEY: &str = "szchat.folders.v1";
 /// A folder can be put in a linked app's tab, or be told to stay in Chats.
 pub(super) const TABS: &str = "chat.folders.tabs";
+pub(super) const MUTE: &str = "chat.folders.mute";
 type Result<T> = std::result::Result<T, IntentError>;
 
 fn invalid() -> IntentError {
@@ -403,6 +405,7 @@ impl Book {
             }
             row["all_chat_ids"] = json!(row["id"].as_str().and_then(|id| all.get(id)));
         }
+        mute::describe(conn, &folders, &mut rows);
         Ok(json!({"revision":self.revision,"folders":rows,"can_undo":self.manual.is_some(),"undo_count":self.undo_count}))
     }
     fn apply(&mut self, conn: &Connection, actions: &[Action], agent: bool, current: &Value) -> Result<Value> {
@@ -491,6 +494,8 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
         }
         _ => return Err(invalid()),
     };
+    #[cfg(feature = "online")]
+    let was_muted = state.folder_is_muted();
     let next = settings::save(&tx, state.mesh.settings, &patch)?;
     book.revision += 1;
     let data = serde_json::to_string(&book).map_err(internal)?;
@@ -505,5 +510,11 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
     state.carry.revision += 1;
     state.changed();
     state.schedule_sync_capture();
+    mute::news(state);
+    // Chats that came into a muted folder or left it, or it is gone.
+    #[cfg(feature = "online")]
+    if was_muted || state.folder_is_muted() {
+        state.mutes_changed();
+    }
     book.snapshot(state.store.connection())
 }

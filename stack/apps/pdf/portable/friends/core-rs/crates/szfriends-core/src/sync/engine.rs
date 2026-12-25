@@ -46,6 +46,7 @@ pub struct SyncEngine {
     pub clock: Box<dyn Fn() -> f64 + Send>,
     /// Keeps a synced photo and returns its picture; `None`: placeholder.
     pub store_picture: Option<StorePicture>,
+    pub sticker_copies: crate::store::stickers::Copies,
 }
 
 impl std::fmt::Debug for SyncEngine {
@@ -68,6 +69,7 @@ impl SyncEngine {
             new_events: false,
             clock: Box::new(crate::store::unix_now),
             store_picture: None,
+            sticker_copies: Default::default(),
         }
     }
 

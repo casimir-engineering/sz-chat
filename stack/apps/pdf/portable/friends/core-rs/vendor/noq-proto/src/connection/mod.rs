@@ -1794,8 +1794,16 @@ impl Connection {
                     builder.write_frame(close.encoder(max_frame_size), stats);
                 }
                 let last_pn = builder.packet_number;
-                builder.finish_and_track(now, self, path_id, pad_datagram);
-                if space_id.kind() == self.highest_space {
+                // szf: only the datagram's last packet fills it up. Padded here, an Initial left no room for the Handshake
+                // one where a transmit is one datagram (no segmentation offload: a Mac, an iPhone); that one then never
+                // went, and this one again and again until the close timer. Without room for it, once is enough too
+                // (Shenzhen Friends, `vendor/iroh/src/szf.rs`, change 12).
+                let last_space = space_id.kind() == self.highest_space;
+                let room = !last_space && builder.frame_space_remaining() >= MIN_PACKET_SPACE;
+                let padding = if room { PadDatagram::No } else { pad_datagram };
+                builder.finish_and_track(now, self, path_id, padding);
+                let full = !room && transmit.num_datagrams() >= transmit.max_datagrams().get();
+                if last_space || full {
                     // Don't send another close packet. Even with multipath we only send
                     // CONNECTION_CLOSE on a single path since we expect our paths to work.
                     self.connection_close_pending = false;

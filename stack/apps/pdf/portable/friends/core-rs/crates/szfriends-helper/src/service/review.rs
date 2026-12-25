@@ -30,6 +30,10 @@ impl State {
     /// search_messages: this computer's history only, never the network; excerpts show each mention as "@Name".
     pub(crate) fn search(&mut self, client: u64, query: &str, scope: HistoryScope<'_>, limit: usize) -> Answer {
         let audience = self.clients.get(&client).map(|c| c.audience.clone()).unwrap_or_default();
+        #[cfg(feature = "translate")]
+        let translated = self.translated_history(client, query, &scope);
+        #[cfg(feature = "translate")]
+        let scope = HistoryScope { translated: &translated, ..scope };
         let world = self.world();
         let mut builder = SnapshotBuilder::new(audience, AnimalSet::bundled().cloned());
         let everyone: Vec<PersonFacts> = world.people.iter().chain(&world.you).cloned().collect();
@@ -39,6 +43,14 @@ impl State {
         builder
             .history_results(&self.store, query, scope, limit, &people, world.now)
             .map_err(|error| IntentError::new(protocol_code(&error)))
+    }
+
+    /// Without this feature nothing here is translated.
+    #[cfg(not(feature = "translate"))]
+    pub(in crate::service) fn translated_items(
+        &self, _: u64, _: Option<&str>, _: &[&str],
+    ) -> HashMap<String, szfriends_core::store::SaidAgain> {
+        HashMap::new()
     }
 
     /// The 40 digits this person and `person` both work out from the keys each is reached with (ADR 0001 § Comparison

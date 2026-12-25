@@ -39,7 +39,8 @@ impl SnapshotBuilder {
             return (s.text_with("list.subtitle.key_change", &[("first", &first)]), "key_change");
         }
         let newest = item.filter(|item| !item.outgoing && item.kind == ItemKind::Transfer);
-        if let Some(words) = newest.and_then(|item| item.said.as_ref().or(person.last_message_words.as_ref())) {
+        let words = newest.and_then(|item| item.said.as_deref().or(person.last_message_words.as_deref()));
+        if let Some(words) = words.and_then(crate::store::quotes::words_with_file) {
             let words = self.preview_text(&self.plain_text_of(words, Some(directory)));
             return (s.text_with("preview.file", &[("file", &words)]), "offer");
         }
@@ -155,6 +156,7 @@ impl SnapshotBuilder {
         if self.audience().has("chats.linked") {
             row["muted"] = json!(person.muted);
             row["muted_until_ms"] = json!(person.muted_until);
+            super::folder_mute(&mut row, person.muted_itself, person.muted_itself_until, &person.folder_muted, person.always_notify);
             row["unread_count"] = json!(person.unread_count);
         }
         if self.audience().has(super::PRESENCE) {

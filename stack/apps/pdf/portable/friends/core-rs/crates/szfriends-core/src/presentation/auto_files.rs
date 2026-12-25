@@ -64,11 +64,19 @@ impl SnapshotBuilder {
     /// Photos, videos or voice messages of a friend: they came, whether or not they are here yet. `None` when any of
     /// the files is of another kind.
     pub fn notify_media(&self, person: &PersonFacts, names: &[&str]) -> Option<NotificationWords> {
-        let mut kinds: Vec<&str> = names.iter().map(|name| kind_of_file(name)).collect();
+        let mut kinds: Vec<&str> = names
+            .iter()
+            .map(|name| if crate::store::stickers::sides(name).is_some() { "sticker" } else { kind_of_file(name) })
+            .collect();
+        if kinds.iter().any(|kind| *kind != "sticker") {
+            // Among photos it counts as one.
+            kinds.iter_mut().filter(|kind| **kind == "sticker").for_each(|kind| *kind = "photo");
+        }
         kinds.sort_unstable();
         kinds.dedup();
         let key = match kinds[..] {
             ["photo"] => "notify.media.photo",
+            ["sticker"] => "notify.media.sticker",
             ["video"] => "notify.media.video",
             ["photo", "video"] => "notify.media.both",
             ["voice"] => "notify.media.voice",

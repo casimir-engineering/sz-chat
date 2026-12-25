@@ -10,6 +10,7 @@ use rusqlite::types::Value;
 use super::engine::SyncEngine;
 use super::SyncError;
 use crate::store::destination::{mark_published, ReceivedSource};
+use crate::store::stickers;
 use crate::store::sync_files::{self, SyncFile};
 use crate::store::sync_log;
 use crate::store::sync_records::SyncTransfer;
@@ -72,8 +73,19 @@ impl SyncEngine {
         local_path_of_transfer(store, &transfer)
     }
 
+    /// The bytes this device gives another own one that asks for them, with their size and digest: a file of a chat, or
+    /// a sticker's picture.
+    pub(super) fn held(&self, store: &Store, id: &str) -> Option<(PathBuf, u64, Vec<u8>)> {
+        if let Some(one) = stickers::get(&store.conn, id) {
+            return Some((stickers::picture(store.state_dir(), &one)?, one.size, one.digest()?.to_vec()));
+        }
+        let transfer = sync_files::transfer(&store.conn, id).ok().flatten()?;
+        Some((local_path_of_transfer(store, &transfer)?, transfer.size, transfer.digest))
+    }
+
     /// Records whose bytes are on another device and not here that the person asked for: one by one (Download here)
-    /// oldest first, then those asked for together, newest first. Nothing copies by itself.
+    /// oldest first, then the pictures of their stickers ([`stickers::Copies`]), then those asked for together,
+    /// newest first. No file of a chat copies by itself.
     pub fn files_wanted(&self, store: &Store) -> Vec<SyncFile> {
         let conn = &store.conn;
         let me = self.device_key();
@@ -97,6 +109,7 @@ impl SyncEngine {
             |a: &SyncFile, b: &SyncFile| a.created_at.total_cmp(&b.created_at).then(a.transfer_id.cmp(&b.transfer_id));
         szfriends_wire::order::sort_by(&mut asked, older);
         szfriends_wire::order::sort_by(&mut together, |a, b| older(b, a));
+        asked.append(&mut stickers::wanted(store, me, &self.sticker_copies));
         asked.append(&mut together);
         asked
     }
@@ -123,6 +136,7 @@ impl SyncEngine {
     /// Whether this file was asked for with others ([`Self::request_files`]), not by itself.
     pub fn is_file_requested_with_others(&self, store: &Store, transfer_id: &str) -> bool {
         sync_log::state(&store.conn, &want_key(transfer_id)).is_ok_and(|v| v == Value::Integer(ALL))
+            || stickers::get(&store.conn, transfer_id).is_some()
     }
 
     pub fn is_file_requested(&self, store: &Store, transfer_id: &str) -> bool {
@@ -139,6 +153,14 @@ impl SyncEngine {
     /// A copy arrived whole at `path` (its digest checked by the caller): published where received files go,
     /// recorded, announced.
     pub fn adopt_copied_file(&mut self, store: &Store, transfer_id: &str, path: &Path) -> Result<(), SyncError> {
+        if let Some(one) = stickers::get(&store.conn, transfer_id) {
+            let kept = stickers::keep(store.state_dir(), &one, path, true);
+            let _ = std::fs::remove_file(path);
+            kept.map_err(|_| SyncError::Malformed("a sticker's picture"))?;
+            // Many come one after the other: the service tells the other devices of them together.
+            self.sticker_copies.came = true;
+            return Ok(());
+        }
         let file =
             sync_files::sync_file(&store.conn, transfer_id)?.ok_or(SyncError::Malformed("no such file record"))?;
         let name = sanitized_file_name(&file.file_name);

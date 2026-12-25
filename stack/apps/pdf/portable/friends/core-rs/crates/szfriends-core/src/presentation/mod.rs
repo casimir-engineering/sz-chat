@@ -125,3 +125,18 @@ impl SnapshotBuilder {
         data
     }
 }
+
+/// Beside a chat's `muted`: whether that is its own switch, and what its folders and the person's exception say.
+pub fn folder_mute(view: &mut Value, itself: bool, itself_until: Option<i64>, folder: &Option<String>, always: bool) {
+    for (field, holds) in [("muted_itself", itself), ("always_notify", always)] {
+        if holds {
+            view[field] = Value::Bool(true);
+        }
+    }
+    if let Some(until) = itself_until {
+        view["muted_itself_until_ms"] = until.into();
+    }
+    if let Some(folder) = folder {
+        view["folder_muted"] = Value::String(folder.clone());
+    }
+}

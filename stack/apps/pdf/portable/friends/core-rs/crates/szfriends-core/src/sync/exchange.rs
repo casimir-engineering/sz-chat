@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use super::codec::{decode_vector, encode_vector, vector_covers, Event};
 use super::engine::SyncEngine;
 use super::{label_is_valid, SyncError, BODY_MAX, FILE_PART_MAX, MESSAGE_MAX, WINDOW};
-use crate::store::sync_files::{self, SyncFile};
+use crate::store::sync_files::SyncFile;
 use crate::store::sync_log::Vector;
 use crate::store::Store;
 use crate::transfer::block_copy::{remove_copy, BlockCopy, CopyPart};

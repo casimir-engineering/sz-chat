@@ -232,6 +232,7 @@ impl SnapshotBuilder {
         if self.audience().has("chats.linked") {
             view["muted"] = json!(person.muted);
             view["muted_until_ms"] = json!(person.muted_until);
+            super::folder_mute(&mut view, person.muted_itself, person.muted_itself_until, &person.folder_muted, person.always_notify);
             if person.changes && !request {
                 view["features"] = json!(["react", "recall", "edit"]);
             }

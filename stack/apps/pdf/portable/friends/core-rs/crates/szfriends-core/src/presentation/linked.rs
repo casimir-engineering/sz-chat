@@ -44,6 +44,12 @@ pub struct LinkedChat {
     pub muted: bool,
     /// Until when, in milliseconds, if that ends by itself.
     pub muted_until: Option<i64>,
+    /// As a person's ([`super::PersonFacts`]).
+    pub muted_itself: bool,
+    /// Until when by that switch alone, if it ends by itself.
+    pub muted_itself_until: Option<i64>,
+    pub folder_muted: Option<String>,
+    pub always_notify: bool,
     pub mentioned: bool,
     /// The emoji one may react with, or "any"; null: the usual ones.
     pub reaction_choices: Value,
@@ -370,8 +376,8 @@ impl SnapshotBuilder {
                 (shown.visual, shown.spoken)
             }
             (None, None) => {
-                let shown = self.preview(None, &from, None);
-                (shown.visual, shown.spoken)
+                let text = s.text("linked.row.no_messages");
+                (text.clone(), text)
             }
         };
         let time = if chat.at > 0 { json!(s.time_label(chat.at as f64 / 1000.0, now)) } else { Value::Null };
@@ -405,6 +411,7 @@ impl SnapshotBuilder {
             "muted_until_ms": chat.muted_until,
             "mentioned": chat.mentioned,
         });
+        super::folder_mute(&mut row, chat.muted_itself, chat.muted_itself_until, &chat.folder_muted, chat.always_notify);
         // As in the list for people.
         let writes = self.linked_writes(chat);
         if !writes.is_null() {
@@ -490,6 +497,7 @@ impl SnapshotBuilder {
         data["member_count"] = json!(chat.member_count);
         data["muted"] = json!(chat.muted);
         data["muted_until_ms"] = json!(chat.muted_until);
+        super::folder_mute(&mut data, chat.muted_itself, chat.muted_itself_until, &chat.folder_muted, chat.always_notify);
         data["features"] = json!(chat.features);
         if !chat.reaction_choices.is_null() {
             data["reaction_choices"] = chat.reaction_choices.clone();

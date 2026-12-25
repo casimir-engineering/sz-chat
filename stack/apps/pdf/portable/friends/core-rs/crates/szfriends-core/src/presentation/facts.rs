@@ -268,6 +268,14 @@ pub struct PersonFacts {
     pub muted: bool,
     /// Until when, in milliseconds, if that ends by itself.
     pub muted_until: Option<i64>,
+    /// By its own switch, not only its folders.
+    pub muted_itself: bool,
+    /// Until when by that switch alone, if it ends by itself.
+    pub muted_itself_until: Option<i64>,
+    /// The muted folder that makes it quiet, or would if the person had not said more of this chat.
+    pub folder_muted: Option<String>,
+    /// It notifies whatever its folders do.
+    pub always_notify: bool,
     /// Whether they write, are here, or when they last were.
     pub presence: Option<super::PresenceFacts>,
     /// Every device of theirs takes reactions, edits and taking back.
@@ -319,6 +327,10 @@ impl Default for PersonFacts {
             live_routes: Vec::new(),
             muted: false,
             muted_until: None,
+            muted_itself: false,
+            muted_itself_until: None,
+            folder_muted: None,
+            always_notify: false,
             presence: None,
             changes: false,
             linked: false,

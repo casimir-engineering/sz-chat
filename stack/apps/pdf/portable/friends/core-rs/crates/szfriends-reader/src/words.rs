@@ -9,6 +9,8 @@ use szfriends_wire::{tag, Frame, FrameType};
 const LONGEST: usize = 400;
 const NEW: &str = "New message";
 const SEE: &str = "Open SZ Chat to see what’s new";
+/// `store/groups/files.rs`
+const UPDATE: &str = "To receive files in groups, update SZ Chat on all your devices.";
 const LINKED: &str = "\nSZP2 ";
 const POST_DOMAIN: &str = "SZFriends group post v2\0";
 const VOUCH_DOMAIN: &str = "SZFriends group device v1\0";
@@ -104,7 +106,7 @@ fn file(book: &Book, person: &Person, frame: &Frame) -> Option<String> {
         let what = if person.auto_accept { "sent a file" } else { "wants to send you a file" };
         return Some(format!("{who} {what}"));
     }
-    if let Some(words) = frame.text(tag::TEXT) {
+    if let Some(words) = frame.text(tag::TEXT).and_then(words_with_file) {
         return Some(format!("📎 {}", shown(words)));
     }
     let name = frame.text(tag::NAME)?;
@@ -115,6 +117,7 @@ fn file(book: &Book, person: &Person, frame: &Frame) -> Option<String> {
     let counted = |m: &str| m.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '_' | ' ' | '(' | ')'));
     let what = match ending {
         _ if voice.is_some_and(counted) => "a voice message",
+        "gif" | "jpeg" | "jpg" | "png" | "webp" if sticker(&lower) => "a sticker",
         "avif" | "bmp" | "gif" | "heic" | "heif" | "jpeg" | "jpg" | "png" | "tiff" | "webp" => "a photo",
         "3gp" | "avi" | "m4v" | "mkv" | "mov" | "mp4" | "mpeg" | "mpg" | "webm" => "a video",
         _ => "",
@@ -126,13 +129,23 @@ fn file(book: &Book, person: &Person, frame: &Frame) -> Option<String> {
     })
 }
 
+/// `store/stickers.rs`, `sides`
+fn sticker(name: &str) -> bool {
+    let sides = name.strip_prefix("sticker-").and_then(|rest| rest.rsplit_once('.')?.0.split_once('x'));
+    let side = |text: &str| !text.is_empty() && text.len() <= 4 && text.bytes().all(|b| b.is_ascii_digit());
+    sides.is_some_and(|(width, height)| side(width) && side(height))
+}
+
 fn group(book: &Book, me: &Key, person: &Person, event: &Value, id: String) -> Option<Words> {
     let gid = event[2].as_str()?;
     let group = book.groups.iter().find(|g| g.id == gid && g.from.contains(&person.chat))?;
     let (sender, text, id) = match (event[0].as_i64()?, event[1].as_str()?) {
         (1, "text") if !group.owned => (person.name.clone(), event[3].as_str()?, id),
         (2, "text") if group.owned => post(book, me, person, group.mine, event)?,
-        (2, "file") if group.owned && event[3][2] == event[2] && event[3][1] == "text" => post(book, me, person, group.mine, &event[3])?,
+        (2, "file") if group.owned && event[3][2] == event[2] && event[3][1] == "text" => {
+            let (sender, text, id) = post(book, me, person, group.mine, &event[3])?;
+            (sender, of_file(text), id)
+        }
         _ => return None,
     };
     let body = if book.preview { shown(own_words(text)) } else { NEW.into() };
@@ -273,6 +286,21 @@ fn own_words(text: &str) -> &str {
     } else {
         text
     }
+}
+
+/// `store::quotes::words_with_file`
+fn words_with_file(text: &str) -> Option<&str> {
+    let own = own_words(text);
+    let only_quote = own.len() == text.len() && own.trim().lines().all(|line| line.starts_with('>'));
+    (!only_quote).then_some(own)
+}
+
+/// A file's post in a group: its own words, else what it is, without the line for apps that cannot take files there.
+fn of_file(text: &str) -> &str {
+    let Some(line) = text.strip_suffix(UPDATE) else { return text };
+    let line = line.trim_end();
+    let (said, label) = line.rsplit_once("\n\n").unwrap_or(("", line));
+    words_with_file(said).unwrap_or(label.strip_suffix('.').unwrap_or(label))
 }
 
 /// Mentions as the names in them, and no longer than a notification has room for.

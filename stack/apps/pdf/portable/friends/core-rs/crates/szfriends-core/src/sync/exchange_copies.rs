@@ -84,9 +84,9 @@ impl SyncExchange {
         let id = id.ok_or(SyncError::Malformed("a WANT that does not decode"))?;
         let start = u64::from_be_bytes(message[offset..offset + 8].try_into().expect("8"));
         let parts = u64::from(u16::from_be_bytes([message[offset + 8], message[offset + 9]])).min(COPY_AHEAD);
-        let path = engine.local_path_of_file(store, &id);
-        let size = path.as_ref().and_then(|_| sync_files::transfer(&store.conn, &id).ok().flatten()).map(|t| t.size);
-        let handle = path.and_then(|p| std::fs::File::open(p).ok());
+        let held = engine.held(store, &id);
+        let size = held.as_ref().map(|(_, size, _)| *size);
+        let handle = held.and_then(|(path, ..)| std::fs::File::open(path).ok());
         let (Some(mut handle), Some(size)) = (handle, size.filter(|s| start <= *s)) else {
             let mut none = vec![NONE];
             put_id(&mut none, &id);
@@ -194,18 +194,16 @@ impl SyncExchange {
     ) -> Result<(), SyncError> {
         match CopyMessage::decode_sync(message).ok_or(SyncError::Malformed("a block message that does not decode"))? {
             CopyMessage::WantBlocks { id, shift, ranges } => {
-                let path = engine.local_path_of_file(store, &id);
-                let record = sync_files::transfer(&store.conn, &id).ok().flatten();
-                let size =
-                    path.as_ref().and_then(|_| sync_files::transfer(&store.conn, &id).ok().flatten()).map(|t| t.size);
+                let held = engine.held(store, &id);
+                let size = held.as_ref().map(|(_, size, _)| *size);
                 let served = (|| {
-                    let (path, size) = (path?, size?);
+                    let (path, size, digest) = held?;
                     let geometry = crate::transfer::Geometry::new(size, shift)?;
                     let file = std::fs::File::open(&path).ok()?;
                     // The digest in the same read: a copy here that changed (a stale version) is not served, so
                     // every holder a requester pulls from has the same tree.
                     let hashed = crate::transfer::tree::hash_file(&file, &geometry, true).ok()?;
-                    if hashed.digest.map(|d| d.to_vec()) != record.as_ref().map(|r| r.digest.clone()) {
+                    if hashed.digest.map(|d| d.to_vec()) != Some(digest) {
                         return None;
                     }
                     let wire = hex::decode(&id).ok()?;
@@ -294,7 +292,9 @@ impl SyncExchange {
                 drop(copy.handle);
                 match copy.blocks.expect("by blocks").finish() {
                     Some(path) => {
-                        let _ = engine.adopt_copied_file(store, id, &path);
+                        if engine.adopt_copied_file(store, id, &path).is_err() {
+                            self.unavailable.insert(id.to_owned());
+                        }
                     }
                     None => {
                         self.unavailable.insert(id.to_owned());

@@ -15,6 +15,8 @@ pub(super) const NOTIFICATIONS: &[(&str, &str)] = &[
     ("notify.file.offer.hidden.other", "{name} wants to send you {count} files"),
     ("notify.media.photo.one", "{name} sent a photo"),
     ("notify.media.photo.other", "{name} sent {count} photos"),
+    ("notify.media.sticker.one", "{name} sent a sticker"),
+    ("notify.media.sticker.other", "{name} sent {count} stickers"),
     ("notify.media.video.one", "{name} sent a video"),
     ("notify.media.video.other", "{name} sent {count} videos"),
     ("notify.media.both.other", "{name} sent {count} photos and videos"),

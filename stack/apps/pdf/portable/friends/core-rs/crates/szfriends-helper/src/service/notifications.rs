@@ -20,7 +20,7 @@ use szfriends_core::presentation::{
 };
 use szfriends_core::store::captions;
 use szfriends_core::store::changes::{Change, What};
-use szfriends_core::store::quotes::own_words;
+use szfriends_core::store::quotes::{own_words, words_with_file};
 use szfriends_core::store::sync_log::YOU;
 use szfriends_core::store::{unix_now, Relation, Store, TransferState};
 
@@ -317,7 +317,13 @@ impl State {
             }
             post
         };
-        let (id, title, mid, text, sent, sender, seq) = post;
+        let (id, title, mid, mut text, sent, sender, seq) = post;
+        if words_with_file(&text).is_none() {
+            // A file that answers without a word of its own.
+            if let Some(file) = self.store.group_file_of(&id, seq) {
+                text = file.media.label().to_owned();
+            }
+        }
         let thread = format!("group:{id}");
         // Somebody who mentions the person reaches them in a muted group too.
         let quiet = self.notify_focused(&thread) || self.group_muted(&id) && !self.store.group_post_mentions(seq);
@@ -857,6 +863,7 @@ impl State {
                 let received = burst.kind == BurstKind::Received;
                 let conn = self.store.connection();
                 let words = burst.entries.iter().find_map(|e| captions::of(conn, &e.id).caption);
+                let words = words.filter(|words| words_with_file(words).is_some());
                 (
                     format!("file:{}", burst.entries[0].id),
                     "file",

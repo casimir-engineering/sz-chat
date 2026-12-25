@@ -56,6 +56,11 @@
 //! 11. **A restarted endpoint says so** ([`restart_keys`], `socket.rs`): the keys for stateless resets (RFC 9000 § 10.3)
 //!    and for connection IDs come from the endpoint's secret key, not from chance. Whoever still sends into a connection
 //!    of an earlier run is told at once that it is gone; it held that connection until its idle timeout, 30 s.
+//! 12. **A dial that fails says so once** (noq-proto, `connection/mod.rs`, `poll_transmit_path_space`): a connection closed
+//!    during its handshake sends CONNECTION_CLOSE in the Initial and the Handshake space. The Initial's was padded to a
+//!    whole datagram, and where a transmit is one datagram (no segmentation offload: a Mac, an iPhone) the Handshake's
+//!    never found room, so the Initial's went out again and again until the close timer: 1 to 3 MB for each dial that
+//!    another device answered. Both share one datagram now, the last one padded.
 
 use std::{
     net::{IpAddr, SocketAddr},

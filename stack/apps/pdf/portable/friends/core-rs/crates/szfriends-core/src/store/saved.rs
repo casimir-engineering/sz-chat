@@ -29,8 +29,8 @@ impl ReceivedFallback {
     }
 }
 
-/// The folder a received file is in, for its "Saved to {folder}"; the store's own `received/` (older files, the last
-/// resort) has none, and keeps "Received".
+/// The folder a received file is in, for its "Saved to {folder}"; the app's own folders (files that came by
+/// themselves, the last resort) have none, and keep "Received".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SavedPlace {
     /// The default Downloads (Android's public Downloads too).
@@ -76,8 +76,8 @@ impl Store {
         read_fallback(self.state_dir())
     }
 
-    /// The folder a received file at `received_path` is in, for its "Saved to …"; `None` for the store's own
-    /// `received/` (older files, the last resort), whose items keep "Received".
+    /// The folder a received file at `received_path` is in, for its "Saved to …"; `None` for the app's own
+    /// folders, whose items keep "Received".
     pub fn saved_place(&self, received_path: &Path) -> Option<SavedPlace> {
         // A MediaStore content URI (Android 10 and later): the public Downloads.
         if !received_path.is_absolute() {
@@ -86,7 +86,8 @@ impl Store {
         let parent = received_path.parent()?;
         let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let folder = real(parent);
-        if folder == real(&self.state_dir().join("received")) {
+        // Any folder of the app's own, whose name tells nobody anything.
+        if folder.starts_with(real(self.state_dir())) {
             return None;
         }
         match self.received_defaults.phone {

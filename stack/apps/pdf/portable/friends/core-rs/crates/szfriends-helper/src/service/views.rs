@@ -269,6 +269,7 @@ impl State {
         if subscription.view == ViewKind::List && client.is_chat_app() {
             data["plugins_revision"] = json!(self.connects.revision());
             data["folders_revision"] = json!(self.carry.revision);
+            data["stickers_revision"] = json!(self.stickers.revision());
             #[cfg(feature = "translate")]
             self.translate_work(&client.audience, &mut data);
             #[cfg(feature = "feedback")]
@@ -278,6 +279,9 @@ impl State {
                     self.channels_listed(&builder, &subscription.query, &mut data, world.now);
                 }
             }
+        }
+        if client.audience.has(super::stickers::CAPABILITY) && client.is_chat_app() {
+            self.mark_stickers(&mut data);
         }
         #[cfg(feature = "translate")]
         if let Some(chat) = subscription.conversation_id.as_deref().filter(|_| {

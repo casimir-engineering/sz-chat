@@ -4,6 +4,7 @@ use super::media::Look;
 use super::shelf::{self, Shelf};
 use super::*;
 use crate::service::facts::{item_row_at, PAGE};
+use crate::service::folders::mute::Hush;
 use crate::service::views::{Subscription, ViewKind};
 use std::collections::HashSet;
 use std::path::Path;
@@ -24,7 +25,7 @@ const PATIENCE: i64 = 24 * 3600 * 1000;
 /// Accepting a request takes no longer, or it failed.
 const ANSWERED_WITHIN: i64 = 180_000;
 /// The features of a chat that work here.
-const WORKING: [&str; 8] = ["photo", "file", "voice", "quote", "mention", "react", "recall", "edit"];
+const WORKING: [&str; 9] = ["sticker", "photo", "file", "voice", "quote", "mention", "react", "recall", "edit"];
 
 pub(in crate::service) fn is_linked(id: &str) -> bool {
     id.starts_with(REF) || id.starts_with(REQUEST)
@@ -123,6 +124,7 @@ impl<'c> Reader<'c> {
             features.push("members".into());
         }
         let count = |q: &mut Statement| q.query_row([id, thread], |r| r.get::<_, i64>(0)).optional().map_err(internal);
+        let hush = hush(state, app, thread);
         let chat = LinkedChat {
             id: format!("{REF}{id}:{thread}"),
             app: app.facts.clone(),
@@ -133,8 +135,12 @@ impl<'c> Reader<'c> {
             features,
             member_count: extra["member_count"].as_i64(),
             unread: count(&mut self.threads.unread)?.unwrap_or(0),
-            muted: is_muted(state, app, thread),
-            muted_until: muted_until(state, app, thread),
+            muted: hush.muted,
+            muted_until: hush.until,
+            muted_itself: hush.own,
+            muted_itself_until: hush.own_until,
+            folder_muted: hush.folder,
+            always_notify: hush.always,
             reaction_choices: if has("react") { extra["reaction_choices"].clone() } else { Value::Null },
             loads: has("load"),
             writes: notes::who_writes(state, id, thread),
@@ -591,7 +597,9 @@ pub(in crate::service) fn list(state: &State, builder: &SnapshotBuilder, shown: 
     if linked.is_empty() {
         return;
     }
-    linked.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    // The newest first; those without a message by name.
+    let name = |(at, row): &(i64, Value)| (*at == 0).then(|| row["title"].as_str().unwrap_or("").to_lowercase());
+    linked.sort_by_cached_key(|one| (std::cmp::Reverse(one.0), name(one)));
     let own = list["rows"].as_array().cloned().unwrap_or_default();
     list["rows"] = Value::Array(builder.with_linked_rows(own, linked.into_iter().map(|(_, row)| row).collect()));
     list["empty"] = Value::Null;
@@ -802,10 +810,11 @@ pub(super) fn mark(state: &State, app: &App, thread: &str) -> Option<String> {
     Some(format!("{}{}", linked::READ, shared_name(state, app, thread)?))
 }
 pub(super) fn is_muted(state: &State, app: &App, thread: &str) -> bool {
-    mute_name(state, app, thread).is_some_and(|name| linked::is_muted(state.store.connection(), &name))
+    hush(state, app, thread).muted
 }
-fn muted_until(state: &State, app: &App, thread: &str) -> Option<i64> {
-    linked::muted_until(state.store.connection(), &mute_name(state, app, thread)?)
+fn hush(state: &State, app: &App, thread: &str) -> Hush {
+    let name = mute_name(state, app, thread);
+    name.map(|name| state.hush(&format!("{REF}{}:{thread}", app.facts.id), &name)).unwrap_or_default()
 }
 fn mute_name(state: &State, app: &App, thread: &str) -> Option<String> {
     Some(format!("{}{}", linked::MUTE, shared_name(state, app, thread)?))
@@ -1067,7 +1076,8 @@ fn send_file(state: &mut State, app: &App, thread: &str, chat: &LinkedChat, head
     let shown = name.map(str::to_owned).or_else(|| Some(path.file_name()?.to_string_lossy().into_owned()));
     let shown = shown.ok_or_else(|| IntentError::field("not_found", "path"))?;
     let (mut kind, needs, mime) = kind_of(&shown);
-    if !can(needs) {
+    let sticker = can("sticker") && szfriends_core::store::stickers::sides(&shown).is_some();
+    if !can(needs) && !sticker {
         if !can("file") {
             return Err(unavailable());
         }
@@ -1079,7 +1089,11 @@ fn send_file(state: &mut State, app: &App, thread: &str, chat: &LinkedChat, head
     if let Some((width, height)) = path.to_str().filter(|_| kind == "photo").and_then(media::sides) {
         (media["width"], media["height"]) = (json!(width), json!(height));
     }
+    if sticker {
+        media["sticker"] = json!(true);
+    }
     let text = match kind {
+        "photo" if sticker => "Sticker".to_owned(),
         "photo" => "Photo".to_owned(),
         "voice" => "Voice message".to_owned(),
         "video" => "Video".to_owned(),
@@ -1193,11 +1207,8 @@ fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
             state.notify_read(id);
         }
         "set_muted" => {
-            let (muted, until) = mute_wish(req)?;
             let name = person_name(&person).ok_or_else(unavailable)?;
-            linked::mute(c, &name, muted, until).map_err(internal)?;
-            #[cfg(feature = "online")]
-            state.mutes_changed();
+            state.mute_chat(id, &name, req)?;
         }
         "delete_message_here" => {
             let item = req["item_id"].as_str().unwrap_or("").to_owned();
@@ -1270,11 +1281,10 @@ fn person_name(person: &szfriends_core::store::Person) -> Option<String> {
 }
 /// Whether the person wants no notifications from this friend, on any of their devices.
 pub(in crate::service) fn person_muted(state: &State, person: &szfriends_core::store::Person) -> bool {
-    person_name(person).is_some_and(|name| linked::is_muted(state.store.connection(), &name))
+    person_hush(state, person).muted
 }
-
-pub(in crate::service) fn person_muted_until(state: &State, person: &szfriends_core::store::Person) -> Option<i64> {
-    linked::muted_until(state.store.connection(), &person_name(person)?)
+pub(in crate::service) fn person_hush(state: &State, person: &szfriends_core::store::Person) -> Hush {
+    person_name(person).map(|name| state.hush(&person.conversation_id, &name)).unwrap_or_default()
 }
 
 fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, item: &str) -> Answer {
@@ -1422,12 +1432,8 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             Ok(json!({}))
         }
         "set_muted" => {
-            let (muted, until) = mute_wish(req)?;
             let name = mute_name(state, &app, &thread).ok_or_else(unknown)?;
-            linked::mute(state.store.connection(), &name, muted, until).map_err(internal)?;
-            state.changed();
-            #[cfg(feature = "online")]
-            state.mutes_changed();
+            state.mute_chat(id, &name, req)?;
             Ok(json!({}))
         }
         "send_message" | "send_files" => {
@@ -1703,6 +1709,10 @@ pub(in crate::service) fn search_all(state: &mut State, client: u64, req: &Value
     sync(state.store.connection())?;
     search(state, client, req, None)
 }
+fn app_named(chat: &str) -> Option<&str> {
+    Some(chat.strip_prefix(REF)?.split_once(':')?.0)
+}
+
 fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -> Answer {
     let builder = builder_for(state, client);
     let query = req["query"].as_str().unwrap_or("").trim().to_lowercase();
@@ -1718,6 +1728,30 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
         None => linked_apps(state, req["app_id"].as_str())?,
     };
     let c = state.store.connection();
+    let one_chat = only.map(|(app, thread)| format!("{REF}{}:{thread}", app.facts.id));
+    let again = state.translated_items(client, one_chat.as_deref(), &words);
+    // A card's title and a file's name are looked at below: this SQLite reads no JSON.
+    let has_word = "(instr(lower(i.body),?)>0 OR instr(i.extra,'\"card\":{')>0
+        OR (instr(i.extra,'\"media\":{')>0 AND instr(lower(i.extra),?)>0))";
+    let has_words = vec![has_word; words.len()].join(" AND ");
+    let read = |index: usize, r: &rusqlite::Row| {
+        let extra: Value = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default();
+        let body: String = r.get(5)?;
+        let said = card::words(&extra, &body);
+        let has = |text: &str| words.iter().all(|word| text.to_lowercase().contains(word));
+        let said = match extra["card"]["title"].as_str() {
+            Some(_) if has(&said) => Some(said),
+            Some(title) if has(title) || has(&body) => Some(title.to_owned()),
+            Some(_) => None,
+            None if !extra["media"].is_object() || has(&said) || has(&body) => Some(said),
+            // The words sent with a file are not its name.
+            None => card::file_name(&extra["media"]).filter(|name| has(name)).map(str::to_owned),
+        };
+        let item: String = r.get(3)?;
+        // The chat shows the translation.
+        let Some(said) = again.get(&item).map(|one| one.text.clone()).or(said) else { return Ok(None) };
+        Ok(Some((r.get(0)?, r.get(1)?, index, r.get(2)?, item, r.get(4)?, said, r.get(6)?)))
+    };
     for (index, app) in apps.iter().enumerate() {
         let mut sql = "SELECT i.ts,i.seq,i.thread,m.item_id,i.sender,i.body,i.outgoing OR i.mine,i.extra FROM szp_items i
             JOIN messages m ON m.seq=i.seq WHERE i.app=? AND i.kind=i.outgoing
@@ -1728,34 +1762,23 @@ fn search(state: &State, client: u64, req: &Value, only: Option<(&App, &str)>) -
             sql += " AND i.thread=?";
             binds.push(thread.to_owned());
         }
-        for word in &words {
-            // A card's title is looked at below: this SQLite reads no JSON.
-            sql += " AND (instr(lower(i.body),?)>0 OR instr(i.extra,'\"card\":{')>0)";
-            binds.push((*word).to_owned());
+        let mut q = c.prepare(&format!("{sql} AND m.conversation_id=? AND m.item_id=?")).map_err(internal)?;
+        for one in again.values().filter(|one| app_named(&one.chat) == Some(app.facts.id.as_str())) {
+            let mut binds = binds.clone();
+            binds.extend([app.peer.clone(), one.item.clone()]);
+            let row = q.query_row(rusqlite::params_from_iter(binds), |r| read(index, r)).optional();
+            found.extend(row.map_err(internal)?.flatten());
         }
-        sql += " ORDER BY i.ts DESC,i.seq DESC";
+        sql += &format!(" AND {has_words} ORDER BY i.ts DESC,i.seq DESC");
+        binds.extend(words.iter().flat_map(|word| [(*word).to_owned(), (*word).to_owned()]));
         let mut q = c.prepare(&sql).map_err(internal)?;
-        let rows = q
-            .query_map(rusqlite::params_from_iter(binds), |r| {
-                let extra: Value = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default();
-                let body: String = r.get(5)?;
-                let said = card::words(&extra, &body);
-                let has = |text: &str| words.iter().all(|word| text.to_lowercase().contains(word));
-                let said = match extra["card"]["title"].as_str() {
-                    Some(_) if has(&said) => Some(said),
-                    Some(title) if has(title) || has(&body) => Some(title.to_owned()),
-                    Some(_) => None,
-                    None => Some(said),
-                };
-                let Some(said) = said else { return Ok(None) };
-                Ok(Some((r.get(0)?, r.get(1)?, index, r.get(2)?, r.get(3)?, r.get(4)?, said, r.get(6)?)))
-            })
-            .map_err(internal)?;
+        let rows = q.query_map(rusqlite::params_from_iter(binds), |r| read(index, r)).map_err(internal)?;
         for row in rows.filter_map(rusqlite::Result::transpose).take(offset + limit + 1) {
             found.push(row.map_err(internal)?);
         }
     }
     found.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    found.dedup_by_key(|one| one.1); // found by its own words and by the translation's
     let more = found.len() > offset + limit;
     let mut reader = Reader::new(c)?;
     let mut hits = vec![];
@@ -1867,7 +1890,7 @@ pub(in crate::service) fn carries(state: &State, peer: &str) -> bool {
 /// The linked app a chat is from.
 #[cfg(feature = "translate")]
 pub(in crate::service) fn app_of(chat: &str) -> Option<&str> {
-    Some(chat.strip_prefix(REF)?.split_once(':')?.0)
+    app_named(chat)
 }
 #[cfg(feature = "translate")]
 pub(in crate::service) fn is_app(state: &State, app: &str) -> bool {
@@ -1951,30 +1974,44 @@ pub(in crate::service) fn answer(state: &mut State, id: &str, text: &str) -> Ans
     Ok(json!({"message_id":message,"transfer_ids":[]}))
 }
 
-/// The muted chats: with friends (the conversation, nothing), groups (whoever passes on their messages, the group) and in
-/// linked apps (its sender's conversation, the app's and the chat's own name). With each until when, or 0 for good.
-pub(in crate::service) fn muted_chats(state: &State) -> Vec<(String, String, i64)> {
+/// A muted chat: with a friend (the conversation, nothing), a group (whoever passes on its messages, the group) or in a
+/// linked app (its sender's conversation, the app's and the chat's own name).
+pub(in crate::service) struct Muted {
+    pub(in crate::service) conversation: String,
+    pub(in crate::service) chat: String,
+    /// Until when, or 0 for good.
+    pub(in crate::service) until: i64,
+    /// Muted itself, not only its folders.
+    pub(in crate::service) own: bool,
+    /// The time of its newest message in milliseconds.
+    pub(in crate::service) last: i64,
+}
+pub(in crate::service) fn muted_chats(state: &State) -> Vec<Muted> {
     let c = state.store.connection();
     let marks = szfriends_core::store::sync_log::states_with_prefix(c, linked::MUTE).unwrap_or_default();
     if !marks.iter().any(|(name, _)| linked::is_muted(c, name)) {
         return vec![];
     }
     let people = state.store.people_by_latest_interaction().unwrap_or_default();
-    let people = people.iter().filter(|p| person_muted(state, p));
-    let mut muted: Vec<_> = people
-        .map(|p| (p.conversation_id.clone(), String::new(), person_muted_until(state, p).unwrap_or(0)))
-        .collect();
-    muted.extend(state.muted_groups());
-    for app in linked_apps(state, None).unwrap_or_default() {
-        let threads: Vec<String> = c
-            .prepare("SELECT DISTINCT thread FROM szp_items WHERE app=?1")
-            .and_then(|mut q| q.query_map([&app.facts.id], |r| r.get(0))?.collect())
-            .unwrap_or_default();
-        let quiet = threads.into_iter().filter(|thread| is_muted(state, &app, thread));
-        muted.extend(quiet.map(|thread| {
-            let until = muted_until(state, &app, &thread).unwrap_or(0);
-            (app.peer.clone(), format!("{}\0{thread}", app.facts.source), until)
-        }));
+    let mut muted = vec![];
+    let mut add = |conversation: &str, chat: String, hush: Hush, last: i64| {
+        if hush.muted {
+            let (conversation, until) = (conversation.to_owned(), hush.until.unwrap_or(0));
+            muted.push(Muted { conversation, chat, until, own: hush.own, last });
+        }
+    };
+    for p in &people {
+        add(&p.conversation_id, String::new(), person_hush(state, p), (p.last_interaction_at * 1000.0) as i64);
     }
+    for app in linked_apps(state, None).unwrap_or_default() {
+        let threads: Vec<(String, i64)> = c
+            .prepare("SELECT thread,max(ts) FROM szp_items WHERE app=?1 GROUP BY thread")
+            .and_then(|mut q| q.query_map([&app.facts.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default();
+        for (thread, last) in threads {
+            add(&app.peer, format!("{}\0{thread}", app.facts.source), hush(state, &app, &thread), last);
+        }
+    }
+    muted.extend(state.muted_groups());
     muted
 }

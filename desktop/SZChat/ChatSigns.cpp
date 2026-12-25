@@ -6,6 +6,8 @@
 #include <QtGui/QTextLayout>
 #include <QtWidgets/QApplication>
 
+#include <algorithm>
+
 namespace {
 
 // Signs that can be missing in this computer’s fonts: symbols, emoji and what only some makers’ own fonts have.
