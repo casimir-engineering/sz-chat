@@ -193,6 +193,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 			border-color: $accent; background: $accent; image: url(:/szchat/checked.png);
 		}
 		QListWidget::item { padding: $gap; }
+		QListWidget#mentions::item { padding: $gap $inset; }
 		QListWidget::item:selected { background: $wash; color: $text; }
 		QSplitter::handle { background: $edge; }
 	)"_q;
