@@ -7,7 +7,7 @@
 #include <memory>
 
 // “Read”, typing and last seen. Off: neither asked nor shown, and the library is told nothing of it.
-inline constexpr bool kSharesPresence = false;
+inline constexpr bool kSharesPresence = true;
 
 class FriendsClient final : public QObject {
 	Q_OBJECT

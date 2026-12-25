@@ -74,7 +74,7 @@ void ChatWindow::State::filesPage() {
 		for (const auto value : sizes[u"choices"].toArray()) up->addItem(str(value.toObject(), "label"), value[u"mb"].toInt());
 		up->setCurrentIndex(up->findData(sizes[u"mb"].toInt()));
 		box->addWidget(up);
-		box->addWidget(label(tr("Photos, voice messages and videos in chats with one friend. In groups and linked apps, photos up to 10 MB always download."), u"meta"_q, true));
+		box->addWidget(label(tr("For photos, voice messages and videos in chats with one friend, and for photos up to 10 MB in linked apps. In groups, photos up to 10 MB always download."), u"meta"_q, true));
 		connect(up, &QComboBox::activated, popup, [=, this, before = std::make_shared<int>(up->currentIndex())](int index) {
 			if (index == *before) return;
 			const auto guard = QPointer<QComboBox>(up);
