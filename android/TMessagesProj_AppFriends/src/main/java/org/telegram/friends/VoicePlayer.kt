@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -257,7 +258,7 @@ fun PrivateAudio(file: File) {
     val length = shape?.length ?: 0
     if (failed) Text("Unable to play this recording.")
     else Row(verticalAlignment = Alignment.CenterVertically) {
-        TelegramButton(if (playing) R.drawable.ic_pause else R.drawable.ic_play, if (playing) "Pause" else "Play", enabled = shape != null) {
+        TelegramButton(if (playing) R.drawable.ic_pause else R.drawable.ic_play, if (playing) "Pause" else "Play", MaterialTheme.colorScheme.primary, shape != null) {
             VoicePlayer.toggle(context, file) { failed = true }
         }
         Column(Modifier.weight(1f).padding(4.dp)) {

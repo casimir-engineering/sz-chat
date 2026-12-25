@@ -23,6 +23,8 @@ From the root of this desktop checkout run
 
 Choose **Folders** to name a folder, tick direct chats or groups and save. A chat in a folder no longer shows in the main list. It can be in more than one folder. Deleting a folder keeps its chats, and those in no other folder go back to the main list. Right-click a chat to add it to a folder or remove it. A folder can hold other folders: right-click one and choose **New folder inside…** or **Move…**. An open folder shows its folders on top and below them only its own chats; its row in the list counts the chats of all of them. Deleting a folder moves the folders in it one level up, and **Undo** brings it back as it was.
 
+Drag a pinned chat or folder up or down to change the order. Folders inside an open folder can be dragged as well. To do something with several chats at once, right-click one and choose **Select**, or Command-click it, then click the others: add them to a folder, pin, mute, mark as read, archive or delete. Several folders can be pinned or deleted together.
+
 Chats and groups are in one list, the newest first. A folder is a row in it, with the newest message and the unread count of its chats, and moves with them. Scan an app's QR code to connect it. It then has its own tab above the list with all its chats, and the tab goes when you unlink the app. Its chats can also go in any folder, where the app's icon marks them. They open in the same page as any chat, and searching the chats finds them too. A control for something the app can't do, such as reactions, is not there. Friend requests from a linked app are in **Add friends** with the others. Linked chats are never offered to an assistant.
 
 ## Messages and files

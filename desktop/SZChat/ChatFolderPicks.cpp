@@ -17,8 +17,8 @@ QJsonArray chatsIn(const QJsonObject &folder) {
 	return folder[u"chat_ids"_q].toArray();
 }
 
-QJsonObject change(QStringView op, const QString &folder, const QString &chat) {
-	return { { u"op"_q, op.toString() }, { u"folder_id"_q, folder }, { u"chat_ids"_q, QJsonArray{ chat } } };
+QJsonObject change(QStringView op, const QString &folder, const QStringList &chats) {
+	return { { u"op"_q, op.toString() }, { u"folder_id"_q, folder }, { u"chat_ids"_q, QJsonArray::fromStringList(chats) } };
 }
 
 QString folderRef(const QString &id) {
@@ -86,8 +86,8 @@ void ChatWindow::State::listFolders(QListWidget *list, const std::function<bool(
 }
 
 // Nothing is saved before “Done”.
-void ChatWindow::State::addToFolder(const QString &chat) {
-	if (!online || !supportsFolders || dialog) return;
+void ChatWindow::State::addToFolder(const QStringList &chats) {
+	if (chats.isEmpty() || !online || !supportsFolders || dialog) return;
 	const auto popup = new QDialog(w);
 	dialog = popup;
 	popup->setAttribute(Qt::WA_DeleteOnClose);
@@ -98,7 +98,7 @@ void ChatWindow::State::addToFolder(const QString &chat) {
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
-	box->addWidget(ChatHide::personal(label(str(row(chat), "title"), u"name"_q, true)));
+	box->addWidget(ChatHide::personal(label(chats.size() == 1 ? str(row(chats.first()), "title") : tr("%1 chats").arg(chats.size()), u"name"_q, true)));
 	const auto find = new QLineEdit();
 	find->setObjectName(u"findFolder"_q);
 	find->setPlaceholderText(tr("Search folders"));
@@ -106,13 +106,23 @@ void ChatWindow::State::addToFolder(const QString &chat) {
 	box->addWidget(find);
 	const auto list = new QListWidget();
 	list->setObjectName(u"folderPicks"_q);
+	// Which of the chats are in it.
+	const auto within = [=, this](const QString &key) {
+		const auto members = chatsIn(folder(key));
+		auto result = QStringList();
+		for (const auto &chat : chats) if (members.contains(chat)) result.append(chat);
+		return result;
+	};
 	const auto fresh = new QListWidgetItem(TelegramUi::icon(u"folder"_q, palette.accent), {}, list);
 	fresh->setData(Qt::UserRole, QString(kNew));
 	listFolders(list, [](const QString &) { return true; });
 	for (auto i = 1; i < list->count(); ++i) {
 		const auto item = list->item(i);
 		item->setFlags((item->flags() & ~Qt::ItemIsUserCheckable) | Qt::ItemIsSelectable);
-		item->setCheckState(chatsIn(folder(item->data(Qt::UserRole).toString())).contains(chat) ? Qt::Checked : Qt::Unchecked);
+		const auto has = within(item->data(Qt::UserRole).toString()).size();
+		const auto state = !has ? Qt::Unchecked : has == chats.size() ? Qt::Checked : Qt::PartiallyChecked;
+		item->setCheckState(state);
+		item->setData(Qt::UserRole + 3, int(state));
 	}
 	box->addWidget(list, 1);
 	const auto shown = [=] {
@@ -136,17 +146,25 @@ void ChatWindow::State::addToFolder(const QString &chat) {
 		for (auto i = 1; i < list->count(); ++i) {
 			const auto key = list->item(i)->data(Qt::UserRole).toString();
 			const auto data = folder(key);
-			const auto on = list->item(i)->checkState() == Qt::Checked;
-			if (data.isEmpty() || on == chatsIn(data).contains(chat)) continue;
+			const auto state = list->item(i)->checkState();
+			const auto on = state == Qt::Checked;
+			if (data.isEmpty() || int(state) == list->item(i)->data(Qt::UserRole + 3).toInt()) continue;
+			auto those = within(key);
+			if (on) {
+				const auto before = std::exchange(those, chats);
+				those.removeIf([&](const QString &chat) { return before.contains(chat); });
+			}
+			if (those.isEmpty()) continue;
 			(on ? added : removed).append(str(data, "name"));
-			actions.append(change(on ? u"add" : u"remove", key, chat));
-			back.append(change(on ? u"remove" : u"add", key, chat));
+			actions.append(change(on ? u"add" : u"remove", key, those));
+			back.append(change(on ? u"remove" : u"add", key, those));
 		}
 		if (!made.isEmpty()) {
 			added.append(made);
-			actions.append(QJsonObject{ { u"op"_q, u"create"_q }, { u"name"_q, made.left(80) }, { u"chat_ids"_q, QJsonArray{ chat } } });
+			actions.append(QJsonObject{ { u"op"_q, u"create"_q }, { u"name"_q, made.left(80) }, { u"chat_ids"_q, QJsonArray::fromStringList(chats) } });
 		}
 		popup->accept();
+		if (chats.size() > 1) stopChoosing();
 		dialog = nullptr; // It goes away a little later, and the next one can open now.
 		if (actions.isEmpty()) {
 			if (then) then();
@@ -171,7 +189,7 @@ void ChatWindow::State::addToFolder(const QString &chat) {
 		if (item != fresh) return item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
 		const auto name = fresh->data(Qt::UserRole + 2).toString();
 		if (!name.isEmpty()) return save(name, nullptr);
-		save({}, [=, this] { QTimer::singleShot(0, this, [=, this] { manageFolders(chat); }); });
+		save({}, [=, this] { QTimer::singleShot(0, this, [=, this] { manageFolders(chats); }); });
 	};
 	connect(list, &QListWidget::itemClicked, popup, pick);
 	connect(new QShortcut(Qt::Key_Space, list, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, popup, [=] { pick(list->currentItem()); });
@@ -208,6 +226,7 @@ void ChatWindow::State::folderOptions(const QString &key, QPoint position) {
 		menu->addAction(tr("Move…"), this, [=, this] { moveFolder(key); });
 	}
 	menu->addSeparator();
+	menu->addAction(tr("Select"), this, [=, this] { choose(ref); });
 	menu->addAction(tr("Delete…"), this, [=, this] { deleteFolder(key); });
 	menu->popup(position);
 }

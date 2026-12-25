@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- How Telegram's AlertDialog opens. -->
+<set xmlns:android="http://schemas.android.com/apk/res/android" android:shareInterpolator="false">
+    <scale android:fromXScale="0.9" android:toXScale="1" android:fromYScale="0.9" android:toYScale="1"
+        android:pivotX="50%" android:pivotY="50%" android:duration="220" android:interpolator="@anim/slow_down_much" />
+    <alpha android:fromAlpha="0" android:toAlpha="1" android:duration="150" android:interpolator="@anim/slow_down" />
+</set>

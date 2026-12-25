@@ -73,6 +73,9 @@ private fun Modifier.coverText(color: Color, style: TextStyle, shown: () -> Bool
     return cover(ink.copy(alpha = .3f), bar, shown)
 }
 
+/** What the screens call half bold is Telegram's one bold weight, a little lighter than that. */
+private fun weight(asked: FontWeight?) = if (asked == FontWeight.SemiBold) Texts.strong else asked
+
 @Composable
 internal fun Text(
     text: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified, fontSize: TextUnit = TextUnit.Unspecified,
@@ -81,7 +84,7 @@ internal fun Text(
     overflow: TextOverflow = TextOverflow.Clip, softWrap: Boolean = true, maxLines: Int = Int.MAX_VALUE, minLines: Int = 1,
     style: TextStyle = LocalTextStyle.current, shown: Boolean = true,
 ) = androidx.compose.material3.Text(text, modifier.coverText(color, style) { shown && isLabel(text) }, color, fontSize = fontSize,
-    fontStyle = fontStyle, fontWeight = fontWeight, fontFamily = fontFamily, letterSpacing = letterSpacing, textDecoration = textDecoration,
+    fontStyle = fontStyle, fontWeight = weight(fontWeight), fontFamily = fontFamily, letterSpacing = letterSpacing, textDecoration = textDecoration,
     textAlign = textAlign, lineHeight = lineHeight, overflow = overflow, softWrap = softWrap, maxLines = maxLines,
     minLines = minLines, style = style)
 
@@ -92,7 +95,7 @@ internal fun Text(
     overflow: TextOverflow = TextOverflow.Clip, maxLines: Int = Int.MAX_VALUE, style: TextStyle = LocalTextStyle.current,
     onTextLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = {},
 ) = androidx.compose.material3.Text(text, modifier.coverText(color, style) { false }, color, fontSize = fontSize,
-    fontWeight = fontWeight, textAlign = textAlign, lineHeight = lineHeight, overflow = overflow, maxLines = maxLines, onTextLayout = onTextLayout, style = style)
+    fontWeight = weight(fontWeight), textAlign = textAlign, lineHeight = lineHeight, overflow = overflow, maxLines = maxLines, onTextLayout = onTextLayout, style = style)
 
 @Composable
 internal fun OutlinedTextField(

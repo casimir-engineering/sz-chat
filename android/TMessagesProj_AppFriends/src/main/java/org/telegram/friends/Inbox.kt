@@ -483,8 +483,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 }
                 DropdownMenu(expanded = newChat, onDismissRequest = { newChat = false },
                     properties = PopupProperties(focusable = true),
-                    modifier = Modifier.widthIn(min = 205.dp), shape = MaterialTheme.shapes.large,
-                    containerColor = MaterialTheme.colorScheme.surface) {
+                    modifier = Modifier.widthIn(min = 205.dp)) {
                     MenuAction(R.drawable.msg_contacts, "Contacts") { newChat = false; contacts() }
                     if (base != null) MenuAction(R.drawable.msg_addfolder, "New folder") { newChat = false; folders(emptySet()) }
                     if (groups != null) MenuAction(R.drawable.msg_groups_create, "New group") { newChat = false; newGroup() }
@@ -631,7 +630,7 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
                 Text("Draft  ", color = MaterialTheme.colorScheme.error, fontSize = 15.sp)
                 Text(draft.body.ifBlank { draft.files.firstOrNull()?.let(::fileLabel) ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" }, fontSize = 15.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else Text(row.string("subtitle"), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            } else Text(remember(row) { previewWords(row.string("subtitle")) }, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Column(horizontalAlignment = Alignment.End) {

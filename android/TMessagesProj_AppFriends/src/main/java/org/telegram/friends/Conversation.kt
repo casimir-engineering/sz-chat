@@ -178,7 +178,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     channel?.Dialogs()
     Column(Modifier.fillMaxSize()) {
         if (chosen.isNotEmpty()) Header(chosen.size.toString(), back = { picked = emptySet() }) {
-            val words = chosen.map(::copyText).filter { it.isNotBlank() }
+            val words = chosen.map { plainWords(copyText(it)) }.filter { it.isNotBlank() }
             val messages = chosen.mapNotNull(::forwarded)
             if (words.isNotEmpty()) TelegramButton(R.drawable.msg_copy, "Copy") {
                 copyPrivateText(context, "Messages", words.joinToString("\n"))
@@ -215,12 +215,13 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     Text(request.string("title").ifBlank { "Review friend request" })
                 }
                 display != null -> {
-                    val items = remember(display, quiet) { unmarked(display.entries("items").asReversed(), quiet) }
+                    val items = remember(display, quiet) { withAlbums(unmarked(display.entries("items").asReversed(), quiet)) }
                     val more = data?.optBoolean("has_earlier") == true
                     val later = display.optBoolean("has_later")
                     val history = remember(items, place, place.ready, sent > 0) { place.rows(items, more || data == null, sent == 0) }
                     val list = androidx.compose.foundation.lazy.rememberLazyListState()
                     val target = display.string("highlight_item_id")
+                    val places = remember(history) { placesOf(history) }
                     val earlier = rememberEarlier(list, history, more, if (later || place.ready) 0 else place.missing(items)) {
                         depth.page { FriendsHost.call("load_earlier", JSONObject().put("subscription", subscription)) }
                     }
@@ -232,17 +233,22 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                     away = followMessages(list, history, sent, target, quiet, maxHeight)
                     LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
-                        contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
-                        items(history, key = { it.string("item_id") }) { item ->
-                            if (isNewLine(item)) { NewMessagesLine(); return@items }
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
+                        items(history, key = { it.string("item_id") }) { row ->
+                            if (isNewLine(row)) { NewMessagesLine(); return@items }
+                            AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE,
+                            Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
+                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null) { item, inAlbum ->
                             MessageBubble(
                                 item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
+                                inAlbum = inAlbum,
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
                                 extra = translateChoices(id, item, data?.optJSONObject("translate")) + if (data == null) emptyList() else files.choices(item) + channel?.choices(item).orEmpty(),
                                 footer = channel?.footer(item, answer),
+                                place = places[item.string("item_id")] ?: Place.ALONE,
                                 onFile = if (data == null || !hasFile(item)) null else ({ files.open(item, data.entries("items")) }),
                                 chat = if (linked || data == null) "" else id,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
@@ -252,6 +258,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                     ({ showPerson(PersonRef(id, member, item.string("sender"), item.optJSONObject("sender_avatar"))) })
                                 },
                                 onCard = if (data == null) null else ({ tapCard(item, it) }),
+                                choices = reactionsIn(id, data),
                                 onReact = if (!can("react") || data == null) null else { emoji ->
                                     run("react", JSONObject().put("item_id", item.string("item_id")).put("emoji", emoji), "Couldn’t react. Try again.")
                                 },
@@ -266,7 +273,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                     when {
                                         action.string("action") == "edit_message" -> editing = item
                                         // Only fetches what the person tapped.
-                                        linked && command?.name == "accept_offer" -> scope.launch {
+                                        (linked || item.optJSONObject("get") != null) && command?.name == "accept_offer" -> scope.launch {
                                             try { FriendsHost.call(command.name, command.arguments()) }
                                             catch (cancel: CancellationException) { throw cancel }
                                             catch (_: Exception) { error = "Couldn’t download this. Try again." }
@@ -279,7 +286,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                     }
                                 },
                             )
-                        }
+                        } }
                         if (more) item { EarlierRow(earlier) }
                     }
                     }

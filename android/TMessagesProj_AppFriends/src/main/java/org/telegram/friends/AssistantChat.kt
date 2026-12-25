@@ -6,7 +6,6 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -194,7 +193,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
         confirmButton = { TextButton({ undo = false; undoOld() }) { Text("Undo all") } },
         dismissButton = { TextButton({ undo = false }) { Text("Cancel") } })
     BackHandler(context != null || busy || session.saving) { if (!busy && !session.saving) closePicker() }
-    AnimatedContent(context, transitionSpec = { screenChange(back = targetState == null) }, label = "Assistant context") { choosing ->
+    PageChange(context, { _, to -> to == null }, "Assistant context") { choosing ->
         if (choosing != null && base != null) ContextPicker(session, profile, base, directory, choosing, ::closePicker)
         else Column(Modifier.fillMaxSize()) {
             Header(profile.name, status, { if (!busy) back() }) {
@@ -280,7 +279,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                     session.generation?.cancel()
                     session.clearContext()
                     session.notice = "Stopped."
-                } else TelegramButton(R.drawable.msg_send, "Send", enabled = enabled && prompt.isNotBlank(), sendOnRelease = true, onClick = ::send)
+                } else TelegramButton(R.drawable.msg_send, "Send", colors.primary, enabled = enabled && prompt.isNotBlank(), sendOnRelease = true, onClick = ::send)
             }
         }
     }

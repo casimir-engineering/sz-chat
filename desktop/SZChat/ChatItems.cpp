@@ -253,6 +253,12 @@ public:
 		if (_row.folder) avatar->setIcon(_row.icon, _c.accent, TelegramUi::contrastText(_c.accent));
 		if (!_row.source.isEmpty()) avatar->setApp(_row.source, _row.app, _row.appOnly);
 		const auto place = QPoint(st::rowLeft, (st::row - st::avatar) / 2);
+		if (_row.choosing) {
+			setCheckable(true);
+			setChecked(_row.chosen);
+			_row.selected = false;
+			_row.face = nullptr;
+		}
 		if (_row.face) {
 			const auto button = new PictureButton(avatar, _row.title + u", "_q + _row.about);
 			button->setObjectName(u"info-"_q + _row.key);
@@ -265,6 +271,10 @@ public:
 		avatar->setParent(this);
 		avatar->move(place);
 		avatar->setAttribute(Qt::WA_TransparentForMouseEvents);
+		if (!_row.choosing) return;
+		const auto mark = new PickMark(_row.chosen, true, _row.chosen ? _c.hover : _c.surface);
+		mark->setParent(this);
+		mark->move(place + QPoint(st::avatar - mark->width() + st::unit, st::avatar - mark->height() + st::unit));
 	}
 
 	QRegion personal() const override {
@@ -277,7 +287,7 @@ protected:
 		p.setRenderHint(QPainter::Antialiasing);
 		_written = {};
 		const auto bg = _row.selected ? _c.selected
-			: (underMouse() || hasFocus()) ? _c.hover : _c.surface;
+			: (_row.chosen || underMouse() || hasFocus()) ? _c.hover : _c.surface;
 		const auto fg = _row.selected ? QColor(Qt::white) : _c.text;
 		const auto muted = _row.selected ? fg : _c.muted;
 		p.fillRect(rect(), bg);
@@ -365,6 +375,28 @@ private:
 	Colors _c;
 
 };
+
+PickMark::PickMark(bool on, bool small, QColor around) : _on(on), _small(small), _around(around) {
+	ChatHide::plain(this);
+	setAttribute(Qt::WA_TransparentForMouseEvents, small);
+	setFixedSize(small ? QSize(st::icon + 2, st::icon + 2) : QSize(st::button, st::button));
+}
+
+void PickMark::paintEvent(QPaintEvent *) {
+	auto p = QPainter(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const auto disc = _small ? QRectF(2, 2, width() - 4, height() - 4) : QRectF(st::gap, st::gap, st::icon, st::icon);
+	if (_small) {
+		// It lies on a picture, set off from it as the sign of an app is.
+		p.setPen(Qt::NoPen);
+		p.setBrush(_around);
+		p.drawEllipse(rect());
+	}
+	p.setPen(_small ? QPen(_on ? QColor(0x2481CC) : QColor(0x8A94A0), 1.5) : QPen(Qt::white, 2));
+	p.setBrush(_on ? QColor(0x2481CC) : _small ? _around : QColor(0, 0, 0, 50));
+	p.drawEllipse(disc);
+	if (_on) TelegramUi::icon(u"check"_q, Qt::white).paint(&p, disc.toRect().adjusted(2, 2, -2, -2));
+}
 
 QAbstractButton *folderRow(const QString &key, const QString &name, const QString &outer, const Colors &c) {
 	return new FolderRow(key, name, outer, c);

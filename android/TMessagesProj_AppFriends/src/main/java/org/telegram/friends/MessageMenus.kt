@@ -53,7 +53,13 @@ internal fun ActionMenu(
     delete: (() -> Unit)? = null,
     select: (() -> Unit)? = null,
     extra: List<MenuChoice> = emptyList(),
+    // What can be put on the message. Null: any emoji.
+    reactions: List<String>? = null,
 ) {
+    var part by remember { mutableStateOf<String?>(null) }
+    part?.let { CopyPart(it) { part = null } }
+    var picking by remember { mutableStateOf(false) }
+    if (picking && react != null) ReactionPicker(reactions, { picking = false }, react)
     if (!expanded) return
     val context = LocalContext.current
     val words = copyText(item)
@@ -62,17 +68,13 @@ internal fun ActionMenu(
         onDismissRequest = close,
         properties = PopupProperties(focusable = true),
     ) {
-        if (react != null) Row(Modifier.padding(horizontal = 8.dp)) {
-            val mine = item.entries("reactions").filter { it.optBoolean("mine") }.map { it.string("emoji") }
-            for (emoji in quickReactions) Box(Modifier.size(42.dp).clip(CircleShape)
-                .background(if (emoji in mine) MaterialTheme.colorScheme.primary.copy(alpha = .18f) else Color.Transparent)
-                .clickable { close(); react(if (emoji in mine) "" else emoji) }, Alignment.Center) {
-                Text(emoji.asLabel(), fontSize = 22.sp)
-            }
-        }
+        if (react != null) QuickReactions(item, reactions, { close(); picking = true }) { close(); react(it) }
+        // What the sign under the message stands for.
+        signMeaning(item)?.let { Text(it.asKnownLabel(), Modifier.padding(horizontal = Sizes.menuSide, vertical = 6.dp), style = Texts.rowDetail, color = Tones.textGray.now) }
         if (reply != null) MenuEntry("Reply", R.drawable.msg_reply_small) { close(); reply() }
         if (forward != null) MenuEntry("Forward", R.drawable.msg_forward) { close(); forward() }
-        if (words.isNotBlank()) MenuEntry("Copy", null) { close(); copyPrivateText(context, "Message", words) }
+        if (words.isNotBlank()) MenuEntry("Copy", null) { close(); copyPrivateText(context, "Message", plainWords(words)) }
+        if (words.trim().any(Char::isWhitespace) || words.length > 12) MenuEntry("Copy part", null) { close(); part = wordsToCopy(item.string("item_id"), words) }
         val address = sharedCard(item)?.let(::cardAddress).orEmpty()
         if (address.isNotEmpty()) MenuEntry("Copy link", R.drawable.msg_link) { close(); copyPrivateText(context, "Link", address) }
         for (choice in extra) MenuEntry(choice.title, choice.icon, enabled = choice.run != null) { close(); choice.run?.invoke() }
@@ -113,8 +115,6 @@ private fun MenuEntry(title: String, icon: Int?, destructive: Boolean = false, e
         enabled = enabled,
     )
 }
-
-private val quickReactions = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 
 @Composable
 private fun CopyIcon(color: Color) = androidx.compose.foundation.Canvas(Modifier.size(23.dp)) {
@@ -215,7 +215,7 @@ internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () 
                     val message = messages.singleOrNull() ?: Forwarded(name = "${messages.size} messages")
                     if (message.name.isNotBlank()) Text(message.name, fontSize = 16.sp, fontWeight = FontWeight.Medium,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (message.text.isNotBlank()) Text(message.text, maxLines = 8, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
+                    if (message.text.isNotBlank()) Text(previewWords(message.text), maxLines = 8, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
                     if (messages.size == 1 && !files) Text("Only the message text will be sent.", Modifier.padding(top = 14.dp), fontSize = 13.sp)
                 }
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }

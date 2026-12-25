@@ -126,7 +126,7 @@ struct NewGroup: View {
                         } label: {
                             HStack {
                                 Avatar(row:person.row)
-                                Text(verbatim:person.row.text("title")).foregroundStyle(.primary)
+                                Text(verbatim:person.row.text("title")).foregroundStyle(Color.primary)
                                 Spacer()
                                 Image(systemName:chosen ? "checkmark.circle.fill" : "circle").shown()
                                     .font(.title2).foregroundStyle(chosen ? Color.accentColor : .secondary)
@@ -224,6 +224,8 @@ struct GroupInfo: View {
         })
     }
 
+    private var over: Bool { chat.text("group_state") == "unavailable" }
+
     private func offers(_ feature: String) -> Bool {
         core.managesMembers && (chat["features"] as? [String] ?? []).contains(feature)
     }
@@ -238,7 +240,7 @@ struct GroupInfo: View {
         busy = true
         core.call(call,fields.merging(["group_id":group]) { a,_ in a },showResultMessage:false,failure:{ error in
             busy = false
-            problem = GroupChat.reason(error.text("code")) ?? error.text("message").nonempty ?? failure
+            problem = error.text("message").nonempty ?? GroupChat.reason(error.text("code")) ?? failure
         }) { _ in busy = false }
     }
 
@@ -261,13 +263,15 @@ struct GroupInfo: View {
                 }
             }
             TranslateChat(id:id)
-            if core.mutesGroups { MuteChat(id:id,before:row.flag("muted")) }
+            // Nothing comes any more in a group that is over.
+            if core.mutesGroups && (chat.isEmpty || !over) { MuteChat(id:id,before:row.flag("muted")) }
             if chat.isEmpty { ProgressView().frame(maxWidth:.infinity).listRowBackground(Color.clear) }
             else { Section(guest ? "Creator and you" : "Members") {
                 PickSearch(query:$query,count:roster.people.count)
                 if offers("add") { Button { adding = true } label: { Label("Add people",systemImage:"person.badge.plus").shown() } }
-                let note = chat.text("members_note")
-                if !note.isEmpty { Text(verbatim:note).font(.footnote).foregroundStyle(.secondary) }
+                ForEach([chat.text("members_note"),chat.text("files_note")].filter { !$0.isEmpty },id:\.self) { note in
+                    Text(verbatim:note).font(.footnote).foregroundStyle(.secondary)
+                }
                 if members.isEmpty && !query.isEmpty { NothingFound() }
                 ForEach(members.indices, id:\.self) { i in
                     let member = members[i]
@@ -283,7 +287,7 @@ struct GroupInfo: View {
                             PersonProfile(person:PersonRef(conversation:id,member:member.text("conversation_id"),
                                                            name:member.text("name")),message:message)
                         } label: { label }
-                        .swipeActions(edge:.trailing,allowsFullSwipe:false) { if removable { remove(member) } }
+                        .swipeActions(edge:.trailing,allowsFullSwipe:false) { if removable { remove(member).tint(.red) } }
                         .contextMenu { if removable { remove(member) } }
                     }
                 }
@@ -307,7 +311,8 @@ struct GroupInfo: View {
         .disabled(busy)
         .coveredSheet(isPresented:$adding) {
             AddMembers(id:id,name:chat.object("header").text("title"),
-                       taken:Set(roster.people.filter { !$0.flag("left") }.map { $0.text("conversation_id") } + (chat["cannot_add"] as? [String] ?? [])))
+                       taken:Set(roster.people.filter { !$0.flag("left") }.map { $0.text("conversation_id") } + (chat["cannot_add"] as? [String] ?? [])),
+                       note:chat.text("cannot_add_note"))
         }
         .modifier(AskInOwnWords(ask:removing?.object("remove_confirm") ?? [:],asking:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),
                                 subject:removing) { member in
@@ -354,6 +359,8 @@ private struct AddMembers: View {
     let name: String
     /// Those who are in already, or can’t be.
     let taken: Set<String>
+    /// Who of them can’t be added yet, and why.
+    let note: String
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -368,7 +375,7 @@ private struct AddMembers: View {
         busy = true
         core.call("change_members",["group_id":group,"add":selected.sorted()],showResultMessage:false,failure:{ error in
             busy = false
-            problem = GroupChat.reason(error.text("code")) ?? error.text("message").nonempty ?? "Couldn’t add them. Try again."
+            problem = error.text("message").nonempty ?? GroupChat.reason(error.text("code")) ?? "Couldn’t add them. Try again."
         }) { _ in dismiss() }
     }
 
@@ -386,7 +393,7 @@ private struct AddMembers: View {
                         Button { if chosen { selected.remove(person.id) } else { selected.insert(person.id) } } label: {
                             HStack {
                                 Avatar(row:person.row)
-                                Text(verbatim:person.row.text("title")).foregroundStyle(.primary)
+                                Text(verbatim:person.row.text("title")).foregroundStyle(Color.primary)
                                 Spacer()
                                 Image(systemName:chosen ? "checkmark.circle.fill" : "circle").shown()
                                     .font(.title2).foregroundStyle(chosen ? Color.accentColor : .secondary)
@@ -395,7 +402,10 @@ private struct AddMembers: View {
                         .accessibilityAddTraits(chosen ? .isSelected : [])
                     }
                 } footer: {
-                    Words("They see only what is written after they join.")
+                    VStack(alignment:.leading,spacing:5) {
+                        Words("They see only what is written after they join.")
+                        if !note.isEmpty { Text(verbatim:note) }
+                    }
                 }
             }
             .disabled(busy)
@@ -444,7 +454,7 @@ private struct GroupIdentity: View {
     var body: some View {
         let header = core.visibleChat(id).object("header")
         let title = header.text("title").nonempty ?? row.text("title")
-        let features = core.changesGroups ? chat["features"] as? [String] ?? [] : []
+        let features = core.changesGroups && chat.text("group_state") != "unavailable" ? chat["features"] as? [String] ?? [] : []
         let avatar = chat.isEmpty ? row.object("avatar") : chat.object("avatar")
         let picture = { Avatar(row:["conversation_id":id,"avatar":avatar],size:$0) }
         VStack(spacing:10) {

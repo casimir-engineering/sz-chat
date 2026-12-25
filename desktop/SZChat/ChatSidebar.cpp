@@ -29,6 +29,10 @@ QJsonObject ChatWindow::State::group(QString id) const {
 }
 
 void ChatWindow::State::refreshList() {
+	if (dragged) {
+		listWaits = true;
+		return;
+	}
 	const auto pos = list->verticalScrollBar()->value();
 	clear(rows);
 	const auto footer = obj(inbox, "footer");
@@ -81,10 +85,13 @@ void ChatWindow::State::refreshList() {
 			connect(tile, &QAbstractButton::clicked, this, [this] { devicesPage(); });
 			rows->addWidget(tile);
 		}
+		// What has gone meanwhile can’t be chosen any longer.
+		chosen.refs.removeIf([this](const QString &ref) { return !canPin(ref); });
 		renderNeeds();
 		renderConnections();
 		renderChats();
 	}
+	refreshChosen();
 	rows->addStretch();
 	showAll(rows);
 	rows->activate();
@@ -113,7 +120,7 @@ void ChatWindow::State::renderChats() {
 	const auto line = [&](QWidget *tile, qint64 moment, int pin, bool unread, const QString &ref) {
 		if (sorted && unread) amongUnread.insert(ref);
 		return !sorted ? Line{ moment, tile, pin < 0 ? int(pins) : pin }
-			: Line{ moment, tile, 0, pin >= 0 ? 0 : amongUnread.contains(ref) ? 1 : 2 };
+			: Line{ moment, tile, std::max(pin, 0), pin >= 0 ? 0 : amongUnread.contains(ref) ? 1 : 2 };
 	};
 	QSet<QString> folderMembers;
 	if (app.isEmpty()) {
@@ -232,15 +239,21 @@ void ChatWindow::State::renderChats() {
 			view.about = isChannel ? tr("channel info") : view.group ? tr("group info") : tr("contact info");
 			view.face = [=, this] { openInfo(ref); };
 		}
+		const auto ordinary = key != u"you" && !invited && !pending(summary);
+		view.choosing = ordinary && !chosen.refs.isEmpty();
+		view.chosen = view.choosing && chosen.refs.contains(ref);
 		const auto tile = rowButton(view, palette);
+		if (ordinary && pin >= 0 && query.isEmpty()) letDrag(tile, ref, u"pins"_q);
 		connect(tile, &QAbstractButton::clicked, this, [=, this] {
+			if (ordinary && chooses(ref)) return;
 			const auto live = row(ref);
 			if (!live.isEmpty()) open(key, isGroup, live);
 		});
-		if (key != u"you" && !invited && !pending(summary)) {
+		if (ordinary) {
 			tile->setContextMenuPolicy(Qt::CustomContextMenu);
 			connect(tile, &QWidget::customContextMenuRequested, this, [=, this](QPoint position) {
-				chatMenu(ref, tile->mapToGlobal(position));
+				if (chosen.refs.contains(ref)) chosenMenu(tile->mapToGlobal(position));
+				else chatMenu(ref, tile->mapToGlobal(position));
 			});
 		}
 		lines.append(line(tile, moment, int(pin), view.unread || view.count > 0 || incoming(summary), ref));

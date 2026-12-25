@@ -41,6 +41,7 @@ struct Chat: View {
     @State private var recalling: JSON?
     @State private var editing: (id: String, text: String)?
     @StateObject private var roster = ChatMembers()
+    @State private var cursor = FieldCursor()
     @State private var info: MessageInfo.Request?
     @State private var atBottom = false
     @Environment(\.scenePhase) private var phase
@@ -80,7 +81,8 @@ struct Chat: View {
 
     private func revise(body: String? = nil, quote: String? = nil, of item: String? = nil, from sender: FeedbackSender? = nil) {
         let value = Draft(body: body ?? draft.body, quote: quote ?? draft.quote, quoteID: quote == nil ? draft.quoteID : item,
-                          feedback: quote == nil ? draft.feedback : sender)
+                          feedback: quote == nil ? draft.feedback : sender,
+                          mentions: body?.isEmpty == true ? nil : draft.mentions)
         core.edit { $0.update(value, in: id) }
     }
     @State private var choosingFiles = false
@@ -681,9 +683,12 @@ struct Chat: View {
     private func composer(_ features: ChatFeatures) -> some View {
         VStack(spacing: 4) {
             if LinkedChat.isRef(id), let need = core.needs.first(where:{ LinkedChat.inApp(id,$0.app) }) { NeedLine(need:need,here:id) }
-            if features.mention, focused, editing == nil, let term = MentionStrip.term(draft.body) {
-                let people = MentionStrip.matching(roster.people,term)
-                if !people.isEmpty { MentionStrip(people:people) { mention($0) } }
+            if features.mention, focused, editing == nil, let term = MentionList.term(cursor.before(draft.body)) {
+                let people = MentionList.matching(roster.people,term)
+                if !people.isEmpty { MentionList(people:people) { mention($0,for:term) } }
+                else if roster.loaded && roster.people.allSatisfy({ $0.flag("self") }) {
+                    Words("No members found").font(.footnote).foregroundStyle(.secondary)
+                }
             }
             if let editing {
                 FieldBanner(text:QuotedText(sender:"Edit message",text:editing.text),cancel:"Cancel editing") { self.editing = nil }
@@ -714,15 +719,21 @@ struct Chat: View {
         }
         // One field, one thing at a time.
         .onChange(of:editing != nil) { _,active in if active { voice.keep() } }
-        .onChange(of:features.mention && MentionStrip.term(draft.body) != nil,initial:true) { _,naming in
+        .onChange(of:features.mention && MentionList.term(cursor.before(draft.body)) != nil,initial:true) { _,naming in
             if naming { roster.load(id,core:core,all:true) }
         }
         .animation(reduced ? nil : .spring(response: 0.3, dampingFraction: 0.9), value: draft.quote.isEmpty)
     }
 
-    private func mention(_ person: JSON) {
-        guard let at = draft.body.lastIndex(of:"@") else { return }
-        revise(body:draft.body[..<at] + "@" + person.text("name") + " ")
+    private func mention(_ person: JSON, for term: String) {
+        let name = person.text("name")
+        if !cursor.replace(last:term.count + 1,with:"@" + name + " ") {
+            revise(body:draft.body.dropLast(term.count + 1) + "@" + name + " ")
+        }
+        guard !person.text("id").isEmpty else { return }
+        var value = draft
+        value.mentions = (value.mentions ?? []) + [Mentioned(id:person.text("id"),name:name)]
+        core.edit { $0.update(value, in: id) }
     }
 
     private func entry(_ features: ChatFeatures) -> some View {
@@ -746,7 +757,7 @@ struct Chat: View {
             }
             ChatMessageField(text: Binding(get: { editing?.text ?? draft.body }, set: {
                 if editing == nil { revise(body: $0) } else { editing?.text = $0 }
-            }), focused: $focused, paste: features.photo && editing == nil ? paste : nil)
+            }), focused: $focused, paste: features.photo && editing == nil ? paste : nil, cursor: cursor)
                 // It stays there with its keyboard while a voice message is recorded over it.
                 .opacity(speaking ? 0 : 1).accessibilityHidden(speaking)
             if editing != nil { editButton }
@@ -867,6 +878,10 @@ struct Chat: View {
             if ChannelChat.isRef(id) { fields["text"] = value.body.trimmingCharacters(in:.whitespacesAndNewlines) }
         }
         if !files.isEmpty { fields["attachments"] = files }
+        if LinkedChat.isRef(id) {
+            let named = Mentioned.still(value.mentions ?? [],in:value.body)
+            if !named.isEmpty { fields["mentions"] = named }
+        }
         func tidy() { ChannelChat.tidy(files,for:id) }
         core.call(group == nil ? "send_message" : "send_group_message", fields, failure: { reply in
             tidy()
@@ -913,10 +928,11 @@ struct ChatMessageField: View {
     let focused: FocusState<Bool>.Binding
     /// Set where a pasted picture can be sent too.
     var paste: ((PendingMedia?) -> Void)?
+    var cursor: FieldCursor?
 
     var body: some View {
         TextField("Message", text:$text, axis:.vertical)
-            .background(PicturePaste(use:paste))
+            .background(PicturePaste(use:paste,cursor:cursor))
             .focused(focused)
             .autocorrectionDisabled().lineLimit(1...5).padding(.horizontal,14).padding(.vertical,9)
             .background(.background, in:RoundedRectangle(cornerRadius:20))

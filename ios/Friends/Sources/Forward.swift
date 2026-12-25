@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Messages on their way to another chat, in the order they were written.
 struct ForwardBatch: Identifiable {
-    enum Part { case text(String), file(URL) }
+    enum Part { case text(String), file(URL, caption: String) }
     let id = UUID()
     let parts: [Part]
     let summary: String
@@ -10,7 +10,7 @@ struct ForwardBatch: Identifiable {
 
     func fits(_ chat: ChatFeatures) -> Bool {
         parts.allSatisfy {
-            guard case .file(let file) = $0 else { return true }
+            guard case .file(let file, _) = $0 else { return true }
             return chat.file || chat.photo && PrivateMedia.photos.contains(file.pathExtension.lowercased())
         }
     }
@@ -20,14 +20,15 @@ struct ForwardBatch: Identifiable {
         var lines = [String]()
         for item in items {
             let message = MessageContent(item)
+            let words = item.text("text").isEmpty ? "" : message.body
+            // What a photo can say below it, everywhere.
+            let short = words.utf8.count <= 4096
             if let path = message.path, PrivateMedia.directory(of:path) != nil {
-                parts.append(.file(URL(fileURLWithPath:path)))
-                lines.append(message.title)
-            }
-            if !message.body.isEmpty && !item.text("text").isEmpty {
-                parts.append(.text(message.body))
-                lines.append(message.body)
-            }
+                parts.append(.file(URL(fileURLWithPath:path),caption:short ? words : ""))
+                lines.append(words.isEmpty ? message.title : words)
+                if short || words.isEmpty { continue }
+            } else if !words.isEmpty { lines.append(words) }
+            if !words.isEmpty { parts.append(.text(words)) }
         }
         guard !parts.isEmpty else { return nil }
         self.parts = parts
@@ -83,7 +84,7 @@ struct ForwardSheet: View {
                         Button { target = row } label: {
                             HStack {
                                 Avatar(row: row)
-                                Text(verbatim: row.text("title")).foregroundStyle(.primary)
+                                Text(verbatim: row.text("title")).foregroundStyle(Color.primary)
                                 Spacer()
                                 RouteBadge(row.object("route"))
                             }
@@ -121,9 +122,20 @@ extension Friends {
                 call(group == nil ? "send_message" : "send_group_message",
                      [group == nil ? "conversation_id" : "group_id":group ?? id,"text":text,"client_token":token],
                      showResultMessage:false,failure:failed) { _ in next(index + 1) }
-            case .file(let file):
+            case .file(let file, let caption):
                 copyOut([file]) { files in
                     guard let files else { failed([:]); return }
+                    guard caption.isEmpty else {
+                        ChannelChat.fitting(files,for:id) { files in
+                            guard let files else { failed([:]); return }
+                            self.call("send_message",["conversation_id":id,"text":caption,"client_token":token,"attachments":files],showResultMessage:false,
+                                      failure:{ error in ChannelChat.tidy(files,for:id); failed(error) }) { _ in
+                                ChannelChat.tidy(files,for:id)
+                                next(index + 1)
+                            }
+                        }
+                        return
+                    }
                     self.sendFiles(files,to:id,token:token,failure:failed) { next(index + 1) }
                 }
             }
