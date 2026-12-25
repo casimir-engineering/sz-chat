@@ -65,7 +65,7 @@ def _():
     click("copySelectedAction") if there("copySelectedAction") else click(text="Copy selected text")
     time.sleep(0.5)
     say("in the menu:", repr(clip()))
-    mouse.click("left", (screen.window().element_info.rectangle.right - 60, box.bottom + 60))
+    mouse.click("left", (box.right + 60, box.top - 200))
     time.sleep(0.5)
     shot("beside")
     mouse.double_click("left", (box.left + 80, y))
@@ -78,22 +78,6 @@ def _():
     time.sleep(0.5)
     say("pasted:", repr(value("composer")))
     keyboard.send_keys("^a{DEL}")
-
-
-@step("a link still opens")
-def _():
-    box = bubble("Meet at the harbour").element_info.rectangle
-    for x in range(box.left + 190, box.right, 25):
-        mouse.click("left", (x, box.top + 10))
-        time.sleep(1.5)
-        if "SZ Chat" not in front():
-            break
-    time.sleep(4)
-    say("in front after the click:", front(), "at", x - box.left)
-    shot("link")
-    if "SZ Chat" not in front():
-        keyboard.send_keys("%{F4}")
-        time.sleep(1)
 
 
 def background():
@@ -173,6 +157,8 @@ def _():
     say("words:", [w.element_info.name for w in toast.descendants(control_type="Text")])
     shot("photo-words")
     time.sleep(1)
+    view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
+    bo.wait(view, lambda d: d.get("items"))
     say("Bo sent:", json.dumps(bo.views[view]["items"][-2:], ensure_ascii=False)[:1500])
     say("kept:", kept())
     press(toast, "Move this notification")
@@ -196,7 +182,10 @@ def _():
     seen = bo.sub("group_conversation", group_id=group)
     screen.chat("Weekend")
     time.sleep(2)
+    shot("invited")
     [w for w in screen.window().descendants(control_type="Button") if w.element_info.name == "Join group"][0].click_input()
+    time.sleep(2)
+    shot("joined")
     bo.wait(seen, lambda d: d.get("can_send") and d.get("joined_count", 0) >= 2, 60)
     time.sleep(2)
     screen.window().close()
@@ -216,6 +205,22 @@ def _():
             say(turn, "after taking it back:", kept())
         shot(f"back-{turn}")
         time.sleep(4)
+
+
+@step("a link still opens")
+def _():
+    box = bubble("Meet at the harbour").element_info.rectangle
+    for x in range(box.left + 190, box.right, 25):
+        mouse.click("left", (x, box.top + 10))
+        time.sleep(1.5)
+        if "SZ Chat" not in front():
+            break
+    time.sleep(4)
+    say("in front after the click:", front(), "at", x - box.left)
+    shot("link")
+    if "SZ Chat" not in front():
+        keyboard.send_keys("%{F4}")
+        time.sleep(1)
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
