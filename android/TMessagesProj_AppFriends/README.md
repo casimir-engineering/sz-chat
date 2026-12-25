@@ -162,7 +162,7 @@ picture in the list opens that folder's, group's, channel's or person's page, wh
 picture of a folder or of your own group can be a photo, an icon on a color, or one that
 an OpenRouter model makes with your own key.
 
-Open **New message → Assistant** or select chats and tap **Ask Assistant**.
+Tap the round **Assistant** button above the pencil or select chats and tap **Ask Assistant**.
 Tap **Choose agent** to create, rename, switch or delete an agent. Each agent has
 a model and separate access on this device. The initial model is
 `openai/gpt-4.1-mini`. **Choose a model** loads OpenRouter's public list with prices,

@@ -25,7 +25,10 @@ void ChatWindow::State::installAlerts() {
 	notifications.badge = prefs.value(u"alerts/badge"_q, true).toBool();
 	connect(host, &FriendsClient::notification, this, &State::incomingAlert);
 	connect(host, &FriendsClient::withdrawal, this, &State::withdrawAlerts);
-	connect(host, &FriendsClient::closing, this, [this] { clearAlerts({}, true); });
+	connect(host, &FriendsClient::closing, this, [this] {
+		finishFolder();
+		clearAlerts({}, true);
+	});
 	ChatScreen::watch(this, [this] { focusAlerts(); });
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
 		if (state == Qt::ApplicationActive) openDeferredAlert();

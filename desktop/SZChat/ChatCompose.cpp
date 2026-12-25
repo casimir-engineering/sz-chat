@@ -197,6 +197,19 @@ void ChatWindow::State::showDraft(const QString &key) {
 	refreshComposer();
 }
 
+// What was quoted, as the page shows it in the reader’s language. Empty where there is no translation.
+QString ChatWindow::State::answered(const Quote &quote) const {
+	if (quote.text.isEmpty()) return {};
+	for (const auto value : shownItems()) {
+		const auto item = value.toObject();
+		const auto meaning = translated(item);
+		if (meaning.isEmpty() || flag(obj(item, "translation"), "uncertain") || translation.original.contains(itemKey(item))) continue;
+		if (quote.item.isEmpty() ? !plainText(item).startsWith(quote.text) : itemKey(item) != quote.item) continue;
+		return meaning.left(240);
+	}
+	return {};
+}
+
 void ChatWindow::State::refreshExtras() {
 	const auto draft = drafts.value(draftKey);
 	const auto editing = !draft.editing.isEmpty();
@@ -208,7 +221,10 @@ void ChatWindow::State::refreshExtras() {
 	} else {
 		const auto sender = str(draft.quote, "sender");
 		extraTitle->setText(sender.isEmpty() ? tr("Reply") : tr("Reply to %1").arg(sender));
-		extraText->setText(str(draft.quote, "text"));
+		// What is sent stays as it was written.
+		const auto words = str(draft.quote, "text");
+		const auto meaning = answered({ sender, words, str(draft.quote, "item_id"), {} });
+		extraText->setText(meaning.isEmpty() ? words : meaning);
 	}
 	extraText->setVisible(!extraText->text().isEmpty());
 	// Who sent feedback is not in the channel and never sees an answer there.

@@ -145,7 +145,6 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
         while (busy) kotlinx.coroutines.delay(100)
         load()
     }
-    suspend fun approve(plan: Proposal) = request("chat_folders_apply", plan.approval())
     suspend fun undo(base: Folders) =
         request("chat_folders_undo", JSONObject().put("revision", base.revision))
 }

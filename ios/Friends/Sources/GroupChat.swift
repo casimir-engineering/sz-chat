@@ -52,11 +52,17 @@ enum GroupChat {
 
     // A later packet may reach the core while SwiftUI presents this page.
     // Acknowledge only through the last locally visible history record.
+    /// Files can’t be sent into a group yet: apps in use would show a line without the picture. Those that come are shown.
+    /// Once the library asks for it, announce `groups.files` and give back all features.
+    static func features(_ data: JSON) -> [String] {
+        (data["features"] as? [String] ?? []).filter { !["photo","file","voice"].contains($0) }
+    }
+
     static func readThrough(_ chat: JSON, id: String) -> String? {
         guard rawID(id) != nil, chat.text("conversation_id") == id,
-              chat.text("group_state") == "active", !chat.flag("has_later"),
+              chat.text("group_state") != "invited", !chat.flag("has_later"),
               (chat["unread_count"] as? Int ?? 0) > 0,
-              let history = chat.rows("items").last?.text("history_id"), !history.isEmpty else { return nil }
+              let history = chat.rows("items").last(where:{ $0.text("kind") != "event" })?.text("history_id"), !history.isEmpty else { return nil }
         return history
     }
 
@@ -107,7 +113,7 @@ enum GroupChat {
             ?? (active && !data.text("preview").isEmpty ? data.text("preview") : status(data))
         let updated = Int(((data["updated_at"] as? NSNumber)?.doubleValue ?? 0) * 1000)
         return ["conversation_id":id, "title":data.text("title"), "avatar":data.object("avatar"), "group_state":data.text("state"), "subtitle":subtitle, "group_summary":status(data),
-                "muted":data.flag("muted"), "features":data["features"] as? [String] ?? [],
+                "muted":data.flag("muted"), "chat_deleted":data.flag("chat_deleted"), "features":features(data),
                 "unread":data.text("state") == "invited" || data.flag("unread"),
                 "unread_count":max(0, data["unread_count"] as? Int ?? 0),
                 "latest_history_id":data.text("latest_history_id"), "time_label":ChatTime.list(updated), "timestamp_ms":updated]
@@ -152,7 +158,7 @@ enum GroupChat {
                 .merging(["kind":"transfer", "status_label":message.text("transfer_label")]) { _,file in file }
         }
         return ["conversation_id":row.text("conversation_id"), "avatar":data.object("avatar"), "header":header, "items":items,
-                "features":data["features"] as? [String] ?? [], "muted":data.flag("muted"), "leave":data.object("leave"),
+                "features":features(data), "muted":data.flag("muted"), "leave":data.object("leave"),
                 "files_note":data.text("files_note"), "members_note":data.text("members_note"),
                 "cannot_add":data["cannot_add"] as? [String] ?? [], "translate":data.object("translate"),
                 "highlight_item_id":items.first(where: { $0.flag("highlighted") })?.text("item_id") ?? "",

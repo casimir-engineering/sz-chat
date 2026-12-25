@@ -88,9 +88,12 @@ QJsonObject groupItem(const QJsonObject &message);
 struct Quote {
 	QString sender, text, item, body;
 };
-Quote quoted(const QJsonObject &item);
+// `whole`: a translated quote can be longer than what was cut from the original.
+Quote quoted(const QJsonObject &item, bool whole = false);
 // The words of a message in the reader’s language, if they are there.
 QString translated(const QJsonObject &item);
+// The same for the words it answers, where they were translated with it.
+QString translatedQuote(const QJsonObject &item);
 // What a voice message says, once it is written down.
 QString voiceWords(const QJsonObject &item);
 QString spokenLanguage(const QString &code);
@@ -130,6 +133,8 @@ struct Bubble {
 	bool picking = false;
 	bool picked = false;
 	bool original = false; // Shows what was written although there is a translation.
+	bool everywhere = false; // The whole chat is translated, as the bar above it says.
+	QString answered; // The translation of what it answers.
 	bool keyless = false; // There is no key for OpenRouter.
 	bool joined = false; // Right after one of the same person.
 	bool translate = false; // This message can be translated by itself.

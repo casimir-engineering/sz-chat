@@ -665,6 +665,7 @@ struct Chat: View {
 
     private func composer(_ features: ChatFeatures) -> some View {
         VStack(spacing: 4) {
+            if LinkedChat.isRef(id), let need = core.needs.first(where:{ LinkedChat.inApp(id,$0.app) }) { NeedLine(need:need,here:id) }
             if features.mention, focused, editing == nil, let term = MentionStrip.term(draft.body) {
                 let people = MentionStrip.matching(roster.people,term)
                 if !people.isEmpty { MentionStrip(people:people) { mention($0) } }

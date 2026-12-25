@@ -51,8 +51,7 @@ void ChatWindow::State::loadFolders(std::function<void()> then) {
 			if (then) then();
 			return;
 		}
-		folderState = result;
-		folderRevision = result[u"revision"_q].toInt();
+		takeFolders(result);
 		if (!currentFolder.isEmpty() && !inArchive() && sourceApp().isEmpty() && folder(currentFolder).isEmpty()) currentFolder.clear();
 		refreshList();
 		if (then) then();
@@ -79,7 +78,7 @@ QJsonObject ChatWindow::State::folder(const QString &id) const {
 
 // The way back out of the open folder, or a row for each one. A row stands for the folder’s chats, which aren’t in the
 // main list themselves: the newest message among them, its time and what is unread.
-void ChatWindow::State::renderFolders(const QString &query, const std::function<void(QWidget*, qint64)> &place) {
+void ChatWindow::State::renderFolders(const QString &query, const std::function<void(QWidget*, qint64, int, bool)> &place) {
 	if (!currentFolder.isEmpty()) {
 		const auto back = folderRow(u"closeFolder"_q,
 			inArchive() ? tr("Archived chats") : str(folder(currentFolder), "name"), palette);
@@ -115,63 +114,54 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 			view.detail = named ? text : tr("%1: %2").arg(title, text);
 			view.time = isGroup ? timeLabel(moment) : str(chat, "time_label");
 		}
+		const auto pin = int(kept.pins.indexOf(u"folder:"_q + key));
+		view.pinned = pin >= 0;
 		const auto line = rowButton(view, palette);
 		connect(line, &QAbstractButton::clicked, this, [=, this] { chooseFolder(key); });
-		place(line, newest);
+		line->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(line, &QWidget::customContextMenuRequested, this, [=, this](QPoint position) {
+			folderOptions(key, line->mapToGlobal(position));
+		});
+		place(line, newest, pin, view.count > 0);
 	}
 }
 
 void ChatWindow::State::changeFolder(const QString &folder, const QString &chat, bool add) {
-	if (!online) return;
-	const auto request = host->send(u"chat_folders_apply"_q, {
-		{ u"revision"_q, folderRevision }, { u"agent"_q, false },
-		{ u"actions"_q, QJsonArray{QJsonObject{{u"op"_q, add ? u"add"_q : u"remove"_q},
-			{u"folder_id"_q, folder}, {u"chat_ids"_q, QJsonArray{chat}}}} }
-	});
-	callbacks.insert(request, [this](bool ok, QJsonObject) {
-		if (!ok) notify(tr("Couldn’t change the folder. Try again."));
-		loadFolders();
-	});
+	applyFolders({ QJsonObject{ { u"op"_q, add ? u"add"_q : u"remove"_q }, { u"folder_id"_q, folder },
+		{ u"chat_ids"_q, QJsonArray{ chat } } } });
 }
 
 void ChatWindow::State::folderMenu(QMenu *menu, const QString &chat) {
-	auto entries = QList<Choice>();
-	const auto many = folderState[u"folders"_q].toArray().size() > ListSearch::kShort;
-	const auto choices = new QMenu(tr("Folders"), menu);
-	for (const auto &value : folderState[u"folders"_q].toArray()) {
-		const auto folder = value.toObject();
-		const auto key = str(folder, "id");
-		const auto title = str(folder, "name").replace(u'&', u"&&"_q);
-		const auto member = chatIds(folder).contains(chat);
-		if (member && key == currentFolder) {
-			menu->addAction(tr("Remove from “%1”").arg(title), this,
-				[=, this] { changeFolder(key, chat, false); });
-		}
-		if (many) {
-			entries.append({ key, str(folder, "name"), true, member });
-			continue;
-		}
-		const auto choice = choices->addAction(title, this,
-			[=, this] { changeFolder(key, chat, !member); });
-		choice->setCheckable(true);
-		choice->setChecked(member);
+	const auto here = folder(currentFolder);
+	if (chatIds(here).contains(chat)) {
+		const auto name = str(here, "name");
+		menu->addAction(tr("Remove from “%1”").arg(QString(name).replace(u'&', u"&&"_q)), this, [=, this, key = currentFolder] {
+			applyFolders({ QJsonObject{ { u"op"_q, u"remove"_q }, { u"folder_id"_q, key }, { u"chat_ids"_q, QJsonArray{ chat } } } },
+				[=, this] {
+					offer(tr("Removed from “%1”").arg(name), tr("Undo"), [=, this] { changeFolder(key, chat, true); });
+				});
+		});
 	}
-	if (many) {
-		choices->deleteLater();
-		entries.append({ .text = tr("New folder…"), .always = true });
-		menu->addAction(tr("Folders…"), this, [=, this, place = QCursor::pos()] {
-			pickFrom(w, place, st::sideMin, entries, [=, this](QString key) {
-				if (key.isEmpty()) return manageFolders(chat);
-				for (const auto &entry : entries) {
-					if (entry.id == key) changeFolder(key, chat, !entry.checked);
-				}
+	menu->addAction(tr("Add to folder…"), this, [=, this] { addToFolder(chat); })->setObjectName(u"foldersAction"_q);
+}
+
+void ChatWindow::State::changeFolderPicture(const QString &id, QWidget *over, std::function<void()> then) {
+	const auto now = folder(id);
+	if (now.isEmpty()) return;
+	changePicture(over ? over : w, {
+		.name = str(now, "name"),
+		.own = !obj(now, "avatar").isEmpty(),
+		.face = [=, this](int size) { return folderPicture(id, size); },
+		.set = [=, this](const QJsonObject &value, std::function<void(bool)> done) {
+			askQuietly(u"set_folder_picture"_q, {{ u"folder_id"_q, id }, { u"picture"_q, value }}, [=, this](bool ok, QJsonObject) {
+				if (!ok) return done(false);
+				loadFolders([=] {
+					if (then) then();
+					done(true);
+				});
 			});
-		})->setObjectName(u"foldersAction"_q);
-		return;
-	}
-	if (!choices->isEmpty()) choices->addSeparator();
-	choices->addAction(tr("New folder…"), this, [=, this] { manageFolders(chat); });
-	menu->addMenu(choices);
+		},
+	});
 }
 
 void ChatWindow::State::manageFolders(const QString &chat, const QString &only) {
@@ -294,8 +284,7 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 					notify(tr("Couldn’t undo changes. Reopen Folders and try again."));
 					return;
 				}
-				folderState = result;
-				folderRevision = result[u"revision"_q].toInt();
+				takeFolders(result);
 				tellAssistant(u"(The person has undone all changes.)"_q);
 				if (guard) guard->accept();
 				loadFolders();
@@ -307,8 +296,8 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 	footer->addWidget(undo, 1);
 	const auto remove = control(u"deleteFolder"_q, tr("Delete folder"), [=, this] {
 		const auto id = folder->currentData().toString();
-		if (id.isEmpty() || !confirm(tr("Delete this folder?"),
-			tr("Its chats stay. They show in the main list again, unless they’re in another folder."), tr("Delete folder"))) return;
+		if (id.isEmpty() || !confirm(tr("Delete folder “%1”?").arg(str(selectedFolder(), "name")),
+			tr("Its chats won’t be deleted."), tr("Delete folder"))) return;
 		const auto request = host->send(u"chat_folders_apply"_q, {
 			{ u"revision"_q, folderRevision }, { u"agent"_q, false },
 			{ u"actions"_q, QJsonArray{QJsonObject{{u"op"_q, u"delete"_q}, {u"folder_id"_q, id}}} }
@@ -316,8 +305,7 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 		callbacks.insert(request, [=, this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject result) {
 			if (!guard) return;
 			if (!ok) { notify(tr("Your folder changed. Refresh and try again.")); return; }
-			folderState = result;
-			folderRevision = result[u"revision"_q].toInt();
+			takeFolders(result);
 			if (only.isEmpty() || currentFolder == only) currentFolder.clear();
 			guard->accept();
 			loadFolders();
@@ -375,8 +363,7 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 				const auto one = str(value.toObject(), "id");
 				if (id.isEmpty() && this->folder(one).isEmpty()) made = one;
 			}
-			folderState = result;
-			folderRevision = result[u"revision"_q].toInt();
+			takeFolders(result);
 			if (!id.isEmpty() && only.isEmpty()) currentFolder = id;
 			guard->accept();
 			if (made.isEmpty() || next->field.isEmpty()) return loadFolders();
@@ -398,20 +385,8 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 	connect(change, &QAbstractButton::clicked, popup, [=, this] {
 		const auto now = selectedFolder();
 		if (now.isEmpty()) return pickPicture(popup, name->text().trimmed(), next);
-		const auto id = str(now, "id");
-		changePicture(popup, {
-			.name = str(now, "name"),
-			.own = !obj(now, "avatar").isEmpty(),
-			.face = [=, this](int size) { return folderPicture(id, size); },
-			.set = [=, this, guard = QPointer<QDialog>(popup)](const QJsonObject &value, std::function<void(bool)> done) {
-				askQuietly(u"set_folder_picture"_q, {{ u"folder_id"_q, id }, { u"picture"_q, value }}, [=, this](bool ok, QJsonObject) {
-					if (!ok) return done(false);
-					loadFolders([=] {
-						if (guard) drawPicture();
-						done(true);
-					});
-				});
-			},
+		changeFolderPicture(str(now, "id"), popup, [=, guard = QPointer<QDialog>(popup)] {
+			if (guard) drawPicture();
 		});
 	});
 	const auto update = [=] {

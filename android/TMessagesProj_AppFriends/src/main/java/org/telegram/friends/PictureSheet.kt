@@ -78,6 +78,7 @@ internal fun PictureSheet(name: String, own: Boolean, close: () -> Unit, save: s
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val maker = remember { Maker(name, scope) }
+    val finder = remember { Finder(context.applicationContext, scope) }
     var making by remember { mutableStateOf(false) }
     var icon by remember { mutableStateOf<PictureIcon?>(null) }
     var color by remember { mutableStateOf(pictureColors.first()) }
@@ -97,18 +98,20 @@ internal fun PictureSheet(name: String, own: Boolean, close: () -> Unit, save: s
         }
     }
     // A picture that is being made, or was just paid for, isn't lost by a careless swipe.
-    val held by rememberUpdatedState(making && (maker.busy || maker.made != null) || busy)
+    val held by rememberUpdatedState(making && (maker.busy || maker.made != null || finder.paying || finder.cleaned != null) || busy)
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !held })
     ModalBottomSheet(onDismissRequest = { if (!held) close() }, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surface,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false)) {
-        BackHandler { if (busy) Unit else if (maker.busy) maker.stop() else if (making) making = false else close() }
+        BackHandler { if (busy) Unit else if (maker.busy) maker.stop() else if (finder.paying) finder.stop() else if (finder.picked != null) finder.back() else if (making) making = false else close() }
         val problem: @Composable () -> Unit = {
             if (failed) Text("Couldn’t change the picture. Try again.", Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
         }
-        if (making) GenerateStep(maker, busy, { making = false }, problem) { ready ->
-            use { withContext(Dispatchers.Default) { JSONObject().put("kind", "image").put("data_base64", profileJpeg(ready.image, ready.crop)) } }
-        } else Column(Modifier.fillMaxWidth()) {
+        fun use(image: android.graphics.Bitmap, crop: android.graphics.Rect) =
+            use { withContext(Dispatchers.Default) { JSONObject().put("kind", "image").put("data_base64", profileJpeg(image, crop)) } }
+        finder.whole?.let { image -> PhotoCrop(image, false, { finder.whole = null }, finder::crop) }
+        if (finder.picked != null) PickedStep(finder, busy, problem, ::use)
+        else if (making) GenerateStep(maker, finder, busy, { making = false }, problem) { use(it.image, it.crop) } else Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 val chosen = icon
                 if (chosen == null) picture(72.dp) else IconFace(chosen, color.color, 72.dp)
@@ -121,7 +124,7 @@ internal fun PictureSheet(name: String, own: Boolean, close: () -> Unit, save: s
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column {
                         SheetRow(R.drawable.msg_gallery, "Choose photo", !busy, choosePhoto)
-                        SheetRow(R.drawable.msg_palette, "Generate a picture", !busy) { failed = false; making = true }
+                        SheetRow(R.drawable.msg_palette, "Find or generate a picture", !busy) { failed = false; making = true }
                         if (own) SheetRow(R.drawable.msg_delete, "Remove picture", !busy) { use { null } }
                         Text("Icons", Modifier.padding(start = 6.dp, top = 10.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
@@ -146,6 +149,22 @@ internal fun PictureSheet(name: String, own: Boolean, close: () -> Unit, save: s
     }
 }
 
+/** The round picture beside a name that isn't saved yet. What the person chooses is the page's to keep, and to save with the name. */
+@Composable
+internal fun PictureChoice(name: String, chosen: JSONObject?, own: Boolean, enabled: Boolean, choose: (JSONObject?) -> Unit, original: @Composable (Dp) -> Unit) {
+    val focus = LocalFocusManager.current
+    var changing by remember { mutableStateOf(false) }
+    val picture: @Composable (Dp) -> Unit = { size ->
+        val image = remember(chosen) {
+            chosen?.string("data_base64")?.takeIf { it.isNotEmpty() }?.let { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }
+                ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+        }
+        if (image != null) Image(image, null, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop) else original(size)
+    }
+    PictureButton(enabled, { focus.clearFocus(); changing = true }) { picture(64.dp) }
+    if (changing) PictureSheet(name.trim(), own, { changing = false }, { choose(it) }, picture)
+}
+
 @Composable
 private fun IconFace(icon: PictureIcon, color: Color, size: Dp, modifier: Modifier = Modifier) {
     Box(modifier.size(size).background(color, CircleShape), Alignment.Center) {
@@ -163,7 +182,7 @@ private fun SheetRow(icon: Int, label: String, enabled: Boolean, act: () -> Unit
 }
 
 @Composable
-private fun GenerateStep(maker: Maker, saving: Boolean, back: () -> Unit, notSaved: @Composable () -> Unit, use: (MadePicture) -> Unit) {
+private fun GenerateStep(maker: Maker, finder: Finder, saving: Boolean, back: () -> Unit, notSaved: @Composable () -> Unit, use: (MadePicture) -> Unit) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
@@ -183,12 +202,14 @@ private fun GenerateStep(maker: Maker, saving: Boolean, back: () -> Unit, notSav
         focus.clearFocus()
         if (key.isEmpty()) asking = true else maker.start(key, model)
     }
+    val place = rememberScrollState()
+    LaunchedEffect(maker.busy) { if (maker.busy) place.animateScrollTo(0) }
     Column(Modifier.fillMaxWidth().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             TelegramButton(R.drawable.msg_arrow_back, "Back", enabled = !maker.busy && !saving, onClick = back)
-            Text("Generate a picture", Modifier.padding(start = 4.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text("Find or generate a picture", Modifier.padding(start = 4.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         }
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(place).padding(horizontal = 20.dp)) {
             val made = maker.made
             if (made != null || maker.busy) Box(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 10.dp).size(180.dp).clip(CircleShape)
                 .background(colors.surfaceContainerHighest), Alignment.Center) {
@@ -201,26 +222,23 @@ private fun GenerateStep(maker: Maker, saving: Boolean, back: () -> Unit, notSav
                 color = colors.onSurfaceVariant, fontSize = 14.sp)
             OutlinedTextField(maker.words, { maker.words = it.takeCodePoints(400) }, Modifier.fillMaxWidth().padding(top = 8.dp),
                 enabled = !maker.busy && !saving, label = { Text("Describe the picture") }, maxLines = 4)
-            Text("OpenRouter and the company behind the model get this description. We ask them not to keep it.",
+            Text((if (key.isEmpty()) "“Find” sends these words to Bing and Openverse." else "“Find” sends these words to Bing, Openverse and OpenRouter.") +
+                " “Generate” sends them to OpenRouter and the company behind the model. We ask those two not to keep them.",
                 Modifier.padding(top = 6.dp), fontSize = 13.sp, lineHeight = 17.sp, color = colors.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp).clickable(!maker.busy && !saving, "Choose a model", Role.Button) { picking = true }
-                .heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(option?.name?.asLabel() ?: model, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(option?.detail?.ifEmpty { null }?.asLabel() ?: "Model", fontSize = 13.sp, color = colors.onSurfaceVariant)
-                }
-                Text("Change", color = colors.primary, fontWeight = FontWeight.Medium)
-            }
+            PictureModelRow(option, model, !maker.busy && !saving) { picking = true }
             maker.problem?.let { problem ->
                 Text(problem.reason, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error)
                 if (problem.code == 401) TextButton({ asking = true }) { Text("Enter another key") }
             }
             if (maker.stopped && !maker.busy) Text("Stopped. OpenRouter may still charge for it.", Modifier.padding(top = 4.dp), color = colors.onSurfaceVariant)
+            // Below what belongs to "Generate", whose price and problems must not be out of sight.
+            FoundPictures(finder, !maker.busy && !saving)
         }
         notSaved()
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(10.dp, Alignment.End), Alignment.CenterVertically) {
             val ready = maker.words.isNotBlank() && !saving
             val made = maker.made
+            if (!maker.busy) OutlinedButton({ focus.clearFocus(); finder.search(maker.words, key) }, enabled = ready && !finder.busy) { Text("Find") }
             when {
                 maker.busy -> OutlinedButton(maker::stop) { Text("Stop") }
                 made == null -> Button(::make, enabled = ready) { Text("Generate") }
@@ -237,4 +255,18 @@ private fun GenerateStep(maker: Maker, saving: Boolean, back: () -> Unit, notSav
         picking = false
     }
     if (asking) AskKey({ asking = false }) { maker.start(Translation.secret, model) }
+}
+
+/** The model that makes or cleans up a picture, and its price. */
+@Composable
+internal fun PictureModelRow(option: ModelOption?, model: String, enabled: Boolean, pick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp).clickable(enabled, "Choose a model", Role.Button, onClick = pick)
+        .heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(option?.name?.asLabel() ?: model, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(option?.detail?.ifEmpty { null }?.asLabel() ?: "Model", fontSize = 13.sp, color = colors.onSurfaceVariant)
+        }
+        Text("Change", color = colors.primary, fontWeight = FontWeight.Medium)
+    }
 }

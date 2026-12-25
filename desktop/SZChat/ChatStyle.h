@@ -80,16 +80,22 @@ private:
 class PictureButton final : public QAbstractButton {
 public:
 	PictureButton(Avatar *picture, const QString &label);
-	void setChange(bool can, const Colors &c);
+	// `opens`: there is a photo to see large.
+	void setChange(bool can, const Colors &c, bool opens = false);
+	// Whether the last click was on the sign for changing it.
+	[[nodiscard]] bool onSign() const;
 
 protected:
 	void paintEvent(QPaintEvent *) override {}
+	void mousePressEvent(QMouseEvent *event) override;
 	void focusInEvent(QFocusEvent *event) override;
 	void focusOutEvent(QFocusEvent *event) override;
 
 private:
+	[[nodiscard]] QRect sign() const;
 	QWidget *_over = nullptr;
 	bool _change = false;
+	QPoint _at;
 	Colors _c;
 
 };

@@ -73,26 +73,34 @@ extension Friends {
 
 /// The chats of SZ Chat, and those of each linked app.
 struct AppTabs: View {
+    @EnvironmentObject private var core: Friends
     let apps: [LinkedApp]
     @Binding var appID: String?
     @Namespace private var underline
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing:21) {
-                tab(nil)
-                ForEach(apps) { tab($0) }
-            }.padding(.horizontal)
+            // The dots change with time alone, too.
+            TimelineView(.periodic(from:.now,by:15)) { time in
+                HStack(spacing:21) {
+                    tab(nil,time.date)
+                    ForEach(apps) { tab($0,time.date) }
+                }.padding(.horizontal)
+            }
         }.scrollIndicators(.hidden).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
     }
-    private func tab(_ app: LinkedApp?) -> some View {
+    private func tab(_ app: LinkedApp?, _ now: Date) -> some View {
         let active = appID == app?.id
+        let link = app.flatMap { core.link($0.id,now:now) }
+        let state = link.map { ", " + $0.spoken } ?? ""
         return Button {
             withAnimation(reduced ? nil : .snappy(duration:0.22)) { appID = app?.id }
         } label: {
             HStack(spacing:6) {
                 if let app {
                     AppIcon(name:app.name,size:20,icon:app.icon)
+                        .overlay(alignment:.bottomTrailing) { if let link { LinkDot(state:link).offset(x:5,y:4) } }
+                        .padding(.trailing,link == nil ? 0 : 3)
                     Text(verbatim:app.name)
                     UnreadBadge(count:app.unread)
                 } else { Words("Chats") }
@@ -105,7 +113,7 @@ struct AppTabs: View {
                         Capsule().fill(.tint).frame(height:3).matchedGeometryEffect(id:"active", in:underline)
                     }
                 }
-        }.accessibilityLabel(app.map { $0.unread > 0 ? "\($0.name), \($0.unread) unread" : $0.name } ?? "Chats")
+        }.accessibilityLabel(app.map { $0.unread > 0 ? "\($0.name), \($0.unread) unread" + state : $0.name + state } ?? "Chats")
             .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

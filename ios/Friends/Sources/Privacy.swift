@@ -62,13 +62,18 @@ final class PrivateNotifications {
     // Replies handed to Friends, by token, until it confirms or refuses them.
     private var sending = [String: (reply: Response, chat: String)]()
     private var transient = [String:String]()
-    private struct Post: Decodable {
+    struct Post: Decodable {
         let thread: String
         let channel: String
         let kind: String
         let reply: [String:String]?
         let silent: Bool?
         let history_id: String?
+        // Of a linked app that needs the person.
+        let title: String?
+        let body: String?
+        let needs_you: Row?
+        struct Row: Decodable { let app_id: String; let app_name: String?; let id: String; let open: String?; let chat: String?; let can_tap: Bool? }
     }
 
     func install() {
@@ -96,6 +101,15 @@ final class PrivateNotifications {
         let thread = post.thread
         let id = tag(thread) ?? transient[thread] ?? UUID().uuidString
         if Friends.shared.vault == nil { transient[thread] = id }
+        if post.kind == "needs_you" {
+            guard let title = post.title, let row = post.needs_you,
+                  let need = Need(["app_id": row.app_id, "app_name": row.app_name ?? "", "id": row.id, "title": title,
+                                   "open": row.open ?? "", "chat": row.chat ?? "", "can_tap": row.can_tap == true]) else { invoke.resolve(["done": false]); return }
+            // Not told by “New message” before: that said nothing of this.
+            center.add(UNNotificationRequest(identifier: id, content: Self.content(title: title, text: post.body ?? "", row: need),
+                                             trigger: nil)) { error in invoke.resolve(["done": error == nil]) }
+            return
+        }
         let content = UNMutableNotificationContent()
         content.title = "SZ Chat"
         content.body = Self.summary(post)
@@ -212,6 +226,7 @@ final class PrivateNotifications {
 
     func respond(_ response: UNNotificationResponse, completion: @escaping () -> Void = {}) {
         let action = response.actionIdentifier
+        if action == UNNotificationDefaultActionIdentifier, opensNeed(response, completion: completion) { return }
         guard [UNNotificationDefaultActionIdentifier, "read", "reply"].contains(action) else { completion(); return }
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
         if action == "reply" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completion(); return }

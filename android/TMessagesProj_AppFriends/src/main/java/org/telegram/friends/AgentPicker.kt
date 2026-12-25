@@ -22,6 +22,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     var original by remember { mutableStateOf<Agent?>(null) }
     var deleting by remember { mutableStateOf<Agent?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val dialogTitle = if (editing) if (original == null) "New agent" else "Edit agent" else "Agents"
     var name by remember(editing) { mutableStateOf(original?.name.orEmpty()) }
     var model by remember(editing) { mutableStateOf(original?.model ?: DEFAULT_MODEL) }
@@ -40,7 +41,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
                 OutlinedTextField(model, { model = it.take(128) }, label = { Text("Model") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, isError = !validModel(model))
                 TextButton({ choosing = true }) { Text("Choose a model") }
-                if (original == null) Text("It can’t read your chats until you allow it in the Assistant settings.", Modifier.padding(top = 8.dp), fontSize = 14.sp)
+                if (original == null) Text("It can’t read your chats until you allow it.", Modifier.padding(top = 8.dp), fontSize = 14.sp)
             } else LazyColumn {
                 item { ListSearch(query, session.agents.size, Modifier.padding(top = 8.dp)) { query = it } }
                 val shown = session.agents.filter { found(query, it.name, it.model) }
@@ -52,7 +53,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
                             Text(agent.name, fontWeight = FontWeight.SemiBold,
                                 color = if (session.active == agent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(agent.grant.summary(), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Text(reading(context, session.account, agent), color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 13.sp, lineHeight = 17.sp)
                         }
                         TelegramButton(R.drawable.msg_edit, "Edit ${agent.name}", enabled = !session.saving) {
@@ -74,7 +75,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
     if (choosing) ModelPicker(model, { choosing = false }) { model = it; choosing = false }
     deleting?.let { agent ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${agent.name}?") },
-            text = { Text("This deletes the agent and your conversation with it. You can still undo what it changed.") },
+            text = { Text("This deletes the agent and your conversation with it. What it changed stays changed.") },
             confirmButton = { TextButton(enabled = !session.saving, onClick = {
                 deleting = null
                 scope.launch { if (session.delete(agent)) close() }
@@ -84,11 +85,14 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
 }
 
 @Composable
-private fun Choice(label: String, chosen: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(chosen, role = Role.Checkbox, onValueChange = change)
+private fun Choice(label: String, chosen: Boolean, note: String = "", one: Boolean = false, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(chosen, role = if (one) Role.RadioButton else Role.Checkbox, onValueChange = change)
         .padding(horizontal = 16.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), fontSize = 15.sp)
-        Checkbox(chosen, null)
+        Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
+            Text(label, fontSize = 15.sp)
+            if (note.isNotEmpty()) Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        }
+        if (one) RadioButton(chosen, null) else Checkbox(chosen, null)
     }
 }
 
@@ -96,58 +100,58 @@ private fun Choice(label: String, chosen: Boolean, change: (Boolean) -> Unit) {
 internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folders,
                            directory: Map<String, JSONObject>, permanent: Boolean, back: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var once by remember { mutableStateOf(session.once.copy(chats = (session.once.chats + session.initial).intersect(directory.keys))) }
-    var saved by remember { mutableStateOf(agent.grant) }
+    val rights = remember { Allowed(context, session.account, agent.id) }
+    var saved by remember { mutableStateOf(agent.grant.copy(titles = true, excerpts = true, shareFolders = false)) }
     val access = if (permanent) saved else once
     var query by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(if (access.all) 2 else 0) }
-    fun change(next: Access) { if (permanent) saved = next else once = next }
+    var tab by remember { mutableIntStateOf(if (access.chats.isEmpty() && access.folders.isNotEmpty()) 1 else 0) }
+    var picking by remember { mutableStateOf(!access.all && access.coversChats) }
+    // Names and messages go together. Only the chats are chosen.
+    fun change(next: Access) { next.copy(titles = true, excerpts = true, shareFolders = false).let { if (permanent) saved = it else once = it } }
     val count = remember(access, directory, base) { access.scope(base, directory.keys).size }
     val colors = MaterialTheme.colorScheme
     val tooMany = !access.all && (access.chats.size > 2000 || access.folders.size > 512)
     Column(Modifier.fillMaxSize()) {
-        fun allow(next: Access) { scope.launch { if (session.save(agent, agent.name, agent.model, next)) back() } }
+        fun allow(next: Access) { scope.launch { if (session.save(agent, agent.name, agent.model, next)) { rights.reads = true; back() } } }
         Header(if (permanent) "Can read" else "Attach chats",
-            (if (permanent) "${agent.name} · " else "For your next message · ") + if (count == 1) "1 chat" else "$count chats", back) {
-            if (permanent && agent.grant.granted) TextButton({ allow(Access()) }, enabled = !session.saving) { Text("Nothing") }
+            if (permanent) "${agent.name} · Until you change it" else "For your next message · " + if (count == 1) "1 chat" else "$count chats", back) {
             TelegramButton(R.drawable.input_done, if (permanent) "Allow" else "Attach", enabled = !session.saving && !tooMany) {
                 val next = when {
                     access.all -> access.copy(chats = emptySet(), folders = emptySet())
                     access.coversChats -> access
-                    else -> access.copy(titles = false, excerpts = false)
+                    else -> Access()
                 }
-                if (permanent && next != agent.grant) allow(next)
+                if (permanent) allow(next)
                 else {
-                    if (!permanent) {
-                        session.once = next
-                        session.proposal = null
-                    }
+                    session.once = next
                     back()
                 }
             }
         }
-        Column(Modifier.heightIn(max = 184.dp).verticalScroll(rememberScrollState())) {
-            Choice("Chat titles", access.titles) { change(access.copy(titles = it)) }
-            Choice("Latest message previews", access.excerpts) { change(access.copy(excerpts = it)) }
-            Choice("Folder names, and which of these chats are in them", access.shareFolders) { change(access.copy(shareFolders = it)) }
+        if (permanent) {
+            // One tap for the two that need nothing more.
+            Choice("All chats", access.all, "Names and messages, also of chats you start later", true) { allow(Access(all = true, titles = true, excerpts = true)) }
+            Choice("Chosen chats", !access.all && picking, if (access.all || !picking) "" else if (count == 0) "Choose them below, then tap the check mark" else if (count == 1) "1 chat" else "$count chats", true) {
+                picking = true
+                if (access.all) change(access.copy(all = false))
+            }
+            Choice("None of your chats", !access.all && !picking, "It can still do everything else", true) { allow(Access()) }
+            HorizontalDivider(Modifier.padding(top = 6.dp), thickness = .5.dp)
         }
         if (tooMany || count > 2000) Text("Choose up to 2,000 chats and 512 folders per request.",
             Modifier.padding(horizontal = 16.dp), color = colors.error, fontSize = 13.sp)
-        if (access.coversChats && !access.titles && !access.excerpts)
-            Text("Without titles or messages, the agent can’t tell these chats apart.", Modifier.padding(horizontal = 16.dp),
-                color = colors.onSurfaceVariant, fontSize = 13.sp)
         session.failure?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.error) }
-        PrimaryTabRow(tab) {
-            listOf("Chats", "Folders", "All chats").forEachIndexed { index, label ->
+        if (!permanent) Choice("All chats", access.all) { change(access.copy(all = it)) }
+        val listed = !access.all && (!permanent || picking)
+        if (listed) PrimaryTabRow(tab) {
+            listOf("Chats", "Folders").forEachIndexed { index, label ->
                 Tab(tab == index, { tab = index }, text = { Text(label) })
             }
         }
         when {
-            tab == 2 || access.all -> {
-                Choice("Include all chats", access.all) { change(access.copy(all = it)) }
-                Text("Includes archived and new conversations. Requests, blocked chats and invitations are excluded.",
-                    Modifier.padding(horizontal = 16.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
-            }
+            !listed -> Unit
             tab == 0 -> ChatPicker(directory, access.chats, Modifier.weight(1f)) { change(access.copy(chats = it)) }
             else -> LazyColumn {
                 item {

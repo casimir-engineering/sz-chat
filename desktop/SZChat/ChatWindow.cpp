@@ -57,6 +57,10 @@ void ChatWindow::changeEvent(QEvent *event) {
 	if (_state && (event->type() == QEvent::ActivationChange || event->type() == QEvent::WindowStateChange)) {
 		_state->focusAlerts();
 		_state->watchChannels();
+		// While nobody works in it, so that no row moves under a click.
+		if (!isActiveWindow()) QTimer::singleShot(0, _state.get(), [this] {
+			if (!QApplication::activeWindow()) _state->showListAnew();
+		});
 	}
 }
 
@@ -75,10 +79,27 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	notice = label({}, u"section"_q, true);
 	notice->setAlignment(Qt::AlignCenter);
 	notice->setMargin(st::gap);
-	notice->hide();
-	layout->addWidget(notice);
+	const auto told = panel(u"told"_q);
+	const auto telling = new QHBoxLayout(told);
+	telling->setContentsMargins(st::gap, 0, st::gap, 0);
+	telling->addStretch();
+	telling->addWidget(notice);
+	noticeAction = control(u"noticeAction"_q, {}, [this] {
+		noticeOver = nullptr;
+		dismiss.stop();
+		notice->parentWidget()->hide();
+		if (const auto run = std::exchange(noticeRun, nullptr)) run();
+	});
+	telling->addWidget(noticeAction);
+	telling->addStretch();
+	told->hide();
+	layout->addWidget(told);
 	dismiss.setSingleShot(true);
-	connect(&dismiss, &QTimer::timeout, notice, &QLabel::hide);
+	connect(&dismiss, &QTimer::timeout, this, [this] {
+		notice->parentWidget()->hide();
+		noticeRun = nullptr;
+		if (const auto over = std::exchange(noticeOver, nullptr)) over();
+	});
 	const auto split = new QSplitter(root);
 	split->setHandleWidth(st::line);
 	split->setChildrenCollapsible(false);
@@ -219,6 +240,15 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 		if (!search->text().trimmed().isEmpty()) findMessages(true);
 	});
 	top->addWidget(search, 1);
+	sortButton = iconButton(u"sortChats"_q, {}, u"unread"_q);
+	connect(sortButton, &QPushButton::clicked, this, [this] {
+		sortUnreadFirst(!kept.unreadFirst);
+		saveKept();
+		refreshList();
+		list->verticalScrollBar()->setValue(0);
+		notify(kept.unreadFirst ? tr("Unread chats first") : tr("Newest chats first"));
+	});
+	top->addWidget(sortButton);
 	addButton = iconButton(u"addFriends"_q, tr("Add friends"), u"addFriends"_q);
 	connect(addButton, &QPushButton::clicked, this, [this] { addFriends(); });
 	addCount = ChatHide::plain(new QLabel(addButton));
@@ -401,9 +431,23 @@ void ChatWindow::State::theme() {
 }
 
 void ChatWindow::State::notify(QString message) {
-	notice->setText(message);
-	notice->show();
-	dismiss.start(4600);
+	offer(message, {}, nullptr);
+}
+
+void ChatWindow::State::offer(const QString &message, const QString &action, std::function<void()> run, std::function<void()> over) {
+	if (const auto before = std::exchange(noticeOver, nullptr)) before();
+	// Beside a button it is one line in the middle, otherwise it can use the whole width.
+	const auto beside = !action.isEmpty();
+	notice->setWordWrap(!beside);
+	static_cast<QHBoxLayout*>(notice->parentWidget()->layout())->setStretchFactor(notice, beside ? 0 : 1);
+	notice->setText(beside ? notice->fontMetrics().elidedText(message, Qt::ElideMiddle, st::messageLimit) : message);
+	noticeAction->setText(action);
+	noticeAction->setAccessibleName(action);
+	noticeAction->setVisible(!action.isEmpty());
+	noticeRun = std::move(run);
+	noticeOver = std::move(over);
+	notice->parentWidget()->show();
+	dismiss.start(action.isEmpty() ? 4600 : 5000);
 }
 
 bool ChatWindow::State::confirm(QString title, QString body, QString action) {
@@ -703,7 +747,9 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		identity->setText(str(info, "state") == u"setting_up" ? str(obj(inbox, "footer"), "id_label")
 			: tr("Friends ID · %1").arg(str(info, "friends_id")));
 		idNote->setText(str(info, "note"));
-		profileAvatar->setPerson(obj(obj(data, "picture"), "avatar"), name->text());
+		const auto mine = obj(obj(data, "picture"), "avatar");
+		profileAvatar->setPerson(mine, name->text());
+		ownPhoto = str(mine, "kind") == u"image" ? str(mine, "path") : QString();
 		renderDevices();
 	} else if (key == info.token && (view == u"group_conversation" || view == u"details")) {
 		if (info.update) info.update(data);
