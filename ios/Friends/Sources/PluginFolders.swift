@@ -90,7 +90,7 @@ extension Friends {
             linking = false
             pluginsRevision = nil
             if app == nil { appsFailed = true }
-            if app != nil { notice = "Couldn’t update this app. Check Chat folders." }
+            if app != nil { notice = "Couldn’t update this app. Check Linked apps." }
         }
         call(app == nil ? "plugin_apps" : "plugin_link",fields,showResultMessage:false,failure:{ _ in failed() }) { result in
             guard self.appsRequest == token, let apps = LinkedApp.directory(result) else { failed(); return }
@@ -111,7 +111,11 @@ extension Friends {
     }
 }
 
-struct PluginSettings: View {
+struct LinkedApps: View {
+    var body: some View { List { PluginSettings() }.screen("Linked apps").navigationBarTitleDisplayMode(.inline).scanButton() }
+}
+
+private struct PluginSettings: View {
     @EnvironmentObject var core: Friends
     @ObservedObject private var own = Translation.shared
     @State private var pending: LinkedApp?
@@ -147,9 +151,9 @@ struct PluginSettings: View {
                 }.listRowSeparator(app.linked && AppTranslation.shows(own.state) ? .hidden : .automatic,edges:.bottom)
                 AppTranslation(app:app)
             }
-        } header: { Words("Linked apps") } footer: {
+        } footer: {
             if shown.contains(where:\.linked) && AppTranslation.shows(own.state) {
-                Text("Turn it on to read what others write there in \(Translation.name(own.state.text("to").nonempty ?? "en")). You can turn a chat off in its info.")
+                Text("What others write there is shown in \(Translation.name(own.state.text("to").nonempty ?? "en")).")
             }
         }.disabled(core.linking)
             .alert(pending?.linked == true ? "Unlink app?" : "Link app?",
@@ -268,7 +272,7 @@ struct AppDirectoryRows: View {
         if core.appsFailed {
             Button(words:"Reload apps and chats") { core.refreshApps(now:true) }
         } else if query.isEmpty && core.apps.contains(where:{ !$0.linked }) {
-            Button { manage = true } label: { Label("Apps available to link",systemImage:"square.stack.3d.up").shown() }
+            Button { manage = true } label: { Label("Apps available to link",systemImage:"square.grid.2x2").shown() }
         }
     }
 }

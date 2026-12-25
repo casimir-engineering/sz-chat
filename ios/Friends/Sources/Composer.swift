@@ -117,8 +117,10 @@ extension Chat {
 
     private func entry(_ features: ChatFeatures) -> some View {
         let speaking = editing == nil && (voice.recording || features.voice && voice.stage == .kept)
+        // Writing can begin before the chat is loaded. Everything else needs it.
+        let loaded = core.chat.object("composer").flag("enabled")
         return HStack(alignment: .bottom) {
-            if features.attach && editing == nil {
+            Group { if features.attach && editing == nil {
                 if importing {
                     Button { attach.round = nil; importing = false } label: {
                         ProgressView().controlSize(.large).overlay { Image(systemName:"xmark").shown().font(.caption.bold()) }.padding(6)
@@ -128,23 +130,24 @@ extension Chat {
                     Button { focused = false; attach.sheet = true } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
                     .accessibilityLabel("Attach media or files").opacity(speaking ? 0 : 1).disabled(sending)
                 }
-            }
+            } }.disabled(!loaded)
             ChatMessageField(text: Binding(get: { editing?.text ?? draft.body }, set: {
                 if editing == nil { revise(body: $0) } else { editing?.text = $0 }
             }), focused: $focused, paste: features.photo && editing == nil ? paste : nil, cursor: cursor, end: offersStickers(features) ? 42 : 14, styles: features.styles)
+                .disabled(!core.draftsRead || !core.visibleChat(id).object("composer").flag("enabled"))
                 .overlay(alignment:.bottomTrailing) {
-                    if offersStickers(features) { StickerButton(open:stickersOpen,action:switchStickers).disabled(speaking) }
+                    if offersStickers(features) { StickerButton(open:stickersOpen,action:switchStickers).disabled(speaking || !loaded) }
                 }
                 // It stays there with its keyboard while a voice message is recorded over it.
                 .opacity(speaking ? 0 : 1).accessibilityHidden(speaking)
-            if editing != nil { editButton }
+            Group { if editing != nil { editButton }
             else if speaking && !voice.recording {
                 SendButton { followingLatest = true; latestRequest += 1; voice.send() }.frame(width:40,height:40)
             } else if voice.recording || features.voice && draft.body.isEmpty && draft.quote.isEmpty && pasted.isEmpty {
                 VoiceMicButton(voice:voice)
-            } else { sendButton }
+            } else { sendButton } }.disabled(!loaded)
         }
-        .overlay(alignment:.bottom) { if speaking { VoiceRow(voice:voice,chat:id).padding(.trailing,48) } }
+        .overlay(alignment:.bottom) { if speaking { VoiceRow(voice:voice,chat:id).padding(.trailing,48).disabled(!loaded) } }
         .overlay(alignment:.bottomTrailing) {
             ZStack {
                 if voice.recording {
@@ -155,7 +158,7 @@ extension Chat {
                             .background(.regularMaterial,in:Circle()).overlay(Circle().stroke(.separator,lineWidth:0.5)).contentShape(Circle())
                     }.buttonStyle(.plain).foregroundStyle(.tint).accessibilityLabel("Continue recording").offset(y:-56)
                 }
-            }.frame(width:40,height:40).allowsHitTesting(speaking)
+            }.frame(width:40,height:40).allowsHitTesting(speaking).disabled(!loaded)
         }
         .overlay(alignment:.topTrailing) {
             if voice.hint {
@@ -174,7 +177,6 @@ extension Chat {
             Button(words:"Record") { voice.cutAndGoOn() }
             Button(words:"Cancel",role:.cancel) {}
         } message: { Words("Audio outside that range will be discarded, and recording will start immediately.") }
-        .disabled(!core.chat.object("composer").flag("enabled"))
         .onChange(of: core.notice) { _, value in if value != nil { sending = false } }
         .onChange(of: core.ready) { _, value in if !value { sending = false } }
     }

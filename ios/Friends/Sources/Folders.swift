@@ -13,11 +13,12 @@ extension Friends {
             guard let book = FolderBook(response,nested:self.nestsFolders,placed:self.placesFolders) else { self.foldersFailed = true; return }
             guard book.revision >= self.folderBook?.revision ?? 0 else { return }
             self.folderBook = book
+            FolderSteps.shared.resume(self)
         }
     }
 
     func updateFolders(_ book: FolderBook, actions: [JSON] = [], undo: Bool = false, new: Set<String> = [],
-                       done: @escaping (String?) -> Void) {
+                       conflict: (() -> Void)? = nil, done: @escaping (String?) -> Void) {
         let account = folderAccount
         guard !editingFolders, !account.isEmpty, self.folderBook == book, ready, supportsFolders else {
             done("Folders changed. Review your selection.")
@@ -34,6 +35,7 @@ extension Friends {
             guard self.folderAccount == account else { return }
             self.editingFolders = false
             let stale = error.text("code") == "conflict"
+            if stale, let conflict { self.refreshFolders(then:conflict); return }
             if stale { self.refreshFolders() }
             // The library says these for the person.
             let said = ["folder_loop","name_taken","not_found"].contains(error.text("code")) ? error.text("message").nonempty : nil
@@ -188,71 +190,6 @@ struct FolderEdit: Identifiable {
     var app: LinkedApp?
     /// The tab, where the library keeps it.
     var tab: String?
-}
-
-struct FolderManager: View {
-    @EnvironmentObject private var core: Friends
-    @State private var editor: FolderEdit?
-    @State private var shown: String?
-    @State private var deleting = [ChatFolder]()
-    @State private var problem: String?
-    @State private var query = ""
-    /// Shows a folder where it was again, after a drop that changed nothing.
-    @State private var drops = 0
-    var body: some View {
-        List {
-            if let book = core.folderBook {
-                let shown = book.folders.filter { PickMatch.matches(query,$0.name) }
-                Section {
-                    Button { editor = FolderEdit(book:book) } label: { Label("New folder", systemImage:"folder.badge.plus").shown() }
-                    PickSearch(query:$query,count:book.folders.count)
-                    if shown.isEmpty && !query.isEmpty { NothingFound() }
-                    ForEach(shown) { folder in
-                        Button { self.shown = folder.id } label: {
-                            HStack {
-                                FolderIcon(folder:folder,size:32)
-                                VStack(alignment:.leading,spacing:2) {
-                                    FolderTitle(folder.name).foregroundStyle(.primary)
-                                    if !query.isEmpty, folder.parent != nil {
-                                        Text(verbatim:book.path(folder)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                                    }
-                                }
-                                Spacer()
-                                Text(folder.ids.filter(core.shows).count.formatted()).foregroundStyle(.secondary)
-                                Image(systemName:"chevron.right").shown().font(.caption.bold()).foregroundStyle(.tertiary)
-                            }.padding(.leading,query.isEmpty ? CGFloat(min(book.above(folder).count,6)) * 20 : 0)
-                        }
-                        .swipeActions {
-                            Button(role:.destructive) { deleting = [folder] } label: { Label("Delete",systemImage:"trash").shown() }
-                        }
-                    }
-                    .onMove { indices, to in
-                        guard let from = indices.first, indices.count == 1 else { return }
-                        guard let action = book.moved(from,to) else { drops += 1; return }
-                        core.updateFolders(book, actions:[action]) { problem = $0; if $0 != nil { drops += 1 } }
-                    }
-                    // Places in a searched list are not places in the whole one.
-                    .moveDisabled(!query.isEmpty)
-                } footer: {
-                    if core.sharesFolders { Words("Your folders are the same on all your devices. Deleting a folder keeps its chats.") }
-                    else { Words("Folders organize chats on this device. Deleting a folder keeps its chats.") }
-                }
-                if let problem { Text(problem).foregroundStyle(.red) }
-            } else {
-                Button(words:"Reload folders") { core.refreshFolders() }
-            }
-            if core.supportsPlugins { PluginSettings() }
-        }
-        .id(drops)
-        .disabled(core.editingFolders)
-        .screen("Chat folders").navigationBarTitleDisplayMode(.inline)
-        .scanButton()
-        .toolbar { if (core.folderBook?.folders.count ?? 0) > 1 { EditButton() } }
-        .coveredSheet(item:$editor) { FolderEditor(edit:$0) }
-        .navigationDestination(item:$shown) { id in FolderSettings(id:id) { shown = nil } }
-        .modifier(DeleteFolders(folders:$deleting) { problem = $0 })
-        .modifier(FolderNote())
-    }
 }
 
 struct SelectableRow<Content: View>: View {

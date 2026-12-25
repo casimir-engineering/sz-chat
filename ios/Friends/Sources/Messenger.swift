@@ -244,6 +244,7 @@ struct ChatList: View {
     /// The apps whose connection is being checked for longer than a moment. A line that comes and goes would move the chats.
     @State private var slowLinks = Set<String>()
     @State private var manage = false
+    @State private var linking = false
     @State private var deleting = [JSON]()
     @State private var leaving: ChatRow?
     private var chosen: ChatFolder? { core.folderBook?.folder(currentFolder) }
@@ -487,7 +488,7 @@ struct ChatList: View {
             }
             if query.isEmpty && !selecting && !showArchive && home { ConnectionRows() }
             if core.supportsPlugins && !selecting && !showArchive && home {
-                AppDirectoryRows(query:query,manage:$manage)
+                AppDirectoryRows(query:query,manage:$linking)
             }
             ForEach(sorted) { entry in
                 Group {
@@ -683,6 +684,7 @@ struct ChatList: View {
             }
         }
         .navigationDestination(isPresented:$manage) { FolderManager() }
+        .navigationDestination(isPresented:$linking) { LinkedApps() }
         .navigationDestination(item:$assistantChats) { AssistantChat(session:core.assistant,selected:Set($0),writing:$0.isEmpty) }
         .navigationBarTitleDisplayMode(showTabs || inside ? .inline : .large)
         .screen("Chats",title:selecting ? "\(selected.count) selected" : showArchive ? "Archived" : chosen?.name ?? ScreenCover.own("Chats"))
@@ -960,6 +962,11 @@ struct Profile: View {
                 NavigationLink { LinkedDevices() } label: { Label("Devices", systemImage: "iphone.and.arrow.forward").shown() }
                 if core.supportsFolders {
                     NavigationLink { FolderManager() } label: { Label("Chat folders",systemImage:"folder").shown() }
+                }
+                if core.supportsPlugins {
+                    NavigationLink { LinkedApps() } label: { Label("Linked apps",systemImage:"square.grid.2x2").shown() }
+                }
+                if core.supportsFolders {
                     NavigationLink { AssistantChat(session:core.assistant) } label: { Label("Assistant chat",systemImage:"sparkles").shown() }
                 }
                 NavigationLink { AppearancePane() } label: { Label("Appearance", systemImage: "paintpalette.fill").shown() }

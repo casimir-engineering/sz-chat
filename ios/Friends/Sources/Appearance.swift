@@ -40,14 +40,14 @@ struct AppearanceModifier: ViewModifier {
         }
     }
 
-    private var accent: Color {
-        if let sun { return Color(uiColor: UIColor(rgb: sun.accent)) }
-        return Color(uiColor: UIColor { traits in UIColor(rgb: traits.userInterfaceStyle == .dark ? 0x61a8fa : 0x168acd) })
+    static func accent(_ sun: Solar?) -> UIColor {
+        if let sun { return UIColor(rgb: sun.accent) }
+        return UIColor { traits in UIColor(rgb: traits.userInterfaceStyle == .dark ? 0x61a8fa : 0x168acd) }
     }
 
     func body(content: Content) -> some View {
         content
-            .tint(accent)
+            .tint(Color(uiColor: Self.accent(sun)))
             .environment(\.solar, sun)
             .preferredColorScheme(scheme)
             .animation(reduced ? nil : .easeInOut(duration: 0.24), value: sun)

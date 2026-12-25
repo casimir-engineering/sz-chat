@@ -154,6 +154,8 @@ final class Friends: ObservableObject {
     private var device = ""
     private var openingVault: String?
     private var vaultProblem = ""
+    /// What was typed before is here, or can’t be read. Until then something new would replace it.
+    var draftsRead: Bool { vault != nil || !device.isEmpty && vaultProblem == device }
     // Changes made before the saved state of that device could be opened.
     private var unsaved: [String: ChatState] = [:]
     /// This profile's ID to show, copy or scan. Empty while it is being set up, as it may still change.
@@ -340,6 +342,7 @@ final class Friends: ObservableObject {
         folderBook = nil
         foldersFailed = false
         editingFolders = false
+        FolderSteps.shared.pause()
         if !next.isEmpty && supportsFolders { refreshFolders(); assistant.refresh(core:self) }
         vault = nil
         local = unsaved.removeValue(forKey: next) ?? ChatState()
@@ -667,7 +670,7 @@ final class Friends: ObservableObject {
         let header: JSON = ["title":row.text("title"), "route":route,
                             "subtitle":GroupChat.rawID(id) == nil ? route.text("label") : row.text("group_summary")]
         let writable = LinkedChat.outside(id) ? row.flag("can_send") : !row.text("drop_label").isEmpty
-        return ["header":header, "composer":["visible":writable, "enabled":false]]
+        return ["header":header, "composer":["visible":writable, "enabled":writable]]
     }
 
     /// The screen that shows the open chat. iOS can build it again before the first one is gone.
@@ -722,7 +725,8 @@ final class Friends: ObservableObject {
         self.reading = reading
         self.onlyOpen = onlyOpen
         if !reading && chat.isEmpty, let preview = previews[id] { chat = preview }
-        publishFocus()
+        // After the chat itself, so that the chat doesn’t wait for it.
+        defer { publishFocus() }
         let request = selection
         if ready && !held {
             var fields: JSON = ["conversation_id": id]

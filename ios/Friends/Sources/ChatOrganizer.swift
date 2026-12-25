@@ -9,7 +9,7 @@ struct ChatFolder: Identifiable, Equatable {
     /// The folder it is in.
     var parent: String?
     /// Its chats, and those of all folders in it.
-    let all: Set<String>
+    var all: Set<String>
     /// Where the person put it: "chats" or the ID of a linked app. Nil: they never said, or it is in another folder.
     var tab: String?
     /// Muted itself, and until when if that ends.

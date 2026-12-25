@@ -22,30 +22,6 @@ extension FolderBook {
         if let index { action["index"] = index }
         return action
     }
-
-    /// The folder at `from` was dropped before the one at `to`, with all that is in it. Nil when it is where it was.
-    func moved(_ from: Int, _ to: Int) -> JSON? {
-        let folder = folders[from]
-        guard nested else {
-            let index = to > from ? to - 1 : to
-            return index == from ? nil : ["op":"move","folder_id":folder.id,"index":index]
-        }
-        let own = within(folder.id)
-        let above = folders[..<to].filter { !own.contains($0.id) }
-        let below = folders[to...].first { !own.contains($0.id) }
-        // Between the last folder in another one and the next, both levels fit: it stays in the folder it is in, if it can.
-        var levels: [String?] = [nil]
-        if let last = above.last {
-            // Without the moved one, the folder it is in can be empty, and still have room for it.
-            levels = [below, folder].contains { $0?.parent == last.id } ? [last.id] : [last.parent]
-            while let level = levels.last!, level != below?.parent { levels.append(self.folder(level)?.parent) }
-        }
-        let parent = levels.contains(folder.parent) ? folder.parent : levels[0]
-        let index = above.filter { $0.parent == parent }.count
-        return parent == folder.parent && inside(parent).firstIndex(of:folder) == index ? nil
-            // Out of a folder it stays in the tab of that one.
-            : Self.place(folder.id,parent,index,tab:folder.parent == nil ? nil : self.above(folder).first?.tab)
-    }
 }
 
 /// Folders of one place, and chats that go with them.

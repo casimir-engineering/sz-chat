@@ -9,7 +9,9 @@ struct FolderChange: Equatable {
     var made: String?
     /// Undoes what this device keeps itself, instead of folders.
     var local: ((inout ChatState) -> Void)?
-    var undoes: Bool { !back.isEmpty || made != nil || local != nil }
+    /// Undoes it in its own way.
+    var undo: (() -> Void)?
+    var undoes: Bool { !back.isEmpty || made != nil || local != nil || undo != nil }
     static func == (a: FolderChange, b: FolderChange) -> Bool { a.id == b.id }
 
     static func words(_ added: [String], _ removed: [String]) -> String {
@@ -125,15 +127,26 @@ final class ListNotes: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline:.now() + 5) { [weak self] in if self?.change == change { self?.change = nil } }
         }
     }
+    /// What failed while the bar tells of something newer. It stands above it.
+    @Published var failed: FolderChange? {
+        didSet {
+            guard let failed, failed != oldValue else { return }
+            UIAccessibility.post(notification:.announcement,argument:failed.words)
+            DispatchQueue.main.asyncAfter(deadline:.now() + 5) { [weak self] in if self?.failed == failed { self?.failed = nil } }
+        }
+    }
 }
 
 /// For five seconds at the bottom of the list.
 struct FolderNote: ViewModifier {
+    /// Room beside it, where the Assistant’s button is.
+    var side: CGFloat = 72
     @ObservedObject private var notes = ListNotes.shared
     @EnvironmentObject private var core: Friends
 
     private func undo(_ change: FolderChange) {
         notes.change = nil
+        if let undo = change.undo { undo(); return }
         if let local = change.local { core.edit(local); return }
         guard let book = core.folderBook else { return }
         let made = change.made.flatMap { name in book.folders.first { $0.name == name } }
@@ -149,17 +162,21 @@ struct FolderNote: ViewModifier {
 
     func body(content: Content) -> some View {
         content.overlay(alignment:.bottom) {
-            if let change = notes.change {
-                HStack {
-                    Text(verbatim:change.words).lineLimit(change.undoes ? 2 : 4).padding(.vertical,change.undoes ? 0 : 9)
-                    Spacer()
-                    if change.undoes { Button(words:"Undo") { undo(change) }.bold().frame(minHeight:44) }
-                }
-                .font(.subheadline).padding(.horizontal,16).padding(.vertical,3)
-                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).shadow(color:.black.opacity(0.15),radius:6,y:2)
-                .padding(.leading,16).padding(.trailing,72).padding(.bottom,16)
-                .transition(.move(edge:.bottom).combined(with:.opacity))
-            }
-        }.animation(.snappy(duration:0.25),value:notes.change)
+            VStack(spacing:8) {
+                if let failed = notes.failed { bar(failed) }
+                if let change = notes.change { bar(change) }
+            }.padding(.leading,16).padding(.trailing,side).padding(.bottom,16)
+        }.animation(.snappy(duration:0.25),value:notes.change).animation(.snappy(duration:0.25),value:notes.failed)
+    }
+
+    private func bar(_ change: FolderChange) -> some View {
+        HStack {
+            Text(verbatim:change.words).lineLimit(change.undoes ? 2 : 4).padding(.vertical,change.undoes ? 0 : 9)
+            Spacer()
+            if change.undoes { Button(words:"Undo") { undo(change) }.bold().frame(minHeight:44) }
+        }
+        .font(.subheadline).padding(.horizontal,16).padding(.vertical,3)
+        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).shadow(color:.black.opacity(0.15),radius:6,y:2)
+        .transition(.move(edge:.bottom).combined(with:.opacity))
     }
 }

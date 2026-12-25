@@ -4,8 +4,10 @@ extension Friends {
     /// The linked app in whose tab this folder is, with all that is in it. Nil: it is in Chats. Where the person put the
     /// outermost folder counts. If they never did, that is up to its chats: all
     /// of them come from one app that has a tab. Those that aren't here at the moment count too.
-    func tab(of folder: ChatFolder) -> LinkedApp? {
-        let outermost = folderBook?.above(folder).first ?? folder
+    func tab(of folder: ChatFolder) -> LinkedApp? { tab(of:folder,in:folderBook) }
+
+    func tab(of folder: ChatFolder, in book: FolderBook?) -> LinkedApp? {
+        let outermost = book?.above(folder).first ?? folder
         if let tab = outermost.tab { return linkedApps.first { $0.id == tab } }
         return tab(from:outermost.all)
     }
