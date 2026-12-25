@@ -16,8 +16,8 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51707069451 -n helper -D out/helper
-          gh run download 51707069451 -n installer -D out/release
+          gh run download 51708440146 -n helper -D out/helper
+          gh run download 51708440146 -n installer -D out/release
           curl -fsSL -o out/49.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.43/SZChat-windows-x64.exe
           echo "7a5c6d2129adae3bd15d5c964cd551e4e0698336bfa231ab95df05a42fcde1a2  out/49.exe" | sha256sum -c
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0

@@ -112,10 +112,17 @@ def _():
     shot("first-new")
     line = find("newMessages", seconds=10).element_info.rectangle
     say("line New messages at", line.top, "; button:", find("latest").element_info.name)
+    top = lambda: next(w.element_info.rectangle.top for w in parts() if w.element_info.name == "New messages")
+    before = top()
+    for i in range(5):
+        write(f"Line {i + 41} of what you missed")
+    time.sleep(8)
+    say("after five more: button:", find("latest").element_info.name, "; the messages moved by", top() - before)
+    shot("five-more")
     click("latest")
     time.sleep(1.5)
     shot("newest")
-    say("newest shown:", bool(find(text="Line 40 of what you missed")), "; button gone:", not there("latest"))
+    say("newest shown:", bool(find(text="Line 45 of what you missed")), "; button gone:", not there("latest"))
 
 
 @step("photos")
@@ -222,7 +229,8 @@ def _():
     click("assistantForgetKey")
     time.sleep(1)
     shot("forget")
-    [w for w in parts(control_type="Button") if w.element_info.name == "Forget key" and w.is_visible()][-1].click_input()
+    asked = [w for w in parts(control_type="Button") if w.element_info.name == "Forget key" and w.is_visible()]
+    max(asked, key=lambda w: w.element_info.rectangle.top).click_input()
     time.sleep(1)
     say("key after forgetting:", find("assistantKeyState").element_info.name)
     left = subprocess.run(["cmdkey", "/list"], capture_output=True, text=True).stdout
