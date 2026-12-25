@@ -7,8 +7,12 @@
 #include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QSyntaxHighlighter>
+#include <QtGui/QTextBlock>
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QStyleOption>
+#include <limits>
 #include <algorithm>
 
 namespace ChatUi {
@@ -186,6 +190,199 @@ void Elided::paintEvent(QPaintEvent *) {
 	}
 }
 
+// Colors the text as it is typed. The text itself, with its signs, is what gets sent. Letters that are still being
+// composed, as in pinyin, are not part of it yet, so nothing changes under them.
+class Composer::Styles final : public QSyntaxHighlighter {
+public:
+	explicit Styles(Composer *field) : QSyntaxHighlighter(static_cast<QObject*>(field)), _field(field) {
+		// Before the highlighter’s own, which asks for the new styles already.
+		connect(field->document(), &QTextDocument::contentsChange, this, [this](int from) {
+			_stale = true;
+			_edit = std::min(_edit, from);
+		});
+		setDocument(field->document());
+		connect(field->document(), &QTextDocument::contentsChanged, this, [this] {
+			if (!_busy) follow();
+		});
+	}
+
+	// The base class sends a last change when it lets go of the text, and by then this part is gone.
+	~Styles() override {
+		if (!document()) return;
+		disconnect(document(), nullptr, this, nullptr);
+		setDocument(nullptr);
+	}
+
+	void again() {
+		_busy = true;
+		const auto quiet = QSignalBlocker(_field);
+		rehighlight();
+		_shown = spans();
+		_length = int(_text.size());
+		_edit = std::numeric_limits<int>::max();
+		_busy = false;
+	}
+
+protected:
+	void highlightBlock(const QString &text) override {
+		const auto from = currentBlock().position(), to = from + int(text.size());
+		auto looks = QList<QTextCharFormat>(text.size());
+		const auto ink = _field->palette().text().color();
+		auto wash = ink, faint = ink;
+		wash.setAlpha(26);
+		faint.setAlpha(100);
+		const auto each = [&](int a, int b, auto &&change) {
+			for (auto i = std::max(a, from); i < std::min(b, to); ++i) change(looks[i - from]);
+		};
+		for (const auto &one : spans()) {
+			if (one.to <= from) continue;
+			if (one.from >= to) break;
+			auto look = wordsFormat(one.mark);
+			if (one.mark == ChatWords::Mark::Code || one.mark == ChatWords::Mark::Block || one.mark == ChatWords::Mark::Hidden) look.setBackground(wash);
+			each(one.start, one.end, [&](QTextCharFormat &format) { format.merge(look); });
+			for (const auto &[a, b] : { std::pair(one.from, one.start), std::pair(one.end, one.to) }) {
+				each(a, b, [&](QTextCharFormat &format) { format.setForeground(faint); });
+			}
+		}
+		// Qt draws letters that are being composed like the one before them, and those behind a sign would be faint.
+		const auto layout = currentBlock().layout();
+		const auto before = layout->preeditAreaText().isEmpty() ? -1 : layout->preeditAreaPosition() - 1;
+		if (before >= 0 && before < looks.size() && looks.at(before).foreground().color() == faint) looks[before] = {};
+		for (auto i = 0; i < looks.size(); ++i) if (!looks.at(i).isEmpty()) setFormat(i, 1, looks.at(i));
+	}
+
+private:
+	// The line that was written in is done by then. A sign can also change how lines before and after it look.
+	void follow() {
+		const auto &now = spans();
+		const auto moved = int(_text.size()) - _length;
+		// The same places before and after can still be other letters, so only what is clear of the change is the same.
+		const auto edit = std::exchange(_edit, std::numeric_limits<int>::max());
+		auto first = qsizetype(), left = now.size(), were = _shown.size();
+		while (first < std::min(left, were) && now.at(first) == _shown.at(first) && now.at(first).to <= edit) ++first;
+		const auto same = [&](const ChatWords::Span &a, const ChatWords::Span &b) {
+			return a.from >= edit && a.mark == b.mark && a.from == b.from + moved && a.start == b.start + moved && a.end == b.end + moved && a.to == b.to + moved;
+		};
+		while (left > first && were > first && same(now.at(left - 1), _shown.at(were - 1))) --left, --were;
+		auto from = int(_text.size()), to = 0;
+		const auto touch = [&](int a, int b) {
+			from = std::min(from, a);
+			to = std::max(to, b);
+		};
+		for (auto i = first; i < left; ++i) touch(now.at(i).from, now.at(i).to);
+		for (auto i = first; i < were; ++i) {
+			const auto &old = _shown.at(i);
+			touch(std::min(old.from, old.from + moved), std::max(old.to, old.to + moved));
+		}
+		_shown = now;
+		_length = int(_text.size());
+		if (to <= 0) return;
+		_busy = true;
+		const auto quiet = QSignalBlocker(_field);
+		auto all = QTextCursor(document());
+		all.beginEditBlock();
+		for (auto block = document()->findBlock(std::max(from, 0)); block.isValid() && block.position() <= to; block = block.next()) rehighlightBlock(block);
+		all.endEditBlock();
+		_edit = std::numeric_limits<int>::max();
+		_busy = false;
+	}
+
+	const QList<ChatWords::Span> &spans() {
+		if (std::exchange(_stale, false)) {
+			if (auto text = _field->toPlainText(); text != _text) {
+				_text = std::move(text);
+				_spans = ChatWords::spans(_text);
+				// So many would make writing slow.
+				if (_spans.size() > 1000) _spans.clear();
+			}
+		}
+		return _spans;
+	}
+
+	Composer *_field;
+	QString _text;
+	QList<ChatWords::Span> _spans, _shown;
+	int _length = 0;
+	int _edit = std::numeric_limits<int>::max(); // Where the first change was.
+	bool _stale = true;
+	bool _busy = false;
+
+};
+
+namespace {
+
+struct StyleChoice {
+	ChatWords::Mark mark;
+	QString name;
+	QKeySequence keys;
+	const char *object;
+};
+
+QList<StyleChoice> styleChoices() {
+	return {
+		{ ChatWords::Mark::Bold, QObject::tr("Bold"), QKeySequence(Qt::CTRL | Qt::Key_B), "boldAction" },
+		{ ChatWords::Mark::Italic, QObject::tr("Italic"), QKeySequence(Qt::CTRL | Qt::Key_I), "italicAction" },
+		{ ChatWords::Mark::Strike, QObject::tr("Strikethrough"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_X), "strikeAction" },
+		{ ChatWords::Mark::Code, QObject::tr("Code"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M), "codeAction" },
+	};
+}
+
+}
+
+void Composer::useStyles(bool on) {
+	if (on == (_styles != nullptr)) return;
+	const auto quiet = QSignalBlocker(this);
+	if (on) {
+		_styles = new Styles(this);
+		_styles->again();
+	} else {
+		delete std::exchange(_styles, nullptr);
+	}
+}
+
+void Composer::toggle(ChatWords::Mark mark) {
+	auto cursor = textCursor();
+	const auto before = toPlainText();
+	const auto after = ChatWords::toggled(before, cursor.selectionStart(), cursor.selectionEnd(), mark);
+	if (!after) return;
+	// Only what is different is replaced, in one step to undo.
+	auto from = 0, back = 0;
+	const auto least = int(std::min(before.size(), after->text.size()));
+	while (from < least && before.at(from) == after->text.at(from)) ++from;
+	while (back < least - from && before.at(before.size() - 1 - back) == after->text.at(after->text.size() - 1 - back)) ++back;
+	cursor.setPosition(from);
+	cursor.setPosition(int(before.size()) - back, QTextCursor::KeepAnchor);
+	cursor.insertText(after->text.mid(from, after->text.size() - back - from));
+	cursor.setPosition(after->from);
+	cursor.setPosition(after->to, QTextCursor::KeepAnchor);
+	setTextCursor(cursor);
+}
+
+void Composer::contextMenuEvent(QContextMenuEvent *event) {
+	const auto menu = createStandardContextMenu(event->pos());
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	if (const auto cursor = textCursor(); _styles && cursor.hasSelection() && !isReadOnly()) {
+		menu->addSeparator();
+		const auto format = menu->addMenu(tr("Format"));
+		format->setObjectName(u"formatMenu"_q);
+		for (const auto &one : styleChoices()) {
+			const auto after = ChatWords::toggled(toPlainText(), cursor.selectionStart(), cursor.selectionEnd(), one.mark);
+			const auto action = format->addAction(one.name, this, [=, this] { toggle(one.mark); });
+			action->setObjectName(QString::fromLatin1(one.object));
+			action->setShortcut(one.keys);
+			action->setCheckable(true);
+			action->setChecked(after && !after->on);
+			action->setEnabled(after.has_value());
+		}
+	}
+	menu->popup(event->globalPos());
+}
+
+void Composer::changeEvent(QEvent *event) {
+	QPlainTextEdit::changeEvent(event);
+	if (_styles && (event->type() == QEvent::PaletteChange || event->type() == QEvent::FontChange)) _styles->again();
+}
+
 Composer::Composer() {
 	setObjectName(u"composer"_q);
 	setAccessibleName(tr("Message"));
@@ -208,6 +405,10 @@ void Composer::keyPressEvent(QKeyEvent *event) {
 		return;
 	}
 	if (event->matches(QKeySequence::Copy) && !textCursor().hasSelection() && copyPicked()) return;
+	if (_styles && textCursor().hasSelection()) {
+		const auto keys = QKeySequence(event->keyCombination());
+		for (const auto &one : styleChoices()) if (keys == one.keys) return toggle(one.mark);
+	}
 	QPlainTextEdit::keyPressEvent(event);
 }
 

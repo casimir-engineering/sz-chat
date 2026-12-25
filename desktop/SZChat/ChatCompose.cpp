@@ -258,6 +258,8 @@ void ChatWindow::State::refreshExtras() {
 
 void ChatWindow::State::refreshComposer() {
 	if (!draftAccount.isEmpty()) draftTimer.start();
+	// A linked app sends the signs as they are, unless it says otherwise.
+	composer->useStyles(!linkedChat() || channelChat() || can("format"));
 	const auto entry = obj(conversation, "composer");
 	const auto allowed = online && !draftKey.isEmpty() && (grouped
 		? flag(conversation, "can_send") && str(conversation, "state") == u"active"

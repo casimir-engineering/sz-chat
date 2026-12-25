@@ -37,6 +37,7 @@ if(NOT SZCHAT_LOCAL_ONLY)
         "${CMAKE_CURRENT_SOURCE_DIR}/MacMesh.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdate.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdateFeed.swift"
+        "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdatePieces.swift"
         "${CMAKE_CURRENT_SOURCE_DIR}/MacUpdateInstall.swift")
     target_sources(SZChatWidgets PRIVATE MacUpdate.mm MacMesh.mm)
     set_source_files_properties(MacUpdate.mm MacMesh.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

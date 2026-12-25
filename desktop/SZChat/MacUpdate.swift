@@ -119,8 +119,10 @@ public final class MacUpdate: NSObject {
                     changed?("invalid", current, "")
                 } else if case UpdateFailure.incompatible = error {
                     changed?("incompatible", current, "")
+                } else if case UpdateFailure.installation = error {
+                    changed?("unprepared", current, "")
                 } else {
-                    changed?(downloaded ? "unprepared" : "failed", current, "")
+                    changed?(downloaded || error is CocoaError ? "unprepared" : "failed", current, "")
                 }
             }
         }

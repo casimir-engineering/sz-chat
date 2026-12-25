@@ -79,6 +79,13 @@ jobs:
             $app = Get-ChildItem desktop/out/win -Filter 'SZ Chat.exe' | Select-Object -First 1
             desktop/SZChat/windows/package.ps1 $app.DirectoryName $build 0.5.0 "$PWD/out/trial/$build"
           }
+          # And one with an old number that looks where the released one does: it has to become the public version by itself.
+          cmake -S desktop -B desktop/out/win -DSZCHAT_TEST_BUILD=60 "-DSZCHAT_TEST_UPDATES="
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build desktop/out/win --target SZChat
+          if ($LASTEXITCODE) { exit 1 }
+          $app = Get-ChildItem desktop/out/win -Filter 'SZ Chat.exe' | Select-Object -First 1
+          desktop/SZChat/windows/package.ps1 $app.DirectoryName 60 0.5.0 "$PWD/out/trial/public"
           python desktop/SZChat/windows/trial.py sign out/trial ($first + 1)
           Remove-Item out/trial/private.pem
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
