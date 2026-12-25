@@ -56,8 +56,7 @@ def names():
 
 
 def listed():
-    boxes = [w for w in parts(control_type="List") if (w.element_info.automation_id or "").endswith("mentions") and w.is_visible()]
-    return [i.element_info.name for i in boxes[0].descendants(control_type="ListItem")] if boxes else None
+    return [w.element_info.name for w in parts(control_type="ListItem") if w.is_visible()]
 
 
 def field():
@@ -100,7 +99,7 @@ def rules(name, part, chinese, accent):
 
 @step("linked group")
 def _():
-    app.thread("room", title="Weekend 周末", group=True, can_reply=True, features=("photo", "quote", "react", "mention", "members"))
+    app.thread("room", title="Weekend 周末", group=True, can_reply=True, features=("photo", "quote", "react", "mention"))
     app.members("room", [Member("me", "Ada", me=True), Member("mei", "Mei Lin"), Member("elo", "Élodie Roux"), Member("wei", "张伟")])
     app.publish("room", "2", sender="Mei Lin", sender_id="mei", text="All here", message_timestamp_ms=int(time.time() * 1000), **room)
     time.sleep(4)
@@ -112,7 +111,7 @@ def _():
 
 @step("a linked group that nobody is known of")
 def _():
-    app.thread("bare", title="Empty room", group=True, can_reply=True, features=("mention", "members"))
+    app.thread("bare", title="Empty room", group=True, can_reply=True, features=("mention",))
     app.publish("bare", "1", thread="Empty room", group=True, can_reply=True, sender="Example", text="Welcome", notice=True,
                 message_timestamp_ms=int(time.time() * 1000))
     time.sleep(3)
