@@ -74,7 +74,7 @@ def _():
 @step("edit and delete")
 def _():
     click(text="Lunch at noon", button="right")
-    keyboard.send_keys("{UP}{ENTER}")
+    click(text="Edit", kind="MenuItem")
     time.sleep(1)
     keyboard.send_keys("^a")
     screen.typed("Lunch at one")
@@ -83,7 +83,7 @@ def _():
     time.sleep(1)
     shot("edited")
     click(text="Lunch at one", button="right")
-    keyboard.send_keys("{UP}{UP}{ENTER}")
+    click(text="Delete for everyone", kind="MenuItem")
     time.sleep(1)
     shot("delete")
     [w for w in screen.window().descendants(control_type="Button") if w.element_info.name.startswith("Delete")][-1].click_input()

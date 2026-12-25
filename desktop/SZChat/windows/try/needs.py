@@ -111,6 +111,36 @@ except Exception as error:
 need("s2", done=True)
 say("done; card gone after", wait(lambda: not card(), 30), "s; notifications left:", screen.notices())
 shot("done")
+
+
+# Whether the link to the person's computer works: the line above the chats and the dot on the tab.
+LINES = ("Connected", "Reconnecting", "No new messages")
+
+
+def line():
+    return [w.element_info.name for w in parts() if w.is_visible() and (w.element_info.name or "").startswith(LINES)]
+
+
+def tab():
+    return [w.element_info.name for w in parts(control_type="TabItem")]
+
+
+def link(name, word, seconds):
+    say(name, wait(lambda: any(n.startswith(word) for n in line()), seconds), "s:", line(), tab())
+    shot(name.replace(" ", "-"))
+
+
+screen.press(text="Example Chat", kind="TabItem")
+link("link ok", "Connected", 60)
+running.close()
+subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Process szchat-helper | Where-Object Path -eq $env:ONLY | Stop-Process -Force"],
+               env=dict(os.environ, ONLY=str(helper)))
+link("computer gone", "Reconnecting", 90)
+link("two minutes later", "No new messages", 180)
+running = hub.Hub(folder, store, helper)
+running.thread.start()
+link("computer back", "Connected", 120)
+say("notifications:", screen.notices())
 say("all steps done")
 running.close()
 os._exit(0)

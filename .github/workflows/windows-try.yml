@@ -40,8 +40,8 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          Invoke-WebRequest https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.49/SZChat-windows-x64.exe -OutFile out/published.exe
-          if ((Get-FileHash out/published.exe).Hash -ne '7139ce9ac5dc10f302aed95250a242aad67159c1f5494a05737486c7d1a8f0dc') { Write-Error 'Not the published 50' }
+          Invoke-WebRequest https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.54/SZChat-windows-x64.exe -OutFile out/published.exe
+          if ((Get-FileHash out/published.exe).Hash -ne '9e6573cc6d91880da01683cca3bea1bbcfa089bf8e76fe624cc24220939a370c') { Write-Error 'Not the published 51' }
           python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
           python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
           python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
