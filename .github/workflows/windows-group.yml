@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 180317
+# Try 181538
 jobs:
   new63:
     runs-on: windows-2022
@@ -17,8 +17,8 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51766271570 -n installer -D out/release
-          gh run download 51766271570 -n helper -D out/helper
+          gh run download 51767359337 -n installer -D out/release
+          gh run download 51767359337 -n helper -D out/helper
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |

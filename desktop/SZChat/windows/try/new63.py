@@ -63,8 +63,14 @@ def menu_of(name):
 
 def missed(turn):
     call = bo.ask("call_start", conversation_id=chat)["call_id"]
-    until_ = time.monotonic() + 20
-    while time.monotonic() < until_ and not (screen.windows() and [b for b in parts(control_type="Button") if b.element_info.name == "Answer"]):
+    until_, heard_ = time.monotonic() + 20, []
+    while not screen.windows() and time.monotonic() < until_ and not heard_:
+        heard_ = [n.strip() for n in screen.notices() if "all" in n and "Missed" not in n]
+    if heard_:
+        say(turn, "rings in a notification:", heard_)
+        shot("ringing-closed")
+        until_ = time.monotonic() + 3
+    while time.monotonic() < until_ and not heard_ and not (screen.windows() and [b for b in parts(control_type="Button") if b.element_info.name == "Answer"]):
         time.sleep(0.2)
     say(turn, "rings:", time.monotonic() < until_)
     time.sleep(1)
@@ -76,6 +82,24 @@ def missed(turn):
             kept = now
             say(turn, "notification:", kept)
         time.sleep(0.3)
+
+
+@step("update button")
+def _():
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
+    click("menu")
+    time.sleep(1)
+    button_ = lambda: [w for w in parts(control_type="Button") if w.is_visible() and any(k in (w.element_info.name or "") for k in ("update", "Up to date", "Checking", "Downloading"))]
+    say("update button:", [w.element_info.name for w in button_()])
+    if button_():
+        button_()[0].click_input()
+        for _ in range(12):
+            time.sleep(1)
+            say("then:", [w.element_info.name for w in button_()], [n for n in names() if "verification" in n or "Couldn’t" in n])
+            if not any("Checking" in w.element_info.name for w in button_()):
+                break
+    shot("update")
 
 
 @step("missed calls")
@@ -110,12 +134,8 @@ def _():
     time.sleep(1)
     shot("picture-dialog")
     say("dialog:", [n for n in names() if n][-40:])
-    there("generatedPictures") and click("generatedPictures")
-    for name in ("Find or generate", "Find", "Generate", "From a description"):
-        tab = [w for w in parts(control_type="TabItem") + parts(control_type="Button") if w.is_visible() and w.element_info.name == name]
-        if tab and not there("findPicture"):
-            tab[0].click_input()
-            time.sleep(1)
+    click(text="Find or generate a picture")
+    time.sleep(1)
     shot("find-page")
     click("findPicture")
     time.sleep(1)
@@ -143,6 +163,9 @@ def _():
     click("menu")
     click("translationSettings")
     time.sleep(1)
+    if not there("translateTo"):
+        click("translateMessages")
+        time.sleep(0.6)
     shot("translation")
     combo = find("translateTo")
     box = combo.element_info.rectangle
