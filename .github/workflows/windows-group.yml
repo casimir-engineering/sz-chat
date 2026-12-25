@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 155950
+# Try 162157
 jobs:
-  ringlog:
+  start:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -18,7 +18,7 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51746063842 -n installer -D out/release
+          gh run download 51753349065 -n installer -D out/release
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
       # For this try alone: a library that keeps a log, with exact times. The released one keeps none.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -41,7 +41,7 @@ jobs:
       - shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop/out/win | Out-Null
-          desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF 60 0.5.0
+          desktop/SZChat/helper/build.ps1 "$PWD/desktop/out/win" OFF 61 0.5.0
       - name: A sound cable instead of loudspeaker and microphone
         uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
       - name: Let programs use the microphone
@@ -55,7 +55,7 @@ jobs:
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/ringlog.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe desktop/out/win/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/start65.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe desktop/out/win/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-ringlog, path: shots, retention-days: 3 }
+        with: { name: shots-start, path: shots, retention-days: 3 }
