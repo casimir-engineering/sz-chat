@@ -243,7 +243,10 @@ void ChatWindow::State::addFeedbackButton(QDialog *popup) {
 	row->insertWidget(0, button);
 	button->setVisible(wanted);
 	popup->layout()->activate();
-	if (fixed && box) popup->setFixedHeight(box->totalHeightForWidth(popup->width()));
+	if (!fixed || !box) return;
+	// Without a text that wraps there is no such height. As high as nothing, it would never show and still be in the way.
+	const auto high = box->totalHeightForWidth(popup->width());
+	popup->setFixedHeight(high > 0 ? high : popup->height() + button->height() + box->spacing());
 }
 
 void ChatWindow::State::setupFeedback() {
