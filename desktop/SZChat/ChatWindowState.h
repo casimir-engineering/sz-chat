@@ -850,6 +850,7 @@ private:
 		ChatUi::PictureButton *change = nullptr;
 		QLabel *heading = nullptr;
 		QPushButton *rename = nullptr;
+		QList<QPushButton*> row;
 		QWidget *naming = nullptr;
 		std::function<void()> code; // While it is open.
 	} own;

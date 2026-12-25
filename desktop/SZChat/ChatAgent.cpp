@@ -521,10 +521,13 @@ ChatAgent::Task<> ChatWindow::State::Agent::mayGoOut(Run run, QString tool, QVar
 			co_return;
 		}
 	} else {
-		auto bare = plain(wanted.mid(8));
-		if (bare.endsWith(u'/')) bare.chop(1);
-		if (known.contains(wanted) || own.split(QRegularExpression(u"[\\s\"“”„«»<>()，。、]+"_q)).contains(bare)
-			|| own.contains(u"://"_q + bare)) co_return;
+		// The whole address, as the person wrote it: the beginning of one is another address.
+		static const auto around = QRegularExpression(u"[\\s\"“”„«»<>()\\x{2E80}-\\x{FFFF}]+"_q);
+		static const auto end = QRegularExpression(u"[.,;:!?'’…]+$"_q);
+		const auto pieces = words.split(around, Qt::SkipEmptyParts);
+		if (known.contains(wanted) || std::ranges::any_of(pieces, [&](QString piece) {
+			return Web::address(piece) == wanted || Web::address(piece.remove(end)) == wanted;
+		})) co_return;
 	}
 	const auto question = std::make_shared<Pause>();
 	question->title = pictured ? (search ? tr("Search the web for a picture of this?") : tr("Get the picture from here?"))
@@ -601,7 +604,11 @@ ChatAgent::Task<> ChatWindow::State::Agent::askToRead(Run run, QString chat) {
 	const auto question = std::make_shared<Pause>();
 	question->kind = Pause::Kind::Reading;
 	question->one = !chat.isEmpty();
-	question->all = !(isLinked && leaves);
+	// “All chats” wouldn’t include a blocked person, and an access to all has no place to
+	// keep a single one. So it holds only this time.
+	const auto closed = blocked(chat);
+	question->all = !(isLinked && leaves) && !closed;
+	question->keeps = !closed;
 	question->title = chat.isEmpty() ? tr("May I read your chats?") : tr("May I read the chat “%1”?").arg(title(chat));
 	if (question->all && hasLinked()) {
 		const auto some = leaves ? singles().size() : 0;
@@ -614,7 +621,7 @@ ChatAgent::Task<> ChatWindow::State::Agent::askToRead(Run run, QString chat) {
 		declined = true;
 		throw Refusal{ u"The person doesn’t want you to read this. Go on without it, or say what is missing."_q };
 	}
-	co_await allow(run, reply.choice == Pause::kAlways ? QString() : chat, reply.lasting, !leaves);
+	co_await allow(run, reply.choice == Pause::kAlways ? QString() : chat, reply.lasting && !closed, !leaves);
 	refresh();
 	if (!reads(chat)) throw Refusal{ u"The access couldn’t be saved."_q };
 }

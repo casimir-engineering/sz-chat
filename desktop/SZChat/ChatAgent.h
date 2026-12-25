@@ -141,6 +141,7 @@ struct Pause {
 	QImage picture;
 	bool one = false; // It is about one chat, and
 	bool all = true; // all of them can be the answer as well.
+	bool keeps = true; // A yes can hold for later messages too.
 	QStringList choices;
 	Reply so; // What was chosen and written so far.
 	std::function<void(Reply)> answer;
@@ -264,6 +265,7 @@ private:
 
 	// Access.
 	void refresh();
+	[[nodiscard]] bool blocked(const QString &chat) const;
 	[[nodiscard]] bool covers(const ChatAgent::Access &access, const QString &chat) const;
 	[[nodiscard]] bool meant(const QString &chat) const;
 	[[nodiscard]] bool everything() const;

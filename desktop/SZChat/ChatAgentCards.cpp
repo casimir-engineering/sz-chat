@@ -38,12 +38,12 @@ QWidget *tree(const QList<PlanRow> &rows) {
 		lines->setSpacing(0);
 		const auto top = new QHBoxLayout();
 		top->setSpacing(st::gap);
-		const auto name = ChatHide::personal(label(row.name, u"name"_q, true));
+		const auto name = ChatHide::personal(label(legible(row.name), u"name"_q, true));
 		if (row.name.isEmpty()) name->hide();
 		top->addWidget(name, 1);
 		if (row.made) top->addWidget(label(QObject::tr("New"), u"section"_q), 0, Qt::AlignTop);
 		lines->addLayout(top);
-		if (!row.chats.isEmpty()) lines->addWidget(ChatHide::personal(label(row.chats.join(u", "_q), u"meta"_q, true)));
+		if (!row.chats.isEmpty()) lines->addWidget(ChatHide::personal(label(legible(row.chats.join(u", "_q)), u"meta"_q, true)));
 		box->addWidget(one);
 	}
 	return inside;
@@ -88,7 +88,7 @@ void ChatWindow::State::Agent::showPause() {
 		done({ choice, text, question->so.lasting });
 	};
 	const auto asking = question->kind == Pause::Kind::Asking;
-	const auto title = ChatHide::personal(label(question->title, asking ? QString() : u"name"_q, true));
+	const auto title = ChatHide::personal(label(legible(question->title), asking ? QString() : u"name"_q, true));
 	title->setObjectName(u"assistantQuestion"_q);
 	box->addWidget(title);
 	if (!question->picture.isNull()) {
@@ -126,7 +126,7 @@ void ChatWindow::State::Agent::showPause() {
 		break;
 	}
 	case Pause::Kind::Reading: {
-		box->addWidget(howLong(tr("Only this time"), question->so.lasting, [question](bool on) { question->so.lasting = on; }));
+		if (question->keeps) box->addWidget(howLong(tr("Only this time"), question->so.lasting, [question](bool on) { question->so.lasting = on; }));
 		bottom->addStretch();
 		choice(u"assistantNo"_q, tr("No"), Pause::kNo);
 		if (question->all) choice(u"assistantAll"_q, tr("All chats"), Pause::kAlways, !question->one);
@@ -221,7 +221,7 @@ void ChatWindow::State::Agent::showLine(const std::shared_ptr<Line> &line) {
 	}
 	const auto words = new QVBoxLayout();
 	words->setSpacing(st::line * 2);
-	const auto text = ChatHide::personal(label(line->text, {}, true));
+	const auto text = ChatHide::personal(label(legible(line->text), {}, true));
 	text->setObjectName(u"assistantDone"_q);
 	words->addWidget(text);
 	const auto state = line->state;

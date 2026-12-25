@@ -107,7 +107,8 @@ QWidget *PictureDialog::buildAnimals() {
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
 	box->addWidget(label(QObject::tr("Choose an animal"), u"title"_q));
-	const auto failed = label({}, {}, true);
+	const auto failed = label(QObject::tr("Couldn’t change the picture. Try again."), {}, true);
+	failed->setObjectName(u"animalFailed"_q);
 	failed->hide();
 	_failed.append(failed);
 	box->addWidget(failed);
@@ -190,12 +191,14 @@ void ChatWindow::State::buildOwnRow(QVBoxLayout *box) {
 		const auto result = control(key, text, std::move(run), main);
 		setIcon(result, icon, palette);
 		row->addWidget(result, 1);
+		result->setEnabled(false); // Until the profile is there.
+		own.row.append(result);
 		return result;
 	};
 	// This icon has no room around it, unlike the others.
 	add(u"changeOwnPicture"_q, tr("Change picture"), u"picture-camera"_q, [this] { changeOwnPicture(); })->setIconSize({ 16, 16 });
 	add(u"showOwnCode"_q, tr("Show QR code"), u"scan"_q, [this] { showOwnCode(); }, true);
-	own.rename = add(u"editName"_q, tr("Set name"), u"new"_q, [this] {
+	own.rename = add(u"editName"_q, tr("Edit name"), u"new"_q, [this] {
 		own.naming->setVisible(own.naming->isHidden());
 		if (own.naming->isHidden()) return;
 		name->setText(str(obj(profileData, "name"), "value"));
@@ -207,10 +210,11 @@ void ChatWindow::State::buildOwnRow(QVBoxLayout *box) {
 
 void ChatWindow::State::refreshOwn() {
 	const auto called = str(obj(profileData, "name"), "value");
-	own.heading->setText(called);
+	own.heading->setText(legible(called));
 	own.heading->setVisible(!called.isEmpty());
 	own.rename->setText(called.isEmpty() ? tr("Set name") : tr("Edit name"));
 	own.rename->setAccessibleName(own.rename->text());
+	for (const auto one : own.row) one->setEnabled(true);
 	own.change->setChange(true, palette, !ownPhoto.isEmpty());
 	own.change->setAccessibleName(ownPhoto.isEmpty() ? tr("Change picture") : tr("Show picture"));
 	if (own.code) own.code();
@@ -268,7 +272,7 @@ void ChatWindow::State::showOwnCode() {
 	own.code = [=, this, guard = QPointer<QDialog>(popup)] {
 		if (!guard) return;
 		const auto called = str(obj(profileData, "name"), "value");
-		title->setText(called.isEmpty() ? tr("My QR code") : called);
+		title->setText(called.isEmpty() ? tr("My QR code") : legible(called));
 		popup->setWindowTitle(tr("My QR code"));
 		const auto id = obj(profileData, "id");
 		const auto state = str(id, "state");

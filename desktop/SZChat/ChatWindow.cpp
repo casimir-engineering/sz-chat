@@ -462,7 +462,8 @@ void ChatWindow::State::offer(const QString &message, const QString &action, std
 	const auto beside = !action.isEmpty();
 	notice->setWordWrap(!beside);
 	static_cast<QHBoxLayout*>(notice->parentWidget()->layout())->setStretchFactor(notice, beside ? 0 : 1);
-	notice->setText(beside ? notice->fontMetrics().elidedText(message, Qt::ElideMiddle, st::messageLimit) : message);
+	const auto shown = legible(message);
+	notice->setText(beside ? notice->fontMetrics().elidedText(shown, Qt::ElideMiddle, st::messageLimit) : shown);
 	noticeAction->setText(action);
 	noticeAction->setAccessibleName(action);
 	noticeAction->setVisible(!action.isEmpty());
@@ -480,8 +481,8 @@ bool ChatWindow::State::confirm(QString title, QString body, QString action, con
 	auto box = QMessageBox(w);
 	box.setOption(QMessageBox::Option::DontUseNativeDialog); // It couldn’t have the feedback button.
 	box.setTextFormat(Qt::PlainText);
-	box.setText(title);
-	box.setInformativeText(body);
+	box.setText(legible(title));
+	box.setInformativeText(legible(body));
 	const auto ok = box.addButton(action, QMessageBox::AcceptRole);
 	const auto third = other.isEmpty() ? nullptr : box.addButton(other, QMessageBox::ActionRole);
 	box.setDefaultButton(no.isEmpty() ? box.addButton(QMessageBox::Cancel) : box.addButton(no, QMessageBox::RejectRole));
@@ -495,8 +496,8 @@ bool ChatWindow::State::confirm(QString title, QString body, QString action, con
 	auto box = QMessageBox(w);
 	box.setOption(QMessageBox::Option::DontUseNativeDialog);
 	box.setTextFormat(Qt::PlainText);
-	box.setText(title);
-	box.setInformativeText(body);
+	box.setText(legible(title));
+	box.setInformativeText(legible(body));
 	const auto choice = option.isEmpty() ? nullptr : new QCheckBox(option);
 	if (choice) box.setCheckBox(choice);
 	const auto ok = box.addButton(action, QMessageBox::AcceptRole);
@@ -591,6 +592,11 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	name->clear();
 	friendsId->clear();
 	identity->clear();
+	for (const auto one : own.row) one->setEnabled(false);
+	own.heading->clear();
+	own.heading->hide();
+	ownPhoto.clear();
+	own.change->setChange(false, palette);
 	idNote->clear();
 	search->clear();
 	closeConversation();

@@ -37,6 +37,9 @@ bool missing(char32_t sign) {
 #ifdef Q_OS_WIN
 	// Windows does find something for these, but in a font that means something else by them.
 	if (kind == QChar::Other_PrivateUse) return true;
+#else
+	// Some font has something for most of these, but it means nothing here. After them comes the Apple sign.
+	if (sign >= 0xE000 && sign < 0xF8FF) return true;
 #endif
 	return (kind == QChar::Other_PrivateUse || kind == QChar::Other_NotAssigned || kind == QChar::Symbol_Other || kind == QChar::Symbol_Modifier)
 		&& !drawn(QString::fromUcs4(&sign, 1));
@@ -45,16 +48,20 @@ bool missing(char32_t sign) {
 QString without(const QString &text) {
 	auto kept = QString();
 	auto gone = false;
+	auto dropped = false;
 	auto signs = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, text);
 	auto from = qsizetype(0);
 	for (auto to = signs.toNextBoundary(); to >= 0; from = to, to = signs.toNextBoundary()) {
 		const auto sign = text.mid(from, to - from);
 		const auto parts = std::any_of(sign.begin(), sign.end(), doubtful) ? sign.toUcs4() : QList<uint>();
 		if (std::none_of(parts.begin(), parts.end(), missing)) {
+			// One space where a sign stood between two.
+			if (dropped && sign == u" " && (kept.isEmpty() || kept.back().isSpace())) continue;
+			dropped = false;
 			kept += sign;
 			continue;
 		}
-		gone = true;
+		gone = dropped = true;
 		// Joined of several: without its first part the rest, such as a skin tone, means nothing.
 		if (missing(parts.first())) continue;
 		for (const auto part : parts) {

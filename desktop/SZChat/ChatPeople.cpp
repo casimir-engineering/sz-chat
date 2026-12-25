@@ -145,6 +145,8 @@ void ChatWindow::State::profile() {
 		name->setText(str(footer, "name"));
 		identity->setText(str(footer, "id_label"));
 		profileAvatar->setPerson(obj(footer, "avatar"), name->text());
+		own.heading->setText(legible(name->text()));
+		own.heading->setVisible(!name->text().isEmpty());
 		pages->setCurrentWidget(profilePage);
 		profileToken = host->subscribe(u"profile"_q);
 		reveal(profilePage);

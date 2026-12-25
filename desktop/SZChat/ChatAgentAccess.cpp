@@ -236,20 +236,22 @@ ChatAgent::Detached ChatWindow::State::Agent::loadList(Run run, std::function<vo
 
 QSet<QString> ChatWindow::State::Agent::scope(const Access &access) const {
 	auto result = QSet<QString>();
-	for (const auto &ref : order) {
-		if (access.all || access.chats.contains(ref)) result.insert(ref);
-	}
-	if (access.all || access.folders.isEmpty()) return result;
-	for (const auto &folder : folders().items) {
-		if (!access.folders.contains(folder.id)) continue;
-		for (const auto &ref : folder.chats) if (chats.contains(ref)) result.insert(ref);
-	}
+	for (const auto &ref : order) if (!blocked(ref) && inside(access, ref)) result.insert(ref);
 	return result;
+}
+
+// The person doesn’t see blocked people where they choose the chats. So neither “All chats” nor a lasting access includes
+// them: only a yes to the question about this one chat does, for that message.
+bool ChatWindow::State::Agent::blocked(const QString &chat) const {
+	const auto one = chats.constFind(chat);
+	return one != chats.cend() && one->blocked;
 }
 
 bool ChatWindow::State::Agent::inside(const Access &access, const QString &chat) const {
 	if (!chats.contains(chat)) return false;
-	if (access.all || access.chats.contains(chat)) return true;
+	if (access.chats.contains(chat)) return true;
+	if (blocked(chat)) return false;
+	if (access.all) return true;
 	if (access.folders.isEmpty()) return false;
 	(void)folders();
 	return access.folders.intersects(homes.value(chat));
@@ -298,7 +300,7 @@ bool ChatWindow::State::Agent::reads(const QString &chat) const {
 
 // Also after this message, and again once reading is turned on.
 bool ChatWindow::State::Agent::always(const QString &chat) const {
-	return rights().reads() && meant(chat) && covers(whole(), chat);
+	return rights().reads() && !blocked(chat) && meant(chat) && covers(whole(), chat);
 }
 
 // An access from before covered names, perhaps with the newest message.
@@ -306,7 +308,7 @@ bool ChatWindow::State::Agent::named(const QString &chat) const {
 	if (!rights().can(u"read"_q)) return false;
 	if (reads(chat)) return true;
 	const auto lasting = grant();
-	return lasting.titles && meant(chat) && inside(lasting, chat);
+	return lasting.titles && !blocked(chat) && meant(chat) && inside(lasting, chat);
 }
 
 bool ChatWindow::State::Agent::apart() const {
@@ -344,7 +346,7 @@ QStringList ChatWindow::State::Agent::needs(const QString &tool, const QVariantM
 		const auto asked = refsOf(given, u"chats"_q);
 		auto closed = QStringList();
 		for (const auto &chat : asked) {
-			if (!reads(chat) && (asked.size() == 1 || !ofLinkedApp(chat) || rights().linked() != Linked::No)) closed.append(chat);
+			if (!reads(chat) && (asked.size() == 1 || (!blocked(chat) && (!ofLinkedApp(chat) || rights().linked() != Linked::No)))) closed.append(chat);
 		}
 		return closed.size() > 1 ? QStringList{ QString() } : closed;
 	}
@@ -434,6 +436,7 @@ QStringList ChatWindow::State::Agent::opened(const Folder &folder, const QString
 	const auto whole = rights().reads();
 	if (lasting.all || !(whole ? lasting.excerpts : lasting.titles) || !lasting.folders.contains(folder.id)) return result;
 	for (const auto &chat : add) {
+		if (blocked(chat)) continue; // A folder doesn’t open those.
 		if (!(whole ? always(chat) : inside(lasting, chat) && meant(chat)) && (!ofLinkedApp(chat) || rights().linked() == Linked::Yes)) result.append(chat);
 	}
 	return result;

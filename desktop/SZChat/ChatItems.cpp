@@ -372,7 +372,8 @@ protected:
 			drawRoutes(p, _row.routes, right, st::rowDetail + st::margin / 2, muted, _c.dark);
 			right -= st::gap;
 		}
-		if (!_row.found.isEmpty()) {
+		// A sign that is left out would move the words away from their places.
+		if (!_row.found.isEmpty() && legible(_row.detail) == _row.detail) {
 			// The color they have in an open chat.
 			const auto metrics = QFontMetrics(ChatUi::font(st::text));
 			const auto limit = qMax(0, right - left);
