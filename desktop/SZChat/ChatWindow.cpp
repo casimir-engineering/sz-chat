@@ -247,7 +247,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 		saveKept();
 		refreshList();
 		list->verticalScrollBar()->setValue(0);
-		notify(kept.unreadFirst ? tr("Unread chats first") : tr("Newest chats first"));
+		notify(kept.unreadFirst ? tr("Unread first") : tr("Newest first"));
 	});
 	top->addWidget(sortButton);
 	addButton = iconButton(u"addFriends"_q, tr("Add friends"), u"addFriends"_q);
@@ -573,6 +573,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	}
 	folderState = {};
 	foldersKnown = false;
+	foldersSeen = -1;
 	folderRevision = 0;
 	currentFolder.clear();
 	if (appTabs) updateTabs();
@@ -605,6 +606,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	channel.watched = false;
 	plugin.extended = plugin.enabled && capabilities.contains(u"chat.plugins2"_q);
 	supportsFolders = capabilities.contains(u"chat.folders"_q);
+	tabFolders = capabilities.contains(u"chat.folders.tabs"_q);
 	nestedFolders = capabilities.contains(u"chat.folders.nested"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
@@ -719,6 +721,9 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		// The person left the channel, here or on another device.
 		if (described && !listed(info.ref)) closeInfo();
 		if (shown && !listed(id)) closeConversation();
+		// Another device can have changed them.
+		const auto folders = data.value(u"folders_revision"_q).toInteger(-1);
+		if (std::exchange(foldersSeen, folders) != folders && foldersKnown) loadFolders();
 		const auto revision = data.value(u"plugins_revision"_q).toInteger(-1);
 		// A Mac removed from the profile may only read the chats it has.
 		if (plugin.enabled && obj(data, "removed").isEmpty() && !plugin.refresh.isActive()

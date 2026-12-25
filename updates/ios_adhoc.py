@@ -158,14 +158,19 @@ def signed_bundle(bundle, work):
     return issued, ent, leaf, int(x509.load_der_x509_certificate(leaf).not_valid_after_utc.timestamp())
 
 
-def verify_profiles(app, extension, work):
+# The app's extensions, each with the group it shares with the app.
+EXTENSIONS = {"ScreenBroadcast.appex": (".ScreenBroadcast", "group.app.shenzhen.messenger.screen"),
+              "ChatNotifications.appex": (".Notifications", "group.app.shenzhen.messenger.notifications")}
+
+
+def verify_profiles(app, extensions, work):
     expires = []
     common = None
     identity = None
-    bundles = [(app, BUNDLE)]
-    if extension:
-        bundles.append((extension, BUNDLE + ".ScreenBroadcast"))
-    for bundle, identifier in bundles:
+    shared = {EXTENSIONS[e.name][1] for e in extensions}
+    bundles = [(app, BUNDLE, shared)]
+    bundles += [(e, BUNDLE + EXTENSIONS[e.name][0], {EXTENSIONS[e.name][1]}) for e in extensions]
+    for bundle, identifier, groups in bundles:
         temp = work / identifier
         temp.mkdir()
         issued, ent, leaf, end = signed_bundle(bundle, temp)
@@ -189,10 +194,8 @@ def verify_profiles(app, extension, work):
         require(allowed.get("aps-environment") in (None, "production") and
                 ent.get("aps-environment") in (None, allowed.get("aps-environment")),
                 "development push entitlement")
-        if extension:
-            group = "group.app.shenzhen.messenger.screen"
-            require(all(group in e.get("com.apple.security.application-groups", []) for e in (ent, allowed)),
-                    "missing broadcast group")
+        require(all(groups <= set(e.get("com.apple.security.application-groups", [])) for e in (ent, allowed)),
+                "missing app group")
         date = issued["ExpirationDate"]
         require(isinstance(date, datetime))
         expires.extend([int(date.replace(tzinfo=timezone.utc).timestamp()), end])
@@ -209,10 +212,9 @@ def inspect_ipa(raw, access, signing=False):
         entries = z.infolist()
         require(0 < len(entries) <= 20_000 and sum(e.file_size for e in entries) <= 4 * MAX_ARTIFACT)
         app = "Payload/SZMessenger.app"
-        ext = app + "/PlugIns/ScreenBroadcast.appex"
-        allowed = {app}
-        if ext + "/Info.plist" in z.namelist():
-            allowed.add(ext)
+        extensions = {f"{app}/PlugIns/{name}": BUNDLE + about[0] for name, about in EXTENSIONS.items()
+                      if f"{app}/PlugIns/{name}/Info.plist" in z.namelist()}
+        allowed = {app, *extensions}
         for e in entries:
             name = e.filename.removesuffix("/")
             parts = name.split("/")
@@ -231,7 +233,7 @@ def inspect_ipa(raw, access, signing=False):
             info = z.getinfo(root + "/Info.plist")
             require(info.file_size <= 1024 * 1024 and root + "/embedded.mobileprovision" in z.namelist())
             meta = plistlib.loads(z.read(info))
-            identifier = BUNDLE if root == app else BUNDLE + ".ScreenBroadcast"
+            identifier = extensions.get(root, BUNDLE)
             short = meta["CFBundleShortVersionString"]
             require(meta["CFBundleIdentifier"] == identifier and valid_version(short) and version in (None, short))
             number = meta["CFBundleVersion"]
@@ -253,7 +255,7 @@ def inspect_ipa(raw, access, signing=False):
                 with z.open(e) as src, path.open("xb") as dest:
                     shutil.copyfileobj(src, dest)
                 path.chmod(0o700 if (e.external_attr >> 16) & 0o111 else 0o600)
-            return build, version, verify_profiles(work / app, work / ext if ext in allowed else None, work)
+            return build, version, verify_profiles(work / app, [work / e for e in sorted(extensions)], work)
 
 
 def pack(ipa, key, stage, access_file, encryption_key, expires=None, clock=time.time):

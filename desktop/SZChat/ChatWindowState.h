@@ -199,6 +199,8 @@ private:
 	[[nodiscard]] QString chatsFrom(const QString &folder) const;
 	[[nodiscard]] QString tabOf(QString folder) const;
 	[[nodiscard]] QString tabApp() const;
+	[[nodiscard]] QString tabHere() const;
+	static constexpr auto kChats = QLatin1StringView("chats"); // The library’s word for the main list as the place of a folder.
 	[[nodiscard]] QString outOf(const QString &folder) const;
 	[[nodiscard]] QString folderPath(const QString &folder) const;
 	void moveFolder(const QString &key);
@@ -826,6 +828,8 @@ private:
 	bool changesGroups = false;
 	bool supportsFolders = false;
 	bool nestedFolders = false;
+	bool tabFolders = false; // The person says in which tab a folder is.
+	qint64 foldersSeen = -1;
 	bool foldersKnown = false;
 	bool filling = false;
 
