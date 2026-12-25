@@ -288,7 +288,7 @@ def _():
     click("translationSettings")
     time.sleep(1)
     shot("translation-saved")
-    say("translation is on after the key:", find("translateMessages").get_toggle_state() == 1)
+    print("RESULT translation is on after the key:", find("translateMessages").get_toggle_state() == 1, flush=True)
     click("forgetTranslateKey")
     time.sleep(1)
     after = kept()
