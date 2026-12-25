@@ -109,8 +109,8 @@ def _():
     say("Bo sees:", pump(6), mine("With everything on"))
     keyboard.send_keys("{ENTER}")
     time.sleep(4)
-    data = bo.views.get(view, {})
-    last = data.get("items", [{}])[-1]
+    data = bo.wait(view, lambda d: "I am writing more" in json.dumps(d), 20)
+    last = [i for i in data["items"] if "I am writing more" in json.dumps(i)][-1]
     try:
         bo.ask("seen", conversation_id=chat, item_id=last.get("id") or last.get("item_id"))
     except AssertionError as error:
