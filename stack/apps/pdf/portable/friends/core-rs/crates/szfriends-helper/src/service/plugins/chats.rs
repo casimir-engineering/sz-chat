@@ -136,6 +136,7 @@ impl<'c> Reader<'c> {
             muted: is_muted(state, app, thread),
             reaction_choices: if has("react") { extra["reaction_choices"].clone() } else { Value::Null },
             loads: has("load"),
+            expires_s: extra["expires_s"].as_i64().unwrap_or(0),
             mentioned: count(&mut self.mentioned)?.unwrap_or(0) != 0,
             at: count(&mut self.newest)?.unwrap_or(0),
         };
@@ -345,6 +346,9 @@ fn item(state: &State, builder: &SnapshotBuilder, app: &App, thread: &str, chat:
     let reactions = reactions(state, &app.facts.id, thread, name);
     if !reactions.is_empty() {
         more.insert("reactions".into(), json!(reactions));
+    }
+    if let Some(shown) = ends::shown(state, &app.facts.id, thread, [&row.event, &row.twin]) {
+        more.insert("expires".into(), shown);
     }
     if row.edited {
         more.insert("edited".into(), json!(true));
@@ -787,7 +791,7 @@ fn tell_read(state: &mut State, id: &str, thread: &str) -> Result<()> {
 }
 
 /// How the person's devices call this conversation among themselves.
-fn mark(state: &State, app: &App, thread: &str) -> Option<String> {
+pub(super) fn mark(state: &State, app: &App, thread: &str) -> Option<String> {
     Some(format!("{}{}", linked::READ, shared_name(state, app, thread)?))
 }
 fn is_muted(state: &State, app: &App, thread: &str) -> bool {
@@ -865,7 +869,7 @@ pub(super) fn settle_deleted(state: &mut State) -> Result<()> {
             continue;
         };
         if let Some((_, at)) = marks.iter().find(|(mark, _)| *mark == name) {
-            delete(state, app, &thread, None, Some(*at)).map_err(|_| IntentError::new("internal"))?;
+            delete(state, app, &thread, None, Some(*at), false).map_err(|_| IntentError::new("internal"))?;
         }
     }
     state.connects.deleted = Some((marks, newest));
@@ -877,16 +881,22 @@ pub(super) fn greet(state: &mut State) -> Result<()> {
     let c = state.store.connection();
     // 3: what an app says for older ones about signing in is not needed here.
     let level = 2 + i64::from(state.clients.values().any(|c| c.audience.has(needs::CAPABILITY)));
+    // What this device can counts for the person, whose devices pass on to each other all they get: only what each of them
+    // can. Said again when that changes: 10 more without it, 20 with it.
+    let me = state.identity.public_key();
+    let all = state.own_root().is_none_or(|own| szfriends_core::store::captions::ended_by(c, &own, Some(&me)));
+    let (can, more): (&[&str], i64) = if all { (&ends::CAN, 20) } else { (&[], 10) };
     let new: Vec<(String, String, String)> = c
         .prepare(&format!(
             "SELECT a.app,a.peer,a.source FROM szp_apps a JOIN friends f ON f.conversation_id=a.peer
-            WHERE a.linked=1 AND a.told<?1 AND {USABLE}"
+            WHERE a.linked=1 AND (a.told%10<?1 OR a.told/10<>{}) AND {USABLE}",
+            more / 10
         ))
         .and_then(|mut q| q.query_map([level], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
         .map_err(internal)?;
     for (app, peer, source) in new {
-        state.store.connection().execute("UPDATE szp_apps SET told=?2 WHERE app=?1", params![app, level]).map_err(internal)?;
-        let meta = json!({"kind":"hello","source":source,"level":level,"timestamp_ms":now()});
+        state.store.connection().execute("UPDATE szp_apps SET told=?2 WHERE app=?1", params![app, level + more]).map_err(internal)?;
+        let meta = json!({"kind":"hello","source":source,"level":level,"can":can,"timestamp_ms":now()});
         state.send_text(&peer, format!("Hello{MARK}{meta}"), format!("szp2.hello.{}", media::new_id()))?;
     }
     Ok(())
@@ -927,66 +937,7 @@ struct Outgoing {
     chosen: Value,
 }
 
-/// A letter or digit of a script that puts spaces between words.
-fn spaced(c: char) -> bool {
-    c.is_alphanumeric() && c < '\u{530}'
-}
-
-/// Who `text` mentions, of `members` (ID, name): after each "@" the longest name that stands there, which
-/// means whom the person chose by it, in the order of the text, else its only bearer; of two nobody.
-/// Quoted lines and e-mail addresses mention nobody.
-fn mentions_in(text: &str, members: &[(String, String)], chosen: &Value) -> Vec<Value> {
-    let chosen: Vec<(&str, &str)> = chosen
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str()?)))
-        .filter(|(id, _)| members.iter().any(|(member, _)| member == id))
-        .collect();
-    let mut names: Vec<&str> = members.iter().map(|(_, name)| name.as_str()).chain(chosen.iter().map(|c| c.1)).collect();
-    names.retain(|name| !name.trim().is_empty());
-    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
-    let mut met: Vec<&str> = vec![];
-    let mut found: Vec<(&str, &str)> = vec![];
-    for line in text.lines().filter(|line| !line.starts_with('>')) {
-        let mut from = 0;
-        while let Some(at) = line[from..].find('@').map(|at| from + at) {
-            from = at + 1;
-            if line[..at].chars().next_back().is_some_and(spaced) {
-                continue;
-            }
-            let rest = &line[from..];
-            let fits = |name: &&&str| {
-                rest.strip_prefix(**name).is_some_and(|after| {
-                    !(name.chars().next_back().is_some_and(spaced) && after.chars().next().is_some_and(spaced))
-                })
-            };
-            let Some(name) = names.iter().find(fits).copied() else { continue };
-            from += name.len();
-            let before = met.iter().filter(|m| **m == name).count();
-            met.push(name);
-            let picks: Vec<&str> = chosen.iter().filter(|c| c.1 == name).map(|c| c.0).collect();
-            match picks.get(before).or(picks.last()) {
-                Some(id) => found.push((id, name)),
-                None => {
-                    let mut named = members.iter().filter(|m| m.1 == name);
-                    if let (Some(member), None) = (named.next(), named.next()) {
-                        found.push((&member.0, name));
-                    }
-                }
-            }
-        }
-    }
-    let mut all: Vec<Value> = vec![];
-    for (id, name) in found {
-        if all.len() < 50 && !all.iter().any(|m| m["id"] == id) {
-            all.push(json!({"id":id,"name":name}));
-        }
-    }
-    all
-}
-
-/// The same for a chat; nobody where the app can't mention, since it would refuse the message.
+/// Whom `text` mentions in a chat; nobody where the app can't mention, since it would refuse the message.
 fn mentions(c: &Connection, app: &str, thread: &str, text: &str, chosen: &Value) -> Result<Vec<Value>> {
     if !text.contains('@') {
         return Ok(vec![]);
@@ -1003,7 +954,7 @@ fn mentions(c: &Connection, app: &str, thread: &str, text: &str, chosen: &Value)
         .prepare("SELECT member,name FROM szp_members WHERE app=?1 AND thread=?2 AND gone=0 AND me=0")
         .and_then(|mut q| q.query_map([app, thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(internal)?;
-    Ok(mentions_in(text, &members, chosen))
+    Ok(szfriends_core::store::groups::mentions::mentions_in(text, &members, chosen))
 }
 
 fn send(state: &mut State, app: &App, thread: &str, head: &Head, reply: &str, out: Outgoing) -> Result<String> {
@@ -1021,6 +972,9 @@ fn send(state: &mut State, app: &App, thread: &str, head: &Head, reply: &str, ou
     }
     if let Some(media) = out.media {
         meta["media"] = media;
+    }
+    if let Some(after) = ends::here(c, &app.facts.id, thread) {
+        meta["expires"] = json!({"after_s":after});
     }
     if let Some(again) = out.again {
         meta["again"] = json!(again);
@@ -1137,7 +1091,9 @@ fn with_quote(state: &State, app: &App, thread: &str, chat: &LinkedChat, text: S
         return plain(inline);
     }
     let sender = if row.own() { String::new() } else { row.sender.clone() };
-    let quote = json!({"event_id":row.name(),"sender":sender,"text":said});
+    // Of one that disappears only its name goes out, so that no copy of its words stays in the answer.
+    let leaves = ends::shown(state, &app.facts.id, thread, [&row.event, &row.twin]).is_some();
+    let quote = json!({"event_id":row.name(),"sender":sender,"text":if leaves { "" } else { said.as_str() }});
     Outgoing { text: body, quote: Some(quote), ..Outgoing::default() }
 }
 
@@ -1213,6 +1169,8 @@ fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
             let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
             let name = person_name(&person).ok_or_else(unavailable)?;
             linked::mark_read(c, &name, (now() & !1) + i64::from(muted)).map_err(internal)?;
+            #[cfg(feature = "online")]
+            state.mutes_changed();
         }
         "delete_message_here" => {
             let item = req["item_id"].as_str().unwrap_or("").to_owned();
@@ -1438,6 +1396,8 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             let c = state.store.connection();
             linked::mark_read(c, &format!("{}{name}", linked::MUTE), (now() & !1) + i64::from(muted)).map_err(internal)?;
             state.changed();
+            #[cfg(feature = "online")]
+            state.mutes_changed();
             Ok(json!({}))
         }
         "send_message" | "send_files" => {
@@ -1571,9 +1531,9 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
         }
         "delete_message_here" => {
             let row = item_in(state, req, &app, &thread)?;
-            delete(state, &app, &thread, Some(row), None)
+            delete(state, &app, &thread, Some(names(&row)), None, false)
         }
-        "delete_history" => delete(state, &app, &thread, None, None),
+        "delete_history" => delete(state, &app, &thread, None, None, false),
         "search_messages" => search(state, client, req, Some((&app, &thread))),
         _ => Err(unavailable()),
     }
@@ -1604,13 +1564,12 @@ fn forget_items(state: &mut State, peer: &str, items: Vec<String>) -> Result<()>
 /// Deletes one message, or the whole chat, with its corrections and files. The conversation's own record stays, so
 /// that a new message can bring it back.
 /// `through`: what the person deleted on another device, up to that time.
-fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>, through: Option<i64>) -> Answer {
+/// `ended`: its time is over, so what was done to it goes too.
+pub(super) fn delete(
+    state: &mut State, app: &App, thread: &str, names: Option<HashSet<String>>, through: Option<i64>, ended: bool,
+) -> Answer {
     let c = state.store.connection();
     let id = &app.facts.id;
-    // What a message was called in both directions.
-    let names: Option<HashSet<String>> = only
-        .as_ref()
-        .map(|row| [&row.event, &row.twin].into_iter().filter(|n| !n.is_empty()).cloned().collect());
     let mut items = vec![];
     let mut files = HashSet::new();
     {
@@ -1634,7 +1593,8 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>, through
             let about = |key: &str| data[key].as_str().is_some_and(|n| names.as_ref().is_none_or(|all| all.contains(n)));
             let is_it = names.is_none()
                 || (data["kind"] == "event" && about("event_id"))
-                || (matches!(data["kind"].as_str(), Some("reply" | "result")) && about("reply_id"));
+                || (matches!(data["kind"].as_str(), Some("reply" | "result")) && about("reply_id"))
+                || (ended && matches!(data["kind"].as_str(), Some("reactions" | "action")) && (about("event_id") || about("target_reply_id")));
             if is_it {
                 files.extend(more::picture_id(&data["media"]["id"]).map(str::to_owned));
                 files.extend(more::picture_id(&data["card"]["id"]).map(str::to_owned));
@@ -1657,7 +1617,7 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>, through
         items.push(file.clone());
         c.execute("DELETE FROM szp_media WHERE app=?1 AND media=?2", [id, file]).map_err(internal)?;
     }
-    if let (None, Some(name)) = (&only, shared_name(state, app, thread)) {
+    if let (None, Some(name)) = (&names, shared_name(state, app, thread)) {
         let newest = "SELECT COALESCE(max(ts),0) FROM szp_items WHERE app=?1 AND thread=?2";
         let newest: i64 = c.query_row(newest, [id, thread], |r| r.get(0)).map_err(internal)?;
         let at = through.unwrap_or(newest);
@@ -1671,7 +1631,7 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>, through
         Some(at) => exists(c, left, rusqlite::params![id, thread, at])?,
         None => false,
     };
-    if only.is_none() && !left {
+    if names.is_none() && !left {
         c.execute(
             "INSERT INTO szp_chats(app,thread,hidden) VALUES(?1,?2,1) ON CONFLICT DO UPDATE SET hidden=1",
             [id, thread],
@@ -1688,6 +1648,11 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>, through
     forget_items(state, &peer, items)?;
     state.changed();
     Ok(json!({}))
+}
+
+/// What a message is called in both directions.
+fn names(row: &Row) -> HashSet<String> {
+    [&row.event, &row.twin].into_iter().filter(|n| !n.is_empty()).cloned().collect()
 }
 
 /// Whether chats of a linked app are here to search.

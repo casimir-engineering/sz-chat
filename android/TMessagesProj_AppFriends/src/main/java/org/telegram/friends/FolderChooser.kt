@@ -38,13 +38,14 @@ internal fun ChatFolder.holds(chats: Set<String>) = when (this.chats.count(chats
 
 /**
  * Puts [chats] into folders and takes them out. Nothing changes before Done, or before a new folder is made.
- * [label] says which chats these are, and [shows] which chats of a folder can be seen now.
+ * [label] says which chats these are, and [shows] which chats of a folder can be seen now. A new folder is made in [open].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String, shows: (String) -> Boolean,
+internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String, open: ChatFolder?, shows: (String) -> Boolean,
                            close: () -> Unit, create: () -> Unit, done: (FolderChange?) -> Unit) {
-    val folders = store.state?.items ?: return
+    val state = store.state ?: return
+    val folders = state.items
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
@@ -74,7 +75,7 @@ internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String
             null -> Unit
         }
         if (name != null) {
-            actions += folderAction("create", name = name, chats = chats)
+            actions += folderAction("create", name = name, chats = chats, parent = open?.id)
             put += name
         }
         if (actions.isEmpty()) {
@@ -118,14 +119,8 @@ internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String
             LazyColumn(Modifier.weight(1f, fill = false).heightIn(min = with(LocalDensity.current) { highest.toDp() })
                 .onSizeChanged { if (it.height > highest) highest = it.height }, contentPadding = PaddingValues(bottom = 16.dp)) {
                 item(key = "new") {
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !store.busy, role = Role.Button) {
+                    SheetAction(R.drawable.msg_addfolder, if (typed == null) "New folder" else "New folder “$typed”", !store.busy) {
                         if (typed != null) save(typed) else if (wanted.isEmpty()) create() else save(then = create)
-                    }.heightIn(min = 60.dp).padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(42.dp).background(colors.primary.copy(alpha = .14f), CircleShape), Alignment.Center) {
-                            Icon(painterResource(R.drawable.msg_addfolder), null, Modifier.size(22.dp), tint = colors.primary)
-                        }
-                        Text(if (typed == null) "New folder" else "New folder “$typed”", Modifier.weight(1f).padding(horizontal = 14.dp),
-                            color = colors.primary, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 items(shown, key = { it.id }) { folder ->
@@ -140,18 +135,39 @@ internal fun FolderChooser(store: FolderStore, chats: Set<String>, label: String
                         wanted = if (before == (if (next) ToggleableState.On else ToggleableState.Off)) wanted - folder.id
                             else wanted + (folder.id to next)
                     }.heightIn(min = 60.dp).padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FolderPicture(folder.picture, 42.dp)
-                        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                            Text(folder.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val count = folder.chats.count(shows)
-                            Text(when (count) { 0 -> "No chats"; 1 -> "1 chat"; else -> "$count chats" }, fontSize = 14.sp,
-                                color = colors.onSurfaceVariant, maxLines = 1)
-                        }
+                        val count = folder.chats.count(shows)
+                        FolderLine(folder, listOf(state.path(folder), when (count) { 0 -> "No chats"; 1 -> "1 chat"; else -> "$count chats" })
+                            .filter { it.isNotEmpty() }.joinToString(" · "))
                         TriStateCheckbox(now, null)
                     }
                 }
             }
         }
+    }
+}
+
+/** A first line of such a sheet, for something else than one of the folders. */
+@Composable
+internal fun SheetAction(icon: Int, label: String, enabled: Boolean, action: () -> Unit) {
+    val tint = MaterialTheme.colorScheme.primary
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = action)
+        .heightIn(min = 60.dp).padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(42.dp).background(tint.copy(alpha = .14f), CircleShape), Alignment.Center) {
+            Icon(painterResource(icon), null, Modifier.size(22.dp), tint = tint)
+        }
+        Text(label, Modifier.weight(1f).padding(horizontal = 14.dp), color = tint, fontSize = 16.sp,
+            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A folder in such a sheet: its picture, its name and [detail] below it. */
+@Composable
+internal fun RowScope.FolderLine(folder: ChatFolder, detail: String) {
+    FolderPicture(folder.picture, 42.dp)
+    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+        Text(folder.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (detail.isNotEmpty()) Text(detail, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

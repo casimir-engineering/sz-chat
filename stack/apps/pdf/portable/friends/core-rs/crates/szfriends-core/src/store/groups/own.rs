@@ -1361,6 +1361,7 @@ fn said_now(c: &Connection, name: &str) -> Result<Option<Vec<u8>>> {
             )
             .optional()?,
         ["gd", "h", gid, post] => post_value(c, gid, post)?,
+        ["gd", "p", gid, digit] => mentions::shelf(c, gid, digit)?,
         ["gd", "d", ..] => Some(json!(1)),
         _ => None,
     };
@@ -1501,6 +1502,13 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
         }
         ["gd", "m", gid, _] => take_member(c, gid, &value)?,
         ["gd", "w", gid, ..] => members::from_sibling(c, gid, &value)?,
+        ["gd", "p", gid, digit] => {
+            if !mentions::from_sibling(c, gid, digit, &value)? {
+                // This device tells it with what it knows besides.
+                return Ok(true);
+            }
+            true
+        }
         ["gd", "h", gid, _] => {
             let new = take_post(c, gid, &value)?;
             files::from_sibling(c, gid, &value)?;

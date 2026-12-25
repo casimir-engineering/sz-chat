@@ -141,12 +141,21 @@ pub(super) fn forget(conn: &Connection, item: &str) -> Result<()> {
 
 /// Whether every device in `root`'s profile but `me` shows words with a file. One that does not would lose them.
 pub fn shown_by(conn: &Connection, root: &[u8; 32], me: Option<&[u8; 32]>) -> bool {
+    each(conn, root, me, linked::shows_captions)
+}
+
+/// Whether every device in `root`'s profile but `me` takes messages away at their end. One that does not would keep them.
+pub fn ended_by(conn: &Connection, root: &[u8; 32], me: Option<&[u8; 32]>) -> bool {
+    each(conn, root, me, linked::takes_ends)
+}
+
+fn each(conn: &Connection, root: &[u8; 32], me: Option<&[u8; 32]>, knows: fn(&Connection, &[u8; 32]) -> bool) -> bool {
     let devices: Vec<[u8; 32]> = match super::devices::chain_for_root(conn, root) {
         Ok(Some(chain)) => chain.authorized_devices().map(|d| d.device_key).collect(),
         Ok(None) => vec![*root],
         Err(_) => return false,
     };
-    !devices.is_empty() && devices.iter().filter(|d| Some(*d) != me).all(|d| linked::shows_captions(conn, d))
+    !devices.is_empty() && devices.iter().filter(|d| Some(*d) != me).all(|d| knows(conn, d))
 }
 
 impl Store {

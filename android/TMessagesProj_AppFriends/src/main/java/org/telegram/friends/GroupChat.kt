@@ -20,9 +20,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import app.shenzhen.friends.plugin.FriendsHost
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -48,6 +50,13 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     var decline by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var forward by remember { mutableStateOf<List<Forwarded>?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(2200)
+            notice = null
+        }
+    }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     var pending by remember { mutableStateOf<PendingAction?>(null) }
     var picked by remember(id) { mutableStateOf(emptySet<String>()) }
@@ -58,7 +67,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val list = rememberLazyListState()
     var sent by remember(id) { mutableIntStateOf(0) }
     var quiet by remember(id) { mutableStateOf<String?>(null) }
-    val items = remember(data, quiet) { unmarked(data?.let(::groupBubbles).orEmpty(), quiet) }
+    val messages = remember(data) { data?.let(::groupBubbles).orEmpty() }
+    val items = remember(messages, quiet) { withAlbums(unmarked(messages, quiet)) }
     // Unread until the newest message was on screen. Who comes back from the group's own pages finds their place again.
     var came by androidx.compose.runtime.saveable.rememberSaveable(id) { mutableStateOf(false) }
     val unread = remember(id, summary == null) {
@@ -70,13 +80,17 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val later = data?.optBoolean("has_later") == true
     val history = remember(items, place, place.ready, sent > 0) { place.rows(items, more, sent == 0) }
     val earlier = rememberEarlier(list, history, more, if (later || place.ready) 0 else place.missing(items)) { checkNotNull(feed).earlier() }
-    LoadLater(list, history, later) { quiet = it; feed?.seek(it) }
+    LoadLater(list, remember(history) { history.filterNot(::aboutPeople) }, later) { quiet = it; feed?.seek(it) }
     if (place.ready) place.Follow(list, history, later, (feed as? GroupFeed)?.depth)
     val features = remember(data) { data?.optJSONArray("features")?.let { data.strings("features").toSet() }.orEmpty() }
-    val chosen = remember(picked, history) { history.asReversed().filter { it.string("kind") == "message" && it.string("item_id") in picked } }
+    val sendable = remember(data) { groupSendable(data) }
+    val chosen = remember(picked, messages) { messages.asReversed().filter { it.string("kind") in setOf("message", "transfer") && it.string("item_id") in picked } }
+    val files = rememberFileActions({ forward = listOf(it) }) { error = it }
+    VoiceStops(id) { messages }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
-    val composer = remember { JSONObject().put("placeholder", "Message").put("enabled", true)
-        .put("max_text_bytes", GROUP_BYTES).put("send_label", "Send to group") }
+    val note = data?.string("files_note").orEmpty()
+    val composer = remember(note) { JSONObject().put("placeholder", "Message").put("enabled", true)
+        .put("max_text_bytes", GROUP_BYTES).put("send_label", "Send to group").put("files_note", note) }
     fun perform(block: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -96,13 +110,21 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             catch (_: Exception) { error = failure }
         }
     }
+    fun transfer(command: MessageCommand, failure: String) {
+        scope.launch {
+            error = null
+            try { FriendsHost.call(command.name, command.arguments()) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { error = failure }
+        }
+    }
     val available = feed?.searchable == true && data?.string("state") in setOf("active", "unavailable")
     val search = rememberHistorySearch((feed as? GroupFeed)?.account.orEmpty(), HistoryScope(group = id),
         available, extended = available, query = { checkNotNull(feed).search(it) }) { feed?.seek(it) }
     val places = remember(history) { placesOf(history) }
     var away by remember(id) { mutableStateOf(false) }
     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
-    val target = groupReadTarget(data, history.firstOrNull())
+    val target = groupReadTarget(data, newestIn(history.firstOrNull { !aboutPeople(it) && it.string("kind") != "day" }, data?.string("latest_history_id").orEmpty()))
     val focused = LocalWindowInfo.current.isWindowFocused
     val owner = LocalLifecycleOwner.current
     val first = history.firstOrNull()?.string("item_id")
@@ -138,7 +160,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                 copyPrivateText(context, "Messages", chosen.map { plainWords(copyText(it)) }.filter { it.isNotBlank() }.joinToString("\n"))
                 picked = emptySet()
             }
-            TelegramButton(R.drawable.msg_forward, "Forward") { forward = chosen.mapNotNull(::forwarded) }
+            val taken = chosen.mapNotNull(::forwarded)
+            if (taken.size == chosen.size) TelegramButton(R.drawable.msg_forward, "Forward") { forward = taken }
             TranslateChosen(id, chosen, data?.optJSONObject("translate")) { picked = emptySet() }
         } else SearchHeader(search) {
             // The members and everything else about the group are behind its picture and name.
@@ -149,7 +172,9 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                 GroupCallButton(id, feed)
             }
         }
-        groupNotice(summary)?.let {
+        // Where nothing can be written any more, the reason stands in place of the field.
+        val ended = groupNotice(summary)?.takeIf { !send && (groupOver(summary) || summary?.string("notice").orEmpty().isNotBlank()) }
+        if (ended == null) groupNotice(summary)?.let {
             Text(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         TranslateBar(id, data?.optJSONObject("translate"))
@@ -172,9 +197,13 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                     away = followMessages(list, history, sent, data.string("highlight_item_id"), quiet, maxHeight)
                     LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
-                        items(history, key = { it.string("item_id") }) { item ->
-                            if (isNewLine(item)) { NewMessagesLine(); return@items }
-                            MessageBubble(item, info, true, send,
+                        items(history, key = { it.string("item_id") }) { row ->
+                            if (isNewLine(row)) { NewMessagesLine(); return@items }
+                            AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE, Modifier.animateItem(null, tween(160), null),
+                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, { feed.seek(it) }) { item, inAlbum ->
+                            MessageBubble(item, info, true, send, inAlbum = inAlbum,
+                                onFile = if (hasFile(item)) ({ files.open(item, messages.asReversed()) }) else null,
+                                onQuote = { feed.seek(it) },
                                 onInfo = messageInfoAction(HistoryScope(group = id), item),
                                 onReply = { draft.value = draft.value.replyingTo(it) },
                                 onSender = item.string("sender_id").takeIf { it.isNotBlank() }?.let { member ->
@@ -182,7 +211,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 },
                                 onForward = { forward = listOf(it) },
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
-                                extra = translateChoices(id, item, data?.optJSONObject("translate")),
+                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + files.choices(item),
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
                                     change("react", item.string("item_id"), JSONObject().put("emoji", emoji), "Couldn’t react. Try again.")
@@ -195,12 +224,15 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 onAction = { action ->
                                     val command = messageCommand(item, action)
                                     if (action.string("action") == "edit_message") editing = item
+                                    else if (action.string("action") in setOf("open", "open_file")) files.open(item, messages.asReversed())
+                                    // Only gets what the person tapped.
+                                    else if (command?.name == "accept_offer") transfer(command, "Couldn’t download this. Try again.")
                                     else if (command != null) pending =
                                         PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
                                 },
                                 place = places[item.string("item_id")] ?: Place.ALONE,
                                 modifier = Modifier.animateItem(null, tween(160), null))
-                        }
+                        } }
                         if (more) item { EarlierRow(earlier) }
                     }
                     }
@@ -212,6 +244,9 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                 }
             }
             if (search.list) SearchList(search)
+            notice?.let {
+                Snackbar(Modifier.align(Alignment.BottomCenter).padding(12.dp)) { Text(it) }
+            }
         }
         error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
         if (invited) Row(Modifier.fillMaxWidth().keepClear().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -219,7 +254,11 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             Button(onClick = { perform { feed.answer(true) } }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Join group") }
         }
         if (search.visible) SearchControls(search)
-        else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed, page = history) { error = it }
+        else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed, sendable, page = history) { error = it }
+        else ended?.let {
+            Text(it, Modifier.fillMaxWidth().keepClear().padding(horizontal = 16.dp, vertical = 18.dp), textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
     if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },
         confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },
@@ -232,12 +271,17 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     pending?.let { operation ->
         ActionConfirmation(operation, { pending = null }) {
             pending = null
-            if (operation.stillOffered(JSONObject().put("items", JSONArray(history))))
-                change(operation.command.name, operation.itemId, JSONObject(), "Couldn’t delete this message. Try again.")
-            else error = "This message can no longer be deleted for everyone."
+            if (!operation.stillOffered(JSONObject().put("items", JSONArray(messages))))
+                error = if (operation.command.name == "recall_message") "This message can no longer be deleted for everyone." else "This action is no longer available."
+            else if (operation.command.field == "transfer_id") transfer(operation.command, "Couldn’t do this. Try again.")
+            else change(operation.command.name, operation.itemId, JSONObject(), "Couldn’t delete this message. Try again.")
         }
     }
     forward?.let { message ->
-        ForwardDialog(groupKey(id), message, { forward = null }) { forward = null; picked = emptySet() }
+        ForwardDialog(message, { forward = null }) { name ->
+            forward = null
+            picked = emptySet()
+            notice = "Forwarded to $name"
+        }
     }
 }

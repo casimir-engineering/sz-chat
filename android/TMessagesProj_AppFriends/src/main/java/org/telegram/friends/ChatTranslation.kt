@@ -32,7 +32,7 @@ internal fun translateChoices(chat: String, item: JSONObject, translate: JSONObj
         else listOf(MenuChoice("Translate", R.drawable.msg_translate) { Translation.message(chat, listOf(item.string("item_id"))) })
 }
 
-private fun hasWords(item: JSONObject) = copyText(item).any(Char::isLetter)
+private fun hasWords(item: JSONObject) = !unfinished(item) && copyText(item).any(Char::isLetter)
 
 /** Beside Copy and Forward, for the messages that were picked. */
 @Composable

@@ -35,9 +35,22 @@ internal fun newestFirst(rows: List<JSONObject>, pins: List<String>): List<JSONO
     return pinned.sortedBy { pins.indexOf(listKey(it)) } + others.sortedByDescending { it.optLong("timestamp_ms") }
 }
 
-internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>, val picture: String = "")
+/** [chats] are those directly in it, [all] also those of the folders in it. [parent] is the folder it is in. */
+internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>, val picture: String = "",
+                               val parent: String? = null, val all: Set<String> = chats)
+
+/** Whether a folder can be in another one. */
+internal fun nestedFolders() = "chat.folders.nested" in FriendsHost.helperCapabilities()
+
 internal data class Folders(val revision: Long, val items: List<ChatFolder>, val canUndo: Boolean) {
     fun named(id: String?) = items.find { it.id == id }
+    /** The folders directly in this one, or at the top. */
+    fun inside(id: String?) = items.filter { it.parent == id }
+    /** The folders that [folder] is in, the outermost first. */
+    fun above(folder: ChatFolder) = generateSequence(named(folder.parent)) { named(it.parent) }.take(items.size).toList().asReversed()
+    fun path(folder: ChatFolder) = above(folder).joinToString(" › ") { it.name }
+    /** This folder and all that are in it. Every folder is listed before what it holds. */
+    fun within(id: String): Set<String> = items.fold(setOf(id)) { found, item -> if (item.parent in found) found + item.id else found }
     fun request(actions: List<JSONObject>, agent: Boolean) = JSONObject()
         .put("revision", revision).put("actions", JSONArray(actions)).put("agent", agent)
 
@@ -45,7 +58,8 @@ internal data class Folders(val revision: Long, val items: List<ChatFolder>, val
         fun read(data: JSONObject): Folders {
             val items = data.entries("folders").map {
                 ChatFolder(it.getString("id"), it.getString("name"), it.strings("chat_ids").toSet(),
-                    it.optJSONObject("avatar")?.takeIf { face -> face.string("kind") == "image" }?.string("path").orEmpty())
+                    it.optJSONObject("avatar")?.takeIf { face -> face.string("kind") == "image" }?.string("path").orEmpty(),
+                    it.string("parent_id").ifEmpty { null }, if (it.has("all_chat_ids")) it.strings("all_chat_ids").toSet() else it.strings("chat_ids").toSet())
             }
             return Folders(data.getLong("revision"), items, data.getBoolean("can_undo"))
         }
@@ -58,16 +72,20 @@ internal fun JSONObject.strings(field: String): List<String> {
 }
 
 internal fun folderAction(op: String, id: String? = null, chats: Collection<String>? = null,
-                          name: String? = null, index: Int? = null) = JSONObject().put("op", op).apply {
+                          name: String? = null, index: Int? = null, parent: String? = null) = JSONObject().put("op", op).apply {
     id?.let { put("folder_id", it) }
     chats?.let { put("chat_ids", JSONArray(it)) }
     name?.let { put("name", it.trim()) }
     index?.let { put("index", it) }
+    parent?.let { put("parent_id", it) }
 }
 
-internal fun editFolder(folder: ChatFolder?, name: String, chats: Set<String>): List<JSONObject> = buildList {
+/** Into [parent], or to the top. [index] counts among the folders there, without this one. */
+internal fun placeFolder(id: String, parent: String?, index: Int? = null) = folderAction("place", id, index = index, parent = parent)
+
+internal fun editFolder(folder: ChatFolder?, name: String, chats: Set<String>, parent: String? = null): List<JSONObject> = buildList {
     require(validGroupTitle(name))
-    if (folder == null) add(folderAction("create", name = name, chats = chats))
+    if (folder == null) add(folderAction("create", name = name, chats = chats, parent = parent))
     else {
         if (folder.name != name.trim()) add(folderAction("rename", folder.id, name = name))
         // The conversations of an unlinked app stay in the folder unseen, and a channel this phone has left. Name only what the person changed.
@@ -131,7 +149,12 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
             throw cancel
         } catch (e: Exception) {
             val stale = (e as? FriendsException)?.code == "conflict"
-            failure = if (stale) "Folders changed. Review your selection again." else "Couldn’t update folders. Try again."
+            failure = when ((e as? FriendsException)?.code) {
+                "conflict" -> "Folders changed. Review your selection again."
+                // The library says these so that the person can read them.
+                "folder_loop", "name_taken", "not_found" -> e.message
+                else -> null
+            } ?: "Couldn’t update folders. Try again."
             if (stale) try { state = Folders.read(dispatch("chat_folders", JSONObject())) }
             catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { }
         } finally { busy = false }

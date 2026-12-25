@@ -114,7 +114,7 @@ impl State {
             self.feedback_woke();
         }
         #[cfg(feature="online")]
-        if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister" | "push_key" | "push_rest") {
+        if matches!(kind.as_str(), "push_register" | "push_refresh" | "push_unregister" | "push_key" | "push_rest" | "push_mutes") {
             return self.push_intent(connection, frame, reply);
         }
         if kind.starts_with("plugin_") {
@@ -462,7 +462,9 @@ impl State {
             Intent::GroupMembers { group_id, offset } => self.group_members(group_id, offset),
             Intent::AnswerGroup { group_id, accept } => self.answer_group(group_id, accept),
             Intent::ChangeGroup { group_id, title, picture } => self.set_group(&group_id, title, picture),
-            Intent::SendGroupMessage { group_id, text, client_token } => self.send_group_message(group_id, text, client_token),
+            Intent::SendGroupMessage { group_id, text, mentions, client_token } => {
+                self.send_group_message(group_id, text, client_token, &mentions)
+            }
             Intent::SendMessage { conversation_id, text, client_token, attachments, .. } => {
                 self.friend(&conversation_id)?;
                 // Files attached with nothing typed are only the files, as send_files sends them: an empty message

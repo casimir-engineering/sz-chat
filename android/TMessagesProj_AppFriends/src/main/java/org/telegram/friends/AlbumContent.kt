@@ -28,8 +28,8 @@ import org.json.JSONObject
 private const val MOST = 10
 private const val SOON = 60_000L
 
-private fun fits(item: JSONObject) = item.string("kind") == "transfer" && isPhotoOrVideo(item) && !isSticker(item) &&
-    messagePicture(item) != null && item.optJSONObject("quote") == null && item.optJSONObject("done") == null && item.optJSONObject("feedback") == null
+private fun fits(item: JSONObject, first: Boolean = false) = item.string("kind") == "transfer" && isPhotoOrVideo(item) && !isSticker(item) &&
+    messagePicture(item) != null && (first || item.optJSONObject("quote") == null) && item.optJSONObject("done") == null && item.optJSONObject("feedback") == null
 
 /** Whether [newer] goes on with the album that [older] is in. Where the library doesn't say, photos sent within a minute do. */
 private fun together(older: JSONObject, newer: JSONObject): Boolean {
@@ -49,7 +49,7 @@ internal fun withAlbums(history: List<JSONObject>): List<JSONObject> {
     while (at >= 0) {
         val first = history[at--]
         var photos = mutableListOf(first)
-        if (fits(first)) while (at >= 0 && photos.size < MOST) {
+        if (fits(first, true)) while (at >= 0 && photos.size < MOST) {
             val next = history[at]
             if (writer(next) != writer(first) || !fits(next) || !together(photos.last(), next) ||
                 next.string("caption").isNotBlank() && photos.any { it.string("caption").isNotBlank() }) break
@@ -109,7 +109,7 @@ internal fun mosaic(ratios: List<Float>, gap: Float): List<Rect> {
 
 /** Lets [bubble] draw a message, or several in one frame. It draws only the picture where it is told that it is in an album. */
 @Composable
-internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender: ((JSONObject) -> Unit)?, bubble: @Composable (JSONObject, Boolean) -> Unit) {
+internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender: ((JSONObject) -> Unit)?, onQuote: (String) -> Unit, bubble: @Composable (JSONObject, Boolean) -> Unit) {
     if (row.string("kind") != "album") return bubble(row, false)
     val photos = remember(row) { row.entries("items") }
     val outgoing = row.string("direction") == "out"
@@ -125,6 +125,12 @@ internal fun AlbumOr(row: JSONObject, place: Place, modifier: Modifier, onSender
                 if (named && place.first) Text(row.string("sender"), Modifier.padding(start = 8.dp, top = 2.dp, bottom = 3.dp)
                     .then(if (person == null) Modifier else Modifier.clickable(onClickLabel = "Show profile", onClick = person)),
                     fontWeight = Texts.strong, color = personColor(row), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                photos.firstNotNullOfOrNull { it.optJSONObject("quote") }?.let { quote ->
+                    val from = quote.string("item_id")
+                    Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
+                        QuotedText(quote.string("text"), sender = quote.string("sender"), outgoing = outgoing, open = if (from.isEmpty()) null else ({ onQuote(from) }))
+                    }
+                }
                 Layout({ for (photo in photos) key(photo.string("item_id")) { bubble(photo, true) } }, Modifier.clip(RoundedCornerShape(12.dp))) { parts, room ->
                     val width = room.maxWidth
                     val placed = parts.mapIndexed { at, part ->
@@ -180,7 +186,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
         val progress = item.optJSONObject("progress")
         val sign = when {
             waiting -> R.drawable.msg_download
-            state == "failed" -> R.drawable.msg_retry
+            state == "failed" -> if (item.string("direction") != "out" && item.entries("actions").isEmpty()) R.drawable.msg_cancel else R.drawable.msg_retry
             video -> R.drawable.ic_play
             else -> null
         }

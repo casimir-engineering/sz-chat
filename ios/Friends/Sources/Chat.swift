@@ -7,11 +7,12 @@ struct Actions: View {
     @EnvironmentObject var core: Friends
     let item: JSON
     let key: String
+    var without: Set<String> = []
 
     var body: some View {
         let allowed = ["retry_item", "cancel_message", "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_device", "fetch_from_friend",
                        "accept_request", "decline_request", "cancel_request", "approve_join", "deny_join"]
-        let actions = item.rows("actions").filter { allowed.contains($0.text("action")) }
+        let actions = item.rows("actions").filter { allowed.contains($0.text("action")) && !without.contains($0.text("action")) }
         HStack {
             ForEach(actions.indices, id: \.self) { i in
                 let action = actions[i]
@@ -90,6 +91,7 @@ struct Chat: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var pending: PendingBatch?
     @StateObject private var voice: VoiceInput
+    @StateObject private var typing = TypingNotice()
     @State private var importing = false
     @State private var pasted: [PastedPicture] = []
     @State private var sending = false
@@ -370,6 +372,8 @@ struct Chat: View {
         case .edit: editing = (key,message.body); focused = true
         case .recall: goes = beginning(item); recalling = item
         case .delete: goes = beginning(item); deleting = [key]
+        case .decline: core.call("decline_offer",["transfer_id":item.text("transfer_id")])
+        case .stop: core.call("cancel_transfer",["transfer_id":item.text("transfer_id")])
         case .mark(let done): if done { marking = item } else { core.mark(item,done:false,in:id) }
         }
     }
@@ -671,8 +675,17 @@ struct Chat: View {
                 // Between friends the place of the line stays, so the name doesn’t move when it comes.
                 if ChatFeatures(data,id:id).contact || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
                     HStack(spacing: 5) {
-                        Text(verbatim: header.text("subtitle").nonempty ?? " ").shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                        RouteBadge(header.object("route"))
+                        let now = data.object("presence")
+                        if let label = now.text("label").nonempty {
+                            ViewThatFits(in:.horizontal) {
+                                Text(verbatim:label).lineLimit(1)
+                                Text(verbatim:now.text("short").nonempty ?? label).lineLimit(1).minimumScaleFactor(0.75)
+                            }.font(.caption).foregroundStyle(now.text("typing").isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                        } else {
+                            Text(verbatim: header.text("subtitle").nonempty ?? " ").shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                        }
+                        // Beside "last seen" the way to them says nothing and takes the room of the time.
+                        if now.isEmpty || now.flag("online") || !now.text("typing").isEmpty { RouteBadge(header.object("route")) }
                     }
                 }
             }
@@ -719,6 +732,10 @@ struct Chat: View {
         }
         // One field, one thing at a time.
         .onChange(of:editing != nil) { _,active in if active { voice.keep() } }
+        // What was left in the field from before isn’t being written now.
+        .onChange(of:draft.body) { _,text in if features.contact && focused && editing == nil { typing.wrote(text,to:id) } }
+        .onChange(of:features.contact && voice.recording) { _,on in typing.records(on,for:id) }
+        .onDisappear { typing.records(false,for:id) }
         .onChange(of:features.mention && MentionList.term(cursor.before(draft.body)) != nil,initial:true) { _,naming in
             if naming { roster.load(id,core:core,all:true) }
         }

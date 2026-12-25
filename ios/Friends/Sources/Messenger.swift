@@ -77,6 +77,7 @@ private struct Root: View {
                 }
         }
         .id(home)
+        .modifier(AsksPrivacy(here:path.isEmpty && phase == .active))
         .coveredSheet(isPresented:$core.scanning,onDismiss:openScanned) {
             Scanner { scanned = $0; core.scanning = false }
         }
@@ -657,6 +658,9 @@ struct ChatList: View {
                     if let draft {
                         Text(verbatim: "Draft · " + (draft.body.isEmpty ? draft.quote : draft.body))
                             .foregroundStyle(.orange).lineLimit(2).font(.subheadline)
+                    } else if !row.object("presence").text("typing").isEmpty {
+                        let now = row.object("presence")
+                        Text(verbatim:now.text("short").nonempty ?? now.text("label")).foregroundStyle(.tint).lineLimit(1).font(.subheadline)
                     } else {
                         Text(row.text("subtitle")).foregroundStyle(.secondary).lineLimit(2).font(.subheadline)
                     }
@@ -744,6 +748,12 @@ struct Profile: View {
                     NavigationLink { TranslationSettings() } label: { Label("Translation", systemImage: "character.bubble").shown() }
                 }
                 NavigationLink { NotificationsSettings() } label: { Label("Notifications and sounds", systemImage: "bell.badge").shown() }
+                if let label = core.settings.object("privacy").text("label").nonempty {
+                    NavigationLink { FriendsPrivacy() } label: { Label { Text(verbatim:label).shown() } icon: { Image(systemName:"eye").shown() } }
+                }
+                if let label = core.settings.object("auto_files").text("label").nonempty {
+                    NavigationLink { ArrivingFiles() } label: { Label { Text(verbatim:label) } icon: { Image(systemName:"photo.badge.arrow.down").shown() } }
+                }
                 if core.supportsMesh, !core.settings.object("mesh").isEmpty {
                     NavigationLink { RelaySettings() } label: {
                         Label("Bluetooth relays", systemImage: "antenna.radiowaves.left.and.right").shown()

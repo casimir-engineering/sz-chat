@@ -146,6 +146,7 @@ const CAPABILITIES: &[&str] = &[
     "groups.mute",
     "groups.files",
     "groups.members",
+    "groups.mention",
     "groups.search",
     "mesh.relay",
     "chat.folders",
