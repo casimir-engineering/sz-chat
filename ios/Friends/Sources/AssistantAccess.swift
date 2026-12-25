@@ -6,7 +6,6 @@ struct AgentChooser: View {
     @Environment(\.dismiss) private var dismiss
     @State private var creating = false
     @State private var deleting: AssistantProfile?
-    @State private var name = ""
     @State private var problem: String?
     @State private var query = ""
 
@@ -47,15 +46,7 @@ struct AgentChooser: View {
             }.disabled(session.saving)
                 .screen("Agents").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button(words:"Done") { dismiss() } }
-                .alert("New agent",isPresented:$creating) {
-                    TextField("Name",text:$name)
-                    Button("Create") {
-                        session.save(nil,name:name,model:AssistantSession.defaultModel,grant:AssistantContext(),core:core) { error in
-                            if let error { problem = error } else { dismiss() }
-                        }
-                    }.disabled(!(1...48).contains(name.trimmingCharacters(in:.whitespacesAndNewlines).unicodeScalars.count))
-                    Button("Cancel",role:.cancel) {}
-                }
+                .coveredSheet(isPresented:$creating) { NewAgent(session:session) { creating = false; dismiss() } }
                 .alert("Delete “\(deleting?.name ?? "")”?", isPresented:Binding(
                     get:{ deleting != nil }, set:{ if !$0 { deleting = nil } }),presenting:deleting) { agent in
                     Button("Delete agent",role:.destructive) {

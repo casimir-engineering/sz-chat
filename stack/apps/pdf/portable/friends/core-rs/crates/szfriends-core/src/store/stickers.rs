@@ -201,6 +201,56 @@ pub fn picture(state_dir: &Path, one: &Sticker) -> Option<PathBuf> {
     here.then_some(path)
 }
 
+/// The same bytes under a second name, which take no room and stay when the first is deleted; a copy where the system
+/// has no such names.
+pub(crate) fn second_name(from: &Path, to: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(to);
+    std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()))
+}
+
+/// The picture to send it from: messages keep pointing there, also when the sticker is removed from the collection.
+pub fn to_send(state_dir: &Path, one: &Sticker) -> Option<PathBuf> {
+    let picture = picture(state_dir, one)?;
+    Some(beside(state_dir, &picture).unwrap_or(picture))
+}
+
+/// The picture under the name that messages keep.
+fn beside(state_dir: &Path, picture: &Path) -> Option<PathBuf> {
+    let size = std::fs::symlink_metadata(picture).ok().filter(|m| m.is_file())?.len();
+    let folder = folder(state_dir).join("sent");
+    let path = folder.join(picture.file_name()?);
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size) {
+        return Some(path);
+    }
+    let part = path.with_extension("part");
+    let made = std::fs::create_dir_all(&folder)
+        .and_then(|()| second_name(picture, &part))
+        .and_then(|()| std::fs::rename(&part, &path));
+    if made.is_err() {
+        let _ = std::fs::remove_file(&part);
+        return None;
+    }
+    Some(path)
+}
+
+/// Messages of library 71, or sent when there was no room for a second name, point at the collection's own picture.
+/// They get the other name before it goes. `None`: not all of them have it, so the picture stays.
+fn let_go(store: &Store, picture: &Path) -> Option<()> {
+    // `_` is either system's separator.
+    let tail = format!("%stickers_{}", picture.file_name()?.to_str()?);
+    let sql = "SELECT EXISTS(SELECT 1 FROM transfers WHERE outgoing=1 AND source_path LIKE ?1)";
+    if !store.conn.query_row(sql, [&tail], |r| r.get::<_, bool>(0)).ok()? {
+        return Some(());
+    }
+    let path = beside(&store.state_dir, picture)?;
+    let time = super::transfer_files::modified_ns;
+    // A copy has a time of its own, and a file with another time than the message knows counts as changed.
+    let sql = "UPDATE transfers SET source_path=?2,
+        source_mtime_ns=CASE WHEN source_mtime_ns=?3 THEN ?4 ELSE source_mtime_ns END
+        WHERE outgoing=1 AND source_path LIKE ?1";
+    store.conn.execute(sql, params![tail, path.to_str()?, time(picture), time(&path)]).ok().map(drop)
+}
+
 pub fn digest_of(path: &Path) -> Option<[u8; 32]> {
     super::transfer_files::file_digest(path, u64::MAX).ok()
 }
@@ -233,8 +283,9 @@ pub fn clean(store: &Store) {
     let Ok(list) = all(&store.conn) else { return };
     let kept: Vec<PathBuf> = list.iter().map(|one| path(&store.state_dir, one)).collect();
     for file in std::fs::read_dir(folder(&store.state_dir)).into_iter().flatten().flatten() {
-        if !kept.contains(&file.path()) {
-            let _ = std::fs::remove_file(file.path());
+        let path = file.path();
+        if !kept.contains(&path) && path.is_file() && let_go(store, &path).is_some() {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -271,6 +322,8 @@ pub struct Copies {
     pub shown: std::collections::BTreeSet<String>,
     /// Pictures came since the service last looked.
     pub came: bool,
+    /// Stickers in chats whose picture could not be put there (`sync/chat_stickers.rs`): not again before the next start.
+    pub(crate) refused: std::collections::BTreeSet<String>,
 }
 
 /// Those whose picture is on another device and not here, as files to copy: who has them, and what they are.

@@ -25,6 +25,7 @@ struct DoneRow: View {
 
     var body: some View {
         HStack(spacing:12) {
+            if let image = line.photo?.image { Image(uiImage:image).resizable().scaledToFill().frame(width:44,height:44).clipShape(Circle()).accessibilityHidden(true) }
             VStack(alignment:.leading,spacing:2) {
                 Text(verbatim:line.text).font(.subheadline).fixedSize(horizontal:false,vertical:true)
                 if line.state == .undone { Words("Undone").font(.footnote).foregroundStyle(.secondary) }
@@ -60,13 +61,23 @@ struct PauseCard: View {
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             switch pause.question {
-            case .card(let title,let detail,let action,let rows):
+            case .card(let title,let detail,let action,let rows,let photo):
+                if let image = photo?.image { Image(uiImage:image).resizable().scaledToFill().frame(width:88,height:88).clipShape(Circle()).accessibilityLabel("The new picture") }
                 Text(verbatim:title).font(.headline).fixedSize(horizontal:false,vertical:true)
                 if !detail.isEmpty { Text(verbatim:detail).font(.subheadline).atMost(200) }
                 if !rows.isEmpty { PlanTree(rows:rows).atMost(330) }
                 answers {
                     Button(words:"Don’t") { pause.answer(.no) }.buttonStyle(.bordered)
                     Button(action) { pause.answer(.yes) }.buttonStyle(.borderedProminent)
+                }
+            case .search(let words,let picture):
+                Text(picture ? "Search the web for a picture of this?" : "Search the web for this?").font(.headline).fixedSize(horizontal:false,vertical:true)
+                Text(verbatim:words).font(.subheadline).atMost(200)
+                note("“Always search without asking” lets me send any words to DuckDuckGo or Bing, also from chats I read. You can take it back in Assistant settings.")
+                answers {
+                    Button(words:"Don’t") { pause.answer(.no) }.buttonStyle(.bordered)
+                    Button(words:"Always search without asking") { pause.answer(.always) }.buttonStyle(.bordered)
+                    Button(words:"Search") { pause.answer(.yes) }.buttonStyle(.borderedProminent)
                 }
             case .reading(let chat,let title,let linked,let blocked):
                 Text(verbatim:chat == nil ? "May I read your chats?" : "May I read the chat “\(title)”?").font(.headline).fixedSize(horizontal:false,vertical:true)

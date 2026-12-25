@@ -10,6 +10,7 @@ mod again_serve;
 mod apply;
 pub mod bodies;
 mod capture;
+mod chat_stickers;
 pub mod codec;
 mod engine;
 pub mod exchange;

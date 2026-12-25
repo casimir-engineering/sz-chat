@@ -295,6 +295,12 @@ fn held(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<Option<(St
     let sql = "SELECT media,signature FROM group_files WHERE gid=?1 AND sender=?2 AND mid=?3";
     Ok(c.query_row(sql, params![gid, sender, mid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
+/// Whether the message `item` ("h" and its number) of the group's history is a file.
+pub(in crate::store) fn is_file(c: &Connection, gid: &str, item: &str) -> bool {
+    let sql = "SELECT EXISTS(SELECT 1 FROM group_files f JOIN group_history h USING(gid,sender,mid) WHERE h.gid=?1 AND h.seq=?2)";
+    let seq = item.strip_prefix('h').and_then(|seq| seq.parse::<i64>().ok());
+    here(c, "group_files") && c.query_row(sql, params![gid, seq], |r| r.get(0)).unwrap_or(false)
+}
 /// What a row says of a file: the person's own words with it or with its album, else what it is.
 pub(super) fn row_words(c: &Connection, gid: &str, sender: &Key, mid: &str, body: &str) -> Result<Option<String>> {
     let Some((text, _)) = held(c, gid, sender, mid)? else { return Ok(None) };

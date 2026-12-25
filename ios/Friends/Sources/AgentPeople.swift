@@ -109,15 +109,15 @@ extension AgentHands {
         }
     }
 
-    private func group(_ chat: String) async throws -> JSON {
+    func group(_ chat: String) async throws -> JSON {
         if LinkedChat.isRef(chat) { throw ToolFailure("Use chat_facts for this chat. Its name, picture and people can’t be changed here.") }
         guard GroupChat.rawID(chat) != nil else { throw ToolFailure("This is a chat with one friend, not a group.") }
         return try await core.glance(chat)
     }
 
-    private func changeable(_ data: JSON) -> [String] {
+    func changeable(_ data: JSON) -> [String] {
         guard core.changesGroups, data.text("group_state") != "unavailable" else { return [] }
-        return (data["features"] as? [String] ?? []).filter { $0 == "rename" }
+        return (data["features"] as? [String] ?? []).filter { ["rename","picture"].contains($0) }
     }
 
     private func groupFacts(_ chat: String) async throws -> JSON {
@@ -126,6 +126,7 @@ extension AgentHands {
                           "member_count":data["member_count"] as? Int ?? people.count,"muted":data.flag("muted"),
                           "actions":ChatDeletion.can(try row(chat),core) ? ["delete_history"] : []]
         if named(chat) {
+            revealed = true
             told["name"] = title(chat)
             told["members"] = people.map { $0.flag("self") ? "the person" : $0.text("name").nonempty ?? "Member" }
             if data.flag("has_more_members") { told["members_note"] = "These are only some of them." }
@@ -172,7 +173,8 @@ extension AgentHands {
     }
 
     private func requests() -> JSON {
-        ["requests":waiting.map { ["chat":refs.chat($0.text("conversation_id")),"name":$0.text("title")] as JSON }]
+        revealed = true
+        return ["requests":waiting.map { ["chat":refs.chat($0.text("conversation_id")),"name":$0.text("title")] as JSON }]
     }
 
     private func friendAnswer(_ id: String, _ accept: Bool) throws -> Prepared {

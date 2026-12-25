@@ -9,6 +9,7 @@ struct FolderChange: Equatable {
     var made: String?
     /// Undoes what this device keeps itself, instead of folders.
     var local: ((inout ChatState) -> Void)?
+    var undoes: Bool { !back.isEmpty || made != nil || local != nil }
     static func == (a: FolderChange, b: FolderChange) -> Bool { a.id == b.id }
 
     static func words(_ added: [String], _ removed: [String]) -> String {
@@ -150,9 +151,9 @@ struct FolderNote: ViewModifier {
         content.overlay(alignment:.bottom) {
             if let change = notes.change {
                 HStack {
-                    Text(verbatim:change.words).lineLimit(2)
+                    Text(verbatim:change.words).lineLimit(change.undoes ? 2 : 4).padding(.vertical,change.undoes ? 0 : 9)
                     Spacer()
-                    Button(words:"Undo") { undo(change) }.bold().frame(minHeight:44)
+                    if change.undoes { Button(words:"Undo") { undo(change) }.bold().frame(minHeight:44) }
                 }
                 .font(.subheadline).padding(.horizontal,16).padding(.vertical,3)
                 .background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).shadow(color:.black.opacity(0.15),radius:6,y:2)

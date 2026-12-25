@@ -68,7 +68,7 @@ struct ChatState: Codable, Equatable {
         let rest = now.body.dropFirst(sent.body.count).drop(while: \.isWhitespace)
         let answered = now.quote == sent.quote
         update(Draft(body: String(rest), quote: answered ? "" : now.quote, quoteID: answered ? nil : now.quoteID,
-                     feedback: answered ? nil : now.feedback), in: id)
+                     feedback: answered ? nil : now.feedback, mentions: now.mentions), in: id)
     }
 
     /// Adds changes made before this saved state could be opened.

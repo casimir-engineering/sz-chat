@@ -386,9 +386,17 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
 extension Friends {
     /// While the app is closed, the host decides what rings here. Many people close it right after muting a chat, so
     /// iOS is asked to let it run until the host knows.
-    func mute(_ id: String, _ muted: Bool, until: Date? = nil, showResultMessage: Bool = true, failure: ((JSON) -> Void)? = nil,
-              done: ((JSON) -> Void)? = nil) {
-        var fields: JSON = ["conversation_id": id, "muted": muted]
+    /// `withFolder`: not muted itself, but it does what its folders do.
+    func mute(_ id: String, _ muted: Bool, until: Date? = nil, withFolder: Bool = false, showResultMessage: Bool = true,
+              failure: ((JSON) -> Void)? = nil, done: ((JSON) -> Void)? = nil) {
+        setMuted("set_muted", withFolder ? ["conversation_id": id, "with_folder": true] : ["conversation_id": id], muted, until: until,
+                 showResultMessage: showResultMessage, failure: failure, done: done)
+    }
+
+    func setMuted(_ request: String, _ what: JSON, _ muted: Bool, until: Date?, showResultMessage: Bool = true,
+                  failure: ((JSON) -> Void)? = nil, done: ((JSON) -> Void)? = nil) {
+        var fields = what
+        fields["muted"] = muted
         // Without an end, for good.
         if muted, let until { fields["until_ms"] = Int(until.timeIntervalSince1970 * 1000) }
         if supportsPushMutes {
@@ -402,7 +410,7 @@ extension Friends {
             time = UIApplication.shared.beginBackgroundTask(withName: "Mute") { MainActor.assumeIsolated { end() } }
             // The service answers within 20 seconds, unless it stopped or refused the change.
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { end() }
-            call("set_muted", fields, showResultMessage: showResultMessage,
+            call(request, fields, showResultMessage: showResultMessage,
                  // Without one, the app says itself what went wrong.
                  failure: failure.map { tell in { error in tell(error); end() } }, done: { [weak self] result in
                 done?(result)
@@ -410,7 +418,7 @@ extension Friends {
                 self.call("push_mutes", [:], showResultMessage: false, failure: { _ in end() }) { _ in end() }
             })
         } else {
-            call("set_muted", fields, showResultMessage: showResultMessage, failure: failure, done: done)
+            call(request, fields, showResultMessage: showResultMessage, failure: failure, done: done)
         }
     }
 }

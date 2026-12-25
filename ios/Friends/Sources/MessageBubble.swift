@@ -317,7 +317,14 @@ struct MessageBubble: View {
         let thumbnail = item.object("thumbnail")
         let progress = item.object("progress")
         if message.sticker {
-            Sticker(path:message.path,thumbnail:thumbnail)
+            let sides = thumbnail["width"] == nil ? thumbnail.merging(item.filter { ["width","height"].contains($0.key) }) { one,_ in one } : thumbnail
+            if message.path == nil, let arrival, !item.flag("too_big") {
+                // It isn’t here yet, and can wait for a tap like any photo.
+                Button(action:get) {
+                    PicturePlace(picture:ChatPictures.image(thumbnail.text("path")),icon:message.icon,size:Sticker.size(sides) ?? CGSize(width:160,height:160),sign:arrival,note:"")
+                }
+                .buttonStyle(.plain).allowsHitTesting(arrival == .get).accessibilityLabel(arrival == .get ? "Download sticker" : "Sticker")
+            } else { Sticker(path:message.path,thumbnail:sides) }
         } else if message.isVoice {
             VoiceBubble(id:item.text("item_id"),path:message.path,seconds:Double(item["duration_ms"] as? Int ?? 0) / 1000,outgoing:outgoing,
                         fetch:item.rows("actions").contains { $0.text("action") == "accept_offer" } ? get : nil)

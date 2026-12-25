@@ -33,7 +33,8 @@ final class MuteTimes {
             hold(id)
             let own = account
             let later = end > Date()
-            core.mute(id,later,until:later ? end : nil,showResultMessage:false,failure:{ _ in }) { [weak self] _ in
+            // One that is over does what its folders do.
+            core.mute(id,later,until:later ? end : nil,withFolder:!later && core.mutesFolders,showResultMessage:false,failure:{ _ in }) { [weak self] _ in
                 if let self, self.account == own { self.forget(id) }
             }
         }
@@ -79,6 +80,12 @@ final class MuteTimes {
         }
     }
 
+    /// The chat no longer always notifies, but is quiet while its folder is.
+    func follow(_ id: String, failure: @escaping () -> Void = { Friends.shared.notice = "Couldn’t mute this chat. Try again." },
+                done: @escaping () -> Void = {}) {
+        Friends.shared.mute(id,false,withFolder:true,showResultMessage:false,failure:{ _ in failure() }) { _ in done() }
+    }
+
     /// "Until 14:32", "Until tomorrow, 08:00".
     static func words(_ until: Date) -> String {
         let time = until.formatted(date:.omitted,time:.shortened)
@@ -94,8 +101,10 @@ final class MuteTimes {
     }
 
     /// For how long. The buttons fit a menu and a question.
-    @ViewBuilder static func choices(_ choose: @escaping (Date?) -> Void) -> some View {
+    /// `folder`: the muted one a chat can be muted with again.
+    @ViewBuilder static func choices(folder: ChatFolder? = nil, follow: @escaping () -> Void = {}, _ choose: @escaping (Date?) -> Void) -> some View {
         let morning = morning
+        if let folder { Button(action:follow) { Text(verbatim:"With “\(folder.name)”") } }
         Button { choose(Date().addingTimeInterval(3600)) } label: { Text("For 1 hour").shown() }
         Button { choose(Date().addingTimeInterval(8 * 3600)) } label: { Text("For 8 hours").shown() }
         Button { choose(morning) } label: { Text(verbatim:words(morning)).shown() }
@@ -112,6 +121,8 @@ struct MuteChat: View {
     @State private var wanted: Bool?
     @State private var failed = false
     @State private var asking = false
+    /// Said once after unmuting.
+    @State private var told: String?
 
     var body: some View {
         // The chat that is open can be another one.
@@ -121,26 +132,34 @@ struct MuteChat: View {
             Toggle(isOn:Binding(get:{ wanted ?? muted },set:{ if $0 { asking = true } else { change(false) } })) {
                 VStack(alignment:.leading,spacing:2) {
                     Words("Mute notifications")
-                    if wanted ?? muted, let end = MuteTimes.end(chat) {
+                    if wanted ?? muted, let folder = core.onlyMuted(with:chat) {
+                        Text(verbatim:FolderMute.with(folder)).font(.subheadline).foregroundStyle(.secondary)
+                    } else if !(wanted ?? muted), core.alwaysNotifies(despite:chat) != nil {
+                        Words("Always notifies").font(.subheadline).foregroundStyle(.secondary)
+                    } else if wanted ?? muted, let end = MuteTimes.end(chat) {
                         Text(verbatim:MuteTimes.words(end)).shown().font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
             }.disabled(wanted != nil)
-                .onChange(of:muted) { _,_ in wanted = nil }
+                .onChange(of:muted) { _,now in wanted = nil; if now { told = nil } }
         } footer: {
             if failed { Words("Couldn’t change this. Try again.").foregroundStyle(.red) }
+            else if let told, !muted { Text(verbatim:told) }
         }
         .alert("Mute notifications",isPresented:$asking) {
-            MuteTimes.choices { change(true,until:$0) }
+            MuteTimes.choices(folder:core.alwaysNotifies(despite:chat),follow:{ change(true,follow:true) }) { change(true,until:$0) }
             Button("Cancel",role:.cancel) {}
         }
     }
 
-    private func change(_ value: Bool, until: Date? = nil) {
+    private func change(_ value: Bool, until: Date? = nil, follow: Bool = false) {
+        let chat = core.chat.isEmpty ? before : core.chat
+        let words = value ? nil : FolderMute.words([core.mutingFolder(chat)].compactMap { $0 },chats:1)
         wanted = value
         failed = false
         let refused = { wanted = nil; failed = true }
-        let done = { if core.chat.flag("muted") == value { wanted = nil } }
-        if value { MuteTimes.shared.mute(id,until:until,failure:refused,done:done) } else { MuteTimes.shared.unmute(id,failure:refused,done:done) }
+        let done = { if core.chat.flag("muted") == value { wanted = nil }; told = words }
+        if follow { MuteTimes.shared.follow(id,failure:refused,done:done) }
+        else if value { MuteTimes.shared.mute(id,until:until,failure:refused,done:done) } else { MuteTimes.shared.unmute(id,failure:refused,done:done) }
     }
 }

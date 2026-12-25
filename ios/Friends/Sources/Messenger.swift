@@ -431,9 +431,14 @@ struct ChatList: View {
         Button { deed = .rename(folder) } label: { Label("Rename",systemImage:"pencil").shown() }
         if core.sharesFolders { Button { deed = .picture(folder) } label: { Label("Change picture",systemImage:"photo").shown() } }
         if core.nestsFolders { Button { moving = FolderMove(folders:[folder]) } label: { Label("Move to folder",systemImage:"folder.badge.gearshape").shown() } }
+        muteButton(folder)
         Button { go(ChatDestination(folder:folder.id,info:true)) } label: { Label("Edit folder",systemImage:"folder").shown() }
         if query.isEmpty { Button { selected = ["folder:" + folder.id]; selecting = true } label: { Label("Select",systemImage:"checkmark.circle").shown() } }
         Button(role:.destructive) { deletingFolders = [folder] } label: { Label("Delete folder",systemImage:"trash").shown() }
+    }
+
+    private func muteButton(_ folder: ChatFolder, done: @escaping () -> Void = {}) -> some View {
+        FolderMuteButton(folder:folder,ask:{ deed = .mute(folder) },open:{ go(ChatDestination(folder:$0,info:true)) },done:done)
     }
 
     private func pinButton(_ ids: [String], _ pinned: Bool, done: @escaping () -> Void = {}) -> some View {
@@ -720,6 +725,7 @@ struct ChatList: View {
                             Button { editor = FolderEdit(book:book,parent:folder.id) } label: { Label("New folder",systemImage:"folder.badge.plus").shown() }
                             Button { moving = FolderMove(folders:[folder]) } label: { Label("Move to folder",systemImage:"folder.badge.gearshape").shown() }
                         }
+                        muteButton(folder)
                         Button { go(ChatDestination(folder:folder.id,info:true)) } label: { Label("Edit folder",systemImage:"folder").shown() }
                     } label: { Words("Edit") }
                 } else {
@@ -787,6 +793,7 @@ struct ChatList: View {
         if folders.count == 1, chats.isEmpty, let folder = folders.first {
             Button { deed = .rename(folder) } label: { Label("Rename",systemImage:"pencil").shown() }
             if core.sharesFolders { Button { deed = .picture(folder) } label: { Label("Change picture",systemImage:"photo").shown() } }
+            muteButton(folder,done:finishSelection)
         }
         if folders.isEmpty {
             let unread = chats.filter(ChatSort.unread)
@@ -797,7 +804,7 @@ struct ChatList: View {
             let quiet = chats.filter(mutable)
             if !quiet.isEmpty {
                 if quiet.allSatisfy({ $0.flag("muted") }) {
-                    Button { quiet.forEach { MuteTimes.shared.unmute($0.text("conversation_id")) }; finishSelection() } label: { Label("Unmute",systemImage:"bell").shown() }
+                    Button { core.unmute(quiet); finishSelection() } label: { Label("Unmute",systemImage:"bell").shown() }
                 } else { Button { muting = Set(quiet.map { $0.text("conversation_id") }) } label: { Label("Mute",systemImage:"bell.slash").shown() } }
             }
             if !ids.contains(where:{ LinkedChat.outside($0) && !LinkedChat.isRef($0) }) {
@@ -860,8 +867,8 @@ struct ChatList: View {
                 Button { core.edit { $0.markUnread(id,true) } } label: { Label("Mark as unread",systemImage:"message.badge").shown() }
             }
             if mutable(row) {
-                if row.flag("muted") { Button { MuteTimes.shared.unmute(id) } label: { Label("Unmute",systemImage:"bell").shown() } }
-                else { Menu { MuteTimes.choices { MuteTimes.shared.mute(id,until:$0) } } label: { Label("Mute",systemImage:"bell.slash").shown() } }
+                if row.flag("muted") { Button { core.unmute([row]) } label: { Label("Unmute",systemImage:"bell").shown() } }
+                else { Menu { MuteTimes.choices(folder:core.alwaysNotifies(despite:row),follow:{ MuteTimes.shared.follow(id) }) { MuteTimes.shared.mute(id,until:$0) } } label: { Label("Mute",systemImage:"bell.slash").shown() } }
             }
             Button { core.archive([id],!showArchive) } label: { Label(showArchive ? "Unarchive" : "Archive",systemImage:"archivebox").shown() }
             if core.supportsFolders, id != "you" {

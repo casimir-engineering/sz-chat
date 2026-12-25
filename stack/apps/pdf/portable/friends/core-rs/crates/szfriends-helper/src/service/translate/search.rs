@@ -2,6 +2,7 @@
 use super::{channel, chats, digest, is_group, own_words, quoted_again, stored, voice, Covered, Key, Source, State, CAPABILITY, SECOND};
 use std::collections::HashMap;
 use szfriends_core::presentation::search::{fold_item, search_terms};
+use szfriends_core::store::quotes::words_with_file;
 use szfriends_core::store::{captions, fold, HistoryScope, SaidAgain, Store};
 
 /// What a message says now, in each form a chat may have it translated from.
@@ -63,7 +64,8 @@ impl<'s> Reader<'s> {
         let texts = match kind {
             0 => vec![body],
             _ => {
-                let caption = captions::of(self.store.connection(), item).caption.filter(|c| !c.is_empty());
+                let caption = captions::of(self.store.connection(), item).caption;
+                let caption = caption.filter(|words| words_with_file(words).is_some());
                 caption.or_else(|| voice::kept(self.store, chat, item)).into_iter().collect()
             }
         };

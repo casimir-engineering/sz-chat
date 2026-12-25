@@ -153,14 +153,16 @@ final class AssistantSession: ObservableObject {
 
     /// Works on what the person asks for until it is done. It goes on while they look at something else in the app.
     @MainActor func ask(_ prompt: String, core: Friends) {
-        guard !busy, !saving, let agent = active, let box = ToolBox.shared else { return }
+        guard !busy, !saving, let agent = active, let whole = ToolBox.shared else { return }
         halt()
         restore(core:core)
         let token = revision
-        let given = once
+        let rights = AgentRights(core,agent.id)
+        let box = whole.without(rights.off), given = rights.can(.read) ? once : AssistantContext()
         let files = pictures
         let attached = chats(core).map(\.id).filter { given.includes($0,core.folderBook?.folders ?? []) }
         let turn = AssistantTurn(outgoing:true,text:prompt,more:attached.isEmpty ? nil : given.all ? "(For this request only, the person lets you read all chats.)" : "(Attached chats: " + attached.prefix(200).map(refs.chat).joined(separator:", ") + ")",pictures:files.isEmpty ? nil : files.count)
+        if !files.isEmpty { refs.personal = true }
         if !files.isEmpty { sent[turn.id] = files.map { SentPicture(small:$0.small) } }
         add(turn)
         busy = true
@@ -191,17 +193,17 @@ final class AssistantSession: ObservableObject {
                     fixed.selected = Set(chats(core).map(\.id).filter { given.includes($0,core.folderBook?.folders ?? []) })
                     fixed.folderIDs = []
                 }
-                let hands = AgentHands(core,self,box,refs,words:prompt,once:fixed,agent:agent.id)
+                let hands = AgentHands(core,self,box,refs,words:prompt,once:fixed,rights:rights)
                 let conversation = epoch
                 let task = AgentTask(box,hands,refs,pause:{ [weak self] next in
                     if self?.revision == token { self?.pause = next }
                 }) { [weak self] tool,done in
                     // Also after a tap on Stop: what was agreed to is finished.
-                    if let self, self.epoch == conversation { lines.append(DoneLine(done.line ?? "",after:place,tool:tool,back:done.undo)) }
+                    if let self, self.epoch == conversation { lines.append(DoneLine(done.line ?? "",after:place,tool:tool,photo:done.photo,back:done.undo)) }
                 }
                 guard revision == token else { return }
                 self.task = task
-                let answer = try await task.run(agent.model,history(agent.model)) { body in
+                let answer = try await task.run(agent.model,history(agent.model,rights)) { body in
                     let key = self.key
                     // The pictures hold no words to look through.
                     let plain = body.merging(["messages":AssistantPictures.words(body.rows("messages"))]) { _,new in new }
@@ -213,7 +215,7 @@ final class AssistantSession: ObservableObject {
                 }
                 guard revision == token else { return }
                 drop()
-                add(AssistantTurn(outgoing:false,text:refs.shown(answer,hands.title),told:answer))
+                add(AssistantTurn(outgoing:false,text:refs.shown(answer,hands.title),told:answer,apart:rights.can(.read) ? nil : true))
                 halt()
                 if shown { page = task.page }
             } catch {
@@ -229,7 +231,9 @@ final class AssistantSession: ObservableObject {
     }
 
     /// As much of the conversation as the model takes in.
-    @MainActor private func history(_ model: String) async -> [JSON] {
+    @MainActor private func history(_ model: String, _ rights: AgentRights) async -> [JSON] {
+        // Older answers can hold what the agent may not read any more.
+        let turns = rights.can(.read) ? turns : turns.filter { $0.outgoing || $0.apart == true }
         let tools = 40_000, small = 72_000, all = turns.reduce(0) { $0 + $1.size }
         var most = small
         if tools + all > small {

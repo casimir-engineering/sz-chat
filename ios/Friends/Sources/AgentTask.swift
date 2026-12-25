@@ -8,14 +8,16 @@ import Foundation
     /// The turn it stands behind.
     let after: UUID?
     let tool: String
+    let photo: ProfilePhoto?
     private let back: (() async throws -> Void)?
     @Published private(set) var state = State.done
     var undoable: Bool { back != nil && (state == .done || state == .failed) }
 
-    init(_ text: String, after: UUID?, tool: String, back: (() async throws -> Void)?) {
+    init(_ text: String, after: UUID?, tool: String, photo: ProfilePhoto? = nil, back: (() async throws -> Void)?) {
         self.text = text
         self.after = after
         self.tool = tool
+        self.photo = photo
         self.back = back
     }
 
@@ -30,15 +32,18 @@ import Foundation
 @MainActor final class Pause: Identifiable {
     enum Question {
         /// Title and detail say exactly what will happen. `rows`: folders and the chats that come into them.
-        case card(title: String, detail: String, action: String, rows: [PlanRow])
+        case card(title: String, detail: String, action: String, rows: [PlanRow], photo: ProfilePhoto? = nil)
         /// `chat`: the one it is about, or nil for the names and messages of all. `blocked`: nothing but this chat can be given, and once. `linked`: "All chats" would also mean those of linked apps.
         case reading(chat: String?, title: String, linked: Bool, blocked: Bool)
         /// An access from before linked apps were part of it. `folders`: it is for folders, not for all chats.
         case linked(folders: Bool)
         case asking(String, choices: [String])
+        /// `picture`: one is looked for.
+        case search(String, picture: Bool)
     }
     enum Answer {
-        case no, yes
+        /// `always`: also without asking from now on.
+        case no, yes, always
         /// `lasting`: until the person turns it off. Otherwise until this task is done.
         case all(lasting: Bool), chat(lasting: Bool)
         /// `choice`: the place of a tapped one.
@@ -72,6 +77,8 @@ import Foundation
 /// What an action changed. `told`: for the model. `line`: for the person. `page`: shown once the task is done.
 struct Outcome {
     var told: JSON = ["done":true]
+    /// Shown beside the line.
+    var photo: ProfilePhoto?
     var line: String?
     var undo: (() async throws -> Void)?
     var page: AgentPage?
@@ -89,6 +96,7 @@ struct Prepared {
     var detail = ""
     var button = "Do it"
     var rows = [PlanRow]()
+    var photo: ProfilePhoto?
     let run: () async throws -> Outcome
 }
 
@@ -97,7 +105,20 @@ final class ChatRefs: Codable {
     /// In the order they were given out.
     private var chats = [String]()
     private var messages = [[String]]()
-    private enum CodingKeys: CodingKey { case chats }
+    /// Names or words out of chats, or pictures of the person, are in this conversation. From then on an address could carry them away.
+    var personal = false
+    /// It holds something from the web. What the model asks for from then on may be a website's idea.
+    var foreign = false
+    private enum CodingKeys: String, CodingKey { case chats, personal = "secret", foreign }
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy:CodingKeys.self)
+        chats = try row.decode([String].self,forKey:.chats)
+        // Up to version 55 nobody wrote it down.
+        personal = try row.decodeIfPresent(Bool.self,forKey:.personal) ?? true
+        foreign = try row.decodeIfPresent(Bool.self,forKey:.foreign) ?? true
+    }
 
     func chat(_ id: String) -> String {
         if let place = chats.firstIndex(of:id) { return "c\(place + 1)" }
@@ -170,6 +191,11 @@ struct ModelFailure: Error {
     /// The person said no to something, so there is nothing more to look for.
     private var declined = false
     private var reminded = false
+    /// Addresses that the web gave in this task.
+    private var known = Set<String>()
+    /// Those of a search that nobody was asked about. The person sees one of them before any is opened.
+    private var unseen = Set<String>()
+    private var unasked = false
     /// The groups of tools the model asked for.
     private var opened = Set<String>()
     /// The person left the linked apps out in this task, so they aren’t asked about them again.
@@ -269,7 +295,11 @@ struct ModelFailure: Error {
     }
 
     private func perform(_ name: String, _ arguments: String) async throws -> JSON {
-        guard let tool = box.named(name) else { return failure("There is no tool \(name).") }
+        guard let tool = box.named(name) else {
+            return failure(ToolBox.shared?.named(name) == nil ? "There is no tool \(name)." : "The person turned this off for you. They can turn it on in Assistant settings.")
+        }
+        let outside = name == "web_search" || name == "web_page"
+        defer { if hands.revealed { refs.personal = true } }
         do {
             hands.refresh()
             let given = try tool.read(arguments)
@@ -286,10 +316,19 @@ struct ModelFailure: Error {
                 if chat == nil && hands.apart { told["except"] = "Chats with a tab. The person doesn’t want you to read those." }
                 return told
             case "ask_person": return try await ask(given)
-            default: return try await act(tool,given)
+            default:
+                let told = try await act(tool,given)
+                if outside { refs.foreign = true }
+                return told
             }
         } catch let error as CancellationError { throw error }
-        catch let said as ToolFailure { return failure(said.text) }
+        catch let said as ToolFailure {
+            // It can name chats and folders.
+            if !outside { refs.personal = true }
+            return failure(said.text)
+        }
+        catch let said as WebFetch.Failure { return failure(said.text) }
+        catch let said as PictureModels.Failure { return failure(said.words) }
         // Its words can hold names.
         catch let refused as Friends.Refusal {
             return failure(refused.code == "timeout" ? "The app didn’t answer in time. Check whether it was done before you try again."
@@ -312,14 +351,23 @@ struct ModelFailure: Error {
         if try hands.unasked(tool.name,given) { try await linked() }
         // Reading asks for access where it is missing, and then simply goes on.
         for chat in try hands.needs(tool.name,given) where !hands.reads(chat) { try await read(chat) }
+        // Before a question about its picture.
+        try await hands.pictured(tool.name,given)
+        try await web(tool.name,given)
         let action = try await hands.prepare(tool.name,given)
         if tool.kind == .ask || !action.title.isEmpty {
-            guard case .yes = try await hold(.card(title:action.title,detail:action.detail,action:action.button,rows:action.rows)) else {
+            guard case .yes = try await hold(.card(title:action.title,detail:action.detail,action:action.button,rows:action.rows,photo:action.photo)) else {
                 declined = true
                 return failure("The person doesn’t want this. Don’t try it another way.")
             }
         }
-        if tool.kind == .look { return try await action.run().told }
+        if tool.kind == .look {
+            let told = try await action.run().told
+            // With private words in a search, even the order of its results could say something to a website.
+            if unasked { unseen.formUnion(hands.addresses) } else { known.formUnion(hands.addresses) }
+            hands.addresses = []
+            return told
+        }
         // What was agreed to is finished even if the person stops the task at this moment.
         acting = true
         let outcome = try await Task { @MainActor in
@@ -330,6 +378,55 @@ struct ModelFailure: Error {
         }.value
         page = outcome.page ?? page
         return outcome.told
+    }
+
+    /// An address can carry words away. Once something private or from the web is in the conversation, only what the person
+    /// wrote, and addresses that were found before, go out without asking.
+    private func web(_ tool: String, _ given: Given) async throws {
+        let query = tool == "web_search" ? given["words"] as? String : given["search"] as? String
+        // A picture comes from one place, and a given address goes first.
+        let raw = given["website"] as? String ?? given["address"] as? String
+        guard raw != nil || query != nil else { return }
+        let address = raw.flatMap(WebFetch.address)
+        if raw != nil && address == nil { throw ToolFailure("This address can’t be opened. Give a public website, such as example.com.") }
+        let pictured = tool.hasSuffix("_picture")
+        unasked = false
+        guard refs.personal || refs.foreign else { return }
+        if let address {
+            if known.contains(address) || Self.addresses(hands.words).contains(address) { return }
+        } else if Self.wrote(query ?? "",hands.words) { return }
+        // What the web gave says nothing about the person.
+        else if hands.searches { unasked = refs.personal; return }
+        switch try await hold(address.map { pictured ? .card(title:"Get the picture from here?",detail:$0,action:"Get",rows:[]) : .card(title:"Open this page?",detail:$0,action:"Open",rows:[]) }
+                              ?? .search(query ?? "",picture:pictured)) {
+        case .yes: break
+        case .always: hands.allowSearches()
+        default:
+            declined = true
+            throw ToolFailure("The person doesn’t want this. Go on without it.")
+        }
+        guard let address else { return }
+        known.insert(address)
+        if unseen.contains(address) { known.formUnion(unseen); unseen = [] }
+    }
+
+    /// Languages without spaces have no single words to compare.
+    private static func spaceless(_ letter: Character) -> Bool { letter.unicodeScalars.first.map { $0.value >= 0x2E80 } ?? false }
+
+    /// Every word of `query` is one the person wrote. A part of a word is not enough.
+    private static func wrote(_ query: String, _ words: String) -> Bool {
+        let said = PickMatch.fold(words), apart: (Character) -> Bool = { !$0.isLetter && !$0.isNumber }
+        let theirs = Set(said.split(whereSeparator:apart))
+        return PickMatch.fold(query).split(whereSeparator:apart).allSatisfy {
+            theirs.contains($0) || $0.count > 1 && spaceless($0.first!) && said.contains($0)
+        }
+    }
+
+    /// The whole addresses the person wrote. The beginning of one is another address.
+    private static func addresses(_ words: String) -> Set<String> {
+        Set(words.split { $0.isWhitespace || "\"“”„«»<>()".contains($0) || spaceless($0) }.flatMap { piece in
+            [String(piece),piece.trimmingCharacters(in:CharacterSet(charactersIn:".,;:!?'’…"))].compactMap(WebFetch.address)
+        })
     }
 
     private func read(_ chat: String?) async throws {

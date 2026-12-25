@@ -14,15 +14,33 @@ import Foundation
         var linked = Reach.unasked
         /// Chats of linked apps that were chosen one by one.
         var chats = Set<String>()
+        /// What the person turned off, see `AgentAbility`. Nil in what earlier versions saved.
+        var off: Set<String>?
+        /// It may search the web without asking.
+        var searches: Bool?
     }
     private let vault: LocalVault?
     private let agent: String
     private(set) var kept: Kept
+    /// It is there but can't be read now, as while the phone is locked. Then nothing counts as allowed, and nothing is saved over it.
+    private let closed: Bool
 
     init(_ core: Friends, _ agent: String) {
         vault = core.vault
         self.agent = agent
-        kept = (try? core.vault?.rights(agent)) ?? Kept()
+        let file = core.vault?.rightsFile(agent), there = file.map { FileManager.default.fileExists(atPath:$0.path) } ?? false
+        closed = there && file.flatMap { try? Data(contentsOf:$0) } == nil
+        // A damaged one must not turn anything on again. The person can, in the settings.
+        kept = (try? core.vault?.rights(agent)) ?? Kept(off:there ? Set(AgentAbility.allCases.map(\.rawValue)) : nil)
+    }
+
+    var off: Set<String> { closed ? Set(AgentAbility.allCases.map(\.rawValue)) : kept.off ?? [] }
+
+    var searches: Bool { !closed && kept.searches == true }
+
+    /// False if it couldn't be saved.
+    mutating func set(_ off: Set<String>, searches: Bool = false) -> Bool {
+        change { $0.off = off.isEmpty ? nil : off; $0.searches = searches ? true : nil }
     }
 
     /// False if it couldn't be saved. Then nothing changed.
@@ -30,7 +48,7 @@ import Foundation
         var next = kept
         edit(&next)
         guard next != kept else { return true }
-        guard let vault, (try? vault.keep(next,agent)) != nil else { return false }
+        guard !closed, let vault, (try? vault.keep(next,agent)) != nil else { return false }
         kept = next
         return true
     }
@@ -57,9 +75,10 @@ import Foundation
         kept.chats.isEmpty ? 0 : core.assistant.chats(core).filter { kept.chats.contains($0.id) }.count
     }
 
-    /// What an agent can read, for the person.
-    static func reading(_ core: Friends, _ agent: AssistantProfile) -> String {
+    /// What an agent can read, for the person. `on`: once reading is turned on.
+    static func reading(_ core: Friends, _ agent: AssistantProfile, on: Bool = false) -> String {
         let rights = AgentRights(core,agent.id)
+        guard on || rights.can(.read) else { return "Can’t read your chats" }
         let scope = rights.whole(agent.scope).live(core)
         let chats = rights.summary(scope,core)
         if !scope.coversChats || !scope.titles && !scope.excerpts { return "Can’t read your chats" }

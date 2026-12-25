@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use szfriends_core::intents::IntentError;
+use szfriends_core::store::quotes::words_with_file;
 use szfriends_core::store::{unix_now, Store};
 use szfriends_online::host::https::{Cancel, Http};
 
@@ -447,7 +448,11 @@ fn words(row: &Value, own: bool) -> Option<(&str, &str)> {
     let theirs = row["direction"] == "in" || row["outgoing"] == false;
     let text = match row["kind"].as_str()? {
         "message" if !row["card"].is_object() && !row["sticker"].is_object() => row["text"].as_str(),
-        "transfer" => row["caption"].as_str().filter(|c| !c.is_empty()).or_else(|| row["transcript"]["text"].as_str()),
+        // A voice message that answers something has the quote as its caption.
+        "transfer" => {
+            let caption = row["caption"].as_str().filter(|words| words_with_file(words).is_some());
+            caption.or_else(|| row["transcript"]["text"].as_str())
+        }
         _ => None,
     };
     text.filter(|text| (theirs || own) && !text.trim().is_empty()).map(|text| (item, text))

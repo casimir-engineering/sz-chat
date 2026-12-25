@@ -2,16 +2,18 @@ import SwiftUI
 
 /// What was asked for in the menu of a folder.
 enum FolderDeed: Equatable {
-    case rename(ChatFolder), picture(ChatFolder)
+    case rename(ChatFolder), picture(ChatFolder), mute(ChatFolder)
 }
 
-/// Renames a folder or changes its picture, from the list.
+/// Renames or mutes a folder or changes its picture, from the list.
 struct FolderActions: ViewModifier {
     @Binding var deed: FolderDeed?
     var done: () -> Void = {}
     @EnvironmentObject private var core: Friends
     @State private var renaming: ChatFolder?
     @State private var painting: ChatFolder?
+    @State private var muting: ChatFolder?
+    @State private var asking = false
     @State private var name = ""
     @State private var problem = ""
 
@@ -35,6 +37,7 @@ struct FolderActions: ViewModifier {
                 switch next {
                 case .rename(let folder): name = folder.name; problem = ""; renaming = folder
                 case .picture(let folder): painting = folder
+                case .mute(let folder): muting = folder; asking = true
                 case nil: return
                 }
                 deed = nil
@@ -44,6 +47,7 @@ struct FolderActions: ViewModifier {
                 Button("Cancel",role:.cancel) {}
                 Button("Rename") { save(folder) }
             } message: { _ in if !problem.isEmpty { Text(verbatim:problem) } }
+            .modifier(MuteFolderQuestion(folder:muting,asking:$asking) { core.muteFolder($0.id,true,until:$1,done:done) })
             .coveredSheet(item:$painting) { folder in
                 PictureSheet(name:folder.name,own:!folder.picture.isEmpty,
                              picture:{ FolderIcon(folder:core.folderBook?.folder(folder.id) ?? folder,size:$0) }) { photo,saved in

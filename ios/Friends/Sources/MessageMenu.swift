@@ -13,7 +13,7 @@ struct MessageMenu {
     let original: Bool
     let act: (Action) -> Void
 
-    enum Action { case info, reply, forward, copy, copyPart(String), copyTranslation(String), reactions, translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool), decline, stop }
+    enum Action { case info, reply, forward, copy, copyPart(String), copyTranslation(String), reactions, translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool), decline, stop, sticker(String, Bool) }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -40,6 +40,11 @@ struct MessageMenu {
         if canWrite && Self.replies(item,features) { rows.append(button("Reply","arrowshape.turn.up.left",.reply)) }
         if ForwardBatch([item]) != nil { rows.append(button("Forward","arrowshape.turn.up.right",.forward)) }
         if !message.body.isEmpty || message.picture != nil { rows.append(button("Copy","doc.on.doc",.copy)) }
+        // Only the library says which stickers can be kept.
+        if let sticker = item.text("sticker_id").nonempty, let mine = item["my_sticker"] as? Bool, Friends.shared.supportsStickers {
+            rows.append(mine ? button(ScreenCover.own("Remove from my stickers"),"minus.circle",.sticker(sticker,false))
+                             : button(ScreenCover.own("Add to my stickers"),"plus.circle",.sticker(sticker,true)))
+        }
         if let part = Self.part(message.body,item.text("item_id")) { rows.append(button("Copy part","text.cursor",.copyPart(part))) }
         if let words = VoiceText.words(item) { rows.append(button("Copy text","doc.on.doc",.copyTranslation(words))) }
         let translated = Translation.words(item)

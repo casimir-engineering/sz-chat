@@ -107,6 +107,8 @@ struct Chat: View {
     @State var importing = false
     @State var pasted: [PastedPicture] = []
     @State var sending = false
+    /// The person’s stickers are where the keyboard was.
+    @State var stickersOpen = false
     /// Messages switched back from their translation.
     @State var originals = Set<String>()
     @State private var seen = SeenMessages()
@@ -130,6 +132,7 @@ struct Chat: View {
         let header = data.object("header")
         return messageHistory(data, features)
         .overlay { if LinkedChat.outside(id) { emptyChat(data) } }
+        .modifier(StickerNote())
         .background(Wallpaper(chat: true).ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing:0) {
@@ -374,6 +377,7 @@ struct Chat: View {
         case .delete: goes = beginning(item); deleting = [key]
         case .decline: core.call("decline_offer",["transfer_id":item.text("transfer_id")])
         case .stop: core.call("cancel_transfer",["transfer_id":item.text("transfer_id")])
+        case .sticker(let sticker, let on): Stickers.shared.keep(sticker,on)
         case .mark(let done): if done { marking = item } else { core.mark(item,done:false,in:id) }
         }
     }

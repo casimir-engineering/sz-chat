@@ -20,6 +20,8 @@ final class Friends: ObservableObject {
     private(set) var nestsFolders = false
     /// The person can choose the tab a folder is in.
     private(set) var placesFolders = false
+    /// A folder can be muted.
+    @Published private(set) var mutesFolders = false
     @Published var folderBook: FolderBook?
     @Published var editingFolders = false
     @Published var foldersFailed = false
@@ -100,6 +102,7 @@ final class Friends: ObservableObject {
     /// Friends are told up to which message their chat was on screen.
     @Published var tellsSeen = false
     @Published var supportsVoiceText = false
+    @Published var supportsStickers = false
     /// Its creator can give a group another name or a picture.
     @Published var changesGroups = false
     @Published var mutesGroups = false
@@ -450,7 +453,7 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1", "stickers"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
@@ -460,12 +463,14 @@ final class Friends: ObservableObject {
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
             nestsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders.nested")
             placesFolders = nestsFolders && (frame["capabilities"] as? [String] ?? []).contains("chat.folders.tabs")
+            mutesFolders = supportsFolders && (frame["capabilities"] as? [String] ?? []).contains("chat.folders.mute")
             supportsFeedback = (frame["capabilities"] as? [String] ?? []).contains("feedback.v1")
             deletesChats = (frame["capabilities"] as? [String] ?? []).contains("chats.delete")
             tellsSeen = ReadTo.on && (frame["capabilities"] as? [String] ?? []).contains("chats.seen")
             translatesSingle = (frame["capabilities"] as? [String] ?? []).contains("translate.v2")
             supportsTranslation = (frame["capabilities"] as? [String] ?? []).contains("translate.v1")
             supportsVoiceText = (frame["capabilities"] as? [String] ?? []).contains("voice.text.v1")
+            supportsStickers = (frame["capabilities"] as? [String] ?? []).contains("stickers")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
             supportsPushMutes = (frame["capabilities"] as? [String] ?? []).contains("push.mutes.v1")
@@ -507,10 +512,13 @@ final class Friends: ObservableObject {
             deletesChats = false
             tellsSeen = false
             supportsVoiceText = false
+            supportsStickers = false
+            Stickers.shared.pause()
             Translation.shared.reset()
             foldersRevision = nil
             resetApps()
             supportsFolders = false
+            mutesFolders = false
             reconcileRelay()
             supportsPushWake = false
             supportsPushMutes = false
@@ -553,7 +561,7 @@ final class Friends: ObservableObject {
             if glanced.contains(frame.text("subscription")) { return }
             if !glances.isEmpty, let chat = Self.previewed(frame), glances[chat] != nil { glances[chat]?.append(frame); return }
             switch frame.text("view") {
-            case "profile": loadLocal(data); profile = data; PushWake.shared.sync()
+            case "profile": loadLocal(data); profile = data; Stickers.shared.belong(to:folderAccount); PushWake.shared.sync()
             case "details": NotificationCenter.default.post(name: .conversationDetailsSnapshot, object: self, userInfo: frame)
             case "list":
                 list = data
@@ -572,6 +580,7 @@ final class Friends: ObservableObject {
                     foldersRevision = folders
                     if folders != nil { refreshFolders() }
                 }
+                Stickers.shared.follow(data["stickers_revision"] as? Int)
                 warmRows(data.rows("rows"))
                 MuteTimes.shared.notice()
                 PrivateNotifications.shared.deliver()

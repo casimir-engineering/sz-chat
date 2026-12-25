@@ -108,12 +108,16 @@ struct ToolSpec {
     enum Kind: String { case look, undo, ask, open }
     let name: String
     let kind: Kind
-    let about: String
+    private(set) var about: String
     /// Listed only once the model asks for this group. Empty: always.
     let group: String
     /// What "Always allow this" stands for, after "lets me". Empty where it isn’t offered.
     let always: String
-    let fields: [ToolField]
+    /// What the person can turn off to take it away. Empty: always there.
+    let ability: String
+    private(set) var fields: [ToolField]
+    /// What it does without the web. Empty: the same.
+    private let offline: String
 
     init(_ row: JSON) {
         name = row.text("name")
@@ -121,8 +125,18 @@ struct ToolSpec {
         about = row.text("about")
         group = row.text("group")
         always = row.text("always")
+        ability = row.text("switch")
+        offline = row.text("about_offline")
         fields = row.object("takes").map { ToolField($0.key,$0.value as? String ?? "line") }
             .sorted { $0.optional == $1.optional ? $0.name < $1.name : !$0.optional }
+    }
+
+    var withoutWeb: ToolSpec {
+        var tool = self
+        guard !offline.isEmpty else { return tool }
+        tool.about = offline
+        tool.fields.removeAll { ["website","search","address"].contains($0.name) }
+        return tool
     }
 
     var schema: JSON {
@@ -167,10 +181,10 @@ struct SettingSpec {
 /// The table of all tools. Its form is the same on every platform.
 struct ToolBox {
     let instructions: String
-    let tools: [ToolSpec]
+    var tools: [ToolSpec]
     let settings: [SettingSpec]
     /// What the groups of further tools are for.
-    let groups: [String: String]
+    var groups: [String: String]
 
     static let shared: ToolBox? = Bundle.main.url(forResource:"assistant-tools",withExtension:"json")
         .flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONSerialization.jsonObject(with:$0) as? JSON }.map(ToolBox.init)
@@ -188,6 +202,12 @@ struct ToolBox {
             guard tool.name == "more_tools" else { return tool.schema }
             var row = tool.schema, call = row.object("function")
             call["description"] = tool.about + " " + groups.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator:"; ") + "."
+            // Only the groups that have something left.
+            var form = call.object("parameters"), all = form.object("properties"), group = all.object("group")
+            group["enum"] = groups.keys.sorted()
+            all["group"] = group
+            form["properties"] = all
+            call["parameters"] = form
             row["function"] = call
             return row
         }

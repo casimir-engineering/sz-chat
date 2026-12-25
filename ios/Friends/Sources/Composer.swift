@@ -35,8 +35,16 @@ extension Chat {
                 }.scrollIndicators(.hidden).fixedSize(horizontal:false,vertical:true)
             }
             entry(features)
+            if offersStickers(features) && stickersOpen {
+                StickerPanel(send:send) { withAnimation(slide) { stickersOpen = false } }
+                    .disabled(!core.chat.object("composer").flag("enabled"))
+                    .transition(reduced ? .opacity : .move(edge:.bottom).combined(with:.opacity))
+            }
         }
         .padding(8).background(.bar)
+        .modifier(LearnsKeyboard())
+        .onChange(of:focused) { _,on in if on && stickersOpen { withAnimation(slide) { stickersOpen = false } } }
+        .onChange(of:voice.recording) { _,on in if on { withAnimation(slide) { stickersOpen = false } } }
         .onChange(of:core.folderAccount,initial:true) { _,account in
             ChannelChat.keepOldDraft(id,account:account)
             pasted = []
@@ -60,6 +68,26 @@ extension Chat {
             if group == nil { roster.load(id,core:core,all:true) } else { members.load(core.chat,core:core) }
         }
         .animation(reduced ? nil : .spring(response: 0.3, dampingFraction: 0.9), value: draft.quote.isEmpty)
+    }
+
+    private var slide: Animation { .easeInOut(duration:0.25) }
+
+    private func offersStickers(_ features: ChatFeatures) -> Bool { core.supportsStickers && features.sticker && editing == nil }
+
+    private func switchStickers() {
+        let open = !stickersOpen
+        focused = !open
+        withAnimation(slide) { stickersOpen = open }
+    }
+
+    /// It goes at once and by itself: what is written, and what is being answered, stay.
+    private func send(_ sticker: OwnSticker) {
+        guard core.ready, core.chat.text("conversation_id") == id else { return }
+        followingLatest = true
+        latestRequest += 1
+        core.call("send_sticker",["conversation_id":id,"sticker_id":sticker.id,"client_token":UUID().uuidString],showResultMessage:false,failure:{ error in
+            core.notice = error.text("message").nonempty ?? "Couldn’t send the sticker. Try again."
+        }) { _ in if followingLatest { latestRequest += 1 } }
     }
 
     private var field: String { editing?.text ?? draft.body }
@@ -103,7 +131,10 @@ extension Chat {
             }
             ChatMessageField(text: Binding(get: { editing?.text ?? draft.body }, set: {
                 if editing == nil { revise(body: $0) } else { editing?.text = $0 }
-            }), focused: $focused, paste: features.photo && editing == nil ? paste : nil, cursor: cursor)
+            }), focused: $focused, paste: features.photo && editing == nil ? paste : nil, cursor: cursor, end: offersStickers(features) ? 42 : 14)
+                .overlay(alignment:.bottomTrailing) {
+                    if offersStickers(features) { StickerButton(open:stickersOpen,action:switchStickers).disabled(speaking) }
+                }
                 // It stays there with its keyboard while a voice message is recorded over it.
                 .opacity(speaking ? 0 : 1).accessibilityHidden(speaking)
             if editing != nil { editButton }
@@ -379,12 +410,14 @@ struct ChatMessageField: View {
     /// Set where a pasted picture can be sent too.
     var paste: ((PendingMedia?) -> Void)?
     var cursor: FieldCursor?
+    /// Room for what stands at the end of the field.
+    var end: CGFloat = 14
 
     var body: some View {
         TextField("Message", text:$text, axis:.vertical)
             .background(PicturePaste(use:paste,cursor:cursor))
             .focused(focused)
-            .autocorrectionDisabled().lineLimit(1...5).padding(.horizontal,14).padding(.vertical,9)
+            .autocorrectionDisabled().lineLimit(1...5).padding(.leading,14).padding(.trailing,end).padding(.vertical,9)
             .background(.background, in:RoundedRectangle(cornerRadius:20))
     }
 }

@@ -1,12 +1,14 @@
 import SwiftUI
 
 extension Friends {
-    func refreshFolders() {
+    func refreshFolders(then: @escaping () -> Void = {}) {
         let account = folderAccount
-        guard ready, supportsFolders, !account.isEmpty else { return }
+        guard ready, supportsFolders, !account.isEmpty else { then(); return }
         call("chat_folders", [:], showResultMessage:false, failure:{ _ in
+            defer { then() }
             if self.folderAccount == account { self.foldersFailed = true }
         }) { response in
+            defer { then() }
             guard self.folderAccount == account else { return }
             guard let book = FolderBook(response,nested:self.nestsFolders,placed:self.placesFolders) else { self.foldersFailed = true; return }
             guard book.revision >= self.folderBook?.revision ?? 0 else { return }
@@ -163,6 +165,9 @@ struct FolderRow: View {
             RowPicture(open:info) { FolderIcon(folder:folder,size:60,marked:true) }
         } title: {
             FolderTitle(folder.name).font(.callout.weight(.semibold)).lineLimit(1)
+            if folder.quiet {
+                Image(systemName:"bell.slash.fill").shown().font(.caption).foregroundStyle(.tertiary).accessibilityLabel("Muted")
+            }
         } message: {
             if !path.isEmpty {
                 Text(verbatim:path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
@@ -404,6 +409,8 @@ struct FolderSettings: View {
     @State private var problem: String?
     @State private var saving = false
     @State private var moving: FolderMove?
+    /// The folder that mutes this one.
+    @State private var outer: String?
 
     private var changed: Bool { before.map { name != $0.name || selected != $0.ids } ?? false }
 
@@ -453,6 +460,7 @@ struct FolderSettings: View {
                         }
                     }
                 }
+                MuteFolder(folder:folder) { outer = $0 }
                 Section { Button(words:"Delete folder",role:.destructive) { deleting = [folder] } }
                 FolderChats(selected:$selected,app:core.tab(of:folder),tab:core.tab(of:folder,with:selected))
             }
@@ -470,6 +478,7 @@ struct FolderSettings: View {
             }
         }
         .coveredSheet(item:$moving) { FolderMover(what:$0) { _ in } }
+        .navigationDestination(item:$outer) { id in FolderSettings(id:id) { outer = nil } }
         .modifier(DeleteFolders(folders:$deleting) { error in if let error { problem = error } else { done() } })
         .onChange(of:folder,initial:true) { _,folder in if before == nil, let folder { start(folder) } }
         .onChange(of:folder == nil && core.folderBook != nil) { _,gone in if gone { done() } }

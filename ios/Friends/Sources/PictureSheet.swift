@@ -1,7 +1,7 @@
 import PhotosUI
 import SwiftUI
 
-private struct IconColor: Identifiable, Equatable {
+struct IconColor: Identifiable, Equatable {
     let id: String
     let rgb: UInt32
     var color: UIColor { UIColor(rgb:rgb) }
@@ -10,7 +10,7 @@ private struct IconColor: Identifiable, Equatable {
                       IconColor(id:"Purple",rgb:0x764F9D), IconColor(id:"Gray",rgb:0x5D6773)]
 }
 
-private struct PictureIcon: Identifiable, Equatable {
+struct PictureIcon: Identifiable, Equatable {
     /// What screen readers say.
     let id: String
     let symbol: String

@@ -12,6 +12,12 @@ struct ChatFolder: Identifiable, Equatable {
     let all: Set<String>
     /// Where the person put it: "chats" or the ID of a linked app. Nil: they never said, or it is in another folder.
     var tab: String?
+    /// Muted itself, and until when if that ends.
+    var muted = false
+    var mutedUntil: Date?
+    /// The outermost muted folder around it.
+    var mutedIn: String?
+    var quiet: Bool { muted || mutedIn != nil }
 
     static func title(_ input: String) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,7 +49,10 @@ struct FolderBook: Equatable {
                                    picture: row.object("avatar").text("kind") == "image" ? row.object("avatar").text("path") : "",
                                    parent: nested ? row.text("parent_id").nonempty : nil,
                                    all: Set(nested ? row["all_chat_ids"] as? [String] ?? chats : chats),
-                                   tab: placed ? row.text("tab").nonempty : nil))
+                                   tab: placed ? row.text("tab").nonempty : nil,
+                                   muted: row.flag("muted"),
+                                   mutedUntil: (row["muted_until_ms"] as? NSNumber).flatMap { $0.doubleValue > 0 ? Date(timeIntervalSince1970: $0.doubleValue / 1000) : nil },
+                                   mutedIn: row.text("muted_in").nonempty))
         }
         self.revision = revision
         folders = list
@@ -113,6 +122,8 @@ struct AssistantTurn: Identifiable, Codable {
     var told: String?
     /// How many pictures went with it. They aren't saved.
     var pictures: Int?
+    /// An answer from while the agent couldn't read chats.
+    var apart: Bool?
     private func message(_ seen: [Data]) -> JSON {
         var parts = [told ?? text,more ?? ""]
         if let pictures, seen.isEmpty { parts.append("(\(AssistantPictures.count(pictures)) sent with this message can’t be seen any more.)") }

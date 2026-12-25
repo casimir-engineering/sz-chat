@@ -55,7 +55,7 @@ struct AssistantChat: View {
                 ToolbarItem(placement:.topBarTrailing) {
                     Menu {
                         Button { choosing = true } label: { Label("Manage agents",systemImage:"person.2").shown() }
-                        Button { picking = Picking(lasting:true) } label: { Label("What it can read",systemImage:"lock.shield").shown() }
+                        Button { pick(true) } label: { Label("What it can read",systemImage:"lock.shield").shown() }
                         Button { settings = true } label: { Label("Assistant settings", systemImage:"gearshape").shown() }
                         if core.canUndoAssistant {
                             Button { confirmUndo = true } label: { Label("Undo earlier assistant changes", systemImage:"arrow.uturn.backward").shown() }
@@ -154,18 +154,29 @@ struct AssistantChat: View {
 
     private var welcome: some View {
         VStack(alignment:.leading,spacing:10) {
-            Words("Tell me what to do in SZ Chat: sort chats into folders, find a message, sum up a chat, change a setting or write to a friend. I ask you before anything reaches other people or can’t be undone.")
+            Text(verbatim:"Tell me what to do in SZ Chat: " + tasks + ". I ask you before anything reaches other people or can’t be undone.")
             if !told {
                 Words("What you write and the pictures you add here go to OpenRouter and the company that runs the model, together with this conversation, the names of your folders and the chats you let me read. We ask them not to keep it.")
                     .font(.subheadline).foregroundStyle(.secondary)
+                if can(.web) { Words("What I look up on the web goes to DuckDuckGo or Bing and to the pages I open.").font(.subheadline).foregroundStyle(.secondary) }
             }
             if session.active == nil { Button(words:"Reload agents") { session.refresh(core:core) } }
             else {
                 if session.key.isEmpty { Button(words:"Set up OpenRouter") { settings = true }.buttonStyle(.borderedProminent) }
-                if reads.hasPrefix("Can’t") { Button(words:"Choose chats I can read") { picking = Picking(lasting:true) } }
+                if can(.read), reads.hasPrefix("Can’t") { Button(words:"Choose chats I can read") { pick(true) } }
             }
         }.fixedSize(horizontal:false,vertical:true).padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
             .frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private var tasks: String {
+        var all = [String]()
+        if can(.sort) { all.append("sort chats into folders") }
+        all += can(.read) ? ["find a message","sum up a chat"] : ["find a chat"]
+        if can(.web) { all.append("look something up on the web") }
+        if can(.settings) { all.append("change a setting") }
+        if can(.write) { all.append("write to a friend") }
+        return all.count < 2 ? all.joined() : all.dropLast().joined(separator:", ") + " or " + all.last!
     }
 
     private func notice(_ error: String) -> some View {
@@ -176,20 +187,27 @@ struct AssistantChat: View {
             .frame(maxWidth:.infinity,alignment:.leading)
     }
 
+    private func can(_ ability: AgentAbility) -> Bool { session.active.map { AgentRights(core,$0.id).can(ability) } ?? true }
+
+    /// Which chats it can read, or first the switch for that.
+    private func pick(_ lasting: Bool) {
+        if can(.read) { picking = Picking(lasting:lasting) } else { settings = true }
+    }
+
     private var reads: String { session.active.map { AgentRights.reading(core,$0) } ?? "" }
 
     private var composer: some View {
         VStack(spacing:7) {
             // What it can read, and for how long. A tap opens the page for exactly that.
-            if session.active != nil, !reads.hasPrefix("Can’t") || !session.using.coversChats && !session.once.coversChats {
-                row(reads) { picking = Picking(lasting:true) }
+            if session.active != nil, !reads.hasPrefix("Can’t") || !session.using.coversChats && !(can(.read) && session.once.coversChats) {
+                row(reads) { pick(true) }
             }
             if session.using.coversChats {
                 let named = session.apart ? session.active.map { AgentRights(core,$0.id).summary(session.using,core) } : nil
                 row("This message only: " + (named ?? session.using.summary),nil)
-            } else if session.once.coversChats {
+            } else if can(.read), session.once.coversChats {
                 HStack(spacing:10) {
-                    row("Next message only: " + session.once.summary) { picking = Picking(lasting:false) }
+                    row("Next message only: " + session.once.summary) { pick(false) }
                     Button { session.once = AssistantContext() } label: { Image(systemName:"xmark.circle.fill").shown().foregroundStyle(Color.secondary) }
                         .accessibilityLabel("Don’t let it read these").disabled(!idle)
                 }
@@ -204,7 +222,7 @@ struct AssistantChat: View {
                 }.scrollIndicators(.hidden).fixedSize(horizontal:false,vertical:true)
             }
             HStack(alignment:.bottom) {
-                Button { picking = Picking(lasting:false) } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
+                Button { pick(false) } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
                     .accessibilityLabel("Let it read chats for your next message").disabled(!idle)
                 ChatMessageField(text:$session.draft,focused:$focused,paste:session.active == nil ? nil : { session.paste($0,core:core) })
                 if session.busy {
@@ -290,6 +308,8 @@ struct AssistantSettings: View {
     @ObservedObject var session: AssistantSession
     @Environment(\.dismiss) private var dismiss
     @State private var model = ""
+    @State private var off = Set<String>()
+    @State private var searches = false
     @State private var opened = false
     @State private var problem: String?
     @EnvironmentObject private var core: Friends
@@ -303,6 +323,10 @@ struct AssistantSettings: View {
                     Words("What you write to the assistant, the pictures you add and the chats you let it read go to OpenRouter and the company that runs the model.")
                 }
                 RouterKey()
+                if let agent = session.active {
+                    let reads = AgentRights.reading(core,agent,on:true)
+                    AbilitySwitches(off:$off,searches:$searches,reads:reads.hasPrefix("Can’t") ? "" : reads)
+                }
                 if let problem { Text(problem).foregroundStyle(.red) }
             }.screen("Assistant settings").navigationBarTitleDisplayMode(.inline)
                 .onAppear {
@@ -310,12 +334,20 @@ struct AssistantSettings: View {
                     guard !opened else { return }
                     opened = true
                     model = session.model
+                    if let agent = session.active {
+                        let rights = AgentRights(core,agent.id)
+                        off = rights.off
+                        searches = rights.searches
+                    }
                 }
                 .toolbar {
                     ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() } }
                     ToolbarItem(placement:.confirmationAction) {
                         Button(words:"Done") {
-                            guard model != session.model, let profile = session.active else { dismiss(); return }
+                            guard let profile = session.active else { dismiss(); return }
+                            var rights = AgentRights(core,profile.id)
+                            guard rights.off == off && rights.searches == searches || rights.set(off,searches:searches) else { problem = "Couldn’t save this. Try again."; return }
+                            guard model != session.model else { dismiss(); return }
                             session.save(profile,name:profile.name,model:model,grant:profile.scope,core:core) { error in
                                 if let error { problem = error } else { dismiss() }
                             }

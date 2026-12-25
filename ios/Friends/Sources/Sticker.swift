@@ -3,8 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The pictures of a sticker, read one after another. A hostile file can only cost a small one at a time.
-private final class StickerFilm: @unchecked Sendable {
-    private static let side = 480
+final class StickerFilm: @unchecked Sendable {
     private let source: CGImageSource
     let count: Int
 
@@ -21,9 +20,9 @@ private final class StickerFilm: @unchecked Sendable {
         count = width * height <= 1500 * 1500 && bytes <= 8 * 1024 * 1024 ? max(1,CGImageSourceGetCount(source)) : 1
     }
 
-    func picture(_ index: Int) -> UIImage? {
+    func picture(_ index: Int, side: Int = 480) -> UIImage? {
         CGImageSourceCreateThumbnailAtIndex(source,index,[kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:Self.side] as CFDictionary).map { UIImage(cgImage:$0) }
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side] as CFDictionary).map { UIImage(cgImage:$0) }
     }
 
     func pause(_ index: Int) -> Double {
@@ -41,20 +40,27 @@ private final class StickerFilm: @unchecked Sendable {
 struct Sticker: View {
     let path: String?
     let thumbnail: JSON
+    var side: CGFloat = 160
     @Environment(\.accessibilityPlayAnimatedImages) private var plays
     @State private var image: UIImage?
 
-    private static let side: CGFloat = 160
     private static let first = NSCache<NSString,UIImage>()
 
     private var still: UIImage? {
         image ?? path.flatMap { Self.first.object(forKey:$0 as NSString) } ?? ChatPictures.image(thumbnail.text("path"))
     }
 
+    /// The place a sticker of these sides takes in a chat.
+    static func size(_ sides: JSON, side: CGFloat = 160) -> CGSize? {
+        guard let width = sides["width"] as? Int, let height = sides["height"] as? Int, width > 0, height > 0 else { return nil }
+        let scale = side / CGFloat(max(width,height))
+        return CGSize(width:max(44,CGFloat(width) * scale),height:max(44,CGFloat(height) * scale))
+    }
+
     private var size: CGSize {
         var size = CGSize(width:thumbnail["width"] as? Int ?? 0,height:thumbnail["height"] as? Int ?? 0)
         if size.width <= 0 || size.height <= 0 { size = still?.size ?? CGSize(width:1,height:1) }
-        let scale = Self.side / max(size.width,size.height)
+        let scale = side / max(size.width,size.height)
         return CGSize(width:max(44,size.width * scale),height:max(44,size.height * scale))
     }
 

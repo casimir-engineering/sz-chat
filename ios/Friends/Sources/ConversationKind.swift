@@ -25,6 +25,8 @@ extension LinkedChat {
 struct ChatFeatures: Hashable {
     let photo: Bool
     let file: Bool
+    /// The person’s own stickers can be sent. Where they arrive as pictures too.
+    let sticker: Bool
     let voice: Bool
     let quote: Bool
     let members: Bool
@@ -53,6 +55,7 @@ struct ChatFeatures: Hashable {
         let offered = Set(chat["features"] as? [String] ?? [])
         photo = direct || offered.contains("photo")
         file = direct || offered.contains("file")
+        sticker = !channel && (direct ? !id.hasPrefix("request:") : offered.contains("photo") || linked && offered.contains("sticker"))
         voice = direct || offered.contains("voice")
         quote = !linked || offered.contains("quote")
         members = linked ? offered.contains("members") && chat.flag("group") : !direct
