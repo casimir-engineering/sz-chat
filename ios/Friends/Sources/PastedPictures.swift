@@ -3,11 +3,15 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Pictures pasted into a chat's message field. They wait with its draft until they are sent or removed.
+/// Photos and videos to be sent from a chat. They wait with its draft until they are sent or removed.
 struct PastedPicture: Identifiable, Equatable {
     let url: URL
     let small: UIImage
-    var id: String { url.path }
+    /// Stays the same when the photo is changed.
+    var id: String { String(folder.lastPathComponent.prefix(52)) }
+    var video: Bool { PrivateMedia.videos.contains(url.pathExtension.lowercased()) }
+    var changeable: Bool { !video && url.pathExtension.lowercased() != "gif" }
+    private var folder: URL { url.deletingLastPathComponent() }
 
     private static var root: URL { PrivateMedia.root.appendingPathComponent("Pasted",isDirectory:true) }
 
@@ -19,44 +23,83 @@ struct PastedPicture: Identifiable, Equatable {
     static func all(_ chat: String, account: String) -> [PastedPicture] {
         ((try? FileManager.default.contentsOfDirectory(at:folder(chat,account),includingPropertiesForKeys:nil)) ?? [])
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            // If the app ended while a changed photo was being kept, the one before the change goes.
+            .reduce(into:[URL]()) { kept, one in
+                if let last = kept.last, one.lastPathComponent.hasPrefix(last.lastPathComponent) {
+                    try? FileManager.default.removeItem(at:last)
+                    kept.removeLast()
+                }
+                kept.append(one)
+            }
             .compactMap { try? FileManager.default.contentsOfDirectory(at:$0,includingPropertiesForKeys:nil).first }
             .compactMap { file in picture(file).map { PastedPicture(url:file,small:$0) } }
     }
 
     static func keep(_ media: PendingMedia, for chat: String, account: String) -> PastedPicture? {
         let place = folder(chat,account).appendingPathComponent(String(format:"%015.0f-",Date().timeIntervalSince1970 * 1000) + media.id.uuidString)
-        let file = place.appendingPathComponent(media.url.lastPathComponent)
+        return put(place,media.url.lastPathComponent) { try FileManager.default.moveItem(at:media.url,to:$0) }
+    }
+
+    /// The same one with another picture, in the same place of the row.
+    func changed(_ bytes: Data, name: String = "Photo.jpg") -> PastedPicture? {
+        guard let made = Self.put(URL(fileURLWithPath:folder.path + "e"),name,{ try bytes.write(to:$0,options:[.atomic,.completeFileProtection]) }) else { return nil }
+        try? FileManager.default.removeItem(at:folder)
+        return made
+    }
+
+    private static func put(_ place: URL, _ name: String, _ write: (URL) throws -> Void) -> PastedPicture? {
+        let file = place.appendingPathComponent(name)
         guard (try? FileManager.default.createDirectory(at:place,withIntermediateDirectories:true)) != nil,
-              (try? FileManager.default.moveItem(at:media.url,to:file)) != nil, let small = picture(file) else {
+              (try? write(file)) != nil, let small = picture(file) else {
             try? FileManager.default.removeItem(at:place)
             return nil
         }
         return PastedPicture(url:file,small:small)
     }
 
-    func remove() { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
+    func remove() {
+        PhotoOriginals.forget(id)
+        try? FileManager.default.removeItem(at:folder)
+    }
 
-    static func forget(_ chat: String, account: String) { try? FileManager.default.removeItem(at:folder(chat,account)) }
+    static func forget(_ chat: String, account: String) {
+        let place = folder(chat,account)
+        for one in (try? FileManager.default.contentsOfDirectory(atPath:place.path)) ?? [] { PhotoOriginals.forget(String(one.prefix(52))) }
+        try? FileManager.default.removeItem(at:place)
+    }
 
     private static func picture(_ file: URL) -> UIImage? {
-        guard let source = CGImageSourceCreateWithURL(file as CFURL,nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:320] as CFDictionary).map { UIImage(cgImage:$0) }
+        (PrivateMedia.videos.contains(file.pathExtension.lowercased()) ? SmallPicture.frame(file,320) : SmallPicture.photo(file,320)).map { UIImage(cgImage:$0) }
     }
+}
+
+/// How a photo in the row was before it was changed, so that it can be changed again. Until it is sent or the app ends.
+enum PhotoOriginals {
+    private static let lock = NSLock()
+    private static var kept = [String:(photo: PendingMedia, edit: PhotoEdit)]()
+
+    static func of(_ id: String) -> (photo: PendingMedia, edit: PhotoEdit)? { lock.withLock { kept[id] } }
+    static func keep(_ photo: PendingMedia, _ edit: PhotoEdit, for id: String) { lock.withLock { kept[id] = (photo,edit) } }
+    static func forget(_ id: String) { _ = lock.withLock { kept.removeValue(forKey:id) } }
 }
 
 /// A picture above the message field.
 struct FieldPicture: View {
     let image: UIImage
+    var video = false
+    let open: () -> Void
     let remove: () -> Void
 
     var body: some View {
-        Image(uiImage:image).resizable().scaledToFill().frame(width:72,height:72)
-            .clipShape(RoundedRectangle(cornerRadius:11)).accessibilityLabel("Photo")
+        Button(action:open) {
+            Image(uiImage:image).resizable().scaledToFill().frame(width:72,height:72)
+                .overlay { if video { Image(systemName:"play.fill").shown().foregroundStyle(.white).shadow(radius:2) } }
+                .clipShape(RoundedRectangle(cornerRadius:11)).contentShape(RoundedRectangle(cornerRadius:11))
+        }.buttonStyle(.plain).accessibilityLabel(video ? "Video" : "Photo")
             .overlay(alignment:.topTrailing) {
                 Button(action:remove) {
                     Image(systemName:"xmark.circle.fill").shown().symbolRenderingMode(.palette).foregroundStyle(.white,.black.opacity(0.6))
-                }.font(.title3).padding(3).accessibilityLabel("Remove photo")
+                }.font(.title3).padding(3).accessibilityLabel(video ? "Remove video" : "Remove photo")
             }
     }
 }
@@ -135,7 +178,7 @@ struct PicturePaste: UIViewRepresentable {
             item.setNoResult()
             source.loadFileRepresentation(forTypeIdentifier:type) { file, _ in
                 // The file is gone when this returns.
-                let media = file.flatMap(Self.media)
+                let media = file.flatMap(PendingMedia.opening)
                 DispatchQueue.main.async { use(media) }
             }
         }
@@ -145,15 +188,6 @@ struct PicturePaste: UIViewRepresentable {
             let pictures = source.registeredTypeIdentifiers.compactMap { UTType($0) }.filter { $0.conforms(to:.image) }
             let sent = pictures.filter { PrivateMedia.photos.contains($0.preferredFilenameExtension ?? "") }
             return (sent.first { $0 == .gif } ?? sent.first ?? pictures.first)?.identifier
-        }
-
-        private static func media(_ file: URL) -> PendingMedia? {
-            if let whole = try? PendingMedia(importing:file) { return whole }
-            guard let bytes = SmallPicture.fitting(file,limit:8 * 1024 * 1024) else { return nil }
-            let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
-            defer { try? FileManager.default.removeItem(at:copy) }
-            guard (try? bytes.write(to:copy,options:[.atomic,.completeFileProtection])) != nil else { return nil }
-            return try? PendingMedia(importing:copy)
         }
     }
 }

@@ -83,7 +83,15 @@ final class PendingMedia: Identifiable, @unchecked Sendable {
         #if os(iOS)
         try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete], ofItemAtPath:url.path)
         #endif
-        guard PrivateMedia.inspect(url, below:Self.staging) != nil else { throw Failure.unsupported }
+        guard MediaPlace.remove(from:url), PrivateMedia.inspect(url, below:Self.staging) != nil else { throw Failure.unsupported }
+    }
+
+    /// The photo or video as it is, or else a copy as JPEG for a photo of a kind or size that can’t be sent.
+    static func opening(_ file: URL) -> PendingMedia? {
+        if let whole = try? PendingMedia(importing:file) { return whole }
+        guard let bytes = SmallPicture.fitting(file,limit:8 * 1024 * 1024), let made = try? PendingMedia(name:"Photo.jpg"),
+              (try? bytes.write(to:made.url,options:[.atomic,.completeFileProtection])) != nil else { return nil }
+        return made
     }
 
     func commit() throws -> URL {

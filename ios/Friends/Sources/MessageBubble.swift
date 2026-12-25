@@ -284,7 +284,7 @@ struct MessageBubble: View {
                 }
                 if !outgoing { Spacer(minLength: 38) }
             }
-            .coveredSheet(isPresented:$preview) { if let path = message.path { PrivatePreview(path:path,name:message.name) } }
+            .opensFile($preview,path:message.path,name:message.name)
         }
     }
 

@@ -63,12 +63,13 @@ assert 'options: [.authenticationRequired, .foreground]' in source
 assert info["CFBundleDisplayName"] == "SZ Chat"
 assert not any(k.startswith("NSLocation") for k in info)
 assert "kSecAttrAccessibleWhenUnlockedThisDeviceOnly" in Path("Sources/ConversationTools.swift").read_text()
-viewer = Path("Sources/Media.swift").read_text()
+viewer = Path("Sources/Media.swift").read_text() + Path("Sources/FilmPlayer.swift").read_text()
 calls = Path("Sources/DirectCalls.swift").read_text()
 assert "AVAudioPlayer(data:" in viewer
 assert "AVAssetReferenceRestrictions.forbidAll" in viewer
 assert "allowsExternalPlayback = false" in viewer
-assert "NSPhotoLibraryUsageDescription" not in info
+# The latest photos behind the paper clip. Asked for only by its button, never by itself.
+assert info["NSPhotoLibraryUsageDescription"] and info["PHPhotoLibraryPreventAutomaticLimitedAccessAlert"] is True
 assert "NSMicrophoneUsageDescription" in info
 if "SZPushEnvironment" in info:
     assert info["SZPushEnvironment"] in ("development", "production")

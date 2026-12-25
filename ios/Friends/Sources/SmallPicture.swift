@@ -43,6 +43,13 @@ enum SmallPicture {
     /// Large enough to read what is in it. Slow, so not for the main queue.
     static func whole(_ file: URL) -> UIImage? { photo(file,2400).map { UIImage(cgImage:$0) } }
 
+    /// A photo, or the first picture of a video, at most `side` wide and high.
+    static func still(_ file: URL, _ side: CGFloat) async -> UIImage? {
+        await Task.detached(priority:.userInitiated) {
+            (PrivateMedia.videos.contains(file.pathExtension.lowercased()) ? frame(file,side) : photo(file,side)).map { UIImage(cgImage:$0) }
+        }.value
+    }
+
     private static func jpeg(_ image: CGImage, _ side: CGFloat) -> Data {
         let scale = min(1,side / CGFloat(max(image.width,image.height,1)))
         let size = CGSize(width:max(1,floor(CGFloat(image.width) * scale)),height:max(1,floor(CGFloat(image.height) * scale)))
@@ -58,13 +65,13 @@ enum SmallPicture {
         }
     }
 
-    private static func photo(_ file: URL, _ side: CGFloat) -> CGImage? {
+    static func photo(_ file: URL, _ side: CGFloat) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(file as CFURL,nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
             kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side] as CFDictionary)
     }
 
-    private static func frame(_ file: URL) -> CGImage? {
+    static func frame(_ file: URL, _ side: CGFloat = side) -> CGImage? {
         let frames = AVAssetImageGenerator(asset:AVURLAsset(url:file))
         frames.appliesPreferredTrackTransform = true
         frames.maximumSize = CGSize(width:side,height:side)
