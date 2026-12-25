@@ -287,6 +287,10 @@ private:
 	[[nodiscard]] QStringList matching(const QVariantMap &given) const;
 	QJsonObject findChats(const QVariantMap &given);
 	QJsonObject listFolders();
+	// A chat of a linked app that has brought no message so far.
+	[[nodiscard]] bool bare(const QString &chat) const;
+	// Tells what may be missing in these. Only for chats that it may read.
+	void addGaps(QJsonObject &told, const QStringList &asked);
 	Task<QJsonObject> facts(Run run, QString chat);
 	Task<QJsonObject> thread(Run run, QString chat); // The chat as its page shows it.
 	[[nodiscard]] static QJsonArray itemsOf(const QString &chat, const QJsonObject &view);

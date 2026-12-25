@@ -481,6 +481,38 @@ void tappable(QWidget *view, std::function<bool()> can, std::function<void()> op
 	new Tap(view, std::move(can), std::move(open));
 }
 
+QRectF folderMark(QRectF picture) {
+	const auto side = picture.width() * 20 / 52;
+	const auto middle = picture.width() * 43 / 52;
+	return { picture.x() + middle - side / 2, picture.y() + middle - side / 2, side, side };
+}
+
+void drawFolderMark(QPainter &p, QRectF picture, bool dark) {
+	const auto disc = folderMark(picture);
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	p.setBrush(dark ? QColor(0x55585D) : QColor(0x7F878E));
+	p.drawEllipse(disc);
+	auto folder = QPainterPath();
+	const auto corner = [&](qreal x, qreal y, int from) { folder.arcTo(QRectF(x, y, 3.8, 3.8), from, -90); };
+	folder.moveTo(1.9, 0);
+	folder.lineTo(5.5, 0);
+	folder.cubicTo(6, 0, 6.5, .2, 6.9, .6);
+	folder.lineTo(8.1, 1.8);
+	corner(12.2, 1.8, 90);
+	corner(12.2, 9.2, 0);
+	corner(0, 9.2, 270);
+	corner(0, 0, 180);
+	folder.closeSubpath();
+	p.translate(disc.center());
+	const auto scale = picture.width() * 11 / 52 / 16;
+	p.scale(scale, scale);
+	p.translate(-8, -6.5);
+	p.fillPath(folder, Qt::white);
+	p.restore();
+}
+
 Avatar::Avatar(const QJsonObject &data, const QString &name, int size) {
 	setFixedSize(size, size);
 	setPerson(data, name);
@@ -527,6 +559,15 @@ void Avatar::setPicture(const QImage &picture) {
 	update();
 }
 
+void Avatar::setFolder() {
+	_folder = true;
+	update();
+}
+
+bool Avatar::marked() const {
+	return _folder && !_picture.isNull();
+}
+
 QRegion Avatar::personal() const {
 	return _alone || (_picture.isNull() && !_icon.isEmpty()) ? QRegion() : QRegion(rect(), QRegion::Ellipse);
 }
@@ -545,6 +586,10 @@ void Avatar::paintEvent(QPaintEvent *) {
 	if (!_source.isEmpty()) {
 		auto gap = QPainterPath();
 		gap.addEllipse(badge.adjusted(-2, -2, 2, 2));
+		disc = disc.subtracted(gap);
+	} else if (marked()) {
+		auto gap = QPainterPath();
+		gap.addEllipse(folderMark(rect()).adjusted(-2, -2, 2, 2));
 		disc = disc.subtracted(gap);
 	}
 	if (_picture.isNull()) {

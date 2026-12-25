@@ -378,7 +378,13 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			}
 			messages->addWidget(row);
 		}
-		if (!grouped && data.isEmpty()) {
+		if (linkedChat() && !channelChat() && data.isEmpty() && !flag(conversation, "has_earlier")) {
+			// There can be years of messages in the other app.
+			const auto name = str(obj(conversation, "app"), "name");
+			messages->addWidget(ChatUi::notice(tr("No messages here yet") + u"\n"_q + (name.isEmpty()
+				? tr("New messages appear here. Older ones may not be here yet.")
+				: tr("New messages appear here. Older ones may not be here yet: look for them in %1.").arg(name)), limit), 0, Qt::AlignCenter);
+		} else if (!grouped && data.isEmpty()) {
 			messages->addWidget(label(!channelChat() ? tr("Start the conversation") : flag(channelRow(), "loading") ? tr("Loading…")
 				: channel.open ? tr("Everything is done") : tr("No messages yet"), u"day"_q),
 				0, Qt::AlignCenter);

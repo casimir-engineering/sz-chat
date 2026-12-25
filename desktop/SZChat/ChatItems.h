@@ -83,8 +83,6 @@ struct ChatRow {
 };
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c);
-// The small folder in front of a folder’s name, as high as its capitals. `at` is its left edge and its middle.
-void drawFolder(QPainter &p, QPoint at, QColor ink);
 
 // Whether it is chosen, in the messages and in the chat list.
 class PickMark final : public QWidget {

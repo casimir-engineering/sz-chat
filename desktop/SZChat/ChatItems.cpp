@@ -230,19 +230,13 @@ private:
 
 };
 
-void drawFolder(QPainter &p, QPoint at, QColor ink) {
-	// The drawing has room around it.
-	constexpr auto side = 25;
-	TelegramUi::icon(u"folder"_q, ink).paint(&p, QRect(at.x() - side / 5, at.y() - side / 2, side, side));
-}
-
 class Tile final : public QAbstractButton, public ChatHide::Personal {
 public:
 	Tile(ChatRow row, Colors c) : _row(std::move(row)), _c(std::move(c)) {
 		setObjectName(_row.key);
 		setCursor(Qt::PointingHandCursor);
 		const auto linked = !_row.source.isEmpty() && !_row.appOnly;
-		const auto called = _row.icon == u"folder" ? QObject::tr("Folder %1").arg(_row.title) : _row.title;
+		const auto called = _row.icon == u"folder" ? QObject::tr("Folder, %1").arg(_row.title) : _row.title;
 		const auto unread = _row.count ? QObject::tr("%1, %2 unread").arg(called).arg(_row.count) : called;
 		if (_row.folder) setAccessibleName(_row.detail.isEmpty() ? unread : unread + u", "_q + _row.detail);
 		else setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
@@ -258,6 +252,8 @@ public:
 		setFocusPolicy(Qt::StrongFocus);
 		const auto avatar = new Avatar(_row.avatar, _row.title, st::avatar);
 		if (_row.folder) avatar->setIcon(_row.icon, _c.accent, TelegramUi::contrastText(_c.accent));
+		if (_row.folder && _row.icon == u"folder") avatar->setFolder();
+		_marked = avatar->marked();
 		if (!_row.source.isEmpty()) avatar->setApp(_row.source, _row.app, _row.appOnly);
 		const auto place = QPoint(st::rowLeft, (st::row - st::avatar) / 2);
 		if (_row.choosing) {
@@ -298,6 +294,7 @@ protected:
 		const auto fg = _row.selected ? QColor(Qt::white) : _c.text;
 		const auto muted = _row.selected ? fg : _c.muted;
 		p.fillRect(rect(), bg);
+		if (_marked) drawFolderMark(p, QRectF(st::rowLeft, (st::row - st::avatar) / 2, st::avatar, st::avatar), _c.dark);
 		const auto left = st::rowText;
 		auto right = width() - st::rowLeft - st::unit;
 		const auto text = [&](QString value, QColor ink, int x, int y,
@@ -323,12 +320,7 @@ protected:
 			TelegramUi::icon(u"group"_q, fg).paint(&p,
 				QRect(left, st::rowName + 2, st::title, st::title));
 		}
-		// A folder with a picture of its own looks like a chat otherwise.
-		const auto folder = _row.folder && _row.icon == u"folder";
-		if (folder) {
-			drawFolder(p, { left, st::rowName + st::margin / 2 }, muted);
-		}
-		const auto start = left + (_row.group || folder ? st::icon : 0);
+		const auto start = left + (_row.group ? st::icon : 0);
 		auto room = right - time - start;
 		if (_row.muted) {
 			room -= st::icon;
@@ -398,6 +390,7 @@ private:
 	QRegion _written; // The name and the line below it, where they were painted.
 	ChatRow _row;
 	Colors _c;
+	bool _marked = false; // A folder with a picture of its own looks like a chat otherwise.
 
 };
 
