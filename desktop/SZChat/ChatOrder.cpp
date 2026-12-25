@@ -39,7 +39,8 @@ public:
 protected:
 	bool eventFilter(QObject *object, QEvent *event) override {
 		const auto type = event->type();
-		if (_active && type == QEvent::MouseButtonPress) return true; // Another button, while the first one holds the row.
+		// Another button, while the first one holds the row. Windows asks for the menu only after that button is up again.
+		if (_active && (type == QEvent::MouseButtonPress || type == QEvent::ContextMenu)) return true;
 		if (type == QEvent::MouseButtonPress) {
 			const auto mouse = static_cast<QMouseEvent*>(event);
 			_pressed = mouse->button() == Qt::LeftButton && !(mouse->modifiers() & Qt::ControlModifier);

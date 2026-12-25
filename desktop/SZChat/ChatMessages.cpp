@@ -3,6 +3,7 @@
 #include "ChatPreview.h"
 
 #include <QtCore/QFileInfo>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QStandardPaths>
 #include <QtGui/QClipboard>
 #include <QtWidgets/QApplication>
@@ -106,7 +107,12 @@ void ChatWindow::State::openFile(const QString &path) {
 
 void ChatWindow::State::saveFile(const QJsonObject &item, QWidget *over) {
 	const auto path = filePath(item);
-	const auto name = str(obj(item, "file"), "name");
+	auto name = str(obj(item, "file"), "name");
+#ifdef Q_OS_WIN
+	// Names from other systems may have characters that Windows takes in no name, and its dialog then saves nothing.
+	static const auto refused = QRegularExpression(uR"([<>:"/\\|?*\x00-\x1f])"_q);
+	name.replace(refused, u"-"_q);
+#endif
 	const auto folder = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
 	const auto target = QFileDialog::getSaveFileName(over ? over : w, tr("Save as"),
 		folder + u"/"_q + QFileInfo(name.isEmpty() ? path : name).fileName());
