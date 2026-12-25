@@ -109,6 +109,33 @@ def _():
     empty()
 
 
+@step("two of the same name")
+def _():
+    app.members("room", [Member("me", "Ada", me=True), Member("mei", "Mei Lin"), Member("two", "Mei Lin"), Member("lina", "Mei Lina"), Member("elo", "Élodie Roux")])
+    time.sleep(3)
+    say("listed:", after("@mei"))
+    shot("same-name")
+    keyboard.send_keys("{DOWN}{ENTER}")
+    typed("and ")
+    paste("@mei lina")
+    time.sleep(0.6)
+    keyboard.send_keys("{ENTER}")
+    typed("please")
+    say("written:", repr(field()))
+    keyboard.send_keys("{ENTER}")
+    until = time.monotonic() + 40
+    while time.monotonic() < until:
+        action = app.next_action()
+        if action:
+            say("the linked app gets:", repr(action.text), "for", action.mentions)
+            app.finish(action, "sent")
+            break
+        time.sleep(0.5)
+    else:
+        say("FAILED: nothing came")
+    shot("same-name-sent")
+
+
 @step("a linked group that nobody is known of")
 def _():
     app.thread("bare", title="Empty room", group=True, can_reply=True, features=("mention",))
