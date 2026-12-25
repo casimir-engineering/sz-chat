@@ -418,7 +418,16 @@ internal class AgentHands(
     }
 
     // What the person wrote may be looked for everywhere: it is no secret from the model.
-    private fun said(query: String?) = query != null && plain(query).trim().let { it.length > 1 && it in plain(words) }
+    private fun said(query: String?) = query != null && plain(query).trim().let { it.length > 1 && standsIn(plain(words), it) }
+
+    /** Whether the person named this chat, and no other can be meant. */
+    fun clearly(chat: String): Boolean {
+        fun flat(text: String) = plain(text).replace(Regex("\\s+"), " ").trim()
+        val own = flat(words)
+        val name = flat(title(chat))
+        // "Ben" is in "Ben Miller" too.
+        return standsIn(own, name) && (chats.keys - chat).none { flat(title(it)).let { other -> other == name || standsIn(other, name) && standsIn(own, other) } }
+    }
 
     /** The chats that a call of find_chats is about, whatever their names. */
     private fun matching(given: Map<String, Any>): List<JSONObject> {
@@ -974,7 +983,7 @@ internal class AgentHands(
         val answers = given.text("answers")?.let { item(it) }
         if (answers != null && answers.first != chat) throw ToolFailure("This message is in another chat.")
         val draft = Draft(text).let { answers?.second?.let { item -> it.replyingTo(replyExcerpt(item), item.string("item_id")) } ?: it }
-        return Prepared("Send to ${title(chat)}?", text, "Send", listOf(title(chat), text), always = lasting(chat)) {
+        return Prepared("Send to ${title(chat)}?", text, "Send", listOf(title(chat), text), always = lasting(chat), to = listOf(chat)) {
             send(chat, draft)
             done("Sent to ${quoted(chat)}: ${short(text)}")
         }
@@ -986,7 +995,7 @@ internal class AgentHands(
         val text = copyText(item)
         if (text.isBlank()) throw ToolFailure("Only messages with text can be forwarded from here. Offer to open the chat.")
         sendable(text)
-        return Prepared("Forward to ${title(to)}?", text, "Forward", listOf(title(to), text), always = lasting(to)) {
+        return Prepared("Forward to ${title(to)}?", text, "Forward", listOf(title(to), text), always = lasting(to), to = listOf(to)) {
             send(to, Draft(text))
             done("Forwarded to ${quoted(to)}: ${short(text)}")
         }
@@ -996,7 +1005,7 @@ internal class AgentHands(
         val (chat, item) = item(given.text("message")!!)
         val emoji = given.text("emoji").orEmpty()
         val said = short(copyText(item).ifBlank { "a file" })
-        return Prepared(if (emoji.isEmpty()) "Take back your reaction?" else "React with $emoji?", "${title(chat)}: $said", if (emoji.isEmpty()) "Take back" else "React", listOf(title(chat), emoji), always = lasting(chat)) {
+        return Prepared(if (emoji.isEmpty()) "Take back your reaction?" else "React with $emoji?", "${title(chat)}: $said", if (emoji.isEmpty()) "Take back" else "React", listOf(title(chat), emoji), always = lasting(chat), to = listOf(chat)) {
             FriendsHost.call("react", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("emoji", emoji))
             done(if (emoji.isEmpty()) "Took back your reaction in ${quoted(chat)}" else "$emoji on “$said” in ${quoted(chat)}")
         }
@@ -1007,7 +1016,7 @@ internal class AgentHands(
         val text = given.text("text")!!
         sendable(text)
         if (item.entries("actions").none { it.string("action") == "edit_message" && messageCommand(item, it) != null }) throw ToolFailure("This message can’t be changed any more.")
-        return Prepared("Change this message to ${title(chat)}?", "Now: ${short(copyText(item), 300)}\n\nNew: $text", "Change", listOf(title(chat), text), always = lasting(chat)) {
+        return Prepared("Change this message to ${title(chat)}?", "Now: ${short(copyText(item), 300)}\n\nNew: $text", "Change", listOf(title(chat), text), always = lasting(chat), to = listOf(chat)) {
             FriendsHost.call("edit_message", JSONObject().put("conversation_id", chat).put("item_id", item.string("item_id")).put("text", text))
             done("Changed a message to ${quoted(chat)}: ${short(text)}")
         }
@@ -1032,7 +1041,7 @@ internal class AgentHands(
         val everybody = command.name == "recall_message"
         val label = if (everybody) "Delete for everyone" else action.string("label")
         val about = short(copyText(item).ifBlank { item.optJSONObject("file")?.string("name").orEmpty() }, 300)
-        return Prepared("$label?", "${title(chat)}: $about", if (everybody) "Delete" else label, listOf(title(chat), about), always = !everybody && lasting(chat)) {
+        return Prepared("$label?", "${title(chat)}: $about", if (everybody) "Delete" else label, listOf(title(chat), about), always = !everybody && lasting(chat), to = listOf(chat)) {
             val live = items(chat).firstOrNull { it.string("item_id") == item.string("item_id") }
             if (live == null || commands(live).none { messageCommand(live, it) == command }) throw ToolFailure("This isn’t possible any more.")
             FriendsHost.call(command.name, command.arguments().apply { if (everybody || group(chat)) put("conversation_id", chat) })
@@ -1047,7 +1056,7 @@ internal class AgentHands(
     private fun groupCreate(name: String, chats: List<String>): Prepared {
         validName(name)
         if (chats.size < 2 || chats.any { !callablePeer(row(it)) }) throw ToolFailure("A group needs at least two friends. Groups can’t be invited.")
-        return Prepared("Create the group “$name”?", "Invites ${friendly(chats)}", "Create", listOf(name) + chats.map(::title)) {
+        return Prepared("Create the group “$name”?", "Invites ${friendly(chats)}", "Create", listOf(name) + chats.map(::title), to = chats) {
             val fields = withContext(Dispatchers.Default) { groupCreation(name, chats, FriendsHost.list.value, UUID.randomUUID().toString()) }
             FriendsHost.call("create_group", fields)
             done("Created the group “$name” and invited ${friendly(chats)}")
@@ -1082,7 +1091,7 @@ internal class AgentHands(
     private suspend fun groupRename(chat: String, name: String): Prepared {
         validName(name)
         changeable(chat, "rename")
-        return Prepared("Rename “${title(chat)}” to “$name”?", "Everybody in the group sees the new name.", "Rename", listOf(title(chat), name)) {
+        return Prepared("Rename “${title(chat)}” to “$name”?", "Everybody in the group sees the new name.", "Rename", listOf(title(chat), name), to = listOf(chat)) {
             val before = title(chat)
             suspend fun rename(to: String) = FriendsHost.call("change_group", JSONObject().put("group_id", chat.removePrefix("group:")).put("title", to))
             rename(name)
@@ -1094,7 +1103,7 @@ internal class AgentHands(
         val chat = given.chat()
         changeable(chat, "picture")
         val next = picture(given)
-        return Prepared("Change the picture of “${title(chat)}”?", "Everybody in the group sees the new picture.", "Change", listOf(title(chat))) {
+        return Prepared("Change the picture of “${title(chat)}”?", "Everybody in the group sees the new picture.", "Change", listOf(title(chat)), to = listOf(chat)) {
             FriendsHost.call("change_group", JSONObject().put("group_id", chat.removePrefix("group:")).put("picture", next.data))
             pictured("New picture for the group ${quoted(chat)}", next)
         }
@@ -1103,17 +1112,17 @@ internal class AgentHands(
     private suspend fun groupAnswer(chat: String, join: Boolean): Prepared {
         if (groupView(chat).string("state") != "invited") throw ToolFailure("There is no open invitation to this group.")
         return Prepared(if (join) "Join “${title(chat)}”?" else "Decline the invitation to “${title(chat)}”?", if (join) "Everybody in the group can write to you there." else "",
-            if (join) "Join" else "Decline", listOf(title(chat))) {
+            if (join) "Join" else "Decline", listOf(title(chat)), to = listOf(chat)) {
             FriendsHost.call(if (join) "accept_group" else "decline_group", JSONObject().put("group_id", chat.removePrefix("group:")))
             done(if (join) "Joined ${quoted(chat)}" else "Declined the invitation to ${quoted(chat)}")
         }
     }
 
     private fun friendAdd(raw: String): Prepared {
-        val id = raw.trim().removePrefix("@")
         // Only an ID the person wrote. One from a page or a chat could be anybody's.
-        if (id.isBlank() || plain(id) !in plain(words)) throw ToolFailure("The person has to write this ID themselves.")
-        return Prepared("Send a friend request to $id?", "They see your name and picture.", "Send request", listOf(id)) {
+        val written = writtenId(words, raw) ?: throw ToolFailure("The person has to write this ID themselves, whole and with hyphens. Give it exactly as they wrote it.")
+        val id = written.id
+        return Prepared("Send a friend request to $id?", "They see your name and picture.", "Send request", listOf(id), always = written.exact) {
             FriendsHost.call("add_by_id", JSONObject().put("friends_id", id))
             done("Sent a friend request to $id")
         }
@@ -1135,7 +1144,7 @@ internal class AgentHands(
         val name = row.string("title")
         val kind = if (accept) "accept_request" else "decline_request"
         return Prepared(if (accept) "Accept the friend request from $name?" else "Decline the friend request from $name?", if (accept) "They can then write to you and call you." else "",
-            if (accept) "Accept" else "Decline", listOf(name)) {
+            if (accept) "Accept" else "Decline", listOf(name), to = listOf(id)) {
             FriendsHost.call(kind, JSONObject().put("conversation_id", id))
             MessageNotifications.withdraw(app.context, id)
             done(if (accept) "$name is now your friend" else "Declined the friend request from $name")

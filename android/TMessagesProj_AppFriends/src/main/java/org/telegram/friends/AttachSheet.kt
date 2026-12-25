@@ -139,12 +139,13 @@ internal fun forgetShot(context: Context, uri: Uri) {
 
 /**
  * What the paper clip opens while [open]: the phone's latest photos, its camera, its gallery and its files.
- * [room]: how many more can be sent. [files] is null where only photos can be sent. [take] gets what was picked, in that order.
+ * [room]: how many more can be sent. [files] gets what was chosen in another app
+ * or is null where only photos can be sent. [take] gets what was picked, in that order.
  * It stays in the composition while closed, because the camera and the gallery answer after that.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: (() -> Unit)?, report: (String?) -> Unit, note: String = "", take: (List<Uri>) -> Unit) {
+internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: ((List<Uri>) -> Unit)?, report: (String?) -> Unit, note: String = "", take: (List<Uri>) -> Unit) {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val prefs = remember { context.getSharedPreferences("attach", Context.MODE_PRIVATE) }
@@ -158,6 +159,7 @@ internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: (()
     val several = rememberLauncherForActivityResult(remember(most) { ActivityResultContracts.PickMultipleVisualMedia(most) }) {
         if (it.isNotEmpty()) take(it)
     }
+    val chooser = rememberFileChooser(room > 1, { report("Couldn’t open your files.") }) { files?.invoke(it) }
     // The phone may end this app while its camera is open.
     var shooting by rememberSaveable { mutableStateOf("") }
     fun shot(done: Boolean) {
@@ -216,6 +218,8 @@ internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: (()
             runCatching { latest(context, videos = files != null) }.getOrDefault(emptyList())
         }
     }
+    // “Files” then opens SZ Files, which only has what is on this phone.
+    val elsewhere = remember(looked) { files != null && hasSzFiles(context) }
     var picked by remember { mutableStateOf(emptyList<Uri>()) }
     LaunchedEffect(shots) { shots?.let { all -> val there = all.mapTo(HashSet()) { it.uri }; picked = picked.filter { it in there } } }
     val colors = MaterialTheme.colorScheme
@@ -251,14 +255,18 @@ internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: (()
             HorizontalDivider(thickness = .5.dp, color = colors.outlineVariant)
             if (note.isNotBlank()) Text(note, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
                 fontSize = 13.sp, lineHeight = 17.sp, textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
-            if (picked.isEmpty()) Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.SpaceEvenly) {
+            if (picked.isEmpty()) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = if (elsewhere) 0.dp else 10.dp), Arrangement.SpaceEvenly) {
                 Source(R.drawable.msg_photos, "Gallery", ::openGallery)
                 Source(R.drawable.msg_camera, "Camera") { openCamera(false) }
                 if (files != null) {
                     Source(R.drawable.msg_videocall, "Video") { openCamera(true) }
-                    Source(R.drawable.msg_sendfile, "Files") { close(); files() }
+                    Source(R.drawable.msg_sendfile, "Files") { close(); chooser.open() }
                 }
-            } else Row(Modifier.fillMaxWidth().heightIn(min = 84.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            }
+            if (picked.isEmpty() && elsewhere) TextButton({ close(); chooser.elsewhere() }, Modifier.align(Alignment.CenterHorizontally)) {
+                Text("Files from Drive or another app")
+            }
+            if (picked.isNotEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 84.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ picked = emptyList() }) { Text("Clear") }
                 Text(if (picked.size < room) "${picked.size} selected".asLabel() else "${picked.size} selected, no more fit".asLabel(),
                     Modifier.weight(1f).padding(horizontal = 8.dp), textAlign = TextAlign.Center, color = colors.onSurfaceVariant)

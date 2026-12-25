@@ -34,7 +34,9 @@ internal sealed class Pause<T> {
                /** Folders and the chats that come into them. */
                val rows: List<PlanRow> = emptyList(),
                /** It is about the words of a search. "Always" then means all of them, whatever they are for. */
-               val search: Boolean = false) : Pause<Card.Reply>() {
+               val search: Boolean = false,
+               /** It was allowed, but the person didn't name exactly one chat. */
+               val unsure: Boolean = false) : Pause<Card.Reply>() {
         enum class Reply { NO, ONCE, ALWAYS }
     }
 
@@ -66,6 +68,8 @@ internal class Outcome(val told: JSONObject, val line: String? = null, val undo:
 internal class Prepared(val title: String, val detail: String = "", val button: String = "Do it",
                         /** The names and texts that must all stand in the person's own words for it to count as asked for. */
                         val named: List<String> = emptyList(), val always: Boolean = true,
+                        /** The chats where others see it. Even what is always allowed is asked for unless the person named them. */
+                        val to: List<String> = emptyList(),
                         /** Can be undone, but lets others in meanwhile. Asked for once the task read what others wrote. */
                         val opens: Boolean = false,
                         /** Asked for each time, although it can be undone. */
@@ -133,7 +137,7 @@ internal fun askedFor(words: String, tool: ToolSpec, named: List<String>): Boole
     val not = setOf("not", "don", "dont", "never", "without", "nicht", "nie", "kein", "keine", "ohne", "ne", "pas", "jamais", "sans")
     if (parts.any { it in not } || listOf("别", "不", "勿").any { it in said }) return false
     if (tool.words.isEmpty() || tool.words.none { word -> flat(word).let { if (it.all { c -> c.code < 0x2E80 }) it in parts else it in said } }) return false
-    return named.isNotEmpty() && named.all { flat(it).let { part -> part.isNotEmpty() && part in said } }
+    return named.isNotEmpty() && named.all { standsIn(said, flat(it)) }
 }
 
 /** Whether an answer says that something can't be done, in the languages people use most here. */
@@ -292,9 +296,11 @@ internal class AgentTask(
         val action = hands.prepare(tool.name, given)
         if (tool.kind == ToolKind.ASK) {
             val asked = foreign && askedFor(words, tool, action.named)
-            if (!action.always || tool.name !in allowed || foreign && !asked) {
+            val unsure = !action.to.all(hands::clearly)
+            if (!action.always || tool.name !in allowed || foreign && !asked || unsure) {
                 when (hold(Pause.Card(action.title, action.detail, action.button,
-                    if (action.always && tool.name !in allowed) tool.always else "", action.always && tool.name in allowed, action.rows))) {
+                    if (action.always && tool.name !in allowed) tool.always else "", action.always && tool.name in allowed && foreign && !asked, action.rows,
+                    unsure = action.always && tool.name in allowed))) {
                     Pause.Card.Reply.NO -> { declined = true; return failure("The person doesn’t want this. Don’t try it another way.") }
                     Pause.Card.Reply.ALWAYS -> allowed.add(tool.name)
                     Pause.Card.Reply.ONCE -> Unit
@@ -330,9 +336,9 @@ internal class AgentTask(
         if (!refs.private || query == null && address == null) return
         val said = plain(words)
         if (query != null) {
-            if (plain(query).split(Regex("[^\\p{L}\\p{N}]+")).all { it in said }) return
+            if (plain(query).split(Regex("[^\\p{L}\\p{N}]+")).all { it.isEmpty() || standsIn(said, it) }) return
             if (SEARCH in allowed) { silent = true; return }
-        } else if (address in known || plain(address!!.removePrefix("https://").removeSuffix("/")) in said) return
+        } else if (address in known || wroteAddress(words, address!!)) return
         val card = if (query != null) Pause.Card(if (tool == SEARCH) "Search the web for this?" else "Search the web for a picture of this?", query, "Search", search = true)
             else Pause.Card("Open this page?", address!!, "Open")
         when (hold(card)) {

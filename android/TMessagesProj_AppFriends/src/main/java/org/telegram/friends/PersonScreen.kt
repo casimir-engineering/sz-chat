@@ -169,6 +169,8 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, m
                             finally { busy = false }
                         }
                     }
+                    person.chat.startsWith("group:") -> Text("You can write to them once you’re friends. Ask them for their username or QR code.",
+                        Modifier.fillMaxWidth(), color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
             }, {
                 (error ?: facts?.string("error")?.takeIf { it.isNotBlank() })?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, textAlign = TextAlign.Center) }

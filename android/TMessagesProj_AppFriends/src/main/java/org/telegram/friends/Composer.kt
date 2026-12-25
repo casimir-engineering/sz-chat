@@ -30,7 +30,6 @@ import org.telegram.ui.Components.EditTextSuggestionsFix
 internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit, group: GroupSession? = null,
                       features: Set<String>? = null, most: Int = 20, page: List<JSONObject> = emptyList(), deliver: (suspend (Draft) -> Unit)? = null, report: (String?) -> Unit) {
     var draft by draftState
-    var picking by remember(id) { mutableStateOf(false) }
     var sending by remember(id) { mutableStateOf(false) }
     var attaching by remember(id) { mutableStateOf(false) }
     val enabled by rememberUpdatedState(state.optBoolean("enabled"))
@@ -90,7 +89,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         }
     }
     fun submit() {
-        if (!enabled || picking || reading > 0 || draft.empty || (!sending && draft.pending.isNotEmpty()) ||
+        if (!enabled || reading > 0 || draft.empty || (!sending && draft.pending.isNotEmpty()) ||
             tooLong(draft)) return
         draft = draft.submit()
         // Clear synchronously: text typed before the next composition belongs
@@ -119,26 +118,24 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             finally { reading-- }
         }
     }
-    fun pickFiles() {
-        if (picking) return
-        picking = true
+    fun takeFiles(uris: List<android.net.Uri>) {
         report(null)
+        if (draft.files.size + uris.size > most) return report(if (most == 1) "Send one file at a time." else "Attach up to $most files at once.")
+        reading++
         scope.launch {
             try {
-                val files = attachments()
-                if (features != null && "file" !in features && files.any { !isPicture(it) }) report("Only photos can be sent here.")
-                else if (draft.files.size + files.size > most) report(if (most == 1) "Send one photo at a time." else "Attach up to 20 files at once.")
-                else if (files.isNotEmpty()) draft = draft.withFiles(draft.files + files)
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { failure(e) }
-            finally { picking = false }
+                val files = withContext(Dispatchers.IO) { keepFiles(context.applicationContext, uris) }
+                draft = draft.withFiles(draft.files + files)
+                if (files.size < uris.size) report(unread(uris.size - files.size, uris.size))
+            } catch (none: NoRoom) { report(none.message) }
+            finally { reading-- }
         }
     }
     if (attaches) AttachSheet(attaching, (most - draft.files.size).coerceAtLeast(1), { attaching = false },
-        if (features == null || "file" in features) ::pickFiles else null, report, state.string("files_note")) { take(GivenPictures(it, Unit), look = true) }
+        if (features == null || "file" in features) ::takeFiles else null, report, state.string("files_note")) { take(GivenPictures(it, Unit), look = true) }
     if (looking != null) SendPreview(draftState, looking, edits, overLimit, { looking = null },
-        if (enabled && !picking && reading == 0 && !paused) ({ looking = null; submit() }) else null)
-    val voice = rememberVoiceInput(id, draftState, features == null || "voice" in features, enabled && !picking && reading == 0 && !paused,
+        if (enabled && reading == 0 && !paused) ({ looking = null; submit() }) else null)
+    val voice = rememberVoiceInput(id, draftState, features == null || "voice" in features, enabled && reading == 0 && !paused,
         report, ::submit)
     if (group == null && features == null && deliver == null) TellTyping(id, draftState, voice)
     // Everything that belongs to the message is in one floating part, with the round button beside its last row.
@@ -208,14 +205,14 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             (field as? MessageField)?.moved = { cursor = it }
         }
         if (!attaches) Spacer(Modifier.width(12.dp)) else Box(Modifier.size(Sizes.field)) { TelegramButton(R.drawable.input_attach, "Attach files", Tones.fieldIcon.now,
-            enabled && !picking) {
+            enabled) {
             report(null)
             editor?.let { it.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0) }
             emoji.close()
             attaching = true
         } }
         }
-        val sends = enabled && !picking && reading == 0 && !paused && !overLimit && !draft.empty && !voice.busy
+        val sends = enabled && reading == 0 && !paused && !overLimit && !draft.empty && !voice.busy
         Box(Modifier.size(Sizes.field)) { VoiceOrSend(voice, draft.empty, sends) {
             TelegramButton(R.drawable.send_plane_24, state.string("send_label").ifBlank { "Send" }, androidx.compose.ui.graphics.Color.White, sends, sendOnRelease = true, onClick = voice::sendDraft)
         } }

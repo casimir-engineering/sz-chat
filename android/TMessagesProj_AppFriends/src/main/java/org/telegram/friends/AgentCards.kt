@@ -75,6 +75,7 @@ private fun Question(card: Pause.Card) {
     if (card.rows.isNotEmpty()) PlanTree(card.rows)
     val note = when {
         card.again -> "I ask because I read text by other people for this."
+        card.unsure -> "You allowed this, but I’m not sure who you meant."
         card.search -> "“Always search without asking” lets me send any words to DuckDuckGo or Bing, also from chats I read. You can take it back in the Assistant settings."
         card.always.isNotEmpty() -> "“Always allow this” lets me ${card.always} without asking. You can take it back in the Assistant settings."
         else -> ""

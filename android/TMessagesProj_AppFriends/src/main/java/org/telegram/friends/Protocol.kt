@@ -5,14 +5,11 @@ import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 fun JSONObject.string(key: String) = opt(key) as? String ?: ""
 
@@ -117,21 +114,6 @@ suspend fun watchChat(id: String, highlight: String?, open: Boolean = false, upd
             FriendsHost.unwatch(sub)
             runCatching { FriendsHost.call("unsubscribe", JSONObject().put("subscription", sub)) }
         }
-    }
-}
-
-suspend fun attachments(): List<File> {
-    val folder = FriendsHost.newOutgoingFolder()
-    val response = suspendCancellableCoroutine<String?> { continuation ->
-        SZFriends.command("pickFiles", JSONObject().put("folder", folder.absolutePath)) { answer, error ->
-            if (error != null) continuation.resumeWithException(IllegalStateException(error))
-            else continuation.resume(answer)
-        }
-    }
-    return withContext(Dispatchers.IO) {
-        val files = stagedFiles(folder, response)
-        if (files.isEmpty()) folder.deleteRecursively()
-        files
     }
 }
 
