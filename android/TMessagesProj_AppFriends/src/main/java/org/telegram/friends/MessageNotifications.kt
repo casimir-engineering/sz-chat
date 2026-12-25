@@ -71,6 +71,7 @@ internal object MessageNotifications : NotificationPresenter {
     /** What each card shows, to draw it again when a picture arrives after the message. */
     private class Shown(val requests: List<Request>, val faces: NoticeFaces)
     private val shown = mutableMapOf<String, Shown>()
+    private val awaited = mutableMapOf<String, Job>()
     private var app: Context? = null
 
     fun install(context: Context) {
@@ -403,7 +404,9 @@ internal object MessageNotifications : NotificationPresenter {
                 val person = Person.Builder().setName(sender.ifBlank { latest.title }).setKey(writer?.id)
                     .setIcon(writer?.let(faces::of)?.let(IconCompat::createWithBitmap) ?: icon).build()
                 val timestamp = runCatching { Instant.parse(item.time).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
-                style.addMessage(previewWords(if (group) ownWords(text) else splitReply(text)?.body ?: text), timestamp, person)
+                // The system keeps the picture of a message it takes for the same one, and goes by its time.
+                val drawnAnew = if (writer != null && faces.initialsOnly(setOf(writer)).isEmpty()) 1 else 0
+                style.addMessage(previewWords(if (group) ownWords(text) else splitReply(text)?.body ?: text), timestamp + drawnAnew, person)
             }
             builder.setStyle(style)
             if (!locked) conversation = shortcut(context, tag, latest.title.ifBlank { "SZ Chat" }, icon, style.messages.lastOrNull()?.person.takeUnless { group })
@@ -430,6 +433,23 @@ internal object MessageNotifications : NotificationPresenter {
             // The system lists a card a moment after it was posted.
             delay(250)
             redraw(context, tag, now)
+        }
+        if (follow) {
+            awaited.remove(tag)?.cancel()
+            if (now != null && isAppRef(now.requests.last().thread) && faces.initialsOnly(writers(now.requests)).isNotEmpty())
+                awaited[tag] = tasks.launch { awaitPictures(context, tag) }
+        }
+    }
+
+    // The picture of somebody in a linked group may be fetched only once they write, and until then it looks as if they had
+    // none. Most people who still have initials after this really have none.
+    private suspend fun awaitPictures(context: Context, tag: String) {
+        for (pause in longArrayOf(2_000, 5_000, 15_000)) {
+            delay(pause)
+            val card = shown[tag] ?: return
+            val missing = card.faces.initialsOnly(writers(card.requests))
+            if (missing.isEmpty()) return
+            if (NoticePictures.arrived(card.requests.last().thread, missing)) shown[tag]?.let { redraw(context, tag, it) }
         }
     }
 

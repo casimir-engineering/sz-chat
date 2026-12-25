@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -30,15 +31,18 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * The pictures of one notification: the chat's, and in a group those of the people who wrote. What wasn't found out in
  * time is missing, and gives the initials for now. [mark] says which picture of the chat they were read from.
+ * [pictured]: the writers who have more than initials.
  */
 internal class NoticeFaces(
     private val size: Int, val mark: String? = null,
     private val chat: Bitmap? = null, private val writers: Map<NoticeWriter, Bitmap> = emptyMap(),
+    private val pictured: Set<NoticeWriter> = emptySet(),
 ) {
     fun chat(title: String) = chat ?: NoticePictures.initials(size, null, title)
     fun of(writer: NoticeWriter) = writers[writer] ?: NoticePictures.initials(size, null, writer.name)
     fun covers(people: Set<NoticeWriter>) = chat != null && writers.keys.containsAll(people)
-    operator fun plus(newer: NoticeFaces) = NoticeFaces(size, newer.mark ?: mark, newer.chat ?: chat, writers + newer.writers)
+    fun initialsOnly(people: Set<NoticeWriter>) = people - pictured
+    operator fun plus(newer: NoticeFaces) = NoticeFaces(size, newer.mark ?: mark, newer.chat ?: chat, writers + newer.writers, pictured + newer.pictured)
 }
 
 /** [id]: their own in the group of a linked app, where the library tells it. */
@@ -78,16 +82,32 @@ internal object NoticePictures {
         val mark = mark(avatar)
         val chat = AtomicReference<Bitmap>()
         val drawn = ConcurrentHashMap<NoticeWriter, Bitmap>()
+        val pictured = ConcurrentHashMap.newKeySet<NoticeWriter>()
         val work = reading.launch {
             launch { attempt { draw(context, size, avatar, latest.title) }?.let(chat::set) }
             if (writers.isNotEmpty()) attempt { people(latest.thread, writers) }?.let { known ->
-                for (writer in writers) launch { attempt { draw(context, size, known[writer], writer.name) }?.let { drawn[writer] = it } }
+                for (writer in writers) launch {
+                    val has = hasPicture(known[writer])
+                    attempt { draw(context, size, known[writer], writer.name) }?.let {
+                        drawn[writer] = it
+                        if (has) pictured += writer
+                    }
+                }
             }
         }
         withTimeoutOrNull(wait) { work.join() }
         work.cancel()
-        return NoticeFaces(size, mark, chat.get(), drawn.toMap())
+        return NoticeFaces(size, mark, chat.get(), drawn.toMap(), pictured.toSet())
     }
+
+    /** Whether a picture of one of these people has arrived. */
+    suspend fun arrived(thread: String, writers: Set<NoticeWriter>): Boolean {
+        val look = reading.async { attempt { people(thread, writers) }?.values?.any(::hasPicture) == true }
+        return withTimeoutOrNull(5_000) { look.await() } == true
+    }
+
+    private fun hasPicture(avatar: JSONObject?) = avatar != null &&
+        (avatar.string("kind") == "image" && File(avatar.string("path")).isFile || AnimalPictures.of(avatar) != null)
 
     private suspend fun <T> attempt(work: suspend () -> T): T? = try { work() }
         catch (cancel: CancellationException) { throw cancel }
