@@ -21,6 +21,7 @@ constexpr auto kKept = 1000000; // Bytes of one conversation on this computer.
 constexpr auto kSmall = 72000; // What nearly every model can take in.
 constexpr auto kLarge = 400000;
 constexpr auto kPicture = 6000; // About as much as the model reads for one.
+constexpr auto kPictures = 12; // So many of a conversation go along, those of the newest messages.
 constexpr auto kAnswer = 4 * 1024 * 1024;
 
 QString digest(const QString &text) {
@@ -36,11 +37,15 @@ QString talkFolder(const QString &owner) {
 	return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + app + digest(owner);
 }
 
+qint64 sizeOf(const AssistantTurn &turn) {
+	return turn.told.toUtf8().size() + (turn.away ? 0 : turn.pictures.size() * kPicture);
+}
+
 // The newest that fit, starting with a question.
 QList<AssistantTurn> newest(const QList<AssistantTurn> &turns, qint64 bytes) {
 	auto from = turns.size();
 	while (from > 0) {
-		bytes -= turns.at(from - 1).told.toUtf8().size() + turns.at(from - 1).pictures.size() * kPicture;
+		bytes -= sizeOf(turns.at(from - 1));
 		if (bytes < 0) break;
 		--from;
 	}
@@ -48,6 +53,39 @@ QList<AssistantTurn> newest(const QList<AssistantTurn> &turns, qint64 bytes) {
 	return turns.mid(from);
 }
 
+}
+
+QList<AssistantTurn> ChatUi::turnsGoing(const QList<AssistantTurn> &turns, const ModelTakes &takes) {
+	auto room = FileRoom(takes);
+	auto result = newest(turns, room.talk);
+	if (result.isEmpty()) result = turns.mid(turns.size() - 1);
+	auto pictures = qsizetype(kPictures);
+	auto full = false;
+	auto size = qint64();
+	auto sizes = QList<qint64>(result.size());
+	for (auto i = result.size(); i-- > 0;) {
+		auto &turn = result[i];
+		if (!turn.away) pictures -= turn.pictures.size();
+		if (!turn.pictures.isEmpty() && (full || pictures < 0)) turn.away = true;
+		full = full || !room.fit(fileShares(turn.files, takes));
+		if (full) {
+			const auto away = turn.away;
+			leaveBehind(turn);
+			turn.away = away;
+		}
+		sizes[i] = sizeOf(turn);
+		for (const auto &share : fileShares(turn.files, takes)) sizes[i] += share.size();
+		size += sizes.at(i);
+	}
+	// What is oldest goes first, always with its answer. The question itself stays.
+	while (size > room.all) {
+		auto next = qsizetype(1);
+		while (next < result.size() && !result.at(next).user) ++next;
+		if (next >= result.size()) break;
+		for (auto i = qsizetype(); i != next; ++i) size -= sizes.takeFirst();
+		result.remove(0, next);
+	}
+	return result;
 }
 
 QString ChatWindow::State::talkFile() const {
@@ -70,11 +108,14 @@ void ChatWindow::State::openTalk() {
 	for (const auto value : saved[u"turns"].toArray()) {
 		const auto turn = value.toObject();
 		auto one = AssistantTurn{ flag(turn, "user"), str(turn, "text"), turn.contains(u"told"_q) ? str(turn, "told") : str(turn, "text"), flag(turn, "apart") };
+		one.album = str(turn, "album");
+		const auto still = talk.albums.value(path).value(one.album);
 		if (const auto count = turn[u"pictures"_q].toInt()) {
-			one.album = str(turn, "album");
-			one.pictures = talk.albums.value(path).value(one.album);
+			one.pictures = still.pictures;
 			one.gone = std::max(count - int(one.pictures.size()), 0);
 		}
+		one.files = still.files;
+		if (one.files.isEmpty()) for (const auto name : turn[u"files"_q].toArray()) one.files.append({ name.toString() });
 		before.append(one);
 	}
 	const auto old = agent->refs;
@@ -95,8 +136,8 @@ void ChatWindow::State::keepTalk() {
 		openTalk();
 		if (!talk.ready) return;
 	}
-	auto albums = QHash<QString, QList<QByteArray>>();
-	for (const auto &turn : talk.turns) if (!turn.pictures.isEmpty()) albums.insert(turn.album, turn.pictures);
+	auto albums = QHash<QString, AssistantAdded>();
+	for (const auto &turn : talk.turns) if (!turn.album.isEmpty()) albums.insert(turn.album, { turn.pictures, turn.files });
 	if (albums.isEmpty()) talk.albums.remove(path);
 	else talk.albums.insert(path, albums);
 	const auto draft = assistantComposer->toPlainText();
@@ -109,10 +150,11 @@ void ChatWindow::State::keepTalk() {
 	for (const auto &turn : newest(talk.turns, kKept)) {
 		auto row = QJsonObject{ { u"user"_q, turn.user }, { u"text"_q, turn.text } };
 		if (turn.told != turn.text) row.insert(u"told"_q, turn.told);
-		if (const auto count = int(turn.pictures.size()) + turn.gone) {
-			row.insert(u"pictures"_q, count);
-			row.insert(u"album"_q, turn.album);
-		}
+		if (const auto count = int(turn.pictures.size()) + turn.gone) row.insert(u"pictures"_q, count);
+		auto files = QJsonArray();
+		for (const auto &file : turn.files) files.append(file.name);
+		if (!files.isEmpty()) row.insert(u"files"_q, files);
+		if (!turn.album.isEmpty()) row.insert(u"album"_q, turn.album);
 		if (turn.apart) row.insert(u"apart"_q, true);
 		rows.append(row);
 	}
@@ -182,7 +224,7 @@ void ChatWindow::State::showTalk() {
 	// What was done stands between the request and the answer.
 	for (auto i = 0; i != talk.turns.size(); ++i) {
 		const auto &turn = talk.turns.at(i);
-		appendPictures(turn);
+		appendAdded(turn);
 		appendAssistantTurn(turn.user ? u"user"_q : u"assistant"_q, turn.text);
 		done(i + 1, i + 1 == talk.turns.size());
 	}
@@ -206,7 +248,7 @@ void ChatWindow::State::showTalk() {
 	if (can(u"sort"_q) || can(u"settings"_q)) about.append(can(u"write"_q) ? tr("You can undo most other things.") : tr("You can undo most of it."));
 	box->addWidget(label(about.join(u' '), {}, true));
 	if (!QSettings().value(u"assistant/toldAll"_q).toBool()) {
-		box->addWidget(label(tr("What you write and the pictures you add here go to OpenRouter and the company that runs the model, together with this conversation, "
+		box->addWidget(label(tr("What you write and the pictures and files you add here go to OpenRouter and the company that runs the model, together with this conversation, "
 			"the names of your folders and the chats you let me read. We ask them not to keep it.")
 			+ (can(u"web"_q) ? u' ' + tr("What I look up on the web goes to DuckDuckGo or Bing and to the pages I open.") : QString()), u"meta"_q, true));
 	}
@@ -275,25 +317,26 @@ void ChatWindow::State::submitAssistantPrompt() {
 		talk.after = true;
 		return;
 	}
-	if (prompt.isEmpty() && talk.pending.value(path).isEmpty()) return;
+	if (prompt.isEmpty() && talk.pending.value(path).empty()) return;
 	if (prompt.toUcs4().size() > 8000) return assistantProblem(tr("That’s too long. Use up to 8,000 characters."));
 	const auto key = translationKey();
 	if (key.isEmpty()) return withKey(w, [this](QString) { submitAssistantPrompt(); });
 	if (prompt.contains(u"sk-or-v1-"_q) || (key.size() >= 8 && prompt.contains(key))) {
 		return assistantProblem(tr("Your message contains an OpenRouter key. Remove it before you send."));
 	}
-	if (!talk.pending.value(path).isEmpty() && !seen) {
-		return modelSees([=, this](bool sees) {
+	if (!talk.pending.value(path).empty() && !seen) {
+		return modelTakes([=, this](ModelTakes takes) {
 			if (talkFile() != path) return;
-			if (!sees) return saySightless();
+			if (!takes.pictures.value_or(true) && !talk.pending.value(path).pictures.isEmpty()) return saySightless();
 			talk.seen = true;
 			submitAssistantPrompt();
 		});
 	}
 	openTalk();
 	const auto first = talk.turns.isEmpty();
-	const auto pictures = talk.pending.take(path);
-	talk.turns.append({ true, prompt, prompt, false, pictures, pictures.isEmpty() ? QString() : QUuid::createUuid().toString(QUuid::Id128) });
+	const auto added = talk.pending.take(path);
+	const auto album = added.empty() ? QString() : QUuid::createUuid().toString(QUuid::Id128);
+	talk.turns.append({ .user = true, .text = prompt, .told = prompt, .pictures = added.pictures, .album = album, .files = added.files });
 	talk.sightless = false;
 	showPending();
 	{
@@ -303,7 +346,7 @@ void ChatWindow::State::submitAssistantPrompt() {
 	QSettings().setValue(u"assistant/toldAll"_q, true);
 	if (first) showTalk();
 	else {
-		appendPictures(talk.turns.last());
+		appendAdded(talk.turns.last());
 		appendAssistantTurn(u"user"_q, prompt);
 	}
 	agent->ask(prompt, key);
@@ -314,7 +357,7 @@ void ChatWindow::State::submitAssistantPrompt() {
 void ChatWindow::State::withRoom(const QString &model, qint64 used, const QList<AssistantTurn> &turns,
 		std::function<void(QList<AssistantTurn>)> done) {
 	auto wanted = qint64(0);
-	for (const auto &turn : turns) wanted += turn.told.toUtf8().size() + turn.pictures.size() * kPicture;
+	for (const auto &turn : turns) wanted += sizeOf(turn);
 	if (used + wanted <= kSmall) return done(turns);
 	loadModels([=, this](bool) {
 		auto most = qint64(kSmall);

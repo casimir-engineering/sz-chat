@@ -236,7 +236,7 @@ private:
 	void putBack();
 	void dropPause();
 	[[nodiscard]] QSet<QString> scope(const ChatAgent::Access &access) const;
-	Task<QString> steps(Run run, QJsonArray messages, QString key);
+	Task<QString> steps(Run run, QJsonArray messages, QString key, bool pdfs);
 	Task<QJsonObject> askModel(Run run, QJsonObject body, QString key);
 	Task<QJsonObject> perform(Run run, QString name, QString arguments);
 	Task<QJsonObject> act(Run run, const ChatAgent::Tool *tool, QVariantMap given);

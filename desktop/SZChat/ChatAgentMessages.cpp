@@ -231,13 +231,17 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::reactTo(Run run, QVariantMap
 	const auto about = shortened(plainText(to.item), 60);
 	auto result = Prepared();
 	result.title = emoji.isEmpty() ? tr("Take back your reaction?") : tr("React with %1?").arg(emoji);
+	// This computer may have no picture for it.
+	const auto drawn = legible(result.title) == result.title;
+	if (!drawn) result.title = tr("React with this emoji?");
 	result.detail = whom(to.chat) + u": "_q + about;
 	result.button = emoji.isEmpty() ? tr("Take back") : tr("React");
 	result.always = !isLinked(to.chat);
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
 		(void)co_await call(run, u"react"_q, { { u"conversation_id"_q, to.chat }, { u"item_id"_q, keyOf(to.item) }, { u"emoji"_q, emoji } });
 		co_return made(emoji.isEmpty() ? tr("Took back your reaction to “%1” from %2").arg(about, whom(to.chat))
-			: tr("Reacted with %1 to “%2” in %3").arg(emoji, about, whom(to.chat)));
+			: drawn ? tr("Reacted with %1 to “%2” in %3").arg(emoji, about, whom(to.chat))
+			: tr("Reacted to “%1” in %2").arg(about, whom(to.chat)));
 	};
 	co_return result;
 }

@@ -629,21 +629,25 @@ private:
 		QWidget *readsLine = nullptr, *onceLine = nullptr;
 		QPushButton *fixButton = nullptr;
 		std::function<void()> fix;
-		// Pictures by conversation: those of the next message, and those of messages that were sent.
-		QHash<QString, QList<QByteArray>> pending;
-		QHash<QString, QHash<QString, QList<QByteArray>>> albums;
-		QHBoxLayout *pictures = nullptr;
-		QWidget *picturesLine = nullptr;
-		int reading = 0; // Pictures that are being made ready.
+		// Pictures and files by conversation: those of the next message, and those of messages that were sent.
+		QHash<QString, ChatUi::AssistantAdded> pending;
+		QHash<QString, QHash<QString, ChatUi::AssistantAdded>> albums;
+		QVBoxLayout *added = nullptr;
+		QWidget *addedLine = nullptr;
+		bool listless = false; // The list of models can’t be loaded, so nobody knows what they take.
+		int reading = 0; // Pictures and files that are being made ready.
 		bool after = false; // Sent meanwhile. It goes out once they are.
-		bool seen = false; // The model can look at them.
+		bool seen = false; // The model can take them.
 		bool sightless = false; // It says that the model can’t.
 	} talk;
-	bool takePictures(const QMimeData *data, bool commit);
+	bool takeAdded(const QMimeData *data, bool commit);
+	void addToTalk(const QStringList &files, const QImage &image = {});
+	void attachToTalk();
 	void showPending();
-	void modelSees(std::function<void(bool)> done);
+	void modelTakes(std::function<void(ChatUi::ModelTakes)> done);
+	[[nodiscard]] std::optional<ChatUi::ModelTakes> takesNow() const;
 	void saySightless();
-	void appendPictures(const ChatUi::AssistantTurn &turn);
+	void appendAdded(const ChatUi::AssistantTurn &turn);
 	void lookAt(const QByteArray &picture);
 	void loadAssistantAgents(QString select = {});
 	void selectAssistantAgent(const QString &id);
