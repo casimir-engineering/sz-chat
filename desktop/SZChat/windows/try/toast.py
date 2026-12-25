@@ -44,7 +44,9 @@ def answer(who, text, word):
             seen.append(front())
         focus = field.has_keyboard_focus()
         screen.typed(word)
-        time.sleep(0.6)
+        until = time.monotonic() + 6
+        while word not in (field.get_value() or "") and time.monotonic() < until:
+            time.sleep(0.2)
         if word in (field.get_value() or ""):
             took = attempt
             break

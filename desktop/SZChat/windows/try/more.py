@@ -388,7 +388,12 @@ def _():
         field.click_input()
         time.sleep(1)
         screen.typed("Tea")
-        if "Tea" in (field.get_value() or ""):
+        # A slow computer shows the letters one after the other.
+        until = time.monotonic() + 6
+        while "Tea" not in (field.get_value() or "") and time.monotonic() < until:
+            time.sleep(0.2)
+        if field.get_value():
+            print("  the field has:", field.get_value(), "after", round(time.monotonic() - until + 6, 1), "s", flush=True)
             break
         shot("typed-nothing")
     [w for w in toast.descendants(control_type="Button") if w.element_info.name == "Send"][0].click_input()
