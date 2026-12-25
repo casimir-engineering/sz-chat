@@ -1,10 +1,12 @@
 #include "WinFiles.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
+#include <QtGui/QImageReader>
 #include <QtWidgets/QWidget>
 
 #include <windows.h>
@@ -12,6 +14,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -179,6 +182,7 @@ QByteArray readPrivate(const QString &given, int limit) {
 	const auto root = same(parent, downloads) ? downloads : base;
 	const auto saved = root == downloads;
 	auto inside = QString();
+	auto sticker = false;
 	if (!saved) {
 		if (!path.startsWith(base + home + u'/', Qt::CaseInsensitive)) return {};
 		inside = parent.mid(base.size());
@@ -189,7 +193,10 @@ QByteArray readPrivate(const QString &given, int limit) {
 				&& (own || folders[0] == u"Downloads"_qs || folders[0] == u"avatars"_qs || folders[0] == u"pictures"_qs || folders[0] == u"stickers"_qs))
 			|| (own && folders.size() <= 3 && (folders[1] == u"linked"_qs || folders[1] == u"groups"_qs || folders[1] == u"friends"_qs));
 		const auto feedback = folders.size() == 3 && folders[0] == u"feedback"_qs && folders[1] == u"in"_qs;
-		if (!files && !feedback) return {};
+		// Where messages keep the picture of a sticker that was sent.
+		const auto sent = folders.size() == 2 && folders[0] == u"stickers"_qs && folders[1] == u"sent"_qs;
+		sticker = sent || (folders.size() == 1 && folders[0] == u"stickers"_qs);
+		if (!files && !feedback && !sent) return {};
 	}
 	const auto file = Handle(CreateFileW(wide(exact(path)), GENERIC_READ,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -198,7 +205,9 @@ QByteArray readPrivate(const QString &given, int limit) {
 	auto tag = FILE_ATTRIBUTE_TAG_INFO();
 	if (!file || GetFileType(file.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.get(), &info)
 		|| !GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &tag, sizeof(tag))
-		|| (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || info.nNumberOfLinks != 1
+		|| (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+		// The library gives a sticker’s picture a second name when it is sent.
+		|| (!sticker && info.nNumberOfLinks != 1)
 		|| ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(tag.ReparseTag))) return {};
 	// A folder on the way that is a link leads somewhere else than its name says.
 	const auto from = folderPlace(root);
@@ -216,7 +225,22 @@ QByteArray readPrivate(const QString &given, int limit) {
 	return bytes;
 }
 
+// Not every Windows knows WebP. Qt's reader comes with the app.
+QImage webp(const QByteArray &bytes, int side, bool checked) {
+	auto buffer = QBuffer();
+	buffer.setData(bytes);
+	if (!buffer.open(QIODevice::ReadOnly)) return {};
+	auto reader = QImageReader(&buffer, "webp");
+	const auto size = reader.size();
+	if (size.isEmpty() || (checked && (size.width() > 8192 || size.height() > 8192 || qint64(size.width()) * size.height() > 50000000))) return {};
+	if (std::max(size.width(), size.height()) > side) reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio).expandedTo({ 1, 1 }));
+	return reader.read();
+}
+
 QImage decode(const QByteArray &bytes, int side, bool checked) {
+	if (bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP") {
+		if (const auto result = webp(bytes, side, checked); !result.isNull()) return result;
+	}
 	const auto ready = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	const auto result = read(bytes, side, checked);
 	if (SUCCEEDED(ready)) CoUninitialize();

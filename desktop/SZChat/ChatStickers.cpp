@@ -131,6 +131,13 @@ protected:
 	}
 
 	void mouseReleaseEvent(QMouseEvent *event) override {
+#ifdef Q_OS_WIN
+		// The panel is a popup, and there Qt makes no contextMenuEvent of a right click.
+		if (event->button() == Qt::RightButton) {
+			if (options && rect().contains(event->position().toPoint())) options(event->globalPosition().toPoint());
+			return;
+		}
+#endif
 		if (!std::exchange(_dragging, false)) return QAbstractButton::mouseReleaseEvent(event);
 		dropped();
 	}
