@@ -65,4 +65,4 @@ target_link_libraries(SZChatWidgets PUBLIC "${_media_lib}"
     "-framework AVFoundation" "-framework AVFAudio" "-framework CoreMedia" "-framework CoreVideo"
     "-framework AppKit" "-framework Vision" "-framework VideoToolbox" "-framework CoreImage" "-framework ScreenCaptureKit"
     "-framework CoreGraphics" "-framework Foundation" "-framework ImageIO"
-    "-framework SwiftUI" "-framework Security" "-framework NaturalLanguage" "-framework Speech" "-weak_framework Translation" "-lz")
+    "-framework SwiftUI" "-framework Security" "-framework NaturalLanguage" "-framework Speech" "-weak_framework Translation")

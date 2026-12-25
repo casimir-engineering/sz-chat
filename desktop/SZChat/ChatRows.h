@@ -22,15 +22,6 @@ inline bool settled(const QJsonObject &row) {
 	return kind.isEmpty() || kind == u"offer";
 }
 
-// A friend who can be invited to a group.
-inline bool eligible(const QJsonObject &row) {
-	const auto key = str(row, "conversation_id");
-	return !key.isEmpty() && key != u"you" && !flag(row, "blocked")
-		&& !str(row, "drop_label").isEmpty()
-		// A file that waits to be accepted keeps nobody out.
-		&& settled(row);
-}
-
 inline bool matches(const QJsonObject &row, const QString &query) {
 	return query.isEmpty() || str(row, "title").contains(query, Qt::CaseInsensitive)
 		|| str(row, "subtitle").contains(query, Qt::CaseInsensitive);

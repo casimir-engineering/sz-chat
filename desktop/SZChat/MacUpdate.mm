@@ -54,7 +54,6 @@ void StartMacUpdates(
 				: (state == u"unprepared") ? QObject::tr("Couldn’t get the update ready to install. Check that your Mac has free space, then try again.")
 				: QObject::tr("Couldn’t check for or download an update. Check your internet connection, then try again.");
 		}
-		weak->setProperty("updateState", state);
 		weak->setProperty("updateBuild", ready ? int(value) : 0);
 		weak->setProperty("updateNotes", QString::fromNSString(notes));
 		weak->setText(title);

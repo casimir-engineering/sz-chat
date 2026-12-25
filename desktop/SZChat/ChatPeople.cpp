@@ -156,6 +156,14 @@ void ChatWindow::State::profile() {
 
 namespace {
 
+bool eligible(const QJsonObject &row) {
+	const auto key = str(row, "conversation_id");
+	return !key.isEmpty() && key != u"you" && !flag(row, "blocked")
+		&& !str(row, "drop_label").isEmpty()
+		// A file that waits to be accepted keeps nobody out.
+		&& settled(row);
+}
+
 QString consent(bool direct, const QString &creator = {}) {
 	if (direct) {
 		return QObject::tr("Everyone must be friends and accept. The creator can then go offline.");

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "ChatAssistantFiles.h"
 #include "ChatStyle.h"
 
 #include <QtGui/QPainter>
@@ -127,22 +126,8 @@ struct AssistantTurn {
 	QList<QByteArray> pictures; // In memory only, by the name of their album.
 	QString album;
 	int gone = 0; // So many there were before the app was closed.
-	QList<AssistantFile> files;
-	bool away = false; // Its pictures don’t go along any more.
 };
-// What is added to one message.
-struct AssistantAdded {
-	[[nodiscard]] bool empty() const { return pictures.isEmpty() && files.isEmpty(); }
-
-	QList<QByteArray> pictures;
-	QList<AssistantFile> files;
-};
-// The newest messages that the model has room for, with as many of their files and pictures. Those of the newest come first.
-[[nodiscard]] QList<AssistantTurn> turnsGoing(const QList<AssistantTurn> &turns, const ModelTakes &takes);
-// The message only shows its pictures and names its files from now on.
-void leaveBehind(AssistantTurn &turn);
-// What the model gets for each message. Takes a while, for a thread of its own.
-[[nodiscard]] QJsonArray turnsForModel(const QList<AssistantTurn> &turns, const ModelTakes &takes);
+[[nodiscard]] QJsonArray turnsForModel(const QList<AssistantTurn> &turns, bool sees);
 // Tells simplified from traditional Chinese.
 QString fullLanguage(const QString &code);
 // The first of the person’s own languages that is on the list.

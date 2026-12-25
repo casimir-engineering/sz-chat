@@ -2,7 +2,7 @@
 include(FetchContent)
 
 # Windows has a number of its own: it isn't released with every version for the Mac.
-set(SZCHAT_BUILD 68)
+set(SZCHAT_BUILD 67)
 
 # Used only to try out an update with a key and a server of one's own: never in a release.
 set(SZCHAT_TEST_BUILD "" CACHE STRING "Build number of a trial build")
@@ -26,10 +26,7 @@ FetchContent_Declare(zxing GIT_REPOSITORY https://github.com/zxing-cpp/zxing-cpp
     GIT_TAG 16f1d281f280700abb73ea14b16f6af197a98a09 GIT_SUBMODULES "" EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(zxing)
 
-target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinNames.cpp WinPdf.cpp WinScan.cpp WinScreen.cpp WinSecret.cpp WinVoice.cpp)
-# The one that Qt uses itself, to read Office files.
-find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
-target_link_libraries(SZChatWidgets PRIVATE Qt6::ZlibPrivate)
+target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinNames.cpp WinScan.cpp WinScreen.cpp WinSecret.cpp WinVoice.cpp)
 target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing
     user32 shell32 advapi32 crypt32 wtsapi32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
     propsys mfplat mfreadwrite mfuuid wmcodecdspuuid dmoguids strmiids delayimp)

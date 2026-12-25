@@ -137,7 +137,6 @@ struct Pause {
 	QString always; // What “Always allow this” would allow, if it can be offered.
 	bool searching = false; // The words of a search are about to go out.
 	bool again = false; // It was allowed, but this work read what others wrote.
-	bool unsure = false; // It was allowed, but the person didn’t name this chat, or could mean another one too.
 	QList<PlanRow> rows; // With names in place of references.
 	QImage picture;
 	bool one = false; // It is about one chat, and
@@ -181,7 +180,6 @@ struct Outcome {
 struct Prepared {
 	QString title, detail, button;
 	bool always = true;
-	QStringList to; // The chats it reaches. Without a question only if the person named them.
 	bool opens = false; // Lets others in. Asked for once the work read what others wrote.
 	bool must = false; // Asked for each time.
 	QList<PlanRow> rows;
@@ -238,7 +236,7 @@ private:
 	void putBack();
 	void dropPause();
 	[[nodiscard]] QSet<QString> scope(const ChatAgent::Access &access) const;
-	Task<QString> steps(Run run, QJsonArray messages, QString key, bool pdfs);
+	Task<QString> steps(Run run, QJsonArray messages, QString key);
 	Task<QJsonObject> askModel(Run run, QJsonObject body, QString key);
 	Task<QJsonObject> perform(Run run, QString name, QString arguments);
 	Task<QJsonObject> act(Run run, const ChatAgent::Tool *tool, QVariantMap given);
@@ -268,7 +266,6 @@ private:
 	// Access.
 	void refresh();
 	[[nodiscard]] bool blocked(const QString &chat) const;
-	[[nodiscard]] bool ofBlocked(const QString &name) const; // Somebody in a group.
 	[[nodiscard]] bool covers(const ChatAgent::Access &access, const QString &chat) const;
 	[[nodiscard]] bool meant(const QString &chat) const;
 	[[nodiscard]] bool everything() const;
@@ -289,8 +286,6 @@ private:
 	[[nodiscard]] QString refOf(const QVariantMap &given, const QString &field = QStringLiteral("chat")) const;
 	[[nodiscard]] QStringList refsOf(const QVariantMap &given, const QString &field) const;
 	[[nodiscard]] bool said(const QString &query) const;
-	[[nodiscard]] bool clearly(const QString &chat) const;
-	[[nodiscard]] QString sender(const QString &chat, const QString &name) const;
 	[[nodiscard]] QStringList matching(const QVariantMap &given) const;
 	QJsonObject findChats(const QVariantMap &given);
 	QJsonObject listFolders();
@@ -335,23 +330,6 @@ private:
 	Task<QJsonArray> chatActions(Run run, QString chat);
 	Task<ChatAgent::Prepared> chatAction(Run run, QString chat, QString name);
 
-	// Groups, friends, names, updates and feedback.
-	Task<QJsonObject> groupView(Run run, QString chat);
-	Task<QJsonObject> groupFacts(Run run, QString chat);
-	ChatAgent::Prepared createGroup(Run run, const QString &name, const QStringList &asked);
-	Task<ChatAgent::Prepared> renameGroup(Run run, QString chat, QString name);
-	Task<ChatAgent::Prepared> answerGroup(Run run, QString chat, bool join);
-	[[nodiscard]] QList<QJsonObject> friendRequests() const; // Those that wait for the person.
-	QJsonObject listRequests();
-	ChatAgent::Prepared addFriend(Run run, const QString &given);
-	ChatAgent::Prepared answerFriend(Run run, const QString &key, bool accept);
-	Task<ChatAgent::Outcome> showNearby(Run run, bool on);
-	ChatAgent::Prepared changeName(Run run, const QString &name);
-	Task<ChatAgent::Outcome> renameDevice(Run run, QString name);
-	[[nodiscard]] QPushButton *updateButton() const; // Null where this build doesn’t update itself.
-	Task<QJsonObject> checkUpdate(Run run);
-	ChatAgent::Outcome writeFeedback(const QString &text);
-
 	// The web.
 	Task<> mayGoOut(Run run, QString tool, QVariantMap given);
 	Task<QJsonObject> searchWeb(Run run, QString words);
@@ -389,7 +367,6 @@ private:
 	QHash<QString, std::function<void(QJsonObject)>> looking;
 	QHash<QString, ChatAgent::Chat> chats; // Every one it can act on, as of the last refresh().
 	QStringList order; // The newest first.
-	QHash<QString, QString> fresh; // Names of those that aren’t in there yet: friend requests, and a group just made.
 	QHash<QString, ChatAgent::Chat> older; // Those of linked apps that the list leaves out.
 	qint64 olderAt = -1;
 
