@@ -95,7 +95,7 @@ screen.chat("Bo Lindgren")
 find(text="Read before the update", seconds=60)
 time.sleep(3)
 leave()
-for i in range(40):
+for i in range(20):
     write(f"Line {i + 1} of what you missed")
 print("updated", subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).returncode, flush=True)
 start()
@@ -103,8 +103,12 @@ start()
 
 @step("text stays in place")
 def _():
-    screen.chat("Bo Lindgren")  # At once, while the missed ones may still be coming in.
-    time.sleep(12)
+    find(text="Line 20 of what you missed", seconds=60)
+    screen.chat("Bo Lindgren")
+    shot("just-opened")
+    for i in range(20):
+        write(f"Line {i + 21} of what you missed")
+    time.sleep(8)
     shot("opened")
     top = lambda text: next((w.element_info.rectangle.top for w in parts() if w.element_info.name == text), None)
     before = top("New messages")
@@ -129,15 +133,28 @@ def _():
     find(text="Das Wetter", seconds=30)
     time.sleep(2)
     shot("german")
-    click(text="Das Wetter", button="right")
+    if not there("composer"):
+        screen.chat("Bo Lindgren")
+    edge = screen.window().element_info.rectangle.left
+    line = [w for w in parts(control_type="Text") if (w.element_info.name or "").startswith("Das Wetter") and w.element_info.rectangle.left > edge + 350][-1]
+    line.click_input(button="right")
     time.sleep(1)
     shot("menu")
     say("Translate in the menu:", [w.element_info.name for w in parts(control_type="MenuItem")])
+    click(text="Translate", kind="MenuItem")
+    time.sleep(2)
+    shot("translate")
+    say("windows after Translate:", [w.window_text() for w in screen.windows()] + [w.element_info.name for w in parts(control_type="Window")])
     keyboard.send_keys("{ESC}")
+    time.sleep(1)
 
 
 @step("contacts")
 def _():
+    file = work / "plan.pdf"
+    file.write_bytes(b"%PDF-1.4\n" + secrets.token_bytes(50_000))
+    bo.ask("send_files", conversation_id=chat, client_token=secrets.token_hex(16), files=[{"path": str(file), "display_name": file.name}])
+    find(text="Accept", kind="Button", seconds=60)
     click("contacts")
     time.sleep(2)
     shot("contacts")
