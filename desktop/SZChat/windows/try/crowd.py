@@ -226,7 +226,7 @@ def _():
     time.sleep(1)
     shot("leave-asked")
     say("question:", [n for n in names() if "leave" in n.lower() or "Trip" in n][:6])
-    [b for b in parts(control_type="Button") if (b.element_info.name or "").startswith("Leave")][-1].click_input()
+    click(text="Leave", kind="Button")
     time.sleep(3)
     if there("infoBack"):
         click("infoBack")
