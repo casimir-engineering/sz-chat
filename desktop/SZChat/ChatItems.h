@@ -56,6 +56,15 @@ protected:
 
 };
 
+// What is unread in several chats: in those that notify, and in the muted ones.
+struct Unread {
+	int loud = 0;
+	int muted = 0;
+	void add(int count, bool quiet);
+	[[nodiscard]] QStringList words() const;
+	bool operator==(const Unread&) const = default;
+};
+
 struct ChatRow {
 	QString key;
 	QString title;
@@ -67,6 +76,7 @@ struct ChatRow {
 	bool selected = false;
 	bool group = false;
 	int count = 0;
+	Unread unreads; // Of a folder, instead of the count.
 	bool mentioned = false; // Something unread speaks to the person.
 	QString source; // Set for a linked app.
 	QString app;
@@ -85,6 +95,21 @@ struct ChatRow {
 };
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c);
+
+// The two numbers of a folder, here on the tab of a linked app.
+class UnreadMarks final : public QWidget {
+public:
+	UnreadMarks();
+	bool setUnread(Unread unread, const Colors &c); // Whether that changed the size.
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	Unread _unread;
+	QColor _loud, _muted;
+
+};
 
 // Whether it is chosen, in the messages and in the chat list.
 class PickMark final : public QWidget {

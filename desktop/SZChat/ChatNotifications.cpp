@@ -2,6 +2,7 @@
 #include "ChatWindowState.h"
 #include "ChatCallEngine.h"
 #include "ChatCallPanel.h"
+#include "ChatPreview.h"
 
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMessageBox>
@@ -10,6 +11,7 @@
 #include <algorithm>
 
 using namespace ChatUi;
+using ChatPreview::kAlertPhoto;
 
 void ChatWindow::notificationAction(QString token, QString action, QString text) {
 	_state->handleAlert(token, action, text);
@@ -25,6 +27,9 @@ void ChatWindow::State::installAlerts() {
 	notifications.badge = prefs.value(u"alerts/badge"_q, true).toBool();
 	connect(host, &FriendsClient::notification, this, &State::incomingAlert);
 	connect(host, &FriendsClient::withdrawal, this, &State::withdrawAlerts);
+	connect(host, &FriendsClient::snapshot, this, [this](QString token, QString, QJsonObject data) {
+		if (alertLooks.contains(token)) foundInAlert(token, data);
+	});
 	connect(host, &FriendsClient::closing, this, [this] {
 		clearAlerts({}, true);
 	});
@@ -89,6 +94,7 @@ void ChatWindow::State::clearAlerts(QString target, bool includeCalls, quint64 t
 		}
 		const auto token = it.key();
 		pendingAlerts.remove(token);
+		endAlertLook(token);
 		it = alerts.erase(it);
 		Q_EMIT w->removeAlert(token);
 	}
@@ -160,6 +166,7 @@ void ChatWindow::State::withdrawAlerts(const QJsonObject &what) {
 		const auto handle = it.key();
 		if (lines.isEmpty()) {
 			pendingAlerts.remove(handle);
+			endAlertLook(handle);
 			it = alerts.erase(it);
 			Q_EMIT w->removeAlert(handle);
 			continue;
@@ -167,7 +174,15 @@ void ChatWindow::State::withdrawAlerts(const QJsonObject &what) {
 		const auto before = alertBody(alert);
 		alert.lines = lines;
 		const auto body = alertBody(alert);
-		if (body != before && !pendingAlerts.contains(handle)) {
+		// Its photo may be the one that was taken back.
+		const auto shown = !alert.photoKey.isEmpty();
+		if (shown) {
+			alert.photoKey.clear();
+			alert.content.remove(u"photo"_q);
+			alert.content.remove(u"photo_body"_q);
+		}
+		endAlertLook(handle);
+		if ((shown || body != before) && !pendingAlerts.contains(handle)) {
 			alert.content[u"body"] = body;
 			auto content = alert.content;
 			content[u"sound"] = false;
@@ -239,6 +254,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		if (oldest != alerts.end()) {
 			const auto previous = oldest.key();
 			pendingAlerts.remove(previous);
+			endAlertLook(previous);
 			alerts.erase(oldest);
 			Q_EMIT w->removeAlert(previous);
 		}
@@ -262,19 +278,118 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 			: kind == "file" || kind == "missed" || batch ? "read" : "" },
 	};
 	alerts[handle].content = content;
-	if (!batch) {
+	if (!batch && kind != u"file") {
 		Q_EMIT w->postAlert(handle, content);
 		return;
 	}
 	pendingAlerts.insert(handle);
-	QTimer::singleShot(120, this, [this, handle] {
-		focusAlerts();
-		pendingAlerts.remove(handle);
-		const auto alert = alerts.find(handle);
-		if (alert == alerts.end()) return;
-		alert->content[u"body"] = alertBody(*alert);
-		Q_EMIT w->postAlert(handle, alert->content);
+	if (!batch) return lookForPhoto(handle);
+	QTimer::singleShot(120, this, [this, handle] { lookForPhoto(handle); });
+}
+
+void ChatWindow::State::showAlert(const QString &handle) {
+	if (!pendingAlerts.contains(handle)) return;
+	focusAlerts();
+	pendingAlerts.remove(handle);
+	const auto alert = alerts.find(handle);
+	if (alert == alerts.end()) return;
+	alert->content[u"body"] = alertBody(*alert);
+	Q_EMIT w->postAlert(handle, alert->content);
+}
+
+void ChatWindow::State::endAlertLook(const QString &handle) {
+	for (auto it = alertLooks.begin(); it != alertLooks.end();) {
+		if (it->handle != handle) {
+			++it;
+			continue;
+		}
+		const auto token = it.key();
+		it = alertLooks.erase(it);
+		if (online) host->unsubscribe(token);
+	}
+}
+
+// Holds a new notification for a moment, so that a photo is in it from the start.
+void ChatWindow::State::lookForPhoto(const QString &handle) {
+	constexpr auto kAnswer = 400;
+	constexpr auto kComing = 2500;
+	constexpr auto kLate = 60'000; // A large photo comes to a notification that is already in the list.
+	const auto alert = alerts.constFind(handle);
+	if (alert == alerts.cend() || !notifications.names || !notifications.preview) return showAlert(handle);
+	const auto group = alert->thread.startsWith(u"group:"_q);
+	const auto look = group
+		? host->subscribe(u"group_conversation"_q, {{ u"group_id"_q, alert->thread.mid(6) }})
+		: host->subscribe(u"conversation_preview"_q, {{ u"conversation_id"_q, alert->thread }});
+	if (look.isEmpty()) return showAlert(handle);
+	alertLooks.insert(look, { handle, alert->thread });
+	QTimer::singleShot(kAnswer, this, [this, handle] {
+		const auto alert = alerts.constFind(handle);
+		if (alert != alerts.cend() && !alert->content[u"photo_coming"_q].toBool()) showAlert(handle);
 	});
+	QTimer::singleShot(kComing, this, [this, handle] { showAlert(handle); });
+	QTimer::singleShot(kLate, this, [this, handle] { endAlertLook(handle); });
+}
+
+void ChatWindow::State::foundInAlert(const QString &token, const QJsonObject &chat) {
+	const auto look = alertLooks.value(token);
+	const auto alert = alerts.find(look.handle);
+	if (alert == alerts.end() || !notifications.names || !notifications.preview) return endAlertLook(look.handle);
+	const auto group = look.thread.startsWith(u"group:"_q);
+	if (group ? str(chat, "group_id") != look.thread.mid(6) : str(chat, "conversation_id") != look.thread) return;
+	const auto items = chat[group ? u"messages"_q : u"items"_q].toArray();
+	const auto isPhoto = [](const QJsonObject &item) {
+		const auto coming = str(obj(item, "coming"), "kind");
+		return !flag(item, "sticker") && (coming.isEmpty() ? str(item, "media") : coming) == u"photo";
+	};
+	auto waits = false;
+	for (auto i = alert->lines.size(); i-- > 0;) {
+		const auto key = alert->lines.at(i).first;
+		const auto name = group ? u"h"_q + key.section(u':', 2, 2) : key.section(u':', 1);
+		auto photo = QJsonObject();
+		auto others = false; // More photos with it: the words say how many.
+		for (const auto value : items) {
+			const auto item = value.toObject();
+			if (flag(item, "outgoing") || str(item, "direction") == u"out") continue;
+			if (str(item, group ? "history_id" : "item_id") == name) photo = item;
+			else if (!photo.isEmpty() && isPhoto(item)) others = true;
+		}
+		if (photo.isEmpty() || !isPhoto(photo)) continue;
+		// The small one is there earlier, and for a photo that is too large to load.
+		auto path = QString();
+		for (const auto &one : { filePath(photo), str(obj(photo, "thumbnail"), "path"), str(obj(photo, "coming"), "path") }) {
+			if (path.isEmpty() && !ChatPreview::thumbnail(one, kAlertPhoto).isNull()) path = one;
+		}
+		if (path.isEmpty()) {
+			waits = true;
+			continue;
+		}
+		alert->photoKey = key;
+		alert->content[u"photo"_q] = path;
+		// Only what the photo doesn't say: who sent it to a group, and the words below it.
+		const auto sender = legible(str(photo, "sender").simplified());
+		if (alert->lines.size() == 1 && !others && (!group || !sender.isEmpty())) {
+			const auto words = legible(quoted(photo).body.simplified()).left(512);
+			alert->content[u"photo_body"_q] = sender.isEmpty() || words.isEmpty() ? sender + words
+				: tr("%1: %2").arg(sender, words);
+		}
+		alert->content.remove(u"photo_coming"_q);
+		endAlertLook(look.handle);
+		if (pendingAlerts.contains(look.handle)) return showAlert(look.handle);
+		alert->content[u"body"] = alertBody(*alert);
+		auto content = alert->content;
+		content[u"sound"] = false;
+		content[u"update"] = true;
+		Q_EMIT w->postAlert(look.handle, content);
+		return;
+	}
+	if (waits) {
+		alert->content[u"photo_coming"_q] = true;
+		return;
+	}
+	alert->content.remove(u"photo_coming"_q);
+	const auto handle = look.handle;
+	endAlertLook(handle);
+	showAlert(handle);
 }
 
 void ChatWindow::State::finishRing(bool missed) {

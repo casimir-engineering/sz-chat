@@ -12,6 +12,7 @@
 #undef small // Windows' name for a char.
 
 #include "WinApp.h"
+#include "ChatPreview.h"
 #include "ChatStyle.h"
 #include "DesktopPch.h"
 
@@ -141,6 +142,28 @@ QString picture(const QString &token, const QJsonObject &info) {
 		: QString();
 }
 
+QString photoPath(const QString &token) {
+	return Pictures->filePath(token + u"-photo.png"_q);
+}
+
+void forgetPictures(const QString &token) {
+	if (!Pictures) return;
+	QFile::remove(Pictures->filePath(token + u".png"_q));
+	QFile::remove(photoPath(token));
+}
+
+QString photo(const QString &token, const QJsonObject &info) {
+	if (!Pictures || !Pictures->isValid()) return {};
+	const auto shown = info.value("private").toBool() ? QPixmap()
+		: ChatPreview::thumbnail(info.value("photo").toString(), ChatPreview::kAlertPhoto);
+	if (shown.isNull() || !shown.save(photoPath(token), "PNG")) {
+		// The one it had may have been taken back.
+		QFile::remove(photoPath(token));
+		return {};
+	}
+	return u"<image src=\"%1\"/>"_q.arg(QUrl::fromLocalFile(photoPath(token)).toString(QUrl::FullyEncoded).toHtmlEscaped());
+}
+
 void show(const QString &token, const QString &xml, bool quiet) {
 	try {
 		auto document = XmlDocument();
@@ -168,6 +191,7 @@ void show(const QString &token, const QString &xml, bool quiet) {
 				if (!Active.contains(token) || !Handler.action) return;
 				Active.remove(token);
 				silence(token);
+				forgetPictures(token);
 				Handler.action(token, u"dismiss"_q, {});
 			}, Qt::QueuedConnection);
 		});
@@ -238,11 +262,15 @@ void post(const QString &token, const QJsonObject &info) {
 		PlaySoundW(ring.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT);
 	}
 	const auto here = call && Handler.watching();
+	const auto image = photo(token, info);
+	// Windows doesn't say whether it shows the picture, so there is always something to read.
+	const auto beside = image.isEmpty() ? QString() : info.value("photo_body").toString();
+	const auto body = beside.isEmpty() ? info.value("body").toString() : beside;
 	const auto xml = u"<toast launch=\"open|%1\"%2><visual><binding template=\"ToastGeneric\">"
 		"<text hint-maxLines=\"1\">%3</text><text>%4</text>%5</binding></visual><actions>%6</actions>%7</toast>"_q
 		.arg(token, call ? u" scenario=\"incomingCall\" useButtonStyle=\"true\""_q : QString(),
-			escaped(info.value("title").toString()), escaped(info.value("body").toString()),
-			picture(token, info), actions,
+			escaped(info.value("title").toString()), escaped(body),
+			image + picture(token, info), actions,
 			!sound || here || update ? u"<audio silent=\"true\"/>"_q
 			: call ? u"<audio src=\"ms-winsoundevent:Notification.Looping.Call\" loop=\"true\"/>"_q
 			: u"<audio src=\"ms-winsoundevent:Notification.IM\"/>"_q);
@@ -253,7 +281,7 @@ void withdraw(const QString &token) {
 	silence(token);
 	if (!Active.remove(token)) return;
 	removeShown(token);
-	if (Pictures) QFile::remove(Pictures->filePath(token + u".png"_q));
+	forgetPictures(token);
 }
 
 void note(const QString &title, const QString &body) {

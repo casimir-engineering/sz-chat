@@ -4,6 +4,7 @@
 #import <UserNotifications/UserNotifications.h>
 
 #include "ChatWindow.h"
+#include "ChatPreview.h"
 #include "ChatStyle.h"
 
 #include <QtCore/QTemporaryDir>
@@ -101,7 +102,18 @@ NSSet<UNNotificationCategory *> *categories() {
 	// Telegram renders the userpic into a temporary attachment. Keep it
 	// private and alive until the notification center takes its copy.
 	const auto temp = info.value("private").toBool() ? nullptr : std::make_shared<QTemporaryDir>();
-	if (temp && temp->isValid() && !info.value("title").toString().isEmpty()) {
+	const auto shown = temp && temp->isValid()
+		? ChatPreview::thumbnail(info.value("photo").toString(), ChatPreview::kAlertPhoto) : QPixmap();
+	if (!shown.isNull()) {
+		const auto path = temp->filePath("photo.png");
+		const auto photo = shown.save(path, "PNG") ? [UNNotificationAttachment attachmentWithIdentifier:@"photo"
+			URL:[NSURL fileURLWithPath:path.toNSString()] options:nil error:nullptr] : nil;
+		if (photo) {
+			content.attachments = @[photo];
+			if (info.contains("photo_body")) content.body = info.value("photo_body").toString().toNSString();
+		}
+	}
+	if (!content.attachments.count && temp && temp->isValid() && !info.value("title").toString().isEmpty()) {
 		ChatUi::Avatar avatar(info.value("avatar").toObject(), info.value("title").toString(), 96);
 		if (info.value("channel").toBool()) avatar.setApp(QStringLiteral("!channel"), info.value("title").toString(), true);
 		const auto path = temp->filePath("avatar.png");

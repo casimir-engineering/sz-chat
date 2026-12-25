@@ -1,4 +1,5 @@
 #include "ChatPictures.h"
+#include "ChatRows.h"
 #include "ChatWindowState.h"
 
 #include <QtCore/QDateTime>
@@ -275,7 +276,7 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 		if (top && query.isEmpty() && !parentOf(key).isEmpty()) continue;
 		if (!app.isEmpty() && tabOf(key) != app) continue;
 		if (top && app.isEmpty() && query.isEmpty() && !tabOf(key).isEmpty()) continue;
-		view.folder = view.quiet = true;
+		view.folder = true;
 		view.muted = folderMute && (flag(data, "muted") || !str(data, "muted_in").isEmpty());
 		view.avatar = obj(data, "avatar");
 		view.about = tr("folder settings");
@@ -285,9 +286,9 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 			const auto chat = row(ref);
 			const auto isGroup = ref.startsWith(u"group:"_q);
 			if (chat.isEmpty() || (!isGroup && carrier(ref)) || kept.archived.contains(ref)) continue;
-			const auto unread = std::max(chat[u"unread_count"].toInt(), int(flag(chat, "unread")));
-			view.count += unread;
-			if (unread && !muted(ref)) view.quiet = false;
+			if (isGroup ? str(chat, "state") != u"invited" : !pending(chat)) {
+				view.unreads.add(std::max(chat[u"unread_count"].toInt(), int(flag(chat, "unread"))), muted(ref));
+			}
 			const auto moment = isGroup ? qint64(chat[u"updated_at"].toDouble() * 1000) : chat[u"timestamp_ms"].toInteger();
 			const auto text = str(chat, isGroup ? "preview" : "subtitle");
 			if (text.isEmpty() || moment <= newest) continue;
@@ -316,7 +317,7 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 			if (chosen.refs.contains(ref)) chosenMenu(line->mapToGlobal(position));
 			else folderOptions(key, line->mapToGlobal(position));
 		});
-		place(line, newest, pin, view.count > 0);
+		place(line, newest, pin, view.unreads != Unread());
 	}
 }
 
