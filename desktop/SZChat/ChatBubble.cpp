@@ -615,6 +615,65 @@ private:
 
 };
 
+// Each emoji of a message that is nothing else, as a person counts them: a flag, a family or a skin tone is one. Empty if
+// there are words, or more than Telegram shows large.
+QStringList fewEmoji(const QString &text) {
+	constexpr auto kMost = 3;
+	constexpr auto kLongest = 64; // Of one, a family with skin tones is about 30.
+	if (text.isEmpty() || text.size() > kMost * kLongest) return {};
+	static const auto one = QRegularExpression(u"\\G\\s*("
+		"[\\x{1F1E6}-\\x{1F1FF}]{2}"
+		"|[0-9#*]\\x{FE0F}?\\x{20E3}"
+		"|(?![0-9#*\\x{A9}\\x{AE}\\x{2122}\\x{1F1E6}-\\x{1F1FF}])\\p{Emoji}\\x{FE0F}?[\\x{1F3FB}-\\x{1F3FF}]?[\\x{E0020}-\\x{E007F}]*"
+			"(?:\\x{200D}\\p{Emoji}\\x{FE0F}?[\\x{1F3FB}-\\x{1F3FF}]?)*"
+		")\\s*"_q);
+	auto result = QStringList();
+	auto at = 0;
+	for (auto all = one.globalMatch(text); all.hasNext();) {
+		const auto match = all.next();
+		if (result.size() == kMost) return {};
+		// A plain heart is a drawing in one color in some fonts.
+		const auto sign = match.captured(1);
+		result.append(sign.size() == 1 ? sign + QChar(0xFE0F) : sign);
+		at = match.capturedEnd();
+	}
+	return at == text.size() ? result : QStringList();
+}
+
+// A message of a few emoji: as large as in Telegram, side by side.
+class LargeEmoji final : public QWidget, public ChatHide::Personal {
+public:
+	explicit LargeEmoji(QStringList signs) : _signs(std::move(signs)) {
+		setObjectName(u"largeEmoji"_q);
+		setAccessibleName(_signs.join(u' '));
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		setFixedSize(int(_signs.size()) * (kSide + kSkip) - kSkip, kSide + 2 * st::line);
+	}
+
+	QRegion personal() const override {
+		return rect();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setPen(palette().windowText().color());
+		for (auto i = 0; i < _signs.size(); ++i) {
+			// The same width in every font. What this computer has only in parts is smaller.
+			const auto wide = QFontMetricsF(ChatUi::font(kSide)).horizontalAdvance(_signs.at(i));
+			p.setFont(ChatUi::font(wide > 0 ? std::clamp(int(kSide * kSide / wide), 8, kSide) : kSide));
+			const auto area = QRect(isRightToLeft() ? width() - kSide - i * (kSide + kSkip) : i * (kSide + kSkip), 0, kSide, height());
+			p.drawText(area, Qt::AlignCenter | Qt::TextDontClip, _signs.at(i));
+		}
+	}
+
+private:
+	static constexpr auto kSide = 36;
+	static constexpr auto kSkip = 4;
+	const QStringList _signs;
+
+};
+
 // The round mark in front of a message while several are being chosen.
 // While choosing, a click anywhere on the line chooses the message.
 class MessageLine final : public QWidget {
@@ -656,6 +715,10 @@ public:
 			if (!text) {
 				if (qobject_cast<const QAbstractButton*>(child)) width = std::max(width, child->sizeHint().width());
 				if (child->minimumWidth() == child->maximumWidth() || child->objectName() == u"sharedCard") width = std::max(width, child->minimumWidth());
+				continue;
+			}
+			if (text->property("kind") == u"day"_q) {
+				width = std::max(width, text->sizeHint().width());
 				continue;
 			}
 			const auto metrics = text->fontMetrics();
@@ -741,9 +804,18 @@ public:
 	explicit Notice(int limit) : _limit(limit) {
 	}
 
+	// How far the message got, behind the time.
+	void setSign(const QString &sign) {
+		_sign = sign;
+		setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+		setContentsMargins(0, 0, kSign, 0);
+		setMinimumWidth(sizeHint().width());
+	}
+
 	QSize sizeHint() const override {
 		const auto words = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(text());
-		const auto width = std::min(_limit, words + 3 * st::inset);
+		const auto beside = _sign.isEmpty() ? 0 : words ? kSign : kSign - st::inset;
+		const auto width = std::min(_limit, words + 3 * st::inset + beside);
 		return { width, QLabel::heightForWidth(width) };
 	}
 
@@ -752,8 +824,19 @@ public:
 		return QLabel::heightForWidth(std::min(width, sizeHint().width()));
 	}
 
+protected:
+	void paintEvent(QPaintEvent *event) override {
+		QLabel::paintEvent(event);
+		if (_sign.isEmpty()) return;
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		drawSign(p, _sign, rect().adjusted(0, 0, -st::inset, 0), palette().windowText().color());
+	}
+
 private:
+	static constexpr auto kSign = 14;
 	const int _limit;
+	QString _sign;
 
 };
 
@@ -951,7 +1034,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		? picture(item, limit, place, small, options.tile) : nullptr;
 	const auto sticker = image && small;
 	// Words that belong to it need the bubble to be readable.
-	const auto bare = sticker && quote.text.isEmpty() && quote.sender.isEmpty() && quote.body.isEmpty() && !options.note;
+	const auto large = file || album || !coming.isEmpty() || !obj(item, "card").isEmpty() || !obj(item, "partial").isEmpty() || arriving(item)
+		? QStringList() : fewEmoji(quote.body);
+	const auto bare = (sticker || !large.isEmpty()) && quote.text.isEmpty() && quote.sender.isEmpty() && (quote.body.isEmpty() || !large.isEmpty()) && !options.note;
 	const auto card = new BubbleCard(bare ? u"sticker"_q : mine ? u"outgoing"_q : u"incoming"_q, limit);
 	card->setProperty("joined", options.joined);
 	const auto waits = arriving(item);
@@ -1049,8 +1134,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto meaning = translated(item);
 	const auto doubtful = flag(obj(item, "translation"), "uncertain");
 	const auto switched = !meaning.isEmpty() && !doubtful && !options.original;
-	const auto body = words.isEmpty() ? nullptr : new MessageText(switched ? meaning : words);
+	const auto body = words.isEmpty() || !large.isEmpty() ? nullptr : new MessageText(switched ? meaning : words);
 	if (body) column->addWidget(body);
+	if (!large.isEmpty()) column->addWidget(new LargeEmoji(large), 0, bare && mine ? Qt::AlignRight : Qt::AlignLeft);
 	if (body && waits) body->setArriving();
 	if (body && options.arrived) reveal(body);
 	const auto rest = obj(item, "partial");
@@ -1188,7 +1274,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (body && last == body) {
 			body->setTime(new TimeText(meta, sign));
 		} else {
-			column->addWidget(bare ? static_cast<QWidget*>(notice(meta.isEmpty() ? status : meta, limit)) : new TimeText(meta, sign), 0, Qt::AlignRight);
+			const auto below = bare ? notice(meta.isEmpty() && sign.isEmpty() ? status : meta, limit) : new TimeText(meta, sign);
+			if (bare && !sign.isEmpty()) static_cast<Notice*>(below)->setSign(sign);
+			column->addWidget(below, 0, bare && !mine ? Qt::AlignLeft : Qt::AlignRight);
 		}
 	}
 	for (const auto value : offers) {

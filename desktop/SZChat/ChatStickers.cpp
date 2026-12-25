@@ -106,8 +106,9 @@ protected:
 	void mousePressEvent(QMouseEvent *event) override {
 		const auto taken = event->button() == Qt::LeftButton && !rect().contains(event->position().toPoint())
 			&& beside && beside(event->globalPosition().toPoint());
-		if (taken) close();
-		else QFrame::mousePressEvent(event);
+		if (!taken) return QFrame::mousePressEvent(event);
+		setAttribute(Qt::WA_NoMouseReplay); // Or Qt sends it again, to what is there by then.
+		close();
 	}
 
 };
