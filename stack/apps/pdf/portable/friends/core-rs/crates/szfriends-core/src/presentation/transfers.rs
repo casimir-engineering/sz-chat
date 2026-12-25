@@ -291,7 +291,7 @@ impl SnapshotBuilder {
             values.push(("folder", folder));
         }
         let status = match item.mailbox_label {
-            Some(label) if state == TransferState::Queued => s.text(label),
+            Some(label) if state == TransferState::Queued => s.text_with(label, &[("first", &first)]),
             _ if person.linked => match state {
                 TransferState::WaitingForYou => String::new(),
                 TransferState::Queued | TransferState::Offered => s.text("message.status.sending"),
@@ -383,7 +383,22 @@ impl SnapshotBuilder {
         transfer.insert("actions".into(), Value::Array(self.transfer_actions(item, person)));
         transfer.insert("assistant_label".into(), json!(assistant));
         transfer.insert("time_label".into(), json!(s.clock_label(item.sent_at)));
+        let spoken = match item.caption.as_deref().filter(|_| !person.linked) {
+            Some(words) => format!("{}. {words}", spoken.trim_end_matches('.')),
+            None => spoken,
+        };
         transfer.insert("accessibility_label".into(), json!(spoken));
+        if self.audience().has("chats.linked") && !person.linked {
+            transfer.insert("media".into(), json!(super::previews::kind_of_file(&name)));
+            transfer.insert("caption".into(), json!(item.caption));
+            let album = item.album.as_ref();
+            let album = album.map(|(id, index, count)| json!({"id": id, "index": index, "count": count}));
+            transfer.insert("album".into(), json!(album));
+            if let Some((id, text, own)) = item.quote.as_ref() {
+                let sender = if *own { String::new() } else { self.title_for_person(person) };
+                transfer.insert("quote".into(), json!({"item_id": id, "text": text, "sender": sender}));
+            }
+        }
         // A file on another of the person's computers, one copying to them, or one moved or deleted (again.rs).
         let mut transfer = self.transfer_where_it_is(transfer, item, person);
         self.progress_by_route(&mut transfer, item);

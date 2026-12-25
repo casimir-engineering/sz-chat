@@ -175,10 +175,11 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             for m in v["members"].as_array().into_iter().flatten().take(200) {
                 let (Ok(id), Some(name)) = (ident(m, "id"), line(m, "name", 120)) else { continue };
                 c.execute(
-                    "INSERT INTO szp_members(app,thread,member,name,picture,me,gone,ts,username,phone,chat)
-                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                    "INSERT INTO szp_members(app,thread,member,name,picture,me,gone,ts,username,phone,chat,start)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
                     ON CONFLICT DO UPDATE SET name=excluded.name,picture=excluded.picture,me=excluded.me,
-                    gone=excluded.gone,ts=excluded.ts,username=excluded.username,phone=excluded.phone,chat=excluded.chat
+                    gone=excluded.gone,ts=excluded.ts,username=excluded.username,phone=excluded.phone,chat=excluded.chat,
+                    start=excluded.start
                     WHERE excluded.ts>=ts",
                     params![
                         app,
@@ -191,7 +192,8 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
                         ts,
                         line(m, "username", USERNAME).unwrap_or_default(),
                         line(m, "phone", PHONE).unwrap_or_default(),
-                        ident(m, "chat").unwrap_or("")
+                        ident(m, "chat").unwrap_or(""),
+                        m["start"] == true && thread == contacts::CONTACTS
                     ],
                 )
                 .map_err(internal)?;
@@ -244,7 +246,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
         }
         "action" => {
             let action = v["action"].as_str().unwrap_or("");
-            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve"].contains(&action);
+            let known = ["react", "recall", "edit", "read", "accept", "decline", "fetch", "resolve", "start"].contains(&action);
             let (true, Ok(reply), Some(ts)) = (known, token(v, "reply_id"), ts) else { return Ok(true) };
             let mut data = json!({});
             for key in ["emoji", "on", "text", "target_reply_id", "media_id", "part"] {

@@ -13,6 +13,11 @@ pub const READ: &str = "lr/";
 /// Whether it is muted, told the same way: the time it was said, even for sound and odd for none.
 pub const MUTE: &str = "lm/";
 
+/// How far the person deleted it, told the same way.
+pub const DELETED: &str = "lx/";
+/// The same, as far as this device did it; never told.
+pub const DELETED_HERE: &str = "lz/";
+
 /// Which devices of friends take reactions, edits and taking back: this and a key made from the device's. One of the
 /// person's devices hears it, and all of them know.
 pub const CHANGES: &str = "lc/";
@@ -27,6 +32,19 @@ pub fn takes_changes(conn: &Connection, device: &[u8; 32]) -> bool {
 /// Whether that was news.
 pub fn note_changes(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
     mark_read(conn, &changes_name(device), 1)
+}
+
+/// The same for words with a file and albums, which its app has to draw.
+fn captions_name(device: &[u8; 32]) -> String {
+    let digest = szfriends_crypto::blake2b::<20>(None, &[b"captions", device]);
+    format!("{CHANGES}{}", hex::encode(digest))
+}
+pub fn shows_captions(conn: &Connection, device: &[u8; 32]) -> bool {
+    matches!(super::sync_log::state(conn, &captions_name(device)), Ok(Value::Integer(1..)))
+}
+/// Whether that was news.
+pub fn note_captions(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
+    mark_read(conn, &captions_name(device), 1)
 }
 
 /// Feedback the person sent carries no name, so their devices tell each other which was theirs, the same way.
@@ -54,11 +72,17 @@ pub fn note_group_changes(conn: &Connection, device: &[u8; 32]) -> super::Result
 
 /// What each device tells the person's others about linked conversations.
 pub(crate) fn shared_marks(conn: &Connection) -> Vec<(String, i64)> {
-    [READ, MUTE, CHANGES].into_iter().flat_map(|prefix| marks(conn, prefix)).collect()
+    [READ, MUTE, CHANGES, DELETED].into_iter().flat_map(|prefix| marks(conn, prefix)).collect()
 }
 
 pub fn read_marks(conn: &Connection) -> Vec<(String, i64)> {
     marks(conn, READ)
+}
+/// What was deleted on another device and not yet here.
+pub fn marks_to_delete(conn: &Connection) -> Vec<(String, i64)> {
+    let done: std::collections::HashMap<_, _> = marks(conn, DELETED_HERE).into_iter().collect();
+    let here = |name: &str| done.get(&name.replacen(DELETED, DELETED_HERE, 1)).copied().unwrap_or(0);
+    marks(conn, DELETED).into_iter().filter(|(name, at)| *at > here(name)).collect()
 }
 fn marks(conn: &Connection, prefix: &str) -> Vec<(String, i64)> {
     let marks = states_with_prefix(conn, prefix).unwrap_or_default();

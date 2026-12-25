@@ -23,6 +23,19 @@ pub(crate) struct Preview {
     pub explains_route: bool,
 }
 
+/// What a file is to a chat, by its name's ending: "photo", "video", "voice" or "file".
+pub fn kind_of_file(name: &str) -> &'static str {
+    if is_voice_file(name) {
+        return "voice";
+    }
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).unwrap_or_default();
+    match ending.as_str() {
+        "avif" | "bmp" | "gif" | "heic" | "heif" | "jpeg" | "jpg" | "png" | "tiff" | "webp" => "photo",
+        "3gp" | "avi" | "m4v" | "mkv" | "mov" | "mp4" | "mpeg" | "mpg" | "webm" => "video",
+        _ => "file",
+    }
+}
+
 /// Failures that trying again cannot change: the other Mac turned the item down, or the file to send is gone.
 fn retry_can_work(failure_reason: Option<&str>) -> bool {
     !matches!(failure_reason, Some(failure::REFUSED | failure::SOURCE_MISSING | failure::SENDER_REMOVED))
@@ -65,7 +78,7 @@ impl SnapshotBuilder {
         person.relation == Relation::Friend && !person.key_change_pending && retry_can_work(failure_reason)
     }
 
-    fn preview_text(&self, text: &str) -> String {
+    pub(super) fn preview_text(&self, text: &str) -> String {
         let collapsed = text.split(is_space_or_newline).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
         let units = utf16(&collapsed);
         if units.len() <= PREVIEW_LENGTH {
@@ -88,6 +101,9 @@ impl SnapshotBuilder {
     pub(crate) fn event_text(&self, item: &ItemFacts, person: &PersonFacts) -> Option<String> {
         if item.event_kind.as_deref() == Some(super::linked::NOTICE) {
             return item.text.clone();
+        }
+        if item.event_kind.as_deref() == Some(crate::store::calls::EVENT) {
+            return self.call_text(item);
         }
         let key = format!("event.{}", item.event_kind.as_deref().unwrap_or(""));
         if !self.strings.has(&key) {
@@ -149,8 +165,9 @@ impl SnapshotBuilder {
         let s = &self.strings;
         let first = self.first_name_for_person(person);
         let who = [("first", first.as_str())];
-        // Taken back: the row says so instead of its words.
-        if let Some(text) = item.filter(|item| item.recalled()).and_then(|item| self.event_text(item, person)) {
+        // Taken back: the row says so instead of its words. A call has only its line.
+        let line = |item: &&ItemFacts| item.recalled() || item.event_kind.as_deref() == Some(crate::store::calls::EVENT);
+        if let Some(text) = item.filter(line).and_then(|item| self.event_text(item, person)) {
             return Preview { spoken: s.spoken_fragment(&text), visual: text, explains_route: false };
         }
         let link_file = item.and_then(|item| {
@@ -166,6 +183,10 @@ impl SnapshotBuilder {
         let (content, said_content) = if message {
             let text = self.preview_text(&self.plain_text_of(own_words(item.text.as_deref().unwrap_or("")), directory));
             (text.clone(), text)
+        } else if let Some(words) = item.said.as_deref().or(person.last_message_words.as_deref()) {
+            // The words sent with a file, or with the album it is part of.
+            let text = self.preview_text(&self.plain_text_of(words, directory));
+            (s.text_with("preview.file", &[("file", &text)]), text)
         } else if person.last_message_files > 1 {
             let text = s.text_with("preview.files", &[("count", &person.last_message_files.to_string())]);
             (text.clone(), text)

@@ -34,6 +34,7 @@ constexpr auto kStripPeople = 20;
 constexpr auto kStripLetters = 4;
 constexpr auto kAgain = 2000;
 constexpr auto kAskFaces = 120;
+constexpr auto kRequests = 3; // The others are behind “All requests”.
 
 enum Role { Ref = Qt::UserRole, Letter, First };
 
@@ -188,6 +189,9 @@ void ChatWindow::State::buildContacts() {
 	actions->addWidget(control(u"contactsGroup"_q, tr("New group"), [this] { newGroup(); }));
 	actions->addStretch();
 	box->addWidget(book.actions);
+	book.requests = new QVBoxLayout();
+	book.requests->setSpacing(0);
+	box->addLayout(book.requests);
 	book.note = label({}, u"meta"_q, true);
 	book.note->setObjectName(u"contactsNote"_q);
 	box->addWidget(book.note);
@@ -335,6 +339,8 @@ void ChatWindow::State::renderContacts() {
 		: shown.isEmpty() ? tr("No contacts yet") : own ? QString() : tr("People you have a chat with");
 	book.note->setText(note);
 	book.note->setVisible(!note.isEmpty());
+	const auto asking = renderRequests(query, own);
+	if (asking && shown.isEmpty()) book.note->hide();
 	auto now = QStringList{ query.isEmpty() ? book.tab : u"?"_q };
 	for (const auto &one : shown) now << one.ref << one.name;
 	if (now == book.drawn) {
@@ -371,6 +377,36 @@ void ChatWindow::State::renderContacts() {
 		showAll(book.strip);
 	}
 	book.faces.start();
+}
+
+// Who wants to be a friend comes first. A click does what it does in the chat list.
+bool ChatWindow::State::renderRequests(const QString &query, bool own) {
+	clear(book.requests);
+	if (query.isEmpty() && !own) return false;
+	auto asking = QList<QJsonObject>();
+	for (const auto value : inbox[u"rows"].toArray()) {
+		const auto person = value.toObject();
+		if (incoming(person) && !linkedRef(str(person, "conversation_id")) && ListSearch::matches(str(person, "title"), query)) asking.append(person);
+	}
+	if (asking.isEmpty()) return false;
+	const auto title = label(tr("Friend requests"), u"section"_q);
+	title->setContentsMargins(st::rowLeft, st::gap, 0, st::unit);
+	book.requests->addWidget(title);
+	for (const auto &person : asking.mid(0, kRequests)) {
+		const auto key = str(person, "conversation_id");
+		const auto tile = rowButton({ u"ask-"_q + key, str(person, "title"), str(person, "subtitle"), str(person, "time_label"),
+			obj(person, "avatar") }, palette);
+		connect(tile, &QAbstractButton::clicked, this, [=, this] {
+			const auto live = contact(key);
+			if (!live.isEmpty()) open(key, false, live);
+		});
+		book.requests->addWidget(tile);
+	}
+	if (asking.size() > kRequests) {
+		book.requests->addWidget(control(u"allRequests"_q, tr("All %1 requests").arg(asking.size()), [this] { addFriends(); }), 0, Qt::AlignLeft);
+	}
+	showAll(book.requests);
+	return true;
 }
 
 // The picture of a person as the chat list has it, or as their profile told.

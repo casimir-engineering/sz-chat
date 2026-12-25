@@ -137,11 +137,3 @@ internal data class PendingAction(val itemId: String, val command: MessageComman
         return item.entries("actions").any { messageCommand(item, it) == command }
     }
 }
-
-internal fun privatePreview(item: JSONObject, action: JSONObject, preview: (String) -> Unit) {
-    require(canRunInline(action) && action in item.entries("actions"))
-    require(item.string("kind") == "transfer" && action.string("action") in setOf("open", "open_file"))
-    val path = action.getString("path")
-    check(FriendsHost.wasOffered(path)) { "Open the conversation again to access this file." }
-    preview(path)
-}

@@ -66,6 +66,8 @@ pub(crate) struct Connects {
     /// Files the screen misses (`media.rs`), and the store as they were last looked at.
     pub(super) wants: std::cell::RefCell<std::collections::BTreeSet<super::media::Want>>,
     pub(super) media_seen: Option<u64>,
+    /// Deletions of another device whose chat was not here, and the newest message they were looked for in.
+    pub(super) deleted: Option<(Vec<(String, i64)>, i64)>,
     /// The message that the one being sent answers.
     pub(in crate::service) quoting: Option<String>,
     /// When a view changes by itself: a request that nobody answered in time.
@@ -360,7 +362,8 @@ pub(in crate::service) fn pass(state: &mut State) {
         return;
     }
     if state.connects.read != Some(state.store.version()) {
-        let _ = sync(state.store.connection()).and_then(|()| super::chats::settle_reads(state));
+        let _ = sync(state.store.connection()).and_then(|()| super::chats::settle_deleted(state));
+        let _ = super::chats::settle_reads(state);
         let _ = super::chats::greet(state);
     }
     super::media::pass(state);

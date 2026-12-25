@@ -264,6 +264,9 @@ pub(super) const JOIN: &[(&str, &str)] = &[
     ("linked.card.asking", "Getting the link…"),
     ("linked.card.failed", "Couldn’t get the link. Try again."),
     ("linked.card.none", "The link isn’t available here. Open this message in {app}."),
+    // On somebody's profile, after the app was asked for a chat with them.
+    ("linked.start.failed", "{app} couldn’t start this chat. Try again."),
+    ("linked.start.gone", "{first} can’t be messaged on {app}."),
     ("linked.request.subtitle", "Wants to add you on {app}"),
     ("linked.request.footnote", "Once you accept, you can chat with {first} here and in {app}."),
     ("linked.request.failed.accept", "{app} couldn’t accept this request. Try again."),

@@ -219,7 +219,8 @@ pub fn save_sync_file(conn: &Connection, file: &SyncFile) -> Result<()> {
 }
 
 pub fn all_transfers(conn: &Connection) -> Result<Vec<SyncTransfer>> {
-    sync_transfers(conn, "ORDER BY transfer_id", &[])
+    // Files on their way for a group have a record of their own (`groups/files.rs`).
+    sync_transfers(conn, &format!("WHERE {} ORDER BY transfer_id", super::groups::files::hidden(conn)), &[])
 }
 
 pub fn transfer(conn: &Connection, transfer_id: &str) -> Result<Option<SyncTransfer>> {

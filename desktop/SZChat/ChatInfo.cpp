@@ -38,6 +38,7 @@ void ChatWindow::State::buildInfo() {
 	const auto header = panel(u"chatHeader"_q);
 	header->setFixedHeight(st::header);
 	const auto top = new QHBoxLayout(header);
+	top->setContentsMargins(st::gap, 0, st::inset, 0);
 	const auto back = iconButton(u"infoBack"_q, tr("Back"), u"back"_q);
 	connect(back, &QPushButton::clicked, this, &State::closeInfo);
 	top->addWidget(back);
@@ -123,6 +124,7 @@ void ChatWindow::State::channelInfo(QVBoxLayout *box, const QString &ref) {
 	const auto choices = centered(box);
 	choices->addWidget(control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true));
 	addMute(choices);
+	addDelete(choices);
 	choices->addWidget(control(u"infoRemove"_q, tr("Remove from chats…"), [=, this] { removeChannel(ref); }));
 	box->addStretch();
 }
@@ -131,6 +133,11 @@ void ChatWindow::State::addMute(QHBoxLayout *choices) {
 	info.mute = control(u"infoMute"_q, muted(info.ref) ? tr("Unmute") : tr("Mute"),
 		[this] { setMuted(info.ref, !muted(info.ref)); });
 	choices->addWidget(info.mute);
+}
+
+void ChatWindow::State::addDelete(QHBoxLayout *choices) {
+	if (!deletable(info.ref)) return;
+	choices->addWidget(control(u"infoDelete"_q, tr("Delete chat…"), [this] { deleteChat(info.ref); }));
 }
 
 void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
@@ -147,6 +154,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 	const auto choices = centered(box);
 	choices->addWidget(control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true));
 	addMute(choices);
+	addDelete(choices);
 
 	const auto apply = [=, this](const QString &field, const QJsonValue &value, std::function<void(bool)> done) {
 		askQuietly(u"change_group"_q, {{ u"group_id"_q, key }, { field, value }}, [=](bool ok, QJsonObject) { done(ok); });

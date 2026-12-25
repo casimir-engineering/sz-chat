@@ -248,7 +248,7 @@ fn search_page(
     binds.push((scope.offset as i64).into());
     let mut statement = conn.prepare(&sql)?;
     let rows = statement.query_map(rusqlite::params_from_iter(binds), |row| {
-        let hit = SearchHit {
+        let mut hit = SearchHit {
             conversation_id: row.get(0)?,
             item_id: row.get(1)?,
             kind: ItemKind::from_i64(row.get(2)?),
@@ -256,6 +256,13 @@ fn search_page(
             direction: Direction::from_i64(row.get(4)?),
             text: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
         };
+        // A file found by the words sent with it shows them.
+        if hit.kind == ItemKind::Transfer {
+            let words = super::captions::of(conn, &hit.item_id).caption;
+            if let Some(words) = words.filter(|w| terms.iter().any(|t| fold(w).contains(t))) {
+                hit.text = words;
+            }
+        }
         let group = if let Some(title) = row.get::<_,Option<String>>(7)? {
             let sender = if let Some(alias) = row.get::<_,Option<String>>(9)? {
                 super::groups::guest_name(&hit.conversation_id[6..], &row.get(10)?, &alias).0

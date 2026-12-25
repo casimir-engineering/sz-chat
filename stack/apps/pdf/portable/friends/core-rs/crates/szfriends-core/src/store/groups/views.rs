@@ -60,6 +60,33 @@ impl Group {
     }
 }
 
+/// How far the newest message got when it is the person's own: "waiting", "sent" (one of them has it, or the creator
+/// who passes it on), "delivered" (all have it) or "failed".
+fn newest_state(c: &Connection, gid: &str) -> Result<Option<&'static str>> {
+    let sql = format!("SELECT sender,body FROM group_history h WHERE gid=?1 AND body!='' ORDER BY {NEWEST} LIMIT 1");
+    let newest: Option<(Key, String)> = c.query_row(&sql, [gid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let me = own(c)?;
+    if !newest.is_some_and(|(sender, body)| sender == me && body != changes::GONE) {
+        return Ok(None);
+    }
+    let message = if owner::managed(c, gid)? {
+        owner::view(c, gid, 1, 0)?["messages"][0].take()
+    } else {
+        Group::load(c, gid)?.messages(c, 1, 0)?.pop().unwrap_or_default()
+    };
+    Ok(match message["state"].as_str() {
+        Some("delivered") => Some("delivered"),
+        Some("accepted_by_owner") => Some("sent"),
+        Some("failed") => Some("failed"),
+        Some("queued") => {
+            let sql = "SELECT EXISTS(SELECT 1 FROM outbox WHERE item_id=?1 AND kind=?2 AND state=?3)";
+            let ids = params![message["message_id"].as_str(), OutboxKind::Group as i64, OutboxState::Delivered as i64];
+            Some(if c.query_row(sql, ids, |r| r.get(0))? { "sent" } else { "waiting" })
+        }
+        _ => None,
+    })
+}
+
 impl Store {
     pub fn groups_view(&self) -> Result<Value> {
         let mut groups = Vec::new();
@@ -73,7 +100,11 @@ impl Store {
                     true => owner::summary(c, &gid),
                     false => Group::load(c, &gid).and_then(|group| group.summary(c)),
                 };
-                groups.extend(summary.ok());
+                let Ok(mut summary) = summary else { continue };
+                if let Some(state) = newest_state(c, &gid).ok().flatten() {
+                    summary["newest_state"] = json!(state);
+                }
+                groups.push(summary);
             }
         }
         groups.iter_mut().try_for_each(|group| self.describe_group(group))?;

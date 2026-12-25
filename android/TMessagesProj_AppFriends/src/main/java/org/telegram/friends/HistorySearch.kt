@@ -181,9 +181,14 @@ internal fun rememberHistorySearch(
 }
 
 @Composable
-internal fun SearchHeader(search: HistorySearch, label: String? = null, content: @Composable () -> Unit) {
+internal fun SearchHeader(search: HistorySearch, label: String? = null, content: @Composable () -> Unit) =
+    SearchBar(search.input, label ?: if (search.scope.global) "Search chats and messages" else "Search messages", search::edit, content)
+
+/** The top of a page, [content], or the field to search it. [input] is null while nobody searches. */
+@Composable
+internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, content: @Composable () -> Unit) {
     val ease = remember { Easing { CubicBezierInterpolator.EASE_OUT.getInterpolation(it) } }
-    AnimatedContent(search.visible, transitionSpec = {
+    AnimatedContent(input != null, transitionSpec = {
         (fadeIn(tween(155, easing = ease)) togetherWith fadeOut(tween(100))).using(null)
     }, label = "Search chat") { active ->
         if (!active) content() else Column {
@@ -193,23 +198,22 @@ internal fun SearchHeader(search: HistorySearch, label: String? = null, content:
                 verticalAlignment = Alignment.CenterVertically) {
                 TelegramButton(R.drawable.msg_arrow_back, "Close search") {
                     keyboard?.hide()
-                    search.edit(null)
+                    edit(null)
                 }
                 val colors = MaterialTheme.colorScheme
-                val hint = label ?: if (search.scope.global) "Search chats and messages" else "Search messages"
-                BasicTextField(search.input.orEmpty(), search::edit, Modifier.weight(1f).focusRequester(focus),
+                BasicTextField(input.orEmpty(), edit, Modifier.weight(1f).focusRequester(focus),
                     singleLine = true, textStyle = LocalTextStyle.current.copy(fontSize = 18.sp, color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
                     keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() })) { inner ->
                     Box(Modifier.fillMaxWidth().padding(6.dp), contentAlignment = Alignment.CenterStart) {
-                        if (search.input.isNullOrEmpty()) Text(hint, fontSize = 18.sp,
+                        if (input.isNullOrEmpty()) Text(hint, fontSize = 18.sp,
                             color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         inner()
                     }
                 }
-                if (!search.input.isNullOrEmpty()) TelegramButton(R.drawable.msg_cancel, "Clear search") {
-                    search.edit("")
+                if (!input.isNullOrEmpty()) TelegramButton(R.drawable.msg_cancel, "Clear search") {
+                    edit("")
                     focus.requestFocus()
                     keyboard?.show()
                 }

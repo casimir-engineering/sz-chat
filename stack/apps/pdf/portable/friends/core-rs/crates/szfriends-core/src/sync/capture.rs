@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rusqlite::types::Value;
 
 use super::bodies::{file_body, file_from_transfer, file_state_is_final, item_body, outbox_body, person_group_body};
-use super::bodies::{profile_body, read_body, ITEM_QUOTED};
+use super::bodies::{profile_body, read_body, ITEM_ALBUM, ITEM_CAPTION, ITEM_PLACE, ITEM_QUOTED};
 use super::codec::Fields;
 use super::engine::SyncEngine;
 use super::files::holds_transfer;
@@ -238,6 +238,17 @@ impl SyncEngine {
                 if let Some((quoted, mut fields)) = quoted.zip(Fields::decode(&body)) {
                     fields.set_string(ITEM_QUOTED, Some(&quoted));
                     body = fields.encode();
+                }
+                let file = crate::store::captions::of(conn, &item.item_id);
+                if file != Default::default() {
+                    if let Some(mut fields) = Fields::decode(&body) {
+                        fields.set_string(ITEM_CAPTION, file.caption.as_deref());
+                        if let Some(at) = &file.album {
+                            fields.set_string(ITEM_ALBUM, Some(&at.album));
+                            fields.set_u64(ITEM_PLACE, at.place.into());
+                        }
+                        body = fields.encode();
+                    }
                 }
                 let mut event = pending(Kind::Item, &ref_for_person(person), &item.item_id, body);
                 event.origin = Some(item.conversation_id.clone());

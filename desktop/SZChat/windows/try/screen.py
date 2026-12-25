@@ -80,7 +80,25 @@ def find(name=None, text=None, seconds=20, kind=None):
     raise TimeoutError(name or text)
 
 
+def seen(name):
+    return any((w.element_info.automation_id or "").split(".")[-1] == name and w.is_visible() for w in parts())
+
+
 def click(name=None, text=None, seconds=20, kind=None, button="left"):
+    """From 52 on, the three lines open a menu: "menu" goes on to the profile, and "newGroup" is in there."""
+    if name == "newGroup" and not seen(name):
+        press("menu")
+        time.sleep(0.6)
+    item = press(name, text, seconds, kind, button)
+    if name == "menu":
+        time.sleep(0.6)
+        if seen("menuProfile"):
+            press("menuProfile")
+            time.sleep(0.6)
+    return item
+
+
+def press(name=None, text=None, seconds=20, kind=None, button="left"):
     item = find(name, text, seconds, kind)
     box = item.element_info.rectangle
     mouse.click(button, ((box.left + box.right) // 2, (box.top + box.bottom) // 2))

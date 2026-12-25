@@ -104,11 +104,18 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
 internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
     if (snapshot.string("state") !in setOf("active", "unavailable")) return emptyList()
     val target = snapshot.string("highlight_item_id")
-    return snapshot.entries("messages").mapNotNull { row ->
+    // Days between the messages, as the library puts them into private chats.
+    var day: java.time.LocalDate? = null
+    return snapshot.entries("messages").flatMap { row ->
         val outgoing = row.optBoolean("outgoing")
         val id = row.string("message_id")
         val sender = row.string("sender_conversation_id")
-        if (id.isBlank() || sender.isBlank()) return@mapNotNull null
+        if (id.isBlank() || sender.isBlank()) return@flatMap emptyList()
+        val sentAt = row.optLong("sent_at") * 1000
+        val next = chatDay(sentAt)?.takeIf { it != day }?.let {
+            day = it
+            JSONObject().put("kind", "day").put("item_id", "d_$it").put("label", dayLabel(it))
+        }
         val event = row.string("kind") == "event"
         val status = if (outgoing) when (row.string("state")) {
             "accepted_by_owner" -> "Accepted by creator"
@@ -120,20 +127,20 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
         // The wire ID is unique only for its sender. New helpers provide a
         // local, sender-bound handle for precise search jumps in either mode.
         val historyId = row.string("history_id")
-        JSONObject().put("kind", if (event) "event" else "message").put("item_id", historyId.ifBlank { "$sender/$id" })
+        listOfNotNull(next, JSONObject().put("kind", if (event) "event" else "message").put("item_id", historyId.ifBlank { "$sender/$id" })
             .put("history_id", historyId)
             .put("highlighted", target.isNotBlank() && historyId == target)
             .put("direction", if (outgoing) "out" else "in").put("text", row.string("text"))
             .put("sender", if (outgoing) "" else row.string("sender")).put("sender_id", if (outgoing) "" else sender)
             .put("status", JSONObject().put("label", status))
-            .put("time_label", groupTime(row.optLong("sent_at")))
+            .put("time_label", clockLabel(sentAt))
             .put("edited", row.optBoolean("edited")).putOpt("reactions", row.optJSONArray("reactions"))
             .putOpt("translation", row.optJSONObject("translation"))
             .apply {
                 if (event) put("label", row.string("label"))
                 // They name the message by its local handle.
                 else if (historyId.isNotBlank()) putOpt("actions", row.optJSONArray("actions"))
-            }
+            })
     }.distinctBy { it.string("item_id") }.asReversed()
 }
 

@@ -271,8 +271,10 @@ pub fn delete_history(conn: &Connection, state_dir: &Path, conversation: Option<
         return Err(StoreError::Invalid("bad conversation"));
     }
     let filter = "(?1 IS NULL OR conversation_id = ?1)";
+    // What only travels through this chat for a group stays: it goes with the group's message (`groups/files.rs`).
+    let files_of = &format!("{filter} AND {}", super::groups::files::hidden(conn));
     delete_rows(conn, state_dir, |conn, files| {
-        let mut statement = conn.prepare(&format!("SELECT staged_path, partial_path FROM transfers WHERE {filter}"))?;
+        let mut statement = conn.prepare(&format!("SELECT staged_path, partial_path FROM transfers WHERE {files_of}"))?;
         let paths = statement.query_map([conversation], |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?)))?;
         for row in paths {
             let (staged, partial): (Option<String>, Option<String>) = row?;
@@ -280,14 +282,14 @@ pub fn delete_history(conn: &Connection, state_dir: &Path, conversation: Option<
         }
         let mut statement = conn.prepare(&format!(
             "SELECT png_name FROM transfer_thumbnails WHERE transfer_id IN (SELECT transfer_id FROM transfers \
-             WHERE {filter})"
+             WHERE {files_of})"
         ))?;
         for name in statement.query_map([conversation], |r| r.get::<_, String>(0))? {
             files.push(format!("thumbnails/{}", name?));
         }
         // The app's own copies of what was sent, unless another chat still shows one.
         let mut statement = conn.prepare(&format!(
-            "SELECT DISTINCT source_path FROM transfers t WHERE {filter} AND source_path LIKE '%/Outgoing/%' AND (?1 IS NULL \
+            "SELECT DISTINCT source_path FROM transfers t WHERE {files_of} AND source_path LIKE '%/Outgoing/%' AND (?1 IS NULL \
              OR NOT EXISTS (SELECT 1 FROM transfers o WHERE o.source_path = t.source_path AND o.conversation_id <> ?1))"
         ))?;
         for path in statement.query_map([conversation], |r| r.get::<_, String>(0))? {
@@ -297,14 +299,41 @@ pub fn delete_history(conn: &Connection, state_dir: &Path, conversation: Option<
             super::groups::clear_history(conn)?;
         }
         conn.execute(
-            &format!("DELETE FROM outbox WHERE item_id IS NOT NULL AND {filter} AND kind!=?2"),
+            &format!(
+                "DELETE FROM outbox WHERE item_id IS NOT NULL AND {filter} AND kind!=?2 AND NOT EXISTS \
+                 (SELECT 1 FROM transfers WHERE transfer_id = outbox.item_id AND NOT ({}))",
+                super::groups::files::hidden(conn)
+            ),
             params![conversation, super::OutboxKind::Group as i64],
         )?;
-        conn.execute(&format!("DELETE FROM transfers WHERE {filter}"), [conversation])?;
+        conn.execute(&format!("DELETE FROM transfers WHERE {files_of}"), [conversation])?;
         conn.execute(&format!("DELETE FROM messages WHERE {filter}"), [conversation])?;
         conn.execute(&format!("UPDATE friends SET unread_count = 0 WHERE {filter}"), [conversation])?;
-        Ok(())
+        note_chat_deleted(conn, conversation)
     })
+}
+
+/// One group's messages go from this device; the person's other devices are told (`groups/own.rs`).
+pub fn delete_group_history(conn: &Connection, state_dir: &Path, gid: &str) -> Result<()> {
+    delete_rows(conn, state_dir, |conn, _| super::groups::clear_one(conn, gid))
+}
+
+const CHAT_DELETED: &str = "chat.deleted.";
+/// The person deleted the chat with `conversation` (`None`: with everybody), here or on another device.
+pub(crate) fn note_chat_deleted(conn: &Connection, conversation: Option<&str>) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) SELECT ?1 || conversation_id, ?2 FROM friends \
+         WHERE ?3 IS NULL OR conversation_id = ?3",
+        params![CHAT_DELETED, super::unix_now().to_string(), conversation],
+    )?;
+    Ok(())
+}
+
+/// Whether that chat was deleted and nothing happened between the two since. Whether it is empty is the caller's.
+pub fn chat_deleted(conn: &Connection, conversation: &str) -> bool {
+    let sql = "SELECT EXISTS(SELECT 1 FROM friends f JOIN meta m ON m.key = ?1 || f.conversation_id \
+               WHERE f.conversation_id = ?2 AND CAST(m.value AS REAL) >= f.last_interaction_at)";
+    conn.query_row(sql, params![CHAT_DELETED, conversation], |r| r.get(0)).unwrap_or(false)
 }
 
 /// One item a deletion covers that arrived after it (or without its body): gone, and marked so it stays gone.

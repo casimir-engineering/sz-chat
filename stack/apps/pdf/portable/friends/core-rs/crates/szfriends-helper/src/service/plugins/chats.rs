@@ -443,6 +443,40 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
     Ok((rows, earlier, offset > 0))
 }
 
+/// The photos and files of linked chats that are here, without stickers: app, chat, file, path, name and kind.
+pub(super) fn kept_media(state: &State) -> Result<Vec<[String; 6]>> {
+    let sql = "SELECT i.app,i.thread,s.media,s.path,i.extra FROM szp_media s JOIN szp_items i ON i.app=s.app
+        AND i.kind=i.outgoing AND instr(i.extra,s.media)>0 WHERE s.part='original' AND s.state='done' AND s.path<>''";
+    let mut q = state.store.connection().prepare(sql).map_err(internal)?;
+    let rows = q
+        .query_map([], |r| {
+            let text = |n| r.get::<_, String>(n);
+            Ok(([text(0)?, text(1)?, text(2)?, text(3)?], text(4)?))
+        })
+        .map_err(internal)?;
+    let mut found = vec![];
+    for row in rows {
+        let ([app, thread, id, path], extra) = row.map_err(internal)?;
+        let extra: Value = serde_json::from_str(&extra).unwrap_or_default();
+        let media = &extra["media"];
+        if media["id"] == id.as_str() && media["sticker"] != true {
+            let word = |key: &str| media[key].as_str().unwrap_or("").to_owned();
+            found.push([app, thread, id, path, word("name"), word("kind")]);
+        }
+    }
+    Ok(found)
+}
+
+pub(super) fn reference(app: &str, thread: &str) -> String {
+    format!("{REF}{app}:{thread}")
+}
+
+/// A linked chat's name and picture; `None` when there is none by that ID.
+pub(super) fn shown(state: &State, id: &str) -> Result<Option<LinkedChat>> {
+    let Ok((app, thread)) = find(state, id) else { return Ok(None) };
+    Ok(Reader::new(state.store.connection())?.chat(state, &app, &thread)?.map(|(chat, _)| chat))
+}
+
 /// What a linked chat holds of one kind (`shelf.rs`).
 pub(super) fn shelf(state: &State, builder: &SnapshotBuilder, id: &str, shelf: &mut Shelf) -> Result<Option<Vec<Value>>> {
     let c = state.store.connection();
@@ -777,6 +811,38 @@ pub(super) fn settle_reads(state: &mut State) -> Result<()> {
     Ok(())
 }
 
+/// What the person deleted on another device goes here too. After every change of the store; a chat that is not here
+/// yet is looked for again among what came since.
+pub(super) fn settle_deleted(state: &mut State) -> Result<()> {
+    let c = state.store.connection();
+    let marks = linked::marks_to_delete(c);
+    if marks.is_empty() {
+        return Ok(());
+    }
+    let newest: i64 =
+        c.query_row("SELECT COALESCE(max(seq),0) FROM szp_items", [], |r| r.get(0)).map_err(internal)?;
+    let since = match &state.connects.deleted {
+        Some((before, seq)) if *before == marks => *seq,
+        _ => -1,
+    };
+    let chats: Vec<(String, String)> = c
+        .prepare("SELECT DISTINCT app,thread FROM szp_items WHERE seq>?1")
+        .and_then(|mut q| q.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .map_err(internal)?;
+    let apps = linked_apps(state, None)?;
+    for (id, thread) in chats {
+        let Some(app) = apps.iter().find(|a| a.facts.id == id) else { continue };
+        let Some(name) = shared_name(state, app, &thread).map(|name| format!("{}{name}", linked::DELETED)) else {
+            continue;
+        };
+        if let Some((_, at)) = marks.iter().find(|(mark, _)| *mark == name) {
+            delete(state, app, &thread, None, Some(*at)).map_err(|_| IntentError::new("internal"))?;
+        }
+    }
+    state.connects.deleted = Some((marks, newest));
+    Ok(())
+}
+
 /// Tells each linked app once that this library knows more than text.
 pub(super) fn greet(state: &mut State) -> Result<()> {
     let c = state.store.connection();
@@ -896,7 +962,7 @@ fn sent_before(state: &State, reply: &str) -> Option<String> {
     entries.into_iter().find_map(|e| e.item_id)
 }
 
-fn kind_of(name: &str) -> (&'static str, &'static str, &'static str) {
+pub(in crate::service) fn kind_of(name: &str) -> (&'static str, &'static str, &'static str) {
     let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let voice = name.to_lowercase().starts_with("voice");
     match ext.as_str() {
@@ -983,6 +1049,10 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
         "accept_offer" | "cancel_transfer" => req["transfer_id"].as_str(),
         _ => None,
     };
+    if storage::INTENTS.contains(&kind) {
+        let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
+        return Some(if shown { storage::answer(state, client, kind, req) } else { Err(IntentError::new("not_allowed")) });
+    }
     if kind == shelf::INTENT {
         let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
         return Some(if shown { shelf::answer(state, client, &id.to_owned(), req) } else { Err(IntentError::new("not_allowed")) });
@@ -1076,6 +1146,8 @@ fn change(state: &mut State, kind: &str, person: &szfriends_core::store::Person,
     if facts.kind == ItemKind::Event {
         return Err(IntentError::new("stale"));
     }
+    let of_file = facts.kind == ItemKind::Transfer;
+    let said = if of_file { facts.caption.clone().unwrap_or_default() } else { said };
     if kind != "react" && !kept {
         return Err(IntentError::new("not_allowed"));
     }
@@ -1087,7 +1159,7 @@ fn change(state: &mut State, kind: &str, person: &szfriends_core::store::Person,
         "recall_message" if facts.may_recall() => (What::Recall, String::new()),
         "edit_message" if facts.may_edit() => {
             let text = edited(&said, req)?;
-            if text.len() > 32_768 {
+            if text.len() > if of_file { szfriends_core::store::captions::CAPTION_MAX } else { 32_768 } {
                 return Err(IntentError::field("invalid_field", "text"));
             }
             if text == said {
@@ -1223,6 +1295,9 @@ fn focus(state: &mut State, client: u64, id: &str) -> Answer {
 
 fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) -> Answer {
     let (app, thread) = find(state, id)?;
+    if thread == contacts::CONTACTS {
+        return contacts::intent(state, client, kind, &app, req);
+    }
     let found = Reader::new(state.store.connection())?.chat(state, &app, &thread)?;
     let (chat, head) = found.ok_or_else(unknown)?;
     let can = |f: &str| chat.features.iter().any(|x| x == f).then_some(()).ok_or_else(unavailable);
@@ -1368,9 +1443,9 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
         }
         "delete_message_here" => {
             let row = item_in(state, req, &app, &thread)?;
-            delete(state, &app, &thread, Some(row))
+            delete(state, &app, &thread, Some(row), None)
         }
-        "delete_history" => delete(state, &app, &thread, None),
+        "delete_history" => delete(state, &app, &thread, None, None),
         "search_messages" => search(state, client, req, Some((&app, &thread))),
         _ => Err(unavailable()),
     }
@@ -1400,7 +1475,8 @@ fn forget_items(state: &mut State, peer: &str, items: Vec<String>) -> Result<()>
 
 /// Deletes one message, or the whole chat, with its corrections and files. The conversation's own record stays, so
 /// that a new message can bring it back.
-fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>) -> Answer {
+/// `through`: what the person deleted on another device, up to that time.
+fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>, through: Option<i64>) -> Answer {
     let c = state.store.connection();
     let id = &app.facts.id;
     // What a message was called in both directions.
@@ -1423,7 +1499,8 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>) -> Answ
             let Some((_, raw)) = body.rsplit_once(MARK) else { continue };
             let data: Value = serde_json::from_str(raw).unwrap_or_default();
             let kept = ["thread", "members", "app", "hello"].iter().any(|k| data["kind"] == *k);
-            if data["thread_id"] != thread || data["source"] != app.facts.source.as_str() || kept {
+            let later = through.is_some_and(|at| data["timestamp_ms"].as_i64().unwrap_or(0) > at);
+            if data["thread_id"] != thread || data["source"] != app.facts.source.as_str() || kept || later {
                 continue;
             }
             let about = |key: &str| data[key].as_str().is_some_and(|n| names.as_ref().is_none_or(|all| all.contains(n)));
@@ -1452,14 +1529,32 @@ fn delete(state: &mut State, app: &App, thread: &str, only: Option<Row>) -> Answ
         items.push(file.clone());
         c.execute("DELETE FROM szp_media WHERE app=?1 AND media=?2", [id, file]).map_err(internal)?;
     }
-    if only.is_none() {
+    if let (None, Some(name)) = (&only, shared_name(state, app, thread)) {
+        let newest = "SELECT COALESCE(max(ts),0) FROM szp_items WHERE app=?1 AND thread=?2";
+        let newest: i64 = c.query_row(newest, [id, thread], |r| r.get(0)).map_err(internal)?;
+        let at = through.unwrap_or(newest);
+        if through.is_none() {
+            linked::mark_read(c, &format!("{}{name}", linked::DELETED), at).map_err(internal)?;
+        }
+        linked::mark_read(c, &format!("{}{name}", linked::DELETED_HERE), at).map_err(internal)?;
+    }
+    let left = "SELECT 1 FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND ts>?3";
+    let left = match through {
+        Some(at) => exists(c, left, rusqlite::params![id, thread, at])?,
+        None => false,
+    };
+    if only.is_none() && !left {
         c.execute(
             "INSERT INTO szp_chats(app,thread,hidden) VALUES(?1,?2,1) ON CONFLICT DO UPDATE SET hidden=1",
             [id, thread],
         )
         .map_err(internal)?;
         c.execute("DELETE FROM szp_reactions WHERE app=?1 AND thread=?2", [id, thread]).map_err(internal)?;
-        read(state, app, thread, false)?;
+        if through.is_none() {
+            read(state, app, thread, false)?;
+        } else {
+            state.notify_read(&format!("{REF}{id}:{thread}"));
+        }
     }
     let peer = app.peer.clone();
     forget_items(state, &peer, items)?;

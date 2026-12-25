@@ -105,6 +105,7 @@ impl State {
     /// inputs are all in the store and the sessions runs again only once those changed, or after a while.
     pub fn tick(&mut self) {
         self.calls_tick();
+        self.call_history();
         self.retry_messages();
         #[cfg(feature = "online")]
         self.late_messages();

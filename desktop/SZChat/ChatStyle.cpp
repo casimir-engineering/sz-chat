@@ -127,7 +127,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QTabBar::tab:selected { color: $ink; background: $wash; }
 		QTabBar::tab:hover:!selected { background: $hover; }
 		QTabBar::tab:focus { border: $line solid $ink; }
-		QPushButton#profile { padding: 0; margin: 0; }
+		QPushButton#profile { padding: 0; margin: 0; min-height: 126px; border-radius: 0; }
 		QPushButton:disabled { color: $muted; background: $wash; }
 		QPushButton[kind="file"] { background: $accent; padding: 0; border-radius: $round; min-height: $side; }
 		QPushButton[kind="file"]:disabled { background: $accent; }
@@ -145,26 +145,33 @@ void applyTheme(QWidget *window, const Colors &c) {
 		}
 		QWidget#side, QWidget#chatHeader, QWidget#composerBar { background: $surface; }
 		QWidget#side { border-right: $line solid $edge; }
-		QWidget#profileBar, QWidget#composerBar { border-top: $line solid $edge; }
+		QWidget#menuPanel { background: $surface; }
+		QWidget#menuEdge { background: $edge; }
+		QWidget#composerBar { border-top: $line solid $edge; }
 		QWidget#chatHeader { border-bottom: $line solid $edge; }
 		QWidget#highlightedMessage { background: $match; border-radius: $curve; }
 		QWidget#selected { background: $selected; }
 		QWidget#selected QLabel { color: $selectedInk; }
 		QWidget#tile:hover { background: $hover; }
-		QWidget#incoming { background: $incoming; border-radius: $curve; border-bottom-left-radius: $pad; }
-		QWidget#outgoing { background: $outgoing; border-radius: $curve; border-bottom-right-radius: $pad; }
+		QWidget#incoming { background: $incoming; border-radius: $bubble; border-bottom-left-radius: $near; }
+		QWidget#incoming[joined="true"] { border-top-left-radius: $near; }
+		QWidget#outgoing { background: $outgoing; border-radius: $bubble; border-bottom-right-radius: $near; }
+		QWidget#outgoing[joined="true"] { border-top-right-radius: $near; }
 		QWidget#incoming QLabel, QWidget#incoming QAbstractButton#quote { color: $incomingText; }
 		QWidget#outgoing QLabel, QWidget#outgoing QAbstractButton#quote { color: $outgoingText; }
 		QWidget#incoming QLabel[kind="meta"] { color: $inMeta; font-size: $tiny; }
 		QWidget#outgoing QLabel[kind="meta"] { color: $outMeta; font-size: $tiny; }
+		QWidget#incoming QLabel[kind="time"] { color: $inMeta; font-size: $small; }
+		QWidget#outgoing QLabel[kind="time"] { color: $outMeta; font-size: $small; }
 		QWidget#incoming QLabel[kind="section"] { color: $ink; }
 		QWidget#incoming QLabel[kind="tap"] { color: $ink; font-size: $tiny; font-weight: 600; }
 		QWidget#outgoing QLabel[kind="tap"] { color: $outgoingText; font-size: $tiny; font-weight: 600; }
 		QLabel#addCount { font-size: $tiny; font-weight: 600; color: $contrast; background: $accent; border-radius: 8px; }
 		QWidget#card { background: $surface; border-radius: $curve; }
+		QWidget[need="true"] { background: $wash; border-left: 4px solid $accent; }
 		QWidget#notice { background: $wash; border-radius: $curve; }
 		QLabel[kind="day"] { color: white; font-size: $small; font-weight: 600;
-			background: rgba(36, 62, 75, 174); border-radius: $tiny; padding: $pad $curve; }
+			background: rgba(36, 62, 75, 174); border-radius: 11px; padding: 3px 12px 4px 12px; }
 		QLabel[kind="dropArea"] { color: $muted; background: $wash; border: $line dashed $muted; border-radius: $curve; }
 		QLabel[kind="warning"] { color: $danger; font-size: $small; }
 		QMenu { border: $line solid $edge; padding: $pad; }
@@ -195,6 +202,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 	css.replace(u"$chip"_q, c.dark ? u"rgba(255,255,255,30)"_q : u"rgba(0,0,0,18)"_q)
 		.replace(u"$roundChip"_q, size(st::margin / 2)).replace(u"$margin"_q, size(st::margin))
 		.replace(u"$side"_q, size(st::button));
+	css.replace(u"$bubble"_q, size(st::bubble)).replace(u"$near"_q, size(st::bubbleApart));
 	css.replace(u"$surface"_q, c.surface.name())
 		.replace(u"$text"_q, c.text.name())
 		.replace(u"$muted"_q, c.muted.name())

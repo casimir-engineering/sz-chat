@@ -38,6 +38,12 @@ pub(super) struct Dial {
     ringing: BTreeMap<u64, ([u8; 32], Call)>,
 }
 impl Dial {
+    pub(super) fn id(&self) -> [u8; 16] {
+        self.id
+    }
+    pub(super) fn conversation(&self) -> &str {
+        &self.conversation
+    }
     fn searching(&self) -> bool {
         #[cfg(feature = "online")]
         if !self.wake_sent.is_empty() {

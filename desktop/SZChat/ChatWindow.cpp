@@ -85,7 +85,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	installCalls(layout, split);
 	sidebar = new QStackedWidget();
 	const auto side = panel(u"side"_q);
-	sidebar->setMinimumWidth(st::sideMin);
+	sidebar->setMinimumWidth(st::sideLeast);
 	sidebar->setMaximumWidth(st::sideMax);
 	sidebar->addWidget(side);
 	split->addWidget(sidebar);
@@ -96,6 +96,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	split->setSizes({ st::sideWidth, st::windowWidth - st::sideWidth });
 	buildSidebar(side);
 	buildBody(body);
+	buildMenu(root);
 	buildAssistantPage();
 	buildAddPage();
 	buildContacts();
@@ -203,9 +204,9 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	left->setSpacing(0);
 	const auto top = new QHBoxLayout();
 	top->setContentsMargins(st::gap, st::inset, st::gap, st::gap);
-	const auto menu = iconButton(u"menu"_q, tr("My profile"), u"menu"_q);
-	top->addWidget(menu);
-	connect(menu, &QPushButton::clicked, this, [this] { profile(); });
+	menuButton = iconButton(u"menu"_q, tr("Menu"), u"menu"_q);
+	top->addWidget(menuButton);
+	connect(menuButton, &QPushButton::clicked, this, [this] { openMenu(); });
 	search = new QLineEdit();
 	search->setObjectName(u"search"_q);
 	search->setPlaceholderText(tr("Search chats"));
@@ -227,9 +228,6 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	addCount->setFixedHeight(st::inset);
 	addCount->hide();
 	top->addWidget(addButton);
-	createButton = iconButton(u"newGroup"_q, tr("New group"), u"new"_q);
-	connect(createButton, &QPushButton::clicked, this, &State::newGroup);
-	top->addWidget(createButton);
 	if (const auto scan = scanButton()) top->addWidget(scan);
 	left->addLayout(top);
 	appTabs = new QTabBar();
@@ -269,41 +267,10 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	connect(assistantButton, &QPushButton::clicked, this, &State::assistant);
 	folderRow->addWidget(assistantButton);
 	folderRow->addStretch();
+	folderRow->addWidget(feedbackButton());
 	left->addLayout(folderRow);
 	list = scroll(u"list"_q, &rows);
 	left->addWidget(list, 1);
-	const auto bar = panel(u"profileBar"_q);
-	bar->setFixedHeight(st::header);
-	const auto bottom = new QHBoxLayout(bar);
-	bottom->setContentsMargins(st::inset, st::gap, st::gap, st::gap);
-	const auto user = control(u"profile"_q, {}, [this] { profile(); });
-	user->setAccessibleName(tr("Profile and Friends ID"));
-	user->setMinimumWidth(st::avatar);
-	user->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-	user->setFixedHeight(st::avatar);
-	user->setFlat(true);
-	user->setContentsMargins(0, 0, 0, 0);
-	const auto profileRow = new QHBoxLayout(user);
-	profileRow->setContentsMargins(0, 0, 0, 0);
-	profileRow->setAlignment(Qt::AlignVCenter);
-	self = new Avatar({}, tr("Me"), st::smallAvatar);
-	profileRow->addWidget(self);
-	const auto info = new QVBoxLayout();
-	info->setSpacing(st::line);
-	selfName = new Elided(tr("My profile"), u"name"_q);
-	selfId = new Elided(tr("Friends ID"), u"meta"_q);
-	info->addWidget(selfName);
-	info->addWidget(selfId);
-	profileRow->addLayout(info, 1);
-	for (const auto child : user->findChildren<QWidget*>()) {
-		child->setAttribute(Qt::WA_TransparentForMouseEvents);
-	}
-	bottom->addWidget(user, 1);
-	themeButton = iconButton(u"theme"_q, tr("Appearance"), u"moon"_q);
-	connect(themeButton, &QPushButton::clicked, this, &State::chooseTheme);
-	bottom->addWidget(feedbackButton());
-	bottom->addWidget(themeButton);
-	left->addWidget(bar);
 }
 
 void ChatWindow::State::buildBody(QWidget *body) {
@@ -325,7 +292,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	chat->setSpacing(0);
 	const auto header = panel(u"chatHeader"_q);
 	const auto top = new QHBoxLayout(header);
-	top->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
+	top->setContentsMargins(st::inset, 0, st::inset, 0);
 	header->setFixedHeight(st::header);
 	avatar = new Avatar({}, {}, st::smallAvatar);
 	top->addWidget(avatar);
@@ -383,7 +350,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	translation.timer.setSingleShot(true);
 	connect(&translation.timer, &QTimer::timeout, this, &State::reportVisible);
 	messages->setContentsMargins(st::margin, st::inset, st::margin, st::inset);
-	messages->setSpacing(st::unit);
+	messages->setSpacing(st::bubbleGap);
 	backdrop->addWidget(history);
 	chat->addWidget(wall, 1);
 	buildDown();
@@ -391,11 +358,14 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	showProfile();
 }
 
+QStringList ChatWindow::State::appearances() const {
+	return { tr("System"), tr("Light"), tr("Dark"), tr("Sunset · %1").arg(TelegramUi::sunsetCity()) };
+}
+
 void ChatWindow::State::chooseTheme() {
 	const auto menu = new QMenu(w);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
-	const auto choices = QStringList{ tr("System"), tr("Light"), tr("Dark"),
-		tr("Sunset · %1").arg(TelegramUi::sunsetCity()) };
+	const auto choices = appearances();
 	const auto selected = QSettings().value(u"appearance"_q, 0).toInt();
 	for (auto i = 0; i < choices.size(); ++i) {
 		const auto action = menu->addAction(choices[i], this, [=, this] {
@@ -405,7 +375,7 @@ void ChatWindow::State::chooseTheme() {
 		action->setCheckable(true);
 		action->setChecked(i == selected);
 	}
-	menu->popup(themeButton->mapToGlobal(QPoint(0, -menu->sizeHint().height())));
+	menu->popup(menuButton->mapToGlobal(QPoint(0, menuButton->height())));
 }
 
 void ChatWindow::State::theme() {
@@ -416,7 +386,8 @@ void ChatWindow::State::theme() {
 		: mode == 2 || (mode == 0
 		&& qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark);
 	palette = colors(dark);
-	setIcon(themeButton, dark ? u"sun"_q : u"moon"_q, palette);
+	nightLine->setChecked(dark);
+	mainMenu->update();
 	applyTheme(w, palette);
 	welcomePage->setTheme(palette);
 	wall->setTheme(palette);
@@ -512,6 +483,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	plugin.refresh.stop();
 	plugin.appsRequest.clear();
 	plugin.connectionsRequest.clear();
+	plugin.answering.clear();
 	plugin.poll.stop();
 	plugin.apps = {};
 	plugin.rows = {};
@@ -564,6 +536,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	changesGroups = capabilities.contains(u"groups.change"_q);
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	sharedMute = capabilities.contains(u"groups.mute"_q);
+	deletes = capabilities.contains(u"chats.delete"_q);
 	translation.single = translation.supported && capabilities.contains(u"translate.v2"_q);
 	translationSettingsButton->setVisible(translation.supported);
 	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
@@ -660,7 +633,9 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		}
 		data[u"rows"_q] = people;
 		plugin.more = flag(data, "more_linked");
+		const auto asked = inbox.value(u"needs_you"_q) != data.value(u"needs_you"_q);
 		inbox = data;
+		if (asked) refreshComposer();
 		// The person left the channel, here or on another device.
 		if (described && !listed(info.ref)) closeInfo();
 		if (shown && !listed(id)) closeConversation();

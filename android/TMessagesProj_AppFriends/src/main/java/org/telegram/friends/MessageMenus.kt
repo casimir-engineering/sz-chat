@@ -78,7 +78,8 @@ internal fun ActionMenu(
         for (choice in extra) MenuEntry(choice.title, choice.icon, enabled = choice.run != null) { close(); choice.run?.invoke() }
         if (select != null) MenuEntry("Select", R.drawable.msg_select) { close(); select() }
         if (info != null) MenuEntry("Info", R.drawable.msg_info) { close(); info() }
-        for (entry in supportedActions(item).sortedBy { it.string("action") == "recall_message" }) {
+        for (entry in supportedActions(item).filterNot { it.string("action") in setOf("open", "open_file") && extra.any { own -> own.title == "Open" } }
+            .sortedBy { it.string("action") == "recall_message" }) {
             val method = entry.string("action")
             val icon = when (method) {
                 "retry_item" -> R.drawable.msg_retry

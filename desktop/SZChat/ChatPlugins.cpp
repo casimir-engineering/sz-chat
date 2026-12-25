@@ -170,6 +170,53 @@ void ChatWindow::State::openConnectedApp() {
 	chooseFolder(u"app:"_q+found);
 }
 
+QJsonObject ChatWindow::State::needOf(const QString &app) const {
+	for (const auto value : inbox[u"needs_you"_q].toArray()) {
+		if (value[u"app_id"].toString()==app) return value.toObject();
+	}
+	return {};
+}
+
+// A linked app needs the person, for example to sign in again. It stands above everything else until they did.
+void ChatWindow::State::renderNeeds() {
+	const auto here=sourceApp();
+	for (const auto value : inbox[u"needs_you"_q].toArray()) {
+		const auto need=value.toObject();
+		const auto app=str(need,"app_id");
+		if (app.isEmpty() || (!here.isEmpty() && here!=app)) continue;
+		const auto card=panel(u"need-"_q+app);
+		card->setProperty("need",true);
+		const auto box=new QVBoxLayout(card);
+		box->setContentsMargins(st::margin,st::inset,st::margin,st::inset);
+		box->setSpacing(st::gap);
+		box->addWidget(ChatHide::personal(label(str(need,"title"),u"name"_q,true)));
+		box->addWidget(ChatHide::personal(label(str(need,"text"),u"meta"_q,true)));
+		const auto more=control(u"answerNeed"_q,str(need,"chat").isEmpty() ? tr("Ask my phone again") : tr("Open"),
+			[=,this] { answerNeed(app); },true);
+		more->setEnabled(plugin.answering!=app);
+		box->addWidget(more,0,Qt::AlignLeft);
+		rows->addWidget(card);
+	}
+}
+
+void ChatWindow::State::answerNeed(const QString &app) {
+	const auto need=needOf(app);
+	if (need.isEmpty() || !online || plugin.answering==app) return;
+	const auto chat=str(need,"chat");
+	plugin.answering=app;
+	const auto req=host->send(u"needs_you_tap"_q,{{"app_id",app},{"id",need["id"]}});
+	callbacks.insert(req,[=,this](bool ok,QJsonObject error) {
+		plugin.answering.clear();
+		refreshList();
+		if (!chat.isEmpty()) return;
+		if (ok) notify(tr("Now look at your phone."));
+		else if (str(error,"code")!=u"stale") notify(tr("Couldn’t ask your phone. Try again."));
+	});
+	const auto live=chat.isEmpty() ? QJsonObject() : row(chat);
+	if (!live.isEmpty()) open(chat,false,live);
+	else refreshList();
+}
+
 void ChatWindow::State::renderConnections() {
 	for (const auto value : plugin.connections) {
 		const auto row=value.toObject();

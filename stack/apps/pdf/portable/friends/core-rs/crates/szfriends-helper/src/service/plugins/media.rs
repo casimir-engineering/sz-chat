@@ -19,6 +19,9 @@ const PREVIEW: u64 = 256 * 1024;
 /// An answer that did not come in this long is asked for again when wanted.
 const PATIENCE: i64 = 24 * 3600 * 1000;
 
+/// The state of one the person deleted here to make room: it comes back when they ask for it, not by being seen.
+pub(super) const CLEARED: &str = "cleared";
+
 /// Something the screen misses.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::service) struct Want {
@@ -168,6 +171,7 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
     }
     // Its original comes at once: no need for a preview besides.
     let sticker = media["sticker"] == true && !reply && look != Look::Row && facts.file_size <= STICKER;
+    let cleared = found.as_ref().is_some_and(|h| h.state == CLEARED);
     let coming = sticker && matches!(facts.transfer_state, Some(Shown::WaitingForYou | Shown::Receiving | Shown::Received));
     if facts.thumbnail_path.is_none() {
         let preview = match media["preview"].as_str() {
@@ -196,13 +200,13 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         }
     }
     let small = matches!(media["kind"].as_str(), Some("photo" | "voice")) && facts.file_size <= BY_ITSELF;
-    if !reply && (sticker || small && look == Look::New) && facts.transfer_state == Some(Shown::WaitingForYou) {
+    if !reply && (sticker || small && look == Look::New && !cleared) && facts.transfer_state == Some(Shown::WaitingForYou) {
         want(state, &app.facts.id, id, "original", thread, event, &found);
     }
 }
 
 /// A picture's width and height as it is seen, from its first bytes.
-pub(super) fn sides(path: &str) -> Option<(u32, u32)> {
+pub(in crate::service) fn sides(path: &str) -> Option<(u32, u32)> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path).ok()?.take(256 * 1024).read_to_end(&mut bytes).ok()?;

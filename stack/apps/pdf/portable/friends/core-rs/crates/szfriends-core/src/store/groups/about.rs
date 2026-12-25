@@ -384,6 +384,10 @@ impl Store {
         if may(c, &gid)? {
             group["may_change"] = json!(true);
         }
+        // An invitation still waits for its answer.
+        if group["state"] != "invited" && own::chat_deleted(c, &gid)? {
+            group["chat_deleted"] = json!(true);
+        }
         Ok(())
     }
 }

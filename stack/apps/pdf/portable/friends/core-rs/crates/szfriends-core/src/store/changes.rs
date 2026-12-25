@@ -197,6 +197,7 @@ pub(crate) fn settle(conn: &Connection, conversation: &str, item: &str) -> Resul
     let mut files = Vec::new();
     if state.gone {
         set("")?;
+        super::captions::forget(conn, item)?;
         if let Some(transfer) = &transfer {
             files = forget_file(conn, transfer)?;
             conn.execute(
@@ -205,13 +206,16 @@ pub(crate) fn settle(conn: &Connection, conversation: &str, item: &str) -> Resul
             )?;
         }
         withdraw(conn, item, conversation, OutboxKind::Message)?;
-    } else if let Some(words) = state.words.filter(|_| kind == 0) {
-        set(&words)?;
+    } else if let Some(words) = state.words {
+        match kind {
+            0 => drop(set(&words)?),
+            _ => super::captions::edit(conn, item, &words)?,
+        }
     }
     Ok(files)
 }
 
-fn forget_file(conn: &Connection, transfer: &str) -> Result<Vec<PathBuf>> {
+pub(super) fn forget_file(conn: &Connection, transfer: &str) -> Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = Vec::new();
     let paths = "SELECT staged_path,partial_path,received_path FROM transfers WHERE transfer_id=?1";
     let paths: Option<[Option<String>; 3]> =

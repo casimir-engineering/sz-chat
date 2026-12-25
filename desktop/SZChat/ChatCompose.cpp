@@ -245,7 +245,10 @@ void ChatWindow::State::refreshComposer() {
 		attachmentNames->setText(names.join(u" · "_q));
 	}
 	attachmentBar->setEnabled(!draft.sending);
-	const auto prompt = str(entry, "placeholder");
+	auto prompt = str(entry, "placeholder");
+	// Nothing goes out before that. What is written meanwhile waits.
+	const auto from = grouped ? QJsonObject() : obj(contact(id), "app");
+	if (const auto need = needOf(str(from, "id")); !from.isEmpty() && !need.isEmpty()) prompt = str(need, "title");
 	composer->setPlaceholderText(prompt.isEmpty() ? tr("Write a message…") : prompt);
 	composer->setEnabled(allowed && !draft.sending);
 	attach->setVisible((can("file") || can("photo")) && !editing);

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use serde_json::{json, Map, Value};
 
-use super::facts::{IdentityState, ItemFacts, PersonFacts, ProfileFacts, Relation, UpdateNeed};
+use super::facts::{IdentityState, ItemFacts, ItemKind, PersonFacts, ProfileFacts, Relation, UpdateNeed};
 use super::mention_view::MentionDirectory;
 use super::text::{non_empty_trimmed, trim};
 use super::SnapshotBuilder;
@@ -26,7 +26,7 @@ impl SnapshotBuilder {
         })
     }
 
-    fn waiting_subtitle(&self, person: &PersonFacts) -> (String, &'static str) {
+    fn waiting_subtitle(&self, person: &PersonFacts, item: Option<&ItemFacts>, directory: &MentionDirectory) -> (String, &'static str) {
         let s = &self.strings;
         if person.relation == Relation::IncomingRequest {
             if let Some(id) = person.unconfirmed_answer_id.as_deref().filter(|id| !id.is_empty()) {
@@ -37,6 +37,11 @@ impl SnapshotBuilder {
         if person.key_change_pending {
             let first = self.first_name_for_person(person);
             return (s.text_with("list.subtitle.key_change", &[("first", &first)]), "key_change");
+        }
+        let newest = item.filter(|item| !item.outgoing && item.kind == ItemKind::Transfer);
+        if let Some(words) = newest.and_then(|item| item.said.as_ref().or(person.last_message_words.as_ref())) {
+            let words = self.preview_text(&self.plain_text_of(words, Some(directory)));
+            return (s.text_with("preview.file", &[("file", &words)]), "offer");
         }
         // The waiting offer's own file, not the newest item: an older offer may still wait under newer ones.
         let one_file = person.waiting_offer_name.as_deref().filter(|n| person.offers_waiting == 1 && !n.is_empty());
@@ -71,7 +76,7 @@ impl SnapshotBuilder {
         let mut explains_route = false;
         let mut waiting_kind = "";
         let (subtitle, spoken) = if waits {
-            let (subtitle, kind) = self.waiting_subtitle(person);
+            let (subtitle, kind) = self.waiting_subtitle(person, item, directory);
             waiting_kind = kind;
             let spoken = s.spoken_fragment(&subtitle);
             (subtitle, spoken)
@@ -142,9 +147,17 @@ impl SnapshotBuilder {
         if person.last_interaction_at > 0.0 {
             row["timestamp_ms"] = json!((person.last_interaction_at * 1000.0) as i64);
         }
+        // A request that is still open is no chat yet, and stays.
+        let known = !matches!(person.relation, Relation::IncomingRequest | Relation::OutgoingRequest);
+        if person.chat_deleted && person.last_preview_item_id.is_none() && !waits && known {
+            row["chat_deleted"] = json!(true);
+        }
         if self.audience().has("chats.linked") {
             row["muted"] = json!(person.muted);
             row["unread_count"] = json!(person.unread_count);
+        }
+        if let Some(state) = item.and_then(super::newest::newest_state) {
+            row["newest_state"] = json!(state);
         }
         if self.audience().has("nearby.requests") {
             match person.relation {
@@ -214,7 +227,9 @@ impl SnapshotBuilder {
             if person.left_list || !self.matches_query(person.name.as_deref(), person.friends_id.as_deref(), query) {
                 continue;
             }
-            let item = person.last_message_item_id.as_ref().and_then(|id| preview_items.get(id));
+            let of = |id: &Option<String>| id.as_ref().and_then(|id| preview_items.get(id));
+            let call = of(&person.last_call_item_id).filter(|item| self.call_text(item).is_some());
+            let item = call.or_else(|| of(&person.last_message_item_id));
             let mut row = self.row(person, item, &directory, now);
             if let (Some(mentionable), Value::Object(map)) = (self.mentionable(person), &mut row) {
                 map.insert("mentionable".into(), json!(mentionable)); // the @ picker's people

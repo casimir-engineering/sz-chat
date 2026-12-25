@@ -36,6 +36,8 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
         private set
     override var revision by mutableIntStateOf(0)
     @Volatile private var subscription: String? = null
+    var depth: ChatDepth? = null
+    private var shown = 0
 
     private fun current() = account.isNotBlank() && FriendsHost.ready.value && SZFriends.role() == "standalone" &&
         FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id") == account &&
@@ -118,12 +120,16 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
     override suspend fun earlier() {
         val sub = subscription ?: return
         check(id != null && current() && data?.optBoolean("has_earlier") == true)
-        FriendsHost.call("load_earlier", JSONObject().put("subscription", sub))
+        val load: suspend () -> Unit = { FriendsHost.call("load_earlier", JSONObject().put("subscription", sub)) }
+        depth?.page(load) ?: load()
     }
 
-    suspend fun observe(version: Int) {
+    suspend fun observe(version: Int) = coroutineScope {
         var owned: String? = null
         failure = false
+        if (shown != version) { shown = version; depth?.reset() }
+        depth?.begin()
+        var last: JSONObject? = null
         try {
             check(current())
             val fields = JSONObject().put("view", if (id == null) "groups" else "group_conversation")
@@ -139,11 +145,15 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
                 subscription = sub
                 fun update(frame: JSONObject) {
                     val next = frame.optJSONObject("data") ?: return
-                    if (version == revision && subscription == sub && current() && (id == null || next.string("group_id") == id)) data = next
+                    if (version == revision && subscription == sub && current() && (id == null || next.string("group_id") == id)) {
+                        last = next
+                        if (depth?.accept(next.optJSONArray("messages"), next.optBoolean("has_earlier")) != false) data = next
+                    }
                 }
                 routed.snapshot?.let(::update)
                 FriendsHost.watch(sub, ::update)
             }
+            depth?.again({ FriendsHost.call("load_earlier", JSONObject().put("subscription", owned)) }) { last?.let { data = it } }
             awaitCancellation()
         } catch (e: CancellationException) {
             throw e
@@ -168,7 +178,8 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
 internal fun groups(ready: Boolean, account: String, id: String? = null, highlight: String? = null): GroupFeed? {
     if (!ready || account.isBlank() || SZFriends.role() != "standalone" ||
         "groups" !in FriendsHost.helperCapabilities() || (id != null && !validGroupId(id))) return null
-    val feed = remember(account, id, highlight) { GroupFeed(account, id, highlight) }
+    val depth = if (id == null) null else rememberChatDepth(id)
+    val feed = remember(account, id, highlight) { GroupFeed(account, id, highlight).also { it.depth = depth } }
     val owner = LocalLifecycleOwner.current
     val version = feed.revision
     LaunchedEffect(feed, owner, version) {

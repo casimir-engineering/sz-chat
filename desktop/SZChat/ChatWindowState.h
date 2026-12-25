@@ -116,6 +116,7 @@ private:
 	};
 	using Handler = std::function<void(bool, QJsonObject)>;
 	void buildSidebar(QWidget *side);
+	void buildMenu(QWidget *over);
 	void buildMessageSearch();
 	void findMessages(bool global = false);
 	void showThread(const QString &key, bool groupMode, const QJsonObject &summary);
@@ -135,15 +136,19 @@ private:
 	void buildBody(QWidget *body);
 	void theme();
 	void chooseTheme();
+	[[nodiscard]] QStringList appearances() const;
 	void refreshList();
 	void buildAddPage();
 	void buildContacts();
 	void contacts();
 	void shareMuted();
+	[[nodiscard]] bool deletable(const QString &ref) const;
+	bool deletes = false; // A deleted chat leaves the list, also a group’s.
 	bool sharedMute = false; // A muted group is muted on all of the person’s devices.
 	void loadContacts();
 	void loadPeople(const QString &app, int offset, QList<ChatUi::Contact> found);
 	void renderContacts();
+	bool renderRequests(const QString &query, bool own);
 	QPixmap contactFace(const QString &ref);
 	void askFaces();
 	void forgetContacts();
@@ -154,6 +159,7 @@ private:
 		QLabel *note = nullptr;
 		QListWidget *list = nullptr;
 		QHBoxLayout *strip = nullptr;
+		QVBoxLayout *requests = nullptr;
 		QString tab; // The linked app, or empty for one’s own friends.
 		QHash<QString, QList<ChatUi::Contact>> people; // A linked app that has not answered yet is missing.
 		QSet<QString> failed;
@@ -332,6 +338,9 @@ private:
 	void showLink(const QString &address);
 	void connectApp(const QJsonObject &code);
 	void refreshConnections();
+	[[nodiscard]] QJsonObject needOf(const QString &app) const;
+	void renderNeeds();
+	void answerNeed(const QString &app);
 	void renderConnections();
 	void openConnectedApp();
 	struct {
@@ -351,6 +360,7 @@ private:
 			bool ready = false;
 		} awaited;
 		QString appsRequest, connectionsRequest;
+		QString answering; // The app whose request is being answered.
 		QTimer refresh, poll;
 	} plugin;
 	void newGroup();
@@ -420,6 +430,7 @@ private:
 	void openChat(const QString &ref);
 	void groupInfo(QVBoxLayout *box, const QString &ref);
 	void addMute(QHBoxLayout *choices);
+	void addDelete(QHBoxLayout *choices);
 	void addTranslate(QVBoxLayout *box, const QString &ref);
 	void friendInfo(QVBoxLayout *box, const QString &ref);
 	void friendFacts(QVBoxLayout *doubts, QVBoxLayout *box, const QString &ref, const QJsonObject &data);
@@ -568,8 +579,12 @@ private:
 	ChatUi::Avatar *self = nullptr;
 	ChatUi::Elided *selfName = nullptr;
 	ChatUi::Elided *selfId = nullptr;
-	QPushButton *themeButton = nullptr;
-	QPushButton *createButton = nullptr;
+	QWidget *mainMenu = nullptr;
+	QAbstractButton *menuSettings = nullptr;
+	QAbstractButton *nightLine = nullptr;
+	std::function<void()> openMenu, closeMenu;
+	QPushButton *menuButton = nullptr;
+	QAbstractButton *createButton = nullptr;
 	QPushButton *addButton = nullptr;
 	QLabel *addCount = nullptr;
 	QPushButton *folderButton = nullptr;

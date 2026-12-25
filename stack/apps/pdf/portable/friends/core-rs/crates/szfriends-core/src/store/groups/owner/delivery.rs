@@ -122,7 +122,7 @@ impl Store {
             let job=c.query_row("SELECT wire,gid,payload,created,last_key,position,through,skip FROM group_dispatch ORDER BY seq LIMIT 1",[],|r|
                 Ok(Job{wire:r.get(0)?,gid:r.get(1)?,payload:r.get(2)?,created:r.get(3)?,last_key:r.get(4)?,position:r.get(5)?,through:r.get(6)?,skip:r.get(7)?})
             ).optional()?;
-            if let Some(job)=job {job.step(c)}else{Ok(vec![])}
+            if let Some(job)=job {job.step(c)}else{forget_kept(c)?;Ok(vec![])}
         })
     }
 }

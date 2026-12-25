@@ -158,6 +158,18 @@ pub(super) fn again(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Resul
     let name = post_name(gid, sender, mid);
     told_by_me(c, &name, None)
 }
+/// More is known of it than was told.
+pub(super) fn post_again(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<()> {
+    tell(c, &post_name(gid, sender, mid), None)
+}
+/// What an app takes in groups ([`files`]).
+pub(super) fn tell_level(c: &Connection, device: &Key, level: u8, new: bool) -> Result<()> {
+    let name = format!("gd/l/{}", hex::encode(device));
+    match new {
+        true => tell(c, &name, Some(&json!(level))),
+        false => told_by_me(c, &name, Some(&json!(level))),
+    }
+}
 /// The same for a change.
 pub(super) fn changed_again(c: &Connection, gid: &str, value: &Value) -> Result<()> {
     told_by_me(c, &change_name(gid, value), Some(value))
@@ -281,6 +293,64 @@ pub(super) fn cleared(c: &Connection) -> Result<()> {
     }
     Ok(())
 }
+fn cleared_key(gid: &str) -> String {
+    format!("{CLEARED}.{gid}")
+}
+/// Until when the person deleted this group's messages, and the newest of those.
+fn cleared_here(c: &Connection, gid: &str) -> Result<Option<(f64, Vec<String>)>> {
+    let value: Option<String> =
+        c.query_row("SELECT value FROM meta WHERE key=?1", [cleared_key(gid)], |r| r.get(0)).optional()?;
+    Ok(value.and_then(|value| cleared_value(&serde_json::from_str(&value).ok()?)))
+}
+fn cleared_value(value: &Value) -> Option<(f64, Vec<String>)> {
+    let posts = value["posts"].as_array()?.iter().take(NEWEST_CLEARED).filter_map(|p| p.as_str().map(str::to_owned));
+    Some((value["at"].as_f64()?, posts.collect()))
+}
+/// How many of the deleted messages are named: a copy of one that comes late, from its author, stays away.
+const NEWEST_CLEARED: usize = 100;
+pub(super) fn is_cleared(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<bool> {
+    Ok(cleared_here(c, gid)?.is_some_and(|(_, posts)| posts.contains(&post_key(sender, mid))))
+}
+/// The person deleted this group's messages and none came since.
+pub(super) fn chat_deleted(c: &Connection, gid: &str) -> Result<bool> {
+    let any = "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND body!='')";
+    Ok(cleared_here(c, gid)?.is_some() && !c.query_row(any, [gid], |r| r.get::<_, bool>(0))?)
+}
+/// The person deletes one group's messages here.
+pub(super) fn clear_one(c: &Connection, gid: &str) -> Result<()> {
+    // Not the time it is now: what only another device has yet was not in front of the person.
+    let sql = "SELECT coalesce(max(pos),0) FROM group_history WHERE gid=?1 AND body!=''";
+    let at: f64 = c.query_row(sql, [gid], |r| r.get(0))?;
+    let mut q = c.prepare("SELECT post FROM group_history WHERE gid=?1 AND body!='' ORDER BY pos DESC,seq DESC LIMIT ?2")?;
+    let posts = q.query_map(params![gid, NEWEST_CLEARED as i64], |r| r.get(0))?;
+    let posts = posts.collect::<rusqlite::Result<Vec<String>>>()?;
+    // A second deletion of an empty group takes nothing back from the first.
+    let value = match cleared_here(c, gid)?.filter(|_| posts.is_empty()) {
+        Some((at, posts)) => json!({ "at": at, "posts": posts }),
+        None => json!({ "at": at, "posts": posts }),
+    };
+    clear_group(c, gid, &value)?;
+    if installed(c) {
+        let untold = "DELETE FROM group_own WHERE state<>?2 AND (substr(name,1,length(?1)+6)='gd/h/'||?1||'/'
+            OR substr(name,1,length(?1)+6)='gd/r/'||?1||'/')";
+        c.execute(untold, params![gid, TOLD])?;
+        tell(c, &format!("gd/x/{gid}"), Some(&value))?;
+    }
+    Ok(())
+}
+/// What `value` names of a group goes, on whichever device it was deleted.
+fn clear_group(c: &Connection, gid: &str, value: &Value) -> Result<()> {
+    let Some((at, posts)) = cleared_value(value) else { return Ok(()) };
+    owner::keep(c, gid)?;
+    c.execute("UPDATE group_history SET body='' WHERE gid=?1 AND body!='' AND pos<=?2", params![gid, at])?;
+    for post in &posts {
+        c.execute("UPDATE group_history SET body='' WHERE gid=?1 AND post=?2 AND body!=''", params![gid, post])?;
+    }
+    forget_cleared(c)?;
+    let value = json!({ "at": at, "posts": posts }).to_string();
+    c.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", params![cleared_key(gid), value])?;
+    Ok(())
+}
 /// Others' messages of a group that match `which` (`?2` and `?3` are `a` and `b`), as [`post_key`].
 fn posts(c: &Connection, gid: &str, which: &str, a: i64, b: i64) -> Result<Vec<String>> {
     let sql = format!(
@@ -342,7 +412,7 @@ pub(super) fn single(c: &Connection, root: &Key) -> Result<bool> {
     )?
     .query_row([root.as_slice()], |r| r.get(0))?)
 }
-fn devices_of(c: &Connection, root: &Key) -> Result<Vec<Key>> {
+pub(super) fn devices_of(c: &Connection, root: &Key) -> Result<Vec<Key>> {
     let mut q = c.prepare("SELECT device_pk FROM chain_devices WHERE root_pk=?1 AND state=1 ORDER BY device_pk")?;
     let all = q.query_map([root], |r| r.get(0))?.collect::<rusqlite::Result<Vec<Key>>>()?;
     let known = "SELECT EXISTS(SELECT 1 FROM chain_devices WHERE root_pk=?1)";
@@ -477,6 +547,16 @@ fn digest(devices: &[Key]) -> [u8; 8] {
     hash.finalize()[..8].try_into().expect("8 of 32")
 }
 
+/// The person has just the devices the sender said.
+pub(super) fn has_devices(c: &Connection, root: &Key, said: [u8; 8]) -> Result<bool> {
+    Ok(digest(&devices_of(c, root)?) == said)
+}
+/// What a friend was told: the devices, and what they take besides.
+fn told_value_of(c: &Connection, mine: &[u8; 8]) -> String {
+    let level = own(c).and_then(|me| files::level(c, &me)).unwrap_or(0);
+    format!("{}{level:02x}", hex::encode(mine))
+}
+
 impl Store {
     /// Once per start: this device says that it takes groups with several devices.
     pub fn start_group_devices(&mut self, identity: &Identity) -> Result<()> {
@@ -484,7 +564,8 @@ impl Store {
         self.write(|c| {
             install(c)?;
             note(c, &me)
-        })
+        })?;
+        self.start_group_files(&me)
     }
     /// What this person tells friends: their devices, once all of them take it.
     pub fn group_devices(&self) -> Option<[u8; 8]> {
@@ -495,7 +576,7 @@ impl Store {
     /// Whether that friend was told `mine`, what [`Store::group_devices`] says now, in a session.
     pub fn group_devices_told(&self, conversation: &str, mine: &[u8; 8]) -> bool {
         let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1 AND value=?2)";
-        self.conn.query_row(sql, [told_friend(conversation), hex::encode(mine)], |r| r.get(0)).unwrap_or(false)
+        self.conn.query_row(sql, [told_friend(conversation), told_value_of(&self.conn, mine)], |r| r.get(0)).unwrap_or(false)
     }
     pub fn note_group_devices_told(&mut self, conversation: &str, mine: &[u8; 8]) -> Result<()> {
         if self.group_devices_told(conversation, mine) {
@@ -503,7 +584,7 @@ impl Store {
         }
         self.write(|c| {
             let sql = "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)";
-            c.execute(sql, [told_friend(conversation), hex::encode(mine)])?;
+            c.execute(sql, [told_friend(conversation), told_value_of(c, mine)])?;
             Ok(())
         })
     }
@@ -1308,6 +1389,7 @@ fn post_value(c: &Connection, gid: &str, post: &str) -> Result<Option<Value>> {
             value["device"] = json!(device.map(hex::encode));
             value["proof"] = json!(proof);
             value["named"] = json!(named.map(hex::encode));
+            files::tell(c, gid, &sender, &mid, &mut value)?;
         }
     }
     Ok(Some(value))
@@ -1342,6 +1424,10 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
             }
             true
         }
+        ["gd", "l", device] => {
+            files::level_from_sibling(c, &json!(device), &value)?;
+            true
+        }
         ["gd", "v", device] => take_vouch(c, &json!(device), &value)?,
         ["gd", "t", gid] if valid_id(gid) => here(gid)? || take_thread(c, gid, &value)?,
         ["gd", "k", ..] => {
@@ -1358,6 +1444,16 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
         ["gd", "x"] => {
             let at = value["at"].as_f64().unwrap_or(0.0).min(unix_now() + 300.0);
             clear_through(c, at)?;
+            true
+        }
+        ["gd", "x", gid] if valid_id(gid) => {
+            if !here(gid)? {
+                return Ok(false);
+            }
+            let newer = |(at, _)| value["at"].as_f64().is_some_and(|told| told > at);
+            if cleared_here(c, gid)?.is_none_or(newer) {
+                clear_group(c, gid, &value)?;
+            }
             true
         }
         // What this device has already, or newer, it tells itself.
@@ -1387,7 +1483,9 @@ pub(crate) fn from_sibling(c: &Connection, name: &str, value: &[u8]) -> Result<b
         }
         ["gd", "m", gid, _] => take_member(c, gid, &value)?,
         ["gd", "h", gid, _] => {
-            if !take_post(c, gid, &value)? {
+            let new = take_post(c, gid, &value)?;
+            files::from_sibling(c, gid, &value)?;
+            if !new {
                 return Ok(true);
             }
             true
@@ -1561,7 +1659,9 @@ fn take_post(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
     }
     let cleared: Option<String> =
         c.query_row("SELECT value FROM meta WHERE key=?1", [CLEARED], |r| r.get(0)).optional()?;
-    let body = match cleared.and_then(|at| at.parse::<f64>().ok()) {
+    let cleared = cleared.and_then(|at| at.parse::<f64>().ok());
+    let cleared = cleared.into_iter().chain(cleared_here(c, gid)?.map(|(at, _)| at)).reduce(f64::max);
+    let body = match cleared {
         Some(at) if pos <= at => "",
         _ if gone => changes::GONE,
         _ => text,
@@ -1590,22 +1690,31 @@ fn take_post(c: &Connection, gid: &str, value: &Value) -> Result<bool> {
 /// The person deleted their history on another device at that time.
 fn clear_through(c: &Connection, at: f64) -> Result<()> {
     c.execute("UPDATE group_history SET body='' WHERE body!='' AND pos<=?1", [at])?;
+    forget_cleared(c)?;
+    c.execute(
+        "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT DO UPDATE SET value=excluded.value
+         WHERE CAST(excluded.value AS REAL)>CAST(value AS REAL)",
+        params![CLEARED, at.to_string()],
+    )?;
+    Ok(())
+}
+/// The words of deleted messages, and what was said about them, leave the log of this person's devices too.
+fn forget_cleared(c: &Connection) -> Result<()> {
     let gone = "SELECT EXISTS(SELECT 1 FROM group_history WHERE gid=?1 AND post=?2 AND body='')";
     for (gid, value) in changes::all(c)? {
         let post = post_key(&owner::bytes::<32>(&value["v"][1])?, value["v"][2].as_str().unwrap_or(""));
         if c.query_row(gone, params![gid, post], |r| r.get(0))? {
-            forget_events(c, "subject=?2", &change_name(&gid, &value))?;
+            let name = change_name(&gid, &value);
+            forget_events(c, "subject=?2", &name)?;
+            if installed(c) {
+                c.execute("DELETE FROM group_own WHERE name=?1 AND state<>?2", params![name, TOLD])?;
+            }
         }
     }
     changes::clear_gone(c)?;
     let sql = "UPDATE sync_events SET body=NULL WHERE kind=?1 AND body IS NOT NULL AND substr(subject,1,5)='gd/h/'
         AND EXISTS(SELECT 1 FROM group_history h WHERE h.gid=substr(subject,6,32) AND h.post=substr(subject,39) AND h.body='')";
     c.execute(sql, [Kind::Setting as i64])?;
-    c.execute(
-        "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT DO UPDATE SET value=excluded.value
-         WHERE CAST(excluded.value AS REAL)>CAST(value AS REAL)",
-        params![CLEARED, at.to_string()],
-    )?;
     Ok(())
 }
 
@@ -1691,6 +1800,7 @@ pub(crate) fn forget_late(c: &Connection, device: &Key, covered: u64, late: &[(S
             }
             ["gd", "t", gid] if !other => drop(c.execute("DELETE FROM group_threads WHERE gid=?1", [gid])?),
             ["gd", "a", who] if !other => drop(c.execute("DELETE FROM group_able WHERE lower(hex(device))=?1", [who])?),
+            ["gd", "l", who] if !other => files::forget_level(c, who)?,
             ["gd", "m", gid, root] => {
                 let answers =
                     left.iter().filter_map(|(_, v)| serde_json::from_slice::<Value>(v).ok()?["answer"].as_i64());

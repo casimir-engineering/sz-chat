@@ -2,6 +2,7 @@
 //! No outbox, notifications, persistence, shared views or retry on a different route.
 mod conference;
 mod connect;
+pub(super) mod history;
 mod links;
 mod media;
 mod udp;
@@ -36,6 +37,7 @@ pub(super) struct Calls {
     room: Option<conference::Room>,
     pipes: std::collections::BTreeMap<u64, conference::continuity::Pipe>,
     dial: Option<connect::Dial>,
+    running: Option<history::Running>,
     /// The last call that ended because the other side's app is from before (`connect.rs`).
     outdated: Option<String>,
 }
@@ -442,6 +444,7 @@ impl State {
     pub(super) fn call_command(&mut self, client: u64, kind: &str, v: &Value) -> Answer {
         self.pump_pipes();
         let mut result = self.do_call_command(client, kind, v);
+        self.call_history();
         self.trim_pipes();
         if kind == "call_poll" && self.calls.listener == Some(client) {
             // Said on every idle answer: an app may stop asking only where a library tells it of the next call.
@@ -528,6 +531,7 @@ impl State {
                 }
             }
             "call_end" if supplied.is_some() => {
+                self.call_declined();
                 self.end_call();
                 return idle();
             }

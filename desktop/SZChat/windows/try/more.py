@@ -271,6 +271,10 @@ def _():
     click("translateMessages")
     time.sleep(1)
     shot("translation-on")
+    if "SZ Chat" in find("translateEngine").window_text() or screen.parts(control_type="ComboBox"):
+        find("translateEngine").select("OpenRouter")
+        time.sleep(1)
+        shot("translation-openrouter")
     click("translateKey")
     screen.typed("not-a-real-key")
     click("translateModel")
@@ -284,6 +288,7 @@ def _():
     click("translationSettings")
     time.sleep(1)
     shot("translation-saved")
+    say("translation is on after the key:", find("translateMessages").get_toggle_state() == 1)
     click("forgetTranslateKey")
     time.sleep(1)
     after = kept()

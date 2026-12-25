@@ -397,7 +397,10 @@ impl State {
                 // Never redirect call control or media to a different carrier.
                 #[cfg(feature="online")]
                 Event::Frame(frame) if frame.frame_type == FrameType::RadioRelay => self.radio_packet(id, &frame),
-                Event::Frame(frame) if frame.frame_type == FrameType::Call => self.call_frame(id, &frame),
+                Event::Frame(frame) if frame.frame_type == FrameType::Call => {
+                    self.call_frame(id, &frame);
+                    self.call_history();
+                }
                 // A lane's frames are its group's first session's (lanes.rs); a PART's HAVE goes back on its lane.
                 Event::Frame(frame) if frame.frame_type == szfriends_core::wire::FrameType::Part => {
                     let head = self.head_of(id);

@@ -211,10 +211,14 @@ fn of_person(
     for row in rows.map_err(internal)? {
         let (item, kind, place, words, name) = row.map_err(internal)?;
         // A file's own row has its name for a body: that is no link, whatever it is called.
+        // Words sent with it may hold one.
         let kinds = match kind {
-            1 => builder
-                .kind_of_file(&name)
-                .map_or(FILE, |voice| if voice { VOICE } else { MEDIA }),
+            1 => {
+                let file = builder.kind_of_file(&name);
+                let caption = szfriends_core::store::captions::of(c, &item).caption;
+                let link = caption.is_some_and(|words| builder.has_web_link(&words));
+                file.map_or(FILE, |voice| if voice { VOICE } else { MEDIA }) | if link { LINK } else { 0 }
+            }
             _ if builder.has_web_link(&words) => LINK,
             _ => continue,
         };
@@ -234,7 +238,7 @@ fn of_person(
     Ok(Some(timed(data, &facts)))
 }
 
-/// A group's messages as its own view has them. Groups carry words only.
+/// A group's messages as its own view has them.
 fn of_group(
     state: &State,
     builder: &SnapshotBuilder,
@@ -259,14 +263,24 @@ fn of_group(
             };
         };
         builder.finish_group(&mut data);
+        state.describe_group_files(builder, &mut data);
         let earlier = data["has_earlier"] == true;
         let rows = data["messages"]
             .as_array_mut()
             .map(std::mem::take)
             .unwrap_or_default();
         for mut row in rows.into_iter().rev() {
-            let text = row["text"].as_str().unwrap_or("");
-            if row["kind"] == "event" || !builder.has_web_link(text) {
+            // A file's text is its name or kind, which is no link; its caption is.
+            let (said, mut kinds) = match row["media"].as_str() {
+                Some("photo" | "video") => (&row["caption"], MEDIA),
+                Some("voice") => (&row["caption"], VOICE),
+                Some(_) => (&row["caption"], FILE),
+                None => (&row["text"], 0),
+            };
+            if builder.has_web_link(said.as_str().unwrap_or("")) {
+                kinds |= LINK;
+            }
+            if row["kind"] == "event" || kinds == 0 {
                 continue;
             }
             let seq = row["history_id"]
@@ -277,14 +291,13 @@ fn of_group(
                 .store
                 .group_message_position(gid, seq)
                 .map_err(internal)?;
-            if shelf.takes(LINK, (pos, seq)) {
+            if shelf.takes(kinds, (pos, seq)) {
                 row["timestamp_ms"] =
                     json!((row["sent_at"].as_f64().unwrap_or(0.0) * 1000.0).round() as i64);
                 found.insert(0, row);
             }
         }
-        // Nothing but links to look for here.
-        if shelf.more || !earlier {
+        if shelf.is_full() || !earlier {
             return Ok(Some(found));
         }
         offset += AT_ONCE;

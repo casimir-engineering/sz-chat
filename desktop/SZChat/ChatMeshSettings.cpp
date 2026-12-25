@@ -1,6 +1,8 @@
 #include "ChatWindowState.h"
 
+#include <QtCore/QSettings>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QComboBox>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QSpinBox>
 
@@ -9,6 +11,7 @@ using namespace ChatUi;
 void ChatWindow::State::applyMesh(const QJsonObject &settings) {
 	meshOptions = settings;
 	meshButton->setVisible(!settings.isEmpty());
+	menuSettings->setVisible(!settings.isEmpty());
 	mesh.setEnabled(!relayPausedForCall && flag(settings, "bitchat"));
 }
 
@@ -25,6 +28,13 @@ void ChatWindow::State::meshSettings() {
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::inset);
+	const auto looks = new QComboBox();
+	looks->setObjectName(u"appearance"_q);
+	looks->setAccessibleName(tr("Appearance"));
+	looks->addItems(appearances());
+	looks->setCurrentIndex(QSettings().value(u"appearance"_q, 0).toInt());
+	box->addWidget(label(tr("Appearance"), u"section"_q));
+	box->addWidget(looks);
 	box->addWidget(label(tr("Mesh relay"), u"section"_q));
 	box->addWidget(label(tr("Forward encrypted messages for nearby devices."), u"meta"_q, true));
 	const auto friends = settingCheck(box, u"friends"_q, tr("SZ Chat"), flag(initial, "friends"));
@@ -94,6 +104,10 @@ void ChatWindow::State::meshSettings() {
 	box->addLayout(actions);
 	connect(save, &QPushButton::clicked, popup, [=, this] {
 		if (!online || dialog != popup || meshOptions.isEmpty()) return;
+		if (looks->currentIndex() != QSettings().value(u"appearance"_q, 0).toInt()) {
+			QSettings().setValue(u"appearance"_q, looks->currentIndex());
+			theme();
+		}
 		auto changes = QJsonObject();
 		for (const auto check : { friends, bitChat, debug }) {
 			const auto key = check->objectName();

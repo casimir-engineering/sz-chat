@@ -18,6 +18,11 @@
         <package android:name="com.google.android.gms" />
         <!-- The phone's own recognizer, for the text of voice messages. -->
         <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <!-- Whether an app can open a file of an unusual kind. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="*/*" />
+        </intent>
         <!-- To name the program that a shared card would open, before it opens. -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -52,6 +57,7 @@
         </receiver>
         <receiver android:name=".MessageActionReceiver" android:exported="false" />
         <receiver android:name=".ConnectionCheckReceiver" android:exported="false" />
+        <receiver android:name=".MuteEndReceiver" android:exported="false" />
         <!-- Android's on-device MCP. The service and its list of functions are generated from PhoneAssistant.kt. -->
         <property android:name="android.app.appfunctions.app_metadata" android:resource="@xml/app_metadata" />
         <service android:name=".PhoneAssistantService" android:permission="android.permission.BIND_APP_FUNCTION_SERVICE"
@@ -68,6 +74,9 @@
             android:grantUriPermissions="true" android:exported="false">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
         </provider>
+        <!-- One file at a time, for the app that the person opens it with or shares it to. Read only. -->
+        <provider android:name=".ChatFileProvider" android:authorities="${applicationId}.files"
+            android:grantUriPermissions="true" android:exported="false" />
         <service android:name=".ProjectionService" android:exported="false" android:stopWithTask="true"
             android:foregroundServiceType="mediaProjection|microphone" />
         <service android:name=".CallService" android:exported="false"

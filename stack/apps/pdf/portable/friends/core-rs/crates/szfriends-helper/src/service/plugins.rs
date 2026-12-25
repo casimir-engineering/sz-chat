@@ -5,10 +5,12 @@ mod address;
 mod card;
 pub(super) mod chats;
 mod connect;
-mod media;
+pub(super) mod contacts;
+pub(super) mod media;
 mod more;
 mod person;
 pub(super) mod shelf;
+pub(super) mod storage;
 
 use super::{hex, intents::Answer, State};
 pub(super) use connect::{pass, put_away, resume, silent, Connects};
@@ -233,6 +235,12 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
+    if !exists(&tx, "SELECT 1 FROM sqlite_master WHERE name='szp_members' AND instr(sql,'start INTEGER')>0", [])? {
+        tx.execute_batch(contacts::START).map_err(internal)?;
+        let again = linked::carries(&["\"start\":true"]);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
         return tx.commit().map_err(internal);
     }
@@ -332,7 +340,7 @@ impl<'a> Item<'a> {
         Ok(Self {
             source,
             name,
-            thread: ident(v, "thread_id")?,
+            thread: ident(v, "thread_id").and_then(|id| if id == contacts::CONTACTS { Err(invalid()) } else { Ok(id) })?,
             event: ident(v, if sent { "event_id" } else { "reply_id" })?,
             kind,
             title,
@@ -983,6 +991,9 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value, strings: &Strin
     }
     if kind == "plugin_threads" {
         return threads(c, app, req);
+    }
+    if kind == "plugin_contacts" {
+        return contacts::list(state, app, req, strings);
     }
     let thread = ident(req, "thread_id")?;
     let head = Threads::new(c)?.head(app, thread)?.ok_or_else(conflict)?;

@@ -3,6 +3,7 @@
 //! Both modes use existing authenticated sessions and encrypted per-recipient mailboxes.
 pub mod about;
 pub mod changes;
+pub mod files;
 pub(crate) mod own;
 mod owner;
 mod views;
@@ -393,6 +394,7 @@ fn remember(
     token: Option<&str>,
     pos: f64,
 ) -> Result<()> {
+    let text = if own::is_cleared(c, gid, sender, mid)? { "" } else { text };
     let pos = match own::same_post(c, gid, sender, mid, text, None)? {
         Some(own::Seen::Same) => return Ok(()),
         Some(own::Seen::Other) => return Err(INVALID),
@@ -424,7 +426,20 @@ pub(super) fn clear_history(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// The same for one group: the person stays a member, and what is on its way to the others still goes.
+pub(super) fn clear_one(c: &Connection, gid: &str) -> Result<()> {
+    if !installed(c)? || !valid_id(gid) {
+        return Err(StoreError::NotFound);
+    }
+    own::clear_one(c, gid)
+}
+
 impl Store {
+    pub fn has_group(&self, gid: &str) -> bool {
+        let here = "SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1)";
+        installed(&self.conn).unwrap_or(false) && self.conn.query_row(here, [gid], |r| r.get(0)).unwrap_or(false)
+    }
+
     pub fn clear_group_history(&mut self) -> Result<()> {
         self.write(clear_history)
     }

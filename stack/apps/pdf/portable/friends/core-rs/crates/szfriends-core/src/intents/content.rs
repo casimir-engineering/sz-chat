@@ -155,8 +155,18 @@ pub(super) fn parse_reading(kind: &str, frame: &Value, state: &dyn IntentState) 
         }
         "search_messages" => search(frame, state)?,
         "delete_history" => {
+            // A group is named as in `react`; its bare ID here never means "everything".
+            if frame.get("group_id").is_some() {
+                return Err(IntentError::field("invalid_field", "group_id"));
+            }
             let conversation_id = match frame.get("conversation_id") {
                 None | Some(Value::Null) => None,
+                Some(Value::String(id)) if id.starts_with("group:") => {
+                    if !crate::store::groups::valid_id(&id["group:".len()..]) {
+                        return Err(IntentError::field("not_found", "conversation_id"));
+                    }
+                    Some(id.clone())
+                }
                 Some(_) => Some(person(frame, state)?.0),
             };
             Intent::DeleteHistory { conversation_id }

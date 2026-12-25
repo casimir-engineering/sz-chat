@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ChatStyle.h"
+
+#include <QtGui/QPainter>
 #include "ChatRoutes.h"
 #include <QtCore/QPropertyAnimation>
 #include <QtWidgets/QPlainTextEdit>
@@ -73,6 +75,7 @@ struct ChatRow {
 	QString icon = QStringLiteral("folder");
 	bool quiet = false; // All that is unread is in muted chats.
 	QString about; // What a click on the picture opens, in the words of a screen reader.
+	QString sign; // How far one’s own newest message got, see signOf().
 	std::function<void()> face; // Opens it. Without it the picture is part of the row.
 };
 
@@ -128,6 +131,7 @@ struct Bubble {
 	bool picked = false;
 	bool original = false; // Shows what was written although there is a translation.
 	bool keyless = false; // There is no key for OpenRouter.
+	bool joined = false; // Right after one of the same person.
 	bool translate = false; // This message can be translated by itself.
 	bool slow = false; // Our server takes a while for a long one.
 	bool quiet = false; // The person didn’t want to download this message’s language.
@@ -141,5 +145,9 @@ struct Bubble {
 // A line about the chat itself, in the middle.
 QLabel *notice(const QString &text, int limit);
 QWidget *bubble(const QJsonObject &item, const Bubble &options);
+// How far one’s own message got: “waiting” (still on this device), “sent” (it left here or arrived), “read” or “failed”.
+QString signOf(const QJsonObject &item);
+// Draws it at the right end of `area` and tells how wide it is.
+int drawSign(QPainter &p, const QString &sign, const QRect &area, QColor ink);
 
 }

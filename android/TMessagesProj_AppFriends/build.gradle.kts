@@ -52,7 +52,7 @@ val uiSources by tasks.registering(Sync::class) {
         include("java/org/telegram/ui/Components/BlobDrawable.java", "java/org/telegram/ui/Components/Stardust.java")
         include("res/drawable/send_plane_24.xml", "res/drawable-*/lock_round_shadow.9.png")
         include("assets/day.attheme", "assets/night.attheme", "res/raw/default_pattern.svg")
-        for (icon in listOf("msg_arrow_back", "msg_contacts", "msg_settings", "msg_edit", "msg_search", "msg_go_up", "msg_go_down",
+        for (icon in listOf("msg_view_file", "msg_shareout", "media_mute", "media_unmute", "msg_arrow_back", "msg_contacts", "msg_settings", "msg_edit", "msg_search", "msg_go_up", "msg_go_down",
                 "input_attach", "msg_send", "msg_addcontact", "ic_ab_other", "msg_reply_small", "input_reply", "msg_forward",
                 "msg_cancel", "msg_delete", "msg_retry", "msg_download", "input_mic", "input_done",
                 "ic_play", "ic_pause", "msg_pin", "msg_unpin", "msg_markread", "msg_markunread",
@@ -62,6 +62,8 @@ val uiSources by tasks.registering(Sync::class) {
                 "msg_call_speaker", "msg_call_earpiece", "msg_gallery", "msg_location", "msg_groups", "msg_groups_create",
                 "msg_addphoto", "msg_link", "msg_qrcode", "msg_notifications", "msg_newphone", "msg_filled_storageusage", "msg_info",
                 "msg_folders", "msg_addfolder", "msg_removefolder", "msg_bot", "msg_check_s", "chats_undo", "msg_copy", "msg_select", "msg_openin", "msg_saved", "msg_translate", "msg_permissions",
+                "input_smile", "input_keyboard", "smiles_tab_*", "msg_emoji_*", "media_crop", "media_draw", "pagedown", "list_check",
+                "list_halfcheck", "msg_halfcheck", "msg_mute*", "msg_shareout", "msg_photos", "msg_filehq", "msg_silent", "msg_pinnedlist",
                 // Only for the pictures of folders and groups.
                 "msg_jobtitle", "msg_work", "msg_smile_status", "msg_input_like", "msg_fave", "msg_input_gift", "msg_emoji_food", "menu_shop",
                 "menu_cashtag", "msg_payment_card", "msg_emoji_travel", "msg_payment_delivery", "msg_map", "msg_language", "msg_satellite",
@@ -90,7 +92,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 56
+        versionCode = 57
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")

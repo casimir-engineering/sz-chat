@@ -1,0 +1,279 @@
+package org.telegram.friends
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.fastAny
+import androidx.compose.ui.util.fastForEach
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.abs
+
+
+/** A photo or video over the whole screen. [small]: a small picture of it, for the first moment. */
+internal class ViewerPage(val file: File, val name: String, val small: MessagePicture? = null) {
+    val video = file.extension.lowercase() in videoForms
+}
+
+/** What is done to a photo while it is looked at. */
+private class PhotoState {
+    var bitmap by mutableStateOf<Bitmap?>(null)
+    var failed by mutableStateOf(false)
+    var rotation by mutableIntStateOf(0)
+    var scale by mutableFloatStateOf(1f)
+    var pan by mutableStateOf(Offset.Zero)
+    fun reset() { scale = 1f; pan = Offset.Zero }
+}
+
+/** [title]: for a person's picture, which is only shown. */
+@Composable
+internal fun PrivateImageViewer(file: File, title: String? = null, name: String = file.name, close: () -> Unit) =
+    MediaViewer(listOf(ViewerPage(file, name)), 0, title, close = close)
+
+/** Photos and videos, one after the other. [forward] and [elsewhere] are for the page with that number. */
+@Composable
+internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = null, forward: ((Int) -> Unit)? = null,
+                         elsewhere: ((Int) -> Unit)? = null, close: () -> Unit) {
+    val context = LocalContext.current
+    val pager = rememberPagerState(start) { pages.size }
+    val photos = remember { List(pages.size) { PhotoState() } }
+    val page = pages[pager.settledPage]
+    val photo = photos[pager.settledPage]
+    val player = rememberVideoPlayer(page.file.takeIf { page.video })
+    var chrome by remember { mutableStateOf(true) }
+    var reading by remember { mutableStateOf(false) }
+    var handing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(pager.settledPage) { reading = false; photos.forEachIndexed { at, state -> if (at != pager.settledPage) state.reset() } }
+    // A video that plays has the screen for itself after a moment.
+    LaunchedEffect(player?.playing, chrome) {
+        if (player?.playing == true && chrome) { kotlinx.coroutines.delay(3000); chrome = false }
+    }
+    LaunchedEffect(player?.broken, player?.playing) { if (player?.broken == true || player?.playing == false) chrome = true }
+    // From the first video on, it turns with the phone, also when the phone keeps its screen upright.
+    var turns by remember { mutableStateOf(false) }
+    LaunchedEffect(page) { if (page.video) turns = true }
+    if (turns) DisposableEffect(Unit) {
+        val activity = context.activity()
+        val before = activity?.requestedOrientation
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        onDispose { if (before != null) activity.requestedOrientation = before }
+    }
+
+    Dialog(onDismissRequest = { if (reading) reading = false else close() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        FullScreen(chrome || !page.video)
+        val pull = remember { Animatable(0f) }
+        var height by remember { mutableIntStateOf(1) }
+        val far = with(LocalDensity.current) { 110.dp.toPx() }
+        val fast = with(LocalDensity.current) { 900.dp.toPx() }
+        val gone = (pull.value / height).coerceIn(0f, 1f)
+        Box(Modifier.fillMaxSize().onSizeChanged { height = it.height.coerceAtLeast(1) }
+            .graphicsLayer { alpha = 1f }.background(Color.Black.copy(alpha = 1f - gone))
+            .draggable(rememberDraggableState { by -> scope.launch { pull.snapTo((pull.value + by).coerceAtLeast(0f)) } }, Orientation.Vertical,
+                enabled = photo.scale <= 1f && !reading, onDragStopped = { speed ->
+                    scope.launch {
+                        if (pull.value > far || pull.value > 0f && speed > fast) {
+                            pull.animateTo(height.toFloat(), tween(180))
+                            close()
+                        } else pull.animateTo(0f)
+                    }
+                })) {
+            HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { translationY = pull.value }, pageSpacing = 16.dp,
+                userScrollEnabled = photo.scale <= 1f && !reading, key = { it }) { at ->
+                val shown = pages[at]
+                Box(Modifier.fillMaxSize().pointerInput(at) {
+                    detectTapGestures(onTap = { chrome = !chrome }, onDoubleTap = if (shown.video) null else ({ place ->
+                        val state = photos[at]
+                        if (state.scale > 1f) state.reset() else {
+                            state.scale = 2.5f
+                            state.pan = state.inside(Offset(size.width / 2f - place.x, size.height / 2f - place.y) * 1.5f, size.width, size.height)
+                        }
+                    }))
+                }) {
+                    if (shown.video) VideoPicture(player.takeIf { at == pager.settledPage }, shown.small, elsewhere?.let { { it(at) } })
+                    else Photo(shown, photos[at])
+                }
+            }
+            if (chrome && !reading && pull.value == 0f) {
+                if (player != null && !player.broken) PlayButton(player, Modifier.align(Alignment.Center))
+                Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0xCC101820))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .keepClear().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = close, modifier = Modifier.size(48.dp).semantics { contentDescription = "Back" }) {
+                        Icon(painterResource(R.drawable.msg_arrow_back), "Back", tint = Color.White)
+                    }
+                    Text(title ?: page.name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                    if (photo.bitmap != null) TextButton(onClick = {
+                        photo.rotation = (photo.rotation + 90) % 360
+                        photo.reset()
+                    }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics { contentDescription = "Rotate image" }) { Text("Rotate", color = Color.White) }
+                }
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .then(if (player == null) Modifier else Modifier.background(Color(0x99101820)))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
+                    if (player != null && !player.broken) VideoBar(player)
+                    if ((page.video || photo.bitmap != null) && title == null) FlowRow(Modifier.fillMaxWidth().padding(8.dp),
+                        Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp)) {
+                        fun hand(failure: String, done: String? = null, run: suspend () -> Unit) {
+                            if (handing) return
+                            handing = true
+                            scope.launch {
+                                val said = try { run(); done }
+                                    catch (cancel: CancellationException) { throw cancel }
+                                    catch (_: Exception) { failure }
+                                    finally { handing = false }
+                                said?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                        ViewerButton("Save", !handing) { hand("Couldn’t save it. Try again.", "Saved to your photos") { saveFile(context, page.file, page.name) } }
+                        ViewerButton("Share", !handing) {
+                            player?.pause()
+                            hand("Couldn’t share it. Try again.") { shareFile(context, page.file, page.name) }
+                        }
+                        if (forward != null) ViewerButton("Forward") { forward(pager.settledPage) }
+                        if (!page.video) ViewerButton("Text & QR") { reading = true }
+                    }
+                }
+            }
+            photo.bitmap?.let { if (reading) ReadImage(it, photo.rotation) { reading = false } }
+        }
+    }
+}
+
+@Composable
+private fun ViewerButton(title: String, enabled: Boolean = true, run: () -> Unit) = Button(run, Modifier.heightIn(min = 48.dp), enabled,
+    shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(horizontal = 16.dp),
+    colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC152431), contentColor = Color.White)) { Text(title, fontSize = 16.sp) }
+
+private tailrec fun Context.activity(): Activity? = when (this) { is Activity -> this; is ContextWrapper -> baseContext.activity(); else -> null }
+
+/** The window up to the edges, without the phone's bars while [bars] is off. */
+@Composable
+private fun FullScreen(bars: Boolean) {
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window ?: return
+    LaunchedEffect(window) {
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+    LaunchedEffect(window, bars) {
+        WindowCompat.getInsetsController(window, view).run {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (bars) show(WindowInsetsCompat.Type.systemBars()) else hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+}
+
+/** [to], but never so far that the photo leaves the screen. */
+private fun PhotoState.inside(to: Offset, width: Int, height: Int): Offset {
+    val image = bitmap ?: return Offset.Zero
+    val wide = if (rotation % 180 == 0) image.width else image.height
+    val high = if (rotation % 180 == 0) image.height else image.width
+    val fit = minOf(width / wide.toFloat(), height / high.toFloat())
+    val limitX = maxOf(0f, (wide * fit * scale - width) / 2f)
+    val limitY = maxOf(0f, (high * fit * scale - height) / 2f)
+    return Offset(to.x.coerceIn(-limitX, limitX), to.y.coerceIn(-limitY, limitY))
+}
+
+@Composable
+private fun Photo(page: ViewerPage, state: PhotoState) {
+    val small = rememberPicture(page.small?.path.orEmpty())
+    LaunchedEffect(page) {
+        if (state.bitmap != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) { runCatching { decodePrivateImage(page.file) } }
+        state.bitmap = loaded.getOrNull()
+        state.failed = loaded.isFailure
+    }
+    // Only the photo that is seen stays in memory.
+    DisposableEffect(page) { onDispose { state.bitmap = null; state.failed = false } }
+    val image = state.bitmap
+    Box(Modifier.fillMaxSize().pointerInput(page) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            do {
+                val event = awaitPointerEvent()
+                val fingers = event.changes.count { it.pressed }
+                // With one finger on a photo at its own size, the movement is for the next photo or for closing.
+                if (state.bitmap == null || fingers < 2 && state.scale <= 1f || event.changes.fastAny(PointerInputChange::isConsumed)) continue
+                val zoom = event.calculateZoom()
+                val pan = event.calculatePan()
+                val next = (state.scale * zoom).coerceIn(1f, 6f)
+                val factor = next / state.scale
+                val center = event.calculateCentroid().let { if (it == Offset.Unspecified) Offset.Zero else it - Offset(size.width / 2f, size.height / 2f) }
+                state.scale = next
+                state.pan = state.inside((state.pan - center) * factor + center + pan, size.width, size.height)
+                if (fingers > 1 || abs(pan.x) + abs(pan.y) > 0) event.changes.fastForEach { if (it.positionChanged()) it.consume() }
+            } while (event.changes.fastAny { it.pressed })
+        }
+    }, contentAlignment = Alignment.Center) {
+        if (image != null) Image(image.asImageBitmap(), page.name, Modifier.fillMaxSize()
+            .layout { measurable, constraints ->
+                val child = measurable.measure(if (state.rotation % 180 != 0) Constraints.fixed(constraints.maxHeight, constraints.maxWidth) else constraints)
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    child.place((constraints.maxWidth - child.width) / 2, (constraints.maxHeight - child.height) / 2)
+                }
+            }.graphicsLayer {
+                rotationZ = state.rotation.toFloat()
+                scaleX = state.scale; scaleY = state.scale
+                translationX = state.pan.x; translationY = state.pan.y
+            })
+        else if (state.failed) Text("This photo can’t be shown.", Modifier.padding(24.dp), color = Color.White, textAlign = TextAlign.Center)
+        else if (small != null) Image(small, page.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        else CircularProgressIndicator(color = Color.White)
+    }
+}

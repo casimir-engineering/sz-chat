@@ -45,7 +45,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     addFriends: () -> Unit, accountRequests: () -> Unit,
     store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
     groups: GroupFeed?, plugins: PluginStore,
-    newGroup: () -> Unit, openGroup: (String, String?) -> Unit,
+    newGroup: () -> Unit, contacts: () -> Unit, openGroup: (String, String?) -> Unit,
     openConnection: (String) -> Unit = {}, info: (String) -> Unit = {}, over: String?, active: Boolean, open: (String, String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -92,6 +92,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     var selected by remember { mutableStateOf<String?>(null) }
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
+    LaunchedEffect(combined) { MuteTimes.notice(combined?.entries("rows").orEmpty()) }
     // The folders come a moment after the chats. Until then the list doesn't show chats that are about to leave it.
     val waiting = base == null && store.failure == null && store.account.isNotBlank() && search == null && !archive &&
         "chat.folders" in FriendsHost.helperCapabilities()
@@ -126,6 +127,29 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
         showFolders = false
         folders(refs)
     }
+    var muting by remember { mutableStateOf<String?>(null) }
+    fun mute(change: suspend () -> Unit) {
+        scope.launch {
+            try { change() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { Toast.makeText(context, "Couldn’t change this chat", Toast.LENGTH_SHORT).show() }
+        }
+    }
+    muting?.let { id ->
+        MuteChoices({ muting = null }) { until ->
+            muting = null
+            picked = emptySet()
+            mute { MuteTimes.mute(id, until) }
+        }
+    }
+    // The chat that a swipe just put into the archive, or took out of it.
+    var swiped by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(swiped) {
+        if (swiped != null) {
+            kotlinx.coroutines.delay(5000)
+            swiped = null
+        }
+    }
     val hidden = remember(combined, index) { index.rows(combined, null, true) }
     val selectedRow = rows.firstOrNull { it.string("conversation_id") == selected }
     if (selectedRow != null) {
@@ -155,11 +179,15 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                                 catch (_: Exception) { Toast.makeText(context, failure, Toast.LENGTH_SHORT).show() }
                             }
                         }
-                        val muted = selectedRow.optBoolean("muted")
-                        ChatOption(R.drawable.msg_notifications, if (muted) "Unmute" else "Mute") {
-                            change("set_muted", JSONObject().put("muted", !muted), "Couldn’t change this chat")
+                        if (selectedRow.optBoolean("muted")) ChatOption(R.drawable.msg_notifications, "Unmute") {
+                            selected = null
+                            picked = emptySet()
+                            mute { MuteTimes.unmute(id) }
+                        } else ChatOption(R.drawable.msg_mute, "Mute") {
+                            selected = null
+                            muting = id
                         }
-                        if (selectedRow.optInt("unread_count") > 0) ChatOption(R.drawable.msg_markread, "Mark as read") {
+                        if (selectedRow.optInt("unread_count") > 0 && selectedRow.string("kind") != "group") ChatOption(R.drawable.msg_markread, "Mark as read") {
                             change("mark_read", JSONObject(), "Couldn’t mark as read")
                             MessageNotifications.withdraw(context, id)
                         }
@@ -336,7 +364,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                         }
                     } else places.SaveableStateProvider(app?.let { appTab(it.id) } ?: folder?.id ?: "chats") {
                         val keys = remember(listed) { listed.map(::listKey) }
-                        LazyColumn(Modifier.fillMaxSize(), rememberChatList(keys), PaddingValues(bottom = 90.dp)) {
+                        val list = rememberChatList(keys)
+                        val drag = remember(list) { PinDrag(list) }
+                        val pinned = remember(listed, index.pins) { index.pins.filter(keys.toSet()::contains) }
+                        LazyColumn(Modifier.fillMaxSize().dragPins(drag, pinned, search == null && localIds.isEmpty() && library.loaded, { picked = emptySet() },
+                            { id, other -> library.update(library.state.movePin(id, other), typing = true) }, library::flush),
+                            list, PaddingValues(bottom = 90.dp)) {
                         items(listed, key = ::listKey) { row ->
                             if (row.string("kind") == "folder") {
                                 DialogRow(row, Modifier.animateItem(), face = if (localIds.isEmpty()) ({ info("folder:" + row.string("folder_id")) }) else null) {
@@ -345,8 +378,18 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                                 return@items
                             }
                             val id = row.string("conversation_id")
+                            val swipes = search == null && localIds.isEmpty() && library.loaded && place == 0 && !incomingRequest(row)
+                            val archived = id in index.archived
+                            SwipeRow(if (!swipes) null else if (id in index.pins) SwipeChoice(R.drawable.msg_unpin, "Unpin", SwipePin) {
+                                library.update(library.state.pin(id))
+                            } else SwipeChoice(R.drawable.msg_pin, "Pin to top", SwipePin) { library.update(library.state.pin(id)) },
+                                if (!swipes) null else SwipeChoice(if (archived) R.drawable.msg_unarchive else R.drawable.msg_archive,
+                                    if (archived) "Unarchive" else "Archive", SwipeArchive, leaves = true) {
+                                    library.update(library.state.archive(id))
+                                    swiped = id
+                                }, if (drag.key == id) Modifier.held(drag) else Modifier.animateItem()) {
                             DialogRow(row, pinned = id in index.pins, marked = id in index.reminders,
-                                draft = index.drafts[id], modifier = Modifier.animateItem(),
+                                draft = index.drafts[id],
                                 checked = id in localIds, badge = app == null,
                                 // A request has nothing to show but itself. While chats are being selected, the picture selects too.
                                 face = if (localIds.isNotEmpty() || incomingRequest(row)) null else ({
@@ -364,6 +407,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                                         else -> open(id, null)
                                     }
                                 }
+                            }
                         }
                         if (older) item {
                             TextButton({
@@ -402,6 +446,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 }
             }
         }
+        swiped?.let { id ->
+            Snackbar(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else 90.dp),
+                action = { TextButton({ swiped = null; library.update(library.state.archive(id)) }) {
+                    Text("Undo", color = MaterialTheme.colorScheme.inversePrimary)
+                } }) { Text(if (id in index.archived) "Chat archived" else "Chat taken out of the archive") }
+        }
         if (!archive && search == null && localIds.isEmpty()) Box(Modifier.align(Alignment.BottomEnd).keepClear().padding(18.dp)) {
             FloatingActionButton({ newChat = true }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary) {
                 Icon(painterResource(R.drawable.msg_edit), "New message")
@@ -410,6 +460,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 properties = PopupProperties(focusable = true),
                 modifier = Modifier.widthIn(min = 205.dp), shape = MaterialTheme.shapes.large,
                 containerColor = MaterialTheme.colorScheme.surface) {
+                MenuAction(R.drawable.msg_contacts, "Contacts") { newChat = false; contacts() }
                 if (base != null) {
                     MenuAction(R.drawable.msg_bot, "Assistant") { newChat = false; assistant(emptySet()) }
                     MenuAction(R.drawable.msg_addfolder, "New folder") { newChat = false; folders(emptySet()) }
@@ -423,7 +474,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
 
 /** The tabs as pages side by side: a tap on a tab moves there, and a swipe moves with the finger. */
 @Composable
-private fun tabPages(tab: Int, tabs: List<String?>, swiped: (Int) -> Unit): PagerState {
+internal fun tabPages(tab: Int, tabs: List<String?>, swiped: (Int) -> Unit): PagerState {
     val count by rememberUpdatedState(tabs.size)
     val choose by rememberUpdatedState(swiped)
     val pager = remember { PagerState(tab) { count } }
@@ -519,7 +570,7 @@ private fun MenuAction(icon: Int, label: String, action: () -> Unit) {
 }
 
 @Composable
-private fun ChatOption(icon: Int, label: String, action: () -> Unit) {
+internal fun ChatOption(icon: Int, label: String, action: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = action).heightIn(min = 50.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

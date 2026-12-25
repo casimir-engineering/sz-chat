@@ -37,6 +37,10 @@ pub mod inner {
     pub const SZCHAT_RELEASE: u8 = 14;
     /// The person's devices all take part in groups: a digest of which they are, 8 bytes.
     pub const GROUP_DEVICES: u8 = 15;
+    /// What all of those take in groups besides messages, 1 byte: 2 is files.
+    pub const GROUP_LEVEL: u8 = 16;
+    /// What this device's app shows (`shows`).
+    pub const SHOWS: u8 = 17;
 }
 
 /// `flags` bits.
@@ -81,6 +85,12 @@ impl VpnKind {
             _ => Self::None,
         }
     }
+}
+
+/// `shows` bits.
+pub mod shows {
+    /// Words with a file, and albums.
+    pub const CAPTIONS: u32 = 1 << 0;
 }
 
 /// `vpn` flag bits.
@@ -146,7 +156,10 @@ pub struct Status {
     pub endpoint: Option<[u8; 32]>,
     pub endpoint_addrs: Vec<SocketAddr>,
     pub szchat_release: Option<[u32; 2]>,
+    /// What this device's app shows ([`shows`]); an older one says nothing.
+    pub shows: u32,
     pub group_devices: Option<[u8; 8]>,
+    pub group_level: Option<u8>,
 }
 
 impl Status {
@@ -250,6 +263,12 @@ impl Status {
         if let Some(devices) = &self.group_devices {
             put(inner::GROUP_DEVICES, devices);
         }
+        if self.shows != 0 {
+            put(inner::SHOWS, &self.shows.to_be_bytes());
+        }
+        if let Some(level) = self.group_level {
+            put(inner::GROUP_LEVEL, &[level]);
+        }
         if out.len() > STATUS_MAX {
             return Err(WireError::FieldOutOfLimits { tag: crate::tag::STATUS, length: out.len() });
         }
@@ -329,6 +348,8 @@ impl Status {
                     }
                 }
                 inner::GROUP_DEVICES => status.group_devices = Some(eight()?),
+                inner::GROUP_LEVEL => status.group_level = Some(<[u8; 1]>::try_from(value).map_err(|_| bad())?[0]),
+                inner::SHOWS => status.shows = u32::from_be_bytes(value.try_into().map_err(|_| bad())?),
                 inner::ENDPOINT_ADDRS => status.endpoint_addrs = endpoint_addrs(value).ok_or_else(bad)?,
                 _ => {}
             }

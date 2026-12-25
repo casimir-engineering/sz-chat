@@ -46,7 +46,8 @@ class Messenger : Application() {
         check(FriendsHome.isolated(this)) { "A local Friends identity is required" }
         MessageNotifications.install(this)
         PhoneAssistant.install(this)
-        FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", privateFormats,
+        MuteTimes.install(this)
+        FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", listOf("*"),
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
         MeshRelay.install(this)
         GroupPictures.install()
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
         Updates.foreground()
         if (BuildConfig.UPDATE_TEST) return
         MessageNotifications.launcherVisible = true
+        MuteTimes.opened()
         BackgroundCalls.setForeground(this, true)
         updateCallService()
         if (Build.VERSION.SDK_INT >= 33 && Notifications.wantedOnceAlone(this)) {
@@ -127,6 +129,7 @@ private sealed interface Page {
     data object Mesh : Page
     data object PhoneAssistant : Page
     data object AddFriends : Page
+    data object Contacts : Page
     data object Updates : Page
     data object Appearance : Page
     data object Cities : Page
@@ -153,6 +156,7 @@ private sealed interface Page {
         Mesh -> "Mesh relay"
         PhoneAssistant -> "Phone assistant"
         AddFriends -> "Add friends"
+        Contacts -> "Contacts"
         Updates -> "App updates"
         Appearance -> "Appearance"
         Cities -> "City"
@@ -428,6 +432,13 @@ private fun MessengerScreens() {
         dismissInput()
         page = Page.Chats
     }
+    // Add friends and New group are also opened from Contacts, and lead back there.
+    var fromContacts by remember { mutableStateOf(false) }
+    LaunchedEffect(page) { if (page != Page.AddFriends && page !is Page.NewGroup) fromContacts = false }
+    val leave = {
+        dismissInput()
+        page = if (fromContacts) Page.Contacts else Page.Chats
+    }
     val back = {
         when (val current = page) {
             is Page.Details -> page = current.from
@@ -439,6 +450,7 @@ private fun MessengerScreens() {
             is Page.Folders -> { dismissInput(); page = current.from }
             Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Privacy, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
             Page.Cities -> page = Page.Appearance
+            Page.AddFriends, is Page.NewGroup -> leave()
             else -> home()
         }
     }
@@ -469,7 +481,7 @@ private fun MessengerScreens() {
                 val from = initialState.page
                 val to = targetState.page
                 screenChange(back = if (from == Page.Chats && to == Page.Chats) targetState.over == null
-                    else to == Page.Chats || from == Page.Cities ||
+                    else to == Page.Chats || from == Page.Cities || to == Page.Contacts && from != Page.Chats ||
                     (to == (from as? Page.Details)?.from) ||
                     (to == (from as? Page.GroupInfo)?.from) ||
                     (to == (from as? Page.Person)?.from) ||
@@ -484,6 +496,7 @@ private fun MessengerScreens() {
                         Inbox(visibleList, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, plugins, { page = Page.NewGroup(account) },
+                            { holder.removeState("contacts:$account"); page = Page.Contacts },
                             { id, target -> page = Page.Group(account, id, target) },
                             { connecting = it }, { ref ->
                                 val id = ref.substringAfter(':')
@@ -504,7 +517,13 @@ private fun MessengerScreens() {
                             navigate(it)
                         }
                     }
-                    Page.AddFriends -> key(account) { AddFriends(account, visibleList.takeIf { ready }, home, scannedId, { scannedId = null }) { page = Page.Chat(it) } }
+                    Page.AddFriends -> key(account) { AddFriends(account, visibleList.takeIf { ready }, leave, scannedId, { scannedId = null }) { page = Page.Chat(it) } }
+                    Page.Contacts -> holder.SaveableStateProvider("contacts:$account") {
+                        Contacts(visibleList, ready, plugins, home, { fromContacts = true; page = Page.AddFriends },
+                            { fromContacts = true; page = Page.NewGroup(account) }.takeIf { groupList != null }) {
+                            page = Page.Details(Page.Chat(it.chat), account, null, current)
+                        }
+                    }
                     Page.Settings -> holder.SaveableStateProvider("settings") {
                         ChatSettings(home, { page = Page.Profile }, { page = Page.Appearance },
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
@@ -538,7 +557,7 @@ private fun MessengerScreens() {
                         PersonScreen(current.person, ready, back) { page = Page.Chat(it) }
                     }
                     is Page.NewGroup -> if (current.account == account) {
-                        NewGroup(groupList, home, { page = Page.AddFriends }) { page = Page.Group(account, it) }
+                        NewGroup(groupList, leave, { page = Page.AddFriends }) { page = Page.Group(account, it) }
                     }
                     is Page.Group -> if (current.account == account) {
                         holder.SaveableStateProvider(groupPlace(current)) {
@@ -552,7 +571,7 @@ private fun MessengerScreens() {
                     }
                     is Page.Chat -> holder.SaveableStateProvider("chat:$account:${current.id}:${current.highlight.orEmpty()}") {
                         DraftScreen(current.id, library) { draft ->
-                            Conversation(current.id, current.highlight, draft, ready && library.loaded, { preview = it }, home, {
+                            Conversation(current.id, current.highlight, draft, ready && library.loaded, home, {
                                 if (it.chat.isNotBlank()) page = Page.Chat(it.chat) else { scannedId = it.id; page = Page.AddFriends }
                             }) { request ->
                                 dismissInput()

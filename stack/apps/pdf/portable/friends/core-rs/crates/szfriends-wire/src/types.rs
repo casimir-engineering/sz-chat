@@ -254,6 +254,12 @@ pub mod tag {
     /// The sending device's own mailbox key, hashed. PROFILE: over a live session, whose static key is proven; it also
     /// says that this device's sealed items carry SENDER_KEY. MESSAGE and OFFER in a sealed item: SENDER_KEY signs it.
     pub const MAILBOX_KEY: u8 = 64;
+    /// OFFER, to a device that said it takes files in groups: the file goes for a group. The file's ID and the group's, 16
+    /// bytes each.
+    pub const GROUP_FILE: u8 = 65;
+    /// OFFER: the album a photo is part of, its place there and how many there are (`store/captions.rs`). Like SENT_AT,
+    /// TEXT and QUOTE on an OFFER, only to devices whose app shows words with a file.
+    pub const ALBUM: u8 = 66;
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {

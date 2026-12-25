@@ -172,6 +172,7 @@ impl State {
                 for group in groups["groups"].as_array_mut()? {
                     self.describe_mute(group);
                     builder.finish_group(group);
+                    self.describe_group_files(builder, group);
                 }
                 groups
             }
@@ -181,6 +182,7 @@ impl State {
                     .or_else(|_| self.store.group_view(gid, PAGE)).ok()?;
                 self.describe_mute(&mut group);
                 builder.finish_group(&mut group);
+                self.describe_group_files(builder, &mut group);
                 group
             },
             ViewKind::Badge => builder.badge(&world.people, world.join_requests.len()),

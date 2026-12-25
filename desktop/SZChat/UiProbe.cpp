@@ -190,12 +190,9 @@ int main(int argc, char **argv) {
 	click("send");
 	settle();
 	check(sent["send_message"]["conversation_id"] == "c_mei", "Send target");
-	click("theme");
+	click("menu");
 	settle(50);
-	auto menu = window.findChild<QMenu*>();
-	check(menu && menu->actions().size()==4,"Display modes");
-	menu->actions()[2]->trigger();
-	menu->close();
+	click("night");
 	settle();
 	capture("night");
 	click("addFriends");
