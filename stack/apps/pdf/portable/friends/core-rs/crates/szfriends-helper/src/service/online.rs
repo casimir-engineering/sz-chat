@@ -286,6 +286,16 @@ impl OnlineRoutes {
         self.available
     }
 
+    /// What a probe that begins now calls with whether the host answered.
+    pub(super) fn host_probed(&self) -> impl FnOnce(bool) + Send + 'static {
+        self.online.host_probed()
+    }
+
+    /// Whether the host's connection is still there is asked now.
+    pub(super) fn check_host(&self) {
+        self.online.check_host();
+    }
+
     /// What the reachability probes check: the first host's first address, and the iroh relay.
     pub(super) fn probe_targets(&self) -> super::probe::Targets {
         let host = self.list.entries.first().and_then(|e| e.urls.first()).map(String::as_str);
@@ -707,6 +717,7 @@ impl State {
                     self.devices.request_online_at = 0.0;
                     self.offer_join_online();
                     self.reach_online();
+                    self.greet_online();
                 }
             }
             OnlineEvent::Stream { friend, stream, route, initiator } => {
@@ -773,9 +784,13 @@ impl State {
                 self.trace_online_attempt(&friend, &entry);
                 // One that never carried a stream, unless a nearby session took its place.
                 let failed = entry.seconds_to_first_stream < 0.0 && entry.end_reason != EndReason::Superseded;
-                let person = self.store.person_with_identity_key(&friend).ok().flatten().filter(|_| failed);
+                let person = self.store.person_with_identity_key(&friend).ok().flatten().filter(|p| failed && !self.only_greeted(p, &friend));
                 if let Some(person) = person {
                     self.note_not_reached(&person.conversation_id);
+                }
+                // It carried until now: whatever waits for them asks for the next one, which had to wait for this end.
+                if entry.seconds_to_first_stream >= 0.0 && self.ask_again(&friend) {
+                    self.reach_online();
                 }
             }
             OnlineEvent::ReachChanged(_) | OnlineEvent::Link(_) => {}

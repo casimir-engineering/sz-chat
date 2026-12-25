@@ -13,7 +13,7 @@
 //! Never from a phone to a released computer whose online attempt it is answering: that attempt takes the first
 //! connection that comes for its own, whichever of our dials made it (`szfriends_iroh::connecting`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(feature = "quic")]
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -48,6 +48,16 @@ pub(super) const ENDPOINT: &str = "known addresses";
 const WOKEN_FOR: usize = 8;
 /// For how long after such a push.
 const WOKEN: f64 = 10.0;
+/// An app that is back goes to its latest friends this often at most, and to this many of their devices over the
+/// Internet, for as long as the Friends host may take to answer.
+const GREET_APART: f64 = 30.0;
+#[cfg(feature = "online")]
+const GREET_DEVICES: usize = 8;
+#[cfg(feature = "online")]
+const GREET_WITHIN: f64 = 20.0;
+/// A lost connection is asked for again at once this often at most: their side may close each one.
+#[cfg(feature = "online")]
+const ASK_APART: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Tried {
@@ -65,6 +75,13 @@ pub struct LastKnown {
     woken_until: f64,
     /// Until when a push has this app try as if it were in front.
     awake_until: f64,
+    /// When this app last told its friends that it is back, and until when it still does over the Internet.
+    greeted_at: f64,
+    greet_until: f64,
+    /// The devices it went to for that alone.
+    greeted: HashSet<[u8; 32]>,
+    /// When a lost Internet connection to each device was last asked for again at once.
+    asked_again: HashMap<[u8; 32], f64>,
 }
 
 struct Target {
@@ -113,6 +130,71 @@ impl State {
     pub(crate) fn last_known_again(&mut self) {
         self.nearby.last_known.tried.clear();
         self.last_known_soon();
+        self.known_again();
+    }
+
+    /// The app started, or is in front again: its latest friends hear of it now, not when somebody writes or calls. Until
+    /// then a friend may still hold the connection of its last run, or find nobody and wait.
+    pub(crate) fn greet_friends(&mut self) {
+        let now = unix_now();
+        if (now - self.nearby.last_known.greeted_at).abs() < GREET_APART {
+            return;
+        }
+        self.nearby.last_known.greeted_at = now;
+        self.nearby.last_known.woken_until = now + WOKEN;
+        self.last_known_soon();
+        #[cfg(feature = "online")]
+        {
+            // Woken by a push, not opened by its person: that one message or call is what it is up for.
+            if crate::service::routes::phone() && self.nearby.last_known.awake_until > now {
+                return;
+            }
+            self.nearby.last_known.greet_until = now + GREET_WITHIN;
+            self.greet_online();
+        }
+    }
+
+    /// The same over the Internet, once the Friends host is there.
+    #[cfg(feature = "online")]
+    pub(crate) fn greet_online(&mut self) {
+        let Some(online) = self.online.as_ref().filter(|o| o.is_available()) else { return };
+        if self.nearby.last_known.greet_until < unix_now() || self.mobile_data_off() || self.phone_in_background() {
+            return;
+        }
+        self.nearby.last_known.greet_until = 0.0;
+        let people = self.store.people_by_latest_interaction().unwrap_or_default();
+        let friends = people.into_iter().filter(|p| p.relation == Relation::Friend && !p.key_change_pending);
+        let away = friends.take(WOKEN_FOR).filter(|p| self.sessions.live_for(&p.conversation_id).is_none());
+        let devices = away.flat_map(|p| {
+            let others = self.friend_other_devices(&p);
+            p.identity_key.into_iter().chain(others.into_iter().map(|d| d.device_key))
+        });
+        let devices: Vec<_> = devices.take(GREET_DEVICES).collect();
+        for device in &devices {
+            online.online.reach_now(*device);
+        }
+        self.nearby.last_known.greeted = devices.into_iter().collect();
+    }
+
+    /// Whether an attempt with `device` that met nobody was only this app's greeting, or one a call has replaced: neither
+    /// says to the person that a friend was not reached.
+    #[cfg(feature = "online")]
+    pub(crate) fn only_greeted(&mut self, person: &szfriends_core::store::Person, device: &[u8; 32]) -> bool {
+        let greeted = self.nearby.last_known.greeted.remove(device);
+        let conversation = &person.conversation_id;
+        self.calls.dialing(conversation)
+            || (greeted && !self.has_deliverable(person) && !self.link_shown(conversation) && !self.notify_focused(conversation))
+    }
+
+    #[cfg(feature = "online")]
+    pub(crate) fn ask_again(&mut self, device: &[u8; 32]) -> bool {
+        let now = unix_now();
+        let last = self.nearby.last_known.asked_again.get(device);
+        let due = last.is_none_or(|at| (now - at).abs() >= ASK_APART);
+        if due {
+            self.nearby.last_known.asked_again.insert(*device, now);
+        }
+        due
     }
 
     /// A push woke this app: every known address is tried again now, also toward the latest friends when the push does
@@ -122,6 +204,9 @@ impl State {
         self.rest_interrupted();
         self.nearby.last_known.tried.clear();
         self.nearby.last_known.awake_until = unix_now() + WOKEN;
+        if crate::service::routes::phone() {
+            self.nearby.last_known.greet_until = 0.0;
+        }
         if !named {
             self.nearby.last_known.woken_until = unix_now() + WOKEN;
         }
@@ -179,7 +264,8 @@ impl State {
             if answers || self.nearby.kept_elsewhere.contains_key(conversation) {
                 continue;
             }
-            let waiting = (self.has_deliverable(&person) && !self.left_to_mailbox(&person))
+            let waiting = self.calls.dialing(conversation)
+                || (self.has_deliverable(&person) && !self.left_to_mailbox(&person))
                 || !self.store.unfinished_incoming_transfers(conversation).unwrap_or_default().is_empty()
                 || self.link_shown(conversation);
             if !waiting && !(woken && index < WOKEN_FOR) {

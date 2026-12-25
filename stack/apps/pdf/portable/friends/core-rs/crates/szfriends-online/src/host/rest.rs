@@ -55,6 +55,11 @@ fn wall() -> f64 {
 }
 
 impl Rest {
+    /// A phone app that is not in front.
+    pub(super) fn in_background(&self) -> bool {
+        self.kind.is_some()
+    }
+
     fn step(&self, kind: &str) -> usize {
         self.steps.get(kind).filter(|(_, at)| wall() - at < FORGET).map_or(0, |(step, _)| (*step).min(STEPS.len() - 1))
     }
@@ -87,6 +92,9 @@ impl HostClient {
         }
         let was = std::mem::replace(&mut self.rest.kind, kind);
         self.tell_rest();
+        if self.rest.kind.is_none() {
+            self.retry_soon();
+        }
         if self.rest.kind.is_none() && self.rest.offered && self.is_checked_in() {
             // It may have died in the silence: known in seconds, not at the next message.
             self.rest.asking = was;

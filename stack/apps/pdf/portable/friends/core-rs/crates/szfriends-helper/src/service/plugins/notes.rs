@@ -1,6 +1,7 @@
 //! What a linked app's connector and this person's devices tell each other of the moment (plugins/PROTOCOL.md, **Notes of
 //! the moment**): on a PING, over a live session only. Nothing of it is kept, sent later or wakes a device; the newest
 //! counts. Times travel as how long ago they were, so that two clocks need not agree.
+use super::link::SILENT;
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -49,6 +50,11 @@ struct Writes {
 
 struct Heard {
     link: Link,
+    /// Since when it is in this state, and when it first said so, by this device's clock. Saying it again is no news.
+    began: i64,
+    said: i64,
+    /// It has said for too long that it is starting: told so.
+    late: bool,
     at: Instant,
     session: u64,
     gone: Option<Instant>,
@@ -132,8 +138,12 @@ fn hear(state: &mut State) {
             }
             let at = |key: &str| note["link"][key].as_i64().filter(|ago| *ago >= 0).map(|ago| now().saturating_sub(ago));
             let link = Link { state: said, since: at("since_ago_ms"), checked: at("checked_ago_ms") };
-            let heard = Heard { link: link.clone(), at: Instant::now(), session: id, gone: None };
-            let before = state.connects.notes.heard.insert(app, heard);
+            let before = state.connects.notes.heard.remove(&app);
+            let same = before.as_ref().filter(|before| before.link.state == link.state);
+            let (began, said, late) =
+                same.map_or((link.since.unwrap_or(now()), now(), false), |b| (b.began, b.said, b.late));
+            let heard = Heard { link: link.clone(), began, said, late, at: Instant::now(), session: id, gone: None };
+            state.connects.notes.heard.insert(app, heard);
             news |= before.is_none_or(|before| before.link != link);
         }
     }
@@ -146,6 +156,10 @@ fn hear(state: &mut State) {
         heard.gone.is_none_or(|at| at.elapsed() < PASSED_ON)
     });
     news |= notes.heard.len() != held;
+    for heard in notes.heard.values_mut().filter(|heard| !heard.late && heard.link.state == "starting") {
+        heard.late = now() - heard.began > SILENT;
+        news |= heard.late;
+    }
     let writing = notes.writing.len();
     notes.writing.retain(|_, writes| writes.until > Instant::now());
     news |= notes.writing.len() != writing;
@@ -164,8 +178,9 @@ impl State {
     }
 }
 
-/// The app's own word joins what this device knows of the way to it, where that way is good. The worse of the two counts.
-pub(super) fn join(state: &State, app: &str, row: &mut Value) {
+/// The app's own word joins what this device knows of the way to it, where that way is good. The worse of the two counts,
+/// but not a word older than the message that just came in (`came`). It says "starting" for two minutes at most.
+pub(super) fn join(state: &State, app: &str, row: &mut Value, came: Option<i64>) {
     let Some(heard) = state.connects.notes.heard.get(app).filter(|_| row["state"] == "ok") else { return };
     let (link, fresh) = (&heard.link, heard.at.elapsed() < FRESH);
     if link.state == "ok" {
@@ -174,8 +189,13 @@ pub(super) fn join(state: &State, app: &str, row: &mut Value) {
         }
         return;
     }
-    row["state"] = json!(link.state);
-    if let Some(since) = link.since.filter(|_| link.state == "down") {
+    if came.is_some_and(|came| came >= heard.said) {
+        return;
+    }
+    let late = link.state == "starting" && heard.late;
+    row["state"] = json!(if late { "down" } else { link.state });
+    row["cause"] = json!("app");
+    if let Some(since) = link.since.or((link.state == "starting").then_some(heard.began)) {
         row["since_ms"] = json!(since);
     }
 }

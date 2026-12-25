@@ -268,6 +268,25 @@ impl Driver {
         self.backoff_nobody.contains(key)
     }
 
+    /// Whether nobody answered this friend's offer so far, or the one before the wait there is.
+    pub fn unanswered(&self, key: &[u8; 32]) -> bool {
+        let mut open = self.attempts.values().filter(|a| a.peer() == *key).peekable();
+        match open.peek() {
+            Some(_) => open.all(|a| a.role() == Role::Offerer && !a.answered() && !a.connected()),
+            None => self.nobody_answered(key),
+        }
+    }
+
+    /// A new offer in place of an unanswered one, which may have gone out before their app was there.
+    pub fn offer_again(&mut self, key: &[u8; 32], host: &mut dyn SignalHost) {
+        let ours: Vec<u64> = self.attempts.values().filter(|a| a.peer() == *key).map(|a| a.id).collect();
+        for id in ours {
+            self.with_attempt(id, host, |a, ctx| a.close(ctx));
+        }
+        self.end_backoff(key);
+        self.reach_friend(key, host);
+    }
+
     pub fn backed_off(&self, key: &[u8; 32]) -> bool {
         self.backoff_until.get(key).is_some_and(|until| *until > self.context.now())
     }

@@ -95,13 +95,13 @@ impl State {
             || (status.flags ^ self.routes.local.flags) & (flag::WIFI | flag::ETHERNET | flag::CELLULAR) != 0
             || bare(status.vpn) != bare(self.routes.local.vpn)
             || status.vpn_interfaces != self.routes.local.vpn_interfaces;
-        // Reachability probes for the log: after a network move, and every second while the host is out of reach.
+        // Reachability probes: after a network move, and every second while the host is out of reach.
         let offline = self.online.is_some() && !checked_in;
         let probe_due = self.routes.probed_at.is_none_or(|at| now.saturating_duration_since(at) >= PROBE_EVERY);
         if (network_moved && !first) || (offline && probe_due) {
             if let Some(online) = &self.online {
                 let why = if network_moved { "network changed" } else { "no host connection" };
-                crate::service::probe::start(online.probe_targets(), why);
+                crate::service::probe::start(online.probe_targets(), why, online.host_probed());
             }
             self.routes.probed_at = Some(now);
         }
@@ -123,10 +123,18 @@ impl State {
                 }
                 self.restart_lan_after_network_move();
             }
+            #[cfg(feature = "translate")]
+            let there = status.flags & (flag::WIFI | flag::ETHERNET | flag::CELLULAR) != 0;
             self.routes.local = status;
             self.routes.network = platform.network;
             self.routes.background = platform.background == Some(true);
+            self.routes.told = true;
             self.routes.events += 1;
+            // Only now, when it is known whether this is mobile data the person keeps for other things.
+            #[cfg(feature = "translate")]
+            if network_moved && PHONE && !first && !handled {
+                self.translate_network_changed(there);
+            }
         }
     }
 

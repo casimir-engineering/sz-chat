@@ -50,6 +50,9 @@ pub(super) struct Calls {
     answered: Option<Instant>,
     /// The last call declined here: a late invitation to it doesn't ring.
     declined: Option<([u8; 16], Instant)>,
+    /// The devices the online driver was told we are calling.
+    #[cfg(feature = "online")]
+    called: Vec<[u8; 32]>,
 }
 #[derive(PartialEq)]
 enum Phase {
@@ -96,6 +99,10 @@ fn idle() -> Answer {
     Ok(json!({"state":"idle"}))
 }
 impl Calls {
+    /// Whether a call runs or rings on session `link`; one that is still looking for its person has none yet.
+    pub(super) fn runs_on(&self, link: u64) -> bool {
+        self.current.as_ref().is_some_and(|c| c.link == link) || self.room.as_ref().is_some_and(|r| r.has_leg(link))
+    }
     pub(super) fn using_media(&self) -> bool {
         self.current.is_some() || self.room.is_some() || self.dial.is_some()
     }
@@ -260,6 +267,8 @@ impl State {
         self.pump_pipes();
         self.trim_pipes();
         self.dial_tick();
+        #[cfg(feature = "online")]
+        self.tell_called();
         if self.calls.room.is_some() {
             self.room_tick();
             return;

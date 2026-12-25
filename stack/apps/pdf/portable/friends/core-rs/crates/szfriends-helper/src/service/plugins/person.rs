@@ -99,8 +99,9 @@ fn other(c: &Connection, app: &str, thread: &str) -> Result<Option<String>> {
     Ok(extra["sender_id"].as_str().map(str::to_owned))
 }
 
-/// Tells the app that somebody looks at this person, if it wants to know: it may have a better picture then.
-fn look_at(state: &mut State, app: &str, thread: &str) -> Result<()> {
+/// Tells the app that somebody looks at this person, or at who is in this group, if it wants to know: it may have a
+/// better picture or the whole list then.
+pub(super) fn look_at(state: &mut State, app: &str, thread: &str) -> Result<()> {
     let c = state.store.connection();
     let offered = exists(
         c,

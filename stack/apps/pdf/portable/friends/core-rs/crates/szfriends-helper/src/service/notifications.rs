@@ -750,6 +750,17 @@ impl State {
         }
     }
 
+    /// Says at once what waits for something, as it is: the app may stop after this.
+    pub(in crate::service) fn notify_now(&mut self) {
+        self.notify_pass(true);
+        #[cfg(feature = "translate")]
+        self.translate_holds_nothing();
+        for post in std::mem::take(&mut self.notify.posts) {
+            self.notify_group_post(post);
+        }
+        self.notify_flush(unix_now(), true);
+    }
+
     /// Something is about to be said, and only this app running can still say it.
     pub(in crate::service) fn notify_holds(&self) -> bool {
         !self.notify.bursts.is_empty() || !self.notify.posts.is_empty()

@@ -40,6 +40,9 @@ impl Alone {
     }
 }
 
+/// How long the connections of an app that just came may take to say what it can.
+const APP_SETTLES: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Debug, Default)]
 pub(crate) struct RelayHold {
     /// By conversation, written by [`State::relay_hold_pass`] alone.
@@ -50,6 +53,10 @@ pub(crate) struct RelayHold {
     quiet: HashMap<String, Instant>,
     /// Whether this app was in the background at the last pass (a phone's; a computer never says so).
     background: bool,
+    /// Whether the friends heard of this run's start.
+    greeted: bool,
+    /// Since when a chat app is there.
+    app_since: Option<Instant>,
 }
 
 impl RelayHold {
@@ -109,12 +116,31 @@ impl State {
         threads.into_iter().find(|thread| self.notify_focused(thread))
     }
 
+    /// Whether a chat app is there and has said whether it takes calls: a connection made before that promises none for
+    /// as long as it lasts (`calls/early.rs`). Only one of an app's connections may say so: the others get a moment.
+    fn chat_app_there(&mut self) -> bool {
+        if !self.clients.values().any(|c| c.connection.client().is_some_and(|c| crate::service::mesh::chat_app(&c.app_id))) {
+            return false;
+        }
+        let since = *self.routes.hold.app_since.get_or_insert_with(Instant::now);
+        self.calls_taken() > 0 || since.elapsed() >= APP_SETTLES
+    }
+
     /// After every input: since when each conversation has the relay alone, and what was held goes once a better link
     /// came, its time is up or the app leaves the front.
     pub(super) fn relay_hold_pass(&mut self) {
         let background = self.phone_in_background();
         if std::mem::replace(&mut self.routes.hold.background, background) && !background {
             self.last_known_again();
+            // The first time of a run waits for the app, below.
+            if self.routes.hold.greeted {
+                self.greet_friends();
+            }
+        }
+        // A phone may have been started by a push: its platform says whether it is in front.
+        if !self.routes.hold.greeted && !background && (!phone() || self.routes.told) && self.chat_app_there() {
+            self.routes.hold.greeted = true;
+            self.greet_friends();
         }
         let live = self.sessions.map.iter().filter_map(|(id, s)| Some((*id, s.conversation.clone()?)));
         let live: Vec<(u64, String)> = live.collect();

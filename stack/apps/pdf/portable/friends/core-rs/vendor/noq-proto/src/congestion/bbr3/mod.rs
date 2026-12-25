@@ -1742,7 +1742,11 @@ impl Bbr3 {
         if largest_packet_num_acked.is_some() {
             if self.app_limited != 0 && self.delivered > self.app_limited {
                 self.app_limited = 0;
-            } else if app_limited {
+            }
+            // Not an `else`: the ack that ends one application-limited phase can find the sender idle again. Three
+            // keep-alives on a quiet connection otherwise pass for a full pipe of a few KB/s, and the next file crawls
+            // (n0-computer/noq#852, #873).
+            if app_limited {
                 self.app_limited = Ord::max(self.delivered + self.inflight, 1);
             }
             let round_count = self.round_count;

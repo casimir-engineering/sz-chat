@@ -144,11 +144,28 @@ impl State {
             })
             .map(|(peer, _)| *peer)
             .collect();
-        if !silent.is_empty() && d.searching() {
-            d.waiting.extend(silent);
+        let silent = if d.searching() { silent } else { Vec::new() };
+        d.waiting.extend(&silent);
+        self.calls.dial = Some(d);
+        for device in silent {
+            if self.call_unanswered(&device) {
+                self.probe_device(&device, None);
+                self.last_known_soon();
+            }
             self.schedule_reconsider_after(0.0);
         }
-        self.calls.dial = Some(d);
+    }
+
+    /// Whether an invitation to `device` was not even acknowledged by its system: the connection it went on may be gone.
+    pub(crate) fn call_unanswered(&self, device: &[u8; 32]) -> bool {
+        self.calls.dial.as_ref().is_some_and(|d| {
+            d.ringing.values().any(|(peer, leg)| {
+                peer == device
+                    && leg.heard == leg.started
+                    && leg.started.elapsed() > SILENT
+                    && self.reached(leg.link) == Some(false)
+            })
+        })
     }
 
     pub(super) fn dial_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8]) {
@@ -285,7 +302,7 @@ impl State {
                     continue;
                 }
                 let Some(call) = self.new_call(link, d.id, client, Phase::Outgoing) else { continue };
-                if self.send_on(link, &control(d.id, INVITE)) {
+                if self.send_message_on(link, &control(d.id, INVITE)) {
                     d.waiting.remove(&peer);
                     d.attempted.insert(link);
                     d.ringing.insert(link, (peer, call));
@@ -363,6 +380,29 @@ impl State {
 
 #[cfg(feature = "online")]
 impl State {
+    /// Tells the online driver who is being called and not found yet: it offers to them until they answer.
+    pub(super) fn tell_called(&mut self) {
+        let mut called: Vec<[u8; 32]> =
+            self.calls.dial.iter().filter(|d| d.searching()).flat_map(|d| d.waiting.iter().copied()).collect();
+        for conversation in self.calls.room.iter().flat_map(|r| &r.waiting) {
+            if let Ok(Some(person)) = self.store.person_with_conversation(conversation) {
+                called.extend(person.identity_key);
+                called.extend(self.friend_other_devices(&person).iter().map(|d| d.device_key));
+            }
+        }
+        if self.mobile_data_off() {
+            called.clear();
+        }
+        called.sort_unstable();
+        called.dedup();
+        if called != self.calls.called {
+            if let Some(online) = &self.online {
+                online.online.call(called.clone());
+                self.calls.called = called;
+            }
+        }
+    }
+
     /// Whether the app on that device is from before, and connected over iroh alone.
     fn only_on_iroh(&self, device: &[u8; 32]) -> bool {
         let open = || self.sessions.map.iter().filter(|(_, s)| {

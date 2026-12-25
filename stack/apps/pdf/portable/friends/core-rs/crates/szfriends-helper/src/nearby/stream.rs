@@ -81,6 +81,16 @@ impl std::fmt::Debug for RxWatch {
     }
 }
 
+/// Ends an iroh session's connection at once: nothing waits for a peer that is gone.
+#[derive(Clone)]
+pub struct Closer(pub std::sync::Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for Closer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Closer")
+    }
+}
+
 /// Reads every path an iroh session's connection has now: the peer's address on it (`None` on the relay) and the bytes
 /// it carried so far.
 #[derive(Clone)]
@@ -186,6 +196,15 @@ impl LinkStream {
         match self {
             #[cfg(feature = "quic")]
             Self::Quic(stream) => Some(RxWatch(std::sync::Arc::new(stream.received()))),
+            _ => None,
+        }
+    }
+
+    /// What ends an iroh connection at once, for a session whose peer is gone.
+    pub fn closer(&self) -> Option<Closer> {
+        match self {
+            #[cfg(feature = "quic")]
+            Self::Quic(stream) => Some(Closer(std::sync::Arc::new(stream.closer()))),
             _ => None,
         }
     }

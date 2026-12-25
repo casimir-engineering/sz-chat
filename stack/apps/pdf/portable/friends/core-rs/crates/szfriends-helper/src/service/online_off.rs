@@ -21,6 +21,12 @@ impl OnlineRoutes {
         None
     }
 
+    pub(super) fn host_probed(&self) -> impl FnOnce(bool) + Send + 'static {
+        |_| {}
+    }
+
+    pub(super) fn check_host(&self) {}
+
     pub fn network_changed(&self) {
         match *self {}
     }

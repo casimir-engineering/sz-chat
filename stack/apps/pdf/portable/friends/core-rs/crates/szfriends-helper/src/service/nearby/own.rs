@@ -308,6 +308,7 @@ impl State {
             return true;
         }
         let _ = devices::note_device_seen(self.store.connection(), &remote, unix_now());
+        self.hand_over_closed(id, &remote);
         if let Some(current) = self.own_device_live_link(&remote).filter(|c| *c != id) {
             if self.all_routes_with(id, current) {
                 // Every route at once: it joins the sync's group as a member (or settles a duplicate on its route),

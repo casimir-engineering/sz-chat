@@ -24,6 +24,16 @@ const PONG_TIMEOUT: f64 = 15.0;
 /// After a network change, a connection that does not answer a ping within this is taken as gone with the old network.
 const NETWORK_PROBE_TIMEOUT: f64 = 3.0;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The waits between tries double up to about 15 seconds. In a phone app in the background they go on to 5 minutes.
+const DOUBLINGS: u32 = 4;
+/// A host that starts again is not called by everyone in the same second.
+const SPREAD: f64 = 2.0;
+/// The longest wait after a try that the host's answer to a probe began, and that failed all the same. In a phone app
+/// in the background as long as without that answer.
+const ANSWERED_MOST: f64 = 30.0;
+const ANSWERED_MOST_BACKGROUND: f64 = 300.0;
+/// Something suggests that the connection is gone: a ping unanswered for so long settles it.
+const CHECK_TIMEOUT: f64 = 5.0;
 pub(super) const RESERVES_PER_CONNECTION: u32 = 20;
 
 /// What the socket's threads report, back on the owner's thread.
@@ -69,6 +79,11 @@ pub struct HostClient {
     index: usize,
     pub(super) attempt: u32,
     pub(super) retry_at: f64,
+    /// When the last try failed or the connection ended, and how many tries in a row the host's answer to a probe began.
+    failed_at: f64,
+    answered: u32,
+    /// Since this try began, a probe found the way closed: when the next one is answered, the way has opened since.
+    closed_since: bool,
     connect_deadline: f64,
     pub(super) challenge: Option<Vec<u8>>,
     pub(super) pending_id: String,
@@ -146,6 +161,9 @@ impl HostClient {
             index: 0,
             attempt: 0,
             retry_at: f64::INFINITY,
+            failed_at: 0.0,
+            answered: 0,
+            closed_since: false,
             connect_deadline: f64::INFINITY,
             challenge: None,
             pending_id: String::new(),
@@ -217,10 +235,61 @@ impl HostClient {
             self.attempt = 0;
             self.retry_at = f64::INFINITY;
             self.begin_round();
+        } else if matches!(self.phase, Phase::Opening | Phase::CheckingIn)
+            && self.connect_deadline - self.now() < CONNECT_TIMEOUT.as_secs_f64() - 1.0
+        {
+            // This try began on the network that is gone.
+            self.restart();
         } else {
             // What is found now is the new network's doing.
             self.rest_answered();
             self.ping_now(NETWORK_PROBE_TIMEOUT);
+        }
+    }
+
+    /// What a probe that began `ago` seconds ago found (the helper sends them while there is no connection). The host
+    /// answered: the way is open, so the next try comes now and not when its wait is over. A host that answers and
+    /// takes nobody is not called in a loop.
+    pub fn probed(&mut self, answered: bool, ago: f64) {
+        if !self.running {
+            return;
+        }
+        let trying = self.phase == Phase::Opening;
+        let try_began = self.connect_deadline - CONNECT_TIMEOUT.as_secs_f64();
+        if !answered {
+            self.closed_since |= trying && self.now() - ago >= try_began;
+            return;
+        }
+        if trying && self.closed_since {
+            // What this try sent is lost, and it does not notice that the way has opened. One that is only slow goes on.
+            self.close_socket();
+            self.retry_at = self.now() + SPREAD * jitter();
+            return;
+        }
+        if !self.retry_at.is_finite() {
+            return;
+        }
+        let most = if self.rest.in_background() { ANSWERED_MOST_BACKGROUND } else { ANSWERED_MOST };
+        let gap = f64::from(1u32 << self.answered.min(9)).min(most);
+        let at = (self.failed_at + gap).max(self.now()) + SPREAD * jitter();
+        if at < self.retry_at {
+            self.retry_at = at;
+            self.answered += 1;
+        }
+    }
+
+    /// Something the person sent stays without an answer: is this connection still there?
+    pub fn check(&mut self) {
+        if self.phase == Phase::CheckedIn && !self.pong_due.is_finite() {
+            self.ping_now(CHECK_TIMEOUT);
+        }
+    }
+
+    /// The app is in front again: no long wait from the background goes on.
+    pub(super) fn retry_soon(&mut self) {
+        if self.retry_at.is_finite() {
+            self.attempt = 0;
+            self.retry_at = self.retry_at.min(self.now() + jitter());
         }
     }
 
@@ -266,6 +335,7 @@ impl HostClient {
         let url = self.candidates[self.index].1.clone();
         self.phase = Phase::Opening;
         self.connect_deadline = self.now() + CONNECT_TIMEOUT.as_secs_f64();
+        self.closed_since = false;
         let (sink, roots) = (self.sink.clone(), self.tls_roots.clone());
         std::thread::spawn(move || {
             let reader = sink.clone();
@@ -286,7 +356,9 @@ impl HostClient {
     }
 
     fn schedule_retry(&mut self) {
-        self.retry_at = self.now() + backoff(self.attempt, jitter());
+        let doublings = if self.rest.in_background() { self.attempt } else { self.attempt.min(DOUBLINGS) };
+        self.failed_at = self.now();
+        self.retry_at = self.failed_at + backoff(doublings, jitter()) + SPREAD * jitter();
         self.attempt += 1;
     }
 
@@ -529,6 +601,7 @@ impl HostClient {
     fn receive_welcome(&mut self, message: &Value) {
         self.connect_deadline = f64::INFINITY;
         self.phase = Phase::CheckedIn;
+        self.answered = 0;
         let verified = self.verifies(message, &welcome_body(&self.pending_id, message));
         // A list carries its own signature, so it is offered whether or not the welcome verified.
         if self.offer_list(message.get("host_list")) {

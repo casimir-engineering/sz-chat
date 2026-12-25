@@ -61,6 +61,35 @@ impl State {
         }
     }
 
+    /// The first session with `device` is closed or closing and its end not handled yet, while others of its group live: one of
+    /// those carries from now on, as at that end (`lane_closed`). A new session in between met no first one and became
+    /// one itself, beside the group: what was written then went to neither.
+    pub(in crate::service::nearby) fn hand_over_closed(&mut self, id: u64, device: &[u8; 32]) {
+        let closed: Vec<u64> = (self.sessions.groups.by_head.iter())
+            .filter(|(&head, group)| {
+                head != id
+                    && group.lanes.live().any(|(lane, ..)| {
+                        lane != head && self.sessions.map.get(&lane).is_some_and(|s| s.channel.is_established())
+                    })
+                    && self.sessions.map.get(&head).is_some_and(|s| {
+                        !s.channel.is_established() && s.channel.remote_identity() == Some(device)
+                    })
+            })
+            .map(|(&head, _)| head)
+            .collect();
+        for head in closed {
+            // Another that ended with it must not be the one to carry.
+            let ended: Vec<u64> = (self.sessions.groups.by_head.get(&head).into_iter())
+                .flat_map(|group| group.lanes.live().map(|(lane, ..)| lane))
+                .filter(|lane| *lane != head && self.sessions.map.get(lane).is_none_or(|s| !s.channel.is_established()))
+                .collect();
+            for lane in ended {
+                self.lane_closed(lane);
+            }
+            self.lane_closed(head);
+        }
+    }
+
     /// Whether `existing`, our link to them on the route of their new dial `id`, is one they left: they dialed it (we
     /// answer `id`), it has been up a while and has heard nothing from them for as long (crossing dials are seconds
     /// apart).

@@ -24,7 +24,7 @@ use crate::nat::classifier::NatClass;
 use crate::signal::items::Item;
 use crate::signal::record;
 use crate::transport::{ChannelStream, Route, TransportConfig};
-use crate::watch::Watched;
+use crate::watch::{Called, Watched};
 
 /// How long [`Online::stop`] waits for the thread to answer.
 const STOP_WAIT: Duration = Duration::from_secs(5);
@@ -129,6 +129,7 @@ enum Input {
     Host(HostInput),
     Reach([u8; 32]),
     Watch(Vec<[u8; 32]>),
+    Call(Vec<[u8; 32]>),
     ReachNow([u8; 32]),
     ReachForCall([u8; 32]),
     ReachAfterCall([u8; 32]),
@@ -136,6 +137,9 @@ enum Input {
     OpenRelay([u8; 32]),
     NearbyRoutesChanged,
     NetworkChanged,
+    /// Whether the host answered a probe, and when that probe began.
+    HostProbed(bool, Instant),
+    CheckHost,
     MembershipChanged,
     StunResolved(Vec<SocketAddr>),
     Links(LinksChange),
@@ -200,6 +204,11 @@ impl Online {
         self.send(Input::Watch(friends));
     }
 
+    /// The devices being called with no connection to them, all of them each time: offers follow each other (`watch.rs`).
+    pub fn call(&self, friends: Vec<[u8; 32]>) {
+        self.send(Input::Call(friends));
+    }
+
     /// A call to or from this friend is waiting for a route: reach them now, whatever wait earlier tries left.
     pub fn reach_now(&self, friend: [u8; 32]) {
         self.send(Input::ReachNow(friend));
@@ -231,6 +240,21 @@ impl Online {
 
     pub fn network_changed(&self) {
         self.send(Input::NetworkChanged);
+    }
+
+    /// What a probe that begins now calls with whether the host answered it: if it did, a try for its connection that
+    /// waits goes now.
+    pub fn host_probed(&self) -> impl FnOnce(bool) + Send + 'static {
+        let began = Instant::now();
+        let inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        move |answered| {
+            let _ = inbox.send(Input::HostProbed(answered, began));
+        }
+    }
+
+    /// Something sent to a friend stays without an answer: whether the host's connection is still there is asked now.
+    pub fn check_host(&self) {
+        self.send(Input::CheckHost);
     }
 
     /// The profile's chain changed: the host connection checks in again when it was made for another root or chain.
@@ -321,6 +345,7 @@ struct World {
     last_lookup: HashMap<[u8; 32], f64>,
     next_lookup: u64,
     watched: Watched,
+    called: Called,
     loopback_only: bool,
     start: Instant,
     nat: Arc<Mutex<NatFacts>>,
@@ -383,6 +408,7 @@ impl World {
             last_lookup: HashMap::new(),
             next_lookup: 1u64 << 48,
             watched: Watched::default(),
+            called: Called::default(),
             loopback_only: config.loopback_only,
             start,
             nat: Arc::default(),
@@ -434,6 +460,7 @@ impl World {
             self.links.tick(&mut self.host);
             let now = self.now();
             self.reach_watched(now);
+            self.reach_called(now);
             self.by_id.tick(&mut self.host, now);
             self.join.tick(&mut self.host, now);
             self.settle();
@@ -450,6 +477,7 @@ impl World {
             Input::Host(input) => self.host.input(input),
             Input::Reach(friend) => self.reach(friend),
             Input::Watch(friends) => self.watched.set(friends, self.start.elapsed().as_secs_f64()),
+            Input::Call(friends) => self.called.set(friends, self.start.elapsed().as_secs_f64()),
             Input::ReachNow(friend) => {
                 self.driver.end_backoff(&friend);
                 self.reach(friend);
@@ -467,6 +495,8 @@ impl World {
                 self.host.network_changed();
                 self.driver.network_changed(&mut Host { client: &mut self.host });
             }
+            Input::HostProbed(answered, began) => self.host.probed(answered, began.elapsed().as_secs_f64()),
+            Input::CheckHost => self.host.check(),
             Input::MembershipChanged => self.host.membership_changed(),
             Input::StunResolved(servers) => {
                 self.driver.context.stun_primary = servers.first().copied();
@@ -515,6 +545,17 @@ impl World {
             return;
         }
         self.driver.reach_friend(&friend, &mut Host { client: &mut self.host });
+    }
+
+    /// The next offer to a friend being called, in place of one that nobody answered.
+    fn reach_called(&mut self, now: f64) {
+        if !self.host.is_checked_in() || self.host.host_id().is_none() {
+            return;
+        }
+        let driver = &self.driver;
+        if let Some(friend) = self.called.next(now, |key| driver.unanswered(key)) {
+            self.driver.offer_again(&friend, &mut Host { client: &mut self.host });
+        }
     }
 
     /// The next try toward a friend whose chat is looked at, once the last one found nobody.

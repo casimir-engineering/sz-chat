@@ -1,4 +1,4 @@
-//! Reachability probes for the log: after every network change, and every second while this device has no Friends
+//! Reachability probes: after every network change, and every second while this device has no Friends
 //! host connection, three small checks on a thread of their own, one log line each, with the interface the packet
 //! left by, the result and the time it took:
 //! - `dns`: the Friends host's name looked up;
@@ -6,6 +6,9 @@
 //!   gets an error page back: a round trip through every hop, with no TLS stack);
 //! - `udp`: a QUIC packet of an unknown version to the iroh relay's address-discovery port, which any QUIC server
 //!   answers with its version list: a UDP round trip.
+//!
+//! When the host answers while its connection is missing, the next try for that connection goes at once
+//! (`Online::host_probed`).
 //!
 //! Only names, addresses, interfaces and times; nothing from a session.
 
@@ -54,7 +57,8 @@ impl Targets {
 }
 
 /// Starts one round of probes unless one is still running; `why` goes in each line.
-pub(super) fn start(targets: Targets, why: &'static str) {
+/// `probed` is called with whether the host answered.
+pub(super) fn start(targets: Targets, why: &'static str, probed: impl FnOnce(bool) + Send + 'static) {
     if targets.host.is_none() && targets.relay.is_none() {
         return;
     }
@@ -62,7 +66,7 @@ pub(super) fn start(targets: Targets, why: &'static str) {
         return;
     }
     let spawned = std::thread::Builder::new().name("szfriends-probe".into()).spawn(move || {
-        run(&targets, why);
+        run(&targets, why, probed);
         RUNNING.store(false, Ordering::Release);
     });
     if spawned.is_err() {
@@ -99,13 +103,14 @@ fn lookup(name: &str, port: u16, why: &str) -> Option<SocketAddr> {
     }
 }
 
-fn tcp(address: SocketAddr, name: &str, why: &str) {
+/// Whether it answered.
+fn tcp(address: SocketAddr, name: &str, why: &str) -> bool {
     let start = Instant::now();
     let mut stream = match TcpStream::connect_timeout(&address, WAIT) {
         Ok(stream) => stream,
         Err(error) => {
             crate::log!("probe tcp {name} {address} ({why}): no connection after {} ms: {}", ms(start), error.kind());
-            return;
+            return false;
         }
     };
     let connected = ms(start);
@@ -113,8 +118,9 @@ fn tcp(address: SocketAddr, name: &str, why: &str) {
     let _ = stream.set_read_timeout(Some(WAIT));
     let _ = stream.write_all(b"HEAD / HTTP/1.0\r\n\r\n");
     let mut byte = [0u8; 1];
-    match stream.read(&mut byte) {
-        Ok(n) if n > 0 => {
+    let read = stream.read(&mut byte);
+    match &read {
+        Ok(n) if *n > 0 => {
             crate::log!("probe tcp {name} {address} via {via} ({why}): connected {connected} ms, answer {} ms", ms(start))
         }
         Ok(_) => crate::log!(
@@ -127,6 +133,7 @@ fn tcp(address: SocketAddr, name: &str, why: &str) {
             error.kind()
         ),
     }
+    matches!(read, Ok(n) if n > 0)
 }
 
 /// A QUIC long-header packet of a reserved version, padded to 1200 bytes: servers answer it with Version Negotiation.
@@ -170,11 +177,9 @@ fn udp(address: SocketAddr, name: &str, why: &str) {
     crate::log!("probe udp {name} {address} via {via} ({why}): no answer after {} ms (3 tries)", ms(start));
 }
 
-fn run(targets: &Targets, why: &str) {
+fn run(targets: &Targets, why: &str, probed: impl FnOnce(bool)) {
     if let Some((name, port)) = &targets.host {
-        if let Some(address) = lookup(name, *port, why) {
-            tcp(address, name, why);
-        }
+        probed(lookup(name, *port, why).is_some_and(|address| tcp(address, name, why)));
     }
     if let Some(name) = &targets.relay {
         if let Some(address) = lookup(name, QAD_PORT, why) {

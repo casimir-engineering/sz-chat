@@ -53,6 +53,9 @@
 //! 10. **A new connection asks every known address** (`remote_state.rs`, `handle_msg_send_datagram`): iroh sent a new
 //!    connection's first datagrams only to the selected path of the connections it already has to that remote, which
 //!    may be the relay, or a direct path to an app that has since restarted.
+//! 11. **A restarted endpoint says so** ([`restart_keys`], `socket.rs`): the keys for stateless resets (RFC 9000 § 10.3)
+//!    and for connection IDs come from the endpoint's secret key, not from chance. Whoever still sends into a connection
+//!    of an earlier run is told at once that it is gone; it held that connection until its idle timeout, 30 s.
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -407,4 +410,14 @@ fn deliver(
         }
     }
     Poll::Pending
+}
+
+/// The keys for stateless resets and for connection IDs, the same in every run with this secret key.
+pub(crate) fn restart_keys(secret: &crate::SecretKey) -> (crate::tls::misc::Blake3HmacKey, u64) {
+    let secret = secret.to_bytes();
+    let reset = blake3::derive_key("shenzhen-friends iroh stateless reset 1", &secret);
+    let cid = blake3::derive_key("shenzhen-friends iroh connection id 1", &secret);
+    let mut key = [0; 8];
+    key.copy_from_slice(&cid[..8]);
+    (crate::tls::misc::Blake3HmacKey::from_bytes(reset), u64::from_le_bytes(key))
 }
