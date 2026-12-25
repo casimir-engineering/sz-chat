@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  update:
+  place:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -16,53 +16,15 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51700779874 -n helper -D out/helper
-          curl -fsSL -o out/48.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.38/SZChat-windows-x64.exe
-          echo "aa3a75dfe0d9f4906bea49720f1fc78a7447ed4adf6b73a56032fc04ccbf0958  out/48.exe" | sha256sum -c
+          gh run download 51705272259 -n helper -D out/helper
+          gh run download 51705272259 -n installer -D out/release
+          curl -fsSL -o out/49.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.43/SZChat-windows-x64.exe
+          echo "7a5c6d2129adae3bd15d5c964cd551e4e0698336bfa231ab95df05a42fcde1a2  out/49.exe" | sha256sum -c
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/real.py out/48.exe out/helper/szchat-helper.exe out/p 49
+          python desktop/SZChat/windows/try/place.py out/49.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-update, path: shots, retention-days: 3 }
-  menus:
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { persist-credentials: false }
-      - name: The latest build
-        shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          id=51700779874
-          echo "build run $id"
-          gh run download "$id" -n installer -D out/release
-          gh run download "$id" -n trial -D out/trial
-          gh run download "$id" -n helper -D out/helper
-          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
-      - name: A sound cable instead of loudspeaker and microphone
-        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
-      - name: Let programs use the microphone
-        shell: pwsh
-        run: |
-          foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone') {
-            New-Item $k -Force | Out-Null
-            Set-ItemProperty $k Value Allow
-          }
-          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
-      - name: Try
-        shell: pwsh
-        run: |
-          $env:PYTHONIOENCODING = 'utf-8'
-          Invoke-WebRequest https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.38/SZChat-windows-x64.exe -OutFile out/published.exe
-          if ((Get-FileHash out/published.exe).Hash -ne 'aa3a75dfe0d9f4906bea49720f1fc78a7447ed4adf6b73a56032fc04ccbf0958') { Write-Error 'Not the published 48' }
-          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
-          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
-          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
-          python desktop/SZChat/windows/try/more.py out/helper/szchat-helper.exe out/people compare 'message menu' 'edit and delete'
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: shots-menus, path: shots, retention-days: 3 }
+        with: { name: shots-place, path: shots, retention-days: 3 }
