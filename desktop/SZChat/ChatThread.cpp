@@ -1,5 +1,6 @@
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
+#include "ChatWords.h"
 
 #include <QtCore/QVariantAnimation>
 #include <QtGui/QClipboard>
@@ -517,7 +518,7 @@ void ChatWindow::State::onMessageAction(
 	if (command == u"sticker_remove") return removeSticker(str(item, "sticker_id"));
 	if (command == u"copy") return copyItems({ handle });
 	if (command == u"copy_translation") {
-		QApplication::clipboard()->setText(translated(item));
+		QApplication::clipboard()->setText(ChatWords::plain(translated(item)));
 		return;
 	}
 	if (command == u"copy_voice_text") {

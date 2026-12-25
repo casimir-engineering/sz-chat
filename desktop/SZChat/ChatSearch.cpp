@@ -1,4 +1,5 @@
 #include "ChatWindowState.h"
+#include "ChatWords.h"
 
 #include <QtGui/QShortcut>
 #include <QtWidgets/QScrollBar>
@@ -183,15 +184,16 @@ void ChatWindow::State::showMatches() {
 		const auto chat = str(hit, "conversation_id");
 		const auto chosen = chat == (grouped ? u"group:"_q + id : id) && highlighted == target;
 		if (finder.global && room) excerpt = sender.simplified() + u" · "_q;
-		for (const auto value : hit[u"excerpt"].toArray()) {
-			const auto segment = value.toObject();
+		auto pieces = QList<ChatWords::Piece>();
+		for (const auto value : hit[u"excerpt"].toArray()) pieces.append({ str(value.toObject(), "text"), flag(value.toObject(), "match") });
+		for (const auto &segment : ChatWords::excerpt(pieces)) {
 			const auto from = int(excerpt.size());
 			// The row has one line: every gap is one space, as simplified() makes it.
-			for (const auto letter : str(segment, "text")) {
+			for (const auto letter : segment.text) {
 				if (!letter.isSpace()) excerpt += letter;
 				else if (!excerpt.isEmpty() && !excerpt.back().isSpace()) excerpt += u' ';
 			}
-			if (flag(segment, "match") && excerpt.size() > from) found.append({ from, int(excerpt.size()) - from });
+			if (segment.match && excerpt.size() > from) found.append({ from, int(excerpt.size()) - from });
 		}
 		if (!excerpt.isEmpty() && excerpt.back().isSpace()) excerpt.chop(1);
 		auto view = ChatRow{

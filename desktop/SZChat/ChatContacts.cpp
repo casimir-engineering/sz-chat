@@ -3,6 +3,7 @@
 #include "ChatHide.h"
 #include "ChatNames.h"
 #include "ChatRows.h"
+#include "ChatWords.h"
 #include "TelegramUi.h"
 
 #include <QtCore/QCollator>
@@ -413,7 +414,7 @@ bool ChatWindow::State::renderRequests(const QString &query, bool own) {
 	book.requests->addWidget(title);
 	for (const auto &person : asking.mid(0, kRequests)) {
 		const auto key = str(person, "conversation_id");
-		const auto tile = rowButton({ u"ask-"_q + key, str(person, "title"), str(person, "subtitle"), str(person, "time_label"),
+		const auto tile = rowButton({ u"ask-"_q + key, str(person, "title"), ChatWords::preview(str(person, "subtitle")), str(person, "time_label"),
 			obj(person, "avatar") }, palette);
 		connect(tile, &QAbstractButton::clicked, this, [=, this] {
 			const auto live = contact(key);

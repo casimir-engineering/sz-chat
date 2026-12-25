@@ -1,4 +1,5 @@
 #include "ChatStyle.h"
+#include "ChatWords.h"
 #include "ChatPreview.h"
 #include "TelegramUi.h"
 
@@ -11,6 +12,7 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QTextLayout>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QStyleOptionButton>
@@ -288,6 +290,57 @@ QPushButton *iconButton(QString name, QString text, QString icon) {
 	result->setIconSize({ st::icon, st::icon });
 	result->setProperty("symbol", icon);
 	return result;
+}
+
+void drawCovered(QPainter &p, const QTextLayout &area, QColor ink) {
+	const auto text = area.text();
+	ink.setAlpha(70);
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	p.setBrush(ink);
+	for (auto i = 0; i < area.lineCount(); ++i) {
+		const auto line = area.lineAt(i);
+		const auto end = line.textStart() + line.textLength();
+		for (auto from = line.textStart(); from < end; ++from) {
+			if (text.at(from) != ChatWords::kCovered) continue;
+			auto to = from;
+			while (to < end && text.at(to) == ChatWords::kCovered) ++to;
+			const auto a = line.cursorToX(from), b = line.cursorToX(to);
+			const auto high = line.height() * .6;
+			p.drawRoundedRect(QRectF(std::min(a, b) + 1, line.y() + (line.height() - high) / 2, std::abs(b - a) - 2, high), 4, 4);
+			from = to;
+		}
+	}
+	p.restore();
+}
+
+void drawLine(QPainter &p, const QRect &box, const QString &text) {
+	if (!text.contains(ChatWords::kCovered)) {
+		p.drawText(box, Qt::AlignVCenter, text);
+		return;
+	}
+	auto area = QTextLayout(text, p.font());
+	auto formats = QList<QTextLayout::FormatRange>();
+	for (auto i = 0; i < text.size(); ++i) {
+		if (text.at(i) != ChatWords::kCovered) continue;
+		auto format = QTextCharFormat();
+		format.setForeground(Qt::transparent);
+		formats.append({ i, 1, format });
+	}
+	area.setFormats(formats);
+	auto option = QTextOption(Qt::AlignLeft | Qt::AlignAbsolute);
+	option.setWrapMode(QTextOption::NoWrap);
+	area.setTextOption(option);
+	area.beginLayout();
+	auto line = area.createLine();
+	line.setLineWidth(std::max(box.width(), 1));
+	area.endLayout();
+	p.save();
+	p.translate(box.left(), box.top() + (box.height() - line.height()) / 2);
+	area.draw(&p, {});
+	drawCovered(p, area, p.pen().color());
+	p.restore();
 }
 
 QCheckBox *settingCheck(QVBoxLayout *box, QString key, QString title, bool checked) {

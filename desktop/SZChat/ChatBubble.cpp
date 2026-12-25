@@ -3,8 +3,10 @@
 #include "ChatComing.h"
 #include "ChatItems.h"
 #include "ChatPreview.h"
+#include "ChatWords.h"
 #include "TelegramUi.h"
 
+#include <QtCore/QSet>
 #include <QtCore/QDir>
 #include <QtCore/QJsonArray>
 #include <QtCore/QElapsedTimer>
@@ -25,6 +27,7 @@
 #include <QtWidgets/QProgressBar>
 
 #include <algorithm>
+#include <optional>
 #include <cmath>
 
 namespace ChatUi {
@@ -121,7 +124,8 @@ QString voiceWords(const QJsonObject &item) {
 QString translated(const QJsonObject &item) {
 	const auto state = obj(item, "translation");
 	if (str(state, "state") != u"ready") return {};
-	return quoted({ { u"text"_q, str(state, "text") } }, true).body;
+	const auto body = quoted(item, true).body;
+	return ChatWords::covering(body.isEmpty() ? voiceWords(item) : body, quoted({ { u"text"_q, str(state, "text") } }, true).body);
 }
 
 bool arriving(const QJsonObject &item) {
@@ -132,7 +136,7 @@ bool arriving(const QJsonObject &item) {
 QString translatedQuote(const QJsonObject &item) {
 	const auto state = obj(item, "translation");
 	if (str(state, "state") != u"ready" || flag(state, "uncertain")) return {};
-	return quoted({ { u"text"_q, str(state, "text") } }, true).text;
+	return ChatWords::covering(quoted(item, true).text, quoted({ { u"text"_q, str(state, "text") } }, true).text);
 }
 
 QString filePath(const QJsonObject &item) {
@@ -184,39 +188,6 @@ Folded folded(const QString &text) {
 	return result;
 }
 
-struct Link {
-	int start = 0;
-	int length = 0;
-	QUrl address;
-};
-
-QList<Link> links(const QString &text) {
-	static const auto known = QRegularExpression(
-		u"(?<![\\w@])(?:https?://|www\\.)[^\\s<>\"\\x{3000}-\\x{303F}\\x{FF00}-\\x{FFEF}\\x{2018}-\\x{201F}]+"_q,
-		QRegularExpression::CaseInsensitiveOption);
-	auto result = QList<Link>();
-	auto found = known.globalMatch(text);
-	while (found.hasNext()) {
-		const auto match = found.next();
-		auto words = match.captured();
-		// The end of the sentence is not part of the address.
-		auto round = words.count(u')') - words.count(u'(');
-		auto square = words.count(u']') - words.count(u'[');
-		auto size = words.size();
-		for (; size > 0; --size) {
-			const auto last = words.at(size - 1);
-			if (last == u')' && round > 0) --round;
-			else if (last == u']' && square > 0) --square;
-			else if (!u".,;:!?'*"_q.contains(last)) break;
-		}
-		words.truncate(size);
-		const auto address = QUrl(words.startsWith(u"www."_q, Qt::CaseInsensitive) ? u"https://"_q + words : words);
-		if (!address.isValid() || address.host().isEmpty()) continue;
-		result.append({ int(match.capturedStart()), int(words.size()), address });
-	}
-	return result;
-}
-
 // When it was sent, and at the end of it how far it got.
 class TimeText final : public QLabel {
 public:
@@ -246,16 +217,44 @@ private:
 
 class MessageText final : public QLabel, public ChatHide::Personal {
 public:
-	explicit MessageText(QString body) : _links(links(body)) {
+	explicit MessageText(QString raw) : _raw(std::move(raw)), _words(ChatWords::read(_raw)) {
 		setTextFormat(Qt::PlainText);
 		setWordWrap(true);
 		setMinimumWidth(st::gap);
-		setText(body);
 		setMouseTracking(true);
+		showWords();
+	}
+
+	// Whether something in it is hidden until the person wants to see it.
+	bool covered() const {
+		return _words.hidden() && !Uncovered.contains(_raw);
+	}
+
+	void uncover() {
+		if (!covered()) return;
+		Uncovered.insert(_raw);
+		showWords();
+		updateGeometry();
+		update();
+	}
+
+	// Of the longest line and of the last one, if some words are wider than usual.
+	std::optional<std::pair<int, int>> widths() const {
+		if (_styles.isEmpty()) return {};
+		auto area = QTextLayout();
+		arrange(area, 1 << 16);
+		auto result = std::pair(0, 0);
+		for (auto i = 0; i < area.lineCount(); ++i) {
+			result.second = int(std::ceil(area.lineAt(i).naturalTextWidth()));
+			result.first = std::max(result.first, result.second);
+		}
+		return result;
 	}
 
 	// The one with a part chosen to be copied. Only one at a time has it.
 	static inline QPointer<MessageText> Chosen;
+	// What the person wanted to see, until the app is closed.
+	static inline QSet<QString> Uncovered;
 
 	QString chosen() const {
 		return _arriving ? QString() : text().mid(std::min(_from, _to), std::abs(_to - _from));
@@ -336,15 +335,9 @@ public:
 
 	QUrl linkAt(QPoint point) const {
 		if (_links.isEmpty()) return {};
-		auto area = QTextLayout();
-		arrange(area, width());
-		for (auto i = 0; i < area.lineCount(); ++i) {
-			const auto line = area.lineAt(i);
-			if (!line.naturalTextRect().contains(point)) continue;
-			const auto at = line.xToCursor(point.x(), QTextLine::CursorOnCharacter);
-			for (const auto &link : _links) {
-				if (at >= link.start && at < link.start + link.length) return link.address;
-			}
+		const auto at = letterAt(point);
+		for (const auto &link : _links) {
+			if (at >= link.start && at < link.start + link.length) return link.address;
 		}
 		return {};
 	}
@@ -384,8 +377,23 @@ protected:
 			format.setBackground(wash);
 			formats.append({ from, length, format });
 		}
-		area.setFormats(formats);
-		arrange(area, width());
+		if (covered()) {
+			for (const auto &one : _words.marks) {
+				if (one.mark != ChatWords::Mark::Hidden) continue;
+				auto format = QTextCharFormat();
+				format.setForeground(Qt::transparent);
+				formats.append({ one.start, one.end - one.start, format });
+			}
+		}
+		for (const auto &one : _words.marks) {
+			if (one.mark != ChatWords::Mark::Code && one.mark != ChatWords::Mark::Block) continue;
+			auto format = QTextCharFormat();
+			auto wash = ink;
+			wash.setAlpha(26);
+			format.setBackground(wash);
+			formats.prepend({ one.start, one.end - one.start, format });
+		}
+		arrange(area, width(), formats);
 		if (_arriving) {
 			painter.setRenderHint(QPainter::Antialiasing);
 			for (auto i = 0; i < area.lineCount(); ++i) {
@@ -408,6 +416,7 @@ protected:
 			marked.append({ std::min(_from, _to), std::abs(_to - _from), format });
 		}
 		area.draw(&painter, {}, marked);
+		if (covered()) drawCovered(painter, area, ink);
 	}
 
 	void mouseMoveEvent(QMouseEvent *event) override {
@@ -423,7 +432,7 @@ protected:
 			}
 			return;
 		}
-		setCursor(linkAt(event->pos()).isEmpty() ? Qt::IBeamCursor : Qt::PointingHandCursor);
+		setCursor(linkAt(event->pos()).isEmpty() && !hiddenAt(event->pos()) ? Qt::IBeamCursor : Qt::PointingHandCursor);
 		event->ignore();
 	}
 
@@ -436,6 +445,7 @@ protected:
 			return choose(0, int(text().size()));
 		}
 		_pressed = linkAt(event->pos());
+		_uncovers = hiddenAt(event->pos());
 		_downAt = event->pos();
 		const auto at = placeAt(event->pos());
 		choose(event->modifiers() & Qt::ShiftModifier && Chosen == this ? _from : at, at, true);
@@ -460,6 +470,7 @@ protected:
 		if (event->button() != Qt::LeftButton) return event->ignore();
 		_dragging = false;
 		const auto pressed = std::exchange(_pressed, {});
+		if (std::exchange(_uncovers, false) && _from == _to && hiddenAt(event->pos())) return uncover();
 		if (!pressed.isEmpty() && linkAt(event->pos()) == pressed) QDesktopServices::openUrl(pressed);
 	}
 
@@ -477,11 +488,61 @@ private:
 		return int(text().size());
 	}
 
-	int arrange(QTextLayout &area, int width) const {
+	// The one under the pointer, or -1.
+	int letterAt(QPoint point) const {
+		auto area = QTextLayout();
+		arrange(area, width());
+		for (auto i = 0; i < area.lineCount(); ++i) {
+			const auto line = area.lineAt(i);
+			if (line.naturalTextRect().contains(point)) return line.xToCursor(point.x(), QTextLine::CursorOnCharacter);
+		}
+		return -1;
+	}
+
+	bool hiddenAt(QPoint point) const {
+		if (_arriving || !covered()) return false;
+		const auto at = letterAt(point);
+		return std::any_of(_words.marks.begin(), _words.marks.end(), [&](const ChatWords::Marked &one) {
+			return one.mark == ChatWords::Mark::Hidden && at >= one.start && at < one.end;
+		});
+	}
+
+	// What is still hidden isn't in the label at all, so nothing can read it out or copy it.
+	void showWords() {
+		const auto closed = covered();
+		setText(closed ? _words.masked() : _words.text);
+		setAccessibleName(closed ? ChatWords::spoken(text()) : QString());
+		_links = _words.links;
+		if (closed) _links.removeIf([&](const ChatWords::Link &link) {
+			return std::any_of(_words.marks.begin(), _words.marks.end(), [&](const ChatWords::Marked &one) {
+				return one.mark == ChatWords::Mark::Hidden && one.start < link.start + link.length && link.start < one.end;
+			});
+		});
+		_styles.clear();
+		// So many would make every drawing slow.
+		if (_words.marks.size() > 1000) return;
+		for (const auto &one : _words.marks) {
+			auto format = QTextCharFormat();
+			switch (one.mark) {
+			case ChatWords::Mark::Bold: format.setFontWeight(ChatUi::font(st::text, true).weight()); break;
+			case ChatWords::Mark::Italic: format.setFontItalic(true); break;
+			case ChatWords::Mark::Strike: format.setFontStrikeOut(true); break;
+			case ChatWords::Mark::Code:
+			case ChatWords::Mark::Block:
+				format.setFontFamilies(QStringList{ u"Menlo"_q, u"Consolas"_q } + ChatUi::font(st::text).families());
+				break;
+			case ChatWords::Mark::Hidden: continue;
+			}
+			_styles.append({ one.start, one.end - one.start, format });
+		}
+	}
+
+	int arrange(QTextLayout &area, int width, const QList<QTextLayout::FormatRange> &colors = {}) const {
 		auto body = text();
 		body.replace(u'\n', QChar::LineSeparator);
 		area.setText(body);
 		area.setFont(font());
+		area.setFormats(_styles + colors);
 		auto option = QTextOption();
 		option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
 		option.setTextDirection(body.isRightToLeft() ? Qt::RightToLeft : Qt::LeftToRight);
@@ -497,9 +558,13 @@ private:
 		return int(std::ceil(y));
 	}
 
-	QList<Link> _links;
+	const QString _raw; // With the signs.
+	const ChatWords::Words _words;
+	QList<QTextLayout::FormatRange> _styles;
+	QList<ChatWords::Link> _links;
 	QList<QPair<int, int>> _found; // Where the words somebody searches for stand.
 	QUrl _pressed;
+	bool _uncovers = false;
 	int _from = 0, _to = 0; // Chosen to be copied, in the direction of the mouse.
 	bool _dragging = false;
 	QElapsedTimer _sinceWord;
@@ -515,7 +580,8 @@ class QuoteBox final : public QAbstractButton, public ChatHide::Personal {
 public:
 	QuoteBox(Quote quote, bool opens) : _quote(std::move(quote)) {
 		setObjectName(u"quote"_q);
-		setAccessibleName(QObject::tr("In reply to %1").arg((_quote.sender + u" "_q + _quote.text).trimmed()));
+		_quote.text = ChatWords::preview(_quote.text);
+		setAccessibleName(QObject::tr("In reply to %1").arg((_quote.sender + u" "_q + ChatWords::spoken(_quote.text)).trimmed()));
 		setFocusPolicy(opens ? Qt::TabFocus : Qt::NoFocus);
 		setAttribute(Qt::WA_TransparentForMouseEvents, !opens);
 		if (opens) setCursor(Qt::PointingHandCursor);
@@ -562,7 +628,7 @@ protected:
 		const auto lines = _quote.text.split(u'\n');
 		for (auto i = 0; i < std::min(int(lines.size()), 3); ++i) {
 			const auto last = i == 2 && lines.size() > 3;
-			p.drawText(line, Qt::AlignVCenter, p.fontMetrics().elidedText(last ? lines[i] + u" …"_q : lines[i],
+			drawLine(p, line, p.fontMetrics().elidedText(last ? lines[i] + u" …"_q : lines[i],
 				Qt::ElideRight, line.width()));
 			line.translate(0, line.height());
 		}
@@ -830,6 +896,12 @@ public:
 				continue;
 			}
 			const auto metrics = text->fontMetrics();
+			if (const auto words = dynamic_cast<const MessageText*>(text)) {
+				if (const auto wide = words->widths()) {
+					width = std::max({ width, wide->first, wide->second + text->property("time").toInt() });
+					continue;
+				}
+			}
 			const auto lines = text->text().split(u'\n');
 			for (const auto &line : lines) {
 				width = std::max(width, metrics.horizontalAdvance(line)
@@ -1159,7 +1231,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	auto answered = quote.text.isEmpty() ? QString() : options.answered;
 	if (answered.isEmpty() && !quote.text.isEmpty()) answered = translatedQuote(item);
 	if (answered.isEmpty() && !quote.text.isEmpty()) answered = str(item, "quote_translation");
-	if (!options.original && !answered.isEmpty()) quote.text = answered;
+	if (!options.original && !answered.isEmpty()) quote.text = ChatWords::covering(quote.text, answered);
 	const auto album = options.album;
 	const auto tile = !options.tile.isEmpty();
 	const auto path = album ? QString() : filePath(item);
@@ -1176,7 +1248,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto card = new BubbleCard(bare ? u"sticker"_q : mine ? u"outgoing"_q : u"incoming"_q, limit);
 	card->setProperty("joined", options.joined);
 	const auto waits = arriving(item);
-	card->setAccessibleName(waits ? QObject::tr("New message") : str(item, "accessibility_label"));
+	card->setAccessibleName(waits ? QObject::tr("New message") : ChatWords::spoken(ChatWords::preview(str(item, "accessibility_label"))));
 	const auto column = new QVBoxLayout(card);
 	column->setContentsMargins(st::bubbleSide, st::gap, st::bubbleSide, st::gap);
 	column->setSpacing(st::unit);
@@ -1346,6 +1418,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		}
 		if (const auto part = MessageText::Chosen; part && card->isAncestorOf(part)) {
 			menu->addAction(QObject::tr("Copy selected text"), part, [] { copyPicked(); })->setObjectName(u"copySelectedAction"_q);
+		}
+		if (body && !waits && body->covered()) {
+			menu->addAction(QObject::tr("Show hidden text"), body, [=] { body->uncover(); })->setObjectName(u"uncoverAction"_q);
 		}
 		if (text) add(QObject::tr("Copy"), u"copy"_q);
 		if (!said.isEmpty()) add(QObject::tr("Copy text"), u"copy_voice_text"_q);

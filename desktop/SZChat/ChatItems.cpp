@@ -1,6 +1,7 @@
 #include "ChatItems.h"
 #include "ChatBackground.h"
 #include "TelegramUi.h"
+#include "ChatWords.h"
 
 #include <QtCore/QMimeData>
 #include <QtGui/QKeyEvent>
@@ -175,7 +176,8 @@ void Elided::paintEvent(QPaintEvent *) {
 	const auto reserved = icons ? icons + st::unit : 0;
 	const auto content = fontMetrics().elidedText(legible(text().simplified()), Qt::ElideRight, qMax(0, width()-reserved));
 	const auto box = _leading ? rect().adjusted(reserved,0,0,0) : rect().adjusted(0,0,-reserved,0);
-	painter.drawText(box, alignment(), content);
+	if (content.contains(ChatWords::kCovered)) drawLine(painter, box, content);
+	else painter.drawText(box, alignment(), content);
 	_painted = painter.boundingRect(box, alignment(), content);
 	if (icons) {
 		const auto dark = ink.lightness() > 140;
@@ -298,8 +300,9 @@ public:
 		const auto called = _row.icon == u"folder" ? QObject::tr("Folder, %1").arg(_row.title) : _row.title;
 		const auto unread = _row.count ? QObject::tr("%1, %2 unread").arg(called).arg(_row.count)
 			: (QStringList{ called } + _row.unreads.words()).join(u", "_q);
-		if (_row.folder) setAccessibleName(_row.detail.isEmpty() ? unread : unread + u", "_q + _row.detail);
-		else setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
+		const auto detail = ChatWords::spoken(_row.detail);
+		if (_row.folder) setAccessibleName(detail.isEmpty() ? unread : unread + u", "_q + detail);
+		else setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + detail
 			+ (_row.sign.isEmpty() ? QString() : u", "_q + (_row.sign == u"read" ? QObject::tr("Read") : _row.sign == u"failed" ? QObject::tr("Not sent")
 				: _row.sign == u"waiting" ? QObject::tr("Not sent yet") : QObject::tr("Sent")))
 			+ (_row.mentioned ? u", "_q + QObject::tr("mentions you") : QString())
@@ -363,7 +366,7 @@ protected:
 			p.setPen(ink);
 			const auto shown = p.fontMetrics().elidedText(legible(value.simplified()), Qt::ElideRight, limit);
 			const auto box = QRect(x, y, limit, st::margin);
-			p.drawText(box, Qt::AlignVCenter, shown);
+			drawLine(p, box, shown);
 			if (value != _row.time) _written += p.boundingRect(box, Qt::AlignVCenter, shown).adjusted(-1, 0, 2, 0);
 		};
 		auto time = QFontMetrics(ChatUi::font(st::meta)).horizontalAdvance(_row.time);

@@ -1,5 +1,6 @@
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
+#include "ChatWords.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QFileInfo>
@@ -42,7 +43,7 @@ QWidget *doneNote(const QJsonObject &done) {
 	const auto box = new QVBoxLayout(root);
 	box->setContentsMargins(0, 0, 0, 0);
 	box->setSpacing(st::line);
-	const auto words = str(done, "text").simplified();
+	const auto words = ChatWords::dotted(str(done, "text")).simplified();
 	const auto line = label(u"✅ "_q + (words.isEmpty() ? QObject::tr("Done") : words), u"name"_q, true);
 	if (!words.isEmpty()) ChatHide::personal(line);
 	box->addWidget(line);

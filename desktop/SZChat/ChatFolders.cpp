@@ -1,6 +1,7 @@
 #include "ChatPictures.h"
 #include "ChatRows.h"
 #include "ChatWindowState.h"
+#include "ChatWords.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
@@ -290,7 +291,7 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 				view.unreads.add(std::max(chat[u"unread_count"].toInt(), int(flag(chat, "unread"))), muted(ref));
 			}
 			const auto moment = isGroup ? qint64(chat[u"updated_at"].toDouble() * 1000) : chat[u"timestamp_ms"].toInteger();
-			const auto text = str(chat, isGroup ? "preview" : "subtitle");
+			const auto text = ChatWords::preview(str(chat, isGroup ? "preview" : "subtitle"));
 			if (text.isEmpty() || moment <= newest) continue;
 			newest = moment;
 			// A friend’s own message already starts with their first name.
