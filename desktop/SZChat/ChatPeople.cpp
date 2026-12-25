@@ -185,7 +185,7 @@ void ChatWindow::State::newGroup() {
 	next->changed = [=] { next->show(picture); };
 	next->changed();
 	connect(title, &QLineEdit::textChanged, popup, [=] { next->changed(); });
-	connect(change, &QAbstractButton::clicked, popup, [=, this] { pickPicture(popup, title->text().trimmed(), next); });
+	connect(change, &QAbstractButton::clicked, popup, [=, this] { pickPicture(popup, title->text().trimmed(), next, true); });
 	naming->addWidget(change);
 	naming->addWidget(title, 1);
 	box->addLayout(naming);

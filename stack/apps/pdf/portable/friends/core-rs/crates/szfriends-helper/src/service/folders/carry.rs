@@ -54,6 +54,41 @@ fn app_name(conn: &Connection, app: &str) -> Result<Option<String>> {
     Ok(found.optional().map_err(internal)?.map(|(key, source)| digest(&[&key, source.as_bytes()])))
 }
 
+/// What the person's devices call an app's tab: this very link of it, and the app, to find it again when it was linked
+/// anew from another place. Not the app when two links of it are here: which one was meant would be a guess.
+pub(super) fn tab_name(conn: &Connection, app: &str) -> Result<Option<String>> {
+    let linked = linked_tabs(conn)?;
+    let Some((_, name, source)) = linked.iter().find(|(id, ..)| id == app) else { return Ok(None) };
+    let one = linked.iter().filter(|(.., other)| other == source).count() == 1;
+    Ok(Some(format!("{}{name}{}", tree::APP, if one { format!("/{source}") } else { String::new() })))
+}
+
+/// The apps linked here: the ID, what the other devices call this link, and which app it is.
+pub(super) fn linked_tabs(conn: &Connection) -> Result<Vec<(String, String, String)>> {
+    let sql = "SELECT app,source FROM szp_apps WHERE linked=1 ORDER BY app";
+    let mut read = conn.prepare(sql).map_err(internal)?;
+    let rows = read.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(internal)?;
+    let mut linked = vec![];
+    for row in rows {
+        let (app, source): (String, String) = row.map_err(internal)?;
+        if let Some(name) = app_name(conn, &app)?.filter(|_| super::super::plugins::usable(conn, &app)) {
+            linked.push((app, name, source));
+        }
+    }
+    Ok(linked)
+}
+
+/// Which of them a folder's tab is.
+pub(super) fn tab_here<'a>(linked: &'a [(String, String, String)], tab: &str) -> Option<&'a str> {
+    let tab = tab.strip_prefix(tree::APP)?;
+    let (name, source) = tab.split_once('/').map_or((tab, None), |(name, source)| (name, Some(source)));
+    let same = linked.iter().find(|(_, link, _)| link == name).or_else(|| {
+        let mut of = linked.iter().filter(|(.., app)| source == Some(app.as_str()));
+        of.next().filter(|_| of.next().is_none())
+    });
+    same.map(|(app, ..)| app.as_str())
+}
+
 /// What the person's other devices call this chat.
 fn chat_name(conn: &Connection, id: &str) -> Result<Option<String>> {
     if let Some(gid) = id.strip_prefix("group:") {
@@ -147,7 +182,7 @@ fn place(folders: &mut Vec<Folder>, id: &str, name: &str, chats: &BTreeSet<Strin
             folder.chat_ids = chats.iter().cloned().chain(own).collect();
         }
         None => {
-            folders.push(Folder { id: id.to_owned(), name: name.to_owned(), chat_ids: chats.clone(), parent_id: None })
+            folders.push(Folder { id: id.to_owned(), name: name.to_owned(), chat_ids: chats.clone(), parent_id: None, tab: None })
         }
     }
     Ok(())
@@ -235,9 +270,13 @@ fn import(conn: &Connection, book: &mut Book, news: Vec<(String, Vec<u8>)>) -> R
     if let Some(manual) = &mut book.manual {
         join_same_names(manual);
         // Where another device put a folder, it stays after an undo here.
-        for folder in manual.iter_mut().filter(|f| !placed.contains(&f.id)) {
-            if let Some(now) = book.folders.iter().find(|f| f.id == folder.id) {
-                folder.parent_id = now.parent_id.clone();
+        for folder in manual.iter_mut() {
+            let Some(now) = book.folders.iter().find(|f| f.id == folder.id) else { continue };
+            if !placed.contains(&folder.id) {
+                (folder.parent_id, folder.tab) = (now.parent_id.clone(), now.tab.clone());
+            } else if folder.parent_id.is_none() && now.parent_id.is_none() && folder.tab.is_none() {
+                // A version before tabs left it out here. Nothing that an undo takes back puts a folder into a tab.
+                folder.tab = now.tab.clone();
             }
         }
         tree::in_order(manual);
@@ -255,7 +294,8 @@ pub(in crate::service) fn pass(state: &mut State) {
     carry.looked = Some(Instant::now());
     let begun = std::mem::replace(&mut carry.begun, true);
     if !begun {
-        // What the other devices told an older version of this app, which did not know it.
+        // What the other devices told an older version of this app, which did not know it. `store/presence.rs` tells no
+        // friend what was read before this has run, so it has to run once after every start.
         state.devices.engine.apply_pending_events(&state.store);
     }
     match take(state, begun) {

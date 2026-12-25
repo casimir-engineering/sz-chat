@@ -215,6 +215,15 @@ pub(super) fn kept(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result
     Ok(Value::Array(named.collect()))
 }
 
+/// `chosen`, then those of `kept` whose names it doesn't say.
+pub(super) fn besides(chosen: &Value, kept: Value) -> Value {
+    let mut all = chosen.as_array().cloned().unwrap_or_default();
+    let said: Vec<Value> = all.iter().map(|one| one["name"].clone()).collect();
+    let kept = kept.as_array().cloned().unwrap_or_default();
+    all.extend(kept.into_iter().filter(|one| !said.contains(&one["name"])));
+    Value::Array(all)
+}
+
 // ---- reading ----
 
 /// Of the message, or of its author's newest words.

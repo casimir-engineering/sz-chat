@@ -82,7 +82,7 @@ use crate::{
     },
     tls::{
         self,
-        misc::{Blake3HmacKey, RustlsTokenKey},
+        misc::RustlsTokenKey,
     },
 };
 

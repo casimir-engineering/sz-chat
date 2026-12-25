@@ -2,11 +2,10 @@
 //! line and the person's other devices get it like any other event. Every device a call rings on knows it by the same ID,
 //! so one answered elsewhere is told from a missed one, whichever of the two lines comes first.
 
-use sha2::{Digest, Sha256};
 use szfriends_core::store::unix_now;
 
 use super::*;
-use szfriends_core::store::calls::{Ended, How};
+use szfriends_core::store::calls::{missed_item, Ended, How, Unanswered};
 
 pub(in crate::service) const CAPABILITY: &str = "calls.history";
 
@@ -19,13 +18,15 @@ pub(super) struct Running {
     talking: Option<Instant>,
     video: bool,
     declined: bool,
+    /// It rings on one of their devices, or did.
+    rang: bool,
 }
 
 impl State {
     /// After every command, frame and pass, since a call may be declined within a moment: notes one that began, was answered or is over.
     pub(in crate::service) fn call_history(&mut self) {
         let now = if let Some(d) = self.calls.dial.as_ref() {
-            Some((d.id(), d.conversation().to_owned(), true, false, false))
+            Some((d.id(), d.conversation().to_owned(), true, false, false, d.rang()))
         } else {
             // A group's call isn't one between two people, nor is one that became one.
             let call = self
@@ -40,6 +41,7 @@ impl State {
                     c.phase == Phase::Outgoing,
                     c.phase == Phase::Active,
                     c.video.seen(),
+                    c.heard != c.started,
                 )
             })
         };
@@ -59,7 +61,7 @@ impl State {
                 self.call_over(running);
             }
         }
-        let Some((id, conversation, outgoing, active, video)) = now else {
+        let Some((id, conversation, outgoing, active, video, rang)) = now else {
             return;
         };
         let running = self.calls.running.get_or_insert_with(|| Running {
@@ -70,8 +72,10 @@ impl State {
             talking: None,
             video: false,
             declined: false,
+            rang: false,
         });
         running.video |= video;
+        running.rang |= rang;
         if active && running.talking.is_none() {
             running.talking = Some(Instant::now());
         }
@@ -96,14 +100,27 @@ impl State {
             (None, false) if call.declined => How::Declined,
             (None, false) => How::Missed,
         };
+        // The device that answered or declined it writes the line, and this one gets it.
+        if matches!(how, How::Missed) && self.calls.elsewhere.is_some_and(|(id, _)| id == call.id) {
+            return;
+        }
         // Its own ID says that it was answered or declined; a missed one stands under another, and gives way to that.
         let own = hex(&call.id);
         let item = if matches!(how, How::Missed) {
-            hex(&Sha256::digest(format!("missed\0{own}"))[..16])
+            missed_item(&own)
         } else {
             own.clone()
         };
+        if matches!(how, How::NoAnswer) {
+            // It may never have reached them: they hear of it once they connect.
+            let at = (call.began * 1000.0) as i64;
+            let told = Unanswered { call: own.clone(), at, video: call.video, rang: call.rang };
+            if self.store.tell_unanswered(&call.conversation, &told).is_ok() {
+                self.deliver_to(&call.conversation);
+            }
+        }
         let ended = Ended {
+            unheard: false,
             item,
             call: own,
             outgoing: call.outgoing,

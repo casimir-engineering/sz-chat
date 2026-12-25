@@ -238,6 +238,9 @@ pub(super) fn insert_item(conn: &Connection, item: &Item) -> Result<bool> {
             via_assistant
         ],
     )?;
+    if item.direction == Direction::Incoming && item.kind != ItemKind::Event {
+        super::sent_ahead::keep(conn, &item.conversation_id, &item.item_id, item.sent_at, item.received_at)?;
+    }
     let quiet = body.as_deref().is_some_and(super::linked::is_quiet)
         || super::changes::arrived(conn, &item.conversation_id, &item.item_id)?;
     let unread = i64::from(item.direction == Direction::Incoming && item.kind != ItemKind::Event && !quiet);

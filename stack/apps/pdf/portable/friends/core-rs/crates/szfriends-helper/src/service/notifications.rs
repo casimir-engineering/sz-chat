@@ -39,11 +39,16 @@ const POSTED_KEPT: usize = 256;
 /// The thread computers asking to join share.
 const JOIN_THREAD: &str = "join";
 
+/// A missed call from longer ago gets its line in the chat, and no notification.
+const CALL_IS_NEWS: f64 = 7.0 * 86_400.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BurstKind {
     Messages,
     Offers,
     Received,
+    /// Calls of a friend that rang on none of the person's devices. The text is "video" or empty.
+    Calls,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +105,8 @@ pub struct NotifyArea {
     posted: VecDeque<Posted>,
     /// Threads with delivered notifications, and whether their conversation was seen unread since.
     delivered: HashMap<String, bool>,
+    /// The newest missed call told in a conversation, and when it came.
+    missed: HashMap<String, (String, f64)>,
     requests: u64,
 }
 
@@ -130,6 +137,7 @@ impl NotifyArea {
             posts: Vec::new(),
             posted: VecDeque::new(),
             delivered: HashMap::new(),
+            missed: HashMap::new(),
             requests: 0,
         }
     }
@@ -163,6 +171,7 @@ impl NotifyArea {
 
     fn withdraw(&mut self, thread: &str) {
         self.posted.iter_mut().filter(|p| p.request.thread == thread).for_each(|p| p.standing = false);
+        self.missed.remove(thread);
         if self.delivered.remove(thread).is_some() {
             if let Some(notifier) = &self.notifier {
                 notifier.withdraw(thread);
@@ -324,7 +333,7 @@ impl State {
             key: format!("{thread}:{seq}:{mid}"), kind: "group", channel: "messages",
             conversation_id: None, thread, title, body,
             time: szfriends_core::presentation::time::rfc3339(sent),
-            reply: None, open: self.notify_open(None), needs_you: None,
+            reply: None, open: self.notify_open(None), needs_you: None, sender_id: None,
         });
     }
 
@@ -377,12 +386,18 @@ impl State {
         self.notify.focus.values().any(|c| c == conversation)
     }
 
+    /// The same, in an app that can't say what of it was on the screen.
+    pub(super) fn notify_in_front_whole(&self, conversation: &str) -> bool {
+        let whole = |id: &u64| self.clients.get(id).is_none_or(|c| !c.audience.has(szfriends_core::presentation::SEEN));
+        self.notify.focus.iter().any(|(id, c)| c == conversation && whole(id)) || self.notify_open_in_older(conversation)
+    }
+
     /// A conversation a focused window shows: one a client named with `set_focus`, or one an older client (without
     /// `notifications.focus`) holds open.
     pub(crate) fn notify_focused(&self, conversation: &str) -> bool {
-        if self.notify_in_front(conversation) {
-            return true;
-        }
+        self.notify_in_front(conversation) || self.notify_open_in_older(conversation)
+    }
+    fn notify_open_in_older(&self, conversation: &str) -> bool {
         self.clients.values().any(|client| {
             !client.audience.has("notifications.focus")
                 && client
@@ -470,6 +485,7 @@ impl State {
         for conversation in read {
             let sql = "UPDATE friends SET unread_count = 0 WHERE conversation_id = ?1 AND unread_count > 0";
             if self.store.connection().execute(sql, [&conversation]).is_ok_and(|n| n > 0) {
+                self.shown_in_front(&conversation);
                 self.changed();
             }
         }
@@ -482,11 +498,24 @@ impl State {
             use szfriends_core::presentation::facts::event;
             if item.kind == 2 && !item.by_sync {
                 match item.event_kind.as_deref() {
-                    Some(event::ADDED_THROUGH_OUR_LINK) => _ = links.insert(item.conversation, PeopleNotice::LinkUsed),
+                    Some(event::ADDED_THROUGH_OUR_LINK) => _ = links.insert(item.conversation.clone(), PeopleNotice::LinkUsed),
                     Some(event::ADDED_THROUGH_THEIR_LINK) => {
-                        _ = links.insert(item.conversation, PeopleNotice::LinkAdded)
+                        _ = links.insert(item.conversation.clone(), PeopleNotice::LinkAdded)
                     }
                     _ => {}
+                }
+            }
+            if item.kind == 2 {
+                if item.incoming && item.event_kind.as_deref() == Some(szfriends_core::store::calls::EVENT) {
+                    let synced = item.by_sync.then_some((item.sent_at, item.received_at, item.item_id.as_str()));
+                    let unheard = self.store.unheard_call(&item.conversation, &item.item_id);
+                    let recent = now - item.sent_at < CALL_IS_NEWS;
+                    if let Some(video) = unheard.filter(|_| recent && self.notify_admits(&item.conversation, now, synced)) {
+                        let text = if video { "video" } else { "" }.to_owned();
+                        let entry = Entry { id: item.item_id.clone(), text, sent_at: item.sent_at };
+                        self.notify.missed.insert(item.conversation.clone(), (item.item_id.clone(), item.received_at));
+                        self.notify_add(&item.conversation, BurstKind::Calls, entry, now);
+                    }
                 }
                 continue;
             }
@@ -602,8 +631,8 @@ impl State {
                 burst.entries.retain(|e| e.id != change.item);
             }
             // A file's words are looked up when it is shown.
-            let of_files = burst.kind != BurstKind::Messages;
-            for entry in burst.entries.iter_mut().filter(|e| e.id == change.item && !of_files) {
+            let others = burst.kind != BurstKind::Messages;
+            for entry in burst.entries.iter_mut().filter(|e| e.id == change.item && !others) {
                 entry.text.clone_from(&change.text);
             }
         }
@@ -817,6 +846,12 @@ impl State {
                     direct.then_some(Reply { label: reply.label, placeholder: reply.placeholder, send: reply.send }),
                 )
             }
+            BurstKind::Calls => {
+                // The kind every app knows, with `event` beside it. Nothing to answer: they are called back from the chat.
+                let video: Vec<bool> = burst.entries.iter().map(|e| !e.text.is_empty()).collect();
+                let words = builder.notify_missed_calls(person, &video);
+                (format!("missed_call:{}", newest.id), "message", "messages", words, None)
+            }
             BurstKind::Offers | BurstKind::Received => {
                 let names: Vec<&str> = burst.entries.iter().map(|e| e.text.as_str()).collect();
                 let received = burst.kind == BurstKind::Received;
@@ -838,6 +873,8 @@ impl State {
                 )
             }
         };
+        let named = burst.kind == BurstKind::Messages && preview && chats::is_linked(&conversation);
+        let sender_id = named.then(|| chats::writer(self, &newest.id)).flatten();
         Some(Request {
             key,
             kind,
@@ -850,6 +887,7 @@ impl State {
             reply,
             open: self.notify_open(Some(&conversation)),
             needs_you: None,
+            sender_id,
         })
     }
 
@@ -941,6 +979,7 @@ impl State {
                 reply: None,
                 open: self.notify_open(Some(&conversation)),
                 needs_you: None,
+                sender_id: None,
             };
             self.notify.post(request);
         }
@@ -970,6 +1009,7 @@ impl State {
                 reply: None,
                 open: self.notify_open(Some(&request.id)),
                 needs_you: None,
+                sender_id: None,
             };
             self.notify.post(post);
         }
@@ -1001,6 +1041,7 @@ impl State {
                 reply: None,
                 open: self.notify_open(row["chat"].as_str()),
                 needs_you: Some(row),
+                sender_id: None,
             });
         }
     }
@@ -1032,6 +1073,7 @@ impl State {
                 reply: None,
                 open: self.notify_open(None),
                 needs_you: None,
+                sender_id: None,
             };
             self.notify.post(request);
         }
@@ -1063,10 +1105,20 @@ impl State {
             };
             if unread > 0 {
                 self.notify.delivered.insert(thread, true);
-            } else if seen_unread {
+            } else if seen_unread || self.missed_call_is_old(&thread) {
                 self.notify.withdraw(&thread);
             }
         }
+    }
+
+    /// The notification of a missed call: whether another of the person's devices answered or declined it after all, or
+    /// they read something later there. A call counts as nothing unread, which would say so.
+    fn missed_call_is_old(&self, conversation: &str) -> bool {
+        self.notify.missed.get(conversation).is_some_and(|(item, received_at)| {
+            let conn = self.store.connection();
+            self.store.unheard_call(conversation, item).is_none()
+                || szfriends_core::sync::read_marker_covers(conn, conversation, *received_at, item)
+        })
     }
 
     /// The person opened a conversation: its notifications go.
@@ -1195,6 +1247,7 @@ impl State {
                     .store
                     .connection()
                     .execute("UPDATE friends SET unread_count = 0 WHERE conversation_id = ?1", [&conversation]);
+                self.read_all(&conversation);
                 self.notify_read(&conversation);
                 self.changed();
                 Ok(sent)

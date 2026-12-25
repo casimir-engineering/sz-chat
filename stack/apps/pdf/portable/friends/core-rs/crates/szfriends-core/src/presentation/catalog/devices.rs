@@ -131,25 +131,25 @@ pub(super) const DEVICES: &[(&str, &str)] = &[
     ),
     // The list on a computer another of the person's computers removed. It answers what happened and what they
     // can still do; the chats stay readable, so the rows stay.
-    ("device_removed.title", "This computer was removed from your profile"),
+    ("device_removed.title", "This device was removed from your profile"),
     (
         "device_removed.body",
-        "Another of your computers removed it, so it no longer sends or receives messages. Your chats here stay \
+        "Another of your devices removed it, so it no longer sends or receives messages. Your chats here stay \
          readable. To use Friends here again, start over, then choose Use my existing profile.",
     ),
     (
         "device_removed.body.one_app",
-        "Another of your computers removed it, so it no longer sends or receives messages. Your chats here stay \
+        "Another of your devices removed it, so it no longer sends or receives messages. Your chats here stay \
          readable. To use {apps} here again, start over, then choose Use my existing profile.",
     ),
     ("device_removed.action", "Start Over…"),
-    ("device_removed.confirm.title", "Start over on this computer?"),
+    ("device_removed.confirm.title", "Start over on this device?"),
     (
         "device_removed.confirm.body",
-        "This deletes the chats on this computer. Your other computers keep theirs. Files you received stay where they were saved.",
+        "This deletes the chats on this device. Your other devices keep theirs. Files you received stay where they were saved.",
     ),
     ("device_removed.confirm.button", "Start Over"),
-    ("device_removed.drop_refusal", "This computer can’t send anymore"),
+    ("device_removed.drop_refusal", "This device can’t send anymore"),
     // A fresh list's name prompt, for someone who already uses Friends on another computer.
     // You: a conversation with yourself, on all your computers.
     ("you.title", "You"),

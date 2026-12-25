@@ -524,7 +524,8 @@ impl Store {
         what: What,
         handle: &str,
         text: &str,
-        // Whom an edit means, as in [`Store::send_group_words`]. None: whom the message meant before, where they are still named.
+        // Whom an edit means, as in [`Store::send_group_words`]. Whom the message
+        // meant before stays meant where they are still named, unless this list has the name for somebody else.
         chosen: Option<&Value>,
     ) -> Result<Vec<String>> {
         let seq = history_seq(handle).ok_or(StoreError::NotFound)?;
@@ -544,7 +545,10 @@ impl Store {
             let held: Option<i64> = c.query_row(held, params![gid, sender, mid, slot, me], |r| r.get(0)).optional()?;
             let at = ((unix_now() * 1000.0) as i64).max(held.unwrap_or(0).saturating_add(1));
             let id = match (what, chosen) {
-                (What::Edit, Some(chosen)) => mentions::id_for(c, gid, text, chosen)?,
+                (What::Edit, Some(chosen)) => {
+                    let kept = mentions::kept(c, gid, &sender, &mid)?;
+                    mentions::id_for(c, gid, text, &mentions::besides(chosen, kept))?
+                }
                 (What::Edit, None) => mentions::id_for(c, gid, text, &mentions::kept(c, gid, &sender, &mid)?)?,
                 _ => new_identifier(),
             };

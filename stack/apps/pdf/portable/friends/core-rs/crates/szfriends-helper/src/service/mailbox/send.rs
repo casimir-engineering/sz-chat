@@ -1,7 +1,7 @@
 //! Resume exactly the same encrypted bytes after a process restart. The only
 //! persistent extra copy at the sender is ciphertext, removed after upload.
 use super::*;
-use szfriends_core::store::OutboxState;
+use szfriends_core::store::{calls, changes, linked, OutboxState};
 use szfriends_identity::Identity;
 
 /// Beside a sealed item on disk: its frame carries our connection key's signature.
@@ -45,9 +45,7 @@ impl Upload {
             }
         }
         // Sealed once for all their devices: each of them has to know what it is.
-        if current.kind == OutboxKind::Change
-            && !szfriends_core::store::changes::taken_by(state.store.connection(), &self.root)
-        {
+        if current.kind == OutboxKind::Change && !change_goes(&state.store, &current, &self.root) {
             return None;
         }
         if current.kind == OutboxKind::Group {
@@ -71,6 +69,15 @@ impl Upload {
     }
 }
 
+/// A change is sealed once for all their devices, and each has to know it. A missed call is only for those that do.
+pub(super) fn change_goes(store: &szfriends_core::store::Store, entry: &OutboxEntry, root: &Key) -> bool {
+    let conn = store.connection();
+    match calls::Unanswered::queued(entry) {
+        Some(_) => changes::taken_by_one(conn, root),
+        None => changes::taken_by(conn, root),
+    }
+}
+
 /// A member's device that would not know a change never gets one.
 pub(super) fn takes_group_event(store: &szfriends_core::store::Store, entry: &OutboxEntry, root: &Key) -> bool {
     !szfriends_core::store::groups::changes::is_change(entry.payload.as_deref())
@@ -78,6 +85,13 @@ pub(super) fn takes_group_event(store: &szfriends_core::store::Store, entry: &Ou
 }
 
 impl Mailbox {
+    /// The host has it, or it is a change that no mailbox takes to them: looking for them on its account is no use.
+    pub(in crate::service) fn left(&self, store: &szfriends_core::store::Store, entry: &OutboxEntry, root: Option<&Key>) -> bool {
+        entry.item_id.as_ref().is_some_and(|id| self.stored.contains(id))
+            || self.rechecks.contains_key(&entry.entry_id)
+            || (entry.kind == OutboxKind::Change && !root.is_some_and(|root| change_goes(store, entry, root)))
+    }
+
     pub(super) fn start_upload(&mut self, state: &State, root: Key, entry: OutboxEntry) -> Option<Value> {
         if state.goes_directly(&entry) {
             return None;
@@ -117,6 +131,7 @@ impl Mailbox {
         up.active(state)?;
         let (root, to) = (up.root, up.to);
         let mut expected = roster(&state.store, &root)?;
+        let expected_all = expected.len();
         // Only a newer host lets some of the devices be left out: those without a key, or that we do not know yet.
         let some = reply["partial"] == true;
         let person = state.store.person_with_identity_key(&root).ok()??;
@@ -135,6 +150,13 @@ impl Mailbox {
             return None;
         }
         let entry = &up.entry;
+        if calls::Unanswered::queued(entry).is_some() {
+            // Its devices from before would keep it as nothing they know. `partial` says that some are left out.
+            keys.retain(|(device, _)| linked::takes_changes(state.store.connection(), device));
+            if keys.is_empty() || !some && keys.len() < expected_all {
+                return None;
+            }
+        }
         // Session zero is a real live session. The sealed route has no live handshake,
         // so it builds its group frame without consulting an unrelated session's capabilities.
         let frame = if entry.kind == OutboxKind::Group {

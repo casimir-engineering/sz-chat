@@ -16,6 +16,14 @@
 #include <optional>
 
 namespace ChatUi {
+
+QString dollars(double value) {
+	if (value < .001) return QObject::tr("less than $0.001");
+	auto text = QString::number(value, 'f', 3);
+	if (text.endsWith(u'0')) text.chop(1);
+	return u"$"_q + text;
+}
+
 namespace {
 
 constexpr auto kBase = "https://openrouter.ai/api/v1";
@@ -44,13 +52,6 @@ bool usable(const QJsonObject &entry) {
 		&& obj(can, "input_references")[u"min"_q].toInt() == 0
 		&& (!shapes || shapes->contains(u"1:1"_q))
 		&& (!formats || formats->contains(u"png"_q) || formats->contains(u"jpeg"_q) || formats->contains(u"webp"_q));
-}
-
-QString dollars(double value) {
-	if (value < .001) return QObject::tr("less than $0.001");
-	auto text = QString::number(value, 'f', 3);
-	if (text.endsWith(u'0')) text.chop(1);
-	return u"$"_q + text;
 }
 
 // What one picture costs, if there is a price for that. With several companies, the highest.

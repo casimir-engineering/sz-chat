@@ -95,13 +95,13 @@ impl Selection<'_> {
             _ => return Err(invalid()),
         };
         if change.op == "create" && change.folder.is_empty() {
-            return Ok(Action::Create { name: name(&change.name)?, chat_ids: ids, parent_id });
+            return Ok(Action::Create { name: name(&change.name)?, chat_ids: ids, parent_id, tab: None });
         }
         let folder = self.folders.get(&change.folder).ok_or_else(invalid)?;
         let folder_id = folder.id.clone();
         Ok(match change.op.as_str() {
             "move" if self.nested && change.name.is_empty() && ids.is_empty() => {
-                Action::Place { folder_id, parent_id, index: None }
+                Action::Place { folder_id, parent_id, tab: None, index: None }
             }
             "rename" if ids.is_empty() => Action::Rename { folder_id, name: name(&change.name)? },
             "add" if change.name.is_empty() => Action::Add { folder_id, chat_ids: ids },

@@ -36,6 +36,8 @@ pub(super) struct Dial {
     #[cfg(feature = "online")]
     wake_sent: BTreeMap<[u8; 32], Instant>,
     ringing: BTreeMap<u64, ([u8; 32], Call)>,
+    /// On one of their devices, where it rang.
+    declined: bool,
 }
 impl Dial {
     pub(super) fn id(&self) -> [u8; 16] {
@@ -43,6 +45,9 @@ impl Dial {
     }
     pub(super) fn conversation(&self) -> &str {
         &self.conversation
+    }
+    pub(super) fn rang(&self) -> bool {
+        self.ringing.values().any(|(_, leg)| leg.heard != leg.started)
     }
     fn searching(&self) -> bool {
         #[cfg(feature = "online")]
@@ -92,6 +97,9 @@ impl State {
     /// have gone over to there.
     pub(super) fn cancel_dial(&mut self, answered: Option<[u8; 32]>) {
         let Some(d) = self.calls.dial.take() else { return };
+        // The devices that still ring hear why it is over, where another of theirs took or declined it.
+        let reason = answered.map(|_| TAKEN).or(d.declined.then_some(REFUSED));
+        let end = |id| reason.into_iter().fold(control(id, END), |end, why| end.with(tag::REASON, [why]));
         for (device, call) in d.ringing.into_values().filter(|(device, _)| Some(*device) != answered) {
             let own = self.direct_peer(call.link) == Some((call.peer, call.route));
             let others = (self.sessions.map.iter())
@@ -99,7 +107,7 @@ impl State {
                 .map(|(&link, _)| link)
                 .filter(|&link| self.takes_call(link, &call));
             for link in own.then_some(call.link).into_iter().chain(others).collect::<Vec<_>>() {
-                self.call_send(link, &control(call.id, END));
+                self.call_send(link, &end(call.id));
             }
         }
     }
@@ -168,7 +176,7 @@ impl State {
         })
     }
 
-    pub(super) fn dial_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8]) {
+    pub(super) fn dial_frame(&mut self, link: u64, id: [u8; 16], step: u8, data: &[u8], unanswered: bool) {
         if !matches!(step, PULSE | ACCEPT | END) {
             return;
         }
@@ -194,6 +202,7 @@ impl State {
             // It rings, or was declined: no other connection to this device needs an invitation.
             let d = self.calls.dial.as_mut().unwrap();
             d.waiting.remove(&peer);
+            d.declined |= step == END && !unanswered;
             // The others go without a word: an END there would end the call that rings here.
             d.ringing.retain(|other, (device, _)| *other == link || *device != peer);
         }
@@ -275,6 +284,7 @@ impl State {
                 #[cfg(feature = "online")]
                 wake_sent: BTreeMap::new(),
                 ringing: BTreeMap::new(),
+                declined: false,
             });
             self.find_caller_on_network();
         } else {

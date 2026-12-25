@@ -1170,6 +1170,7 @@ fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
     match kind {
         "mark_read" => {
             c.execute("UPDATE friends SET unread_count=0 WHERE conversation_id=?1", [id]).map_err(internal)?;
+            state.read_all(id);
             state.notify_read(id);
         }
         "set_muted" => {
@@ -1483,7 +1484,12 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
                     json!({"id":member,"name":name,"self":me,"avatar":builder.linked_avatar(&picture, name, name)})
                 })
                 .collect();
-            Ok(json!({"members":members,"more":more}))
+            let mut answer = json!({"members":members,"more":more});
+            // How many there are, which can be more than the app over there names.
+            if let Some(count) = chat.member_count.filter(|_| chat.group) {
+                answer["member_count"] = json!(count);
+            }
+            Ok(answer)
         }
         "person" => person::of_app(state, client, &app, &thread, &chat, req),
         "react" => {
@@ -1779,6 +1785,18 @@ pub(in crate::service) fn note(state: &State, builder: &SnapshotBuilder, seq: i6
     let text = builder.linked_said(&item);
     let text = if chat.group && !sender.is_empty() { format!("{sender}: {text}") } else { text };
     Some(Note { conversation: chat.id, text, quiet })
+}
+
+/// Who wrote an item in a linked app's group: their member id there.
+pub(in crate::service) fn writer(state: &State, item: &str) -> Option<String> {
+    let c = state.store.connection();
+    let sql = "SELECT i.app,i.thread,i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE m.item_id=?1 AND i.outgoing=0";
+    let (app, thread, extra): (String, String, String) =
+        c.query_row(sql, [item], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
+    let app = linked_apps(state, Some(&app)).ok()?.pop()?;
+    let (chat, _) = Reader::new(c).ok()?.chat(state, &app, &thread).ok()??;
+    let extra: Value = serde_json::from_str(&extra).ok().filter(|_| chat.group)?;
+    extra["sender_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
 }
 
 /// The chat and message that `body`, from the contact `peer`, says was taken back.

@@ -155,6 +155,8 @@ pub(super) const ITEM_QUOTED: u8 = 12;
 pub(super) const ITEM_CAPTION: u8 = 13;
 pub(super) const ITEM_ALBUM: u8 = 14;
 pub(super) const ITEM_PLACE: u8 = 15;
+/// The time the sender gave it, if that was ahead of its arrival (`store/sent_ahead.rs`).
+pub(super) const ITEM_SENT: u8 = 16;
 
 pub fn item_body(item: &SyncItem) -> Vec<u8> {
     let mut fields = Fields::new();

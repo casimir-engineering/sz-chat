@@ -400,8 +400,10 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 			});
 		});
 	undo->setEnabled(folderState[u"can_undo"_q].toBool());
-	undo->setVisible(only.isEmpty() && !fresh && folderState[u"undo_count"_q].toInt() > 0);
-	if (undo->isHidden()) footer->addStretch(1);
+	if (!only.isEmpty() || fresh || folderState[u"undo_count"_q].toInt() <= 0) {
+		undo->hide();
+		footer->addStretch(1);
+	}
 	footer->addWidget(undo, 1);
 	const auto remove = control(u"deleteFolder"_q, tr("Delete folder"), [=, this] {
 		const auto id = folder->currentData().toString();
@@ -422,7 +424,7 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 		});
 	});
 	remove->setObjectName(u"deleteFolder"_q);
-	remove->setVisible(!fresh);
+	if (fresh) remove->hide();
 	footer->addWidget(remove);
 	const auto save = control(u"saveFolder"_q, tr("Save"), [=, this] {
 		const auto label = name->text().trimmed();

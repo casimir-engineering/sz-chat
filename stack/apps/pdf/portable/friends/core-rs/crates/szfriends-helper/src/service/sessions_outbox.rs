@@ -2,6 +2,7 @@
 //! received, and the acknowledgements both ways.
 
 use super::*;
+use szfriends_core::store::calls::Unanswered;
 use szfriends_core::store::changes::Change;
 use szfriends_core::store::groups::changes::is_change;
 use szfriends_core::store::{linked, quotes};
@@ -203,6 +204,14 @@ impl State {
                 if id != 0 && !self.sessions.map.get(&id)?.channel.changes() {
                     return None;
                 }
+                if let Some(call) = Unanswered::queued(entry) {
+                    let frame = Frame::new(FrameType::Message)
+                        .with(tag::ID, entry_wire?)
+                        .with(tag::SENT_AT, (call.at as u64).to_be_bytes())
+                        .with(tag::CHANGE, call.head()?)
+                        .with(tag::TEXT, call.words().into_bytes());
+                    return Some((entry.entry_id.clone(), frame));
+                }
                 let change = self.store.queued_change(entry)?;
                 let frame = Frame::new(FrameType::Message)
                     .with(tag::ID, entry_wire?)
@@ -289,8 +298,18 @@ impl State {
     /// A friend's reaction, edit or taking back. False: not kept, so they send it again.
     pub(in crate::service) fn receive_change(&mut self, conversation: &str, frame: &Frame) -> bool {
         let head = frame.get(tag::CHANGE).unwrap_or_default();
+        let words = frame.text(tag::TEXT).unwrap_or_default();
+        if let Some(call) = Unanswered::read(head, words) {
+            // Their other device took or declined it while it rang here, and that line is on its way.
+            if self.calls.over_elsewhere(&call.call) {
+                return true;
+            }
+            let kept = self.store.missed_from_friend(conversation, &call).is_ok();
+            self.changed();
+            return kept;
+        }
         // One this version cannot read is acknowledged: it will never be able to.
-        let Some(change) = Change::read(head, frame.text(tag::TEXT).unwrap_or_default()) else { return true };
+        let Some(change) = Change::read(head, words) else { return true };
         match self.store.changed_by_friend(conversation, &change) {
             Ok(news) => {
                 if news {

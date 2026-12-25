@@ -359,7 +359,8 @@ impl SecureChannel {
                     self.liveness.peer_status = Some(status.clone());
                 }
                 if let Some(presence) = frame.fields.get(&tag::PRESENCE) {
-                    self.liveness.peer_presence = Some(presence.clone());
+                    let span = frame.fields.get(&tag::READ_SPAN).map_or(&[][..], Vec::as_slice);
+                    self.liveness.peer_presence = Some([presence, span].concat());
                 }
                 if let Some(note) = frame.fields.get(&tag::NOTE) {
                     if self.liveness.peer_notes.len() >= 16 {

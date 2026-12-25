@@ -14,6 +14,8 @@ use std::collections::{BTreeSet, HashSet};
 use szfriends_core::{intents::IntentError, store::new_identifier};
 
 const KEY: &str = "szchat.folders.v1";
+/// A folder can be put in a linked app's tab, or be told to stay in Chats.
+pub(super) const TABS: &str = "chat.folders.tabs";
 type Result<T> = std::result::Result<T, IntentError>;
 
 fn invalid() -> IntentError {
@@ -31,6 +33,10 @@ struct Folder {
     /// The folder it is in ([`tree`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent_id: Option<String>,
+    /// Where the person put it, if it is in no folder: Chats or a linked app's tab, by the name that every device of
+    /// theirs has for it ([`tree::CHATS`], `carry::tab_name`). None: they never said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tab: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -65,6 +71,9 @@ enum Action {
         chat_ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_id: Option<String>,
+        /// `chats` or a linked app's ID, for one that is in no folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
     },
     Rename {
         folder_id: String,
@@ -94,6 +103,8 @@ enum Action {
         folder_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
@@ -191,6 +202,18 @@ fn check_chats(conn: &Connection, ids: &[String], joined: bool) -> Result<()> {
     Ok(())
 }
 
+/// The tab an app names for a folder, by the name it is kept under.
+fn tab_of(conn: &Connection, parent: &Option<String>, tab: &Option<String>) -> Result<Option<String>> {
+    let Some(tab) = tab else { return Ok(None) };
+    if parent.is_some() {
+        return Err(invalid());
+    }
+    if tab == tree::CHATS {
+        return Ok(Some(tab.clone()));
+    }
+    carry::tab_name(conn, tab)?.ok_or_else(|| IntentError::field("not_found", "tab")).map(Some)
+}
+
 fn position(items: &[Folder], id: &str) -> Result<usize> {
     items.iter().position(|f| f.id == id).ok_or_else(invalid)
 }
@@ -240,10 +263,11 @@ fn edit(
     use Action::*;
     let id = match action {
         Setting { .. } => return Ok(()),
-        Create { name: raw, chat_ids, parent_id } => {
+        Create { name: raw, chat_ids, parent_id, tab } => {
             check_chats(conn, chat_ids, false)?;
+            let tab = tab_of(conn, parent_id, tab)?;
             let chat_ids = chat_ids.iter().cloned().collect();
-            let folder = Folder { id: new_identifier(), name: name(raw)?, chat_ids, parent_id: None };
+            let folder = Folder { id: new_identifier(), name: name(raw)?, chat_ids, parent_id: None, tab };
             if let Some(base) = manual {
                 reserve(base, &folder.id, &folder.name);
                 base.push(folder.clone());
@@ -253,11 +277,12 @@ fn edit(
             folders.push(folder.clone());
             return tree::place(folders, &folder.id, parent_id.as_deref(), None);
         }
-        Place { folder_id, parent_id, index } => {
+        Place { folder_id, parent_id, tab, index } => {
+            let tab = tab_of(conn, parent_id, tab)?;
             if let Some(base) = manual {
-                let _ = tree::place(base, folder_id, parent_id.as_deref(), *index);
+                let _ = tree::put(base, folder_id, parent_id.as_deref(), *index, &tab);
             }
-            return tree::place(folders, folder_id, parent_id.as_deref(), *index);
+            return tree::put(folders, folder_id, parent_id.as_deref(), *index, &tab);
         }
         Restore { .. } => return Err(invalid()), // `Book::restore`
         Rename { folder_id, .. }
@@ -296,8 +321,7 @@ fn edit(
                     usize::MAX
                 } else {
                     reserve(base, id, &current.name);
-                    let (name, parent_id) = (current.name.clone(), current.parent_id.clone());
-                    base.push(Folder { id: id.clone(), name, chat_ids: BTreeSet::new(), parent_id });
+                    base.push(Folder { chat_ids: BTreeSet::new(), ..current.clone() });
                     base.len() - 1
                 }
             }
@@ -371,7 +395,12 @@ impl Book {
         }
         let all = tree::all_chats(&folders);
         let mut rows = carry::with_pictures(conn, &folders)?;
-        for row in rows.as_array_mut().into_iter().flatten() {
+        let linked = if folders.iter().any(|f| f.tab.is_some()) { carry::linked_tabs(conn)? } else { vec![] };
+        for (row, folder) in rows.as_array_mut().into_iter().flatten().zip(&folders) {
+            if let Some(tab) = &folder.tab {
+                // Not linked now: in Chats, until it is again.
+                row["tab"] = json!(carry::tab_here(&linked, tab).unwrap_or(tree::CHATS));
+            }
             row["all_chat_ids"] = json!(row["id"].as_str().and_then(|id| all.get(id)));
         }
         Ok(json!({"revision":self.revision,"folders":rows,"can_undo":self.manual.is_some(),"undo_count":self.undo_count}))
@@ -384,7 +413,8 @@ impl Book {
         let prior = self.originals.clone();
         let patch = settings::apply(self, current, actions, agent)?;
         for action in actions {
-            if agent && matches!(action, Action::Move { .. } | Action::Set { .. } | Action::Restore { .. }) {
+            let tab = matches!(action, Action::Create { tab: Some(_), .. } | Action::Place { tab: Some(_), .. });
+            if agent && (tab || matches!(action, Action::Move { .. } | Action::Set { .. } | Action::Restore { .. })) {
                 return Err(invalid());
             }
             match action {
@@ -398,6 +428,7 @@ impl Book {
             let manual = if agent { None } else { self.manual.as_mut() };
             edit(conn, &mut self.folders, manual, action)?;
         }
+        self.forget_old(actions.iter().filter(|a| matches!(a, Action::Delete { .. })).count());
         tree::in_order(&mut self.folders);
         if let Some(manual) = &mut self.manual {
             tree::in_order(manual);

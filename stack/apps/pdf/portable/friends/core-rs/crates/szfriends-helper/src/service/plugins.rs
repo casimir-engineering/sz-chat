@@ -784,6 +784,11 @@ fn linked_app(c: &Connection) -> Result<Statement<'_>> {
     .map_err(internal)
 }
 
+/// Whether an app is linked and its chats are shown.
+pub(super) fn usable(c: &Connection, app: &str) -> bool {
+    linked_app(c).and_then(|mut find| find.exists([app]).map_err(internal)).unwrap_or(false)
+}
+
 /// Those of `ids` that name a conversation of a linked app. The caller has synced.
 pub(super) fn shown_refs<'r>(
     c: &Connection,

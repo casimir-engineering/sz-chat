@@ -973,8 +973,8 @@ impl Store {
         if !here(&self.conn, "group_transfers") {
             return vec![];
         }
-        let sql = "SELECT transfer FROM group_transfers JOIN transfers ON transfer_id=transfer
-            WHERE over=1 AND outgoing=1 AND state IN(0,1,3)";
+        let sql = "SELECT t.transfer FROM group_transfers t JOIN transfers r ON r.transfer_id=t.transfer
+            WHERE t.over=1 AND t.outgoing=1 AND r.state IN(0,1,3)";
         let rows = self.conn.prepare(sql).and_then(|mut q| q.query_map([], |r| r.get(0))?.collect());
         rows.unwrap_or_default()
     }

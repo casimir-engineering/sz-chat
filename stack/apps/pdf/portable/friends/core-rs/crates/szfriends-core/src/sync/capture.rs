@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use rusqlite::types::Value;
 
 use super::bodies::{file_body, file_from_transfer, file_state_is_final, item_body, outbox_body, person_group_body};
-use super::bodies::{profile_body, read_body, ITEM_ALBUM, ITEM_CAPTION, ITEM_PLACE, ITEM_QUOTED};
+use super::bodies::{profile_body, read_body, ITEM_ALBUM, ITEM_CAPTION, ITEM_PLACE, ITEM_QUOTED, ITEM_SENT};
 use super::codec::Fields;
 use super::engine::SyncEngine;
 use super::files::holds_transfer;
-use super::{person_key, read_key, ref_for_person, Kind, BODY_MAX, PERSON_GROUPS, SETTING_DEVICES, SETTING_PRESENCE};
+use super::{label_is_valid, person_key, read_key, ref_for_person, Kind, BODY_MAX, PERSON_GROUPS, SETTING_DEVICES, SETTING_PRESENCE};
 use super::{GROUP_RELATION, SETTING_RENEWED, STATE_RENEWED, TAG_APP, TAG_CONVERSATION, TAG_RELEASED};
 use crate::store::{carried, changes};
 use crate::store::devices;
@@ -113,8 +113,9 @@ impl SyncEngine {
     }
 
     fn commit(&mut self, store: &Store, list: Vec<Pending>) -> usize {
-        // A value too large for one event stays on this device rather than holding back everything recorded with it.
-        let list: Vec<Pending> = list.into_iter().filter(|p| p.body.len() <= BODY_MAX).collect();
+        // What one event can't carry stays on this device rather than holding back everything recorded with it.
+        let fits = |p: &Pending| p.body.len() <= BODY_MAX && label_is_valid(&p.scope) && label_is_valid(&p.subject);
+        let list: Vec<Pending> = list.into_iter().filter(fits).collect();
         if list.is_empty() {
             return 0;
         }
@@ -237,6 +238,11 @@ impl SyncEngine {
                 let quoted = crate::store::quotes::of(conn, &item.item_id);
                 if let Some((quoted, mut fields)) = quoted.zip(Fields::decode(&body)) {
                     fields.set_string(ITEM_QUOTED, Some(&quoted));
+                    body = fields.encode();
+                }
+                let ahead = crate::store::sent_ahead::of(conn, &item.conversation_id, &item.item_id);
+                if let Some((sent, mut fields)) = ahead.zip(Fields::decode(&body)) {
+                    fields.set_date(ITEM_SENT, Some(sent));
                     body = fields.encode();
                 }
                 let file = crate::store::captions::of(conn, &item.item_id);

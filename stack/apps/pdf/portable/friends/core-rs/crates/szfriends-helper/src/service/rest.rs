@@ -207,11 +207,11 @@ impl State {
     pub(crate) fn left_to_mailbox(&self, person: &Person) -> bool {
         #[cfg(feature = "online")]
         if self.rest.on && !self.awake_at_rest() && !self.calls.dialing(&person.conversation_id) {
-            let stored = |id: &Option<String>| id.as_ref().is_some_and(|id| self.mailbox.stored.contains(id));
+            let root = person.identity_key;
             return self
                 .store
                 .pending_outbox(&person.conversation_id)
-                .is_ok_and(|waiting| !waiting.is_empty() && waiting.iter().all(|entry| stored(&entry.item_id)));
+                .is_ok_and(|waiting| !waiting.is_empty() && waiting.iter().all(|entry| self.mailbox.left(&self.store, entry, root.as_ref())));
         }
         let _ = person;
         false

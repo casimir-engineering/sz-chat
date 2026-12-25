@@ -6,7 +6,7 @@
 
 use szfriends_identity::chain::DeviceChain;
 
-use super::bodies::{ITEM_ALBUM, ITEM_CAPTION, ITEM_PLACE, ITEM_QUOTED};
+use super::bodies::{ITEM_ALBUM, ITEM_CAPTION, ITEM_PLACE, ITEM_QUOTED, ITEM_SENT};
 use super::bodies::{
     apply_person_group, file_body, file_from_body, file_state_is_final, get_picture, item_from_body, outbox_body,
     outbox_from_body, person_group_body, profile_body, read_body,
@@ -203,14 +203,24 @@ impl SyncEngine {
                     return Applied::Failed;
                 }
             }
-            name if [linked::READ, linked::MUTE, linked::CHANGES, linked::DELETED].iter().any(|p| name.starts_with(p)) => {
+            name if [linked::SEEN, linked::READ, linked::MUTE, linked::CHANGES, linked::DELETED].iter().any(|p| name.starts_with(p)) => {
                 // Never a time to come: that would read what is not there yet. A switch keeps the time it came with, so
                 // that this device's next word is later than it on the other one too.
-                let (at, most) = (linked::mark_time(value), (crate::store::unix_now() * 1000.0) as i64 + 300_000);
+                // What is never told goes by the friend's clock, and cut short it would tell.
+                let off = if name.starts_with(linked::UNSAID) { crate::store::sent_ahead::MOST_MS } else { 0 };
+                let (at, most) = (linked::mark_time(value), (crate::store::unix_now() * 1000.0) as i64 + 300_000 + off);
                 let ahead = at > most && !name.starts_with(linked::MUTE);
                 let at = if ahead { (most & !1) | (at & 1) } else { at };
                 if linked::mark_read(conn, name, at).is_err() {
                     return Applied::Failed;
+                }
+                if ahead {
+                    // What this device keeps instead is no news to the other, or the two would go on telling each other.
+                    let Ok(rusqlite::types::Value::Integer(kept)) = sync_log::state(conn, name) else { return Applied::Failed };
+                    let mut held = Fields::new();
+                    held.set_data(2, Some(&linked::mark_bytes(kept)));
+                    self.note_changed(None);
+                    return self.set_register(store, &key, event, held.encode());
                 }
             }
             _ => return Applied::Done,
@@ -319,6 +329,9 @@ impl SyncEngine {
             let _ = crate::store::quotes::set(conn, &item.item_id, &quoted);
         }
         let merged = sync_history::merge_synced_item(conn, &item, &event.author, event.seq).is_ok();
+        if let Some(sent) = fields.date(ITEM_SENT).filter(|_| merged && item.direction == 0) {
+            let _ = crate::store::sent_ahead::keep(conn, &item.conversation_id, &item.item_id, sent, item.received_at);
+        }
         let album = fields.string(ITEM_ALBUM).filter(|a| a.len() <= 64).map(|album| {
             let place = u8::try_from(fields.u64(ITEM_PLACE)).unwrap_or(u8::MAX);
             crate::store::captions::Place { album, place }

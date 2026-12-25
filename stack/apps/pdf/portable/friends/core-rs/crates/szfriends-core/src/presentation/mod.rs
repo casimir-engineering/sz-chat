@@ -35,7 +35,7 @@ mod previews;
 pub use previews::kind_of_file;
 mod auto_files;
 mod presence;
-pub use presence::{PresenceFacts, PRESENCE};
+pub use presence::{PresenceFacts, PRESENCE, SEEN};
 pub use auto_files::{AutoFilesFacts, AUTO_FILES};
 mod remove;
 mod routes;

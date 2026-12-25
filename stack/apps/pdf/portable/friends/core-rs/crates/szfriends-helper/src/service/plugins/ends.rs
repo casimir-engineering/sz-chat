@@ -242,7 +242,7 @@ fn sent(state: &State) -> Result<()> {
     let had: Vec<(String, String, String)> = c
         .prepare(
             "SELECT f.item,m.conversation_id,m.body FROM szp_forget f JOIN outbox o ON o.item_id=f.item
-            JOIN messages m ON m.item_id=f.item WHERE o.state=3 LIMIT 500",
+            JOIN messages m ON m.conversation_id=o.conversation_id AND m.item_id=f.item WHERE o.state=3 LIMIT 500",
         )
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
         .map_err(internal)?;

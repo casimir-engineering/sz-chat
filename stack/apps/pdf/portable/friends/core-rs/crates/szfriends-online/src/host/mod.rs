@@ -2,6 +2,7 @@
 //! host list, check-in and Friends ID reservation, and the online side: rendezvous records and lookups, connection
 //! setup and relay credentials, download links' registrations.
 
+mod around;
 pub mod attestation;
 pub mod client;
 pub mod codec;
