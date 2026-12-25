@@ -5,6 +5,7 @@
 #include "ChatPreview.h"
 #include "TelegramUi.h"
 
+#include <QtCore/QDir>
 #include <QtCore/QJsonArray>
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
@@ -1028,8 +1029,8 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	// The sign says it. Only what one can’t see from it stays in words: why not, and when.
 	auto meta = sign == u"sent" || sign == u"read" || (sign == u"waiting" && state != u"queued" && str(item, "kind") != u"transfer") ? QString() : status;
 	if (placed || ((image || voice) && !path.isEmpty() && !mine)) meta.clear();
-	// Where earlier versions put files. That isn’t the Downloads folder a person knows.
-	if (!mine && path.contains(u"/SZChat/Friends/Downloads/"_q)) meta.clear();
+	// SZ Chat’s own folder: its name tells a person nothing.
+	if (!mine && QDir::fromNativeSeparators(path).contains(u"/SZChat/Friends/"_q)) meta.clear();
 	if (flag(item, "edited")) meta.prepend(QObject::tr("Edited") + (meta.isEmpty() ? QString() : u" · "_q));
 	const auto stamp = timeLabel(item);
 	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
