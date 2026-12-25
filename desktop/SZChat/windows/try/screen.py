@@ -41,7 +41,7 @@ def parts(**wanted):
     for _ in range(4):
         try:
             return window().descendants(**wanted)
-        except COMError:
+        except (COMError, KeyError):
             time.sleep(0.5)
     return window().descendants(**wanted)
 
