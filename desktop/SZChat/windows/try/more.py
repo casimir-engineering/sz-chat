@@ -169,7 +169,7 @@ def _():
 
 @step("folder with an icon")
 def _():
-    row = find(text="Folder Work", kind="Button").element_info.rectangle
+    row = find(text="Folder, Work", kind="Button").element_info.rectangle
     mouse.click("left", (row.left + 40, (row.top + row.bottom) // 2))
     time.sleep(1)
     shot("folder")

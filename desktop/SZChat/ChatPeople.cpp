@@ -57,18 +57,32 @@ void ChatWindow::State::showProfile() {
 	const auto info = new QVBoxLayout(card);
 	info->setSpacing(st::gap);
 	profileAvatar = new Avatar({}, tr("Me"), st::largeAvatar);
-	tappable(profileAvatar, [this] { return !ownPhoto.isEmpty(); }, [this] {
-		if (!ChatPreview::show(w, ownPhoto, name->text())) notify(tr("Couldn’t open this picture."));
+	own.change = new PictureButton(profileAvatar, tr("Change picture"));
+	own.change->setObjectName(u"ownPicture"_q);
+	connect(own.change, &QAbstractButton::clicked, this, [this] {
+		if (ownPhoto.isEmpty() || own.change->onSign()) return changeOwnPicture();
+		const auto anew = ChatPreview::Choice{ u"changePhoto"_q, tr("Change picture"), [this](QDialog *over, const QString &) {
+			over->close();
+			QTimer::singleShot(0, this, [this] { changeOwnPicture(); });
+		} };
+		if (!ChatPreview::show(w, ownPhoto, str(obj(profileData, "name"), "value"), {}, { anew })) notify(tr("Couldn’t open this picture."));
 	});
-	info->addWidget(profileAvatar, 0, Qt::AlignCenter);
-	identity = label({}, u"title"_q, true);
+	info->addWidget(own.change, 0, Qt::AlignCenter);
+	own.heading = ChatHide::personal(label({}, u"heading"_q, true));
+	own.heading->setAlignment(Qt::AlignCenter);
+	own.heading->hide();
+	info->addWidget(own.heading);
+	identity = label({}, u"meta"_q, true);
 	identity->setAlignment(Qt::AlignCenter);
 	info->addWidget(identity);
 	idNote = label({}, u"meta"_q, true);
 	idNote->setAlignment(Qt::AlignCenter);
 	info->addWidget(idNote);
-	info->addWidget(label(tr("Display name"), u"section"_q));
-	const auto naming = new QHBoxLayout();
+	buildOwnRow(info);
+	own.naming = new QWidget();
+	own.naming->hide();
+	const auto naming = new QHBoxLayout(own.naming);
+	naming->setContentsMargins(0, 0, 0, 0);
 	name = new QLineEdit();
 	name->setObjectName(u"name"_q);
 	name->setAccessibleName(tr("Display name"));
@@ -80,13 +94,14 @@ void ChatWindow::State::showProfile() {
 		send(u"set_name"_q, {{ u"name"_q, value }}, [=, this](bool ok, QJsonObject) {
 			if (ok && name->text().trimmed() == value) {
 				name->setModified(false);
+				own.naming->hide();
 				notify(tr("Name saved"));
 			}
 		});
 	}, true);
 	naming->addWidget(save);
 	connect(name, &QLineEdit::returnPressed, save, &QPushButton::click);
-	info->addLayout(naming);
+	info->addWidget(own.naming);
 	const auto links = new QHBoxLayout();
 	links->addWidget(control(u"profileAdd"_q, tr("Add friends"), [this] { addFriends(); }));
 	links->addWidget(control(u"devices"_q, tr("Devices"), [this] { devicesPage(); }));
@@ -133,8 +148,8 @@ void ChatWindow::State::profile() {
 		pages->setCurrentWidget(profilePage);
 		profileToken = host->subscribe(u"profile"_q);
 		reveal(profilePage);
+		own.naming->hide();
 	}
-	name->setFocus(Qt::OtherFocusReason);
 }
 
 namespace {

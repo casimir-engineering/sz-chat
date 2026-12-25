@@ -334,7 +334,7 @@ protected:
 			p.setFont(ChatUi::font(st::meta, true));
 			const auto wide = qMax(st::title + st::line, p.fontMetrics().horizontalAdvance(value) + st::gap + st::line);
 			right -= wide;
-			const auto fill = _row.selected ? fg : (_row.muted || _row.quiet) ? _c.muted : _c.accent;
+			const auto fill = _row.selected ? fg : (_row.folder ? _row.quiet : _row.muted) ? _c.muted : _c.accent;
 			const auto pill = QRect(right, st::rowDetail + 2, wide, st::title + st::line);
 			p.setPen(Qt::NoPen);
 			p.setBrush(fill);
@@ -345,7 +345,7 @@ protected:
 		} else if (_row.unread) {
 			right -= st::dot;
 			p.setPen(Qt::NoPen);
-			p.setBrush(_row.selected ? fg : _c.accent);
+			p.setBrush(_row.selected ? fg : _row.muted ? _c.muted : _c.accent);
 			p.drawEllipse(right, st::rowDetail + (st::margin - st::dot) / 2, st::dot, st::dot);
 			right -= st::gap;
 		} else if (_row.pinned) {
@@ -371,6 +371,22 @@ protected:
 			right -= routesWidth(_row.routes);
 			drawRoutes(p, _row.routes, right, st::rowDetail + st::margin / 2, muted, _c.dark);
 			right -= st::gap;
+		}
+		if (!_row.found.isEmpty()) {
+			// The color they have in an open chat.
+			const auto metrics = QFontMetrics(ChatUi::font(st::text));
+			const auto limit = qMax(0, right - left);
+			const auto shown = metrics.elidedText(_row.detail, Qt::ElideRight, limit);
+			const auto whole = shown == _row.detail ? shown.size() : qMax(qsizetype(0), shown.size() - 1);
+			auto wash = _row.selected ? QColor(Qt::white) : _c.dark ? QColor(0x6AB3F3) : QColor(0x156BA4);
+			wash.setAlpha(90);
+			for (const auto &[from, length] : _row.found) {
+				const auto end = qMin(qsizetype(from + length), whole);
+				if (from >= end) continue;
+				const auto start = metrics.horizontalAdvance(shown.left(from));
+				p.fillRect(QRect(left + start, st::rowDetail + (st::margin - metrics.height()) / 2,
+					metrics.horizontalAdvance(shown.left(end)) - start, metrics.height()), wash);
+			}
 		}
 		text(_row.detail, muted, left, st::rowDetail,
 			st::text, qMax(0, right - left));

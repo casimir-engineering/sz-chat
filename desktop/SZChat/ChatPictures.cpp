@@ -20,6 +20,8 @@ namespace {
 
 constexpr auto kWidth = 420;
 constexpr auto kHeight = 620;
+constexpr auto kChoices = 250; // For a person, before they choose.
+constexpr auto kAnimals = 400;
 constexpr auto kFace = 72;
 constexpr auto kMade = 180;
 constexpr auto kSide = 256; // Of a picture as other devices get it.
@@ -202,6 +204,11 @@ PictureDialog::PictureDialog(QWidget *parent, PictureChange change, const Colors
 	_pages = new QStackedWidget();
 	box->addWidget(_pages);
 	_pages->addWidget(buildFirst());
+	if (_change.person) {
+		_pages->addWidget(buildAnimals());
+		setFixedHeight(kChoices);
+		return;
+	}
 	_pages->addWidget(buildMaking());
 	connect(_change.models, &PictureModels::changed, this, &PictureDialog::showModel);
 }
@@ -213,8 +220,11 @@ PictureDialog::~PictureDialog() {
 
 void PictureDialog::reject() {
 	if (_saving) return;
-	if (_job || _finder->busy()) _stop->click();
-	else if (_pages->currentIndex()) _pages->setCurrentIndex(0);
+	if (_job || (_finder && _finder->busy())) _stop->click();
+	else if (_pages->currentIndex()) {
+		_pages->setCurrentIndex(0);
+		if (_change.person) setFixedHeight(kChoices);
+	}
 	else QDialog::reject();
 }
 
@@ -255,8 +265,13 @@ QWidget *PictureDialog::buildFirst() {
 		rows->addWidget(result, 0, Qt::AlignLeft);
 		_choices.append(result);
 	};
-	choice(u"choosePhoto"_q, QObject::tr("Choose photo"), u"picture-camera"_q, [this] { choosePhoto(); });
-	choice(u"generatePicture"_q, QObject::tr("Find or generate a picture"), u"picture-art"_q, [this] {
+	choice(u"choosePhoto"_q, _change.person ? QObject::tr("Choose a photo") : QObject::tr("Choose photo"), u"picture-camera"_q, [this] { choosePhoto(); });
+	if (_change.person) {
+		choice(u"chooseAnimal"_q, QObject::tr("Choose an animal"), u"picture-pets"_q, [this] {
+			setFixedHeight(std::min(kAnimals, parentWidget()->window()->height()));
+			_pages->setCurrentIndex(1);
+		});
+	} else choice(u"generatePicture"_q, QObject::tr("Find or generate a picture"), u"picture-art"_q, [this] {
 		_change.models->load();
 		showModel();
 		showFound();
@@ -300,6 +315,7 @@ QWidget *PictureDialog::buildFirst() {
 	}
 	rows->addWidget(colors, 0, Qt::AlignLeft);
 	rows->addWidget(icons, 0, Qt::AlignLeft);
+	if (_change.person) for (const auto part : { static_cast<QWidget*>(caption), colors, icons }) part->hide();
 	rows->addStretch();
 	view->setWidget(inside);
 	box->addWidget(view, 1);

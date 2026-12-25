@@ -11,6 +11,7 @@
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QWidgetAction>
 
 using namespace ChatUi;
 
@@ -114,10 +115,81 @@ void ChatWindow::State::setMuted(const QString &ref, bool on, qint64 until) {
 		refreshList();
 		return;
 	}
-	if (here) saveKept();
+	if (here) {
+		// The library may never have had it, and then sends no new list.
+		saveKept();
+		updateBadge();
+		refreshList();
+	}
 	auto fields = QJsonObject{ { u"conversation_id"_q, ref }, { u"muted"_q, on } };
 	if (on && until) fields.insert(u"until_ms"_q, until);
-	send(u"set_muted"_q, fields);
+	const auto name = on || !folderMute ? QString() : str(folder(str(row(ref), "folder_muted")), "name");
+	if (name.isEmpty()) return send(u"set_muted"_q, fields);
+	send(u"set_muted"_q, fields, [=, this](bool ok, QJsonObject) {
+		if (ok) notify(tr("This chat now notifies you, even while “%1” is muted.").arg(name));
+	});
+}
+
+void ChatWindow::State::muteWithFolder(const QString &ref) {
+	send(u"set_muted"_q, { { u"conversation_id"_q, ref }, { u"muted"_q, false }, { u"with_folder"_q, true } });
+}
+
+void ChatWindow::State::muteLike(QMenu *menu, const QString &ref) {
+	const auto data = row(ref);
+	const auto name = folderMute && flag(data, "always_notify") ? str(folder(str(data, "folder_muted")), "name") : QString();
+	if (name.isEmpty()) return;
+	menu->addAction(tr("With “%1”").arg(QString(name).replace(u'&', u"&&"_q)), this, [=, this] { muteWithFolder(ref); })
+		->setObjectName(u"muteWithFolder"_q);
+}
+
+void ChatWindow::State::setFolderMuted(const QString &folder, bool on, qint64 until) {
+	auto fields = QJsonObject{ { u"folder_id"_q, folder }, { u"muted"_q, on } };
+	if (on && until) fields.insert(u"until_ms"_q, until);
+	askQuietly(u"set_folder_muted"_q, fields, [=, this](bool ok, QJsonObject) {
+		if (ok) return loadFolders();
+		notify(on ? tr("Couldn’t mute this folder. Try again.") : tr("Couldn’t unmute this folder. Try again."));
+	});
+}
+
+QString ChatWindow::State::folderMuteWords(const QJsonObject &data) const {
+	if (!folderMute) return {};
+	if (const auto outer = str(folder(str(data, "muted_in")), "name"); !outer.isEmpty()) return tr("Muted with “%1”").arg(outer);
+	if (!flag(data, "muted")) return {};
+	const auto until = data[u"muted_until_ms"].toInteger();
+	return until ? tr("Muted until %1").arg(muteEnd(until)) : tr("Muted");
+}
+
+void ChatWindow::State::folderMuteMenu(QMenu *menu, const QString &key, QPoint position) {
+	if (!folderMute) return;
+	const auto data = folder(key);
+	if (const auto outer = str(data, "muted_in"); !folder(outer).isEmpty()) {
+		menu->addAction(folderMuteWords(data).replace(u'&', u"&&"_q), this, [=, this] { folderOptions(outer, position); });
+		return;
+	}
+	if (flag(data, "muted")) {
+		menu->addAction(tr("Unmute"), this, [=, this] { setFolderMuted(key, false); });
+		return;
+	}
+	const auto times = menu->addMenu(tr("Mute"));
+	times->setObjectName(u"muteMenu"_q);
+	muteTimes(times, [=, this](qint64 until) { setFolderMuted(key, true, until); });
+	auto words = QStringList();
+	if (std::ranges::any_of(folderState[u"folders"_q].toArray(), [&](const QJsonValue &value) { return parentOf(value[u"id"].toString()) == key; })) {
+		words.append(tr("This includes the folders inside it."));
+	}
+	words.append(tr("Chats you add later are muted too."));
+	if (const auto loud = loudChats(key)) {
+		words.append(loud == 1
+			? tr("1 of its chats will still notify you, because it is also in a folder that isn’t muted or is set to always notify.")
+			: tr("%1 of its chats will still notify you, because they are also in a folder that isn’t muted or are set to always notify.").arg(loud));
+	}
+	const auto note = label(words.join(u' '), u"meta"_q, true);
+	note->setObjectName(u"muteNote"_q);
+	note->setContentsMargins(st::inset, 0, st::inset, st::gap);
+	note->setFixedWidth(st::sideMin);
+	const auto line = new QWidgetAction(times);
+	line->setDefaultWidget(note);
+	times->addAction(line);
 }
 
 void ChatWindow::State::muteTimes(QMenu *menu, std::function<void(qint64)> done) {
@@ -135,20 +207,30 @@ void ChatWindow::State::muteTimes(QMenu *menu, std::function<void(qint64)> done)
 // From a button: at once where it can’t end by itself, or else it asks for how long.
 void ChatWindow::State::muteAt(QWidget *button, const QStringList &refs, std::function<void()> then) {
 	const auto mute = [=, this](qint64 until) {
-		for (const auto &ref : refs) if (!muted(ref)) setMuted(ref, true, until);
+		for (const auto &ref : refs) {
+			// One that only this device mutes can’t end by itself. It is left out rather than muted for good.
+			if (!muted(ref) && (!until || sharesMute(ref))) setMuted(ref, true, until);
+		}
 		if (then) then();
 	};
 	if (!std::ranges::any_of(refs, [this](const QString &ref) { return timedMute && sharesMute(ref); })) return mute(0);
 	const auto menu = new QMenu(w);
 	menu->setObjectName(u"muteMenu"_q);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
+	if (refs.size() == 1) muteLike(menu, refs.first());
 	muteTimes(menu, mute);
 	menu->popup(button->mapToGlobal(QPoint(0, button->height())));
 }
 
 // What isn’t clear from “Unmute” alone.
 QString ChatWindow::State::muteWords(const QString &ref) const {
-	const auto until = row(ref)[u"muted_until_ms"].toInteger();
+	const auto data = row(ref);
+	const auto name = folderMute ? str(folder(str(data, "folder_muted")), "name") : QString();
+	if (!name.isEmpty() && !flag(data, "muted_itself")) {
+		if (flag(data, "always_notify")) return tr("Always notifies");
+		if (flag(data, "muted")) return tr("Muted with “%1”").arg(name);
+	}
+	const auto until = data[u"muted_until_ms"].toInteger();
 	return muted(ref) && until ? tr("Muted until %1").arg(muteEnd(until)) : QString();
 }
 
@@ -176,6 +258,7 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 	} else {
 		const auto times = menu->addMenu(tr("Mute"));
 		times->setObjectName(u"muteMenu"_q);
+		muteLike(times, ref);
 		muteTimes(times, [=, this](qint64 until) { setMuted(ref, true, until); });
 	}
 	const auto away = kept.archived.contains(ref);

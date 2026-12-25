@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Vision/Vision.h>
@@ -83,6 +84,34 @@ bool copy(const QString &value) {
 	auto *board = NSPasteboard.generalPasteboard;
 	[board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
 	return [board setString:value.toNSString() forType:NSPasteboardTypeString];
+}
+
+QImage code(const QString &text) {
+	@autoreleasepool {
+		auto *filter = [CIFilter filterWithName:@"CIQRCodeGenerator"];
+		[filter setValue:text.toUtf8().toNSData() forKey:@"inputMessage"];
+		[filter setValue:@"M" forKey:@"inputCorrectionLevel"];
+		CIImage *made = filter.outputImage;
+		if (!made) return {};
+		const auto image = [[CIContext contextWithOptions:nil] createCGImage:made fromRect:made.extent];
+		if (!image) return {};
+		auto all = QImage(int(CGImageGetWidth(image)), int(CGImageGetHeight(image)), QImage::Format_Grayscale8);
+		const auto gray = CGColorSpaceCreateDeviceGray();
+		const auto context = CGBitmapContextCreate(all.bits(), all.width(), all.height(), 8, all.bytesPerLine(), gray, kCGImageAlphaNone);
+		CGColorSpaceRelease(gray);
+		if (context) {
+			CGContextDrawImage(context, CGRectMake(0, 0, all.width(), all.height()), image);
+			CGContextRelease(context);
+		}
+		CGImageRelease(image);
+		if (!context) return {};
+		// Without the white that comes around it.
+		auto dark = QRect();
+		for (auto y = 0; y != all.height(); ++y) {
+			for (auto x = 0; x != all.width(); ++x) if (qGray(all.pixel(x, y)) < 128) dark |= QRect(x, y, 1, 1);
+		}
+		return all.copy(dark);
+	}
 }
 
 struct Camera::Session {

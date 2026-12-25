@@ -1,0 +1,143 @@
+"""One's own stickers: kept from a chat of a linked app, sent, removed. WebP, still and moving, and GIF.
+
+stick.py <new installer> <helper> <folder>"""
+
+import pathlib
+
+source = pathlib.Path(__file__).with_name("needs.py").read_text(encoding="utf-8")
+exec(compile(source[:source.index("taps, asked = [], store.asked")], "needs.py", "exec"))
+from connector import Media
+from PIL import Image, ImageDraw
+from screen import parts
+
+failed = []
+
+
+def say(*words):
+    print(f"RESULT [{time.monotonic() - began:5.1f}]", *words, flush=True)
+
+
+def names():
+    return [w.element_info.name or "" for w in parts() if w.is_visible()]
+
+
+def step(what):
+    def run(work):
+        try:
+            work()
+        except Exception:
+            import traceback
+            failed.append(what)
+            print("FAILED", what, flush=True)
+            traceback.print_exc()
+            shot("failed")
+    return run
+
+
+def frames(color, count):
+    made = []
+    for number in range(count):
+        frame = Image.new("RGBA", (320, 320), (0, 0, 0, 0))
+        ImageDraw.Draw(frame).ellipse((20 + number * 22, 60, 160 + number * 22, 200), fill=color)
+        made.append(frame)
+    return made
+
+
+def there(name):
+    return [w for w in parts() if (w.element_info.automation_id or "").split(".")[-1].startswith(name) and w.is_visible()]
+
+
+got = []
+
+
+def handle(action):
+    if action.kind == "fetch":
+        return app.give(action, pathlib.Path(action.media.ref).read_bytes())
+    got.append((action.kind, action.text, action.media and (action.media.kind, action.media.name, action.media.sticker)))
+    if action.kind == "message":
+        app.finish(action, "sent", message_id="own-" + action.reply_id)
+
+
+def cards():
+    return [w for w in parts() if w.is_visible() and "icker" in (w.element_info.name or "") and w.element_info.rectangle.width() > 60 and w.element_info.rectangle.left > screen.window().element_info.rectangle.left + 360]
+
+
+def moves(box):
+    """Whether something on the screen moves there."""
+    from PIL import ImageGrab, ImageChops
+    one = ImageGrab.grab(box)
+    for _ in range(12):
+        time.sleep(0.15)
+        if ImageChops.difference(one.convert("RGB"), ImageGrab.grab(box).convert("RGB")).getbbox():
+            return True
+    return False
+
+
+@step("stickers in a chat")
+def _():
+    app.thread("room", title="Weekend 周末", group=True, can_reply=True, features=("photo", "sticker", "quote", "react"))
+    threading.Thread(target=app.serve, args=(handle,), daemon=True).start()
+    still, moving, gif = work / "still.webp", work / "moving.webp", work / "ball.gif"
+    frames("red", 1)[0].save(still, lossless=True)
+    first, *rest = frames("green", 7)
+    first.save(moving, save_all=True, append_images=rest, duration=120, loop=0, lossless=True)
+    first, *rest = [f.convert("RGB") for f in frames("orange", 7)]
+    first.save(gif, save_all=True, append_images=rest, duration=120, loop=0)
+    for number, file in enumerate((still, moving, gif)):
+        app.publish("room", f"s{number}", thread="Weekend 周末", sender="Mei", sender_id="mei", group=True, can_reply=True, media=Media.of(file, sticker=True),
+                    message_timestamp_ms=int(time.time() * 1000))
+    screen.chat("Weekend 周末")
+    time.sleep(12)
+    shot("stickers")
+    time.sleep(0.4)
+    shot("stickers-later")
+    say("in the chat:", [(w.element_info.control_type, w.element_info.name, str(w.element_info.rectangle)) for w in cards()])
+
+
+@step("kept")
+def _():
+    edge = screen.window().element_info.rectangle
+    shapes = sorted({(w.element_info.rectangle.left, w.element_info.rectangle.top, w.element_info.rectangle.right, w.element_info.rectangle.bottom) for w in cards()})
+    say("moving:", [(s, moves(s)) for s in shapes])
+    pictures = sorted((w for w in parts() if w.is_visible() and (w.element_info.name or "").startswith("Picture ")), key=lambda w: w.element_info.rectangle.top) or cards()
+    for place, card in enumerate(pictures[-3:]):
+        card.click_input(button="right")
+        time.sleep(1)
+        say("menu:", [w.element_info.name for w in parts(control_type="MenuItem") if w.is_visible()])
+        if not place:
+            shot("menu")
+        click(text="Add to my stickers", kind="MenuItem")
+        time.sleep(1)
+        say("told:", [n for n in names() if "your stickers" in n])
+
+
+@step("the panel")
+def _():
+    click("stickers")
+    time.sleep(2)
+    shot("panel")
+    kept = there("sticker-")
+    say("panel:", [w.element_info.name for w in kept], [n for n in names() if n in ("Recent", "My stickers")])
+    r = [w.element_info.rectangle for w in kept]
+    say("moving in it:", [moves((a.left, a.top, a.right, a.bottom)) for a in r])
+    kept[0].click_input()
+    time.sleep(5)
+    say("the app got:", got)
+    shot("sent")
+    kept = there("sticker-")
+    say("panel still open:", len(kept), [n for n in names() if n in ("Recent", "My stickers")])
+    kept[-1].click_input(button="right")
+    time.sleep(1)
+    shot("panel-menu")
+    say("menu:", [w.element_info.name for w in parts(control_type="MenuItem") if w.is_visible()])
+    click(text="Remove", kind="MenuItem")
+    time.sleep(1.5)
+    say("removed:", len(there("sticker-")), [n for n in names() if "Removed from" in n or n == "Undo"])
+    click(text="Undo")
+    time.sleep(1.5)
+    say("back:", len(there("sticker-")))
+    shot("undone")
+
+
+say("FAILED: " + ", ".join(failed) if failed else "all steps done")
+os._exit(0)

@@ -252,6 +252,7 @@ void ChatWindow::State::folderOptions(const QString &key, QPoint position) {
 		saveKept();
 		refreshList();
 	});
+	folderMuteMenu(menu, key, position);
 	menu->addAction(tr("Rename…"), this, [=, this] { renameFolder(key); });
 	menu->addAction(tr("Change picture…"), this, [=, this] { changeFolderPicture(key); });
 	if (nestedFolders) {

@@ -615,8 +615,13 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	changesGroups = capabilities.contains(u"groups.change"_q);
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	sharedMute = capabilities.contains(u"groups.mute"_q);
+	folderMute = capabilities.contains(u"chat.folders.mute"_q);
 	timedMute = sharedMute && capabilities.contains(u"chats.mute_until"_q);
 	book.listed = plugin.enabled && capabilities.contains(u"contacts.linked"_q);
+	stickers.supported = capabilities.contains(u"stickers"_q);
+	stickers.known = false;
+	stickers.revision = -1;
+	++stickers.connection;
 	deletes = capabilities.contains(u"chats.delete"_q);
 	seen.supported = kSharesPresence && capabilities.contains(u"chats.seen"_q);
 	presence.supported = kSharesPresence && capabilities.contains(u"chats.presence"_q);
@@ -734,6 +739,10 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		if (plugin.enabled && obj(data, "removed").isEmpty() && !plugin.refresh.isActive()
 			&& (revision < 0 || revision != plugin.revision)) plugin.refresh.start(plugin.known ? 100 : 0);
 		plugin.revision = revision;
+		if (stickers.supported) {
+			const auto now = data.value(u"stickers_revision"_q).toInteger(-1);
+			if (std::exchange(stickers.revision, now) != now || !stickers.known) loadStickers();
+		}
 		// Messages that have come wait to be translated, also while no chat is open.
 		if (const auto work = data.value(u"translate_work"_q).toInt(-1); work > std::exchange(translation.work, work)) {
 			askQuietly(u"translate_next"_q, {}, [this](bool ok, QJsonObject answer) { if (ok) translateNext(answer); });
@@ -743,6 +752,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		drawn.remove(u"plugins_revision"_q);
 		drawn.remove(u"feedback_revision"_q);
 		drawn.remove(u"link_state"_q);
+		drawn.remove(u"stickers_revision"_q);
 		drawn.remove(u"translate_work"_q);
 		drawn.insert(u"linked"_q, plugin.rows);
 		if (pages->currentWidget() == book.page && !book.again.isActive()) loadContacts();
@@ -798,6 +808,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		const auto mine = obj(obj(data, "picture"), "avatar");
 		profileAvatar->setPerson(mine, name->text());
 		ownPhoto = str(mine, "kind") == u"image" ? str(mine, "path") : QString();
+		refreshOwn();
 		renderDevices();
 	} else if (key == info.token && (view == u"group_conversation" || view == u"details")) {
 		if (info.update) info.update(data);

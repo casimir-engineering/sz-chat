@@ -149,6 +149,7 @@ QJsonObject hello(bool calls) {
 	caps.append("szchat.notifications");
 	caps.append("notifications.focus");
 #endif
+	caps.append("stickers");
 	if (calls) {
 		caps.append("calls.direct");
 		caps.append("calls.group");

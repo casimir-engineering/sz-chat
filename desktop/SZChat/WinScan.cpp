@@ -1,4 +1,4 @@
-// Reads the QR codes in a picture. Recognising text and the camera are not on Windows yet, so neither is offered.
+// Reads the QR codes in a picture, and makes one. Recognising text and the camera are not on Windows yet, so neither is offered.
 #include "ChatImageScan.h"
 #include "WinFiles.h"
 
@@ -7,7 +7,12 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QPainter>
 
+#include <BitMatrix.h>
+#include <MultiFormatWriter.h>
 #include <ReadBarcode.h>
+
+#include <algorithm>
+#include <exception>
 
 namespace ChatImageScan {
 
@@ -38,6 +43,25 @@ Result recognize(const QByteArray &data, bool) {
 		else if (const auto text = QString::fromStdString(code.text()); !text.isEmpty()) result.codes.append(text);
 	}
 	return result;
+}
+
+// One pixel for each square, with nothing around it. Empty if the text can’t be a code.
+QImage code(const QString &text) {
+	if (text.isEmpty()) return {};
+	try {
+#pragma warning(suppress : 4996) // The newer way would bring one more library along.
+		auto writer = ZXing::MultiFormatWriter(ZXing::BarcodeFormat::QRCode);
+		writer.setMargin(0).setEccLevel(3); // 3 is what others call M.
+		if (std::any_of(text.begin(), text.end(), [](QChar c) { return c.unicode() > 0x7E; })) writer.setEncoding(ZXing::CharacterSet::UTF8);
+		const auto squares = writer.encode(text.toStdWString(), 0, 0);
+		auto result = QImage(squares.width(), squares.height(), QImage::Format_RGB32);
+		for (auto y = 0; y < squares.height(); ++y) {
+			for (auto x = 0; x < squares.width(); ++x) result.setPixel(x, y, squares.get(x, y) ? 0xFF000000 : 0xFFFFFFFF);
+		}
+		return result;
+	} catch (const std::exception &) {
+		return {}; // Too long.
+	}
 }
 
 // Stays on this computer: not in the clipboard history, nor on the person's other computers.

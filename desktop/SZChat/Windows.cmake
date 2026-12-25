@@ -16,9 +16,9 @@ add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_compile_options(SZChatWidgets PUBLIC /utf-8 /Zc:preprocessor)
 target_compile_definitions(SZChatWidgets PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 
-# Reads QR codes. Version 3.2.2.
+# Reads and writes QR codes. Version 3.2.2. OLD needs nothing besides it; the newer writers would bring one more library along.
 set(ZXING_READERS ON CACHE BOOL "" FORCE)
-set(ZXING_WRITERS OFF CACHE STRING "" FORCE)
+set(ZXING_WRITERS OLD CACHE STRING "" FORCE)
 set(ZXING_C_API OFF CACHE BOOL "" FORCE)
 set(ZXING_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF)
