@@ -17,6 +17,11 @@ source = source[:source.index('def speak(asked)')].replace(
 assert "mood.get" in source
 exec(compile(source, str(here.with_name("agent.py")), "exec"))
 
+def write(text):
+    """Bo writes."""
+    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text=text)
+
+
 def rows():
     edge = screen.window().element_info.rectangle.left
     return [w.element_info.name for w in parts(control_type="Button") if w.is_visible() and 0 <= w.element_info.rectangle.left - edge < 60 and w.element_info.rectangle.width() > 200]
