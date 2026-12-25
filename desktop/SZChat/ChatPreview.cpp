@@ -19,7 +19,11 @@
 #include <QShortcut>
 #include <QThreadPool>
 #include <QTimer>
+#include <QWheelEvent>
 #include <algorithm>
+#include <array>
+#include <functional>
+#include <memory>
 #include <utility>
 #include <QBuffer>
 #include <QDateTime>
@@ -236,6 +240,17 @@ public:
 			}
 		});
 		setScene(new QGraphicsScene(this));
+		setFrameStyle(QFrame::NoFrame);
+		setBackgroundBrush(QColor("#101419"));
+		setRenderHint(QPainter::SmoothPixmapTransform);
+		setDragMode(ScrollHandDrag);
+		setTransformationAnchor(AnchorUnderMouse);
+		setAccessibleName("Photo");
+		show(image);
+	}
+	using QGraphicsView::show;
+	void show(const QImage &image) {
+		scene()->clear();
 		if (image.hasAlphaChannel()) {
 			// Dark parts of a transparent picture would vanish on the dark page, white ones on a white ground.
 			auto squares = QPixmap(16, 16);
@@ -247,13 +262,11 @@ public:
 			scene()->addRect(QRectF(image.rect()), Qt::NoPen, squares);
 		}
 		scene()->addPixmap(QPixmap::fromImage(image));
-		setFrameStyle(QFrame::NoFrame);
-		setBackgroundBrush(QColor("#101419"));
-		setRenderHint(QPainter::SmoothPixmapTransform);
-		setDragMode(ScrollHandDrag);
-		setTransformationAnchor(AnchorUnderMouse);
-		setAccessibleName("Photo");
+		setSceneRect(image.rect());
+		fit();
 	}
+	// To the next picture or the one before, when two fingers move sideways.
+	std::function<void(int)> step;
 	void fit() {
 		_fit = true;
 		fitInView(sceneRect(), Qt::KeepAspectRatio);
@@ -287,6 +300,16 @@ private:
 			_toggle.start(QApplication::doubleClickInterval());
 		}
 	}
+	void wheelEvent(QWheelEvent *event) override {
+		if (!_fit || !step || event->pixelDelta().isNull()) return QGraphicsView::wheelEvent(event);
+		if (event->phase() == Qt::ScrollBegin) _moved = {};
+		// One picture for one movement, however far it goes on by itself.
+		if (event->phase() != Qt::ScrollMomentum && std::abs(_moved.x()) < kSwipe) {
+			_moved += event->pixelDelta();
+			if (std::abs(_moved.x()) >= kSwipe && std::abs(_moved.x()) > 2 * std::abs(_moved.y())) step(_moved.x() < 0 ? 1 : -1);
+		}
+		event->accept();
+	}
 	bool viewportEvent(QEvent *event) override {
 		if (event->type() == QEvent::NativeGesture) {
 			auto gesture = static_cast<QNativeGestureEvent*>(event);
@@ -298,8 +321,9 @@ private:
 		return QGraphicsView::viewportEvent(event);
 	}
 	QWidget *_controls;
+	static constexpr auto kSwipe = 60;
 	QTimer _toggle;
-	QPoint _down;
+	QPoint _down, _moved;
 	bool _fit = true;
 };
 
@@ -369,7 +393,8 @@ void addResult(QVBoxLayout *list, const QString &title, const QString &value, bo
 	});
 }
 
-void addRecognition(QDialog *dialog, QHBoxLayout *body, QHBoxLayout *toolbar, QByteArray bytes) {
+// Gives back what to call when another picture is on screen.
+std::function<void(QByteArray)> addRecognition(QDialog *dialog, QHBoxLayout *body, QHBoxLayout *toolbar, QByteArray first) {
 	auto *scan = new QPushButton(QObject::tr("Text && QR"));
 	scan->setObjectName("scanImage");
 	scan->setCheckable(true);
@@ -382,53 +407,61 @@ void addRecognition(QDialog *dialog, QHBoxLayout *body, QHBoxLayout *toolbar, QB
 	panel->setWidgetResizable(true);
 	panel->hide();
 	body->addWidget(panel);
-	auto *content = new QWidget();
-	auto *results = new QVBoxLayout(content);
-	auto *status = new QLabel("Reading image…");
-	status->setObjectName("scanStatus");
-	status->setWordWrap(true);
-	results->addWidget(status);
-	panel->setWidget(content);
-	auto *retry = new QPushButton(QObject::tr("Retry"));
-	retry->setAutoDefault(false);
-	retry->hide();
-	results->addWidget(retry);
-	results->addStretch();
-	auto start = [=, guard = QPointer<QDialog>(dialog)] {
-		status->setText("Reading image…");
-		retry->hide();
-		QThreadPool::globalInstance()->start([=] {
-			auto result = ChatImageScan::recognize(bytes);
-			QMetaObject::invokeMethod(qApp, [=] {
-				if (!guard) return;
-				if (result.codes.isEmpty() && result.text.isEmpty()) {
-					status->setText(result.failed ? "Couldn’t read this image."
-						: result.unreadable ? "Unreadable QR code" : "No text or QR codes found.");
-					retry->setVisible(result.failed);
-					return;
-				}
-				if (result.failed) status->setText("Some results may be missing.");
-				else if (result.unreadable) status->setText("Unreadable QR code");
-				else status->hide();
-				delete results->takeAt(2);
-				for (auto i = 0; i < result.codes.size(); ++i) {
-					addResult(results, result.codes.size() == 1 ? "QR code"
-						: QString("QR code %1").arg(i + 1), result.codes.at(i), true);
-				}
-				if (!result.text.isEmpty()) addResult(results, "Text", result.text, false);
-				results->addStretch();
-			}, Qt::QueuedConnection);
-		});
+	const auto bytes = std::make_shared<QByteArray>(std::move(first));
+	const auto read = [=] {
+		auto *content = new QWidget();
+		auto *results = new QVBoxLayout(content);
+		auto *status = new QLabel();
+		status->setObjectName("scanStatus");
+		status->setWordWrap(true);
+		results->addWidget(status);
+		auto *retry = new QPushButton(QObject::tr("Retry"));
+		retry->setAutoDefault(false);
+		results->addWidget(retry);
+		results->addStretch();
+		panel->setWidget(content);
+		auto start = [=, image = *bytes, guard = QPointer<QWidget>(content)] {
+			status->setText("Reading image…");
+			retry->hide();
+			QThreadPool::globalInstance()->start([=] {
+				auto result = ChatImageScan::recognize(image);
+				QMetaObject::invokeMethod(qApp, [=] {
+					if (!guard) return;
+					if (result.codes.isEmpty() && result.text.isEmpty()) {
+						status->setText(result.failed ? "Couldn’t read this image."
+							: result.unreadable ? "Unreadable QR code" : "No text or QR codes found.");
+						retry->setVisible(result.failed);
+						return;
+					}
+					if (result.failed) status->setText("Some results may be missing.");
+					else if (result.unreadable) status->setText("Unreadable QR code");
+					else status->hide();
+					delete results->takeAt(2);
+					for (auto i = 0; i < result.codes.size(); ++i) {
+						addResult(results, result.codes.size() == 1 ? "QR code"
+							: QString("QR code %1").arg(i + 1), result.codes.at(i), true);
+					}
+					if (!result.text.isEmpty()) addResult(results, "Text", result.text, false);
+					results->addStretch();
+				}, Qt::QueuedConnection);
+			});
+		};
+		QObject::connect(retry, &QPushButton::clicked, content, start);
+		start();
 	};
-	QObject::connect(retry, &QPushButton::clicked, dialog, start);
-	QObject::connect(scan, &QPushButton::toggled, dialog, [=, started = false](bool visible) mutable {
+	QObject::connect(scan, &QPushButton::toggled, dialog, [=](bool visible) {
 		panel->setVisible(visible);
-		if (visible && !std::exchange(started, true)) start();
+		if (visible && !panel->widget()) read();
 	});
+	return [=](QByteArray next) {
+		*bytes = std::move(next);
+		delete panel->takeWidget();
+		if (scan->isChecked()) read();
+	};
 }
 #endif
 
-void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const QByteArray &bytes) {
+void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const QByteArray &bytes, const QString &path, const QStringList &all) {
 	auto *controls = new QWidget(dialog);
 	auto *toolbar = new QHBoxLayout(controls);
 	auto *body = new QHBoxLayout();
@@ -453,13 +486,44 @@ void addPhoto(QDialog *dialog, QVBoxLayout *layout, const QImage &image, const Q
 		toolbar->addWidget(item);
 		QObject::connect(item, &QPushButton::clicked, view, action);
 		QObject::connect(new QShortcut(key, dialog), &QShortcut::activated, view, action);
+		return item;
 	};
+	const auto place = std::make_shared<qsizetype>(all.indexOf(path));
+	const auto read = std::make_shared<std::function<void(QByteArray)>>();
+	const auto many = *place >= 0 && all.size() > 1;
+	const auto ends = std::make_shared<std::array<QPushButton*, 2>>();
+	const auto told = [=] {
+		if (!many) return;
+		dialog->setWindowTitle(QObject::tr("%1 of %2").arg(*place + 1).arg(all.size()));
+		(*ends)[0]->setEnabled(*place > 0);
+		(*ends)[1]->setEnabled(*place + 1 < all.size());
+	};
+	const auto step = [=](int by) {
+		// One that can’t be shown is passed over.
+		for (auto i = *place + by; i >= 0 && i < all.size(); i += by) {
+			auto next = readPrivate(all.at(i), kImageBytes);
+			const auto shown = next.isEmpty() ? QImage() : decode(next);
+			if (shown.isNull()) continue;
+			*place = i;
+			view->show(shown);
+			if (*read) (*read)(next);
+			return told();
+		}
+	};
+	if (many) {
+		view->step = step;
+		(*ends)[0] = button("‹", QObject::tr("Previous photo"), Qt::Key_Left, [=] { step(-1); });
+		(*ends)[0]->setObjectName("previousPhoto");
+		(*ends)[1] = button("›", QObject::tr("Next photo"), Qt::Key_Right, [=] { step(1); });
+		(*ends)[1]->setObjectName("nextPhoto");
+		told();
+	}
 	button("−", "Zoom out", QKeySequence::ZoomOut, [=] { view->zoom(1. / 1.4); });
 	button(QObject::tr("Fit"), "Fit photo", QKeySequence("Ctrl+0"), [=] { view->fit(); });
 	button("+", "Zoom in", QKeySequence::ZoomIn, [=] { view->zoom(1.4); });
 	toolbar->addStretch();
 #ifdef Q_OS_MACOS
-	addRecognition(dialog, body, toolbar, bytes);
+	*read = addRecognition(dialog, body, toolbar, bytes);
 #endif
 	button(QObject::tr("Close"), "Close", QKeySequence::Close, [=] { dialog->reject(); });
 }
@@ -585,7 +649,7 @@ bool share(QWidget *, const QString &path) {
 }
 #endif
 
-bool show(QWidget *parent, const QString &path, const QString &title) {
+bool show(QWidget *parent, const QString &path, const QString &title, const QStringList &all) {
 	const auto extension = QFileInfo(path).suffix().toLower();
 	const auto text = title.isEmpty() && (extension == "txt");
 	if (title.isEmpty() && !text && !extension.isEmpty() && !isPicture(extension)) {
@@ -618,7 +682,7 @@ bool show(QWidget *parent, const QString &path, const QString &title) {
 		layout->addWidget(buttons);
 		dialog->resize(720, 520);
 	} else {
-		addPhoto(dialog, layout, image, bytes);
+		addPhoto(dialog, layout, image, bytes, path, all);
 		dialog->resize(940, 680);
 	}
 	dialog->show();

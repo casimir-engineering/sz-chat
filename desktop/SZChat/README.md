@@ -33,9 +33,11 @@ Right-click a chat to pin it, mute it, archive it, put it in a folder or delete 
 
 The **Scan QR code** button beside the chat search reads a code from the camera, a chosen, pasted or dropped picture. A connection code links an app after you confirm, a Friends ID fills in **Add a friend**, and a web address is shown in full before you open or copy it. The code formats are in `../plugins/PROTOCOL.md`.
 
-**Assistant** opens a local conversation. Choose an agent or create one. Enter an OpenRouter key for the current session and choose the model. Saved access starts empty. Grant individual chats, folders or all eligible chats until revoked, or select context for a single prompt. Titles, excerpts, folder names and previous turns can reveal private information. Check the selection before sending. The service and model provider receive what you share. Requests may incur charges.
+**Assistant** opens a conversation with an agent. Choose one or create one, with its name, its model and what it can read. Reading starts with nothing. What you allow holds until you change it, and stands above the message box. The paper clip attaches chats to the next message only. The conversation goes along with every question, as much of it as the model takes, and is still there after a restart. **Agent settings → Clear assistant chat** empties it. What you write goes to OpenRouter and the company that runs the model, which may charge for it.
 
-Review changes before applying. **Folders → Undo assistant changes** restores reversible folder and relay edits across agents while preserving later manual edits. Undo cannot retract provider requests or calls. The isolated Qt history test uses an offline model reply and a disposable Friends profile.
+One OpenRouter key serves the assistant, translations and generated pictures. It is in the system’s store for passwords (`ChatSecret.h`). Conversations are in `SZChat/Assistant`, one encrypted file for each agent (`ChatAssistantTalk.cpp`).
+
+Review changes before applying. **Folders → Undo assistant changes** restores reversible folder and relay edits across agents while preserving later manual edits. Undo cannot retract provider requests or calls.
 
 ## Your devices
 

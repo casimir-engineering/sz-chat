@@ -72,6 +72,7 @@ void ChatWindow::State::startOver(bool join) {
 			return linkingFailed(error);
 		}
 		forgetTranslationKey(owner);
+		forgetTalks(owner);
 		drafts.clear();
 		saveDrafts();
 		linking.resume = join;

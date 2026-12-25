@@ -14,9 +14,10 @@ namespace ChatUi {
 
 struct Model {
 	QString id, name, maker, cost;
+	qint64 created = 0; // Seconds. When OpenRouter first had it.
 	[[nodiscard]] QString detail() const;
 };
-// Sorted by maker. What a model costs is the caller’s business.
+// The newest first. What a model costs is the caller’s business.
 [[nodiscard]] QList<Model> readModels(const QJsonArray &entries, const std::function<QString(const QJsonObject &)> &cost);
 
 // Goes to this address alone, and leaves nothing behind on this computer.

@@ -34,6 +34,14 @@ Result write(const QString &, const QString &) {
 	return Result::Closed;
 }
 
+Result seal(const QString &, const QByteArray &, QByteArray *) {
+	return Result::Closed;
+}
+
+Result unseal(const QString &, const QByteArray &, QByteArray *) {
+	return Result::Closed;
+}
+
 Result forget(const QString &) {
 	return Result::Closed;
 }
@@ -302,7 +310,7 @@ void ChatWindow::State::translateOnline(const QJsonObject &job, std::function<vo
 		reply->deleteLater();
 		const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (!status) return give(u"error"_q, u"offline"_q);
-		if (status == 401 || status == 403) return give(u"error"_q, u"key"_q);
+		if (status == 401) return give(u"error"_q, u"key"_q);
 		if (status == 402) return give(u"error"_q, u"credit"_q);
 		if (status == 429) return give(u"error"_q, u"busy"_q, reply->rawHeader("Retry-After").toInt());
 		if (status != 200 || reply->error() != QNetworkReply::NoError) return give(u"error"_q, u"failed"_q);

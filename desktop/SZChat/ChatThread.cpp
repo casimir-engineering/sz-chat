@@ -54,7 +54,9 @@ void ChatWindow::State::open(
 	closeSearch();
 	stop(jump.token);
 	jump = {};
+	const auto known = row((groupMode ? u"group:"_q : QString()) + key);
 	showThread(key, groupMode, summary);
+	fresh.unread = std::max(known[u"unread_count"].toInt(), int(flag(known, "unread")));
 	chatToken = grouped
 		? host->subscribe(u"group_conversation"_q, {{ u"group_id"_q, id }})
 		: host->subscribe(u"conversation"_q, {{ u"conversation_id"_q, id }});
@@ -71,6 +73,7 @@ void ChatWindow::State::showThread(
 	channel.filter->hide();
 	highlighted.clear();
 	latest->hide();
+	fresh = {};
 	findButton->hide();
 	stop(profileToken);
 	stop(chatToken);
@@ -122,7 +125,6 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		open(accepted, false, contact(accepted));
 		return;
 	}
-	latest->setVisible(flag(conversation, "has_later"));
 	focusAlerts();
 	findButton->setVisible(grouped
 		? groupSearch && (str(conversation, "state") == u"active"
@@ -150,11 +152,14 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	const auto atEnd = first || bar->maximum() - bar->value() < st::row;
 	const auto position = bar->value();
 	const auto previous = bar->maximum();
+	const auto complete = findNew();
+	if (!first) noteNew(atEnd);
+	else noteNew(true);
 	clear(messages);
 	QWidget *requestCard = nullptr;
 	messages->addStretch(1);
 	const auto active = chatToken;
-	if (flag(conversation, "has_earlier")) {
+	if (complete && flag(conversation, "has_earlier")) {
 		messages->addWidget(control(u"earlier"_q, tr("Earlier messages"), [=, this] {
 			if (chatToken == active) send(u"load_earlier"_q, {{ u"subscription"_q, active }});
 		}), 0, Qt::AlignCenter);
@@ -224,10 +229,12 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	}
 	const auto key = grouped ? u"messages"_q : u"items"_q;
 	const auto data = conversation[key].toArray();
-	auto match = QPointer<QWidget>();
+	auto match = QPointer<QWidget>(), begin = QPointer<QWidget>();
 	const auto limit = std::clamp(history->viewport()->width() * 3 / 4,
 		st::sideMin, st::messageLimit);
-	if ((grouped && (str(conversation, "state") == u"active"
+	if (!complete) {
+		messages->addWidget(label(tr("Loading…"), u"day"_q), 0, Qt::AlignCenter);
+	} else if ((grouped && (str(conversation, "state") == u"active"
 			|| str(conversation, "state") == u"unavailable"))
 		|| (!grouped && obj(conversation, "request").isEmpty())) {
 		for (const auto value : data) {
@@ -257,6 +264,12 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			};
 			const auto row = bubble(item, options);
 			row->setProperty("item", handle);
+			row->setProperty("incoming", str(item, "direction") == u"in");
+			if (!handle.isEmpty() && handle == fresh.line) {
+				begin = label(tr("New messages"), u"day"_q);
+				begin->setObjectName(u"newMessages"_q);
+				messages->addWidget(begin, 0, Qt::AlignCenter);
+			}
 			if (!highlighted.isEmpty() && handle == highlighted) {
 				row->setObjectName(u"highlightedMessage"_q);
 				row->setAttribute(Qt::WA_StyledBackground);
@@ -284,16 +297,23 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		if (jumping && match) {
 			const auto height = history->viewport()->height();
 			bar->setValue(match->y() - std::max(0, (height - match->height()) / 2));
+		} else if (begin && !std::exchange(fresh.placed, true)) {
+			bar->setValue(begin->y() - st::row);
 		} else {
 			bar->setValue(jumping || atEnd ? bar->maximum() : position + bar->maximum() - previous);
 		}
+		showDown();
 		markGroupRead();
 		watchVisible();
 	});
 	if (first && !sidebar->currentIndex() && composerBar->isVisible()) composer->setFocus();
 	if (first && !jumping) {
 		QTimer::singleShot(48, this, [=, this] {
-			if (chatToken == active) bar->setValue(bar->maximum());
+			if (chatToken != active) return;
+			bar->setValue(begin ? begin->y() - st::row : bar->maximum());
+			// Until now nothing had a height, which looked like the end.
+			if (begin) fresh.from = fresh.line;
+			showDown();
 		});
 	}
 }

@@ -91,6 +91,13 @@ QString translated(const QJsonObject &item);
 // What a voice message says, once it is written down.
 QString voiceWords(const QJsonObject &item);
 QString spokenLanguage(const QString &code);
+// What was said to the assistant or by it. The model reads `told`, which can hold more.
+struct AssistantTurn {
+	bool user = false;
+	QString text, told;
+};
+// What an agent can read, in a few words. Empty if nothing.
+QString accessSummary(const QJsonObject &grant);
 // Tells simplified from traditional Chinese.
 QString fullLanguage(const QString &code);
 // The first of the person’s own languages that is on the list.

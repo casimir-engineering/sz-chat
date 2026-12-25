@@ -296,6 +296,7 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 				}
 				folderState = result;
 				folderRevision = result[u"revision"_q].toInt();
+				tellAssistant(u"(The person has undone all changes.)"_q);
 				if (guard) guard->accept();
 				loadFolders();
 			});

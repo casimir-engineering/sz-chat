@@ -76,7 +76,12 @@ void ChatWindow::State::copyItems(const QStringList &keys) {
 
 void ChatWindow::State::openFile(const QString &path) {
 	if (path.isEmpty()) return notify(tr("This file is no longer on this Mac."));
-	if (ChatPreview::show(w, path) || ChatPreview::open(path)) return;
+	auto photos = QStringList();
+	for (const auto value : shownItems()) {
+		const auto each = filePath(itemWith(itemKey(value.toObject())));
+		if (ChatPreview::isPicture(QFileInfo(each).suffix())) photos.append(each);
+	}
+	if (ChatPreview::show(w, path, {}, photos) || ChatPreview::open(path)) return;
 	notify(QFileInfo::exists(path) ? tr("SZ Chat can’t open this kind of file. Use Save as… to keep a copy.")
 		: tr("This file is no longer on this Mac."));
 }

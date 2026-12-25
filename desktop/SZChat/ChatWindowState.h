@@ -432,10 +432,39 @@ private:
 	void buildAssistantPage();
 	void assistantSettings();
 	void assistantContext();
+	QJsonObject assistantRequest(const QString &prompt, QString *told);
+	void openTalk();
+	void keepTalk();
+	void leaveTalk();
+	void forgetTalks(const QString &owner);
+	void showTalk();
+	void showAccess();
+	void dropPlan();
+	void stopAsking(const QString &why, const QString &action = {}, std::function<void()> fix = {});
+	void assistantProblem(const QString &text, const QString &action = {}, std::function<void()> fix = {});
+	void tellAssistant(const QString &words);
+	void withRoom(const QString &model, qint64 used, const QList<ChatUi::AssistantTurn> &turns,
+		std::function<void(QList<ChatUi::AssistantTurn>)> done);
+	void sendToModel(const QString &key, const QByteArray &body, std::function<void(QString)> done);
+	void loadModels(std::function<void(bool)> done);
+	void withKey(QWidget *over, std::function<void(QString)> done);
+	[[nodiscard]] QString talkFile() const;
+	// The conversation with one agent.
+	struct {
+		QList<ChatUi::AssistantTurn> turns;
+		QHash<QString, QByteArray> kept; // As last saved, by file.
+		bool ready = false; // What was saved before is here.
+		bool asking = false; // The last turn waits for its answer.
+		bool warned = false;
+		QTimer timer;
+		QLabel *reads = nullptr;
+		QWidget *readsLine = nullptr, *onceLine = nullptr;
+		QPushButton *fixButton = nullptr;
+		std::function<void()> fix;
+	} talk;
 	void loadAssistantAgents(QString select = {});
 	void selectAssistantAgent(const QString &id);
 	void submitAssistantPrompt();
-	void cancelAssistantGeneration();
 	void appendAssistantTurn(const QString &role, const QString &content);
 	void applyAssistantPlan(const QJsonObject &plan);
 	void runAssistantControl(const QJsonObject &control);
@@ -511,7 +540,21 @@ private:
 	QLineEdit *search = nullptr;
 	QStackedWidget *sidebar = nullptr;
 	QPushButton *findButton = nullptr;
-	QPushButton *latest = nullptr;
+	QAbstractButton *latest = nullptr;
+	// Where the new messages of the open chat begin.
+	struct {
+		int unread = 0; // When the chat was opened, until the first of them is found.
+		int pages = 0;
+		qsizetype loaded = -1;
+		QString line; // “New messages” stands above this one.
+		QString from; // The first one that is not read yet.
+		QString last;
+		bool placed = false;
+	} fresh;
+	void buildDown();
+	bool findNew();
+	void noteNew(bool atEnd);
+	void showDown();
 	bool groupSearch = false;
 	struct MessageSearch {
 		QLineEdit *field = nullptr;
@@ -578,7 +621,6 @@ private:
 	QByteArray savedDrafts; // As they are on disk.
 	QJsonObject inbox, nearby, groupList, profileData, conversation;
 	QJsonObject folderState;
-	QJsonArray assistantHistory;
 	QJsonArray assistantAgents;
 	QJsonObject assistantAgentData;
 	QJsonObject assistantOnce;
@@ -595,12 +637,10 @@ private:
 	QPointer<QWidget> assistantReviewCard;
 	QJsonArray pendingAssistantActions;
 	QJsonArray pendingAssistantControls;
-	QString assistantKey;
 	QString assistantModel = u"openai/gpt-4.1-mini"_q;
 	QString assistantTicket;
 	QString assistantAgentId;
 	int assistantAgentVersion = 0;
-	bool assistantHistoryOptIn = false;
 	quint64 assistantEpoch = 0;
 	bool assistantWaitingReview = false;
 	bool assistantApplyPending = false;

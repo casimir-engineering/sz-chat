@@ -28,7 +28,7 @@ FetchContent_MakeAvailable(zxing)
 
 target_sources(SZChatWidgets PRIVATE WinApp.cpp WinAlerts.cpp WinFiles.cpp WinMedia.cpp WinScan.cpp WinScreen.cpp WinSecret.cpp WinVoice.cpp)
 target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing
-    user32 shell32 advapi32 wtsapi32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
+    user32 shell32 advapi32 crypt32 wtsapi32 ole32 oleaut32 bcrypt winmm windowscodecs runtimeobject
     propsys mfplat mfreadwrite mfuuid wmcodecdspuuid dmoguids strmiids delayimp)
 # Some editions of Windows don't have these two. The app still has to start there.
 target_link_options(SZChatWidgets PUBLIC /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)

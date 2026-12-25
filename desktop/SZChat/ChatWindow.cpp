@@ -383,11 +383,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	messages->setSpacing(st::unit);
 	backdrop->addWidget(history);
 	chat->addWidget(wall, 1);
-	latest = control(u"latest"_q, tr("Return to latest"), [this] {
-		jumpToMessage({});
-	});
-	latest->hide();
-	chat->addWidget(latest, 0, Qt::AlignHCenter);
+	buildDown();
 	buildComposer(chat);
 	showProfile();
 }
@@ -497,40 +493,17 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	requested.clear();
 	busy.clear();
 	applyMesh({});
-	++assistantEpoch;
-	if (assistantReply) assistantReply->abort();
-	assistantReply.clear();
-	assistantKey.clear();
-	assistantReviewCard.clear();
+	leaveTalk();
 	if (assistantAgentChooser) {
 		const QSignalBlocker block(assistantAgentChooser);
 		assistantAgentChooser->clear();
 		assistantAgentChooser->setEnabled(true);
 	}
-	if (assistantSend) assistantSend->setEnabled(true);
-	if (assistantCancel) assistantCancel->hide();
-	if (assistantContextSummary) {
-		assistantContextSummary->clear();
-		assistantContextSummary->hide();
-	}
-	if (assistantStatus) {
-		assistantStatus->clear();
-		assistantStatus->hide();
-	}
 	assistantModel = u"openai/gpt-4.1-mini"_q;
-	assistantHistory = {};
-	assistantOnce = {};
 	assistantAgents = {};
 	assistantAgentData = {};
 	assistantAgentId.clear();
 	assistantAgentVersion = 0;
-	assistantTicket.clear();
-	assistantHistoryOptIn = false;
-	assistantWaitingReview = false;
-	assistantApplyPending = false;
-	pendingAssistantActions = {};
-	pendingAssistantControls = {};
-	if (assistantMessages) clear(assistantMessages);
 	plugin.refresh.stop();
 	plugin.appsRequest.clear();
 	plugin.connectionsRequest.clear();
