@@ -23,10 +23,10 @@ import org.json.JSONObject
 // Turning translation on, or choosing who does it: what is still to be asked before it is set.
 private data class Setup(val engine: String, val model: String, val on: Boolean)
 
-private enum class Step { Engine, Key, Model, Agree, To, Never }
+private enum class Step { Engine, Key, Model, Agree, All, To, Never }
 
-private fun engineName(engine: String) = if (engine == "relay") "Microsoft, through SZ Chat" else "OpenRouter"
-private fun engineNote(engine: String) = if (engine == "relay") "Free, with a daily limit. Messages go through our relay to Microsoft."
+private fun engineName(engine: String) = if (engine == "relay") "SZ Chat" else "OpenRouter"
+private fun engineNote(engine: String) = if (engine == "relay") "Free. Messages are sent to our server, which translates them and doesn’t keep them."
     else "You choose the model and pay with your own key. Messages go to OpenRouter and the company behind the model."
 
 @Composable
@@ -38,20 +38,21 @@ internal fun TranslationSettings(back: () -> Unit) {
     var setup by remember { mutableStateOf<Setup?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    fun run(problem: String, act: suspend () -> Unit) {
+    fun run(problem: String, then: () -> Unit = {}, act: suspend () -> Unit) {
         if (busy) return
         busy = true
         error = null
         scope.launch {
-            try { act() }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { error = problem }
-            finally { busy = false }
+            val done = try { act(); true }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { error = problem; false }
+                finally { busy = false }
+            if (done) then()
         }
     }
     fun load() = run("Couldn’t load these settings.") { Translation.load() }
     LaunchedEffect(Unit) { load() }
-    val engines = state?.strings("engines").orEmpty().filter { it == "openrouter" || it == "relay" }
+    val engines = state?.strings("engines").orEmpty().filter { it == "openrouter" || it == "relay" }.sortedByDescending { it == "relay" }
     val known = state?.strings("languages").orEmpty()
     val on = state?.optBoolean("on") == true
     val engine = state?.string("engine").orEmpty()
@@ -83,15 +84,24 @@ internal fun TranslationSettings(back: () -> Unit) {
             return@Column
         }
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Preference("Translate messages", on, "Messages in other languages appear in yours. You can always see the original.") { wanted ->
+            val single = Translation.single
+            Preference(if (single) "Translate chats" else "Translate messages", on,
+                if (single) "A chat in another language gets a bar at the top to translate it. You can always see the original."
+                else "Messages in other languages appear in yours. You can always see the original.") { wanted ->
                 when {
                     !wanted -> set(JSONObject().put("on", false))
+                    // Without a key only the free one can start.
+                    "relay" in engines && (engine.isEmpty() || engine == "openrouter" && Translation.secret.isEmpty() && !Translation.closed) ->
+                        proceed(Setup("relay", model, true))
                     engine in engines -> proceed(Setup(engine, model, true))
                     engines.size == 1 -> proceed(Setup(engines.single(), model, true))
                     else -> step = Step.Engine
                 }
             }
-            if (on && state.optInt("chats") == 0) Text("To translate a chat, open its info and turn on “Translate this chat”.",
+            if (on && single) Preference("Translate all chats", state.optBoolean("all"), "Without a tap in each chat. You can turn a chat off in its info.") {
+                if (it) step = Step.All else set(JSONObject().put("all", false))
+            }
+            if (on && !single && state.optInt("chats") == 0) Text("To translate a chat, open its info and turn on “Translate this chat”.",
                 Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp), color = colors.primary, fontSize = 15.sp, lineHeight = 20.sp)
             HorizontalDivider(thickness = .5.dp)
             SettingRow("My language", languageName(to), !busy) { step = Step.To }
@@ -117,13 +127,12 @@ internal fun TranslationSettings(back: () -> Unit) {
             Column { for (choice in engines) EngineRow(choice, false, true) { proceed(Setup(choice, model, true)) } }
         }, confirmButton = { TextButton(::cancel) { Text("Cancel") } })
         Step.Key -> KeyDialog(busy, ::cancel) { key ->
-            run("Couldn’t save the key. Try again.") {
+            // Goes on only once this is done: what follows saves too.
+            run("Couldn’t save the key. Try again.", { setup?.takeIf { key.isNotEmpty() }?.let(::proceed) ?: cancel() }) {
                 Translation.keep(key)
                 if (key.isNotEmpty()) try { Translation.set(JSONObject()) } // Tries again what the old key couldn't do.
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* The key is saved all the same. */ }
-                val next = setup
-                if (next != null && key.isNotEmpty()) proceed(next) else cancel()
             }
         }
         Step.Model -> ModelPicker(setup?.model.orEmpty().ifEmpty { model }, ::cancel, typed = false) { chosen ->
@@ -132,21 +141,27 @@ internal fun TranslationSettings(back: () -> Unit) {
         Step.Agree -> setup?.let { next ->
             val own = next.engine == "openrouter"
             val name = Models.list?.firstOrNull { it.id == next.model }?.name ?: next.model
-            AlertDialog(onDismissRequest = ::cancel,
-                title = { Text(if (own) "Send messages to OpenRouter?" else "Send messages to Microsoft?") },
-                text = { Text(if (own) "In the chats you turn on, OpenRouter and the company behind $name receive the messages it translates, " +
-                    "including what others wrote to you. We ask them not to keep any."
-                    else "In the chats you turn on, our relay and Microsoft can read the messages they translate, including what others wrote " +
-                        "to you. Neither keeps them. Your other chats stay as private as before.") },
+            fun agree() {
+                cancel()
+                set(JSONObject().put("engine", next.engine).put("agreed", true).apply {
+                    if (own) put("model", next.model)
+                    if (next.on) put("on", true).put("to", to)
+                })
+            }
+            if (!own) SendToUs(::cancel, ::agree) else AlertDialog(onDismissRequest = ::cancel,
+                title = { Text("Send messages to OpenRouter?") },
+                text = { Text("In the chats you turn on, OpenRouter and the company behind $name receive the messages it translates, " +
+                    "including what others wrote to you. We ask them not to keep any.") },
                 dismissButton = { TextButton(::cancel) { Text("Cancel") } },
-                confirmButton = { TextButton({
-                    cancel()
-                    set(JSONObject().put("engine", next.engine).put("agreed", true).apply {
-                        if (own) put("model", next.model)
-                        if (next.on) put("on", true).put("to", to)
-                    })
-                }) { Text(if (own) "Use OpenRouter" else "Use Microsoft") } })
+                confirmButton = { TextButton(::agree) { Text("Use OpenRouter") } })
         }
+        Step.All -> AlertDialog(onDismissRequest = ::cancel, title = { Text("Translate all chats?") },
+            text = { Text(if (engine == "relay") "What others write to you in all your chats will be sent to our server, which translates it and doesn’t keep it. " +
+                    "You can turn a chat off in its info."
+                else "OpenRouter and the company behind ${Models.list?.firstOrNull { it.id == model }?.name ?: model} receive what others write to you " +
+                    "in all your chats. Your key pays for it. You can turn a chat off in its info.") },
+            dismissButton = { TextButton(::cancel) { Text("Cancel") } },
+            confirmButton = { TextButton({ cancel(); set(JSONObject().put("all", true).put("agreed", true)) }) { Text("Translate all") } })
         Step.To -> Languages("My language", known, setOf(to), many = false, ::cancel) { chosen ->
             cancel()
             chosen.firstOrNull()?.let { set(JSONObject().put("to", it)) }
@@ -157,6 +172,15 @@ internal fun TranslationSettings(back: () -> Unit) {
         }
     }
 }
+
+/** Before the first text goes to our server. */
+@Composable
+internal fun SendToUs(close: () -> Unit, agree: () -> Unit) = AlertDialog(onDismissRequest = close,
+    title = { Text("Send messages to our server?") },
+    text = { Text("The messages you translate and the chats you turn on, including what others wrote to you, go to our server, encrypted " +
+        "on the way. It translates them for free and doesn’t keep them.") },
+    dismissButton = { TextButton(close) { Text("Cancel") } },
+    confirmButton = { TextButton(agree) { Text("Translate") } })
 
 @Composable
 private fun SettingRow(title: String, value: String, enabled: Boolean, open: () -> Unit) {
@@ -244,7 +268,7 @@ internal fun KeyDialog(busy: Boolean, close: () -> Unit,
 }
 
 @Composable
-private fun Languages(title: String, known: List<String>, before: Set<String>, many: Boolean, close: () -> Unit, save: (Set<String>) -> Unit) {
+internal fun Languages(title: String, known: List<String>, before: Set<String>, many: Boolean, close: () -> Unit, save: (Set<String>) -> Unit) {
     var chosen by remember { mutableStateOf(before) }
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         LazyColumn { items(known, key = { it }) { code ->
@@ -263,13 +287,17 @@ private fun Languages(title: String, known: List<String>, before: Set<String>, m
 /** In a chat's info, while translation is on. */
 @Composable
 internal fun TranslateChat(chat: String, translate: JSONObject?, modifier: Modifier = Modifier) {
-    if (translate == null) return
+    // While translation is off there is nothing to turn on.
+    if (translate == null || !canTranslateChats()) return
     val scope = rememberCoroutineScope()
     var busy by remember(chat) { mutableStateOf(false) }
     var failed by remember(chat) { mutableStateOf(false) }
     val on = translate.optBoolean("on")
     val will = if (on) "go" else "will go"
+    var how by remember(chat) { mutableStateOf(false) }
+    if (how) TranslateHow(chat) { how = false }
     Column(modifier.fillMaxWidth().toggleable(on, enabled = !busy, role = Role.Switch) {
+        if (Translation.single && it) { how = true; return@toggleable }
         busy = true
         failed = false
         scope.launch {
@@ -283,7 +311,7 @@ internal fun TranslateChat(chat: String, translate: JSONObject?, modifier: Modif
             Text("Translate this chat", Modifier.weight(1f), fontSize = 16.sp)
             Switch(on, onCheckedChange = null, enabled = !busy)
         }
-        Text(if (translate.string("engine") == "relay") "Messages others write here $will through our relay to Microsoft."
+        Text(if (translate.string("engine") == "relay") "Messages others write here ${if (on) "are" else "will be"} sent to our server, which translates them and doesn’t keep them."
             else "Messages others write here $will to OpenRouter and the company behind the model.",
             Modifier.padding(top = 4.dp), fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (failed) Text("Couldn’t change this. Try again.", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
@@ -306,6 +334,10 @@ internal fun chatTranslation(id: String, ready: Boolean): JSONObject? {
 @Composable
 internal fun TranslationLine(translation: JSONObject, original: Boolean, switch: () -> Unit, retry: () -> Unit) {
     val settings = LocalTranslationSettings.current
+    // Most are there before anybody would read this.
+    var slow by remember { mutableStateOf(false) }
+    val waiting = translation.string("state") == "waiting"
+    LaunchedEffect(waiting) { slow = false; if (waiting) { kotlinx.coroutines.delay(600); slow = true } }
     val from = translation.string("from").let { if (it.startsWith("zh")) "Chinese" else languageName(it) }
     val (words, tap) = when (translation.string("state")) {
         "ready" -> when {
@@ -313,14 +345,16 @@ internal fun TranslationLine(translation: JSONObject, original: Boolean, switch:
             original -> "Show translation" to switch
             else -> "Translated automatically from $from · Show original" to switch
         }
+        "waiting" -> if (slow) "Translating…" to null else return
         "failed" -> when (translation.string("reason")) {
             "key" -> if (Translation.secret.isEmpty()) {
-                if (Translation.closed) "Not translated · Try again" to retry else "Add your OpenRouter key to translate · Settings" to settings
+                if (Translation.closed) "Couldn’t translate · Try again" to retry else "Add your OpenRouter key to translate · Settings" to settings
             } else "OpenRouter doesn’t accept your key · Settings" to settings
             "credit" -> "Your OpenRouter credit is used up" to null
-            "day" -> "No more translations today" to null
-            "month" -> "No more translations this month" to null
-            else -> "Not translated · Try again" to retry
+            "busy" -> "Too many translations right now. Try again in a minute." to retry
+            "day" -> "That’s all for today. Free translation works again tomorrow." to null
+            "long" -> "This message is too long to translate." to null
+            else -> "Couldn’t translate · Try again" to retry
         }
         else -> return
     }

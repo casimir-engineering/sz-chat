@@ -114,7 +114,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                     ContactSection {
                         MuteSwitch(id, facts.optBoolean("muted"), ready && !busy) { error = it }
                     }
-                    view?.optJSONObject("translate")?.let { ContactSection {
+                    view?.optJSONObject("translate")?.takeIf { canTranslateChats() }?.let { ContactSection {
                         TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                     } }
                     ContactSection {
