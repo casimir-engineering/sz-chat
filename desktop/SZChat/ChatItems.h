@@ -141,6 +141,7 @@ struct Bubble {
 	bool slow = false; // Our server takes a while for a long one.
 	bool quiet = false; // The person didn’t want to download this message’s language.
 	bool person = false; // The sender’s name opens their profile.
+	bool inPlace = false; // What isn’t here yet comes after a click on its place. Nobody has to be asked.
 	bool hears = false; // Voice messages can be written down.
 	QString hearing; // How that is going.
 	QString mark; // “mark_done” or “mark_open”, where that can be chosen.

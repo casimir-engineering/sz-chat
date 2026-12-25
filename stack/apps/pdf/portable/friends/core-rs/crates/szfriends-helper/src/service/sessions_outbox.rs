@@ -106,6 +106,9 @@ impl State {
                 self.queue_group_link(id);
                 continue;
             }
+            if entry.kind == OutboxKind::Group && self.group_waits_for_news(&entry) {
+                continue;
+            }
             let Some((wire, frame)) = self.frame_for_entry(path, &entry, &person) else { continue };
             if entry.kind == OutboxKind::Group {
                 groups_sent += 1;
@@ -179,6 +182,7 @@ impl State {
                 if let Some(quoted) = quotes::of(self.store.connection(), &item.item_id).and_then(|q| unhex(&q)) {
                     frame = frame.with(tag::QUOTE, quoted);
                 }
+                let frame = self.with_read(&entry.conversation_id, frame);
                 Some((item.item_id, frame))
             }
             OutboxKind::Group => {
@@ -257,6 +261,7 @@ impl State {
         }
         if let Ok(fresh)=self.store.insert_item(&item) {
             if fresh {self.live_path(id,conversation,&wire);}
+            self.heard_read(conversation, frame);
             self.send_ack(id, &unhex(&wire).unwrap_or_default());
             self.changed();
         }

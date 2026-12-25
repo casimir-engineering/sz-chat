@@ -265,7 +265,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	appTabs->setAccessibleName(tr("Chats and linked apps"));
 	appTabs->setDrawBase(false);
 	appTabs->setExpanding(false);
-	appTabs->setElideMode(Qt::ElideRight);
+	appTabs->setElideMode(Qt::ElideNone);
 	appTabs->setIconSize({ st::title, st::title });
 	appTabs->hide();
 	connect(appTabs, &QTabBar::currentChanged, this, [this](int index) {

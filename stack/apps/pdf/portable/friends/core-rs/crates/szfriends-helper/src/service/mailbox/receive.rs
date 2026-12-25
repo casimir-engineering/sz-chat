@@ -204,6 +204,7 @@ impl Mailbox {
                             state.record_path(&person.conversation_id,&wire,self.route());
                             state.changed();
                         }
+                        state.heard_read(&person.conversation_id, &content.frame);
                         true
                     }
                     FrameType::Offer => {
@@ -332,6 +333,7 @@ pub(super) fn offer(
     let (conversation, name, file_type) =
         (&person.conversation_id, frame.text(tag::NAME)?, frame.text(tag::FILE_TYPE));
     let group = frame.get(tag::GROUP_FILE);
+    let new = state.store.transfer(wire).ok()?.is_none();
     let mut record = match group {
         Some(group) => state.store.record_group_offer(wire, conversation, name, file_type, size, &digest, group),
         None => {
@@ -355,6 +357,8 @@ pub(super) fn offer(
             record = state.store.transfer(wire).ok()??;
         } else if person.auto_accept {
             state.accept_offer(wire, true);
+            record = state.store.transfer(wire).ok()??;
+        } else if new && state.come_by_itself(&record) {
             record = state.store.transfer(wire).ok()??;
         }
     }

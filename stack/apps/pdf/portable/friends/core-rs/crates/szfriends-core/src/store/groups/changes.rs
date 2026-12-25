@@ -559,6 +559,7 @@ impl Store {
 
     /// What a group's notification of the message is called, if `event` took that message back.
     pub fn group_notice_gone(&self, event: &Value) -> Option<(String, String)> {
+        let event = members::inner(event);
         let at = match (event[0].as_i64()?, event[1].as_str()?) {
             (2, "change") => 5,
             (1, "change") => 3,

@@ -19,11 +19,13 @@ const EXCERPT_CONTEXT: usize = 60;
 impl SnapshotBuilder {
     fn auto_accept_note(&self, enabled: &[&PersonFacts], friend_count: usize) -> String {
         let s = &self.strings;
+        // Photos may come by themselves from the others: this is about every file.
+        let media = self.audience().has(super::AUTO_FILES);
         if friend_count == 0 {
             return s.text("settings.auto.note.no_friends");
         }
         if enabled.is_empty() {
-            return s.text("settings.auto.note.none");
+            return s.text(if media { "settings.auto.note.none.media" } else { "settings.auto.note.none" });
         }
         if enabled.len() == friend_count && friend_count > 1 {
             return s.text("settings.auto.note.all");
@@ -36,7 +38,11 @@ impl SnapshotBuilder {
             shown.push(s.text_count("settings.auto.others", (names.len() - shown.len()) as i64, &[]));
             s.joined_list(&shown)
         };
-        let key = if enabled.len() == friend_count { "settings.auto.note.only" } else { "settings.auto.note.some" };
+        let key = match enabled.len() == friend_count {
+            true => "settings.auto.note.only",
+            false if media => "settings.auto.note.some.media",
+            false => "settings.auto.note.some",
+        };
         s.text_with(key, &[("names", &who)])
     }
 

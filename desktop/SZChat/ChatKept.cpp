@@ -22,6 +22,7 @@ void ChatWindow::State::loadKept() {
 	if (account.isEmpty()) return;
 	const auto settings = QSettings();
 	kept.pins = settings.value(keptKey("pins")).toStringList();
+	leavingFolder = settings.value(keptKey("leavingFolder")).toString();
 	kept.unreadFirst = settings.value(keptKey("unreadFirst")).toBool();
 	sortUnreadFirst(kept.unreadFirst);
 	const auto quiet = settings.value(keptKey("muted")).toStringList();
@@ -54,6 +55,7 @@ void ChatWindow::State::saveKept() {
 	if (account.isEmpty()) return;
 	auto settings = QSettings();
 	settings.setValue(keptKey("pins"), kept.pins);
+	settings.setValue(keptKey("leavingFolder"), leavingFolder);
 	settings.setValue(keptKey("unreadFirst"), kept.unreadFirst);
 	settings.setValue(keptKey("muted"), QStringList(kept.muted.cbegin(), kept.muted.cend()));
 	settings.setValue(keptKey("archived"), QStringList(kept.archived.cbegin(), kept.archived.cend()));

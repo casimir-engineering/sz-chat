@@ -1,6 +1,6 @@
 //! The profile of one person: a member of a linked chat, or someone in the person's own chats and groups. Only what is
 //! known here; what is not known is left out.
-use super::chats::{builder_for, unknown, App, Reader};
+use super::chats::{act, builder_for, unknown, App, Reader};
 use super::*;
 use szfriends_core::presentation::{IdState, LinkedChat};
 use szfriends_core::store::Relation;
@@ -99,8 +99,23 @@ fn other(c: &Connection, app: &str, thread: &str) -> Result<Option<String>> {
     Ok(extra["sender_id"].as_str().map(str::to_owned))
 }
 
+/// Tells the app that somebody looks at this person, if it wants to know: it may have a better picture then.
+fn look_at(state: &mut State, app: &str, thread: &str) -> Result<()> {
+    let c = state.store.connection();
+    let offered = exists(
+        c,
+        "SELECT 1 FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0 AND instr(extra,'\"contact\"')>0",
+        [app, thread],
+    )?;
+    let told = "SELECT 1 FROM szp_actions WHERE app=?1 AND thread=?2 AND action='contact' AND outgoing=1 AND ts>?3";
+    if offered && !exists(c, told, params![app, thread, now() - 600_000])? {
+        act(state, app, thread, "contact", "contact", json!({}), &media::new_id())?;
+    }
+    Ok(())
+}
+
 /// A member of a linked chat, or the other person of a chat of two.
-pub(super) fn of_app(state: &State, client: u64, app: &App, thread: &str, chat: &LinkedChat, req: &Value) -> Answer {
+pub(super) fn of_app(state: &mut State, client: u64, app: &App, thread: &str, chat: &LinkedChat, req: &Value) -> Answer {
     let c = state.store.connection();
     let id = app.facts.id.as_str();
     let asked = wanted(req)?;
@@ -133,6 +148,7 @@ pub(super) fn of_app(state: &State, client: u64, app: &App, thread: &str, chat: 
             }
         }
     }
+    let mut details = Value::Null;
     if let Some((thread, _)) = &two {
         let extra: Option<String> = c
             .query_row("SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0", [id, thread], |r| r.get(0))
@@ -144,6 +160,7 @@ pub(super) fn of_app(state: &State, client: u64, app: &App, thread: &str, chat: 
                 *held = said.to_owned();
             }
         }
+        details = extra["person"]["details"].clone();
     }
     let builder = builder_for(state, client);
     let own = media::picture(state, id, &about.picture);
@@ -162,6 +179,12 @@ pub(super) fn of_app(state: &State, client: u64, app: &App, thread: &str, chat: 
         if !text.is_empty() {
             out[key] = json!(text);
         }
+    }
+    if details.is_array() {
+        out["details"] = details;
+    }
+    if let Some((thread, _)) = two {
+        look_at(state, id, &thread)?;
     }
     Ok(out)
 }

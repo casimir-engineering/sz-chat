@@ -146,6 +146,11 @@ impl State {
     }
 }
 
+/// Whether that computer has been silent for a while.
+pub(super) fn down(state: &State, peer: &str) -> bool {
+    state.connects.links.of.get(peer).is_some_and(|link| link.told.0 == "down")
+}
+
 /// Beside the rows of the chat list.
 pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Value) {
     if !builder.audience().has(CAPABILITY) {

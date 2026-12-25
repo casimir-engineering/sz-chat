@@ -121,7 +121,9 @@ impl State {
         let through = match req.get("through_history_id") {
             None => None,
             Some(v) => {
-                Some(v.as_str().and_then(|s| s.strip_prefix('h')).and_then(|s| s.parse::<i64>().ok()).ok_or_else(bad)?)
+                let row = v.as_str().and_then(|handle| self.store.group_row(gid, handle).ok()).ok_or_else(bad)?;
+                let Some(row) = row else { return Ok(json!({})) }; // nothing was said before that line
+                Some(row)
             }
         };
         let c = self.store.connection();

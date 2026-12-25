@@ -1,6 +1,6 @@
 //! Creator-distributed groups. Each guest has one trusted relationship, with the creator.
 //! The creator authenticates membership, but cannot sign a post for another member.
-//! Membership is fixed. There is no relay-visible topic or shared encryption key.
+//! Who is in it can change (`members.rs`). There is no relay-visible topic or shared encryption key.
 use super::*;
 use szfriends_identity::Identity;
 mod delivery;
@@ -77,6 +77,10 @@ impl Thread {
             |r| Ok(Self { me, creator: r.get(0)?, answer: r.get(1)?, decision: r.get(2)? }),
         )?)
     }
+    /// Why the person has no part in it any more.
+    fn over(&self, c: &Connection, gid: &str) -> Result<Option<&'static str>> {
+        members::over(c, gid, &self.me)
+    }
     fn owner(&self) -> bool {
         self.creator == self.me
     }
@@ -87,6 +91,9 @@ impl Thread {
         Ok(own::allowed(c, gid, &self.me)? && (self.owner() || own::allowed(c, gid, &self.creator)?))
     }
     fn state(&self, c: &Connection, gid: &str) -> Result<&'static str> {
+        if self.over(c, gid)?.is_some() {
+            return Ok("unavailable");
+        }
         if self.answer < 0 {
             return Ok("declined");
         }
@@ -152,7 +159,7 @@ pub(super) fn require_active(c: &Connection, gid: &str) -> Result<()> {
     }
 }
 // The invitation stays constant in size as the group grows. Only the creator stores the full invitee list.
-fn group_id(creator: &Key, invite: &Value) -> String {
+pub(super) fn group_id(creator: &Key, invite: &Value) -> String {
     let mut h = Sha256::new();
     h.update(b"SZFriends creator group v2\0");
     h.update(creator);
@@ -168,7 +175,9 @@ fn add(
     token: Option<&str>,
     me: &Key,
 ) -> Result<()> {
-    if c.query_row("SELECT count(*) FROM group_threads", [], |r| r.get::<_, i64>(0))? >= LIMIT {
+    // Not those the person left, was removed from or declined.
+    let sql = "SELECT count(*) FROM group_threads t JOIN group_members m USING(gid) WHERE m.conv IS NULL AND m.answer>=0";
+    if c.query_row(sql, [], |r| r.get::<_, i64>(0))? >= LIMIT {
         return Err(INVALID);
     }
     c.execute(
@@ -178,6 +187,32 @@ fn add(
     c.execute("INSERT INTO group_distribution VALUES(?1,?2)", params![gid, invited])?;
     c.execute("INSERT INTO group_members(gid,root,answer) VALUES(?1,?2,?3)", params![gid, me, me == creator])?;
     Ok(())
+}
+
+/// A group that is new here, which its creator asked this person into.
+pub(super) fn invited(
+    c: &Connection,
+    conv: &str,
+    creator: &Key,
+    me: &Key,
+    gid: &str,
+    title: &str,
+    count: i64,
+) -> Result<()> {
+    let pending: i64 = c.query_row(
+        "SELECT count(*) FROM group_threads t JOIN group_members m USING(gid)
+        WHERE t.owner=?1 AND m.conv IS NULL AND m.answer=0",
+        [creator],
+        |r| r.get(0),
+    )?;
+    if pending >= 8 {
+        return Err(INVALID);
+    }
+    add(c, gid, creator, title, count, None, me)?;
+    track_read(c, gid)?;
+    c.execute("INSERT INTO group_members(gid,root,conv,answer) VALUES(?1,?2,?3,1)", params![gid, creator, conv])?;
+    delivery::append(c, gid, creator)?;
+    own::everything(c, gid)
 }
 
 pub(super) fn answer(c: &Connection, gid: &str, accept: bool) -> Result<Vec<String>> {
@@ -194,11 +229,16 @@ pub(super) fn answer(c: &Connection, gid: &str, accept: bool) -> Result<Vec<Stri
         return Err(StoreError::Stale);
     }
     let id = new_identifier();
-    c.execute("UPDATE group_members SET answer=?1 WHERE gid=?2 AND root=?3", params![answer, gid, t.me])?;
+    let round = members::answer(c, gid, &t.me, accept)?;
+    if round == 0 {
+        c.execute("UPDATE group_members SET answer=?1 WHERE gid=?2 AND root=?3", params![answer, gid, t.me])?;
+        own::member(c, gid, &t.me)?;
+    }
     c.execute("UPDATE group_threads SET updated=?1,decision_id=?2 WHERE gid=?3", params![unix_now(), id, gid])?;
-    own::member(c, gid, &t.me)?;
     own::everything_again(c, gid)?;
-    enqueue(c, gid, &id, &json!([2, if accept { "join" } else { "decline" }, gid]), None, false)
+    let op = if accept { "join" } else { "decline" };
+    let event = if round == 0 { json!([2, op, gid]) } else { json!([2, op, gid, round]) };
+    enqueue(c, gid, &id, &event, None, false)
 }
 
 impl Store {
@@ -238,6 +278,7 @@ impl Store {
             // Somebody with one device invites whom they like: who cannot join yet gets the invitation once they can.
             require_devices(own::single(c,&me)? || own::may_invite(c,invited.iter())?)?;
             own::everything(c,&gid)?;
+            members::made(c,&gid,&invite)?;
             let targets=enqueue(c,&gid,&id,&invite,None,true)?;
             Ok((gid,targets))
         })
@@ -280,6 +321,12 @@ pub(super) fn say(
         return Err(StoreError::Stale);
     }
     let id = new_identifier();
+    let signed = written(c, identity, gid, &id, text)?;
+    let targets = post(c, &t, &signed, unix_now(), Some(token))?;
+    Ok((id, targets))
+}
+/// `text` as this device signs it.
+pub(super) fn written(c: &Connection, identity: &Identity, gid: &str, id: &str, text: &str) -> Result<Value> {
     let alias = super::super::sync_records::profile(c)?.0.filter(|s| valid_title(s)).unwrap_or_else(|| "Member".into());
     let words = [
         json!(2),
@@ -290,9 +337,7 @@ pub(super) fn say(
         json!(alias),
         json!(text),
     ];
-    let signed = Value::Array(own::sign(c, identity, words.to_vec(), DOMAIN)?);
-    let targets = post(c, &t, &signed, unix_now(), Some(token))?;
-    Ok((id, targets))
+    Ok(Value::Array(own::sign(c, identity, words.to_vec(), DOMAIN)?))
 }
 
 pub(super) fn bytes<const N: usize>(v: &Value) -> Result<[u8; N]> {
@@ -323,38 +368,53 @@ pub(super) fn receive(
         let count = event[4].as_i64().filter(|n| (3..=i32::MAX as i64).contains(n)).ok_or(INVALID)?;
         let gid = group_id(device, event);
         if managed(c, &gid)? {
-            own::everything_again(c, &gid)?;
-            return Ok(vec![]);
+            if creator(c, &gid)? == *device {
+                own::everything_again(c, &gid)?;
+                return Ok(vec![]);
+            }
+            // Somebody else had said they made it (`members::added`).
+            c.execute("DELETE FROM group_threads WHERE gid=?1", [&gid])?;
         }
-        let pending: i64 = c.query_row(
-            "SELECT count(*) FROM group_threads t JOIN group_members m USING(gid)
-            WHERE t.owner=?1 AND m.conv IS NULL AND m.answer=0",
-            [device],
-            |r| r.get(0),
-        )?;
-        if pending >= 8 {
-            return Err(INVALID);
-        }
-        add(c, &gid, device, title, count, None, me)?;
-        track_read(c, &gid)?;
-        c.execute("INSERT INTO group_members(gid,root,conv,answer) VALUES(?1,?2,?3,1)", params![gid, device, conv])?;
-        delivery::append(c, &gid, device)?;
-        own::everything(c, &gid)?;
+        invited(c, conv, device, me, &gid, title, count)?;
+        return Ok(vec![]);
+    }
+    if op == "add" {
+        members::added(c, conv, device, from, me, event.as_array().ok_or(INVALID)?)?;
         return Ok(vec![]);
     }
     if !managed(c, gid)? {
         return Err(unknown(c));
     }
     let t = Thread::load(c, gid)?;
-    let previous: i64 = c
+    let previous: Option<i64> = c
         .query_row(
             "SELECT answer FROM group_members WHERE gid=?1 AND root=?2 AND conv=?3",
             params![gid, device, conv],
             |r| r.get(0),
         )
-        .optional()?
-        .ok_or(INVALID)?;
+        .optional()?;
+    // Another of the creator's devices may have asked them in.
+    let previous = previous.ok_or_else(|| unknown(c))?;
+    let over = t.over(c, gid)?;
+    if t.owner() && over.is_some() && op != "leave" {
+        return Err(INVALID);
+    }
+    if let Some(why) = over.filter(|_| !t.owner() && !matches!(op, "out" | "ended" | "members")) {
+        // Another of the person's devices may know that they are in it again.
+        return if why != "ended" && own::several(c)? { Err(StoreError::Invalid(LATER)) } else { Ok(vec![]) };
+    }
     match (op, len) {
+        ("after", 5) if t.owner() && event[4][2] == gid && matches!(event[4][1].as_str(), Some("text" | "file" | "change")) => {
+            members::up_to_date(c, gid, &event[3])?;
+            receive(c, conv, device, from, me, mid, sent, &event[4])
+        }
+        ("join" | "decline" | "leave", 4) if t.owner() => members::answered(c, gid, device, from, op, &event[3]),
+        ("join" | "decline", 3) if t.owner() && members::counted(c, gid, device)? => {
+            members::answered(c, gid, device, from, op, &json!(0))
+        }
+        ("out" | "ended" | "members", _) if t.creator == *device => {
+            members::heard(c, gid, device, from, event.as_array().ok_or(INVALID)?).map(|()| vec![])
+        }
         ("join" | "decline", 3) if t.owner() => {
             let answer = if op == "join" { 1 } else { -1 };
             if previous == answer {
@@ -423,6 +483,9 @@ fn post(c: &Connection, t: &Thread, event: &Value, sent: f64, token: Option<&str
     }
     let signer = own::check(c, gid, &named, event.as_array().ok_or(INVALID)?, 7, DOMAIN, sent, true)?;
     let author = own::person(c, &named)?;
+    if t.owner() && members::was_refused(c, gid, &author, mid)? {
+        return Err(INVALID);
+    }
     // A retry, including after local history deletion, must never trigger a second distribution.
     let by = signer.device.unwrap_or(named);
     let stood = match own::same_post(c, gid, &author, mid, text, Some(&by))? {
@@ -437,7 +500,7 @@ fn post(c: &Connection, t: &Thread, event: &Value, sent: f64, token: Option<&str
     // Never reuse a guest-controlled identifier on a different authenticated connection.
     let wire = if token.is_some() { mid.to_owned() } else { new_identifier() };
     let count =
-        if t.owner() { delivery::joined(c, gid)? - i64::from(author != t.me) } else { i64::from(token.is_some()) };
+        if t.owner() { delivery::people(c, gid)? - i64::from(author != t.me) } else { i64::from(token.is_some()) };
     let targets = if t.owner() || token.is_some() {
         enqueue(c, gid, &wire, &json!([2, "post", gid]), Some(&author), false)?
     } else {
@@ -467,11 +530,15 @@ fn post(c: &Connection, t: &Thread, event: &Value, sent: f64, token: Option<&str
 
 pub(super) fn payload(c: &Connection, entry: &OutboxEntry) -> Result<Vec<u8>> {
     let bytes = entry.payload.as_ref().ok_or(INVALID)?;
-    if !bytes.starts_with(b"[2,\"post\",") {
+    let event = if bytes.starts_with(b"[2,\"post\",") {
+        let wire = entry.item_id.as_deref().ok_or(INVALID)?;
+        files::dressed(c, entry, signed(c, wire).or_else(|e| kept(c, wire)?.ok_or(e))?)?
+    } else if bytes.starts_with(b"[2,\"change\",") {
+        bytes.clone()
+    } else {
         return Ok(bytes.clone());
-    }
-    let wire = entry.item_id.as_deref().ok_or(INVALID)?;
-    files::dressed(c, entry, signed(c, wire).or_else(|e| kept(c, wire)?.ok_or(e))?)
+    };
+    members::after(c, entry, event)
 }
 fn keeps(c: &Connection) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_kept')";
@@ -563,6 +630,9 @@ pub(super) fn authorize(c: &Connection, entry: &OutboxEntry, event: &Value) -> R
     let gid = if op == "invite" { group_id(&own(c)?, event) } else { event[2].as_str().ok_or(INVALID)?.to_owned() };
     let t = Thread::load(c, &gid)?;
     let key = friend(c, &entry.conversation_id)?;
+    if matches!(op, "add" | "out" | "ended" | "text" | "members" | "leave") {
+        return members::authorize(c, &gid, &key, &t.creator, event);
+    }
     let joining = matches!(op, "invite" | "join" | "decline");
     let reached =
         if joining { own::pair(c, &t.me, &key)? } else { t.eligible(c, &gid)? && own::reaches(c, &gid, &key)? };
@@ -576,7 +646,7 @@ pub(super) fn authorize(c: &Connection, entry: &OutboxEntry, event: &Value) -> R
         .optional()?
         .ok_or(INVALID)?;
     match op {
-        "invite" if t.owner() => Ok(()),
+        "invite" if t.owner() && answer == 0 => Ok(()),
         "join" if key == t.creator && t.answer == 1 => Ok(()),
         "decline" if key == t.creator && t.answer < 0 => Ok(()),
         "changes" | "devices" | "title" | "picture" if t.owner() && answer == 1 => Ok(()),
@@ -608,15 +678,16 @@ pub(super) fn authorize(c: &Connection, entry: &OutboxEntry, event: &Value) -> R
                 if !own::in_time(c, &device, entry.created_at)? {
                     return Err(INVALID);
                 }
-                let conv: String = c
+                let (conv, answer): (String, i64) = c
                     .query_row(
-                        "SELECT conv FROM group_members WHERE gid=?1 AND root=?2 AND answer=1",
+                        "SELECT conv,answer FROM group_members WHERE gid=?1 AND root=?2",
                         params![gid, author],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?
                     .ok_or(INVALID)?;
-                if friend(c, &conv)? != author {
+                // Who left since wrote it while they were in.
+                if answer == 1 && friend(c, &conv)? != author {
                     return Err(INVALID);
                 }
             }

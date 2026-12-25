@@ -1,6 +1,6 @@
 # Friends groups
 
-Groups support text, explicit invitations, local history and storage receipts. The creator chooses a fixed roster. Changing it requires a new group.
+Groups support text, explicit invitations, local history and storage receipts. The creator chooses who is asked in, and can add and remove people later; in groups of friends without `distribution` the roster is fixed.
 
 | Mode | Required helper capability | Who needs to be friends | When messaging starts |
 | --- | --- | --- | --- |
@@ -55,7 +55,7 @@ Actions that are not possible for that reason return `group_needs_update`. Affec
 
 ## Distribution and recovery
 
-The helper commits each local event, its first 128 per-friend jobs and any remaining distribution cursor together in SQLite. Invitations target the fixed guest list. Each post pins the end of the joined audience at commit. The creator stores signed text once and expands a compact database reference into the full signed message before live transmission or sealing a mailbox copy.
+The helper commits each local event, its first 128 per-friend jobs and any remaining distribution cursor together in SQLite. The first invitations go to the people chosen then. Each post pins the end of the joined audience at commit. The creator stores signed text once and expands a compact database reference into the full signed message before live transmission or sealing a mailbox copy.
 
 The service checks for unfinished work on startup and after actions that enqueue recipients. It advances one page of at most 128 recipients per 10 ms deadline, yielding between pages. Each page and cursor update commit together. Store failures trigger exponential retry delays from half a second to 32 seconds. Active links get coalesced wakeups. A callback services at most four links and checks a 3 ms time budget between links. During a long distribution the helper coalesces view, discovery and mailbox refreshes at two-second intervals and on completion. Scheduling limits are independent of the time required to validate and save the original roster.
 
@@ -109,16 +109,34 @@ the host wakes no device for it. The group itself never hears of it.
 
 Only in groups their creator distributes (`store/groups/files.rs`, `service/group_files.rs`).
 
-- **Who takes them.** Each device keeps a level per device in `group_level` (2: files), tells the person's others by the setting `gd/l/<device>`, and friends by STATUS inner field 16, one byte, the lowest level among the
-  person's devices. It counts only next to a field 15 that names just the devices this one knows of that friend. A person whose every device has level 2 takes files; levels only go up.
+- **Who takes them.** Each device keeps a level per device in `group_level` (4: files), tells the person's others by the setting `gd/l/<device>`, and friends by STATUS inner field 16, one byte, the lowest level among the
+  person's devices. It counts only next to a field 15 that names just the devices this one knows of that friend. A person whose every device has level 4 takes files; levels only go up.
+  A device has the level only once an app there announced `groups.files` in its hello (kept as `group_app` in `sync_state`). Library 57 told 2 whatever its app could show, so 2 counts as nothing.
 - **The post.** A file is an ordinary signed text post, whose words say in an earlier app what was sent ("the caption", an empty line, "Photo. To receive files in groups, update SZ Chat on all your devices."), and a second part:
   `[2,"file",gid,post,media,signature]`. `media` is a JSON text `{id, kind, name, size, digest, caption?, ms?, album?: [id, index], sides?: [width, height]}`; the signature, by the device that signed the post, is over
   the JSON array `[gid, mid, name of the author in the post, media]` under the domain `SZFriends group file v1` and a zero byte. Which of the two forms goes is decided per recipient when the entry leaves (`files::dressed`). Unknown keys in `media` are ignored.
   The person's other devices get both strings as `file` in `gd/h/…`.
 - **The bytes** go as ordinary offers, between the author and the creator and between the creator and a member, so live and through the mailbox like any file. The offer has frame field 65, the file's ID and the group's (16 bytes each),
-  and is sent only to people of level 2 who are in the group; otherwise its entry waits. `group_transfers` names these transfers: they are in no private chat, in no list of received files, in no notification and not in the sync of transfers.
+  and is sent only to people of level 4 who are in the group; otherwise its entry waits. `group_transfers` names these transfers: they are in no private chat, in no list of received files, in no notification and not in the sync of transfers.
 - **Without being asked for:** photos and voice messages up to 10 MB go from the author to the creator, and on to everybody in groups of up to 32 people. Anything else is asked for with `[2,"fetch",gid,file]`, which goes to the creator (from
   the creator: to the author). A member's request for a file the creator has not got makes the creator ask the author. An offer is taken only from the creator or the author, and only if its size and digest are those in `media`; it may come up to three days before its post.
 - **Where it is.** `received/groups/<file id>/<name>` in the state directory, also on the author's device, whose original stays where it is. When it is here and the person has more devices, a record under an ID of its own (`copy`), in the person's own chat but without a
   message, lets the others copy it with the ordinary device files. Taking the message back, or deleting it here, deletes the folder, the record and what is on its way.
 
+## Leaving, adding, removing, ending
+
+Only in groups their creator distributes (`store/groups/members.rs`, `service/group_members.rs`), between apps of level 5 (see above).
+
+- **Rounds.** Each invitation has a number, its round: the milliseconds when it was made, always above every round known for that person. It orders invitations and is never compared with a clock, except that one more than a day ahead waits. The
+  invitation a group was made with is round 0. The creator says `in` and `out`, the person `joined`, `declined` or `left`, each of a round. These words are only ever added (`group_words`, with the device that said each and when it came), so
+  order and repeats don't matter. Somebody is in who joined the newest round and is not out of it; out is final for its round. `group_members.answer` follows from that. The creator's `ended` is once and for all.
+- **Events.** `[2,"add",gid,round,title,count,first]`, `[2,"out",gid,round]` and `[2,"ended",gid]` from the creator; `[2,"join"|"decline"|"leave",gid,round]` to the creator. `first` is the invitation the group was made with, whose digest the
+  group's ID is; null where no device of the creator's has it any more. An answer of three fields is about round 0 or the newest round that went as `first`.
+  `[2,"members",gid,outs,count,line,who,alias,round,ms]` tells everybody in how many there are and who joined, left or was removed; `who` is a digest of the group and the person's key, `alias` what that person calls themselves.
+- **Out.** In one transaction, on every device of the creator's that hears of it: what waits for the person goes, except that they are out; files on their way to them stop; their place in `group_audience` is emptied and never used again, so somebody added again gets
+  a new one behind everything written in between. What they write is refused, also later under a new round, and they are told once more. Nothing can take back what they have, or what lies complete at the host.
+- **The creator's other devices.** The words go to them as `gd/w/<gid>/<digest of the person, the word, its round and the device that said it>`. Members send their messages as `[2,"after",gid,[[device,outs],…],event]` with how many removals each of the creator's devices told them of. One that has heard of fewer
+  passes nothing on and answers no, so it comes again. A device that was away holds the messages of its groups for up to five seconds, until it had news from another of the person's devices. One that hears of a removal from nobody can still pass on
+  what it wrote itself.
+- **Earlier apps** know only `first`, once: they can be asked in if they never were in the group, and removed. Then, and when the group ends, they get an ordinary message that says so. They have to update before they can be added again.
+- Groups of friends without `distribution` keep the people who agreed to them.

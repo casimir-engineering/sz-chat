@@ -1,4 +1,4 @@
-//! Invitations use a fixed roster. Posts pin the last joined member at commit time.
+//! The first invitations go to everybody chosen then. Posts pin the last joined member at commit time.
 //! A durable cursor advances atomically with each batch, even across restarts.
 use super::*;
 const BATCH: usize = 128;
@@ -20,6 +20,11 @@ pub(super) fn install(c: &Connection) -> Result<()> {
 
 pub(super) fn joined(c: &Connection, gid: &str) -> Result<i64> {
     Ok(c.query_row("SELECT COALESCE(MAX(pos),0) FROM group_audience WHERE gid=?1", [gid], |r| r.get(0))?)
+}
+/// How many of those are in it now.
+pub(super) fn people(c: &Connection, gid: &str) -> Result<i64> {
+    let sql = "SELECT count(*) FROM group_audience WHERE gid=?1 AND length(root)=32";
+    Ok(c.query_row(sql, [gid], |r| r.get(0))?)
 }
 pub(in crate::store::groups) fn append(c: &Connection, gid: &str, key: &Key) -> Result<()> {
     c.execute(
@@ -43,7 +48,7 @@ impl Job {
     fn step(mut self, c: &Connection) -> Result<Vec<String>> {
         let invite = self.through < 0;
         let mut q = c.prepare(if invite {
-            "SELECT root,conv,0 FROM group_members WHERE gid=?1 AND root>?2 AND conv IS NOT NULL ORDER BY root LIMIT ?3"
+            "SELECT root,conv,0 FROM group_members WHERE gid=?1 AND root>?2 AND conv IS NOT NULL AND answer=0 ORDER BY root LIMIT ?3"
         } else {
             "SELECT a.root,m.conv,a.pos FROM group_audience a JOIN group_members m ON m.gid=a.gid AND m.root=a.root
             WHERE a.gid=?1 AND a.pos>?2 AND a.pos<=?4 AND (?5 IS NULL OR a.root<>?5) ORDER BY a.pos LIMIT ?3"

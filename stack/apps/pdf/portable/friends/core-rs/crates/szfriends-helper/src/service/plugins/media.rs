@@ -18,6 +18,7 @@ const STICKER: u64 = 2_000_000;
 const PREVIEW: u64 = 256 * 1024;
 /// An answer that did not come in this long is asked for again when wanted.
 const PATIENCE: i64 = 24 * 3600 * 1000;
+const ASKED: i64 = 120_000;
 
 /// The state of one the person deleted here to make room: it comes back when they ask for it, not by being seen.
 pub(super) const CLEARED: &str = "cleared";
@@ -79,6 +80,26 @@ pub(super) fn forget_inline(state: &State, name: &str) {
     }
 }
 
+/// The one text a query finds, or nothing.
+pub(super) fn named(c: &Connection, sql: &str, about: &[&str]) -> String {
+    c.query_row(sql, rusqlite::params_from_iter(about), |r| r.get(0)).unwrap_or_default()
+}
+
+/// Somebody's new picture isn't here yet: until it is, the one before goes on being shown.
+pub(super) fn instead(c: &Connection, app: &str, before: &str, new: &str) -> Result<()> {
+    if before.is_empty() || new.is_empty() || before == new || here(&held(c, app, new, "original")).is_some() {
+        return Ok(());
+    }
+    let last = match here(&held(c, app, before, "original")) {
+        Some(_) => before.to_owned(),
+        None => named(c, "SELECT before FROM szp_faces WHERE app=?1 AND media=?2", &[app, before]),
+    };
+    if !last.is_empty() && last != new {
+        c.execute("INSERT OR REPLACE INTO szp_faces(app,media,before) VALUES(?1,?2,?3)", [app, new, &last]).map_err(internal)?;
+    }
+    Ok(())
+}
+
 /// A chat's or a member's picture; asked for the first time it is shown.
 pub(super) fn picture(state: &State, app: &str, id: &str) -> Option<String> {
     if id.is_empty() {
@@ -88,6 +109,9 @@ pub(super) fn picture(state: &State, app: &str, id: &str) -> Option<String> {
     let found = here(&held);
     if found.is_none() {
         want(state, app, id, "original", "", "", &held);
+        let c = state.store.connection();
+        let before = named(c, "SELECT before FROM szp_faces WHERE app=?1 AND media=?2", &[app, id]);
+        return here(&self::held(c, app, &before, "original"));
     }
     found
 }
@@ -132,6 +156,7 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         found = held(c, &app.facts.id, id, "original");
         facts.transfer_state = Some(match &found {
             _ if here(&found).is_some() => Shown::Received,
+            _ if media["too_big"] == true => Shown::Failed,
             Some(h) if h.state == "gone" => Shown::Failed,
             Some(h) if h.state == "wanted" && now() - h.ts < PATIENCE => Shown::Receiving,
             Some(h) if matches!(h.state.as_str(), "failed" | "expired") => Shown::Failed,
@@ -140,7 +165,12 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         // An own file from another of the person's devices is downloaded too: it was sent, whatever happens here.
         let gone = found.as_ref().is_some_and(|h| h.state == "gone");
         facts.failure_reason = (facts.transfer_state == Some(Shown::Failed))
-            .then(|| if gone { failure::GONE } else { failure::NOT_FETCHED }.to_owned());
+            .then(|| match () {
+                () if media["too_big"] == true => failure::TOO_BIG,
+                () if gone => failure::GONE,
+                () => failure::NOT_FETCHED,
+            })
+            .map(str::to_owned);
         if facts.transfer_state == Some(Shown::Receiving) {
             let coming = found.as_ref().and_then(|h| item_row(&state.store, &app.peer, &h.transfer));
             if let Some(t) = coming.map(|row| state.item_facts(row)) {
@@ -162,7 +192,9 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         facts.file_type_identifier = szfriends_helper_sys::macos::media::type_identifier(&name);
     }
     facts.file_name = Some(name);
-    facts.file_size = media["size"].as_u64().unwrap_or(0);
+    // One that waits for a tap is announced as larger than it is, for the versions that don't know the mark.
+    let on_tap = media["on_tap"] == true;
+    facts.file_size = media["size"].as_u64().filter(|size| !on_tap || *size > BY_ITSELF + 1).unwrap_or(0);
     if facts.file_size == 0 {
         // The app did not know; the file itself does.
         let path = facts.local_path.as_deref().or(facts.sent_from.as_deref());
@@ -170,7 +202,7 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         facts.file_size = size.unwrap_or(0);
     }
     // Its original comes at once: no need for a preview besides.
-    let sticker = media["sticker"] == true && !reply && look != Look::Row && facts.file_size <= STICKER;
+    let sticker = media["sticker"] == true && !on_tap && !reply && look != Look::Row && facts.file_size <= STICKER;
     let cleared = found.as_ref().is_some_and(|h| h.state == CLEARED);
     let coming = sticker && matches!(facts.transfer_state, Some(Shown::WaitingForYou | Shown::Receiving | Shown::Received));
     if facts.thumbnail_path.is_none() {
@@ -199,7 +231,7 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
             (facts.thumbnail_width, facts.thumbnail_height) = size.unwrap_or((320, 320));
         }
     }
-    let small = matches!(media["kind"].as_str(), Some("photo" | "voice")) && facts.file_size <= BY_ITSELF;
+    let small = !on_tap && matches!(media["kind"].as_str(), Some("photo" | "voice")) && facts.file_size <= BY_ITSELF;
     if !reply && (sticker || small && look == Look::New && !cleared) && facts.transfer_state == Some(Shown::WaitingForYou) {
         want(state, &app.facts.id, id, "original", thread, event, &found);
     }
@@ -257,6 +289,10 @@ fn on_its_side(tiff: &[u8]) -> Option<bool> {
 
 /// Asks for what the screen misses, and takes what was asked for once it is offered.
 pub(super) fn pass(state: &mut State) {
+    let rests = std::mem::take(&mut *state.connects.rests.borrow_mut());
+    for (app, thread, event) in rests {
+        let _ = super::chats::act(state, &app, &thread, &event, "load", json!({}), &new_id());
+    }
     let wants = std::mem::take(&mut *state.connects.wants.borrow_mut());
     let c = state.store.connection();
     let mut open: i64 = if wants.is_empty() {
@@ -365,6 +401,10 @@ pub(super) fn get(state: &mut State, want: &Want) -> Result<()> {
     let c = state.store.connection();
     let known = held(c, &want.app, &want.media, want.part);
     if here(&known).is_some() {
+        return Ok(());
+    }
+    // Asked for a moment ago, and the app over there has not answered yet: a second tap asks nothing.
+    if known.as_ref().is_some_and(|h| h.state == "wanted" && h.transfer.is_empty() && now() - h.ts < ASKED) {
         return Ok(());
     }
     let transfer = known.as_ref().filter(|h| h.state.is_empty()).map(|h| h.transfer.clone()).unwrap_or_default();

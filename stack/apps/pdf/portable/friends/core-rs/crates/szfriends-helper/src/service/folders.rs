@@ -4,6 +4,7 @@ pub(super) mod agents;
 mod assistant;
 pub(super) mod carry;
 mod settings;
+mod tree;
 
 use super::intents::Answer;
 use rusqlite::{Connection, OptionalExtension};
@@ -27,6 +28,9 @@ struct Folder {
     id: String,
     name: String,
     chat_ids: BTreeSet<String>,
+    /// The folder it is in ([`tree`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -42,6 +46,8 @@ struct Book {
     /// Chats of a folder that another of the person's devices has and this one does not have yet (`carry.rs`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     waiting: std::collections::BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deleted: Vec<tree::Deleted>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -57,6 +63,8 @@ enum Action {
         name: String,
         #[serde(default)]
         chat_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_id: Option<String>,
     },
     Rename {
         folder_id: String,
@@ -80,6 +88,18 @@ enum Action {
     Move {
         folder_id: String,
         index: usize,
+    },
+    /// Into another folder, or out to the top without `parent_id`, and to a position among those there.
+    Place {
+        folder_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
+    /// A folder deleted on this device.
+    Restore {
+        folder_id: String,
     },
 }
 
@@ -175,15 +195,22 @@ fn position(items: &[Folder], id: &str) -> Result<usize> {
     items.iter().position(|f| f.id == id).ok_or_else(invalid)
 }
 
-fn move_to(items: &mut Vec<Folder>, from: usize, to: usize) {
-    let folder = items.remove(from);
-    items.insert(to.min(items.len()), folder);
-}
-
-fn validate(items: &[Folder]) -> Result<()> {
-    let mut names = HashSet::new();
-    if items.len() > 1024 || items.iter().any(|f| !names.insert(f.name.to_lowercase())) {
+/// `before`: the folders as they were. A name is there once in all, not once in each folder: released apps make one
+/// folder of two with the same name (`carry.rs`).
+fn validate(items: &[Folder], before: &[Folder]) -> Result<()> {
+    if items.len() > 1024 {
         return Err(invalid());
+    }
+    let mut names: std::collections::HashMap<String, &Folder> = Default::default();
+    for folder in items {
+        if let Some(other) = names.insert(folder.name.to_lowercase(), folder) {
+            let had = |f: &Folder| before.iter().any(|b| b.id == f.id && b.name == f.name);
+            let there = if had(folder) { folder } else { other };
+            let mut error = IntentError::field("name_taken", "name");
+            error.details.insert("folder_id".into(), json!(there.id));
+            error.details.insert("name".into(), json!(there.name));
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -213,17 +240,26 @@ fn edit(
     use Action::*;
     let id = match action {
         Setting { .. } => return Ok(()),
-        Create { name: raw, chat_ids } => {
+        Create { name: raw, chat_ids, parent_id } => {
             check_chats(conn, chat_ids, false)?;
-            let folder =
-                Folder { id: new_identifier(), name: name(raw)?, chat_ids: chat_ids.iter().cloned().collect() };
+            let chat_ids = chat_ids.iter().cloned().collect();
+            let folder = Folder { id: new_identifier(), name: name(raw)?, chat_ids, parent_id: None };
             if let Some(base) = manual {
                 reserve(base, &folder.id, &folder.name);
                 base.push(folder.clone());
+                // Not into a folder that Assistant made: an undo takes that one away.
+                let _ = tree::place(base, &folder.id, parent_id.as_deref(), None);
             }
-            folders.push(folder);
-            return Ok(());
+            folders.push(folder.clone());
+            return tree::place(folders, &folder.id, parent_id.as_deref(), None);
         }
+        Place { folder_id, parent_id, index } => {
+            if let Some(base) = manual {
+                let _ = tree::place(base, folder_id, parent_id.as_deref(), *index);
+            }
+            return tree::place(folders, folder_id, parent_id.as_deref(), *index);
+        }
+        Restore { .. } => return Err(invalid()), // `Book::restore`
         Rename { folder_id, .. }
         | Delete { folder_id }
         | Add { folder_id, .. }
@@ -233,9 +269,9 @@ fn edit(
     };
     let i = position(folders, id)?;
     if matches!(action, Delete { .. }) {
-        folders.remove(i);
+        tree::take_out(folders, id);
         if let Some(base) = manual {
-            base.retain(|f| f.id != *id)
+            tree::take_out(base, id)
         }
         return Ok(());
     }
@@ -243,13 +279,10 @@ fn edit(
         if *index >= folders.len() {
             return Err(invalid());
         }
-        move_to(folders, i, *index);
         if let Some(base) = manual {
-            if let Ok(from) = position(base, id) {
-                move_to(base, from, *index)
-            }
+            let _ = tree::shift(base, id, *index);
         }
-        return Ok(());
+        return tree::shift(folders, id, *index);
     }
     let current = &mut folders[i];
     let mut prior = None;
@@ -263,7 +296,8 @@ fn edit(
                     usize::MAX
                 } else {
                     reserve(base, id, &current.name);
-                    base.push(Folder { id: id.clone(), name: current.name.clone(), chat_ids: BTreeSet::new() });
+                    let (name, parent_id) = (current.name.clone(), current.parent_id.clone());
+                    base.push(Folder { id: id.clone(), name, chat_ids: BTreeSet::new(), parent_id });
                     base.len() - 1
                 }
             }
@@ -335,7 +369,12 @@ impl Book {
             let hidden = hidden_refs(conn, &folder.chat_ids)?;
             folder.chat_ids.retain(|id| !hidden.contains(id));
         }
-        Ok(json!({"revision":self.revision,"folders":carry::with_pictures(conn, &folders)?,"can_undo":self.manual.is_some(),"undo_count":self.undo_count}))
+        let all = tree::all_chats(&folders);
+        let mut rows = carry::with_pictures(conn, &folders)?;
+        for row in rows.as_array_mut().into_iter().flatten() {
+            row["all_chat_ids"] = json!(row["id"].as_str().and_then(|id| all.get(id)));
+        }
+        Ok(json!({"revision":self.revision,"folders":rows,"can_undo":self.manual.is_some(),"undo_count":self.undo_count}))
     }
     fn apply(&mut self, conn: &Connection, actions: &[Action], agent: bool, current: &Value) -> Result<Value> {
         if actions.is_empty() || actions.len() > 512 {
@@ -345,13 +384,25 @@ impl Book {
         let prior = self.originals.clone();
         let patch = settings::apply(self, current, actions, agent)?;
         for action in actions {
-            if agent && matches!(action, Action::Move { .. } | Action::Set { .. }) {
+            if agent && matches!(action, Action::Move { .. } | Action::Set { .. } | Action::Restore { .. }) {
                 return Err(invalid());
+            }
+            match action {
+                Action::Restore { folder_id } => {
+                    self.restore(conn, folder_id)?;
+                    continue;
+                }
+                Action::Delete { folder_id } => self.remember(conn, folder_id)?,
+                _ => {}
             }
             let manual = if agent { None } else { self.manual.as_mut() };
             edit(conn, &mut self.folders, manual, action)?;
         }
-        validate(&self.folders)?;
+        tree::in_order(&mut self.folders);
+        if let Some(manual) = &mut self.manual {
+            tree::in_order(manual);
+        }
+        validate(&self.folders, &before)?;
         if agent && (before != self.folders || prior != self.originals) {
             self.manual.get_or_insert(before);
             self.undo_count += 1;
@@ -403,6 +454,7 @@ pub(super) fn handle(state: &mut super::State, kind: &str, request: &Value) -> A
         }
         "chat_folders_undo" => {
             book.folders = book.manual.take().ok_or_else(|| IntentError::new("conflict"))?;
+            tree::in_order(&mut book.folders);
             book.undo_count = 0;
             settings::restore(&mut book, &current)
         }

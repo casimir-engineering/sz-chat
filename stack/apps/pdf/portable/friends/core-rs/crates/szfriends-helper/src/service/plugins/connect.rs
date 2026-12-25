@@ -65,6 +65,8 @@ pub(crate) struct Connects {
     revision: i64,
     /// Files the screen misses (`media.rs`), and the store as they were last looked at.
     pub(super) wants: std::cell::RefCell<std::collections::BTreeSet<super::media::Want>>,
+    /// App, chat and message whose text is only begun, on screen now.
+    pub(super) rests: std::cell::RefCell<std::collections::BTreeSet<(String, String, String)>>,
     pub(super) media_seen: Option<u64>,
     /// Deletions of another device whose chat was not here, and the newest message they were looked for in.
     pub(super) deleted: Option<(Vec<(String, i64)>, i64)>,

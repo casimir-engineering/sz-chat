@@ -91,6 +91,8 @@ impl VpnKind {
 pub mod shows {
     /// Words with a file, and albums.
     pub const CAPTIONS: u32 = 1 << 0;
+    /// Read, typing and last seen: PRESENCE goes to nobody else.
+    pub const PRESENCE: u32 = 1 << 1;
 }
 
 /// `vpn` flag bits.

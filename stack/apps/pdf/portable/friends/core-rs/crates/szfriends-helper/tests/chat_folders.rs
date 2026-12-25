@@ -121,7 +121,7 @@ fn multi_select_and_undo_survive_restart_and_preserve_later_manual_changes() {
     assert_eq!(c.send("chat_folders", json!({})), latest);
     assert_eq!(c.refused("chat_folders_undo", json!({"revision":3})), "conflict");
     let restored = c.send("chat_folders_undo", json!({"revision":4}));
-    assert_eq!(restored["folders"][0], json!({"id":work,"name":"Personal choice","chat_ids":[f.group]}));
+    assert_eq!(restored["folders"][0], json!({"id":work,"name":"Personal choice","chat_ids":[f.group],"all_chat_ids":[f.group]}));
     assert_eq!(restored["folders"][1], initial["folders"][1]);
     assert_eq!(restored["folders"][2], latest["folders"][2]);
     assert_eq!(restored["folders"].as_array().unwrap().len(), 3);
@@ -156,7 +156,6 @@ fn unavailable_scope_invalid_batches_and_concurrent_edits_do_not_write() {
         json!({"op":"rename","folder_id":id,"name":"  "}),
         json!({"op":"add","folder_id":id,"chat_ids":[f.first,"missing"]}),
         json!({"op":"add","folder_id":id,"chat_ids":["group:unknown"]}),
-        json!({"op":"create","name":"a"}),
         json!({"op":"create","name":"\u{202e}Spoof"}),
         json!({"op":"rename","name":"Valid","folder_id":id,"unexpected":true}),
         json!({"op":"delete_history"}),
@@ -165,6 +164,8 @@ fn unavailable_scope_invalid_batches_and_concurrent_edits_do_not_write() {
         assert_eq!(c.refused("chat_folders_apply", req), "invalid_field");
         assert_eq!(c.send("chat_folders", json!({})), a);
     }
+    let same = json!({"agent":false,"revision":1,"actions":[{"op":"create","name":"a"}]});
+    assert_eq!(c.refused("chat_folders_apply", same), "name_taken");
     assert_eq!(
         c.refused("chat_folders_apply", json!({"agent":true,"revision":0,"actions":[{"op":"create","name":"Old"}]})),
         "conflict"

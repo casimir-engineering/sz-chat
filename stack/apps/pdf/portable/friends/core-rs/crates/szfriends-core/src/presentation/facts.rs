@@ -194,6 +194,7 @@ pub mod failure {
     /// A linked app's file that did not download here, and one its app no longer has.
     pub const NOT_FETCHED: &str = "not_fetched";
     pub const GONE: &str = "gone";
+    pub const TOO_BIG: &str = "too_big";
     pub const DIGEST_MISMATCH: &str = "digest_mismatch";
     /// The person's device that was sending it was removed before the file had gone.
     pub const SENDER_REMOVED: &str = "sender_removed";
@@ -265,6 +266,8 @@ pub struct PersonFacts {
     pub live_routes: Vec<LiveRoute>,
     /// Its messages make no notification.
     pub muted: bool,
+    /// Whether they write, are here, or when they last were.
+    pub presence: Option<super::PresenceFacts>,
     /// Every device of theirs takes reactions, edits and taking back.
     pub changes: bool,
     /// A linked app's conversation (`linked.rs`): its messages go through that app.
@@ -313,6 +316,7 @@ impl Default for PersonFacts {
             moving: RouteMoving::default(),
             live_routes: Vec::new(),
             muted: false,
+            presence: None,
             changes: false,
             linked: false,
         }
@@ -405,6 +409,8 @@ pub struct ItemFacts {
     pub quote: Option<(Option<String>, String, bool)>,
     /// Set where an item is shown away from its conversation (message_status).
     pub conversation_id: Option<String>,
+    /// One's own: the friend read it, and both share that.
+    pub read: bool,
     /// The words sent with a file; `said` also has those of its album, for a line that stands for all of it.
     pub caption: Option<String>,
     pub said: Option<String>,

@@ -120,11 +120,14 @@ impl Store {
         let mut offset = limit.saturating_sub(300);
         let size = limit.min(300);
         if let Some(handle) = anchor {
-            let seq = history_seq(handle).ok_or(INVALID)?;
-            let newer: Option<i64> = c.query_row(
-                "SELECT (SELECT count(*) FROM group_history n WHERE n.gid=?1 AND n.body!='' AND (n.pos,n.seq)>(h.pos,h.seq))
+            let newer: Option<i64> = match self.group_row(gid, handle)? {
+                Some(seq) => c.query_row(
+                    "SELECT (SELECT count(*) FROM group_history n WHERE n.gid=?1 AND n.body!='' AND (n.pos,n.seq)>(h.pos,h.seq))
                     FROM group_history h WHERE gid=?1 AND body!='' AND seq=?2",
-                params![gid, seq], |row| row.get(0)).optional()?;
+                    params![gid, seq], |row| row.get(0)).optional()?,
+                // A line with no message before it.
+                None => c.query_row("SELECT count(*) FROM group_history WHERE gid=?1 AND body!=''", [gid], |r| r.get(0)).optional()?,
+            };
             offset += (newer.ok_or(StoreError::NotFound)? as usize).saturating_sub(25);
         }
         let mut data = self.group_slice(gid, size, offset)?;
@@ -190,9 +193,16 @@ impl Store {
 // Live conference authority is independent of the paged member list. Only the
 // original creator can host. Guests never need access to one another's keys.
 impl Store {
+    /// The row a `history_id` names, a line about who came or went too: then the message before it, if there is one.
+    pub fn group_row(&self, gid: &str, handle: &str) -> Result<Option<i64>> {
+        history_seq(handle).map_or_else(|| members::before_line(&self.conn, gid, handle), |seq| Ok(Some(seq)))
+    }
     pub fn conference_members(&self, gid: &str) -> Result<Vec<String>> {
         let c = &self.conn;
         let me = own(c)?;
+        if members::ended(c, gid)? {
+            return Ok(vec![]);
+        }
         let mut stmt = c.prepare(
             "SELECT m.conv FROM group_members m JOIN group_threads t USING(gid)
             WHERE m.gid=?1 AND t.owner=?2 AND m.answer=1 AND m.conv IS NOT NULL",
@@ -207,6 +217,7 @@ impl Store {
         let me = own(c)?;
         let creator = if hosting { &me } else { key };
         Ok(friend(c, conv)? == *key
+            && !members::ended(c, gid)?
             && own::single(c, &me)?
             && own::single(c, key)?
             && c.query_row(

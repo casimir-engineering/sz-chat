@@ -156,6 +156,7 @@ fn fingerprint(req: &Value) -> [u8; 32] {
         req["history"],
         req["chats"],
         req["share_folders"],
+        req["subfolders"],
         req["controls"]
     ]))
 }

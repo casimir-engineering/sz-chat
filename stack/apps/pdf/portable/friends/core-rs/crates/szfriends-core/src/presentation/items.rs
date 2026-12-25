@@ -67,7 +67,7 @@ impl SnapshotBuilder {
             return Some(json!({"state":outbox_state_name(outbox),"label":self.strings.text_with(label, &[("first", &self.first_name_for_person(person))])}));
         }
         let mut state = outbox_state_name(outbox);
-        let mut key = format!("message.status.{state}");
+        let mut key = format!("message.status.{}", if item.read && self.audience().has(super::PRESENCE) { "read" } else { state });
         if outbox == OutboxState::Failed {
             key = self.key_for_failure(&key, item.failure_reason.as_deref(), person);
         }
@@ -279,6 +279,9 @@ impl SnapshotBuilder {
             previous = Some(item.sent_at);
             entry.insert("highlighted".into(), json!(highlight_item_id == Some(item.item_id.as_str())));
             // For a client that groups by time: `time_label` is null within a burst, and has only minutes.
+            if item.outgoing && self.audience().has(super::PRESENCE) {
+                entry.insert("read".into(), json!(item.read));
+            }
             entry.insert("sent_ms".into(), json!((item.sent_at * 1000.0).round() as i64));
             result.push(Value::Object(entry));
         }

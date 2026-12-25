@@ -260,6 +260,10 @@ pub mod tag {
     /// OFFER: the album a photo is part of, its place there and how many there are (`store/captions.rs`). Like SENT_AT,
     /// TEXT and QUOTE on an OFFER, only to devices whose app shows words with a file.
     pub const ALBUM: u8 = 66;
+    /// PING: what a friend shares of the moment ([`crate::presence`]). An older helper reads a plain PING.
+    pub const PRESENCE: u8 = 67;
+    /// MESSAGE: up to which SENT_AT of the other's messages its writer has read, to a friend who shares that too.
+    pub const READ_TO: u8 = 68;
 
     /// The tags only a fast-transfers session carries: never sent to a peer that did not negotiate them.
     pub fn is_fast_transfers(tag: u8) -> bool {
@@ -274,7 +278,7 @@ pub mod tag {
     /// Byte width of an integer field, 0 for a tag that is not an integer.
     pub fn integer_width(tag: u8) -> usize {
         match tag {
-            SENT_AT | SIZE | OFFSET => 8,
+            SENT_AT | SIZE | OFFSET | READ_TO => 8,
             CAPABILITIES | INDEX | LENGTH => 4,
             PICTURE_SET | PICTURE_INDEX | MINOR_MIN | MINOR_MAX | WIDTH | HEIGHT | PORT => 2,
             ACCEPT | REASON | ROUTE_CLASS | VIA_ASSISTANT | BLOCK_SHIFT | BLOCKS | CODEC | STEP | ABILITIES => 1,

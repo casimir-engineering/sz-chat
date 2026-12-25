@@ -41,6 +41,9 @@ const KEPT: i64 = 20_000;
 const GLANCE: (usize, usize) = (20, 200);
 /// An app that has not answered by then never will.
 const PATIENCE: Duration = Duration::from_secs(150);
+/// A request that failed sooner than this never got through: it is made once more, a second later. After a longer wait
+/// it may have been answered, and paid for.
+const REFUSED: Duration = Duration::from_secs(5);
 
 /// There was nothing to translate after all: the message is shown as it is.
 const NOTHING: &str = "same";
@@ -114,6 +117,8 @@ struct Out {
     pieces: Vec<Piece>,
     until: Instant,
     cancel: Option<Cancel>,
+    /// It is out for the second time.
+    again: bool,
 }
 
 impl Drop for Out {
@@ -164,11 +169,31 @@ CREATE TRIGGER IF NOT EXISTS translate_edited AFTER UPDATE OF body,cancelled ON 
  WHEN old.body IS NOT new.body OR new.cancelled=1
  BEGIN DELETE FROM translate_done WHERE item=old.item_id; END;
 CREATE TRIGGER IF NOT EXISTS translate_deleted AFTER DELETE ON messages
- BEGIN DELETE FROM translate_done WHERE item=old.item_id; END;";
+ BEGIN DELETE FROM translate_done WHERE item=old.item_id; END;
+CREATE TRIGGER IF NOT EXISTS translate_quote_edited AFTER UPDATE OF body,cancelled ON messages
+ WHEN old.body IS NOT new.body OR new.cancelled=1
+ BEGIN DELETE FROM translate_done WHERE item='q:'||old.item_id; END;
+CREATE TRIGGER IF NOT EXISTS translate_quote_deleted AFTER DELETE ON messages
+ BEGIN DELETE FROM translate_done WHERE item='q:'||old.item_id; END;";
 
 /// Tables that come into being later than this one's, and what is forgotten with their rows. A group message's handle
 /// is its row's number, which a later message can be given again.
-const LATER: [(&str, &str); 6] = [
+const LATER: [(&str, &str); 8] = [
+    (
+        "group_history",
+        "CREATE TRIGGER IF NOT EXISTS translate_group_quote_edited AFTER UPDATE OF body ON group_history
+        BEGIN DELETE FROM translate_done WHERE item='q:h'||old.seq; END;
+        CREATE TRIGGER IF NOT EXISTS translate_group_quote_deleted AFTER DELETE ON group_history
+        BEGIN DELETE FROM translate_done WHERE item='q:h'||old.seq; END;",
+    ),
+    (
+        "szp_items",
+        "CREATE TRIGGER IF NOT EXISTS translate_linked_quote_edited AFTER UPDATE OF body,extra ON szp_items
+        WHEN old.body IS NOT new.body OR instr(new.extra,'\"recalled\":true')>0
+        BEGIN DELETE FROM translate_done WHERE item=(SELECT 'q:'||item_id FROM messages WHERE seq=old.seq); END;
+        CREATE TRIGGER IF NOT EXISTS translate_linked_quote_deleted AFTER DELETE ON szp_items
+        BEGIN DELETE FROM translate_done WHERE item=(SELECT 'q:'||item_id FROM messages WHERE seq=old.seq); END;",
+    ),
     (
         "group_history",
         "CREATE TRIGGER IF NOT EXISTS translate_group_edited AFTER UPDATE OF body ON group_history
@@ -336,7 +361,7 @@ impl Settings {
         let mut read = 0;
         let mut found: HashMap<&'static str, usize> = HashMap::new();
         for (_, said) in rows.iter().rev().filter_map(|row| words(row, false)).take(GLANCE.0) {
-            let start: String = said.chars().take(GLANCE.1).collect();
+            let start: String = own_words(said).chars().take(GLANCE.1).collect();
             let Some(language) = text::language(&text::take_out(&start).0, &self.to) else { continue };
             read += 1;
             if !text::same(language, &self.to) && !self.never.iter().any(|l| text::same(l, language)) {
@@ -395,8 +420,53 @@ fn words(row: &Value, own: bool) -> Option<(&str, &str)> {
     text.filter(|text| (theirs || own) && !text.trim().is_empty()).map(|text| (item, text))
 }
 
+/// What the message of `row` quotes, and what it says to that.
+fn quote(row: &Value) -> Option<(String, &str)> {
+    let (quote, said) = row["text"].as_str().filter(|text| text.starts_with('>'))?.split_once("\n\n")?;
+    let lines: Option<Vec<&str>> = quote.lines().map(|line| line.strip_prefix('>').map(str::trim)).collect();
+    Some((lines?.join("\n"), said)).filter(|(quote, _)| !quote.trim().is_empty())
+}
+
+/// What somebody wrote, without what they quote: a long quote must not decide which language a message is in.
+fn own_words(said: &str) -> &str {
+    let parts = said.split_once("\n\n").filter(|(quote, _)| quote.lines().all(|line| line.starts_with('>')));
+    parts.map(|(_, own)| own).filter(|own| !own.trim().is_empty()).unwrap_or(said)
+}
+
+/// The translation of `said` with its quote written as in every message: engines lose the space or the line between.
+fn quoted_again(said: &str, translated: String) -> String {
+    if !said.starts_with("> ") || !translated.starts_with('>') {
+        return translated;
+    }
+    let lines: Vec<&str> = translated.lines().collect();
+    let end = lines.iter().position(|line| !line.starts_with('>')).unwrap_or(lines.len());
+    let quote: Vec<String> = lines[..end].iter().map(|line| format!("> {}", line[1..].trim())).collect();
+    let rest = lines[end..].join("\n");
+    if rest.trim().is_empty() {
+        return translated;
+    }
+    format!("{}\n\n{}", quote.join("\n"), rest.trim_start_matches('\n'))
+}
+
+/// Under which name the words quoted in the message `item` are kept, apart from the message.
+fn quote_of(item: &str) -> String {
+    format!("q:{item}")
+}
+
+/// Whether the quoted words are the beginning of a message on the page, whose own translation the app shows then.
+fn on_page(quote: &str, rows: &[Value], covered: impl Fn(&str) -> bool) -> bool {
+    let start = quote.trim().trim_end_matches('…').trim_end();
+    rows.iter().filter_map(|row| words(row, false).map(|(item, said)| (row, item, said))).any(|(row, item, said)| {
+        let said = self::quote(row).map_or(said, |(_, said)| said);
+        said.trim_start().starts_with(start) && covered(item)
+    })
+}
+
 /// The message in the store, as it is now; `None` once it is gone.
 fn stored(store: &Store, (chat, item): &Key, group: bool) -> Option<String> {
+    if let Some(item) = item.strip_prefix("q:") {
+        return stored(store, &(chat.clone(), item.to_owned()), group);
+    }
     let c = store.connection();
     if let Some(channel) = chat.strip_prefix("channel:") {
         // An edited one keeps its first name, and its words stand under the newest.
@@ -458,6 +528,17 @@ impl State {
             "SELECT text,language,doubtful FROM translate_done WHERE chat=?1 AND item=?2 AND source=?3 AND target=?4";
         let Ok(mut done) = self.store.connection().prepare(sql) else { return };
         let name = if data["items"].is_array() { "items" } else { "messages" };
+        // Once translated, the same words serve every message that quotes them.
+        let sql = "SELECT text FROM translate_done WHERE chat=?1 AND source=?2 AND target=?3 AND doubtful=0";
+        if let Some(mut done) = self.store.connection().prepare(sql).ok().filter(|_| second && covered.is_on()) {
+            for row in data[name].as_array_mut().into_iter().flatten() {
+                let Some((quote, _)) = quote(row) else { continue };
+                let found = done.query_row(params![chat, digest(&quote), settings.to], |r| r.get::<_, String>(0));
+                if let Ok(text) = found {
+                    row["quote_translation"] = json!(text);
+                }
+            }
+        }
         for row in data[name].as_array_mut().into_iter().flatten() {
             let Some((item, text)) = words(row, second) else { continue };
             if !asked.contains(item) && !(words(row, false).is_some() && covered.has(&self.store, chat, item)) {
@@ -466,7 +547,7 @@ impl State {
             let (key, source) = ((chat.to_owned(), item.to_owned()), digest(text));
             let ready = done
                 .query_row(params![chat, item, source, settings.to], |r| {
-                    let mut ready = json!({"state":"ready","text":r.get::<_, String>(0)?,"from":r.get::<_, String>(1)?,
+                    let mut ready = json!({"state":"ready","text":quoted_again(text, r.get(0)?),"from":r.get::<_, String>(1)?,
                         "to":settings.to});
                     if r.get(2)? {
                         ready["uncertain"] = json!(true);
@@ -636,6 +717,11 @@ impl State {
             let sql = "INSERT INTO translate_since(chat,at) VALUES(?1,?2)";
             self.store.connection().execute(sql, params![chat, unix_now()]).map_err(internal)?;
         }
+        if second && !on {
+            // "Show original messages" means all of them, also those somebody tapped.
+            let sql = "DELETE FROM translate_asked WHERE chat=?1";
+            self.store.connection().execute(sql, [chat]).map_err(internal)?;
+        }
         if !on || next {
             self.translate.forget_work();
         }
@@ -652,6 +738,7 @@ impl State {
         }
         let Some((group, data)) = self.translate_open(client, chat) else { return Vec::new() };
         let mut wanted = Vec::new();
+        let never = |from: &str| text::same(from, &settings.to) || settings.never.iter().any(|l| text::same(l, from));
         for row in rows(data).iter().rev().filter(|row| row["translation"]["state"] != "ready") {
             let Some((item, said)) =
                 words(row, false).filter(|(i, _)| items.contains(i) && covered.has(&self.store, chat, i))
@@ -666,13 +753,46 @@ impl State {
             if out || self.translate.failed.get(&key).is_some_and(|(of, ..)| *of == source) {
                 continue;
             }
-            let never =
-                |from: &str| text::same(from, &settings.to) || settings.never.iter().any(|l| text::same(l, from));
-            if let Some(piece) = self.translate_piece(settings, key, said, group).filter(|p| !never(&p.from)) {
+            if let Some(piece) = self.translate_piece(settings, key, said, group, false).filter(|p| !never(&p.from)) {
                 wanted.push(piece);
             }
         }
+        self.quotes_wanted(settings, chat, group, rows(data), items, &covered, &mut wanted);
         wanted
+    }
+
+    /// Adds what messages quote that are not translated themselves: the reader's own, and those in their language.
+    #[allow(clippy::too_many_arguments)]
+    fn quotes_wanted(
+        &self,
+        settings: &Settings,
+        chat: &str,
+        group: bool,
+        rows: &[Value],
+        items: &HashSet<&str>,
+        covered: &Covered,
+        wanted: &mut Vec<Piece>,
+    ) {
+        let never = |from: &str| text::same(from, &settings.to) || settings.never.iter().any(|l| text::same(l, from));
+        for row in rows.iter().rev().filter(|row| row["translation"].is_null() && row["quote_translation"].is_null()) {
+            let Some((quoted, _)) = quote(row).filter(|(quoted, _)| quoted.chars().count() <= LONG) else { continue };
+            let Some((item, _)) = words(row, true) else { continue };
+            let name = quote_of(item);
+            if !(items.contains(item) || items.contains(name.as_str())) || !covered.has(&self.store, chat, item) {
+                continue;
+            }
+            let (key, source) = ((chat.to_owned(), name), digest(&quoted));
+            let same = |p: &Piece| p.key.0 == chat && (p.source == source || p.key.1 == item);
+            let there = wanted.iter().chain(self.translate.out.iter().flat_map(|o| &o.pieces)).any(same);
+            let failed = self.translate.failed.get(&key).is_some_and(|(of, ..)| *of == source);
+            if there || failed || on_page(&quoted, rows, |item| covered.has(&self.store, chat, item)) {
+                continue;
+            }
+            if let Some(piece) = self.translate_piece(settings, key, &quoted, group, false).filter(|p| !never(&p.from))
+            {
+                wanted.push(piece);
+            }
+        }
     }
 
     /// What `chat` shows the app `client`, and whether it is a group.
@@ -685,9 +805,12 @@ impl State {
     }
 
     /// The work for one message; `None` when its language can't be told or it is gone.
-    fn translate_piece(&self, settings: &Settings, key: Key, said: &str, group: bool) -> Option<Piece> {
+    /// Where somebody `asked` for it, a quote in another language is reason enough.
+    fn translate_piece(&self, settings: &Settings, key: Key, said: &str, group: bool, asked: bool) -> Option<Piece> {
         let (words, parts) = text::take_out(said);
-        let from = text::language(&words, &settings.to)?.to_owned();
+        let own = text::language(&text::take_out(own_words(said)).0, &settings.to);
+        let whole = || text::language(&words, &settings.to).filter(|_| asked);
+        let from = own.filter(|own| !asked || !text::same(own, &settings.to)).or_else(whole)?.to_owned();
         let stored = stored(&self.store, &key, group)?;
         let (source, to) = (digest(said), settings.to.clone());
         Some(Piece { key, source, stored, group, from, to, words, parts, asked: false })
@@ -723,7 +846,7 @@ impl State {
             for row in rows(data).iter().rev() {
                 let Some((item, said)) = words(row, true).filter(|(item, _)| items.contains(item)) else { continue };
                 let piece = (said.chars().count() <= LONGEST)
-                    .then(|| self.translate_piece(&settings, (chat.to_owned(), item.to_owned()), said, group));
+                    .then(|| self.translate_piece(&settings, (chat.to_owned(), item.to_owned()), said, group, true));
                 match piece.flatten().filter(|p| !text::same(&p.from, &settings.to)) {
                     Some(piece) => {
                         pieces.push((Piece { asked: true, ..piece }, row["translation"]["state"] == "ready"))
@@ -753,6 +876,7 @@ impl State {
             self.translate.queue.retain(|p| p.key != piece.key);
             self.translate.queue.push_front(piece);
         }
+        self.translate_again(client, chat);
         self.changed();
         Ok(json!({"job":self.translate_next(device),"nothing":nothing,"languages":languages}))
     }
@@ -787,6 +911,21 @@ impl State {
         Ok(json!({"job":self.translate_next(device)}))
     }
 
+    /// Somebody tries one message of `chat` again: what else only failed there because the engine was away or busy
+    /// comes after it.
+    fn translate_again(&mut self, client: u64, chat: &str) {
+        let passing = |reason: &str| ["offline", "busy", "day"].contains(&reason);
+        let failed = self.translate.failed.iter().filter(|((of, _), (_, reason, _))| of == chat && passing(reason));
+        let items: Vec<String> = failed.map(|((_, item), _)| item.clone()).collect();
+        self.translate.failed.retain(|(of, _), (_, reason, _)| of != chat || !passing(reason));
+        let items = items.iter().map(String::as_str).collect();
+        for piece in self.translate_wanted(client, chat, &items, false) {
+            if !self.translate.waits(&piece.key) {
+                self.translate.queue.push_back(piece);
+            }
+        }
+    }
+
     fn translate_retry(&mut self, client: u64, req: &Value, device: bool) -> Answer {
         let chat = req["conversation_id"].as_str().ok_or_else(|| field("conversation_id"))?;
         let item = req["item_id"].as_str().ok_or_else(|| field("item_id"))?;
@@ -797,6 +936,7 @@ impl State {
             self.translate.queue.retain(|p| p.key != piece.key);
             self.translate.queue.push_front(piece);
         }
+        self.translate_again(client, chat);
         self.changed();
         Ok(json!({"job":self.translate_next(device)}))
     }
@@ -849,7 +989,7 @@ impl State {
             self.translate_failed(pieces, "offline", 60);
             return Value::Null;
         }
-        self.translate.out = Some(Out { id, pieces, until: Instant::now() + PATIENCE, cancel });
+        self.translate.out = Some(Out { id, pieces, until: Instant::now() + PATIENCE, cancel, again: false });
         job
     }
 
@@ -862,7 +1002,14 @@ impl State {
         let (mut http, cancel) = self.translate.http.take().unwrap_or_else(|| config.client());
         let (input, back) = (self.input.clone(), cancel.clone());
         let work = move || {
-            let answer = relay::ask(&mut http, &sealed);
+            let began = Instant::now();
+            let mut answer = relay::ask(&mut http, &sealed);
+            if matches!(answer, Err(("offline", _))) && began.elapsed() < REFUSED {
+                std::thread::sleep(Duration::from_secs(1));
+                if !back.is_cancelled() {
+                    answer = relay::ask(&mut http, &sealed);
+                }
+            }
             let _ = input.send(Input::Deferred(Box::new(move |state| {
                 if !back.is_cancelled() {
                     state.translate.http = Some((http, back));
@@ -893,6 +1040,15 @@ impl State {
     fn translate_result(&mut self, req: &Value, device: bool) -> Answer {
         let id = req["job"].as_u64().ok_or_else(|| field("job"))?;
         let openrouter = self.translate.settings.as_ref().and_then(|s| s.engine) == Some(Engine::OpenRouter);
+        if openrouter && req["error"] == "offline" {
+            let model = self.translate.settings.as_ref().map(|s| s.model.clone()).unwrap_or_default();
+            let out = self.translate.out.as_mut().filter(|out| out.id == id && !out.again);
+            if let Some(out) = out.filter(|out| out.until > Instant::now() + PATIENCE - REFUSED) {
+                (out.again, out.until) = (true, Instant::now() + PATIENCE);
+                let body = ask::body(&model, &out.pieces);
+                return Ok(json!({"job":{"job":id,"engine":"openrouter","body":body,"after":1}}));
+            }
+        }
         if let Some(mut pieces) = self.translate_back(id) {
             // The system may know the language better.
             if let (Some(from), [piece]) = (req["from"].as_str().and_then(text::known), &mut pieces[..]) {

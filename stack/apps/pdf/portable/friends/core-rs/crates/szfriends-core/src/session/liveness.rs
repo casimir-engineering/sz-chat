@@ -30,6 +30,8 @@ pub(super) struct Liveness {
     checked_at: Option<Duration>,
     /// The newest STATUS a PING brought (ADR 0027 § 1), until the driver takes it.
     pub(super) peer_status: Option<Vec<u8>>,
+    /// The newest PRESENCE, the same way.
+    pub(super) peer_presence: Option<Vec<u8>>,
 }
 
 impl SecureChannel {
@@ -53,10 +55,24 @@ impl SecureChannel {
     /// Sends a PING carrying `status` (ADR 0027 § 1: STATUS, field 57). A released peer reads a plain PING. `false`
     /// when the session is not live or the field is over its limit.
     pub fn send_status(&mut self, status: Vec<u8>, now: Duration) -> bool {
+        self.send_ping(szfriends_wire::tag::STATUS, status, now)
+    }
+
+    /// Sends a PING carrying PRESENCE, the same way.
+    pub fn send_presence(&mut self, presence: Vec<u8>, now: Duration) -> bool {
+        self.send_ping(szfriends_wire::tag::PRESENCE, presence, now)
+    }
+
+    /// The newest PRESENCE the peer sent since the last call.
+    pub fn take_peer_presence(&mut self) -> Option<Vec<u8>> {
+        self.liveness.peer_presence.take()
+    }
+
+    fn send_ping(&mut self, field: u8, value: Vec<u8>, now: Duration) -> bool {
         if self.state != State::Established {
             return false;
         }
-        let frame = Frame::new(FrameType::Ping).with(szfriends_wire::tag::STATUS, status);
+        let frame = Frame::new(FrameType::Ping).with(field, value);
         let Ok(plaintext) = frame.encode() else { return false };
         self.control_queue.push_back(plaintext);
         self.liveness.sent_at = now;

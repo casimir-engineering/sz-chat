@@ -160,6 +160,7 @@ impl State {
         let Ok(digest) = <[u8; 32]>::try_from(digest) else { return };
         let file_type = frame.text(tag::FILE_TYPE);
         let group = frame.get(tag::GROUP_FILE);
+        let new = self.store.transfer(&wire).is_ok_and(|held| held.is_none());
         let recorded = match group {
             Some(group) => self.store.record_group_offer(&wire, conversation, name, file_type, size, &digest, group),
             None => {
@@ -195,6 +196,8 @@ impl State {
         }
         if automatic && record.state == szfriends_core::store::TransferState::WaitingForYou {
             self.accept_offer(&record.transfer_id, true);
+        } else if new {
+            self.come_by_itself(&record);
         }
         self.changed();
     }

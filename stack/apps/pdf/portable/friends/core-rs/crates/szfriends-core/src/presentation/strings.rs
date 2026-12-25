@@ -253,6 +253,15 @@ impl Strings {
         self.text_with("time.moment", &[("day", &day), ("time", &self.clock_label(date))])
     }
 
+    /// "14:40" today, "yesterday", "3 Oct": where there is little room.
+    pub fn short_moment(&self, date: f64, now: f64) -> String {
+        match self.days_from(date, now) {
+            0 => self.clock_label(date),
+            1 => self.text("time.yesterday_lower"),
+            _ => self.calendar_date(date, now, false),
+        }
+    }
+
     /// "2 October at 16:20".
     pub fn moment_accessibility_phrase(&self, date: f64, now: f64) -> String {
         let day = self.relative_day(date, now, false).unwrap_or_else(|| self.calendar_date(date, now, true));

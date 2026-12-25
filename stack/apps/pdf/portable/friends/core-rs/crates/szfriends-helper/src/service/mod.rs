@@ -39,7 +39,10 @@ mod translate;
 mod friend_links;
 mod calls;
 mod captions;
+mod auto_files;
+mod presence;
 mod group_files;
+mod group_members;
 mod groups;
 mod idle_report;
 mod intents;
@@ -142,15 +145,18 @@ const CAPABILITIES: &[&str] = &[
     "groups.change",
     "groups.mute",
     "groups.files",
+    "groups.members",
     "groups.search",
     "mesh.relay",
     "chat.folders",
+    "chat.folders.nested",
     "chat.plugins",
     "chat.plugins2",
     "chats.linked",
-    "chats.captions",
+    "chats.captions", "files.auto", "chats.presence",
     plugins::contacts::CAPABILITY,
     "chats.delete",
+    "chat.coming",
     plugins::needs::CAPABILITY,
     plugins::link::CAPABILITY,
     "messages.cancel",
@@ -472,6 +478,7 @@ pub(crate) struct State {
     assistant_tickets: folders::agents::Tickets,
     carry: folders::carry::Carry,
     connects: plugins::Connects,
+    presence: presence::PresenceArea,
     #[cfg(feature = "feedback")]
     feedback: feedback::Feedback,
     #[cfg(feature = "translate")]
@@ -572,6 +579,7 @@ pub(crate) struct State {
     /// What the periodic work did, logged once a minute (`idle_report.rs`).
     pub(crate) idle: idle_report::IdleReport,
     pub(super) group_files: group_files::Area,
+    pub(super) group_members: group_members::Area,
     /// What a phone app in the background lets go of.
     pub(crate) rest: rest::Rest,
     /// Answered once the thread has closed the store (shutdown).

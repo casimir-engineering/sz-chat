@@ -61,7 +61,7 @@ impl RelayHold {
 }
 
 /// A phone, or a test home playing one.
-fn phone() -> bool {
+pub(in crate::service) fn phone() -> bool {
     cfg!(any(target_os = "android", target_os = "ios"))
         || (cfg!(feature = "netsim") && std::env::var_os("SZFRIENDS_TEST_QUIC_PHONE").is_some_and(|v| v == "1"))
 }

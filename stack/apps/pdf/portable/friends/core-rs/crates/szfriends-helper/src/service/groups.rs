@@ -128,6 +128,12 @@ impl State {
     pub(super) fn group_waits(&self, entry: &str) -> bool {
         self.group_delivery.later.get(entry).is_some_and(|(at, _)| *at > Instant::now())
     }
+    /// `entry` goes at that time at the earliest.
+    pub(super) fn group_later(&mut self, entry: &str, at: Instant) {
+        let times = self.group_delivery.later.get(entry).map_or(0, |(_, times)| *times);
+        self.group_delivery.later.insert(entry.to_owned(), (at, times));
+        self.group_delivery.later_due = Some(self.group_delivery.later_due.map_or(at, |due| due.min(at)));
+    }
     /// A member's device said no to `entry`. False: it has none to send again.
     pub(super) fn group_refused(&mut self, entry: &str) -> bool {
         let times = self.group_delivery.later.remove(entry).map_or(0, |(_, times)| times + 1);
@@ -158,6 +164,7 @@ impl State {
     /// Who takes part in groups with several devices: what friends said, and what this person tells the others.
     pub(super) fn group_devices_pass(&mut self) {
         self.group_pictures_pass();
+        self.group_links_pass();
         self.note_group_devices_told();
         let mut targets = Vec::new();
         let mut news = false;
@@ -379,6 +386,8 @@ impl State {
             Err(StoreError::Invalid(_)) => {
                 // Generic refusal without disclosing which identity failed a membership check.
                 self.send_on(id, &Frame::new(FrameType::Ack).with(tag::ID, wire).with(tag::GROUP, [0]));
+                // They may not know yet that they are not in it any more.
+                self.queue_group_link(id);
             }
             Err(_) => {} // A local storage failure is retryable, never a receipt.
         }

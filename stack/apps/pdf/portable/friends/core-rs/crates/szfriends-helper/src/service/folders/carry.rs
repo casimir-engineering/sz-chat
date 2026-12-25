@@ -127,6 +127,7 @@ pub(super) fn export(conn: &Connection, book: &Book, before: &[String], edited: 
         }
     }
     if edited {
+        news |= tree::record(conn, &book.folders)?;
         let order: Vec<&String> = book.folders.iter().map(|f| &f.id).collect();
         news |= carried::put(conn, ORDER, &serde_json::to_vec(&order).map_err(internal)?).map_err(internal)?;
     }
@@ -145,13 +146,17 @@ fn place(folders: &mut Vec<Folder>, id: &str, name: &str, chats: &BTreeSet<Strin
             }
             folder.chat_ids = chats.iter().cloned().chain(own).collect();
         }
-        None => folders.push(Folder { id: id.to_owned(), name: name.to_owned(), chat_ids: chats.clone() }),
+        None => {
+            folders.push(Folder { id: id.to_owned(), name: name.to_owned(), chat_ids: chats.clone(), parent_id: None })
+        }
     }
     Ok(())
 }
 
 /// Two devices made a folder of the same name: one is left, with the chats of both. Every device picks the same one.
-fn join_same_names(folders: &mut Vec<Folder>) {
+/// Which went, and what it is now.
+fn join_same_names(folders: &mut Vec<Folder>) -> Vec<(String, String)> {
+    let mut joined = vec![];
     let mut at = 0;
     while at < folders.len() {
         let name = folders[at].name.to_lowercase();
@@ -160,22 +165,32 @@ fn join_same_names(folders: &mut Vec<Folder>) {
             let first = &mut folders[at];
             first.chat_ids.extend(second.chat_ids);
             if second.id < first.id {
-                (first.id, first.name) = (second.id, second.name);
+                joined.push((std::mem::replace(&mut first.id, second.id.clone()), second.id));
+                first.name = second.name;
+            } else {
+                joined.push((second.id, first.id.clone()));
             }
         } else {
             at += 1;
         }
     }
+    joined
 }
 
-fn import(conn: &Connection, book: &mut Book, news: Vec<(String, Vec<u8>)>) -> Result<()> {
+/// Whether the other devices have news of it.
+fn import(conn: &Connection, book: &mut Book, news: Vec<(String, Vec<u8>)>) -> Result<bool> {
     let here = chats_here(conn)?;
+    let mut gone: Vec<(String, String)> = vec![];
+    let known = |folders: &[Folder]| folders.iter().map(|f| f.id.clone()).collect::<HashSet<_>>();
+    let mut placed = book.manual.as_deref().map(known).unwrap_or_default();
+    placed.retain(|id| !news.iter().any(|(key, _)| key.strip_prefix(tree::PLACE) == Some(id)));
     for (key, value) in news {
         let id = &key[FOLDERS.len()..];
-        if key == ORDER || key.starts_with(PICTURE) {
+        if key == ORDER || key.starts_with(PICTURE) || key.starts_with(tree::PLACE) {
             continue;
         }
         if value.is_empty() {
+            gone.extend(book.folders.iter().filter(|f| f.id == id).map(|f| (f.id.clone(), f.name.to_lowercase())));
             book.folders.retain(|f| f.id != id);
             book.waiting.remove(id);
             if let Some(manual) = &mut book.manual {
@@ -205,14 +220,29 @@ fn import(conn: &Connection, book: &mut Book, news: Vec<(String, Vec<u8>)>) -> R
         }
     }
     book.waiting.retain(|_, waiting| !waiting.is_empty());
-    join_same_names(&mut book.folders);
-    if let Some(manual) = &mut book.manual {
-        join_same_names(manual);
+    let mut joined = join_same_names(&mut book.folders);
+    // Another device made one of the two before this one could.
+    let same = |name: &str| book.folders.iter().find(|f| f.name.to_lowercase() == name).map(|f| f.id.clone());
+    joined.extend(gone.into_iter().filter_map(|(id, name)| Some((id, same(&name)?))));
+    let mut told = false;
+    for (gone, kept) in joined.iter().filter(|(gone, kept)| gone != kept) {
+        told |= tree::joined(conn, gone, kept)?;
     }
     let order = carried::all(conn, FOLDERS, false).map_err(internal)?.into_iter().find(|(name, _)| name == ORDER);
     let order: Vec<String> = order.and_then(|(_, v)| serde_json::from_slice(&v).ok()).unwrap_or_default();
     book.folders.sort_by_key(|f| order.iter().position(|id| *id == f.id).unwrap_or(usize::MAX));
-    Ok(())
+    tree::read(conn, &mut book.folders)?;
+    if let Some(manual) = &mut book.manual {
+        join_same_names(manual);
+        // Where another device put a folder, it stays after an undo here.
+        for folder in manual.iter_mut().filter(|f| !placed.contains(&f.id)) {
+            if let Some(now) = book.folders.iter().find(|f| f.id == folder.id) {
+                folder.parent_id = now.parent_id.clone();
+            }
+        }
+        tree::in_order(manual);
+    }
+    Ok(told)
 }
 
 /// After every input: what the other devices changed is taken, and chats that have come are put where they belong.
@@ -249,7 +279,9 @@ fn take(state: &mut State, begun: bool) -> Result<(bool, bool)> {
     let first = !begun && carried::all(conn, FOLDERS, false).map_err(internal)?.is_empty();
     let news = carried::all(conn, FOLDERS, true).map_err(internal)?;
     let mut book = read_book(conn)?;
-    if news.is_empty() && book.waiting.is_empty() && !(first && !book.folders.is_empty()) {
+    // What the other devices told of folders inside folders while this app did not know them.
+    let told = !begun && tree::any(conn)?;
+    if news.is_empty() && !told && book.waiting.is_empty() && !(first && !book.folders.is_empty()) {
         return Ok((false, false));
     }
     let pictures: Vec<_> = news
@@ -266,7 +298,7 @@ fn take(state: &mut State, begun: bool) -> Result<(bool, bool)> {
     let tx = conn.unchecked_transaction().map_err(internal)?;
     let before = serde_json::to_string(&(&book.folders, &book.waiting)).map_err(internal)?;
     let ids: Vec<String> = book.folders.iter().map(|f| f.id.clone()).collect();
-    import(&tx, &mut book, news)?;
+    let mut told = import(&tx, &mut book, news)?;
     let mut changed = before != serde_json::to_string(&(&book.folders, &book.waiting)).map_err(internal)?;
     let mut shown = files(&tx)?;
     for (id, file) in received {
@@ -283,12 +315,12 @@ fn take(state: &mut State, begun: bool) -> Result<(bool, bool)> {
         save_files(&tx, &shown)?;
     }
     carried::taken(&tx, FOLDERS).map_err(internal)?;
-    let news = export(&tx, &book, &ids, first)?;
+    told |= export(&tx, &book, &ids, first)?;
     tx.commit().map_err(internal)?;
     if changed {
         state.assistant_tickets = Default::default();
     }
-    Ok((changed, news))
+    Ok((changed, told))
 }
 
 // Pictures
@@ -313,6 +345,18 @@ fn show(conn: &Connection, id: &str, path: Option<String>, jpeg: &[u8]) -> Resul
     };
     save_files(conn, &shown)?;
     carried::put(conn, &format!("{PICTURE}{id}"), jpeg).map_err(internal)
+}
+
+/// Where the file of a folder's picture is.
+pub(super) fn picture(conn: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(files(conn)?.remove(id))
+}
+/// The same again, for a folder that comes back.
+pub(super) fn picture_again(conn: &Connection, id: &str, path: Option<String>) -> Result<()> {
+    if let Some((path, jpeg)) = path.and_then(|path| std::fs::read(&path).ok().map(|jpeg| (path, jpeg))) {
+        show(conn, id, Some(path), &jpeg)?;
+    }
+    Ok(())
 }
 
 fn avatar(path: &str) -> Value {

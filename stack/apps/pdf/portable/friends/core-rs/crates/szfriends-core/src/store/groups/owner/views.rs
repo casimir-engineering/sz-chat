@@ -25,9 +25,12 @@ pub(in crate::store::groups) fn summary(c: &Connection, gid: &str) -> Result<Val
         data["gone_by"] = json!(author_name(c, gid, &t.me, &sender)?);
     }
     if t.owner() {
-        data["joined_count"] = json!(delivery::joined(c, gid)? + 1);
+        data["joined_count"] = json!(delivery::people(c, gid)? + 1);
     }
-    if state == "unavailable" && !t.eligible(c, gid)? {
+    if let Some(why) = t.over(c, gid)? {
+        data["unavailable_reason"] = json!(why);
+        data["notice"] = json!(members::notice(c, gid, &t.me, why, &name)?);
+    } else if state == "unavailable" && !t.eligible(c, gid)? {
         data["unavailable_reason"] = json!(NEEDS_UPDATE);
     }
     Ok(data)
@@ -73,6 +76,7 @@ fn page(c: &Connection, gid: &str, offset: usize) -> Result<Value> {
         if t.owner() && answer == 0 && own::must_update(c, &t.me, &key)? {
             member["needs_update"] = json!(true);
         }
+        members::describe(c, gid, &key, &mut member)?;
         members.push(member);
     }
     let more = members.len() > 500;
@@ -92,7 +96,7 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, of
         data[k] = members[k].clone();
     }
     let mut q = c.prepare(&format!(
-        "SELECT h.mid,h.sender,h.body,h.sent,p.wire,p.targets,p.alias,m.conv,{},h.seq,h.token
+        "SELECT h.mid,h.sender,h.body,h.sent,p.wire,p.targets,p.alias,m.conv,{},h.seq,h.token,coalesce(h.pos,0)
         FROM group_history h JOIN group_posts p USING(gid,sender,mid)
         LEFT JOIN group_members m ON h.gid=m.gid AND h.sender=m.root
         LEFT JOIN friends f ON m.conv=f.conversation_id AND f.identity_pk=m.root
@@ -104,6 +108,7 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, of
         "SELECT count(*),coalesce(sum(state=?3),0),coalesce(sum(state=?4),0) FROM outbox WHERE item_id=?1 AND kind=?2",
     )?;
     let mut messages = vec![];
+    let mut places = vec![];
     while let Some(r) = cursor.next()? {
         let author: Key = r.get(1)?;
         let outgoing = author == t.me;
@@ -150,12 +155,26 @@ pub(in crate::store::groups) fn view(c: &Connection, gid: &str, limit: usize, of
             "sent_at":r.get::<_,f64>(3)?,"outgoing":outgoing,"state":state});
         changes::describe(c, gid, &t.me, &author, &r.get::<_, String>(0)?, &mut message)?;
         messages.push(message);
+        places.push(r.get::<_, f64>(11)?);
     }
     data["changes"] = json!(data["state"] == "active" && changes::offered(c, gid)?);
     data["has_earlier"] = json!(messages.len() > limit);
     data["has_later"] = json!(offset > 0);
     messages.truncate(limit);
+    places.truncate(limit);
     messages.reverse();
+    places.reverse();
+    // Between the messages shown; before the first and after the last only where nothing else is.
+    let (from, to) = (places.first().copied(), places.last().copied());
+    for (at, line) in members::lines(c, gid)? {
+        let early = data["has_earlier"] == true && from.is_none_or(|from| at < from);
+        let late = offset > 0 && to.is_none_or(|to| at > to);
+        if limit > 0 && !early && !late {
+            let place = places.partition_point(|there| *there <= at);
+            places.insert(place, at);
+            messages.insert(place, line);
+        }
+    }
     data["messages"] = Value::Array(messages);
     Ok(data)
 }

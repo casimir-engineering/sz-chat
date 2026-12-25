@@ -80,7 +80,7 @@ fn subscribe(frame: &Value, state: &dyn IntentState) -> Result<Intent> {
     let anchor = if view == View::GroupConversation {
         match params.get("message_id") {
             None | Some(Value::Null) => None,
-            Some(Value::String(id)) if crate::store::groups::history_seq(id).is_some() => Some(id.clone()),
+            Some(Value::String(id)) if crate::store::groups::is_handle(id) => Some(id.clone()),
             _ => return Err(IntentError::field("invalid_field", "params.message_id")),
         }
     } else { None };

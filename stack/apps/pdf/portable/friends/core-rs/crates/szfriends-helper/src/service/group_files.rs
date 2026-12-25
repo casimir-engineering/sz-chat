@@ -9,9 +9,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use szfriends_core::{
     intents::{FileRef, Intent, IntentError},
-    presentation::{ItemFacts, SnapshotBuilder, TransferState as Shown},
+    presentation::{failure, ItemFacts, SnapshotBuilder, TransferState as Shown},
     store::groups::files::{Coming, Held, Media, What, Without, BY_ITSELF},
-    store::{new_identifier, unix_now, StoreError, TransferState},
+    store::{new_identifier, sync_files, unix_now, StoreError, TransferState},
 };
 
 /// An offer nobody here asked for on this device is taken up to this size: another of the person's devices may have.
@@ -45,6 +45,9 @@ impl State {
         let first = self.group_files.seen.is_none();
         for (fid, moving) in self.store.gone_group_files() {
             self.drop_group_file(&fid, moving);
+        }
+        for transfer_id in self.store.group_files_for_nobody() {
+            let _ = self.act(0, Intent::CancelTransfer { transfer_id });
         }
         for one in self.store.coming_group_files() {
             self.group_file_comes(one);
@@ -330,11 +333,12 @@ impl State {
                 group["files_note"] = json!(note);
             }
         }
+        let over = group["state"] == "unavailable";
         for message in group["messages"].as_array_mut().into_iter().flatten() {
             let seq = message["history_id"].as_str().and_then(|id| id.strip_prefix('h')?.parse().ok());
             let Some((seq, held)) = seq.and_then(|seq| Some((seq, self.store.group_file_of(&gid, seq)?))) else { continue };
             let sender = message["sender"].as_str().unwrap_or("").to_owned();
-            let facts = self.group_file_facts(&held, message);
+            let facts = self.group_file_facts(&held, message, over);
             let media = &held.media;
             let mut more = json!({
                 "transfer_id": format!("{PREFIX}{}", media.id),
@@ -358,7 +362,8 @@ impl State {
         }
     }
 
-    fn group_file_facts(&self, held: &Held, message: &Value) -> ItemFacts {
+    /// `over`: the person is not in the group any more, so nobody else sends them its files.
+    fn group_file_facts(&self, held: &Held, message: &Value, over: bool) -> ItemFacts {
         let media = &held.media;
         let outgoing = message["outgoing"] == true;
         let transfer = self.store.group_file_transfer(&media.id);
@@ -381,14 +386,18 @@ impl State {
         };
         let since = |at: f64| unix_now() - at;
         let coming = record.as_ref().map(|r| r.state);
-        let own = self.store.group_file_copy(&media.id).is_some_and(|(_, copy)| {
-            self.devices.engine.is_file_requested(&self.store, &copy)
-        });
+        let copy = self.store.group_file_copy(&media.id).map(|(_, copy)| copy);
+        let own = copy.as_ref().is_some_and(|copy| self.devices.engine.is_file_requested(&self.store, copy));
+        let elsewhere = || {
+            let file = sync_files::sync_file(self.store.connection(), copy.as_ref()?).ok()??;
+            Some(file.holders.iter().any(|device| self.is_own_device(device)))
+        };
         let by_itself = held.wanted == 0.0 && media.size <= BY_ITSELF && media.by_itself();
         let state = match (&held.path, coming) {
             (Some(_), _) if outgoing => Shown::Delivered,
             (Some(_), _) => Shown::Received,
             (None, Some(TransferState::Receiving)) => Shown::Receiving,
+            _ if over && !own && elsewhere() != Some(true) => Shown::Failed,
             (None, Some(TransferState::WaitingForYou)) if held.wanted <= 0.0 && !by_itself => Shown::WaitingForYou,
             _ if own || held.wanted > 0.0 && since(held.wanted) < PATIENCE => Shown::Receiving,
             _ if by_itself && since(held.came) < SOON => Shown::Receiving,
@@ -409,7 +418,7 @@ impl State {
         facts.outgoing = outgoing;
         facts.sent_at = message["sent_at"].as_f64().unwrap_or(0.0);
         facts.transfer_state = Some(state);
-        facts.failure_reason = None;
+        facts.failure_reason = (state == Shown::Failed).then(|| failure::GONE.to_owned());
         facts.mailbox_label = None;
         facts.mailbox_commit_possible = false;
         facts.accepted_automatically = false;

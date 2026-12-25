@@ -279,6 +279,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.translate = translation.single && !handle.isEmpty();
 			options.quiet = translation.notNow.contains(str(obj(item, "translation"), "from"));
 			options.picked = picked.keys.contains(handle);
+			options.inPlace = grouped || linkedChat();
 			options.hears = voiceText.supported && !grouped && !linkedChat();
 			options.hearing = voiceText.stages.value(handle);
 			options.action = [=, this](QString command, QJsonObject offer) {
@@ -290,6 +291,11 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.joined = written && who == writer && handle != fresh.line;
 			writer = who;
 			const auto row = bubble(item, options);
+			if (handle == listenTo && !handle.isEmpty() && !filePath(item).isEmpty()) {
+				listenTo.clear();
+				// One that took long would start when nobody expects it any more.
+				if (listenSince.elapsed() < 15000) QTimer::singleShot(0, this, [path = filePath(item)] { VoicePlayer::get().toggle(path); });
+			}
 			// The line with the day keeps its key wherever it goes, so nothing is found by it.
 			if (str(item, "kind") != u"day") row->setProperty("item", handle);
 			row->setProperty("incoming", str(item, "direction") == u"in");
@@ -397,6 +403,11 @@ void ChatWindow::State::onMessageAction(
 		return jumpToMessage({ { u"message_id"_q, str(offer, "item_id") }, { u"conversation_id"_q, id } });
 	}
 	const auto active = chatToken;
+	if (command == u"load_item") {
+		return send(command, {{ u"conversation_id"_q, id }, { u"item_id"_q, str(item, "item_id") }}, [=, this](bool ok, QJsonObject) {
+			if (!ok && active == chatToken) refreshThread();
+		});
+	}
 	const auto confirmData = obj(offer, "confirm");
 	const auto action = str(offer, "label");
 	const auto title = confirmData.isEmpty() ? action : str(confirmData, "title");
@@ -424,5 +435,13 @@ void ChatWindow::State::onMessageAction(
 	const auto field = command == u"retry_item" ? u"item_id"_q
 		: command == u"cancel_message" ? u"message_id"_q : u"transfer_id"_q;
 	const auto target = str(item, field == u"transfer_id" ? "transfer_id" : "item_id");
-	if (!target.isEmpty()) send(command, {{ field, target }});
+	if (target.isEmpty()) return;
+	// Somebody who clicked a voice message wants to hear it.
+	if (command == u"accept_offer" && str(item, "media") == u"voice") {
+		listenTo = handle;
+		listenSince.start();
+	}
+	send(command, {{ field, target }}, [=, this](bool ok, QJsonObject) {
+		if (!ok && active == chatToken) refreshThread();
+	});
 }
