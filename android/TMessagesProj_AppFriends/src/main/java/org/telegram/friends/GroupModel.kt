@@ -192,7 +192,7 @@ internal fun groupPageOffset(page: JSONObject, offset: Int): Int {
 
 internal fun firstGroupMembers(data: JSONObject): List<JSONObject> {
     val rows = data.entries("members")
-    return if (distributed(data) && !data.optBoolean("is_creator"))
+    return if (distributed(data) && !data.optBoolean("is_creator") && !groupMentions(data))
         rows.filter { it.optBoolean("creator") || it.optBoolean("self") }
     else rows
 }

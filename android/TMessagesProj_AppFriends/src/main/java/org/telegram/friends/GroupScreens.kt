@@ -28,7 +28,9 @@ internal fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, 
     val showPerson = LocalShowPerson.current
     val inbox by FriendsHost.list.collectAsState()
     val contacts = remember(inbox) { inbox?.entries("rows")?.associateBy { it.string("conversation_id") }.orEmpty() }
-    val guest = distributed(data) && !data.optBoolean("is_creator")
+    // Where people can be mentioned, everybody sees those who are in the group, or at least those the library knows of.
+    val named = distributed(data) && !data.optBoolean("is_creator") && groupMentions(data)
+    val guest = distributed(data) && !data.optBoolean("is_creator") && !named
     val first = remember(data) { firstGroupMembers(data) }
     var changes by remember(feed) { mutableIntStateOf(0) }
     var removing by remember(feed) { mutableStateOf<JSONObject?>(null) }
@@ -85,6 +87,8 @@ internal fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, 
                 ListSearch(filter, if (more) maxOf(data.optInt("member_count"), first.size + extra.size) else first.size + extra.size,
                     Modifier.padding(vertical = 6.dp), "Search members") { filter = it }
                 if (rows.isEmpty() && filter.isNotBlank() && (!more || failed)) NothingFound()
+                if (named && filter.isBlank() && !more && rows.size < data.optInt("member_count")) Text("Some people aren’t listed here yet.",
+                    Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .78f), fontSize = 14.sp)
             } }
             itemsIndexed(rows) { index, member ->
                 val row = contacts[member.string("conversation_id")]
