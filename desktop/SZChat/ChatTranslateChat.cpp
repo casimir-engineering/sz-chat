@@ -103,6 +103,10 @@ void ChatWindow::State::offerTranslation(QMenu *menu) {
 	const auto engine = str(obj(conversation, "translate"), "engine");
 	menu->addAction(tr("All messages"), this, [this] { turnTranslation(true); })->setObjectName(u"translateAllMessages"_q);
 	menu->addAction(tr("From the next message on"), this, [this] { turnTranslation(true, true); })->setObjectName(u"translateNext"_q);
+	const auto app = linkedChat() ? linkedApp(id.section(u':', 1, 1)) : QJsonObject();
+	if (!app.isEmpty() && translation.state.contains(u"apps"_q) && !translatesApp(str(app, "app_id"))) {
+		menu->addAction(tr("All %1 chats").arg(str(app, "name")), this, [=, this] { translateApp(app, true); })->setObjectName(u"translateAppChats"_q);
+	}
 	const auto who = engine == u"openrouter" ? tr("Messages others write here will go to OpenRouter and the company behind the model.")
 		: engine == u"relay" ? tr("Messages others write here will be sent to our server, which translates them and doesn’t keep them.") : QString();
 	if (who.isEmpty()) return;
@@ -124,6 +128,53 @@ void ChatWindow::State::turnTranslation(bool on, bool next) {
 	});
 }
 
+// The Mac does it itself where it can. Elsewhere it is our server, or what the person chooses.
+void ChatWindow::State::firstTranslation(std::function<void()> then) {
+	const auto engines = translation.state[u"engines"].toArray();
+	auto choice = QJsonObject{ { u"engine"_q, u"device"_q }, { u"to"_q, readingLanguage() }, { u"on"_q, true }, { u"all"_q, false } };
+	if (!engines.contains(u"device"_q)) {
+		if (!engines.contains(u"relay"_q)) return translationSettings();
+		const auto chat = id;
+		if (!confirm(tr("Send messages to our server?"), serverNote(), tr("Translate")) || !online || id != chat) return;
+		choice.insert(u"engine"_q, u"relay"_q);
+		choice.insert(u"agreed"_q, true);
+	}
+	send(u"translate_set"_q, choice, [=, this](bool ok, QJsonObject now) {
+		if (!ok) return;
+		translation.state = now;
+		then();
+	});
+}
+
+bool ChatWindow::State::translatesApp(const QString &app) const {
+	return !app.isEmpty() && flag(translation.state, "on") && translation.state[u"apps"].toArray().contains(app);
+}
+
+// All chats of a linked app, later ones too. Others wrote those words, so who gets them is asked every time.
+void ChatWindow::State::translateApp(const QJsonObject &app, bool on) {
+	const auto name = str(app, "name");
+	const auto engine = str(translation.state, "engine");
+	if (on && (engine.isEmpty() || str(translation.state, "to").isEmpty())) {
+		return firstTranslation([=, this] { translateApp(app, true); });
+	}
+	if (on && !flag(translation.state, "on")) return translationSettings();
+	auto fields = QJsonObject{ { u"app"_q, str(app, "app_id") }, { u"on"_q, on } };
+	if (on && engine != u"device") {
+		if (!confirm(tr("Translate all %1 chats?").arg(name), engine == u"openrouter"
+			? tr("Messages others write in all your %1 chats, also in new ones, will go to OpenRouter and the company behind the model.").arg(name)
+			: tr("Messages others write in all your %1 chats, also in new ones, will be sent to our server, which translates them and doesn’t keep them.").arg(name),
+			tr("Translate")) || !online) return;
+		fields.insert(u"agreed"_q, true);
+	}
+	send(u"translate_app"_q, fields, [=, this](bool ok, QJsonObject) {
+		if (!ok) return;
+		translation.seen.clear();
+		loadTranslation();
+		watchVisible();
+		if (on) notify(tr("What others write in %1 now appears in %2. You can leave out single chats.").arg(name, fullLanguage(readingLanguage())));
+	});
+}
+
 void ChatWindow::State::translateMessages(const QStringList &keys) {
 	if (keys.isEmpty() || !translation.single) return;
 	if (translation.state.isEmpty()) {
@@ -134,21 +185,7 @@ void ChatWindow::State::translateMessages(const QStringList &keys) {
 	}
 	const auto chat = id;
 	if (str(translation.state, "engine").isEmpty() || str(translation.state, "to").isEmpty()) {
-		// For the first time. The Mac does it itself where it can. Elsewhere it is our server, or what the person chooses.
-		const auto engines = translation.state[u"engines"].toArray();
-		auto choice = QJsonObject{ { u"engine"_q, u"device"_q }, { u"to"_q, readingLanguage() }, { u"on"_q, true }, { u"all"_q, false } };
-		if (!engines.contains(u"device"_q)) {
-			if (!engines.contains(u"relay"_q)) return translationSettings();
-			if (!confirm(tr("Send messages to our server?"), serverNote(), tr("Translate")) || !online || id != chat) return;
-			choice.insert(u"engine"_q, u"relay"_q);
-			choice.insert(u"agreed"_q, true);
-		}
-		return send(u"translate_set"_q, choice,
-			[=, this](bool ok, QJsonObject now) {
-				if (!ok) return;
-				translation.state = now;
-				if (id == chat) translateMessages(keys);
-			});
+		return firstTranslation([=, this] { if (id == chat) translateMessages(keys); });
 	}
 	auto ids = QJsonArray();
 	for (const auto &key : keys.mid(0, kAtOnce)) {

@@ -281,6 +281,13 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 		const auto menu = new QMenu(appTabs);
 		menu->setObjectName(u"appMenu"_q);
 		menu->setAttribute(Qt::WA_DeleteOnClose);
+		if (translation.state.contains(u"apps"_q)) {
+			const auto all = menu->addAction(tr("Translate all chats"), this, [=, this](bool on) { translateApp(app, on); });
+			all->setObjectName(u"translateAppAction"_q);
+			all->setCheckable(true);
+			all->setChecked(translatesApp(str(app, "app_id")));
+			menu->addSeparator();
+		}
 		menu->addAction(tr("Unlink %1…").arg(str(app, "name")), this, [=, this] { linkApp(app); })
 			->setObjectName(u"unlinkAction"_q);
 		menu->popup(appTabs->mapToGlobal(pos));
@@ -512,6 +519,8 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	callbacks.clear();
 	translation.quiet.clear();
 	translation.state = {};
+	translation.arriving.clear();
+	translation.work = -1;
 	forgetContacts();
 	voiceText.stages.clear();
 	voiceText.fetching.clear();
@@ -696,11 +705,16 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		if (plugin.enabled && obj(data, "removed").isEmpty() && !plugin.refresh.isActive()
 			&& (revision < 0 || revision != plugin.revision)) plugin.refresh.start(100);
 		plugin.revision = revision;
+		// Messages that have come wait to be translated, also while no chat is open.
+		if (const auto work = data.value(u"translate_work"_q).toInt(-1); work > std::exchange(translation.work, work)) {
+			askQuietly(u"translate_next"_q, {}, [this](bool ok, QJsonObject answer) { if (ok) translateNext(answer); });
+		}
 		// Pictures and counts of a linked app arrive in many small steps. Draw only what changed.
 		auto drawn = data;
 		drawn.remove(u"plugins_revision"_q);
 		drawn.remove(u"feedback_revision"_q);
 		drawn.remove(u"link_state"_q);
+		drawn.remove(u"translate_work"_q);
 		drawn.insert(u"linked"_q, plugin.rows);
 		if (pages->currentWidget() == book.page && !book.again.isActive()) loadContacts();
 		updateTabs();

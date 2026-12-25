@@ -39,6 +39,7 @@ public:
 protected:
 	bool eventFilter(QObject *object, QEvent *event) override {
 		const auto type = event->type();
+		if (_active && type == QEvent::MouseButtonPress) return true; // Another button, while the first one holds the row.
 		if (type == QEvent::MouseButtonPress) {
 			const auto mouse = static_cast<QMouseEvent*>(event);
 			_pressed = mouse->button() == Qt::LeftButton && !(mouse->modifiers() & Qt::ControlModifier);
@@ -49,6 +50,7 @@ protected:
 			if (_active) follow();
 			return _active;
 		} else if (type == QEvent::MouseButtonRelease && _pressed) {
+			if (static_cast<QMouseEvent*>(event)->button() != Qt::LeftButton) return _active;
 			_pressed = false;
 			if (!_active) return false;
 			stop(true);
