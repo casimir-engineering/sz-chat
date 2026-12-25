@@ -24,7 +24,8 @@ enum ChannelChat {
     static func takes(_ part: ForwardBatch.Part) -> Bool {
         switch part {
         case .text(let text): text.unicodeScalars.count <= longest
-        case .file(let file): PrivateMedia.photos.contains(file.pathExtension.lowercased())
+        case .file(let file, let caption):
+            caption.unicodeScalars.count <= longest && PrivateMedia.photos.contains(file.pathExtension.lowercased())
         }
     }
 

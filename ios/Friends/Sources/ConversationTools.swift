@@ -11,6 +11,8 @@ struct Draft: Codable, Equatable {
     var quoteID: String?
     /// Set when feedback is quoted in a channel: who sent it, if they said so.
     var feedback: FeedbackSender?
+    /// The people chosen from the list of members.
+    var mentions: [Mentioned]?
 
     static func excerpt(_ text: String) -> String {
         String(text.replacingOccurrences(of: "\r\n", with: "\n")

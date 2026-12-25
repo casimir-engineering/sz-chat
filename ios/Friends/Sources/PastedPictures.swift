@@ -66,15 +66,18 @@ struct FieldPicture: View {
 struct PicturePaste: UIViewRepresentable {
     /// Nil for a picture that can't be opened. Without it the field takes text only.
     let use: ((PendingMedia?) -> Void)?
+    var cursor: FieldCursor?
 
     func makeUIView(context: Context) -> Finder { Finder() }
     func updateUIView(_ view: Finder, context: Context) {
         view.use = use
+        view.cursor = cursor
         view.set()
     }
 
     final class Finder: UIView, UITextPasteDelegate {
         var use: ((PendingMedia?) -> Void)?
+        var cursor: FieldCursor?
         private weak var field: UITextView?
 
         override init(frame: CGRect) {
@@ -88,6 +91,7 @@ struct PicturePaste: UIViewRepresentable {
             guard let text = note.object as? UITextView, let window, text.window == window,
                   convert(bounds,to:window).intersects(text.convert(text.bounds,to:window)) else { return }
             field = text
+            cursor?.field = text
             set()
         }
 
