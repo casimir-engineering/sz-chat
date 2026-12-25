@@ -193,6 +193,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 			border-color: $accent; background: $accent; image: url(:/szchat/checked.png);
 		}
 		QListWidget::item { padding: $gap; }
+		QListWidget#mentions::item { padding: $gap $inset; }
 		QListWidget::item:selected { background: $wash; color: $text; }
 		QSplitter::handle { background: $edge; }
 	)"_q;
@@ -633,6 +634,14 @@ void PictureButton::focusInEvent(QFocusEvent *event) {
 void PictureButton::focusOutEvent(QFocusEvent *event) {
 	QAbstractButton::focusOutEvent(event);
 	_over->update();
+}
+
+QIcon iconOf(Avatar &view, qreal ratio) {
+	auto picture = QPixmap(view.size() * ratio);
+	picture.setDevicePixelRatio(ratio);
+	picture.fill(Qt::transparent);
+	view.render(&picture, {}, {}, QWidget::DrawChildren);
+	return QIcon(picture);
 }
 
 }

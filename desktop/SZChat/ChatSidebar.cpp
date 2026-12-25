@@ -119,7 +119,9 @@ void ChatWindow::State::renderChats() {
 	if (app.isEmpty()) {
 		const auto open = currentFolder.isEmpty() ? folderState[u"folders"_q].toArray() : QJsonArray{ folder(currentFolder) };
 		for (const auto value : open) {
-			for (const auto member : value[u"chat_ids"].toArray()) folderMembers.insert(member.toString());
+			// A search in an open folder finds the chats further down as well.
+			const auto below = !query.isEmpty() && value.toObject().contains(u"all_chat_ids"_q);
+			for (const auto member : value[below ? u"all_chat_ids" : u"chat_ids"].toArray()) folderMembers.insert(member.toString());
 		}
 		renderFolders(query, [&](QWidget *tile, qint64 moment, int pin, bool unread) {
 			folderLines.append(line(tile, moment, pin, unread, tile->objectName()));
@@ -130,7 +132,11 @@ void ChatWindow::State::renderChats() {
 	archive.icon = u"archive"_q;
 	auto archived = QStringList();
 	archive.folder = archive.quiet = true;
-	if (!query.isEmpty()) {
+	const auto found = !query.isEmpty() && !folderLines.isEmpty();
+	const auto subfolders = !currentFolder.isEmpty() && !folderLines.isEmpty();
+	if (!query.isEmpty() || subfolders) {
+		// The folders in an open one stand in the person’s order, the pinned ones first.
+		if (subfolders) std::ranges::stable_sort(folderLines, {}, &Line::pin);
 		for (const auto &line : std::exchange(folderLines, {})) rows->addWidget(line.tile);
 	}
 	if (currentFolder.isEmpty()) {
@@ -265,7 +271,7 @@ void ChatWindow::State::renderChats() {
 			send(u"load_earlier"_q, {{ u"subscription"_q, listToken }});
 		}));
 	}
-	if (count || inbox.isEmpty()) return;
+	if (count || found || subfolders || inbox.isEmpty()) return;
 	if (!query.isEmpty()) {
 		rows->addWidget(heading(tr("No matching chats")));
 	} else if (inArchive()) {

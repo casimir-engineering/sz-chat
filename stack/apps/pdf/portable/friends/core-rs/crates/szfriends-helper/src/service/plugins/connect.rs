@@ -75,6 +75,7 @@ pub(crate) struct Connects {
     /// When a view changes by itself: a request that nobody answered in time.
     pub(super) due: std::cell::RefCell<Option<i64>>,
     pub(super) links: super::link::Links,
+    pub(super) notes: super::notes::Notes,
 }
 
 impl Connects {

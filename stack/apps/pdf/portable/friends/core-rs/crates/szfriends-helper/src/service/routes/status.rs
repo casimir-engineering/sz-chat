@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [62, 59];
+const SZCHAT_RELEASE: [u32; 2] = [65, 61];
 
 impl super::RoutesArea {
     /// Whether the app at the other end of session `id` shows `what` (`status::shows`).
@@ -233,6 +233,9 @@ impl State {
         }
         if self.shows_presence() {
             status.shows |= szfriends_core::wire::status::shows::PRESENCE;
+        }
+        if self.clients.values().any(|c| c.audience.has(crate::service::plugins::link::CAPABILITY)) {
+            status.shows |= szfriends_core::wire::status::shows::NOTES;
         }
         // Our path to them over the Internet leaves around our VPN: their view must not put it through it.
         if self.path_through_our_vpn(id) == Some(false) {

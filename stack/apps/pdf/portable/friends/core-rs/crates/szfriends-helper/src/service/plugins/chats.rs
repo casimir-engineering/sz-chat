@@ -923,6 +923,87 @@ struct Outgoing {
     quote: Option<Value>,
     media: Option<Value>,
     again: Option<String>,
+    /// Whom the person chose after "@": `[{id, name}]`.
+    chosen: Value,
+}
+
+/// A letter or digit of a script that puts spaces between words.
+fn spaced(c: char) -> bool {
+    c.is_alphanumeric() && c < '\u{530}'
+}
+
+/// Who `text` mentions, of `members` (ID, name): after each "@" the longest name that stands there, which
+/// means whom the person chose by it, in the order of the text, else its only bearer; of two nobody.
+/// Quoted lines and e-mail addresses mention nobody.
+fn mentions_in(text: &str, members: &[(String, String)], chosen: &Value) -> Vec<Value> {
+    let chosen: Vec<(&str, &str)> = chosen
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str()?)))
+        .filter(|(id, _)| members.iter().any(|(member, _)| member == id))
+        .collect();
+    let mut names: Vec<&str> = members.iter().map(|(_, name)| name.as_str()).chain(chosen.iter().map(|c| c.1)).collect();
+    names.retain(|name| !name.trim().is_empty());
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let mut met: Vec<&str> = vec![];
+    let mut found: Vec<(&str, &str)> = vec![];
+    for line in text.lines().filter(|line| !line.starts_with('>')) {
+        let mut from = 0;
+        while let Some(at) = line[from..].find('@').map(|at| from + at) {
+            from = at + 1;
+            if line[..at].chars().next_back().is_some_and(spaced) {
+                continue;
+            }
+            let rest = &line[from..];
+            let fits = |name: &&&str| {
+                rest.strip_prefix(**name).is_some_and(|after| {
+                    !(name.chars().next_back().is_some_and(spaced) && after.chars().next().is_some_and(spaced))
+                })
+            };
+            let Some(name) = names.iter().find(fits).copied() else { continue };
+            from += name.len();
+            let before = met.iter().filter(|m| **m == name).count();
+            met.push(name);
+            let picks: Vec<&str> = chosen.iter().filter(|c| c.1 == name).map(|c| c.0).collect();
+            match picks.get(before).or(picks.last()) {
+                Some(id) => found.push((id, name)),
+                None => {
+                    let mut named = members.iter().filter(|m| m.1 == name);
+                    if let (Some(member), None) = (named.next(), named.next()) {
+                        found.push((&member.0, name));
+                    }
+                }
+            }
+        }
+    }
+    let mut all: Vec<Value> = vec![];
+    for (id, name) in found {
+        if all.len() < 50 && !all.iter().any(|m| m["id"] == id) {
+            all.push(json!({"id":id,"name":name}));
+        }
+    }
+    all
+}
+
+/// The same for a chat; nobody where the app can't mention, since it would refuse the message.
+fn mentions(c: &Connection, app: &str, thread: &str, text: &str, chosen: &Value) -> Result<Vec<Value>> {
+    if !text.contains('@') {
+        return Ok(vec![]);
+    }
+    let extra: Option<String> = c
+        .query_row("SELECT extra FROM szp_threads WHERE app=?1 AND thread=?2 AND outgoing=0", [app, thread], |r| r.get(0))
+        .optional()
+        .map_err(internal)?;
+    let extra: Value = serde_json::from_str(&extra.unwrap_or_default()).unwrap_or_default();
+    if !extra["features"].as_array().is_some_and(|all| all.iter().any(|f| f == "mention")) {
+        return Ok(vec![]);
+    }
+    let members: Vec<(String, String)> = c
+        .prepare("SELECT member,name FROM szp_members WHERE app=?1 AND thread=?2 AND gone=0 AND me=0")
+        .and_then(|mut q| q.query_map([app, thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .map_err(internal)?;
+    Ok(mentions_in(text, &members, chosen))
 }
 
 fn send(state: &mut State, app: &App, thread: &str, head: &Head, reply: &str, out: Outgoing) -> Result<String> {
@@ -931,18 +1012,7 @@ fn send(state: &mut State, app: &App, thread: &str, head: &Head, reply: &str, ou
     field(&json!({"text":text}), "text", 3000).map_err(|_| IntentError::field("invalid_field", "text"))?;
     let mut meta = json!({"kind":"reply","source":app.facts.source,"thread_id":thread,"event_id":head.event,
         "reply_id":reply,"timestamp_ms":now()});
-    let mentions: Vec<Value> = c
-        .prepare(
-            "SELECT member,name FROM szp_members WHERE app=?1 AND thread=?2 AND gone=0 AND me=0
-            AND instr(?3,'@'||name)>0 ORDER BY length(name) DESC LIMIT 50",
-        )
-        .and_then(|mut q| {
-            q.query_map([&app.facts.id, thread, &text], |r| {
-                Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?}))
-            })?
-            .collect()
-        })
-        .map_err(internal)?;
+    let mentions = mentions(c, &app.facts.id, thread, &text, &out.chosen)?;
     if !mentions.is_empty() {
         meta["mentions"] = json!(mentions);
     }
@@ -1272,7 +1342,8 @@ fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, it
                 send_file(state, app, thread, &chat, &head, &path, name.as_deref(), &reply, again)?;
             } else {
                 let quote = Some(row.extra["quote"].clone()).filter(Value::is_object);
-                send(state, app, thread, &head, &reply, Outgoing { text: row.body.clone(), quote, again, media: None })?;
+                send(state, app, thread, &head, &reply, Outgoing {
+                    text: row.body.clone(), quote, again, media: None, chosen: row.extra["mentions"].clone() })?;
             }
         }
     }
@@ -1399,10 +1470,11 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
                         let mut out = with_quote(state, &app, &thread, &chat, text.to_owned(), quote);
                         let mut parts = in_parts(&std::mem::take(&mut out.text)).into_iter();
                         out.text = parts.next().unwrap_or_default();
+                        out.chosen = req["mentions"].clone();
                         let first = send(state, &app, &thread, &head, &reply, out)?;
                         for (index, text) in parts.enumerate() {
                             let reply = reply_of(press, 1000 + index);
-                            send(state, &app, &thread, &head, &reply, Outgoing { text, ..Outgoing::default() })?;
+                            send(state, &app, &thread, &head, &reply, Outgoing { text, chosen: req["mentions"].clone(), ..Outgoing::default() })?;
                         }
                         first
                     }

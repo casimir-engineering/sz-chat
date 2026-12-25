@@ -580,6 +580,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	channel.watched = false;
 	plugin.extended = plugin.enabled && capabilities.contains(u"chat.plugins2"_q);
 	supportsFolders = capabilities.contains(u"chat.folders"_q);
+	nestedFolders = capabilities.contains(u"chat.folders.nested"_q);
 	groupSearch = capabilities.contains(u"groups.search"_q);
 	ownerGroups = capabilities.contains(u"groups.owner"_q);
 	changesGroups = capabilities.contains(u"groups.change"_q);

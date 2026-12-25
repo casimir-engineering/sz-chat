@@ -9,6 +9,12 @@
 
 using namespace ChatUi;
 
+namespace {
+
+constexpr auto kGetting = 30000; // Longer than that nobody believes that it still starts.
+
+}
+
 // Still on its way, or it didn’t get there.
 static bool unsent(const QJsonObject &item) {
 	const auto offers = item[u"actions"].toArray();
@@ -256,8 +262,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			|| str(conversation, "state") == u"unavailable"))
 		|| (!grouped && obj(conversation, "request").isEmpty())) {
 		for (const auto value : data) {
-			const auto item = grouped ? groupItem(value.toObject()) : value.toObject();
-			const auto handle = itemKey(item);
+			const auto handle = itemKey(value.toObject());
+			const auto item = asGetting(grouped ? groupItem(value.toObject()) : value.toObject(), handle);
 			auto options = Bubble();
 			options.limit = limit;
 			options.reply = composerBar->isVisible() && can("quote") && !(channelChat() && unsent(item));
@@ -441,7 +447,40 @@ void ChatWindow::State::onMessageAction(
 		listenTo = handle;
 		listenSince.start();
 	}
+	const auto fetches = command == u"accept_offer" || command == u"fetch_from_device";
+	if (command == u"cancel_transfer") getting.remove(handle);
+	if (fetches) {
+		getting[handle].start();
+		refreshThread();
+		QTimer::singleShot(kGetting + 100, this, [=, this] {
+			if (active == chatToken && getting.contains(handle)) refreshThread();
+		});
+	}
 	send(command, {{ field, target }}, [=, this](bool ok, QJsonObject) {
-		if (!ok && active == chatToken) refreshThread();
+		if (ok) return;
+		getting.remove(handle);
+		if (active == chatToken) refreshThread();
 	});
+}
+
+QJsonObject ChatWindow::State::asGetting(QJsonObject item, const QString &key) {
+	const auto since = getting.constFind(key);
+	if (since == getting.cend()) return item;
+	auto rest = QJsonArray();
+	auto offered = false;
+	for (const auto value : item[u"actions"].toArray()) {
+		const auto command = value[u"action"].toString();
+		if (command == u"accept_offer" || command == u"fetch_from_device") offered = true;
+		else if (command != u"decline_offer") rest.append(value);
+	}
+	if (since->hasExpired(kGetting) || !filePath(item).isEmpty()) {
+		getting.remove(key);
+		if (offered) notify(tr("The download didn’t start. Try again."));
+		return item;
+	}
+	if (!offered) return item; // On its way. Should it stop right away, it still counts as asked for.
+	item.insert(u"actions"_q, rest);
+	item.insert(u"state"_q, u"receiving"_q);
+	item.insert(u"status_label"_q, tr("Starting…"));
+	return item;
 }

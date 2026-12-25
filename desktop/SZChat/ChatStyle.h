@@ -51,6 +51,10 @@ void reveal(QWidget *view);
 void tappable(QWidget *view, std::function<bool()> can, std::function<void()> open);
 void clear(QLayout *layout);
 
+class Avatar;
+// The same picture for a list.
+QIcon iconOf(Avatar &view, qreal ratio);
+
 class Avatar final : public QWidget, public ChatHide::Personal {
 public:
 	Avatar(const QJsonObject &data, const QString &name, int size);

@@ -173,10 +173,11 @@ const BOOST: &[FieldRule] = &[
     rule(tag::PORT, 2, 2, 0),
 ];
 
-/// PING's optional fields: STATUS (ADR 0027 § 1), at most 512 bytes, and PRESENCE, with room for a later version.
+/// PING's optional fields: STATUS (ADR 0027 § 1), at most 512 bytes, PRESENCE, with room for a later version, and NOTE.
 const PING: &[FieldRule] = &[
     rule(tag::STATUS, 0, crate::status::STATUS_MAX, 0),
     rule(tag::PRESENCE, 1, 64, 0),
+    rule(tag::NOTE, 1, 1024, 0),
 ];
 
 /// Fields of which a type needs at least one, beyond each field's own rule: WANT names blocks, pieces or both.

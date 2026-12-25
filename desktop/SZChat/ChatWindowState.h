@@ -194,6 +194,10 @@ private:
 	void setupPlugins();
 	void refreshApps();
 	void linkApp(QJsonObject app);
+	[[nodiscard]] QString parentOf(const QString &folder) const;
+	[[nodiscard]] bool inside(QString folder, const QString &outer) const; // Also true for the folder itself.
+	[[nodiscard]] QString folderPath(const QString &folder) const;
+	void moveFolder(const QString &key);
 	void chooseFolder(const QString &folder = {}); // A folder’s id, app:<id> or nothing for the main list.
 	void updateTabs();
 	void renderFolders(const QString &query, const std::function<void(QWidget*, qint64, int, bool)> &place);
@@ -257,7 +261,7 @@ private:
 	void removeMember(const QString &group, const QJsonObject &member);
 	void loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done);
-	[[nodiscard]] QStringList mentionNames() const;
+	[[nodiscard]] QJsonArray mentionPeople() const;
 	void suggestMembers();
 	void takeSuggestion();
 	struct {
@@ -504,7 +508,11 @@ private:
 	} linking;
 	void loadFolders(std::function<void()> then = {});
 	// With a folder: its own settings, without the others.
-	void manageFolders(const QString &chat = {}, const QString &only = {});
+	// `outer` is the folder a new one goes into.
+	void manageFolders(const QString &chat = {}, const QString &only = {}, QString outer = {});
+	void foldersFailed(const QJsonObject &error, const QString &otherwise);
+	[[nodiscard]] QString deletedNote(const QString &key) const;
+	void listFolders(QListWidget *list, const std::function<bool(const QString&)> &fits);
 	ChatUi::Avatar *folderPicture(const QString &folder, int size) const;
 	void assistant();
 	void buildAssistantPage();
@@ -556,6 +564,9 @@ private:
 	void attachFiles();
 	QString noFiles() const;
 	void sendDraft();
+	// What was just asked for, until the library shows it on its way. A click must be seen at once.
+	QHash<QString, QElapsedTimer> getting;
+	QJsonObject asGetting(QJsonObject item, const QString &key);
 	void onMessageAction(
 		const QJsonObject &item,
 		const QString &command,
@@ -757,6 +768,7 @@ private:
 	bool ownerGroups = false;
 	bool changesGroups = false;
 	bool supportsFolders = false;
+	bool nestedFolders = false;
 	bool foldersKnown = false;
 	bool filling = false;
 

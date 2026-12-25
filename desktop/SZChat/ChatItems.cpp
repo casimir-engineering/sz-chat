@@ -190,11 +190,12 @@ void Composer::insertFromMimeData(const QMimeData *data) {
 
 class FolderRow final : public QAbstractButton, public ChatHide::Personal {
 public:
-	FolderRow(const QString &key, QString name, Colors c)
+	FolderRow(const QString &key, QString name, const QString &outer, Colors c)
 	: _name(std::move(name)), _c(std::move(c)) {
 		setObjectName(key);
 		setCursor(Qt::PointingHandCursor);
-		setAccessibleName(QObject::tr("%1, back to the main list").arg(_name));
+		setAccessibleName(outer.isEmpty() ? QObject::tr("%1, back to the main list").arg(_name)
+			: QObject::tr("%1, back to %2").arg(_name, outer));
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		setFixedHeight(st::button + st::gap);
 		setFocusPolicy(Qt::StrongFocus);
@@ -365,8 +366,8 @@ private:
 
 };
 
-QAbstractButton *folderRow(const QString &key, const QString &name, const Colors &c) {
-	return new FolderRow(key, name, c);
+QAbstractButton *folderRow(const QString &key, const QString &name, const QString &outer, const Colors &c) {
+	return new FolderRow(key, name, outer, c);
 }
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c) {

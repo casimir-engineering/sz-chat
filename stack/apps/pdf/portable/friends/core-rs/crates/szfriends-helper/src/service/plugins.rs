@@ -11,6 +11,7 @@ pub(super) mod media;
 pub(super) mod link;
 mod more;
 pub(super) mod needs;
+mod notes;
 mod person;
 pub(super) mod shelf;
 pub(super) mod storage;
@@ -998,6 +999,9 @@ pub(super) fn handle(state: &mut State, kind: &str, req: &Value, strings: &Strin
     }
     if kind == "plugin_send" {
         return send_all(state, req);
+    }
+    if kind == "plugin_note" {
+        return notes::say(state, req);
     }
     if kind.starts_with("plugin_media_") {
         return media::source_call(state, kind, req);
