@@ -7,8 +7,10 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QJsonArray>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QTextBoundaryFinder>
 #include <QtCore/QUrl>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
@@ -16,6 +18,7 @@
 #include <QtGui/QMovie>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QShortcut>
 #include <QtGui/QTextLayout>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMenu>
@@ -248,7 +251,40 @@ public:
 		setWordWrap(true);
 		setMinimumWidth(st::gap);
 		setText(body);
-		setMouseTracking(!_links.isEmpty());
+		setMouseTracking(true);
+	}
+
+	// The one with a part chosen to be copied. Only one at a time has it.
+	static inline QPointer<MessageText> Chosen;
+
+	QString chosen() const {
+		return _arriving ? QString() : text().mid(std::min(_from, _to), std::abs(_to - _from));
+	}
+
+	PickedText picked() const {
+		auto row = parentWidget();
+		while (row && !row->property("item").isValid()) row = row->parentWidget();
+		return { row ? row->property("item").toString() : QString(), text(), _from, _to, _dragging };
+	}
+
+	void choose(int from, int to, bool dragging = false) {
+		_from = std::clamp(from, 0, int(text().size()));
+		_to = std::clamp(to, 0, int(text().size()));
+		_dragging = dragging;
+		if (_from != _to && Chosen != this) {
+			if (Chosen) Chosen->choose(0, 0);
+			Chosen = this;
+			qApp->installEventFilter(this);
+			// Where no field has the keyboard. The message field asks by itself.
+			_keys = new QShortcut(QKeySequence::Copy, this);
+			_keys->setContext(Qt::WindowShortcut);
+			connect(_keys, &QShortcut::activated, this, [] { copyPicked(); });
+		} else if (_from == _to && Chosen == this) {
+			Chosen = nullptr;
+			qApp->removeEventFilter(this);
+			delete _keys;
+		}
+		update();
 	}
 
 	QRegion personal() const override {
@@ -314,6 +350,16 @@ public:
 	}
 
 protected:
+	// A click elsewhere ends it, but not one in the menu that copies.
+	bool eventFilter(QObject *object, QEvent *event) override {
+		if (event->type() == QEvent::MouseButtonPress && object->isWidgetType()) {
+			const auto widget = static_cast<QWidget*>(object);
+			const auto left = static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton;
+			if (left && widget != this && !isAncestorOf(widget) && !qobject_cast<QMenu*>(widget)) choose(0, 0);
+		}
+		return QLabel::eventFilter(object, event);
+	}
+
 	void resizeEvent(QResizeEvent *event) override {
 		QLabel::resizeEvent(event);
 		if (_time) _time->move(width() - _time->width(), height() - _time->height());
@@ -353,27 +399,84 @@ protected:
 			drawAgain(this);
 			return;
 		}
-		area.draw(&painter, {});
+		auto marked = QList<QTextLayout::FormatRange>();
+		if (_from != _to) {
+			auto format = QTextCharFormat();
+			auto wash = QColor(ink.lightness() > 140 ? 0x8CC8FF : 0x3390EC);
+			wash.setAlpha(100);
+			format.setBackground(wash);
+			marked.append({ std::min(_from, _to), std::abs(_to - _from), format });
+		}
+		area.draw(&painter, {}, marked);
 	}
 
 	void mouseMoveEvent(QMouseEvent *event) override {
-		if (linkAt(event->pos()).isEmpty()) unsetCursor();
-		else setCursor(Qt::PointingHandCursor);
+		if (_arriving) return event->ignore();
+		if (!(event->buttons() & Qt::LeftButton)) _dragging = false;
+		if (_dragging) {
+			const auto at = placeAt(event->pos());
+			// A hand that shakes a little still clicks.
+			const auto far = (event->pos() - _downAt).manhattanLength() >= QApplication::startDragDistance();
+			if (_from != _to || (far && at != _from)) {
+				_pressed.clear();
+				choose(_from, at, true);
+			}
+			return;
+		}
+		setCursor(linkAt(event->pos()).isEmpty() ? Qt::IBeamCursor : Qt::PointingHandCursor);
 		event->ignore();
 	}
 
 	void mousePressEvent(QMouseEvent *event) override {
-		_pressed = event->button() == Qt::LeftButton ? linkAt(event->pos()) : QUrl();
-		event->setAccepted(!_pressed.isEmpty());
+		if (_arriving || event->button() != Qt::LeftButton) return event->ignore();
+		if (_sinceWord.isValid() && _sinceWord.elapsed() < QApplication::doubleClickInterval()
+			&& (event->pos() - _wordAt).manhattanLength() < QApplication::startDragDistance()) {
+			// The third click in a row takes the whole message.
+			_sinceWord.invalidate();
+			return choose(0, int(text().size()));
+		}
+		_pressed = linkAt(event->pos());
+		_downAt = event->pos();
+		const auto at = placeAt(event->pos());
+		choose(event->modifiers() & Qt::ShiftModifier && Chosen == this ? _from : at, at, true);
+	}
+
+	void mouseDoubleClickEvent(QMouseEvent *event) override {
+		if (_arriving || event->button() != Qt::LeftButton) return event->ignore();
+		const auto words = text();
+		const auto at = placeAt(event->pos(), QTextLine::CursorOnCharacter);
+		auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Word, words);
+		finder.setPosition(at);
+		const auto from = finder.isAtBoundary() && at < words.size() ? at : int(finder.toPreviousBoundary());
+		finder.setPosition(from);
+		const auto to = int(finder.toNextBoundary());
+		if (from >= 0 && to > from) choose(from, to);
+		_pressed.clear();
+		_sinceWord.start();
+		_wordAt = event->pos();
 	}
 
 	void mouseReleaseEvent(QMouseEvent *event) override {
+		if (event->button() != Qt::LeftButton) return event->ignore();
+		_dragging = false;
 		const auto pressed = std::exchange(_pressed, {});
 		if (!pressed.isEmpty() && linkAt(event->pos()) == pressed) QDesktopServices::openUrl(pressed);
-		else event->ignore();
 	}
 
 private:
+	// Between which letters the pointer is. Above the words is their start, below them their end.
+	int placeAt(QPoint point, QTextLine::CursorPosition how = QTextLine::CursorBetweenCharacters) const {
+		auto area = QTextLayout();
+		const auto high = arrange(area, width());
+		if (point.y() < 0) return 0;
+		for (auto i = 0; i < area.lineCount(); ++i) {
+			const auto line = area.lineAt(i);
+			const auto below = i + 1 < area.lineCount() ? area.lineAt(i + 1).y() : qreal(high);
+			if (point.y() < below) return line.xToCursor(point.x(), how);
+		}
+		return int(text().size());
+	}
+
 	int arrange(QTextLayout &area, int width) const {
 		auto body = text();
 		body.replace(u'\n', QChar::LineSeparator);
@@ -397,6 +500,11 @@ private:
 	QList<Link> _links;
 	QList<QPair<int, int>> _found; // Where the words somebody searches for stand.
 	QUrl _pressed;
+	int _from = 0, _to = 0; // Chosen to be copied, in the direction of the mouse.
+	bool _dragging = false;
+	QElapsedTimer _sinceWord;
+	QPoint _wordAt, _downAt;
+	QPointer<QShortcut> _keys;
 	QLabel *_time = nullptr;
 	bool _arriving = false;
 
@@ -993,6 +1101,26 @@ bool hasTerms(const QString &text, const QStringList &terms) {
 	return !terms.isEmpty() && std::all_of(terms.begin(), terms.end(), [&](const QString &term) { return here.contains(term); });
 }
 
+PickedText pickedText() {
+	return MessageText::Chosen ? MessageText::Chosen->picked() : PickedText();
+}
+
+void pickAgain(QWidget *row, const PickedText &before) {
+	if (!row || before.from == before.to) return;
+	for (const auto label : row->findChildren<QLabel*>()) {
+		const auto words = dynamic_cast<MessageText*>(label);
+		if (!words || words->text() != before.text) continue;
+		return words->choose(before.from, before.to, before.dragging && (QApplication::mouseButtons() & Qt::LeftButton));
+	}
+}
+
+bool copyPicked() {
+	const auto text = MessageText::Chosen ? MessageText::Chosen->chosen() : QString();
+	if (text.isEmpty()) return false;
+	QApplication::clipboard()->setText(text);
+	return true;
+}
+
 void colorTerms(QWidget *list, const QStringList &terms) {
 	for (const auto label : list->findChildren<QLabel*>()) {
 		if (const auto words = dynamic_cast<MessageText*>(label)) words->setTerms(terms);
@@ -1207,6 +1335,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 			menu->addAction(QObject::tr("Copy link"), card, [=] {
 				QApplication::clipboard()->setText(link);
 			})->setObjectName(u"copyLinkAction"_q);
+		}
+		if (const auto part = MessageText::Chosen; part && card->isAncestorOf(part)) {
+			menu->addAction(QObject::tr("Copy selected text"), part, [] { copyPicked(); })->setObjectName(u"copySelectedAction"_q);
 		}
 		if (text) add(QObject::tr("Copy"), u"copy"_q);
 		if (!said.isEmpty()) add(QObject::tr("Copy text"), u"copy_voice_text"_q);

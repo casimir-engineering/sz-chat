@@ -23,6 +23,10 @@ protected:
 
 private:
 	QBrush _brush;
+	bool _dark = false;
+	QString _own; // What the person chose instead.
+	QPixmap _drawn; // That, as large as this is now.
+	QPixmap _lines; // The drawings on it.
 
 };
 
@@ -186,6 +190,17 @@ struct Contact {
 	QString spoken, letter;
 	QString id;
 };
+
+// A part of a message that somebody chose with the mouse, to copy it.
+struct PickedText {
+	QString item, text;
+	int from = 0, to = 0;
+	bool dragging = false;
+};
+[[nodiscard]] PickedText pickedText();
+// The same part of a message that was drawn anew.
+void pickAgain(QWidget *row, const PickedText &before);
+bool copyPicked();
 
 struct Bubble {
 	int limit = 0;

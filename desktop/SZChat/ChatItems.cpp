@@ -1,4 +1,5 @@
 #include "ChatItems.h"
+#include "ChatBackground.h"
 #include "TelegramUi.h"
 
 #include <QtCore/QMimeData>
@@ -7,6 +8,7 @@
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QStyleOption>
+#include <algorithm>
 
 namespace ChatUi {
 
@@ -103,12 +105,39 @@ void Wallpaper::setTheme(const Colors &c) {
 	const auto tile = TelegramUi::wallpaper(c.dark, devicePixelRatioF());
 	_brush = tile.isNull()
 		? QBrush(QColor(c.dark ? 0x0D1824 : 0xCDE3DD)) : QBrush(tile);
+	_dark = c.dark;
+	_own = ChatBackground::chosen();
+	_drawn = _lines = {};
 	update();
 }
 
 void Wallpaper::paintEvent(QPaintEvent *) {
 	auto painter = QPainter(this);
-	painter.fillRect(rect(), _brush);
+	// A picture that goes with feedback shows the usual one: the photo is the person's own.
+	if (_own.isEmpty() || ChatHide::taking()) {
+		painter.fillRect(rect(), _brush);
+		return;
+	}
+	const auto ratio = devicePixelRatioF();
+	if (_drawn.size() != size() * ratio) {
+		_drawn = QPixmap(size() * ratio);
+		_drawn.setDevicePixelRatio(ratio);
+		// At 125 percent the last row may not be reached.
+		_drawn.fill(QColor(_dark ? 0x121416 : 0xD5D9DE));
+		auto p = QPainter(&_drawn);
+		const auto tones = ChatBackground::tones();
+		const auto tone = std::find_if(tones.begin(), tones.end(), [&](const auto &one) { return one.key == _own; });
+		if (tone != tones.end()) {
+			p.fillRect(rect(), ChatBackground::brush(*tone, _dark, size()));
+			if (_lines.isNull()) _lines = TelegramUi::wallpaperLines(_dark ? QColor(255, 255, 255, 18) : QColor(0, 0, 0, 22), ratio);
+			p.fillRect(rect(), _lines);
+		} else if (!ChatBackground::photo().isNull()) {
+			ChatBackground::paintPhoto(p, ChatBackground::photo(), size(), _dark);
+		} else {
+			p.fillRect(rect(), _brush);
+		}
+	}
+	painter.drawPixmap(0, 0, _drawn);
 }
 
 Elided::Elided(QString text, QString kind, int align) {
@@ -176,6 +205,7 @@ void Composer::keyPressEvent(QKeyEvent *event) {
 		if (submit && !event->isAutoRepeat()) submit();
 		return;
 	}
+	if (event->matches(QKeySequence::Copy) && !textCursor().hasSelection() && copyPicked()) return;
 	QPlainTextEdit::keyPressEvent(event);
 }
 

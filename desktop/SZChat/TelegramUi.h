@@ -7,6 +7,8 @@
 
 namespace TelegramUi {
 
+// Only its drawings, with nothing behind them.
+[[nodiscard]] QPixmap wallpaperLines(QColor ink, qreal ratio);
 [[nodiscard]] QPixmap wallpaper(bool dark, qreal dpr = 1.);
 [[nodiscard]] QColor color(bool dark, const QString &name, QColor fallback);
 [[nodiscard]] QString unread(int count);
