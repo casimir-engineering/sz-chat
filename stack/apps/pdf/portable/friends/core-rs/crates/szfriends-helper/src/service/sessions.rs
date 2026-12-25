@@ -182,21 +182,19 @@ impl State {
         if meta.dialed_route == szfriends_core::wire::RouteMethod::Bluetooth && self.chat_radio() {
             capabilities |= szfriends_core::wire::consts::CAPABILITY_RADIO_RELAY;
         }
+        use super::calls::early;
         use szfriends_core::wire::consts::{CAPABILITY_ADAPTIVE_AUDIO, CAPABILITY_DIRECT_CALLS, CAPABILITY_GROUP_CALLS};
-        if !self.clients.values().any(|c| c.audience.capabilities.contains("calls.direct")) {
+        // It stays so for as long as the session lasts, which is often there before the app.
+        let calls = self.calls_taken();
+        if calls < early::DIRECT {
             capabilities &= !CAPABILITY_DIRECT_CALLS;
         } else if capabilities & CAPABILITY_DIRECT_CALLS != 0 {
             capabilities |= CAPABILITY_ADAPTIVE_AUDIO;
-            if self.clients.values().any(|c| {
-                c.audience.capabilities.contains("calls.direct") && c.audience.capabilities.contains("calls.group")
-            }) {
+            if calls >= early::GROUP {
                 capabilities |= CAPABILITY_GROUP_CALLS;
-                if self.clients.values().any(|c| {
-                    ["groups", "calls.direct", "calls.group", "calls.group.media"].iter()
-                        .all(|s| c.audience.capabilities.contains(*s))
-                }) {
-                    capabilities |= szfriends_core::wire::consts::CAPABILITY_GROUP_MEDIA;
-                }
+            }
+            if calls >= early::GROUP_MEDIA {
+                capabilities |= szfriends_core::wire::consts::CAPABILITY_GROUP_MEDIA;
             }
         }
         // Bluetooth keeps 16 KiB in the link's hands, paced to the radio there, so a HAVE or an ask queued now waits

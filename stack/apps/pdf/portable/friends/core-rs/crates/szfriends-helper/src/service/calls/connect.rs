@@ -88,11 +88,18 @@ impl Calls {
 }
 
 impl State {
-    pub(super) fn cancel_dial(&mut self) {
+    /// `answered`: the device that took it, which is told no END. The others hear it on every connection the call may
+    /// have gone over to there.
+    pub(super) fn cancel_dial(&mut self, answered: Option<[u8; 32]>) {
         let Some(d) = self.calls.dial.take() else { return };
-        for (_, call) in d.ringing.into_values() {
-            if self.direct_peer(call.link) == Some((call.peer, call.route)) {
-                self.call_send(call.link, &control(call.id, END));
+        for (device, call) in d.ringing.into_values().filter(|(device, _)| Some(*device) != answered) {
+            let own = self.direct_peer(call.link) == Some((call.peer, call.route));
+            let others = (self.sessions.map.iter())
+                .filter(|(&link, s)| link != call.link && s.channel.remote_identity() == Some(&device))
+                .map(|(&link, _)| link)
+                .filter(|&link| self.takes_call(link, &call));
+            for link in own.then_some(call.link).into_iter().chain(others).collect::<Vec<_>>() {
+                self.call_send(link, &control(call.id, END));
             }
         }
     }
@@ -100,7 +107,7 @@ impl State {
     pub(super) fn expire_dial(&mut self, client: Option<u64>) {
         self.needs_update();
         if self.calls.dial.as_ref().is_some_and(|d| d.expired() || Some(d.owner) == client) {
-            self.cancel_dial();
+            self.cancel_dial(None);
         }
     }
 
@@ -124,6 +131,8 @@ impl State {
             if let Some(call) = self.calls.current.take() {
                 d.ringing.insert(call.link, (peer, call));
             } else if raced || unheard {
+                // Also on this one: their app may only be starting.
+                d.attempted.remove(&link);
                 d.waiting.insert(peer);
                 self.schedule_reconsider_after(0.0);
             }
@@ -168,14 +177,13 @@ impl State {
             // It rings, or was declined: no other connection to this device needs an invitation.
             let d = self.calls.dial.as_mut().unwrap();
             d.waiting.remove(&peer);
-            if step == END {
-                d.ringing.retain(|other, (device, _)| *other == link || *device != peer);
-            }
+            // The others go without a word: an END there would end the call that rings here.
+            d.ringing.retain(|other, (device, _)| *other == link || *device != peer);
         }
         self.calls.current = self.calls.dial.as_mut().unwrap().ringing.remove(&link).map(|(_, call)| call);
         self.leg_frame(link, id, step, data);
-        if self.calls.current.as_ref().is_some_and(|call| call.phase == Phase::Active) {
-            self.cancel_dial();
+        if let Some(device) = self.calls.current.as_ref().filter(|c| c.phase == Phase::Active).map(|c| c.device) {
+            self.cancel_dial(Some(device));
         } else if let Some(leg) = self.calls.current.take() {
             self.calls.dial.as_mut().unwrap().ringing.insert(link, (peer, leg));
         }
@@ -211,7 +219,7 @@ impl State {
                 return Some(idle());
             }
             if kind == "call_end" && id.is_some() {
-                self.cancel_dial();
+                self.cancel_dial(None);
                 return Some(idle());
             }
             if kind != "call_poll" {
@@ -344,7 +352,7 @@ impl State {
         }
         let changed: Vec<_> = d.changed.keys().copied().collect();
         self.calls.outdated = Some(hex(&d.id));
-        self.cancel_dial();
+        self.cancel_dial(None);
         if let Some(online) = &self.online {
             changed.into_iter().for_each(|device| online.online.reach_after_call(device));
         }
