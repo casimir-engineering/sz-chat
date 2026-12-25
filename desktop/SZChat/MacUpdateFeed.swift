@@ -74,7 +74,7 @@ struct MacUpdateFeed: Sendable {
     let base: URL
     let key: Data
     private let relays: [URL]
-    let session: URLSession
+    private let session: URLSession
 
     init(base: URL, key: Data, relays: [URL] = []) {
         self.base = base
@@ -100,8 +100,8 @@ struct MacUpdateFeed: Sendable {
         ]
     )
 
-    static let asset = "SZChat-macos-arm64"
-    static let repository = "/casimir-engineering/sz-chat/releases/download/"
+    private static let asset = "SZChat-macos-arm64"
+    private static let repository = "/casimir-engineering/sz-chat/releases/download/"
 
     func permitted(_ url: URL, filename: String) -> Bool {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
@@ -125,7 +125,7 @@ struct MacUpdateFeed: Sendable {
         return tail[0].wholeMatch(of: #/[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}/#) != nil
     }
 
-    func redirect(_ response: URLResponse, from url: URL, filename: String, hop: Int,
+    private func redirect(_ response: URLResponse, from url: URL, filename: String, hop: Int,
                           pin: inout URL?) throws -> URL? {
         guard let http = response as? HTTPURLResponse, http.url == url else { throw UpdateFailure.invalid }
         guard [301, 302, 303, 307, 308].contains(http.statusCode) else { return nil }
@@ -217,18 +217,8 @@ struct MacUpdateFeed: Sendable {
         let name = Self.asset + ".zip"
         guard mirrors.contains(source) || source == base.appendingPathComponent(name)
                 || (source.host == base.host && permitted(source, filename: name)) else { throw UpdateFailure.invalid }
-        let places = [source] + mirrors.filter { $0 != source }
-        // GitHub's latest may be another version by now: that costs nothing here, a wrong answer only drops it.
-        let sources = mirrors.contains(source) ? places + [base.appendingPathComponent(name)] : places
-        let begun = directory.appendingPathComponent(release.sha256 + ".part")
-        if (try? FileManager.default.attributesOfItem(atPath: begun.path)[.size] as? Int) ?? 0 == 0 {
-            let pieces = UpdatePieces(feed: self, release: release, places: sources.map { ($0, mirrors.contains($0)) }, directory: directory)
-            if case .whole(let archive) = try await pieces.fetch(progress: progress) { return archive }
-        }
-        // One source after the other: a wrong one cannot spoil what another gives, and none needs to give parts. Once
-        // begun, this goes on the next time, so that it gets to its end on a slow connection too.
         var failure = UpdateFailure.unavailable
-        for url in places {
+        for url in [source] + mirrors.filter({ $0 != source }) {
             try Task.checkCancellation()
             do {
                 return try await transfer(release, from: url, mirror: mirrors.contains(url), to: directory, progress: progress)
