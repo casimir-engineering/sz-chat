@@ -17,6 +17,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class UpdateActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,11 +43,32 @@ internal fun UpdateLink(open: () -> Unit) {
         if (state.ready) "Install" else if (state.release != null) "Available" else "Build ${BuildConfig.VERSION_CODE}".asLabel(), open = open)
 }
 
+private fun size(bytes: Long) = android.icu.text.NumberFormat.getInstance().apply { maximumFractionDigits = if (bytes < 10_000_000) 1 else 0 }
+    .format(bytes / 1_000_000.0) + " MB"
+
+/** "34 MB of 56 MB · 3.2 MB/s · about 2 minutes left". Speed and time only once they are measured. */
+private fun downloading(pace: Pace, whole: Long): String {
+    val so = "${size(pace.got)} of ${size(whole)}"
+    if (pace.still) return "$so\nNothing is arriving right now. Still trying."
+    val speed = pace.speed?.takeIf { it > 0 } ?: return so
+    val minutes = (whole - pace.got) / speed / 60 + 1
+    val left = if (minutes == 1L) "less than a minute left" else if (minutes < 60) "about $minutes minutes left" else "more than an hour left"
+    return "$so · " + (if (speed >= 100_000) "${size(speed)}/s" else "${maxOf(1, speed / 1000)} kB/s") + " · $left"
+}
+
 @Composable
 internal fun UpdateScreen(back: (() -> Unit)? = null) {
     val activity = LocalActivity.current ?: return
     val state by Updates.state.collectAsState()
     val automatic by Updates.auto.collectAsState()
+    LifecycleResumeEffect(state) {
+        val again = lifecycleScope.launch {
+            if (!state.resumes) return@launch
+            delay(15_000)
+            Updates.again()
+        }
+        onPauseOrDispose { again.cancel() }
+    }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().background(colors.surface)) {
         Header("App updates", back = back)
@@ -65,13 +90,19 @@ internal fun UpdateScreen(back: (() -> Unit)? = null) {
                 val bar = Modifier.fillMaxWidth().padding(vertical = 18.dp)
                 if (progress == null) LinearProgressIndicator(modifier = bar)
                 else LinearProgressIndicator(progress = { progress }, modifier = bar)
+                state.pace?.let { Text(downloading(it, state.release?.size ?: it.got), Modifier.padding(bottom = 18.dp),
+                    color = colors.onSurfaceVariant, fontSize = 15.sp) }
             } else {
+                val begun = state.pace?.takeIf { it.got > 0 && !state.ready }
+                val so = listOfNotNull(begun?.let { "${size(it.got)} of ${size(state.release?.size ?: it.got)} are here." },
+                    if (!state.resumes) null else if (begun != null) "The rest follows by itself." else "It starts again by itself.")
+                if (so.isNotEmpty()) Text(so.joinToString(" "), Modifier.padding(top = 10.dp), color = colors.onSurfaceVariant, fontSize = 15.sp)
                 val onCall = Updates.activeCall()
                 if (state.ready && onCall) Text("Finish your call to install.", fontSize = 15.sp)
                 if (state.release != null) {
                     Button(modifier = Modifier.fillMaxWidth().padding(top = 14.dp), enabled = !state.ready || !onCall,
                         onClick = { if (state.ready) Updates.install(activity) else Updates.manual(true) }) {
-                        Text(if (state.ready) "Install update" else "Download update")
+                        Text(if (state.ready) "Install update" else if (state.resumes) "Continue now" else if (begun != null) "Continue download" else "Download update")
                     }
                 }
                 TextButton(onClick = { Updates.manual() }, modifier = Modifier.padding(vertical = 8.dp)) {

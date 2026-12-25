@@ -28,6 +28,10 @@ internal data class UpdateState(
     val ready: Boolean = false,
     val busy: Boolean = false,
     val progress: Float? = null,
+    /** How far the download is, also while it is paused. */
+    val pace: Pace? = null,
+    /** A paused download goes on without the person. */
+    val resumes: Boolean = false,
 )
 
 internal object Updates {
@@ -86,8 +90,9 @@ internal object Updates {
         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
         .setBackoffCriteria(30_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
 
-    private fun queue() {
-        if (jobs.getPendingJob(CHECK) == null) jobs.schedule(job(CHECK).build())
+    // After a break the job waits longer each time. [now]: the person is here, so not that long. Only while no check runs.
+    private fun queue(now: Boolean = false) {
+        if (now || jobs.getPendingJob(CHECK) == null) jobs.schedule(job(CHECK).build())
     }
 
     fun foreground() {
@@ -98,8 +103,16 @@ internal object Updates {
                 val age = System.currentTimeMillis() - prefs.getLong("checked", 0L)
                 val pending = state.value.release?.build
                 if (age !in 0 until DAY || (pending != null && !state.value.ready &&
-                        (auto.value || prefs.getInt("requested", 0) == pending))) queue()
+                        (auto.value || prefs.getInt("requested", 0) == pending))) queue(now = true)
             }
+        }
+    }
+
+    // The system lets a job that comes again wait for minutes. Whoever looks at the page needn't.
+    fun again() {
+        scope.launch {
+            initialized.await()
+            lock.withLock { if (state.value.resumes) queue(now = true) }
         }
     }
 
@@ -121,7 +134,7 @@ internal object Updates {
 
     private fun prune(keep: Release?) {
         folder.listFiles()?.forEach { f ->
-            if (f.name.matches(Regex("[0-9]+[.](part|apk)")) && f.name.substringBefore('.').toIntOrNull() != keep?.build) f.delete()
+            if (f.name.matches(Regex("[0-9]+[.](part|pieces|got|got[.]new|apk)")) && f.name.substringBefore('.').toIntOrNull() != keep?.build) f.delete()
         }
     }
 
@@ -137,15 +150,15 @@ internal object Updates {
         scope.launch {
             initialized.await()
             if (requested == null) {
-                checkNow()
+                if (checkNow()) queue()
             } else {
                 // Only this build is authorized when automatic downloads are off.
                 lock.withLock {
                     val current = state.value
                     if (current.release?.build != requested || current.ready) return@withLock
                     if (prefs.edit().putInt("requested", requested).commit()) {
-                        state.value = current.copy(message = "Download queued")
-                        queue()
+                        state.value = current.copy(message = "Download queued", resumes = false)
+                        queue(now = true)
                     } else {
                         state.value = current.copy(message = "Couldn’t save download")
                     }
@@ -164,7 +177,10 @@ internal object Updates {
     private suspend fun checkLocked(): Boolean {
         val prior = state.value
         var candidate: Release? = null
+        var pace: Pace? = null
         val context = currentCoroutineContext()
+        fun paused(full: Boolean = false) = UpdateState(if (full) "Not enough free space" else "Download paused", candidate,
+            pace = pace?.copy(speed = null, still = false), resumes = !full && candidate != null && (auto.value || prefs.getInt("requested", 0) == candidate?.build))
         return try {
             state.value = UpdateState("Checking…", busy = true)
             val sources = updateSources()
@@ -199,23 +215,50 @@ internal object Updates {
             }
             if (!file.exists()) {
                 val part = File(folder, "${next.build}.part")
+                val pieces = File(folder, "${next.build}.pieces")
+                val list = File(folder, "${next.build}.got")
                 state.value = UpdateState("Downloading…", next, busy = true, progress = 0f)
                 val downloads = listOf(selected) + sources.drop(1).filter { it !== selected }
-                downloads.firstVerified { source ->
-                    try {
-                        next.download(source, part, { context.isActive && (download || auto.value) }) {
-                            state.value = UpdateState("Downloading…", next, busy = true, progress = it.toFloat() / next.size)
+                val active = { context.isActive && (download || auto.value) }
+                fun report(at: Pace) {
+                    pace = at
+                    state.value = UpdateState("Downloading…", next, busy = true, progress = at.got.toFloat() / next.size, pace = at)
+                }
+                fun check(whole: File) {
+                    context.ensureActive()
+                    if (!whole.renameTo(staging)) throw IOException()
+                    state.value = UpdateState("Verifying…", next, busy = true)
+                    next.verify(app, staging)
+                }
+                // One source with wrong bytes must not spoil what the others have: then each one alone, one after another.
+                // The part says that it has come to this, so that it goes on there after a break.
+                fun alone() {
+                    part.delete()
+                    staging.delete()
+                    if (!part.createNewFile()) throw IOException()
+                }
+                val whole = !part.exists() && try {
+                    PieceDownload(next, pieces, list).run(downloads, active, ::report)
+                    check(pieces)
+                    true
+                } catch (_: UntrustedUpdate) { false }
+                catch (_: WrongAnswer) { false }
+                if (!whole) {
+                    if (!part.exists()) alone()
+                    pieces.delete()
+                    downloads.firstVerified { source ->
+                        val meter = Meter()
+                        try {
+                            next.download(source, part, active) { report(meter.at(it)) }
+                            check(part)
+                        } catch (bad: UntrustedUpdate) {
+                            alone()
+                            throw bad
                         }
-                        context.ensureActive()
-                        if (!part.renameTo(staging)) throw IOException()
-                        state.value = UpdateState("Verifying…", next, busy = true)
-                        next.verify(app, staging)
-                    } catch (bad: UntrustedUpdate) {
-                        part.delete()
-                        staging.delete()
-                        throw bad
                     }
                 }
+                part.delete()
+                list.delete()
                 if (!staging.renameTo(file)) throw IOException()
             } else {
                 state.value = UpdateState("Verifying…", next, busy = true)
@@ -226,17 +269,20 @@ internal object Updates {
             if (prefs.getInt("notified", 0) != next.build) runCatching { notifyReady(next) }
             false
         } catch (e: CancellationException) {
-            state.value = UpdateState("Download paused", candidate)
+            state.value = paused()
             if (!context.isActive) throw e
             false
         } catch (e: IOException) {
             state.value = if (prior.ready && (candidate == null || candidate == prior.release)) prior
-                else UpdateState(if (candidate == null) "Couldn’t check for updates" else "Download paused", candidate)
+                else if (candidate == null) UpdateState("Couldn’t check for updates")
+                else paused(full = e is NoSpaceLeft)
             true
         } catch (_: Exception) {
             candidate?.let {
                 apk(it).delete()
                 File(folder, "${it.build}.part").delete()
+                File(folder, "${it.build}.pieces").delete()
+                File(folder, "${it.build}.got").delete()
                 notices.cancel(NOTICE)
                 prefs.edit().remove("requested").remove("notified").apply()
             }

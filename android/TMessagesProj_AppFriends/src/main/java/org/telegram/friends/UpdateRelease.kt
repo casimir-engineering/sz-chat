@@ -111,23 +111,53 @@ internal val updateMirrors = listOf(
 internal class GitHubRelease(private val relay: String? = null, private val connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }) {
     init { require(relay == null || relay in updateMirrors) }
     private val origin = URL(BuildConfig.UPDATE_BASE)
-    private var pinned: URL? = null
-    fun open(name: String, offset: Long = 0, build: Int? = null): HttpURLConnection {
-        var url = if (relay == null) URL(pinned ?: origin, name) else {
+    @Volatile private var pinned: URL? = null
+    // Where the redirects of the package lead, for the pieces of this download.
+    @Volatile private var asset: URL? = null
+
+    /** An answer with exactly the bytes [from]..[last] of the package. [opened] gets every connection before it is used. */
+    fun piece(from: Long, last: Long, release: Release, opened: (HttpURLConnection) -> Unit): HttpURLConnection {
+        val known = asset
+        var http = try { open("$ASSET.apk", from, release.build, last, opened) }
+            catch (e: IOException) { asset = null; throw e }
+        if (known != null && http.responseCode != 206) {
+            // The address found before holds for a while only.
+            http.disconnect()
+            asset = null
+            http = open("$ASSET.apk", from, release.build, last, opened)
+        }
+        when (http.responseCode) {
+            206 -> if (http.getHeaderField("Content-Range") != "bytes $from-$last/${release.size}" ||
+                http.contentLengthLong >= 0 && http.contentLengthLong != last - from + 1) throw WrongAnswer()
+            200, 416 -> throw WrongAnswer()
+            404 -> throw java.io.FileNotFoundException()
+            else -> throw IOException("Download unavailable")
+        }
+        return http
+    }
+
+    fun open(name: String, offset: Long = 0, build: Int? = null, last: Long? = null,
+             opened: (HttpURLConnection) -> Unit = {}): HttpURLConnection {
+        var url = asset?.takeIf { last != null } ?: if (relay == null) URL(pinned ?: origin, name) else {
             val path = if (build == null) "latest/$ASSET.json" else "builds/$build/$ASSET.apk"
             URL(relay + path)
         }
         repeat(5) {
             val http = connect(url)
             try {
+                opened(http)
                 http.connectTimeout = 5_000
-                http.readTimeout = if (build == null) 8_000 else 30_000
+                http.readTimeout = if (build == null) 8_000 else if (last != null) 10_000 else 30_000
                 http.instanceFollowRedirects = false
                 http.useCaches = false
                 http.setRequestProperty("Accept-Encoding", "identity")
                 http.setRequestProperty("Cache-Control", "no-cache")
-                if (offset > 0) http.setRequestProperty("Range", "bytes=$offset-")
-                if (http.responseCode !in listOf(301, 302, 303, 307, 308)) return http
+                if (last != null) http.setRequestProperty("Range", "bytes=$offset-$last")
+                else if (offset > 0) http.setRequestProperty("Range", "bytes=$offset-")
+                if (http.responseCode !in listOf(301, 302, 303, 307, 308)) {
+                    if (last != null && http.responseCode == 206) asset = url
+                    return http
+                }
                 if (relay != null) throw UntrustedUpdate()
                 url = URL(url, http.getHeaderField("Location") ?: throw UntrustedUpdate())
                 if (!releaseRedirect(url, origin, name, BuildConfig.UPDATE_TEST)) throw UntrustedUpdate()
@@ -202,7 +232,7 @@ internal fun Release.download(github: GitHubRelease, part: File, active: () -> B
 
 private fun Release.receive(connection: HttpURLConnection, part: File, offset: Long, active: () -> Boolean, progress: (Long) -> Unit) {
     if (connection.contentLengthLong > size - offset) throw UntrustedUpdate()
-    if (part.parentFile!!.usableSpace < size - offset + 8L * 1024 * 1024) throw IOException("Storage")
+    if (part.parentFile!!.usableSpace < size - offset + 8L * 1024 * 1024) throw NoSpaceLeft()
     connection.inputStream.use { input ->
         java.io.FileOutputStream(part, offset > 0).use { out ->
             val buf = ByteArray(64 * 1024)
