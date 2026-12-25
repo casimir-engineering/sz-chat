@@ -192,6 +192,9 @@ void applyTheme(QWidget *window, const Colors &c) {
 		QListWidget::indicator:checked, QCheckBox::indicator:checked {
 			border-color: $accent; background: $accent; image: url(:/szchat/checked.png);
 		}
+		QListWidget::indicator:indeterminate {
+			border-color: $accent; background: $accent; image: url(:/szchat/partly.png);
+		}
 		QListWidget::item { padding: $gap; }
 		QListWidget#mentions::item { padding: $gap $inset; }
 		QListWidget::item:selected { background: $wash; color: $text; }

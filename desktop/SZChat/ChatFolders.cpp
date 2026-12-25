@@ -146,11 +146,20 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 		}
 		const auto pin = int(kept.pins.indexOf(u"folder:"_q + key));
 		view.pinned = pin >= 0;
+		const auto ref = u"folder:"_q + key;
+		view.choosing = !chosen.refs.isEmpty();
+		view.chosen = chosen.refs.contains(ref);
 		const auto line = rowButton(view, palette);
-		connect(line, &QAbstractButton::clicked, this, [=, this] { chooseFolder(key); });
+		connect(line, &QAbstractButton::clicked, this, [=, this] {
+			if (!chooses(ref)) chooseFolder(key);
+		});
+		if (query.isEmpty() && (pin >= 0 || !currentFolder.isEmpty())) {
+			letDrag(line, ref, pin < 0 ? u"folders"_q : currentFolder.isEmpty() ? u"pins"_q : u"pinnedFolders"_q);
+		}
 		line->setContextMenuPolicy(Qt::CustomContextMenu);
 		connect(line, &QWidget::customContextMenuRequested, this, [=, this](QPoint position) {
-			folderOptions(key, line->mapToGlobal(position));
+			if (chosen.refs.contains(ref)) chosenMenu(line->mapToGlobal(position));
+			else folderOptions(key, line->mapToGlobal(position));
 		});
 		place(line, newest, pin, view.count > 0);
 	}
@@ -172,7 +181,7 @@ void ChatWindow::State::folderMenu(QMenu *menu, const QString &chat) {
 				});
 		});
 	}
-	menu->addAction(tr("Add to folder…"), this, [=, this] { addToFolder(chat); })->setObjectName(u"foldersAction"_q);
+	menu->addAction(tr("Add to folder…"), this, [=, this] { addToFolder({ chat }); })->setObjectName(u"foldersAction"_q);
 }
 
 void ChatWindow::State::changeFolderPicture(const QString &id, QWidget *over, std::function<void()> then) {
@@ -194,9 +203,9 @@ void ChatWindow::State::changeFolderPicture(const QString &id, QWidget *over, st
 	});
 }
 
-void ChatWindow::State::manageFolders(const QString &chat, const QString &only, QString outer) {
+void ChatWindow::State::manageFolders(const QStringList &with, const QString &only, QString outer) {
 	const auto fresh = !outer.isEmpty(); // Only to make one in there.
-	if (outer.isEmpty() && chat.isEmpty()) outer = currentFolder;
+	if (outer.isEmpty() && with.isEmpty()) outer = currentFolder;
 	if (!nestedFolders || folder(outer).isEmpty()) outer.clear();
 	if (!online || !supportsFolders || dialog || (!only.isEmpty() && folder(only).isEmpty())) return;
 	const auto popup = new QDialog(w);
@@ -285,7 +294,7 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only, 
 	};
 	const auto members = [=] {
 		return folder->currentData().toString().isEmpty()
-			? (chat.isEmpty() ? QStringList() : QStringList{ chat }) : chatIds(selectedFolder());
+			? with : chatIds(selectedFolder());
 	};
 	for (const auto value : plugin.rows) {
 		const auto row = value.toObject();
@@ -442,6 +451,6 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only, 
 	};
 	connect(folder, &QComboBox::currentIndexChanged, popup, update);
 	update();
-	if (!chat.isEmpty()) name->setFocus();
+	if (!with.isEmpty()) name->setFocus();
 	popup->show();
 }

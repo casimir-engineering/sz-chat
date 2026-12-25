@@ -228,6 +228,32 @@ private:
 	QJsonObject row(const QString &ref) const;
 	void chatMenu(const QString &ref, QPoint position);
 	void deleteChat(const QString &ref);
+	void forgetChat(const QString &ref);
+	// Several chats or folders of the list, chosen to do one thing with all of them. A folder is folder:<id>.
+	struct {
+		QStringList refs;
+		QWidget *bar = nullptr;
+		QLabel *count = nullptr;
+		QPushButton *folder = nullptr, *pin = nullptr, *mute = nullptr, *read = nullptr, *archive = nullptr, *remove = nullptr;
+	} chosen;
+	void buildChosen(QVBoxLayout *left);
+	void choose(const QString &ref);
+	void stopChoosing();
+	[[nodiscard]] bool chooses(const QString &ref); // A click on this row chose it instead of opening it.
+	void refreshChosen();
+	void chosenMenu(QPoint position);
+	void pinChosen();
+	void muteChosen();
+	void readChosen();
+	void archiveChosen();
+	void deleteChosen();
+	[[nodiscard]] bool canPin(const QString &ref) const;
+	[[nodiscard]] bool unreadChat(const QString &ref) const;
+	// Dragging one of the rows that stand in the person’s order. The list isn’t drawn anew meanwhile.
+	QPointer<QObject> dragged;
+	bool listWaits = false;
+	void letDrag(QAbstractButton *tile, const QString &ref, const QString &among);
+	void reorder(const QString &moved, const QStringList &order, const QString &among);
 	// What can be done in the open chat.
 	bool can(const char *feature) const;
 	bool linkedChat() const { return linkedRef(id); }
@@ -307,7 +333,7 @@ private:
 	[[nodiscard]] QString folderNamed(const QString &name) const;
 	void applyFolders(const QJsonArray &actions, std::function<void()> then = nullptr);
 	void takeFolders(QJsonObject state);
-	void addToFolder(const QString &chat);
+	void addToFolder(const QStringList &chats);
 	void folderOptions(const QString &folder, QPoint position);
 	void renameFolder(const QString &folder);
 	void changeFolderPicture(const QString &folder, QWidget *over = nullptr, std::function<void()> then = nullptr);
@@ -509,7 +535,7 @@ private:
 	void loadFolders(std::function<void()> then = {});
 	// With a folder: its own settings, without the others.
 	// `outer` is the folder a new one goes into.
-	void manageFolders(const QString &chat = {}, const QString &only = {}, QString outer = {});
+	void manageFolders(const QStringList &chats = {}, const QString &only = {}, QString outer = {});
 	void foldersFailed(const QJsonObject &error, const QString &otherwise);
 	[[nodiscard]] QString deletedNote(const QString &key) const;
 	void listFolders(QListWidget *list, const std::function<bool(const QString&)> &fits);

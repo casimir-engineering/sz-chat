@@ -76,10 +76,27 @@ struct ChatRow {
 	bool quiet = false; // All that is unread is in muted chats.
 	QString about; // What a click on the picture opens, in the words of a screen reader.
 	QString sign; // How far one’s own newest message got, see signOf().
+	bool choosing = false; // Several rows are being chosen, and this can be one of them.
+	bool chosen = false;
 	std::function<void()> face; // Opens it. Without it the picture is part of the row.
 };
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c);
+
+// Whether it is chosen, in the messages and in the chat list.
+class PickMark final : public QWidget {
+public:
+	explicit PickMark(bool on, bool small = false, QColor around = {});
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	bool _on = false, _small = false;
+	QColor _around;
+
+};
+
 // Above the chats of an open folder. It goes back to the folder around it, or to the main list.
 QAbstractButton *folderRow(const QString &key, const QString &name, const QString &outer, const Colors &c);
 QJsonObject groupItem(const QJsonObject &message);

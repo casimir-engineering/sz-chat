@@ -125,11 +125,11 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 		menu->addAction(tr("Mark as read"), this, [=, this] { readAlert(Alert{ 0, ref }); });
 	}
 	if (supportsFolders) folderMenu(menu, ref);
+	menu->addSeparator();
+	menu->addAction(tr("Select"), this, [=, this] { choose(ref); });
 	if (ref.startsWith(u"channel:"_q)) {
-		menu->addSeparator();
 		menu->addAction(tr("Remove from chats…"), this, [=, this] { removeChannel(ref); });
 	} else if (deletable(ref)) {
-		menu->addSeparator();
 		menu->addAction(tr("Delete chat…"), this, [=, this] { deleteChat(ref); });
 	}
 	menu->popup(position);
@@ -155,6 +155,11 @@ void ChatWindow::State::deleteChat(const QString &ref) {
 			+ u"\n\n"_q + tr("%1 stays in your contacts.").arg(name);
 	if (!confirm(ours || flag(data, "group") ? tr("Delete the chat “%1”?").arg(name) : tr("Delete your chat with %1?").arg(name),
 		text, tr("Delete"))) return;
+	forgetChat(ref);
+}
+
+void ChatWindow::State::forgetChat(const QString &ref) {
+	const auto ours = ref.startsWith(u"group:"_q);
 	send(u"delete_history"_q, {{ u"conversation_id"_q, ref }}, [=, this](bool ok, QJsonObject) {
 		if (!ok) return;
 		if (openRef() == ref || (pages->currentWidget() == info.page && info.ref == ref)) closeConversation();

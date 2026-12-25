@@ -182,7 +182,8 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 				call->showControls();
 				return;
 			}
-			if (pages->currentWidget() == info.page) closeInfo();
+			if (!chosen.refs.isEmpty()) stopChoosing();
+			else if (pages->currentWidget() == info.page) closeInfo();
 			else if (mentions.box->isVisible()) mentions.box->hide();
 			else if (!picked.keys.isEmpty()) stopPicking();
 			else if (sidebar->currentIndex()) closeSearch(true);
@@ -306,6 +307,7 @@ void ChatWindow::State::buildSidebar(QWidget *side) {
 	left->addLayout(folderRow);
 	list = scroll(u"list"_q, &rows);
 	left->addWidget(list, 1);
+	buildChosen(left);
 }
 
 void ChatWindow::State::buildBody(QWidget *body) {

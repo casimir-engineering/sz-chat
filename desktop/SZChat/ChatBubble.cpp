@@ -495,29 +495,6 @@ private:
 };
 
 // The round mark in front of a message while several are being chosen.
-class PickMark final : public QWidget {
-public:
-	explicit PickMark(bool on) : _on(on) {
-		ChatHide::plain(this);
-		setFixedSize(st::button, st::button);
-	}
-
-protected:
-	void paintEvent(QPaintEvent *) override {
-		auto p = QPainter(this);
-		p.setRenderHint(QPainter::Antialiasing);
-		const auto disc = QRectF(st::gap, st::gap, st::icon, st::icon);
-		p.setPen(QPen(Qt::white, 2));
-		p.setBrush(_on ? QColor(0x2481CC) : QColor(0, 0, 0, 50));
-		p.drawEllipse(disc);
-		if (_on) TelegramUi::icon(u"check"_q, Qt::white).paint(&p, disc.toRect().adjusted(2, 2, -2, -2));
-	}
-
-private:
-	bool _on = false;
-
-};
-
 // While choosing, a click anywhere on the line chooses the message.
 class MessageLine final : public QWidget {
 public:
