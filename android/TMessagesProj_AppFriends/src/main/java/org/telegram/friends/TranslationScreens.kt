@@ -299,10 +299,7 @@ internal fun TranslateChat(chat: String, translate: JSONObject?, modifier: Modif
     var failed by remember(chat) { mutableStateOf(false) }
     val on = translate.optBoolean("on")
     val will = if (on) "go" else "will go"
-    var how by remember(chat) { mutableStateOf(false) }
-    if (how) TranslateHow(chat) { how = false }
     Column(modifier.fillMaxWidth().toggleable(on, enabled = !busy, role = Role.Switch) {
-        if (Translation.single && it) { how = true; return@toggleable }
         busy = true
         failed = false
         scope.launch {

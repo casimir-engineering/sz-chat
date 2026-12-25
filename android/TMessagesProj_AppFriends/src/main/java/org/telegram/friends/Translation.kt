@@ -82,6 +82,7 @@ internal object Translation {
         if (account.isBlank()) return@withLock
         if (account != owner) {
             state = null
+            question = null
             secret = ""
             closed = true
             refused = false
@@ -137,11 +138,59 @@ internal object Translation {
     fun all(id: String) = state?.optBoolean("on") == true && id in state?.strings("apps").orEmpty()
 
     /** Translates all chats of the linked app [id], or no longer. The person has said yes to where the messages go. */
-    fun app(id: String, on: Boolean) = act {
+    fun app(id: String, on: Boolean) = act { all(id, on) }
+
+    private suspend fun all(id: String, on: Boolean) {
         FriendsHost.call("translate_app", JSONObject().put("app", id).put("on", on).apply { if (on) put("agreed", true) })
         load()
         round++
     }
+
+    /** A chat of a linked app that is to be translated: all chats there, or only this one? */
+    class Question(val chat: String, val app: PluginApp, val engine: String, val told: Boolean)
+    var question by mutableStateOf<Question?>(null)
+        private set
+
+    private val answers get() = app.getSharedPreferences("translation", Context.MODE_PRIVATE)
+    private val account get() = FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id").orEmpty()
+    private fun known(what: String) = answers.getBoolean("$account/$what", false)
+    private fun know(vararg what: String) = answers.edit().apply { for (one in what) putBoolean("$account/$one", true) }.apply()
+
+    /** The linked app that [chat] is from. */
+    suspend fun appOf(chat: String): PluginApp? = if (!apps || !isAppRef(chat)) null else
+        FriendsHost.call("plugin_apps", JSONObject()).entries("apps").map(PluginApp::decode).firstOrNull { it.linked && chat.startsWith("app:${it.id}:") }
+
+    /** Translates [chat]. In a linked app it asks once whether all chats there are meant, and with [every] always unless that was answered. */
+    fun start(chat: String, every: Boolean = false) = act {
+        load()
+        val engine = state?.string("engine").orEmpty()
+        val from = appOf(chat)
+        when {
+            from == null || all(from.id) || !every && known("asked/$engine/${from.id}") -> turnOn(chat)
+            every && known("told/$engine") -> everywhere(from.id, chat)
+            else -> question = Question(chat, from, engine, known("told/$engine"))
+        }
+    }
+
+    fun dismiss() { question = null }
+
+    /** The answer to [question]: every chat of the app, or only this one. */
+    fun settle(every: Boolean) {
+        val asked = question ?: return
+        question = null
+        act {
+            if (every) everywhere(asked.app.id, asked.chat) else turnOn(asked.chat)
+            know("told/${asked.engine}", "asked/${asked.engine}/${asked.app.id}")
+        }
+    }
+
+    private suspend fun everywhere(id: String, chat: String) {
+        all(id, true)
+        // One that was turned off stays off, but this is where the person asked for it.
+        if (snapshotOf("conversation_preview", JSONObject().put("conversation_id", chat))?.optJSONObject("translate")?.optBoolean("on") == false) turnOn(chat)
+    }
+
+    private suspend fun turnOn(chat: String) { FriendsHost.call("translate_chat", JSONObject().put("conversation_id", chat).put("on", true)) }
 
     /** Asks whether our server may translate, where nobody was chosen yet, and goes on with [next]. */
     fun first(next: () -> Unit) { if (!chosen && free) asks = next else next() }
