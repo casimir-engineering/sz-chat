@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 213830
+# Try 215128
 jobs:
-  stick:
+  from71:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -19,16 +19,16 @@ jobs:
         run: |
           gh run download 51785229685 -n installer -D out/before
           gh run download 51792020464 -n installer -D out/release
-          gh run download 51792020464 -n helper -D out/helper
+          gh run download 51793717162 -n helper -D out/helper
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/stick.py out/before/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p out/release/SZChat-windows-x64.exe
+          $env:MANY = '0'; $env:SWAP = 'then'; python desktop/SZChat/windows/try/stick.py out/before/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p out/release/SZChat-windows-x64.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-stick, path: shots, retention-days: 3 }
-  sticknew:
+        with: { name: shots-from71, path: shots, retention-days: 3 }
+  from73:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -39,12 +39,52 @@ jobs:
         run: |
           gh run download 51792020464 -n installer -D out/before
           gh run download 51792020464 -n installer -D out/release
-          gh run download 51792020464 -n helper -D out/helper
+          gh run download 51793717162 -n helper -D out/helper
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/stick.py out/before/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p out/release/SZChat-windows-x64.exe
+          $env:MANY = '0'; $env:SWAP = 'then'; python desktop/SZChat/windows/try/stick.py out/before/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p out/release/SZChat-windows-x64.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-sticknew, path: shots, retention-days: 3 }
+        with: { name: shots-from73, path: shots, retention-days: 3 }
+  many73:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51792020464 -n installer -D out/before
+          gh run download 51792020464 -n installer -D out/release
+          gh run download 51793717162 -n helper -D out/helper
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:MANY = '14'; $env:SWAP = 'then'; python desktop/SZChat/windows/try/stick.py out/before/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p out/release/SZChat-windows-x64.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-many73, path: shots, retention-days: 3 }
+  new74:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51792020464 -n installer -D out/before
+          gh run download 51792020464 -n installer -D out/release
+          gh run download 51793717162 -n helper -D out/helper
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:MANY = '0'; $env:SWAP = 'first'; python desktop/SZChat/windows/try/stick.py out/before/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p out/release/SZChat-windows-x64.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-new74, path: shots, retention-days: 3 }

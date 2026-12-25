@@ -90,6 +90,37 @@ def media(file):
     return dataclasses.replace(Media.of(file, "photo", sticker=True), mime=f"image/{file.suffix[1:]}")
 
 
+def swap():
+    """The library to try, in the place of the one that came with the installed version."""
+    import shutil
+    place = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat"
+    until = time.monotonic() + 40
+    while True:
+        try:
+            shutil.copy(given[2], place / "szchat-helper.exe")
+            break
+        except OSError as error:
+            if time.monotonic() > until:
+                raise
+            time.sleep(1)
+    say("library put in place", os.stat(place / "szchat-helper.exe").st_size)
+
+
+@step("the library to try from the start")
+def _():
+    import subprocess
+    if os.environ.get("SWAP") != "first":
+        return
+    home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat" / "SZ Chat.exe"
+    subprocess.run([str(home), "--quit"], timeout=30)
+    time.sleep(3)
+    swap()
+    subprocess.Popen([str(home)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    screen.window(60)
+    time.sleep(6)
+    click(text="Example Chat")
+
+
 @step("stickers in a chat")
 def _():
     app.thread("room", title="Weekend 周末", group=True, can_reply=True, features=("photo", "quote", "react"))
@@ -190,9 +221,12 @@ def _():
     time.sleep(1.5)
     say("removed:", len(there("sticker-")), [w.element_info.name for w in everywhere() if "Removed from" in (w.element_info.name or "") or w.element_info.name == "Undo"])
     undo = [w for w in everywhere() if w.element_info.name == "Undo" and w.is_visible()]
-    if undo:
-        undo[-1].click_input()
-    time.sleep(1.5)
+    for turn in (1, 2):
+        undo = [w for w in everywhere() if w.element_info.name == "Undo" and w.is_visible()]
+        if undo:
+            undo[-1].click_input()
+        time.sleep(1.5)
+        say("Undo, click", turn, "in the panel:", len(there("sticker-")), "still offered:", bool([w for w in everywhere() if w.element_info.name == "Undo" and w.is_visible()]))
     if not there("sticker-"):
         click("stickers")
         time.sleep(2)
@@ -236,6 +270,8 @@ def _():
     time.sleep(4)
     print("installed", subprocess.run([str(pathlib.Path(given[4]).resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=300).returncode, flush=True)
     time.sleep(3)
+    if os.environ.get("SWAP"):
+        swap()
     on_disk("before the first start")
     again(True)
     on_disk("after the first start")
