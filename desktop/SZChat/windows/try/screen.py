@@ -14,6 +14,7 @@ from pywinauto import Desktop, keyboard, mouse
 OUT = pathlib.Path("shots")
 OUT.mkdir(exist_ok=True)
 count = 0
+PAGE = []  # Not empty: a script that wants the page of folders itself.
 
 
 def shot(name):
@@ -90,6 +91,11 @@ def click(name=None, text=None, seconds=20, kind=None, button="left"):
         press("menu")
         time.sleep(0.6)
     item = press(name, text, seconds, kind, button)
+    if name == "manageFolders":  # From 73 on this is a page with all folders.
+        time.sleep(0.8)
+        if not seen("folderName") and seen("newFolder") and not PAGE:
+            press("newFolder")
+            time.sleep(0.6)
     if name == "menu":
         time.sleep(0.6)
         if seen("menuProfile"):
