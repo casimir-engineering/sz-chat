@@ -8,6 +8,7 @@ source = pathlib.Path(__file__).with_name("apps.py").read_text(encoding="utf-8")
 exec(compile(source[:source.index('@step("the menu of the tab")')], "apps.py", "exec"))
 import secrets
 from peer import Peer
+from pywinauto import Desktop
 from screen import mouse
 
 
@@ -42,6 +43,17 @@ def go(name):
     say("tab", name, [(w.element_info.control_type, w.element_info.name) for w in found][:3])
     found[0].click_input()
     time.sleep(1)
+
+
+plain = click
+
+
+def click(*what, **more):
+    """A notification may lie over what is to be clicked."""
+    until_ = time.time() + 20
+    while time.time() < until_ and any("notification" in (w.window_text() or "").lower() for w in Desktop(backend="uia").windows()):
+        time.sleep(0.5)
+    return plain(*what, **more)
 
 
 def told():
@@ -175,7 +187,15 @@ def _():
 @step("the next start")
 def _():
     go("Chats")
+    on_row("Bo Lindgren")
+    click(text="Add to folder", kind="MenuItem")
+    time.sleep(1)
+    screen.typed("Site")
+    time.sleep(0.6)
+    click(text="New folder “Site”")
+    time.sleep(1.5)
     subprocess.run([str(home / "SZ Chat.exe"), "--quit"], timeout=30)
+    subprocess.run(["reg", "add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme", "/t", "REG_DWORD", "/d", "0", "/f"])
     time.sleep(5)
     subprocess.Popen([str(home / "SZ Chat.exe")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     screen.window(60)
@@ -188,6 +208,20 @@ def _():
             last = now
     go("Example Chat")
     say("the tab:", rows())
+
+
+@step("move, in the dark")
+def _():
+    shot("dark")
+    on_row("Trip")
+    click(text="Move…", kind="MenuItem")
+    time.sleep(1)
+    say("places:", listed())
+    click(text="Site", kind="ListItem")
+    time.sleep(0.5)
+    shot("dark-move")
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
 
 
 @step("deleted")
