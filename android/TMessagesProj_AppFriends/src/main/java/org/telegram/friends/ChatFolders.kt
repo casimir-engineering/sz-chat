@@ -233,7 +233,7 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
             if (pictures) Box(Modifier.padding(end = 12.dp)) {
                 val now = old?.let { store.state?.named(it.id) }?.picture.orEmpty()
                 val removed = picture?.string("kind") == "none"
-                PictureChoice(name, picture, if (picture == null) now.isNotBlank() else !removed, ready, {
+                PictureChoice(PictureUse.folder(name.trim()), picture, if (picture == null) now.isNotBlank() else !removed, ready, {
                     picture = it ?: JSONObject().put("kind", "none").takeIf { now.isNotBlank() }
                     pictureFailed = false
                 }) { FolderPicture(if (removed) "" else now, it) }
@@ -265,14 +265,14 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
 
 @Composable
 internal fun ChatPicker(directory: Map<String, JSONObject>, selected: Set<String>, modifier: Modifier,
-                        enabled: Boolean = true, change: (Set<String>) -> Unit) {
+                        enabled: Boolean = true, allowed: Set<String> = emptySet(), change: (Set<String>) -> Unit) {
     var query by remember { mutableStateOf("") }
     var selectedOnly by remember { mutableStateOf(false) }
     val matches = remember(query, directory) {
         directory.filterValues { found(query, it.string("title")) }
     }
-    val visible = remember(matches, selectedOnly, selected) {
-        matches.filterKeys { !selectedOnly || it in selected }.entries.toList()
+    val visible = remember(matches, selectedOnly, selected, allowed) {
+        matches.filterKeys { !selectedOnly || it in selected || it in allowed }.entries.toList()
     }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
@@ -281,7 +281,7 @@ internal fun ChatPicker(directory: Map<String, JSONObject>, selected: Set<String
             FilterChip(selectedOnly, { selectedOnly = !selectedOnly }, label = { Text("Selected") })
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton({ change(selected + matches.keys) }, enabled = enabled && matches.isNotEmpty() && !selectedOnly) {
+            TextButton({ change(selected + (matches.keys - allowed)) }, enabled = enabled && matches.isNotEmpty() && !selectedOnly) {
                 Text(if (query.isBlank()) "Select all" else "Select matches")
             }
             TextButton({ change(emptySet()) }, enabled = enabled && selected.isNotEmpty()) { Text("Clear selection") }
@@ -289,13 +289,16 @@ internal fun ChatPicker(directory: Map<String, JSONObject>, selected: Set<String
         LazyColumn(Modifier.weight(1f)) {
             if (visible.isEmpty()) item { NothingFound(Modifier.padding(horizontal = 16.dp)) }
             items(visible, key = { it.key }) { (ref, row) ->
-                val checked = ref in selected
-                Row(Modifier.fillMaxWidth().toggleable(checked, enabled, Role.Checkbox) { change(selected.toggleChat(ref)) }
+                val before = ref in allowed
+                val checked = before || ref in selected
+                Row(Modifier.fillMaxWidth().toggleable(checked, enabled && !before, Role.Checkbox) { change(selected.toggleChat(ref)) }
                     .padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     ChatAvatar(row, 44.dp)
-                    Text(row.string("title"), Modifier.weight(1f).padding(horizontal = 12.dp), fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Checkbox(checked, null)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(row.string("title"), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (before) Text("Already allowed", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    }
+                    Checkbox(checked, null, enabled = !before)
                 }
             }
         }

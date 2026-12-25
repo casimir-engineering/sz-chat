@@ -19,6 +19,9 @@ internal data class Access(
         base.items.filter { it.id in folders }.forEach { picked += it.chats }
         return picked.intersect(available)
     }
+    /** What is left of this one-time access next to [lasting]. */
+    fun beyond(lasting: Access) = if (lasting.all || !lasting.coversChats) Access()
+        else copy(chats = chats - lasting.chats, folders = folders - lasting.folders)
     fun encode() = JSONObject().put("all", all).put("chat_ids", JSONArray(chats))
         .put("folder_ids", JSONArray(folders)).put("titles", titles)
         .put("excerpts", excerpts).put("share_folders", shareFolders)
@@ -46,10 +49,10 @@ internal data class Agent(val id: String, val name: String, val model: String, v
 internal fun reading(context: Context, account: String, agent: Agent): String {
     val rights = Allowed(context, account, agent.id)
     val grant = rights.whole(agent.grant)
-    val chats = if (grant.all && rights.linked != LinkedReach.YES && hasLinkedChats()) "all chats except your linked apps" else grant.summary()
+    val chats = rights.summary(grant)
     return when {
         !grant.granted -> "Can’t read your chats"
-        rights.reads -> "Can read: $chats"
+        rights.reads -> "Can read: $chats, until you turn it off"
         grant.titles -> "Can see the names of: $chats"
         else -> "Can’t read your chats"
     }
@@ -113,7 +116,11 @@ internal class AssistantSession(val account: String, private val context: Contex
         private set
     var saving by mutableStateOf(false)
         private set
+    /** What can be read for the next message only, and then for the one that is worked on. */
     var once by mutableStateOf(Access())
+    var using by mutableStateOf(Access())
+    /** [using] is all chats but those of linked apps. */
+    var apart by mutableStateOf(false)
     var initial by mutableStateOf(emptySet<String>())
     /** Opened to write something: the keyboard comes up by itself, once. */
     var typing = false
@@ -151,6 +158,7 @@ internal class AssistantSession(val account: String, private val context: Contex
         requests.clear()
         notice = null
         clearContext()
+        using = Access()
     }
     /** Empties the conversation for good. */
     fun clear() {
@@ -173,6 +181,7 @@ internal class AssistantSession(val account: String, private val context: Contex
         if (active != null && !same) { keep(); leave() }
         active = agent
         failure = null
+        Models.assistant = agent.model
         if (!same) open(agent)
     }
     private fun open(agent: Agent) {

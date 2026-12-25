@@ -200,7 +200,7 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, message
     }
     if (feed != null) {
         if (renaming) RenameGroup(title, { renaming = false }) { feed.changeGroup(JSONObject().put("title", it)) }
-        if (changing) PictureSheet(title, face != null, { changing = false }, {
+        if (changing) PictureSheet(PictureUse.group(title), face != null, { changing = false }, {
             feed.changeGroup(JSONObject().put("picture", it ?: JSONObject().put("kind", "none")))
         }, picture)
     }

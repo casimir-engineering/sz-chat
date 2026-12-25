@@ -1,6 +1,7 @@
 package org.telegram.friends
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -9,8 +10,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -21,7 +24,9 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** Whether messages of a linked app come in, as the library last heard. */
-internal class LinkState(private val state: String, val since: Long, val checked: Long, private val heard: Long) {
+internal class LinkState(private val state: String, val since: Long, val checked: Long, private val heard: Long,
+                         /** Why, where the library knows: looking, computer or app. */
+                         val cause: String) {
     enum class Shown { OK, STARTING, DOWN }
 
     /** [ok] only while the last sign of life is recent by this phone's own clock. After a long sleep an old one is no news. */
@@ -35,7 +40,7 @@ internal class LinkState(private val state: String, val since: Long, val checked
         private const val FRESH = 2 * 60_000L
 
         fun of(list: JSONObject?): Map<String, LinkState> = list?.entries("link_state").orEmpty().associate { row ->
-            row.string("app_id") to LinkState(row.string("state"), row.optLong("since_ms"), row.optLong("checked_ms"), row.optLong("heard_ms"))
+            row.string("app_id") to LinkState(row.string("state"), row.optLong("since_ms"), row.optLong("checked_ms"), row.optLong("heard_ms"), row.string("cause"))
         }
     }
 }
@@ -64,7 +69,7 @@ private fun color(shown: LinkState.Shown) = when (shown) {
 }
 
 /** "10:30", "yesterday 22:10", "Monday 22:10", "3 Oct". */
-private fun since(ms: Long): String {
+internal fun linkSince(ms: Long): String {
     val day = chatDay(ms) ?: return ""
     return when (val label = dayLabel(day)) {
         "Today" -> clockLabel(ms)
@@ -73,34 +78,37 @@ private fun since(ms: Long): String {
     }
 }
 
-/** On the app's tab. The "!" is for those who don't tell the colors apart. */
+/** The "!" is for those who don't tell the colors apart. */
 @Composable
-internal fun LinkDot(link: LinkState?, needs: Boolean, now: Long) {
+internal fun LinkMark(shown: LinkState.Shown) {
+    Box(Modifier.size(14.dp), Alignment.Center) {
+        if (shown == LinkState.Shown.DOWN) Box(Modifier.fillMaxSize().background(red, CircleShape), Alignment.Center) {
+            Text("!", Modifier.clearAndSetSemantics {}, color = Color.White, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
+        } else Box(Modifier.size(9.dp).background(color(shown), CircleShape))
+    }
+}
+
+/** On the app's tab. [open], where a tap on it says more than the tab itself does. */
+@Composable
+internal fun LinkDot(link: LinkState?, needs: Boolean, now: Long, open: (() -> Unit)?) {
     if (link == null && !needs) return
     val shown = if (needs) LinkState.Shown.DOWN else link!!.shown(now)
-    val words = when {
-        needs -> "Needs you"
-        shown == LinkState.Shown.OK -> "Connected"
-        shown == LinkState.Shown.STARTING -> "Reconnecting"
-        else -> "Not connected"
-    }
-    Box(Modifier.size(14.dp).clearAndSetSemantics { contentDescription = words }, Alignment.Center) {
-        if (shown == LinkState.Shown.DOWN) Box(Modifier.fillMaxSize().background(red, CircleShape), Alignment.Center) {
-            Text("!", color = Color.White, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
-        } else Box(Modifier.size(9.dp).background(color(shown), CircleShape))
+    Box(Modifier.size(14.dp), Alignment.Center) {
+        Box(Modifier.semantics { contentDescription = if (needs) "Needs you" else LinkWords.stateWords(shown) }) { LinkMark(shown) }
+        open?.let { TapAround(it) }
     }
 }
 
 /** At the top of the app's tab, where the card is when something is to be done. */
 @Composable
-internal fun LinkLine(link: LinkState, now: Long) {
+internal fun LinkLine(link: LinkState, now: Long, open: () -> Unit) {
     val shown = link.shown(now)
     val text = when (shown) {
         LinkState.Shown.OK -> if (link.checked > 0) "Connected · checked ${clockLabel(link.checked)}" else "Connected"
-        LinkState.Shown.STARTING -> "Reconnecting…"
-        LinkState.Shown.DOWN -> (if (link.since > 0) "No new messages since ${since(link.since)}." else "No new messages right now.") +
-            " They will arrive when the connection is back."
+        LinkState.Shown.STARTING -> "Checking the connection. Messages can come a little late."
+        LinkState.Shown.DOWN -> LinkWords.downWords(link)
     }
-    Text(text.asLabel(), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp), fontSize = 13.sp,
+    Text(text.asLabel(), Modifier.fillMaxWidth().clickable(onClickLabel = "About the connection", role = Role.Button, onClick = open)
+        .padding(horizontal = 16.dp, vertical = 7.dp), fontSize = 13.sp,
         color = if (shown == LinkState.Shown.DOWN) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
 }

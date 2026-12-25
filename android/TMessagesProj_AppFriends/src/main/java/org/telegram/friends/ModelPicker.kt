@@ -97,8 +97,35 @@ internal object Models : ModelList() {
         "&supported_parameters=structured_outputs,tools&endpoints=/api/v1/chat/completions&zdr=true"
 
     override suspend fun load() {
-        if (list == null) list = read(fetch(ADDRESS)).also { check(it.isNotEmpty()) }
+        if (list == null) {
+            val answer = fetch(ADDRESS)
+            looks = looks(answer)
+            list = read(answer).also { check(it.isNotEmpty()) }
+        }
     }
+
+    /** The model of the agent that the person talked to last, or that comes first. */
+    var assistant by mutableStateOf<String?>(null)
+
+    /** The models that can see pictures, and about how many dollars it costs to choose one of a dozen. */
+    private var looks = emptyMap<String, BigDecimal>()
+    private fun looks(answer: JSONObject) = answer.entries("data").filter { row ->
+        row.optJSONObject("architecture")?.let { "image" in it.strings("input_modalities") && it.strings("output_modalities") == listOf("text") } == true
+    }.mapNotNull { row ->
+        fun price(key: String) = row.optJSONObject("pricing")?.string(key)?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+        val read = price("prompt") ?: return@mapNotNull null
+        val write = price("completion") ?: return@mapNotNull null
+        row.string("id") to read * BigDecimal(6_000) + write * BigDecimal(900)
+    }.toMap()
+
+    /** What looks at pictures: the assistant's own model if it can, else the cheapest of those that are good at it. */
+    fun looking(): String {
+        val own = assistant ?: DEFAULT_MODEL
+        if (list == null || own in looks) return if (list == null) DEFAULT_MODEL else own
+        return GOOD_EYES.filter { it in looks }.minByOrNull { looks.getValue(it) } ?: looks.minByOrNull { it.value }?.key ?: DEFAULT_MODEL
+    }
+    fun lookPrice(model: String) = looks[model]?.let(PictureModels::cost)
+    private val GOOD_EYES = listOf("openai/gpt-6-luna", "google/gemini-3.1-flash-lite", "anthropic/claude-haiku-5.5", DEFAULT_MODEL)
 
     internal fun read(answer: JSONObject): List<ModelOption> {
         val rows = answer.entries("data").filter {

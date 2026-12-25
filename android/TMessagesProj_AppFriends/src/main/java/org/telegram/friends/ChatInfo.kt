@@ -20,6 +20,16 @@ import org.json.JSONObject
 
 internal fun peopleLabel(count: Int) = if (count == 1) "1 member" else "$count members"
 
+/**
+ * Says that more people belong to a group than are listed yet. In a large one the two numbers may never quite meet:
+ * nothing is said when only a few percent are missing.
+ */
+internal fun membersSoFar(listed: Int, withSelf: Boolean, count: Int): String? {
+    val missing = count - listed - if (withSelf) 0 else 1
+    return if (missing <= 0 || missing * 20 <= count) null
+        else if (listed == 0) "The $count members aren’t listed yet" else "$listed of $count members so far"
+}
+
 /** Everyone in a chat, read page by page. */
 internal class ChatMembers(private val id: String) {
     var people by mutableStateOf<List<JSONObject>>(emptyList())
@@ -31,17 +41,42 @@ internal class ChatMembers(private val id: String) {
     var failed by mutableStateOf(false)
         private set
 
+    // People may be added while the pages are read, and somebody on a page before then comes once more on the next.
+    private var read = 0
+
     suspend fun load() {
         if (loading || !more) return
         loading = true
         failed = false
         try {
-            val page = FriendsHost.call("conversation_members", JSONObject().put("conversation_id", id).put("offset", people.size))
+            val page = FriendsHost.call("conversation_members", JSONObject().put("conversation_id", id).put("offset", read))
             val next = page.entries("members")
-            people = people + next
+            read += next.size
+            people = (people + next).distinctBy { it.string("id") }
             more = page.optBoolean("more") && next.isNotEmpty()
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { failed = true }
+        finally { loading = false }
+    }
+
+    /** More people may be known by now. What is listed stays until the new list is there. */
+    suspend fun refresh() {
+        if (loading || more) return
+        loading = true
+        try {
+            val next = mutableListOf<JSONObject>()
+            var left = true
+            while (left && next.size <= people.size) {
+                val page = FriendsHost.call("conversation_members", JSONObject().put("conversation_id", id).put("offset", next.size))
+                val found = page.entries("members")
+                next += found
+                left = page.optBoolean("more") && found.isNotEmpty()
+            }
+            read = next.size
+            people = next.distinctBy { it.string("id") }
+            more = left
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* The next change tries again. */ }
         finally { loading = false }
     }
 }
@@ -65,6 +100,14 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
     val showPerson = LocalShowPerson.current
     val members = remember(id) { ChatMembers(id) }
     LaunchedEffect(members, listed) { if (listed && members.people.isEmpty()) members.load() }
+    val soFar = if (!listed || members.more) null else membersSoFar(members.people.size, members.people.any { it.optBoolean("self") }, count)
+    // A new view comes with every change in the chat.
+    LaunchedEffect(members, view) {
+        if (soFar != null) {
+            kotlinx.coroutines.delay(500)
+            members.refresh()
+        }
+    }
     var filter by remember(id) { mutableStateOf("") }
     val people = remember(members.people, filter) {
         members.people.filter { found(filter, if (it.optBoolean("self")) "You" else it.string("name").ifBlank { "Member" }) }
@@ -127,6 +170,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                 item {
                     Text("Members", Modifier.padding(start = 24.dp, top = 22.dp, bottom = 6.dp), color = colors.primary,
                         fontWeight = FontWeight.Medium)
+                    soFar?.let { Text(it.asLabel(), Modifier.padding(start = 24.dp, end = 24.dp, bottom = 6.dp), color = colors.onSurfaceVariant, fontSize = 14.sp) }
                     ListSearch(filter, members.people.size, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         "Search members") { filter = it }
                     if (people.isEmpty() && members.people.isNotEmpty() && !members.loading && !members.more)

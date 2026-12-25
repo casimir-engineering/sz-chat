@@ -232,7 +232,7 @@ internal fun AskKey(close: () -> Unit, saved: () -> Unit = {}) {
 @Composable
 internal fun KeyDialog(busy: Boolean, close: () -> Unit,
     why: String = "Create a key at openrouter.ai/keys. You enter it once, and it is saved on this phone. The assistant, translations, " +
-        "pictures you generate and the text of voice messages use its credit.", save: (String) -> Unit) {
+        "pictures you find or generate and the text of voice messages use its credit.", save: (String) -> Unit) {
     var secret by remember { mutableStateOf("") }
     var another by remember { mutableStateOf(false) }
     if (Translation.closed && !another) {

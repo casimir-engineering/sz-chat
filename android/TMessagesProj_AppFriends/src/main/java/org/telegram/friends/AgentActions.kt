@@ -74,7 +74,7 @@ internal fun squarePicture(image: Bitmap): JSONObject {
 /** Does each tool of tools.json, in the same way as the app's own buttons. */
 internal class AgentHands(
     private val session: AssistantSession, private val box: ToolBox, private val rights: Allowed, private val refs: Refs,
-    private val words: String, private val once: Access,
+    private val words: String, private var once: Access,
 ) {
     private val app get() = session.app ?: throw ToolFailure("The app isn’t ready.")
     private val agent get() = session.active ?: throw ToolFailure("The app isn’t ready.")
@@ -100,7 +100,7 @@ internal class AgentHands(
         val attached = once.scope(base, chats.keys)
         return "It is ${now.format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm", Locale.ENGLISH))}, time zone ${ZoneId.systemDefault()}." +
             " The phone’s language is ${Locale.getDefault().getDisplayLanguage(Locale.ENGLISH)}." +
-            (if (attached.isEmpty()) "" else " The person attached these chats to this request, and you may read them: " +
+            (if (attached.isEmpty() || once.all) "" else " The person attached these chats to this request, and you may read them: " +
                 attached.take(200).joinToString { refs.chat(it) } + ".") +
             (if (apart) " You may read all chats except those with a tab." else if (own) " You may read all chats." else "")
     }
@@ -129,10 +129,15 @@ internal class AgentHands(
     private fun meant(chat: String) = !isAppRef(chat) || rights.linked == LinkedReach.YES || chat in rights.linkedChats
     val all get() = agent.grant.all
     /** All chats but those of linked apps. */
-    private val own get() = agent.grant.let { rights.reads && it.all && it.titles && it.excerpts }
+    private val own get() = everything || agent.grant.let { rights.reads && it.all && it.titles && it.excerpts }
+    /** All chats for this task only. [without]: not those of linked apps. */
+    private val everything get() = once.all && once.titles && once.excerpts
+    private var without = false
     fun reads(chat: String?): Boolean =
-        if (chat == null) own && (rights.linked != LinkedReach.UNASKED || chats.keys.none(::isAppRef))
-        else covers(once, chat) || rights.reads && meant(chat) && covers(rights.whole(agent.grant), chat)
+        if (chat == null) everything || own && (rights.linked != LinkedReach.UNASKED || chats.keys.none(::isAppRef))
+        else covers(once, chat) && !(without && isAppRef(chat) && chat !in session.using.chats) || always(chat)
+    /** Also after this task. */
+    private fun always(chat: String) = rights.reads && meant(chat) && covers(rights.whole(agent.grant), chat)
     private fun named(chat: String) = reads(chat) || agent.grant.titles && meant(chat) && chat in chats && chat in agent.grant.scope(base, chats.keys)
 
     /** This call needs chats of linked apps that an access from before would cover now, and the person wasn't asked about them yet. */
@@ -149,11 +154,18 @@ internal class AgentHands(
         }
     }
     /** All chats may be read but those of linked apps. */
-    val apart get() = own && rights.linked != LinkedReach.YES && chats.keys.any(::isAppRef)
+    val apart get() = chats.keys.any(::isAppRef) && if (everything) without && rights.linked != LinkedReach.YES else own && rights.linked != LinkedReach.YES
     fun include(linked: Boolean) { rights.linked = if (linked) LinkedReach.YES else LinkedReach.NO }
 
-    /** [linked]: all chats also means those of linked apps. */
-    suspend fun allow(chat: String?, linked: Boolean = true) {
+    /** Lets the agent read [chat], or all if null: until this task is done, or [lasting]. [linked]: all chats also means those of linked apps. */
+    suspend fun allow(chat: String?, lasting: Boolean, linked: Boolean = true) {
+        if (!lasting) {
+            if (chat == null) { without = !linked; session.apart = without }
+            fun Access.more() = copy(all = all || chat == null, chats = chats + setOfNotNull(chat), titles = true, excerpts = true)
+            once = once.more()
+            session.using = session.using.more()
+            return
+        }
         // An earlier choice covered names only, or the start of the newest message. It doesn't grow by itself.
         val now = if (rights.reads) rights.whole(agent.grant) else Access()
         val next = if (chat == null) Access(all = true, titles = true, excerpts = true)
@@ -163,7 +175,7 @@ internal class AgentHands(
 
     /** Chats that the agent could read for good once they are in [folder], and can't now. */
     private fun opened(folder: ChatFolder, add: List<String>) =
-        if (rights.reads && !all && folder.id in agent.grant.folders && agent.grant.excerpts) add.filterNot(::reads).filter { !isAppRef(it) || rights.linked == LinkedReach.YES } else emptyList()
+        if (rights.reads && !all && folder.id in agent.grant.folders && agent.grant.excerpts) add.filterNot(::always).filter { !isAppRef(it) || rights.linked == LinkedReach.YES } else emptyList()
 
     /** The chats that a call can only be done with access to. Null: all. */
     fun needs(tool: String, given: Map<String, Any>): List<String?> = when (tool) {
@@ -287,7 +299,7 @@ internal class AgentHands(
 
     /** The first good one of an ordinary picture search. */
     private suspend fun searched(query: String): Picture {
-        for (one in PictureSearch.find(app.context, query, "").take(8)) {
+        for (one in PictureSearch.find(app.context, query).take(8)) {
             one.ready?.let { image -> return withContext(Dispatchers.Default) { Picture(jpeg(image), from = one.site) } }
             val image = try { WebFetch.picture(app.context, one.full) }
                 catch (_: WebFailure) { try { WebFetch.picture(app.context, one.small) } catch (_: WebFailure) { null } } ?: continue

@@ -85,93 +85,150 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
 }
 
 @Composable
-private fun Choice(label: String, chosen: Boolean, note: String = "", one: Boolean = false, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(chosen, role = if (one) Role.RadioButton else Role.Checkbox, onValueChange = change)
+private fun Choice(label: String, chosen: Boolean, note: String = "", one: Boolean = false, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(chosen, enabled, if (one) Role.RadioButton else Role.Checkbox, onValueChange = change)
         .padding(horizontal = 16.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
             Text(label, fontSize = 15.sp)
             if (note.isNotEmpty()) Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
-        if (one) RadioButton(chosen, null) else Checkbox(chosen, null)
+        if (one) RadioButton(chosen, null, enabled = enabled) else Checkbox(chosen, null, enabled = enabled)
     }
 }
 
+/**
+ * Which chats [agent] can read, and for how long. [permanent]: what the person came for. They can change it here, and keep
+ * what they ticked.
+ */
 @Composable
 internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folders,
                            directory: Map<String, JSONObject>, permanent: Boolean, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    var once by remember { mutableStateOf(session.once.copy(chats = (session.once.chats + session.initial).intersect(directory.keys))) }
-    val rights = remember { Allowed(context, session.account, agent.id) }
-    var saved by remember { mutableStateOf(rights.whole(agent.grant).copy(titles = true, excerpts = true, shareFolders = false)) }
-    val access = if (permanent) saved else once
-    var query by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(if (access.chats.isEmpty() && access.folders.isNotEmpty()) 1 else 0) }
-    var picking by remember { mutableStateOf(!access.all && access.coversChats) }
-    // Names and messages go together. Only the chats are chosen.
-    fun change(next: Access) { next.copy(titles = true, excerpts = true, shareFolders = false).let { if (permanent) saved = it else once = it } }
-    val count = remember(access, directory, base) { access.scope(base, directory.keys).size }
     val colors = MaterialTheme.colorScheme
-    val tooMany = !access.all && (access.chats.size > 2000 || access.folders.size > 512)
-    Column(Modifier.fillMaxSize()) {
-        fun allow(next: Access, all: Boolean = false) { scope.launch { 
+    val rights = remember { Allowed(context, session.account, agent.id) }
+    // What it can read until that is turned off. Before version 55 less was given, so that has to be confirmed first.
+    val always = rights.whole(agent.grant).let { if (rights.reads && it.granted) it else Access() }
+    val next = remember { session.once.copy(chats = (session.once.chats + session.initial).intersect(directory.keys)) }
+    var lasting by remember { mutableStateOf(permanent) }
+    var ticked by remember { mutableStateOf(if (permanent) rights.whole(agent.grant) else next) }
+    var reach by remember { mutableStateOf(if (ticked.all) Reach.ALL else if (ticked.coversChats || !permanent) Reach.CHOSEN else Reach.NONE) }
+    var joined by remember { mutableStateOf(false) }
+    var chose by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var tab by remember { mutableIntStateOf(if (ticked.chats.isEmpty() && ticked.folders.isNotEmpty()) 1 else 0) }
+    fun length(until: Boolean) {
+        if (until == lasting) return
+        lasting = until
+        val whole = rights.whole(agent.grant)
+        // The first time, what already counts for the other length comes along.
+        if (!joined) (if (until) whole else next).let {
+            ticked = ticked.copy(chats = ticked.chats + it.chats, folders = ticked.folders + it.folders)
+        }
+        joined = true
+        if (chose) return
+        // All chats until it is turned off doesn't become all chats for the next message: that would open more than was chosen.
+        ticked = ticked.copy(all = next.all || until && whole.all)
+        reach = when {
+            ticked.all -> Reach.ALL
+            ticked.coversChats -> Reach.CHOSEN
+            reach == Reach.ALL -> Reach.NONE
+            else -> reach
+        }
+    }
+    // For the next message only, what it can read anyway is shown as such and stays as it is.
+    val already = if (lasting) Access() else always
+    // All chats, but not those of linked apps: the person said so, or wasn't asked yet.
+    val partly = always.all && rights.linked != LinkedReach.YES && directory.keys.any(::isAppRef)
+    val full = already.all && !partly
+    val open = remember(already, directory, base) { already.scope(base, directory.keys).filterTo(mutableSetOf()) {
+        !isAppRef(it) || rights.linked == LinkedReach.YES || it in rights.linkedChats
+    } }
+    val count = remember(ticked, open, directory, base) { (ticked.copy(all = false).scope(base, directory.keys) - open).size }
+    val tooMany = reach == Reach.CHOSEN && (ticked.chats.size > 2000 || ticked.folders.size > 512 || count > 2000)
+    val picked = Access(chats = ticked.chats - open, folders = ticked.folders - already.folders, titles = true, excerpts = true)
+    /** [tapped]: on the line itself, not the check mark. */
+    fun save(reach: Reach, tapped: Boolean = false) {
+        val given = when {
+            // Chats of linked apps that were chosen one by one stay, as long as all chats doesn't mean those.
+            reach == Reach.ALL -> Access(all = true, chats = if (lasting && !tapped) rights.linkedChats else emptySet(), titles = true, excerpts = true)
+            reach == Reach.CHOSEN && picked.coversChats -> picked
+            else -> Access()
+        }
+        if (!lasting) {
+            session.once = given
+            back()
+        } else scope.launch {
             // Only a tap on All chats, or one more folder, says something about the chats of linked apps. The check mark alone doesn't.
-            val wider = all || (next.folders - agent.grant.folders).isNotEmpty()
-            if (session.allow(agent, rights, next, wider)) back()
-         } }
-        Header(if (permanent) "Can read" else "Attach chats",
-            if (permanent) "${agent.name} · Until you change it" else "For your next message · " + if (count == 1) "1 chat" else "$count chats", back) {
-            TelegramButton(R.drawable.input_done, if (permanent) "Allow" else "Attach", enabled = !session.saving && !tooMany) {
-                val next = when {
-                    access.all -> access.copy(chats = emptySet(), folders = emptySet())
-                    access.coversChats -> access
-                    else -> Access()
+            val wider = given.all && (tapped || !agent.grant.all) || (given.folders - agent.grant.folders).isNotEmpty()
+            if (session.allow(agent, rights, given, wider)) {
+                session.once = when {
+                    // It was shown here together with the rest, so this choice replaces it.
+                    joined -> Access()
+                    given.all && rights.linked != LinkedReach.YES -> session.once
+                    else -> session.once.beyond(given)
                 }
-                if (permanent) allow(next)
-                else {
-                    session.once = next
-                    back()
-                }
+                back()
             }
         }
-        if (permanent) {
-            // One tap for the two that need nothing more.
-            val partly = access.all && rights.linked != LinkedReach.YES && directory.keys.any(::isAppRef)
-            Choice("All chats", access.all, if (partly) "Without your linked apps now. Tap to include them" else "Names and messages, also in linked apps and in chats you start later", true) { allow(Access(all = true, titles = true, excerpts = true), all = true) }
-            Choice("Chosen chats", !access.all && picking, if (access.all || !picking) "" else if (count == 0) "Choose them below, then tap the check mark" else if (count == 1) "1 chat" else "$count chats", true) {
-                picking = true
-                if (access.all) change(access.copy(all = false))
-            }
-            Choice("None of your chats", !access.all && !picking, "It can still do everything else", true) { allow(Access()) }
-            Text("What it reads goes to OpenRouter and the company that runs the model.", Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
-            HorizontalDivider(Modifier.padding(top = 6.dp), thickness = .5.dp)
+    }
+    Column(Modifier.fillMaxSize()) {
+        Header("What it can read", agent.name, back) {
+            TelegramButton(R.drawable.input_done, "Save", enabled = !session.saving && !tooMany) { if (full) back() else save(reach) }
         }
-        if (tooMany || count > 2000) Text("Choose up to 2,000 chats and 512 folders per request.",
-            Modifier.padding(horizontal = 16.dp), color = colors.error, fontSize = 13.sp)
+        Text("How long", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        HowLong("Next message only", lasting, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), !session.saving, ::length)
         session.failure?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.error) }
-        if (!permanent) Choice("All chats", access.all) { change(access.copy(all = it)) }
-        val listed = !access.all && (!permanent || picking)
-        if (listed) PrimaryTabRow(tab) {
+        if (full) {
+            Text("It can already read all your chats. To change that, choose “Until I turn it off”.",
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 15.sp, lineHeight = 20.sp)
+            return@Column
+        }
+        // One tap for the two that need nothing more.
+        Choice("All chats", reach == Reach.ALL, when {
+            lasting && partly -> "Without your linked apps now. Tap to include them"
+            lasting -> "Names and messages, also in linked apps and in chats you start later"
+            else -> "Names and messages, also in linked apps"
+        }, true, !session.saving) { save(Reach.ALL, tapped = true) }
+        Choice("Chosen chats", reach == Reach.CHOSEN, when {
+            reach != Reach.CHOSEN -> ""
+            !picked.coversChats -> "Choose them below, then tap the check mark"
+            else -> picked.summary().replaceFirstChar { it.uppercase() }
+        }, true, !session.saving) {
+            reach = Reach.CHOSEN
+            chose = true
+            ticked = ticked.copy(all = false)
+        }
+        if (already.coversChats) Choice("Only what’s already allowed", reach == Reach.NONE,
+            rights.summary(already).replaceFirstChar { it.uppercase() } + ", until you turn it off", true) { save(Reach.NONE) }
+        else Choice("None of your chats", reach == Reach.NONE, "It can still do everything else", true, !session.saving) { save(Reach.NONE) }
+        Text("What it reads goes to OpenRouter and the company that runs the model.", Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
+        if (reach != Reach.CHOSEN) return@Column
+        HorizontalDivider(Modifier.padding(top = 6.dp), thickness = .5.dp)
+        if (tooMany) Text("Choose up to 2,000 chats and 512 folders.", Modifier.padding(horizontal = 16.dp), color = colors.error, fontSize = 13.sp)
+        PrimaryTabRow(tab) {
             listOf("Chats", "Folders").forEachIndexed { index, label ->
                 Tab(tab == index, { tab = index }, text = { Text(label) })
             }
         }
-        when {
-            !listed -> Unit
-            tab == 0 -> ChatPicker(directory, access.chats, Modifier.weight(1f)) { change(access.copy(chats = it)) }
-            else -> LazyColumn {
-                item {
-                    Text(if (base.items.isEmpty()) "No folders yet." else "Access follows each folder as its chats change" + (if (permanent && directory.keys.any(::isAppRef)) ", also with chats of your linked apps." else "."),
-                        Modifier.padding(16.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
-                }
-                item { ListSearch(query, base.items.size, Modifier.padding(horizontal = 16.dp)) { query = it } }
-                val shown = base.items.filter { found(query, it.name) }
-                if (shown.isEmpty() && base.items.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 16.dp)) }
-                items(shown, key = { it.id }) { folder ->
-                    Choice(folder.name, folder.id in access.folders, base.path(folder)) { change(access.copy(folders = access.folders.toggleChat(folder.id))) }
+        if (tab == 0) ChatPicker(directory, ticked.chats, Modifier.weight(1f), allowed = open) { ticked = ticked.copy(chats = it) }
+        else LazyColumn(Modifier.weight(1f)) {
+            if (base.items.isEmpty() || lasting) item {
+                Text(if (base.items.isEmpty()) "No folders yet." else "It can then also read chats that you add to the folder later" + (if (directory.keys.any(::isAppRef)) ", and those of linked apps in it." else "."),
+                    Modifier.padding(16.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
+            }
+            item { ListSearch(query, base.items.size, Modifier.padding(horizontal = 16.dp)) { query = it } }
+            val shown = base.items.filter { found(query, it.name) }
+            if (shown.isEmpty() && base.items.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 16.dp)) }
+            items(shown, key = { it.id }) { folder ->
+                val before = folder.id in already.folders
+                Choice(folder.name, before || folder.id in ticked.folders, if (before) "Already allowed" else base.path(folder), enabled = !before) {
+                    ticked = ticked.copy(folders = ticked.folders.toggleChat(folder.id))
                 }
             }
         }
     }
 }
+
+private enum class Reach { ALL, CHOSEN, NONE }

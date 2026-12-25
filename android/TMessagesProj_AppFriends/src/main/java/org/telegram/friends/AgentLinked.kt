@@ -16,6 +16,10 @@ internal enum class LinkedReach { UNASKED, YES, NO }
 internal fun Allowed.whole(grant: Access): Access =
     if (linkedChats.isEmpty()) grant else grant.copy(chats = grant.chats + linkedChats, titles = true, excerpts = true)
 
+/** [grant] in words, for the person. */
+internal fun Allowed.summary(grant: Access) =
+    if (grant.all && linked != LinkedReach.YES && hasLinkedChats()) "all chats except your linked apps" else grant.summary()
+
 /** Saves what the agent may read from now on. A new choice of all chats or of a folder is [wider]: it includes linked apps. */
 internal suspend fun AssistantSession.allow(agent: Agent, rights: Allowed, next: Access, wider: Boolean): Boolean {
     val linked = next.chats.filterTo(mutableSetOf(), ::isAppRef)

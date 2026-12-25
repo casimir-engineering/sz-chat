@@ -258,7 +258,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                                 Text("Tell me what to do in SZ Chat: sort chats into folders, change a setting, find a message or write to a friend. " +
                                     "I ask you before anything reaches other people or can’t be undone.")
                                 if (!told) Text("What you write here goes to OpenRouter and the company that runs the model, together with this " +
-                                    "conversation, the names of your folders and the chats you attach or let me read. We ask them not to keep it.",
+                                    "conversation, the names of your folders and the chats you let me read. We ask them not to keep it.",
                                     Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp)
                                 if (Translation.secret.isEmpty() && !Translation.closed) TextButton({ asking = false }) { Text("Set up OpenRouter") }
                                 if (reads.startsWith("Can’t")) TextButton({ context = true }) { Text("Choose chats I can read") }
@@ -268,19 +268,13 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                 }
             }
             if (base == null && store.failure != null) TextButton({ scope.launch { store.load() } }) { Text("Retry loading folders") }
-            if (base != null) Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { context = true }.heightIn(min = 40.dp).padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(reads, Modifier.weight(1f), color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                Text("Change", Modifier.padding(start = 12.dp), color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            }
-            if (session.once.granted) Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { context = false }.heightIn(min = 42.dp).padding(start = 16.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("Attached: ${session.once.summary()}", Modifier.weight(1f),
-                    color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                TelegramButton(R.drawable.msg_cancel, "Remove attached chats") { session.clearContext() }
-            }
+            // What it can read, and for how long. A tap opens the page for exactly that.
+            val now = session.using
+            if (base != null && (!reads.startsWith("Can’t") || !now.granted && !session.once.granted)) ReadRow(reads, enabled) { context = true }
+            if (now.granted) ReadRow("This message only: ${now.summary()}${if (now.all && session.apart) " except your linked apps" else ""}", false)
+            else if (session.once.granted) ReadRow("Next message only: ${session.once.summary()}", enabled, { session.clearContext() }) { context = false }
             Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                TelegramButton(R.drawable.input_attach, "Attach chats", colors.onSurfaceVariant, enabled) { context = false }
+                TelegramButton(R.drawable.input_attach, "Let it read chats for your next message", colors.onSurfaceVariant, enabled) { context = false }
                 MessageEditor(session.draft, "Message", true, memoryOnly = true) { editor = it }
                 if (thinking) TelegramButton(R.drawable.msg_cancel, "Stop generating") {
                     session.generation?.cancel()
@@ -289,5 +283,16 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                 } else TelegramButton(R.drawable.msg_send, "Send", colors.primary, enabled = enabled && prompt.isNotBlank(), sendOnRelease = true, onClick = ::send)
             }
         }
+    }
+}
+
+@Composable
+private fun ReadRow(text: String, enabled: Boolean, remove: (() -> Unit)? = null, change: (() -> Unit)? = null) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().then(if (change == null) Modifier else Modifier.clickable(enabled = enabled, onClick = change))
+        .heightIn(min = 40.dp).padding(start = 16.dp, end = if (remove == null) 16.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f).padding(vertical = 4.dp), color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, lineHeight = 18.sp)
+        if (change != null) Text("Change", Modifier.padding(start = 12.dp), color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        if (remove != null) TelegramButton(R.drawable.msg_cancel, "Don’t let it read these", enabled = enabled, onClick = remove)
     }
 }

@@ -7,8 +7,10 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.clickable
@@ -66,6 +68,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     val needs = remember(data) { NeedsYou.of(data) }
     val links = remember(data) { LinkState.of(data) }
     val linkTime = rememberLinkClock(links.isNotEmpty())
+    var aboutLink by remember { mutableStateOf<String?>(null) }
     val inbound = remember(data) { data?.entries("rows")?.count(::incomingRequest) ?: 0 }
     val history = rememberHistorySearch(data?.optJSONObject("footer")?.string("friends_id").orEmpty(),
         HistoryScope(), ready, query = { request ->
@@ -287,12 +290,20 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     PrimaryScrollableTabRow(tab, Modifier.keepClear(), edgePadding = 4.dp, containerColor = MaterialTheme.colorScheme.surface) {
                         Tab(tab == 0, { store.tab = null }, text = { Text("Chats") }, selectedContentColor = nearbyInk())
                         linkedApps.forEach { item ->
-                            Tab(app?.id == item.id, { store.openApp(item.id) },
+                            val link = links[item.id].takeIf { needs.none { need -> need.app == item.id } }
+                            // From another tab the green dot has nothing to explain, so there it is a part of the tab.
+                            val about = if (link == null || app?.id != item.id && link.shown(linkTime) == LinkState.Shown.OK) null else ({
+                                if (app?.id != item.id) store.openApp(item.id)
+                                aboutLink = item.id
+                            })
+                            Tab(app?.id == item.id, { store.openApp(item.id) }, if (about == null) Modifier else Modifier.semantics {
+                                customActions = listOf(CustomAccessibilityAction("About the connection") { about(); true })
+                            },
                                 selectedContentColor = nearbyInk(), text = {
                                 Row(Modifier.widthIn(max = 200.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     AppIcon(item.source, item.name, 20.dp, icon = item.icon.ifBlank { icons[item.id].orEmpty() })
-                                    LinkDot(links[item.id], needs.any { it.app == item.id }, linkTime)
+                                    LinkDot(links[item.id], needs.any { it.app == item.id }, linkTime, about)
                                     Text(item.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (item.unread > 0) Text("· ${item.unread}".asLabel())
                                 }
@@ -314,6 +325,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                         }
                     }
                 }
+            }
+            aboutLink?.let { id ->
+                val about = linkedApps.firstOrNull { it.id == id }
+                val link = links[id]
+                if (about != null && link != null && needs.none { it.app == id }) LinkSheet(about, about.icon.ifBlank { icons[id].orEmpty() }, link, linkTime) { aboutLink = null }
+                else SideEffect { aboutLink = null }
             }
             Box(Modifier.weight(1f)) {
                 Column(Modifier.fillMaxSize()) {
@@ -341,7 +358,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     if (search == null && !archive && folder == null) needs.forEach { item ->
                         if (app == null || app.id == item.app) NeedsYouCard(item, linkedApps.firstOrNull { it.id == item.app })
                     }
-                    if (app != null && search == null && !archive && needs.none { it.app == app.id }) links[app.id]?.let { LinkLine(it, linkTime) }
+                    if (app != null && search == null && !archive && needs.none { it.app == app.id }) links[app.id]?.let { LinkLine(it, linkTime) { aboutLink = app.id } }
                     if (search == null && !archive && hidden.isNotEmpty() && folder == null && app == null && localIds.isEmpty()) {
                         Row(Modifier.fillMaxWidth().clickable { store.archive = true }.padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically) {

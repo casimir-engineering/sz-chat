@@ -35,7 +35,7 @@ internal fun NewGroup(groups: GroupFeed?, home: () -> Unit, find: () -> Unit, cr
     var picture by remember { mutableStateOf<JSONObject?>(null) }
     val changeable = "groups.change" in FriendsHost.helperCapabilities()
     GroupPicker(friends, groups != null, groups?.supportsOwner == true, home, find, if (!changeable) null else { title, enabled ->
-        PictureChoice(title, picture, picture != null, enabled, { picture = it }) { GroupAvatar(it) }
+        PictureChoice(PictureUse.group(title.trim()), picture, picture != null, enabled, { picture = it }) { GroupAvatar(it) }
     }) { title, ids, token, direct ->
         val group = requireNotNull(groups).create(title, ids, token, direct)
         // The group exists and its invitations are out, with or without the picture.

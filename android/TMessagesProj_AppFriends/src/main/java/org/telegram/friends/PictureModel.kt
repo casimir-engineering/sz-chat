@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.Rect
+import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +59,6 @@ internal object PictureModels : ModelList() {
             val price = few.withPermit {
                 try {
                     val answer = fetch("$BASE/images/models/${model.id}/endpoints")
-                    cleaning[model.id] = price(answer, size(model.id), given = true)
                     price(answer, size(model.id))
                 }
                 catch (cancel: CancellationException) { throw cancel }
@@ -69,19 +69,14 @@ internal object PictureModels : ModelList() {
         }
     }
     private val asked = mutableSetOf<String>()
-    private val cleaning = mutableMapOf<String, String>()
 
     /** What one picture costs, if there is a price for that. With several companies, the highest. */
-    internal fun price(answer: JSONObject, size: String?, given: Boolean = false): String {
+    internal fun price(answer: JSONObject, size: String?): String {
         val each = answer.entries("endpoints").map { company ->
             val lines = company.entries("pricing").filter { it.string("billable") == "output_image" }
             if (lines.any { it.string("unit") != "image" }) return ""
             val line = lines.firstOrNull { it.string("variant").equals(size, true) && size != null } ?: lines.firstOrNull { it.string("variant").isEmpty() }
-            val made = line?.opt("cost_usd")?.toString()?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return ""
-            // Some also charge for the picture they are given.
-            val taken = company.entries("pricing").filter { given && it.string("billable").startsWith("input_") && it.string("billable") != "input_text" }
-            if (taken.any { it.string("unit") != "image" }) return ""
-            made + (taken.maxOfOrNull { it.opt("cost_usd")?.toString()?.toBigDecimalOrNull() ?: return "" } ?: BigDecimal.ZERO)
+            line?.opt("cost_usd")?.toString()?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return ""
         }
         return each.maxOrNull()?.let { "${cost(it)} per picture" }.orEmpty()
     }
@@ -98,17 +93,11 @@ internal object PictureModels : ModelList() {
         return List(sizes.length()) { sizes.optString(it) }.filter { it in tiers }.minByOrNull(tiers::indexOf)
     }
 
-    /** Can redraw a picture that it is given. */
-    fun cleans(model: String) = (abilities[model]?.optJSONObject("input_references")?.optInt("max") ?: 0) > 0
-    fun cleanPrice(model: String) = cleaning[model].orEmpty()
-
-    fun request(model: String, words: String, given: String? = null): JSONObject = JSONObject().put("model", model)
-        .put("prompt", if (given != null) "Redraw this picture as a small round icon. Keep the same subject, shapes, colours and letters. " +
-            "Make it sharp and clean, in the middle, on a plain background of one colour. Add nothing." else "A picture for a small round icon: one clear subject in the middle, a plain background, no text. The subject: $words")
+    fun request(model: String, words: String): JSONObject = JSONObject().put("model", model)
+        .put("prompt", "A picture for a small round icon: one clear subject in the middle, a plain background, no text. The subject: $words")
         .put("provider", JSONObject().put("data_collection", "deny").put("zdr", true)).apply {
             if (abilities[model]?.has("aspect_ratio") == true) put("aspect_ratio", "1:1")
             size(model)?.let { put("resolution", it) }
-            given?.let { put("input_references", JSONArray().put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", it)))) }
         }
 
     private fun prefs(context: Context) = context.getSharedPreferences("pictures", Context.MODE_PRIVATE)
@@ -118,28 +107,12 @@ internal object PictureModels : ModelList() {
         val all = list ?: return before ?: FIRST
         return listOfNotNull(before, FIRST).firstOrNull { id -> all.any { it.id == id } } ?: all.first().id
     }
-    fun choose(context: Context, model: String, cleaning: Boolean = false) =
-        prefs(context).edit().putString(if (cleaning) "cleaner" else "model", model).apply()
-    /** What cleans up a picture: what was chosen for that, else what makes pictures if it can, else the first that can. */
-    fun cleaner(context: Context): String {
-        val before = prefs(context).getString("cleaner", null)?.takeIf(::validModel)
-        val all = list ?: return before ?: FIRST
-        return listOfNotNull(before, chosen(context), FIRST).firstOrNull { id -> cleans(id) && all.any { it.id == id } }
-            ?: all.firstOrNull { cleans(it.id) }?.id ?: FIRST
-    }
-}
-
-/** Those of them that can clean up a picture. */
-internal object PictureCleaners : ModelList() {
-    override val note = "Where no price is shown, it depends on the picture. You see what each one cost."
-    override suspend fun load() {
-        PictureModels.load()
-        list = PictureModels.list?.filter { PictureModels.cleans(it.id) }?.map { it.copy(price = PictureModels.cleanPrice(it.id)) }?.also { check(it.isNotEmpty()) }
-    }
+    fun choose(context: Context, model: String) = prefs(context).edit().putString("model", model).apply()
 }
 
 /** A picture that was made and isn't used yet. */
 internal class MadePicture(val image: Bitmap, val cost: String) {
+    val at = SystemClock.elapsedRealtime()
     val crop get() = profileCrop(image.width, image.height, 1f, image.width / 2f, image.height / 2f)
         .let { Rect(it.left, it.top, it.left + it.side, it.top + it.side) }
 }
@@ -147,14 +120,11 @@ internal class MadePicture(val image: Bitmap, val cost: String) {
 private const val LARGEST = 24 * 1024 * 1024
 
 // The same rules as for the Assistant: one fixed address, no redirects, no second try, the key only in the header.
-internal suspend fun makePicture(key: String, model: String, words: String, given: Bitmap? = null): MadePicture = withContext(Dispatchers.IO) {
+internal suspend fun makePicture(key: String, model: String, words: String): MadePicture = withContext(Dispatchers.IO) {
     require(validSecret(key))
     if ("sk-or-v1-" in words || key in words) throw ModelFailure("Take your key out of the description.")
     require(BuildConfig.DEBUG || BuildConfig.OPENROUTER_IMAGES.startsWith("https://"))
-    val source = given?.let { image ->
-        "data:image/png;base64," + Base64.encodeToString(ByteArrayOutputStream().also { image.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray(), Base64.NO_WRAP)
-    }
-    val bytes = PictureModels.request(model, words, source).toString().toByteArray()
+    val bytes = PictureModels.request(model, words).toString().toByteArray()
     val connection = URL(BuildConfig.OPENROUTER_IMAGES).openConnection() as HttpURLConnection
     // Reading waits for the whole picture. Only closing the connection ends it early.
     val stop = launch { try { awaitCancellation() } finally { connection.disconnect() } }
@@ -176,7 +146,7 @@ internal suspend fun makePicture(key: String, model: String, words: String, give
             200 -> Unit
             401 -> { Translation.answered(key, false); throw ModelFailure(KEY_REFUSED, 401) }
             402 -> throw ModelFailure("Your OpenRouter credit is used up.", 402)
-            400, 403, 422 -> throw ModelFailure(if (given == null) "This model refused. Change the description or choose another model." else "This model refused. Choose another one.")
+            400, 403, 422 -> throw ModelFailure("This model refused. Change the description or choose another model.")
             404 -> throw ModelFailure("This model isn’t available now. Choose another one.")
             429 -> throw ModelFailure("Too many requests. Try again later.", 429)
             else -> throw ModelFailure("The model didn’t answer. Try again or choose another one.")

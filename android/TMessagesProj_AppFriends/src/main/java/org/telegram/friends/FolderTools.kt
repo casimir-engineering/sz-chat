@@ -65,7 +65,7 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
     } }
     pictured?.let { folder ->
         var saved by remember { mutableStateOf(false) }
-        PictureSheet(folder.name, folder.picture.isNotBlank(), { pictured = null; if (saved) done() }, {
+        PictureSheet(PictureUse.folder(folder.name), folder.picture.isNotBlank(), { pictured = null; if (saved) done() }, {
             store.setPicture(folder.id, it)
             saved = true
         }) { FolderPicture(folder.picture, it) }

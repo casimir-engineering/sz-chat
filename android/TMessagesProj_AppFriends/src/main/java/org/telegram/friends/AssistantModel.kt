@@ -3,10 +3,12 @@ package org.telegram.friends
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -64,6 +66,8 @@ internal suspend fun openRouterAnswer(key: String, body: JSONObject): JSONObject
     val bytes = body.toString().toByteArray()
     require(BuildConfig.DEBUG || BuildConfig.OPENROUTER.startsWith("https://"))
     val connection = URL(BuildConfig.OPENROUTER).openConnection() as HttpURLConnection
+    // Reading waits for the whole answer. Only closing the connection ends it early.
+    val stop = launch { try { awaitCancellation() } finally { connection.disconnect() } }
     try {
         connection.requestMethod = "POST"
         connection.instanceFollowRedirects = false
@@ -99,7 +103,11 @@ internal suspend fun openRouterAnswer(key: String, body: JSONObject): JSONObject
             }
         }
         JSONObject(response.toString("UTF-8"))
+    } catch (broken: java.io.IOException) {
+        ensureActive()
+        throw broken
     } finally {
+        stop.cancel()
         connection.disconnect()
     }
 }

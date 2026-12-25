@@ -40,7 +40,9 @@ internal sealed class Pause<T> {
     class Reading(val chat: String?, val title: String,
                   /** "All chats" would also mean those of linked apps. */
                   val linked: Boolean = false) : Pause<Reading.Reply>() {
-        enum class Reply { NO, CHAT, ALL }
+        enum class Reach { NO, CHAT, ALL }
+        /** [lasting]: until the person turns it off. Otherwise until this task is done. */
+        class Reply(val reach: Reach, val lasting: Boolean = false)
     }
 
     /** An access from before linked apps were part of it. [folders]: it is for folders, not for all chats. */
@@ -310,10 +312,11 @@ internal class AgentTask(
 
     private suspend fun read(chat: String?) {
         if (apart && chat != null && isAppRef(chat)) throw ToolFailure("The person doesn’t want you to read chats with a tab. Go on without them.")
-        when (hold(Pause.Reading(chat, chat?.let(hands::title).orEmpty(), !apart && hasLinkedChats()))) {
-            Pause.Reading.Reply.NO -> { declined = true; throw ToolFailure("The person doesn’t want you to read this. Go on without it, or say what is missing.") }
-            Pause.Reading.Reply.CHAT -> hands.allow(chat)
-            Pause.Reading.Reply.ALL -> hands.allow(null, !apart)
+        val reply = hold(Pause.Reading(chat, chat?.let(hands::title).orEmpty(), !apart && hasLinkedChats()))
+        when (reply.reach) {
+            Pause.Reading.Reach.NO -> { declined = true; throw ToolFailure("The person doesn’t want you to read this. Go on without it, or say what is missing.") }
+            Pause.Reading.Reach.CHAT -> hands.allow(chat, reply.lasting)
+            Pause.Reading.Reach.ALL -> hands.allow(null, reply.lasting, !apart)
         }
         if (!hands.reads(chat)) throw ToolFailure("The access couldn’t be saved.")
     }

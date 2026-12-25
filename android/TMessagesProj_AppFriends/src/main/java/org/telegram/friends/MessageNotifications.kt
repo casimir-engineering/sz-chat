@@ -5,15 +5,14 @@ import android.app.*
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.content.LocusIdCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import app.shenzhen.friends.notify.NotificationPresenter
 import app.shenzhen.friends.notify.Notifications
@@ -69,9 +68,14 @@ internal object MessageNotifications : NotificationPresenter {
     private val revisions = NoticeRevisions()
     private val processing = mutableSetOf<String>()
     private var groupUpdate: Job? = null
+    /** What each card shows, to draw it again when a picture arrives after the message. */
+    private class Shown(val requests: List<Request>, val faces: NoticeFaces)
+    private val shown = mutableMapOf<String, Shown>()
+    private var app: Context? = null
 
     fun install(context: Context) {
         Notifications.presenter = this
+        app = context.applicationContext
         val manager = context.notifier()
         val legacy = manager.getNotificationChannel("friends.messages.silent")
         if (manager.getNotificationChannel(CHANNEL) == null) {
@@ -95,15 +99,46 @@ internal object MessageNotifications : NotificationPresenter {
                         pending.clear()
                         recent.clear()
                         revisions.clear()
+                        shown.clear()
                         manager.activeNotifications.filter { it.id == CHILD }.forEach { manager.cancel(it.tag, it.id) }
                         IncomingNotifications.cancelMissed(context)
                         manager.cancel(SUMMARY)
                     }
                     previous = current
                 }
+                picturesChanged()
             }
         }
     }
+
+    /** Called with every new list, so it only compares unless a card's picture is another one now. */
+    fun picturesChanged() {
+        tasks.launch {
+            val context = app ?: return@launch
+            for ((tag, card) in shown.toMap()) if (NoticePictures.mark(card.requests.last().thread) != card.faces.mark) redraw(context, tag, card)
+        }
+    }
+
+    private suspend fun redraw(context: Context, tag: String, card: Shown) {
+        val faces = card.faces + faces(context, card.requests, 5_000)
+        // Meanwhile a message may have come, or the person dismissed or answered the card.
+        val there = context.notifier().activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag }?.notification
+        if (shown[tag] !== card || tag in pending) return
+        if (there == null) shown.remove(tag)
+        else if (there.flags and ANSWERED == 0 && there.extras.containsKey(Notification.EXTRA_MESSAGES) && Notifications.allowed(context))
+            runCatching { display(context, tag, card.requests, faces, again = true, count = there.number, follow = false) }
+    }
+
+    private fun writers(batch: List<Request>) = batch.takeLast(10).mapNotNull { noticeWriter(it, isGroup(it)) }.toSet()
+
+    private suspend fun faces(context: Context, batch: List<Request>, wait: Long) =
+        NoticePictures.of(context, batch.last(), writers(batch), wait)
+
+    // A group of a linked app, or a channel, is an ordinary conversation to the library.
+    private fun linkedGroup(thread: String) = isLinkedRef(thread) && FriendsHost.list.value?.entries("rows")
+        ?.any { it.string("conversation_id") == thread && it.optBoolean("group") } == true
+
+    private fun isGroup(item: Request) = item.kind == "group" || linkedGroup(item.thread)
 
     fun open(intent: Intent?) {
         if (intent?.action != OPEN) return
@@ -156,10 +191,14 @@ internal object MessageNotifications : NotificationPresenter {
             if (batch.size > 1) return@launch
             // One sound for the complete burst already collected by Friends.
             delay(120)
+            // All of them may be taken back or read by now, and again after the pictures.
+            if (pending[tag] !== batch) return@launch
+            // A picture never holds up a message for long.
+            val faces = faces(context, batch, 700)
             if (pending[tag] !== batch) return@launch
             pending.remove(tag)
             if (account != account() || focus.thread == request.thread || !Notifications.allowed(context)) return@launch
-            runCatching { display(context, tag, batch) }.onFailure {
+            runCatching { display(context, tag, batch, faces) }.onFailure {
                 if (BuildConfig.DEBUG) android.util.Log.w("SZChat.Notices", "Unable to show notification")
             }
         }
@@ -181,14 +220,17 @@ internal object MessageNotifications : NotificationPresenter {
             waiting?.removeAll { it.key in keys }
             if (waiting?.isEmpty() == true) pending.remove(tag)
             val coming = waiting.orEmpty().map { it.key }
-            val shown = left.filter { it.key !in coming }
+            val standing = left.filter { it.key !in coming }
             // One that the person dismissed stays away.
             if (context.notifier().activeNotifications.none { it.id == CHILD && it.tag == tag }) return@launch
-            if (shown.isEmpty()) {
+            if (standing.isEmpty()) {
                 revisions.retired(tag)
                 cancelCard(context, tag)
                 updateGroup(context)
-            } else if (Notifications.allowed(context)) runCatching { display(context, tag, shown, again = true) }.onFailure {
+            // With the pictures it has: waiting for others here could draw over a message that comes meanwhile.
+            } else if (Notifications.allowed(context)) runCatching {
+                display(context, tag, standing, NoticeFaces(NoticePictures.size(context)), again = true)
+            }.onFailure {
                 if (BuildConfig.DEBUG) android.util.Log.w("SZChat.Notices", "Unable to redraw notification")
             }
         }
@@ -197,6 +239,7 @@ internal object MessageNotifications : NotificationPresenter {
     // Since Android 15 a card that was answered stays, whatever its app cancels, until the app has posted it once more.
     @SuppressLint("MissingPermission")
     private fun cancelCard(context: Context, tag: String, answer: String? = null): Job? {
+        shown.remove(tag)
         val manager = context.notifier()
         fun card() = manager.activeNotifications.firstOrNull { it.id == CHILD && it.tag == tag }?.notification
         val old = card()
@@ -232,12 +275,19 @@ internal object MessageNotifications : NotificationPresenter {
 
     fun callTag(call: DirectCall) = noticeTag(account(), if (call.key.conference) "group:" + call.key.peer else call.key.peer)
 
-    fun openChat(context: Context, tag: String, call: Boolean = false): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).setAction(OPEN)
-            .setData(Uri.parse("szchat-notice://${if (call) "call" else "open"}/$tag"))
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-    }
+    private fun openIntent(context: Context, tag: String, call: Boolean = false) = Intent(context, MainActivity::class.java).setAction(OPEN)
+        .setData(Uri.parse("szchat-notice://${if (call) "call" else "open"}/$tag"))
+        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+    fun openChat(context: Context, tag: String, call: Boolean = false): PendingIntent =
+        PendingIntent.getActivity(context, 0, openIntent(context, tag, call), PendingIntent.FLAG_IMMUTABLE)
+
+    // Telegram NotificationsController.createNotificationShortcut: the system, and phones that draw notifications in
+    // their own way, take a conversation's picture from its shortcut first.
+    private fun shortcut(context: Context, tag: String, name: String, icon: IconCompat, person: Person?) =
+        ShortcutInfoCompat.Builder(context, tag).setShortLabel(name).setLongLabel(name).setIcon(icon)
+            .setIntent(openIntent(context, tag)).setLongLived(true).setLocusId(LocusIdCompat(tag))
+            .apply { person?.let(::setPerson) }.build()
 
     private fun action(context: Context, name: String, tag: String, revision: String): PendingIntent {
         // Android keeps an open reply field, and the text in it, only while the
@@ -249,23 +299,6 @@ internal object MessageNotifications : NotificationPresenter {
         val flags = if (!reply) PendingIntent.FLAG_IMMUTABLE
             else PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
         return PendingIntent.getBroadcast(context, 0, intent, flags)
-    }
-
-    private fun avatar(context: Context, name: String, picture: String): Bitmap {
-        val size = (48 * context.resources.displayMetrics.density).toInt().coerceIn(48, 192)
-        if (picture.isNotEmpty()) roundPicture(picture, size)?.let { return it }
-        val avatar = initialsAvatar(name)
-        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { image ->
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            val canvas = Canvas(image)
-            val half = size / 2f
-            paint.color = Color.parseColor(avatar.string("color"))
-            canvas.drawCircle(half, half, half, paint)
-            paint.textSize = size * 0.39f
-            paint.textAlign = Paint.Align.CENTER
-            paint.color = Color.WHITE
-            canvas.drawText(avatar.string("initials"), half, half - (paint.ascent() + paint.descent()) / 2, paint)
-        }
     }
 
     private fun base(context: Context) = NotificationCompat.Builder(context, CHANNEL)
@@ -303,26 +336,28 @@ internal object MessageNotifications : NotificationPresenter {
     }
 
     @SuppressLint("MissingPermission")
-    private fun display(context: Context, tag: String, batch: List<Request>, again: Boolean = false) {
+    private fun display(context: Context, tag: String, batch: List<Request>, found: NoticeFaces, again: Boolean = false, count: Int? = null, follow: Boolean = true) {
         val manager = context.notifier()
         val children = manager.activeNotifications.filter { it.id == CHILD }
         val card = children.firstOrNull { it.tag == tag }?.notification
         val old = card.takeUnless { again }
         val latest = batch.last()
         val revision = UUID.randomUUID().toString()
-        // A group of a linked app, or a channel, is an ordinary conversation to the library.
-        val linked = if (!isLinkedRef(latest.thread)) null else FriendsHost.list.value?.entries("rows")
-            ?.firstOrNull { it.string("conversation_id") == latest.thread && it.optBoolean("group") }
-        val linkedGroup = linked != null
-        val group = latest.kind == "group" || linkedGroup
+        val group = isGroup(latest)
         val messages = latest.kind in setOf("message", "file", "group")
-        val own = if (latest.kind == "group") GroupPictures.of(latest.thread.removePrefix("group:")) else linked?.optJSONObject("avatar")
-        val icon = avatar(context, latest.title, own?.takeIf { it.string("kind") == "image" }?.string("path").orEmpty())
-        val count = (old?.number ?: 0) + batch.size
+        val number = count ?: ((old?.number ?: 0) + batch.size)
+        val before = shown.remove(tag)
+        val faces = before?.faces?.plus(found) ?: found
+        val picture = faces.chat(latest.title)
+        val icon = IconCompat.createWithBitmap(picture)
+        // After a restart the older messages on the card are no longer known here, and it stays as it is.
+        if (again || old == null || before != null) shown[tag] = Shown(
+            (before?.requests.takeIf { old != null }.orEmpty() + batch).takeLast(10), faces)
         val builder = base(context).setContentTitle(latest.title).setContentText(previewWords(latest.body))
-            .setLargeIcon(icon).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)
+            .setLargeIcon(picture).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)
             .setContentIntent(openChat(context, tag)).setDeleteIntent(action(context, DISMISS, tag, revision))
-            .setNumber(count).setSilent(again || latest.silent)
+            // Only the pictures are new after a redraw. A silent card would take away the banner that may still be on the screen.
+            .setNumber(number).setSilent(again && follow || latest.silent).setOnlyAlertOnce(!follow)
         if (children.any { it.tag != tag }) {
             builder.setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
         }
@@ -333,22 +368,32 @@ internal object MessageNotifications : NotificationPresenter {
                 .maxByOrNull { it.drop(1).toLong() }
             if (through != null) builder.extras.putString(NOTICE_HISTORY, through)
         }
+        var conversation: ShortcutInfoCompat? = null
+        val locked = AppLock.check()
         if (messages) {
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
                 .setGroupConversation(group)
             if (group) style.setConversationTitle(latest.title)
             old?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
-                ?.messages?.takeLast((10 - batch.size).coerceAtLeast(0))?.forEach { style.addMessage(it) }
+                ?.messages?.takeLast((10 - batch.size).coerceAtLeast(0))?.forEach {
+                    val person = it.person
+                    // The picture may have come after that message.
+                    if (group || person == null) style.addMessage(it)
+                    else style.addMessage(it.text, it.timestamp, person.toBuilder().setIcon(icon).build())
+                }
             for (item in batch.takeLast(10)) {
-                val sender = if (group) item.body.substringBefore(": ", latest.title) else item.title
+                val writer = noticeWriter(item, group)
+                val sender = writer ?: if (group) latest.title else item.title
                 val text = if (group) item.body.substringAfter(": ") else item.body
-                val person = Person.Builder().setName(sender.ifBlank { latest.title }).apply {
-                    if (!group) setIcon(IconCompat.createWithBitmap(icon))
-                }.build()
+                val person = Person.Builder().setName(sender.ifBlank { latest.title })
+                    .setIcon(writer?.let(faces::of)?.let(IconCompat::createWithBitmap) ?: icon).build()
                 val timestamp = runCatching { Instant.parse(item.time).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
                 style.addMessage(previewWords(if (group) ownWords(text) else splitReply(text)?.body ?: text), timestamp, person)
             }
             builder.setStyle(style)
+            if (!locked) conversation = shortcut(context, tag, latest.title.ifBlank { "SZ Chat" }, icon, style.messages.lastOrNull()?.person.takeUnless { group })
+                .takeIf { runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, it) }.getOrDefault(false) }
+            conversation?.let(builder::setShortcutInfo)
             if (latest.reply != null || latest.kind == "group") {
                 val input = RemoteInput.Builder(INPUT).setLabel("Reply").build()
                 builder.addAction(NotificationCompat.Action.Builder(R.drawable.msg_reply_small, "Reply",
@@ -360,9 +405,17 @@ internal object MessageNotifications : NotificationPresenter {
                 action(context, READ, tag, revision)).setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
                 .setAuthenticationRequired(true).setShowsUserInterface(false).build())
         }
-        manager.notify(tag, CHILD, if (AppLock.check()) hidden(context, tag, revision, count, messages, children.any { it.tag != tag }, again || latest.silent) else builder.build())
+        manager.notify(tag, CHILD, if (locked) hidden(context, tag, revision, number, messages, children.any { it.tag != tag }, again || latest.silent) else builder.build())
+        // The system keeps it for as long as the card is there. It isn't meant for the app's own menu on the home screen.
+        if (conversation != null) runCatching { ShortcutManagerCompat.removeDynamicShortcuts(context, listOf(tag)) }
         revisions.posted(tag, revision)
         updateGroup(context)
+        val now = shown[tag]
+        if (follow && now != null && !faces.covers(writers(now.requests))) tasks.launch {
+            // The system lists a card a moment after it was posted.
+            delay(250)
+            redraw(context, tag, now)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -439,6 +492,7 @@ internal object MessageNotifications : NotificationPresenter {
         if (revision.isEmpty() || !(if (reply) revisions.acceptsReply(tag) else revisions.accepts(tag, revision))) return
         if (intent.action == DISMISS) {
             revisions.retired(tag)
+            shown.remove(tag)
             updateGroup(context)
             return
         }
