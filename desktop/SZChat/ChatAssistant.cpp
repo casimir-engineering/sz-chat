@@ -94,6 +94,13 @@ void ChatWindow::State::buildAssistantPage() {
 	assistantMessages->setSpacing(st::unit);
 	assistantMessages->setAlignment(Qt::AlignTop);
 	layout->addWidget(assistantHistoryView, 1);
+	// Who is at the end stays there, also when the conversation is drawn before anyone sees the page.
+	const auto down = assistantHistoryView->verticalScrollBar();
+	connect(down, &QScrollBar::rangeChanged, this, [down, last = 0](int, int next) mutable {
+		const auto follow = down->value() >= last && !down->isSliderDown();
+		last = next;
+		if (follow) down->setValue(next);
+	});
 	const auto above = [=](QWidget *&line, QLabel *&words, const QString &name) {
 		line = panel(u"assistantLine"_q);
 		const auto across = new QHBoxLayout(line);
@@ -115,6 +122,12 @@ void ChatWindow::State::buildAssistantPage() {
 		agent->once = {};
 		showAccess();
 	});
+	talk.picturesLine = panel(u"assistantLine"_q);
+	talk.pictures = new QHBoxLayout(talk.picturesLine);
+	talk.pictures->setContentsMargins(st::inset, st::gap, st::inset, st::unit);
+	talk.pictures->setSpacing(st::unit);
+	talk.picturesLine->hide();
+	layout->addWidget(talk.picturesLine);
 	const auto bar = panel(u"composerBar"_q);
 	const auto inputs = new QHBoxLayout(bar);
 	inputs->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
@@ -127,6 +140,9 @@ void ChatWindow::State::buildAssistantPage() {
 	assistantComposer->setPlaceholderText(tr("Ask the assistant"));
 	assistantComposer->setMaximumHeight(st::composerHeight * 2);
 	assistantComposer->submit = [this] { submitAssistantPrompt(); };
+	assistantComposer->files = [this](const QMimeData *data, bool commit) { return takePictures(data, commit); };
+	assistantHistoryView->setAcceptDrops(true);
+	assistantHistoryView->installEventFilter(this);
 	inputs->addWidget(assistantComposer, 1);
 	assistantSend = iconButton(u"assistantSend"_q, tr("Send to assistant"), u"send"_q);
 	connect(assistantSend, &QPushButton::clicked, this, &State::submitAssistantPrompt);

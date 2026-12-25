@@ -189,9 +189,10 @@ bool ChatWindow::State::storePicture(const QImage &image, const QString &path) {
 }
 
 bool ChatWindow::State::eventFilter(QObject *object, QEvent *event) {
-	if (object == thread && (event->type() == QEvent::DragEnter || event->type() == QEvent::Drop)) {
+	if ((object == thread || object == assistantHistoryView) && object && (event->type() == QEvent::DragEnter || event->type() == QEvent::Drop)) {
 		const auto drop = static_cast<QDropEvent*>(event);
-		const auto taken = takeFiles(drop->mimeData(), event->type() == QEvent::Drop);
+		const auto last = event->type() == QEvent::Drop;
+		const auto taken = object == thread ? takeFiles(drop->mimeData(), last) : takePictures(drop->mimeData(), last);
 		if (taken) drop->acceptProposedAction();
 		return taken;
 	}
