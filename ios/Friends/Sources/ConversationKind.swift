@@ -22,7 +22,7 @@ extension LinkedChat {
 }
 
 /// What can be done in one conversation. A control for anything else isn’t shown.
-struct ChatFeatures: Equatable {
+struct ChatFeatures: Hashable {
     let photo: Bool
     let file: Bool
     let voice: Bool
@@ -30,8 +30,8 @@ struct ChatFeatures: Equatable {
     let members: Bool
     let mention: Bool
     let react: Bool
-    /// What one can react with. Some apps know only a few.
-    let reactions: [String]
+    /// What one can react with. Some apps know only a few. Nil: any emoji.
+    let reactions: [String]?
     /// Messages have a route and hops only between Friends.
     let info: Bool
     let contact: Bool
@@ -58,7 +58,7 @@ struct ChatFeatures: Equatable {
         members = linked ? offered.contains("members") && chat.flag("group") : !direct
         mention = !direct && offered.contains("mention") && (!linked || chat.flag("group"))
         let few = (chat["reaction_choices"] as? [String] ?? []).filter { !$0.isEmpty && $0.count <= 4 }
-        reactions = few.isEmpty ? ["👍","❤️","😂","😮","😢","🙏"] : Array(few.prefix(30))
+        reactions = !few.isEmpty ? few : chat.text("reaction_choices") == "any" || !linked ? nil : Reactions.usual
         react = offered.contains("react")
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")

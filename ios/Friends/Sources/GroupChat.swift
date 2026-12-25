@@ -7,6 +7,13 @@ extension Dictionary where Key == String, Value == Any {
     func object(_ key: String) -> JSON { self[key] as? JSON ?? [:] }
     func rows(_ key: String) -> [JSON] { self[key] as? [JSON] ?? [] }
     func flag(_ key: String) -> Bool { self[key] as? Bool ?? false }
+    /// With these rows read once and for all. Otherwise every look at them reads them again.
+    func withRows(_ key: String) -> JSON {
+        guard self[key] != nil else { return self }
+        var ready = self
+        ready[key] = rows(key)
+        return ready
+    }
 }
 
 /// Namespace group IDs locally. Raw IDs cross the bridge only with group-specific intents.
@@ -144,7 +151,8 @@ enum GroupChat {
                     "quote_translation":message.text("quote_translation"),
                     "highlighted":!history.isEmpty && history == highlight, "edited":message.flag("edited"),
                     "reactions":message.rows("reactions"), "actions":message.rows("actions"),
-                    "time_label":time(message["sent_at"], includeDate:true), "status":["label":outgoing ? label : ""],
+                    "time_label":time(message["sent_at"], includeDate:true), "sent_ms":Int(((message["sent_at"] as? NSNumber)?.doubleValue ?? 0) * 1000),
+                    "status":["label":outgoing ? label : "", "state":outgoing ? state : ""],
                     "direction":outgoing ? "out" : "in", "group_sender":outgoing ? "" : message.text("sender"),
                     "sender_id":outgoing ? "" : sender]
             guard message.text("kind") == "transfer" else { return common }

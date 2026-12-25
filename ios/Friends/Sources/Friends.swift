@@ -141,7 +141,9 @@ final class Friends: ObservableObject {
 
     @Published var settings: JSON = [:]
     @Published var join: JSON = [:]
-    @Published var chat: JSON = [:]
+    @Published var chat: JSON = [:] { didSet { chatTurn &+= 1 } }
+    /// Counts the changes of the open chat, so that the page needn’t compare its messages.
+    private(set) var chatTurn = 0
     @Published var notice: String?
     @Published private(set) var local = ChatState()
     let alertDestination = PassthroughSubject<String, Never>()
@@ -240,7 +242,9 @@ final class Friends: ObservableObject {
     }
     private var conversation: String?
     private var canPreview = false
-    private var previews: [String: JSON] = [:]
+    private var previews: [String: JSON] = [:] { didSet { previewTurn &+= 1 } }
+    /// Counts up whenever what is known of the chats before they are open changes.
+    private(set) var previewTurn = 0
     private var warm: [String: String] = [:]
     private var selection = UUID()
     private var failures: [String: (JSON) -> Void] = [:]
@@ -511,7 +515,7 @@ final class Friends: ObservableObject {
                 PrivateNotifications.shared.deliver()
             case "group_conversation" where supportsGroups:
                 guard let data = GroupChat.snapshot(data), selected == data.text("conversation_id") else { return }
-                chat = data
+                chat = data.withRows("items")
                 conversation = frame.text("subscription")
             case "conversation_preview":
                 let id = data.text("conversation_id")
@@ -526,7 +530,7 @@ final class Friends: ObservableObject {
                 PushWake.shared.sync()
             case "nearby" where nearbySession != nil: nearby = data
             case "conversation" where data.text("conversation_id") == selected:
-                chat = data
+                chat = data.withRows("items")
                 CallHistory.shared.learn(data)
                 conversation = frame.text("subscription")
             default: break
@@ -689,8 +693,9 @@ final class Friends: ObservableObject {
         waiting?.open()
     }
 
-    func earlier() {
-        if let conversation { call("load_earlier", ["subscription": conversation]) }
+    func earlier(failed: (() -> Void)? = nil) {
+        guard let conversation else { failed?(); return }
+        call("load_earlier", ["subscription": conversation], showResultMessage: failed == nil, failure: failed.map { failed in { _ in failed() } }, done: nil)
     }
 
     func send(_ media: [PendingMedia], to conversation: String) {

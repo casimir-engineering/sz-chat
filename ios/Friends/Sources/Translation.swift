@@ -370,7 +370,7 @@ struct TranslationLine: View {
                 : Text(verbatim:line.text + " · ") + action
             let small = text.font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
             if let tapped = line.tap {
-                Button { tap(tapped) } label: { small.padding(.vertical,3).contentShape(Rectangle()) }.buttonStyle(.plain)
+                Button { tap(tapped) } label: { small.padding(.vertical,3).contentShape(Rectangle()) }.buttonStyle(.plain).keepsTaps()
             } else { small.padding(.vertical,3) }
         }
     }

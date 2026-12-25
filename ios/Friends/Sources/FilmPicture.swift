@@ -36,7 +36,7 @@ struct FilmPicture: View {
         AVURLAsset(url:URL(fileURLWithPath:path),options:[AVURLAssetReferenceRestrictionsKey:AVAssetReferenceRestrictions.forbidAll.rawValue])
     }
 
-    private static func load(_ path: String) async -> UIImage? {
+    static func load(_ path: String) async -> UIImage? {
         if let image = pictures.object(forKey:path as NSString) { return image }
         let frames = AVAssetImageGenerator(asset:asset(path))
         frames.appliesPreferredTrackTransform = true

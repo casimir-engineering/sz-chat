@@ -138,7 +138,7 @@ struct PluginSettings: View {
                             if let friend = core.carrierName(app) {
                                 Text(verbatim:"From " + friend).font(.subheadline).foregroundStyle(.secondary)
                             }
-                        }
+                        }.alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                         Spacer()
                         Text(app.linked ? "Unlink" : "Link").font(.subheadline.weight(.semibold))
                             .foregroundStyle(app.linked ? Color.red : Color.accentColor)

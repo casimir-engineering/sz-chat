@@ -141,6 +141,7 @@ struct FolderMover: View {
                                     HStack(spacing:12) {
                                         AppIcon(name:app.name,size:28,icon:app.icon)
                                         Text(verbatim:app.name).foregroundStyle(Color.primary)
+                                            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                                         Spacer()
                                     }.contentShape(Rectangle())
                                 }

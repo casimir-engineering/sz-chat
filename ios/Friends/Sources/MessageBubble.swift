@@ -7,7 +7,7 @@ struct QuotedText: View {
     var body: some View {
         VStack(alignment:.leading,spacing:1) {
             if !sender.isEmpty { Text(verbatim:sender).font(.caption.bold()).foregroundStyle(.tint).lineLimit(1) }
-            Text(verbatim: text).font(.subheadline).foregroundStyle(.primary).lineLimit(3)
+            Text(verbatim: MessageWords.preview(text)).font(.subheadline).foregroundStyle(.primary).lineLimit(3)
         }
         .padding(.leading, 9).padding(.vertical, 3)
         .overlay(alignment: .leading) { Capsule().fill(.tint).frame(width: 3) }
@@ -61,27 +61,6 @@ enum BubblePictures {
         }.value
         if let image { images.setObject(image,forKey:path as NSString) }
         return image
-    }
-}
-
-/// Web and mail addresses in a message open when tapped. The text itself stays as it was written.
-enum MessageLinks {
-    private final class Found { let text: AttributedString; init(_ text: AttributedString) { self.text = text } }
-    private static let known = NSCache<NSString, Found>()
-    private static let detector = try? NSDataDetector(types:NSTextCheckingResult.CheckingType.link.rawValue)
-
-    static func text(_ body: String) -> AttributedString {
-        guard body.contains(where:{ $0 == "." || $0 == ":" }) else { return AttributedString(body) }
-        if let found = known.object(forKey:body as NSString) { return found.text }
-        var text = AttributedString(body)
-        for match in detector?.matches(in:body,range:NSRange(body.startIndex...,in:body)) ?? [] {
-            guard let url = match.url, ["http","https","mailto"].contains(url.scheme?.lowercased() ?? ""),
-                  let part = Range(match.range,in:body), let place = Range(part,in:text) else { continue }
-            text[place].link = url
-            text[place].underlineStyle = .single
-        }
-        known.setObject(Found(text),forKey:body as NSString)
-        return text
     }
 }
 
@@ -207,87 +186,72 @@ struct MessageBubble: View {
     /// Writes to somebody who sent feedback.
     var answer: ((FeedbackSender) -> Void)?
     var showDone: (() -> Void)?
+    /// Among those that the same person sent in a row.
+    var place = RowPlacing.alone
     @State private var preview = false
     private var outgoing: Bool { item.text("direction") == "out" }
 
-    private static let cached: [UIImage] = [false, true].flatMap { dark in
-        [false, true].map { outgoing in draw(dark: dark, outgoing: outgoing) }
-    }
-
-    private var bubble: UIImage { Self.cached[(scheme == .dark ? 2 : 0) + (outgoing ? 1 : 0)] }
-
-    private static func draw(dark: Bool, outgoing: Bool) -> UIImage {
-        let fill = outgoing ? UIColor(rgb: dark ? 0x23547e : 0xd9fdd3) : UIColor(rgb: dark ? 0x263141 : 0xffffff)
-        return messageBubbleImage(maxCornerRadius: 16, minCornerRadius: 6, incoming: !outgoing,
-                                  fillColor: fill, strokeColor: .clear, neighbors: .none, shadow: nil,
-                                  wallpaper: .none, knockout: false)
-    }
-
     var body: some View {
-        if item.text("kind") == "day" {
-            Text(item.text("label")).shown().font(.caption.bold()).padding(7).background(.regularMaterial, in: Capsule())
-        } else if item.text("event") == "call" && !item.object("call").isEmpty {
-            CallLine(item:item,chat:chat)
-        } else if item.text("kind") == "event" {
-            Text(verbatim:item.text("text").nonempty ?? item.text("label")).font(.caption).multilineTextAlignment(.center)
-                .padding(.horizontal,10).padding(.vertical,6).background(.regularMaterial, in: Capsule())
-                .frame(maxWidth:.infinity)
-        } else {
+        if HistoryLine.shows(item) { HistoryLine(item:item,chat:chat) }
+        else {
             let message = MessageContent(item)
-            HStack {
-                if outgoing { Spacer(minLength: 38) }
+            let end = MessageEnd(item,state:state(message))
+            let named = !outgoing && !message.sender.isEmpty
+            let large = message.isFile || !message.quote.isEmpty || SharedCard(item) != nil ? nil : LargeEmoji.size(message.body)
+            let bare = message.sticker || large != nil
+            let inside = !bare && endsInWords(message) && end.isShort && !end.isEmpty
+            BubbleRow(outgoing:outgoing,place:place,item:named ? item : nil,openSender:openSender,failed:MessageEnd.failed(item),bare:bare) {
                 VStack(alignment: .leading, spacing: 4) {
-                    if !outgoing && !message.sender.isEmpty {
-                        let name = Text(verbatim:message.sender).font(.subheadline.bold()).foregroundStyle(.tint)
-                            .padding(.horizontal,message.sticker ? 8 : 0).padding(.vertical,message.sticker ? 3 : 0)
-                            .background { if message.sticker { Capsule().fill(.regularMaterial).shown() } }
-                        if let openSender {
-                            Button(action:openSender) { name.contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityHint("Opens the profile")
-                        } else { name }
+                    if named && place.isFirst {
+                        SenderName(name:message.sender,open:openSender)
+                            .padding(.horizontal,bare ? 8 : 0).padding(.vertical,bare ? 3 : 0)
+                            .background { if bare { Capsule().fill(.regularMaterial).shown() } }
                     }
                     if !message.quote.isEmpty {
                         if message.sticker { quote(message).padding(.trailing,9).background(.regularMaterial,in:RoundedRectangle(cornerRadius:6)) }
                         else { quote(message) }
                     }
-                    if message.isFile { attachment(message) }
+                    if message.isFile { Group { attachment(message) }.keepsTaps() }
                     else if ComingPicture.kind(item) != nil {
-                        ComingPicture(coming:item.object("coming"),again:item.rows("actions").contains { $0.text("action") == "load_item" } ? load : nil)
+                        ComingPicture(coming:item.object("coming"),again:item.rows("actions").contains { $0.text("action") == "load_item" } ? load : nil).keepsTaps()
                     }
-                    if message.isVoice, message.body.isEmpty, let chat { VoiceWords(item:item,chat:chat,path:message.path,original:original,translated:translated,translation:translation) }
+                    if message.isVoice, message.body.isEmpty, let chat { VoiceWords(item:item,chat:chat,path:message.path,original:original,translated:translated,translation:translation).keepsTaps() }
                     if let card = SharedCard(item) {
-                        if !card.caption.isEmpty { Text(MessageLinks.text(card.caption)) }
-                        MessageCard(card:card,resolve:resolveCard)
-                    } else if !message.body.isEmpty {
-                        TranslatedText(item:item,text:message.body,original:original,whole:translated) { translation?($0) }
+                        if !card.caption.isEmpty { MessageText(raw:card.caption,item:item.text("item_id")) }
+                        MessageCard(card:card,resolve:resolveCard).keepsTaps()
+                    } else if let large { Text(verbatim:message.body.trimmingCharacters(in:.whitespacesAndNewlines)).font(.system(size:large)) }
+                    else if !message.body.isEmpty {
+                        TranslatedText(item:item,text:message.body,original:original,whole:translated,tail:inside ? end.room : nil) { translation?($0) }
                     }
                     if let rest = item.object("partial").text("label").nonempty { Text(verbatim:rest).font(.footnote).foregroundStyle(.secondary) }
-                    if !item.rows("actions").isEmpty {
-                        Actions(item: item, key: message.isFile ? "transfer_id" : "item_id", without: covered(message))
+                    if Actions.shows(item,without:covered(message)) {
+                        Actions(item: item, key: message.isFile ? "transfer_id" : "item_id", without: covered(message)).keepsTaps()
                     }
-                    if !item.rows("reactions").isEmpty { reactions }
+                    if !item.rows("reactions").isEmpty { reactions.keepsTaps() }
                     if !item.object("feedback").isEmpty || !item.object("done").isEmpty {
-                        ChannelLines(item:item,answer:answer,showDone:showDone)
+                        ChannelLines(item:item,answer:answer,showDone:showDone).keepsTaps()
                     }
-                    if item.flag("edited") || !item.text("time_label").isEmpty || !state(message).isEmpty {
+                    if !inside && !end.isEmpty {
                         // Without a bubble the time stands on the wallpaper.
-                        if message.sticker { footer(message).padding(.horizontal,8).padding(.vertical,3).background(.regularMaterial,in:Capsule()) }
-                        else { footer(message) }
+                        if bare { MessageEnd.Line(end:end).padding(.horizontal,8).padding(.vertical,3).background(.regularMaterial,in:Capsule()) }
+                        // Its room. It stands at the right end of it.
+                        else { MessageEnd.Line(end:end).hidden() }
                     }
                 }
-                .padding(.horizontal, message.sticker ? 6 : 17).padding(.vertical, message.sticker ? 2 : 9)
-                .background {
-                    if !message.sticker {
-                    let image = bubble
-                    let inset = image.capInsets
-                    Image(uiImage: image).resizable(capInsets: EdgeInsets(top: inset.top, leading: inset.left,
-                                                                          bottom: inset.bottom, trailing: inset.right))
-                        .shown()
-                    }
-                }
-                if !outgoing { Spacer(minLength: 38) }
+                .overlay(alignment:.bottomTrailing) { if !bare && !end.isEmpty { MessageEnd.Line(end:end) } }
+                .padding(.horizontal, bare ? 6 : 17).padding(.vertical, bare ? 2 : 7)
             }
             .opensFile($preview,path:message.path,name:message.name)
         }
+    }
+
+    /// Whether the time has room on the last line: nothing comes after the words.
+    private func endsInWords(_ message: MessageContent) -> Bool {
+        let translation = item.object("translation")
+        guard !message.body.isEmpty, SharedCard(item) == nil, item.object("partial").isEmpty, item.rows("reactions").isEmpty,
+              item.object("feedback").isEmpty, item.object("done").isEmpty, !Actions.shows(item,without:covered(message)),
+              translation.isEmpty || translated && ["ready","waiting"].contains(translation.text("state")) && !["uncertain","asked","new"].contains(where:translation.flag) else { return false }
+        return MessageText.endsInLine(original ? message.body : Translation.words(item) ?? message.body)
     }
 
     @ViewBuilder private func quote(_ message: MessageContent) -> some View {
@@ -295,7 +259,7 @@ struct MessageBubble: View {
         let words = quoteWords ?? message.quote
         if let openQuote, !id.isEmpty {
             Button { openQuote(id) } label: { QuotedText(sender:message.quoted,text:words) }
-                .buttonStyle(.plain).accessibilityHint("Shows the message")
+                .buttonStyle(.plain).accessibilityHint("Shows the message").keepsTaps()
         } else { QuotedText(sender:message.quoted,text:words) }
     }
 
@@ -303,21 +267,8 @@ struct MessageBubble: View {
         item.object("status").text("label").nonempty ?? (outgoing || message.path == nil && (arrival == nil || !shows(message)) ? item.text("status_label") : "")
     }
 
-    private func footer(_ message: MessageContent) -> some View {
-        // The state can name the other person.
-        let time = item.text("time_label")
-        let state = state(message)
-        let edited = item.flag("edited")
-        // Several messages in a row carry the time only once.
-        return HStack(alignment:.firstTextBaseline,spacing:0) {
-            if edited { Text(time.isEmpty && state.isEmpty ? "Edited" : "Edited · ").shown() }
-            if !time.isEmpty { Text(time).shown() }
-            if !state.isEmpty { Text(time.isEmpty ? state : " · " + state).shown(ifFixed:state) }
-        }.font(.caption2).foregroundStyle(.secondary)
-    }
-
     private var reactions: some View {
-        HStack(spacing:5) {
+        WrappingRow(gap:5) {
             let rows = item.rows("reactions")
             ForEach(rows.indices, id:\.self) { index in
                 let row = rows[index]
@@ -404,5 +355,84 @@ struct MessageBubble: View {
         if message.path == nil && (arrival == nil || !shows(message)) || outgoing, progress.flag("determinate"), let fraction = progress["fraction"] as? Double, fraction < 1 {
             ProgressView(value:min(max(fraction,0),1)).frame(width:180)
         }
+    }
+}
+
+/// A message at its side of the chat, on its ground, with the picture of whoever wrote it.
+struct BubbleRow<Content: View>: View {
+    let outgoing: Bool
+    let place: RowPlacing
+    /// The message whose writer is shown beside it. Nil where that is clear.
+    let item: JSON?
+    var openSender: (() -> Void)?
+    var failed = false
+    /// Without a ground.
+    var bare = false
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(alignment:.bottom,spacing:0) {
+            if outgoing {
+                Spacer(minLength:38)
+                if failed { FailedSign().padding(.bottom,6).padding(.trailing,2) }
+            } else if let item {
+                if place.isLast { SenderFace(item:item,open:openSender) } else { Color.clear.frame(width:SenderFace.side,height:1) }
+            }
+            content().background {
+                if !bare {
+                    let image = BubbleGround.image(dark:scheme == .dark,outgoing:outgoing,place:place), inset = image.capInsets
+                    Image(uiImage: image).resizable(capInsets: EdgeInsets(top: inset.top, leading: inset.left, bottom: inset.bottom, trailing: inset.right)).shown()
+                }
+            }
+            if !outgoing { Spacer(minLength:38) }
+        }
+    }
+}
+
+/// The ground of a message: a tail on the last one of a person, and small corners where the next one follows.
+enum BubbleGround {
+    private static var known = [String:UIImage]()
+
+    static func image(dark: Bool, outgoing: Bool, place: RowPlacing) -> UIImage {
+        let key = "\(dark) \(outgoing) \(place)"
+        if let image = known[key] { return image }
+        let fill = outgoing ? UIColor(rgb: dark ? 0x23547e : 0xd9fdd3) : UIColor(rgb: dark ? 0x263141 : 0xffffff)
+        let beside: MessageBubbleImageNeighbors = place == .alone ? .none : place == .first ? .top(side:false) : place == .last ? .bottom : .both
+        let image = messageBubbleImage(maxCornerRadius: 16, minCornerRadius: 6, incoming: !outgoing,
+                                       fillColor: fill, strokeColor: .clear, neighbors: beside, shadow: nil,
+                                       wallpaper: .none, knockout: false)
+        known[key] = image
+        return image
+    }
+}
+
+struct SenderName: View {
+    let name: String
+    let open: (() -> Void)?
+    var body: some View {
+        let text = Text(verbatim:name).font(.subheadline.bold()).foregroundStyle(.tint).lineLimit(1)
+        if let open { Button(action:open) { text.contentShape(Rectangle()) }.buttonStyle(.plain).keepsTaps().accessibilityHint("Opens the profile") } else { text }
+    }
+}
+
+/// One after the other, on more lines where there is no room.
+struct WrappingRow: Layout {
+    let gap: CGFloat
+    private func places(_ width: CGFloat, _ views: Subviews) -> ([CGPoint],CGSize) {
+        var at = CGPoint.zero, high: CGFloat = 0, wide: CGFloat = 0
+        let places = views.map { view -> CGPoint in
+            let size = view.sizeThatFits(.unspecified)
+            if at.x > 0, at.x + size.width > width { at = CGPoint(x:0,y:at.y + high + gap); high = 0 }
+            defer { at.x += size.width + gap }
+            high = max(high,size.height)
+            wide = max(wide,at.x + size.width)
+            return at
+        }
+        return (places,CGSize(width:wide,height:at.y + high))
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { places(proposal.width ?? .infinity,subviews).1 }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view,at) in zip(subviews,places(bounds.width + 0.5,subviews).0) { view.place(at:CGPoint(x:bounds.minX + at.x,y:bounds.minY + at.y),proposal:.unspecified) }
     }
 }

@@ -25,6 +25,8 @@ struct PastedPicture: Identifiable, Equatable {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
             // If the app ended while a changed photo was being kept, the one before the change goes.
             .reduce(into:[URL]()) { kept, one in
+                // Its photo isn’t written yet, or never was.
+                guard (try? FileManager.default.contentsOfDirectory(atPath:one.path))?.isEmpty != true else { return }
                 if let last = kept.last, one.lastPathComponent.hasPrefix(last.lastPathComponent) {
                     try? FileManager.default.removeItem(at:last)
                     kept.removeLast()

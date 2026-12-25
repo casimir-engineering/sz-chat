@@ -165,6 +165,7 @@ struct VoiceBubble: View {
                         }
                 }
                 .frame(width:width,height:18).contentShape(Rectangle())
+                .background { if current { KeepsSwipe() } }
                 .gesture(DragGesture(minimumDistance:6).updating($scrubbing) { _,state,_ in state = true }
                     .onChanged { player.seek(length * min(max($0.location.x / width,0),1)) },including:current ? .all : .none)
                 .accessibilityHidden(true)

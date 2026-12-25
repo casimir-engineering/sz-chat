@@ -17,6 +17,8 @@ struct Attaching {
     var way: Way?
     var camera = false
     var given: Given?
+    /// The copying that is under way. Another one, or none, once the person has stopped it.
+    var round: UUID?
     var looking: PreviewStart?
 }
 

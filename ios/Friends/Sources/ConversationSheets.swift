@@ -417,9 +417,9 @@ struct HistoryResults: View {
 
     private func excerpt(_ hit: HistorySearch.Hit) -> AttributedString {
         var text = AttributedString()
-        for segment in hit.excerpt {
-            var part = AttributedString(segment.text("text"))
-            if segment.flag("match") {
+        for segment in MessageWords.excerpt(hit.excerpt.map { ($0.text("text"),$0.flag("match")) }) {
+            var part = AttributedString(segment.text)
+            if segment.match {
                 part.inlinePresentationIntent = .stronglyEmphasized
                 part.foregroundColor = .accentColor
             }

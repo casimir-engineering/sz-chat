@@ -91,7 +91,11 @@ extension Chat {
         let speaking = editing == nil && (voice.recording || features.voice && voice.stage == .kept)
         return HStack(alignment: .bottom) {
             if features.attach && editing == nil {
-                if importing { ProgressView().padding(6) }
+                if importing {
+                    Button { attach.round = nil; importing = false } label: {
+                        ProgressView().controlSize(.large).overlay { Image(systemName:"xmark").shown().font(.caption.bold()) }.padding(6)
+                    }.accessibilityLabel("Stop adding photos")
+                }
                 else {
                     Button { focused = false; attach.sheet = true } label: { Image(systemName:"paperclip").shown().font(.title2).padding(6) }
                     .accessibilityLabel("Attach media or files").opacity(speaking ? 0 : 1).disabled(sending)
@@ -303,16 +307,20 @@ extension Chat {
 
     /// Puts copies of what was chosen into the draft, one at a time, and shows them.
     private func take(_ source: Attaching.Source) async {
+        let round = UUID()
+        attach.round = round
         importing = true
-        defer { importing = false }
+        defer { if attach.round == round { attach.round = nil; importing = false } }
         let account = core.folderAccount
         var first: String?
         var missing = 0
         var over = false
         func keep(_ media: PendingMedia?) async {
+            guard attach.round == round else { return }
             // More may have been pasted since.
             guard room > 0 else { over = true; return }
             let kept = await Task.detached(priority:.userInitiated) { media.flatMap { PastedPicture.keep($0,for:id,account:account) } }.value
+            guard attach.round == round else { kept?.remove(); return }
             guard let kept else { missing += 1; return }
             guard core.folderAccount == account else { return }
             pasted.append(kept)
@@ -320,11 +328,13 @@ extension Chat {
         }
         switch source {
         case .picked(let all):
-            for one in all { await keep(try? await one.loadTransferable(type:ImportedMedia.self)?.pending) }
+            for one in all where attach.round == round { await keep(try? await one.loadTransferable(type:ImportedMedia.self)?.pending) }
         case .latest(let all):
-            for one in all { await keep(await LatestPhotos.copy(one)) }
+            for one in all where attach.round == round { await keep(await LatestPhotos.copy(one)) }
         case .shot(let media): await keep(media)
         }
+        // What was added before the person stopped it stays in the draft.
+        guard attach.round == round else { return }
         if over { core.notice = "One message can have up to 20 photos and videos. Send these first." }
         guard let first else {
             if over { return }
@@ -333,7 +343,7 @@ extension Chat {
         }
         // A page asked for while another one is still closing never appears.
         await ScreenCover.settled()
-        guard core.chat.text("conversation_id") == id else { return }
+        guard attach.round == round, core.chat.text("conversation_id") == id else { return }
         attach.looking = PreviewStart(first:first,missing:missing)
     }
 }

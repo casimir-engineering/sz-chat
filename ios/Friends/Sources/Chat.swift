@@ -9,10 +9,15 @@ struct Actions: View {
     let key: String
     var without: Set<String> = []
 
+    private static let allowed = ["retry_item", "cancel_message", "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_device", "fetch_from_friend",
+                                  "accept_request", "decline_request", "cancel_request", "approve_join", "deny_join"]
+    private static func offered(_ item: JSON, _ without: Set<String>) -> [JSON] {
+        item.rows("actions").filter { allowed.contains($0.text("action")) && !without.contains($0.text("action")) }
+    }
+    static func shows(_ item: JSON, without: Set<String>) -> Bool { !offered(item,without).isEmpty }
+
     var body: some View {
-        let allowed = ["retry_item", "cancel_message", "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_device", "fetch_from_friend",
-                       "accept_request", "decline_request", "cancel_request", "approve_join", "deny_join"]
-        let actions = item.rows("actions").filter { allowed.contains($0.text("action")) && !without.contains($0.text("action")) }
+        let actions = Self.offered(item,without)
         HStack {
             ForEach(actions.indices, id: \.self) { i in
                 let action = actions[i]
@@ -55,11 +60,17 @@ struct Chat: View {
     @State private var searching = false
     @State private var removedContact = false
     @State var followingLatest = true
-    @State private var settled = false
-    /// The list is where it belongs: at its end, or at the message searched for. Shown only then.
+    /// The first new message is on the page, or there is none. Before that nothing is shown.
     @State private var placed = false
-    @State private var scrolled = false
     @State private var fresh = FirstNew()
+    @State private var keeper = HistoryKeeper()
+    /// The oldest message there was when earlier ones were asked for.
+    @State private var askedBefore: String?
+    @State private var earlierFailed = false
+    /// What was on screen last, for those who are told of it.
+    @State private var onScreen = Kept(Set<String>())
+    @State private var copying: CopyPart.Source?
+    @State private var reacting: ReactionPicker.Target?
     /// The end is out of sight, and by more than a glance.
     @State private var nearEnd = true
     @State private var farFromEnd = false
@@ -67,7 +78,7 @@ struct Chat: View {
     @State private var lastSeen = ""
     @StateObject private var open: OpenChat
     @State var latestRequest = 0
-    @GestureState private var draggingHistory = false
+    @State private var draggingHistory = false
     @FocusState var focused: Bool
     @Environment(\.accessibilityReduceMotion) var reduced
     @Environment(\.dismiss) private var dismiss
@@ -182,6 +193,8 @@ struct Chat: View {
         let features = ChatFeatures(data, id: id)
         attaching(page(data, features), features)
         .coveredSheet(item: $info) { MessageInfoSheet(request: $0) }
+        .coveredSheet(item:$copying) { CopyPart(text:$0.text) }
+        .coveredSheet(item:$reacting) { target in ReactionPicker(choices:target.choices) { run("react",target.id,["emoji":$0]) } }
         .navigationDestination(item:$about) { place in
             InfoPage(place,over:true,members:roster,removed:{ removedContact = true }) { about = nil }
         }
@@ -331,13 +344,12 @@ struct Chat: View {
         let message = MessageContent(item)
         switch action {
         case .info: info = MessageInfo.Request(conversation:id,item:item)
-        case .reply:
-            editing = nil
-            revise(quote:Draft.excerpt(message.title),of:key,from:FeedbackSender(item))
-            focused = true
+        case .reply: reply(item)
         case .forward: forwarding = ForwardBatch([item])
         case .copy: MessageClipboard.copy([item])
-        case .copyTranslation(let words): MessageClipboard.copy(words)
+        case .copyPart(let words): copying = CopyPart.Source(text:words)
+        case .copyTranslation(let words): MessageClipboard.copy(MessageWords.read(words).plain)
+        case .reactions: reacting = ReactionPicker.Target(id:key,choices:ChatFeatures(core.visibleChat(id),id:id).reactions)
         case .translate:
             if core.translatesSingle { ask([key]) }
             else if let language = Translation.missing(item) {
@@ -363,9 +375,15 @@ struct Chat: View {
         }
     }
 
+    private func reply(_ item: JSON) {
+        editing = nil
+        revise(quote:Draft.excerpt(MessageContent(item).title),of:item.text("item_id"),from:FeedbackSender(item))
+        focused = true
+    }
+
     /// As it reads on the page, so that one sees which message it is.
     private func beginning(_ item: JSON) -> String {
-        let shown = (originals.contains(item.text("item_id")) ? nil : Translation.words(item)) ?? MessageContent(item).title
+        let shown = MessageWords.preview((originals.contains(item.text("item_id")) ? nil : Translation.words(item)) ?? MessageContent(item).title)
         let line = shown.split(whereSeparator:\.isWhitespace).joined(separator:" ")
         let cut = line.count > 90 ? line.prefix(90) + "…" : line
         // What isn’t text has a name of our own: Photo, Voice message.
@@ -400,32 +418,91 @@ struct Chat: View {
         }.padding().background(.bar)
     }
 
-    @ViewBuilder private func row(_ item: JSON, _ features: ChatFeatures, translated: Bool, quote: String?) -> some View {
+    /// What else changes how a message is drawn.
+    private struct Look: Hashable {
+        let features: ChatFeatures
+        let canWrite: Bool
+        /// Nil while messages aren’t being selected.
+        let picked: [Bool]?
+        let original: Bool
+        let asked: Bool
+        let translated: Bool
+        let quote: String?
+        let words: String?
+        let editing: Bool
+    }
+
+    @ViewBuilder private func row(_ row: HistoryRow, _ look: (HistoryRow) -> Look) -> some View {
+        let look = look(row)
+        if row.startsNew { NewMessagesLine().padding(.top,7) }
+        Group {
+            if row.items.count > 1 {
+                let first = row.item
+                AlbumBubble(row:row,openSender:sender(first),openQuote:{ show(message:$0) },words:{ item in
+                    AnyView(TranslatedText(item:item,text:MessageContent(item).body,original:originals.contains(item.text("item_id")),whole:look.translated) { translated($0,item.text("item_id")) })
+                }) { item in
+                    let key = item.text("item_id")
+                    let at = row.items.firstIndex { $0.text("item_id") == key } ?? 0
+                    let photo = AlbumPhoto(item:item,picked:look.picked?[at])
+                    if look.picked != nil { Button { pick(key) } label: { photo.allowsHitTesting(false) }.buttonStyle(.plain).accessibilityAddTraits(look.picked?[at] == true ? .isSelected : []) }
+                    else { photo.modifier(touches(item,look,alone:false)) }
+                }.modifier(RowMenu(menu:{ nil },reply:look.picked == nil && !look.editing && look.canWrite && MessageMenu.replies(first,look.features) ? { reply(first) } : nil))
+            } else if HistoryLine.shows(row.item) { HistoryLine(item:row.item,chat:id) }
+            else {
+                message(row.item,look,row.place)
+                    .background(row.item.flag("highlighted") ? Color.accentColor.opacity(0.18) : Color.clear,in:RoundedRectangle(cornerRadius:14))
+                    .modifier(touches(row.item,look))
+            }
+        }.padding(.top,row.place.isFirst ? 7 : 2)
+    }
+
+    /// The menu, swiping to answer and tapping twice.
+    private func touches(_ item: JSON, _ look: Look, alone: Bool = true) -> RowMenu {
+        let features = look.features, busy = look.picked != nil
+        // It happens by accident too, and would throw away what is being edited.
+        let answers = alone && !busy && !look.editing && look.canWrite && MessageMenu.replies(item,features)
+        return RowMenu(menu:{
+            busy ? nil : MessageMenu(item:item,features:features,canWrite:look.canWrite,translating:look.translated,quoteTranslated:look.words != nil,
+                                     original:look.original) { act($0,item) }.menu
+        },reply:answers ? { reply(item) } : nil,twice:!alone || busy || !features.react || item.text("item_id").isEmpty ? nil : {
+            if let emoji = Reactions.first(item,features.reactions) { run("react",item.text("item_id"),["emoji":emoji]) }
+        })
+    }
+
+    private func pick(_ key: String) {
+        if picks?.contains(key) == true { picks?.remove(key) } else { picks?.insert(key) }
+    }
+
+    private func sender(_ item: JSON) -> (() -> Void)? {
+        guard !ChannelChat.isRef(id), !item.text("sender_id").isEmpty else { return nil }
+        return { person = PersonRef(conversation:id,member:item.text("sender_id"),name:MessageContent(item).sender,avatar:item.object("sender_avatar")) }
+    }
+
+    private func translated(_ tap: TranslationLine.Tap, _ key: String) {
+        switch tap {
+        case .switched: originals.formSymmetricDifference([key])
+        case .retry: if core.translatesSingle { ask([key]) } else { translation.retry(key,in:id) }
+        case .settings: focused = false; translationSettings = true
+        case .download where core.translatesSingle: ask([key])
+        case .download(let language):
+            untranslated = key
+            languages = LanguagePair(from:language,to:translation.state.text("to"))
+        }
+    }
+
+    @ViewBuilder private func message(_ item: JSON, _ look: Look, _ place: RowPlacing) -> some View {
+        let features = look.features
         let key = item.text("item_id")
         let shown = askedFor.contains(key) && item.object("translation").text("state") == "waiting"
             ? item.merging(["translation":["state":"waiting","asked":true]]) { _,new in new } : item
         let bubble = MessageBubble(item:shown,chat:LinkedChat.outside(id) || GroupChat.rawID(id) != nil ? nil : id,
                                    react:features.react ? { run("react",key,["emoji":$0]) } : nil,
-                                   openQuote:{ show(message:$0) },
-                                   openSender:ChannelChat.isRef(id) || item.text("sender_id").isEmpty ? nil : {
-                                       person = PersonRef(conversation:id,member:item.text("sender_id"),name:MessageContent(item).sender,
-                                                          avatar:item.object("sender_avatar"))
-                                   },
+                                   openQuote:{ show(message:$0) },openSender:sender(item),
                                    resolveCard:{ run("resolve_card",key) },load:{ run("load_item",key) },
-                                   original:originals.contains(key),translated:translated,quoteWords:quote,translation:{ tap in
-            switch tap {
-            case .switched: originals.formSymmetricDifference([key])
-            case .retry: if core.translatesSingle { ask([key]) } else { translation.retry(key,in:id) }
-            case .settings: focused = false; translationSettings = true
-            case .download where core.translatesSingle: ask([key])
-            case .download(let language):
-                untranslated = key
-                languages = LanguagePair(from:language,to:translation.state.text("to"))
-            }
-        },answer:answer,showDone:{ asked = item })
-        if let picks, ["message","transfer"].contains(item.text("kind")) {
-            let active = picks.contains(key)
-            Button { if active { self.picks?.remove(key) } else { self.picks?.insert(key) } } label: {
+                                   original:look.original,translated:look.translated,quoteWords:look.quote,translation:{ translated($0,key) },
+                                   answer:answer,showDone:{ asked = item },place:place)
+        if let active = look.picked?.first {
+            Button { pick(key) } label: {
                 HStack {
                     Image(systemName:active ? "checkmark.circle.fill" : "circle").shown()
                         .font(.title2).foregroundStyle(active ? Color.accentColor : .secondary)
@@ -448,11 +525,15 @@ struct Chat: View {
         if !text.isEmpty { Text(verbatim: text).font(font) }
     }
 
-    private static func lines(_ item: JSON) -> [String] {
-        [item.text("text"), item.object("status").text("label"), String(item.rows("actions").count),
-         String(item.rows("reactions").count), String(!item.object("progress").isEmpty),
-         String(item.object("thumbnail").text("path").isEmpty), SharedCard(item)?.shape ?? "",
-         item.object("translation").text("state"), String(item.object("translation").flag("new")), item.object("translation").text("text")]
+    /// Everything that the rows are made of. While it stays the same, none of them is looked at.
+    private struct Page: Hashable {
+        let turn: Int
+        let new: String?
+        let picks: Set<String>?
+        let originals: Set<String>
+        let asked: Set<String>
+        let picking: Bool
+        let editing: Bool
     }
 
     private func messageHistory(_ data: JSON, _ features: ChatFeatures) -> some View {
@@ -463,190 +544,126 @@ struct Chat: View {
         let highlight = data.text("highlight_item_id")
         let new = initialMessage == nil ? fresh.find(items,earlier:data.flag("has_earlier"),new:listed()) : nil
         let translating = data.object("translate").flag("on")
-        let quotes = TranslatedQuotes(items,originals:originals)
+        let canWrite = data.object("composer").flag("enabled")
+        let quotes = Later { TranslatedQuotes(items,originals:originals) }
+        let look = { (row: HistoryRow) -> Look in
+            let words = quotes.value.words(in:row.item), original = !originals.isEmpty && row.items.contains { originals.contains($0.text("item_id")) }
+            return Look(features:features,canWrite:canWrite,picked:picks.map { all in row.items.map { all.contains($0.text("item_id")) } },original:original,
+                        asked:askedFor.contains(row.id),translated:translating,quote:original ? nil : words,words:words,editing:editing != nil)
+        }
+        let page = Page(turn:core.chat.text("conversation_id") == id ? core.chatTurn : -1 - core.previewTurn,new:new,picks:picks,originals:originals,asked:askedFor,picking:picks != nil,editing:editing != nil)
+        let blocks = keeper.update(page,start:highlight.isEmpty ? new.map { .new($0) } ?? .end : .item(highlight),rows:{ HistoryRow.rows(items,new:new) },look:{ look($0) })
+        let missed = nearEnd || lastSeen.isEmpty ? 0 : FirstNew.after(lastSeen,items)
         return GeometryReader { viewport in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    // Not a lazy stack: that one guesses the heights of messages out of sight, and with the list held at
-                    // its end the guesses could keep it laying out forever. The library sends 50 messages at a time.
-                    VStack(spacing: 7) {
-                    VStack(spacing: 7) {
+            ScrollView {
+                VStack(spacing:0) {
+                    VStack(spacing:7) {
                         if data.flag("has_earlier") {
-                            Button(words:"Show earlier messages") { followingLatest = false; core.earlier() }
+                            Group {
+                                if earlierFailed { Button(words:"Show earlier messages") { earlierFailed = false; loadEarlier() } }
+                                else { ProgressView().accessibilityLabel("Loading earlier messages") }
+                            }.frame(height:40)
                         }
                         if data.text("group_state") == "invited" && data.text("group_notice").isEmpty {
                             GroupInvitation(id:id, review:showInfo)
-                        } else if group != nil && data.text("group_notice").isEmpty && !data.text("group_state").isEmpty && !data.object("composer").flag("enabled") {
+                        } else if group != nil && data.text("group_notice").isEmpty && !data.text("group_state").isEmpty && !canWrite {
                             Text(header.text("subtitle")).font(.callout).padding(12).background(.regularMaterial, in:Capsule())
                         }
-                        if !request.isEmpty {
-                            VStack(spacing: 8) {
-                                if !app.isEmpty { Avatar(row: ["avatar":request.object("avatar"), "app":app], size: 72) }
-                                Text(request.text("title")).font(.headline)
-                                card(request.text("subtitle"))
-                                if !request.text("text").isEmpty {
-                                    Text(verbatim: "“\(request.text("text"))”").padding(.vertical, 4)
-                                }
-                                card(request.text("code_prompt"))
-                                card(request.text("comparison_code"), font: .title.monospacedDigit())
-                                if request.flag("busy") { ProgressView() }
-                                if !request.text("error").isEmpty { Text(verbatim: request.text("error")).foregroundStyle(.red) }
-                                Actions(item: request.merging(["conversation_id":id]) { _, new in new }, key: "conversation_id")
-                                card(request.text("footnote"), font: .footnote)
-                            }
-                            .multilineTextAlignment(.center).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                        }
-                        ForEach(ShownMessage.rows(items)) { entry in
-                            let item = entry.item
-                            let words = quotes.words(in:item)
-                            let quote = originals.contains(entry.id) ? nil : words
-                            let canWrite = data.object("composer").flag("enabled")
-                            if entry.id == new { NewMessagesLine().id(ConversationAnchor.new) }
-                            SettledRow(item: item, features: features, canWrite: canWrite, picked: picks.map { $0.contains(entry.id) },
-                                       original: originals.contains(entry.id), translated: translating, quote: quote) {
-                                row(item, features, translated: translating, quote: quote)
-                                    .background(item.flag("highlighted") ? Color.accentColor.opacity(0.18) : Color.clear,
-                                                in: RoundedRectangle(cornerRadius: 14))
-                            }
-                                .equatable()
-                                .modifier(RowMenu {
-                                    picks != nil ? nil : MessageMenu(item:item,features:features,canWrite:canWrite,translating:translating,quoteTranslated:words != nil,
-                                                                     original:originals.contains(entry.id)) { act($0,item) }.menu
-                                })
-                                .onGeometryChange(for:CGRect?.self) { row in
-                                    let frame = row.frame(in:.named(ConversationAnchor.viewport))
-                                    return translating && frame.maxY > 0 && frame.minY < viewport.size.height ? frame : nil
-                                } action: { seen.place(entry.id,$0) }
-                                .onGeometryChange(for:Bool.self) { row in
-                                    ReadTo.shows(row.frame(in:.named(ConversationAnchor.viewport)),in:viewport.size.height)
-                                } action: { readTo.place(entry.id,$0) }
-                                .onDisappear { readTo.place(entry.id,false) }
-                                // Read on the way down, for the number on the button.
-                                .onGeometryChange(for:Bool.self) { row in
-                                    row.frame(in:.named(ConversationAnchor.viewport)).midY < viewport.size.height
-                                } action: { came in if came && placed && !nearEnd { pass(entry.id) } }
-                                .transition(reduced ? .identity : .move(edge: .bottom).combined(with: .opacity))
-                        }
+                        if !request.isEmpty { asks(request,app) }
                     }
-                    .animation(reduced || !highlight.isEmpty || !settled ? nil : .spring(response: 0.3, dampingFraction: 0.9),
-                               value: items.last?.text("item_id"))
-                    // What is already there when the chat opens doesn’t slide in.
-                    .task(id: items.isEmpty) {
-                        guard !items.isEmpty else { return }
-                        if highlight.isEmpty {
-                            for _ in 0..<8 where fresh.needsEarlier {
-                                core.earlier()
-                                try? await Task.sleep(for: .milliseconds(120))
-                            }
-                            if fresh.needsEarlier { fresh.give() }
-                        }
-                        let first = highlight.isEmpty && fresh.item != nil
-                        if first { followingLatest = false }
-                        for _ in 0..<(first ? 3 : 2) {
-                            if first { proxy.scrollTo(ConversationAnchor.new, anchor: .top) }
-                            else if highlight.isEmpty { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
-                            else { proxy.scrollTo(highlight, anchor: .center) }
-                            try? await Task.sleep(for: .milliseconds(20))
-                        }
-                        if first {
-                            let shown = core.visibleChat(id).rows("items")
-                            if let place = shown.firstIndex(where:{ $0.text("item_id") == fresh.item }) {
-                                lastSeen = place > 0 ? shown[place - 1].text("item_id") : ""
-                            }
-                        }
-                        placed = true
-                        try? await Task.sleep(for: .milliseconds(100))
-                        settled = !Task.isCancelled
-                        // All of it fits on the screen.
-                        if first && nearEnd { followingLatest = true; lastSeen = core.visibleChat(id).rows("items").last?.text("item_id") ?? "" }
-                    }
-                    Color.clear.frame(height: 1)
-                        .background {
-                            GeometryReader { position in
-                                Color.clear.preference(key: ConversationBottom.self,
-                                                       value: position.frame(in: .named(ConversationAnchor.viewport)).maxY)
-                            }
-                        }
-                        .id(ConversationAnchor.latest)
-                        .accessibilityHidden(true)
-                    }
-                    .padding(12)
+                    HistoryList(keeper:keeper,blocks:blocks) { row($0,look) }
                 }
-                .coordinateSpace(name: ConversationAnchor.viewport)
-                .defaultScrollAnchor(.bottom)
-                .opacity(placed || items.isEmpty ? 1 : 0)
-                .scrollDismissesKeyboard(.interactively)
-                .simultaneousGesture(DragGesture().updating($draggingHistory) { drag, dragging, _ in
-                    dragging = abs(drag.translation.height) > abs(drag.translation.width)
-                })
-                .onPreferenceChange(ConversationBottom.self) { bottom in
-                    let nearLatest = bottom.map { $0 <= viewport.size.height + 40 } ?? false
-                    atBottom = bottom.map { $0 <= viewport.size.height + 14 } ?? false
-                    if nearEnd != nearLatest { nearEnd = nearLatest }
-                    let far = bottom.map { $0 > viewport.size.height * 1.5 } ?? true
-                    if farFromEnd != far { farFromEnd = far }
-                    if nearLatest, placed, let last = items.last?.text("item_id"), last != lastSeen { lastSeen = last }
-                    // While the list is being put at the first new message, passing its end means nothing.
-                    if draggingHistory || nearLatest && (placed || fresh.item == nil) { followingLatest = nearLatest }
-                }
-                .onChange(of: items.last?.text("item_id")) { _, last in
-                    if nearEnd, placed, let last { lastSeen = last }
-                    if followingLatest && highlight.isEmpty { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
-                }
-                // Messages grow when they fail, are edited, get a reaction or their file arrives. The end, or the message
-                // that was looked for, keeps its place until the person scrolls.
-                .onChange(of: items.map { Self.lines($0) + [String(originals.contains($0.text("item_id")))] } + [[String(translation.slow)]]) { _, _ in
-                    let held = seen.hold(in:viewport.size.height)
-                    DispatchQueue.main.async {
-                        guard !draggingHistory else { return }
-                        if !highlight.isEmpty { if !scrolled { proxy.scrollTo(highlight, anchor: .center) } }
-                        else if followingLatest { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
-                        else if let held { seen.keep(held,in:viewport.size.height) { proxy.scrollTo($0,anchor:$1) } }
-                    }
-                }
-                .overlay(alignment:.bottomTrailing) {
-                    let missed = nearEnd || lastSeen.isEmpty ? 0 : FirstNew.after(lastSeen,items)
-                    if placed && picks == nil && !data.flag("has_later") && !nearEnd && (farFromEnd || missed > 0) {
-                        ToNewest(new:missed) { latestRequest += 1 }.transition(.opacity)
-                    }
-                }
-                .onChange(of: draggingHistory) { _, dragging in
-                    if dragging { scrolled = true }
-                    readTo.moving = dragging
-                }
-                .onChange(of: highlight, initial: true) { _, hit in
-                    scrolled = false
-                    guard !hit.isEmpty else { return }
-                    followingLatest = false
-                    proxy.scrollTo(hit, anchor: .center)
-                    // Again once the first layout is done.
-                    DispatchQueue.main.async {
-                        if core.visibleChat(id).text("highlight_item_id") == hit, !draggingHistory { proxy.scrollTo(hit, anchor: .center) }
-                    }
-                }
-                .onChange(of: viewport.size.height) { _, _ in
-                    if !placed && fresh.item != nil && highlight.isEmpty { proxy.scrollTo(ConversationAnchor.new, anchor: .top); return }
-                    guard followingLatest else { return }
-                    // Scroll after SwiftUI applies the new inset. Doing this during
-                    // layout jumps to the final position ahead of the keyboard.
-                    DispatchQueue.main.async {
-                        guard followingLatest, !draggingHistory else { return }
-                        withAnimation(reduced ? nil : .timingCurve(0.22, 0.42, 0.27, 1, duration: 0.29)) {
-                            proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom)
-                        }
-                    }
-                }
-                .onChange(of: focused) { _, isFocused in
-                    if isFocused && !followingLatest {
-                        followingLatest = true
-                        proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom)
-                    }
-                }
-                .onChange(of: latestRequest) { _, _ in
-                    followingLatest = true
-                    proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom)
+                .padding(.vertical,HistoryKeeper.edge).padding(.horizontal,8)
+                .frame(minHeight:viewport.size.height,alignment:.bottom)
+            }
+            .modifier(OpensMessageLinks())
+            .opacity(fresh.searched && !placed ? 0 : 1)
+            .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment:.bottomTrailing) {
+                if picks == nil && !data.flag("has_later") && !nearEnd && !(fresh.searched && !placed) && (farFromEnd || missed > 0) {
+                    ToNewest(new:missed) { latestRequest += 1 }.transition(.opacity)
                 }
             }
+            .task(id:items.isEmpty) {
+                guard !items.isEmpty else { return }
+                if highlight.isEmpty, fresh.needsEarlier {
+                    // The first new message is further up than what is here.
+                    for _ in 0..<8 where fresh.needsEarlier {
+                        core.earlier()
+                        try? await Task.sleep(for:.milliseconds(120))
+                    }
+                    if fresh.needsEarlier { fresh.give() }
+                    if let first = fresh.item { keeper.go(.new(first)) }
+                    // Its rows are drawn first.
+                    try? await Task.sleep(for:.milliseconds(80))
+                }
+                if highlight.isEmpty, fresh.item != nil {
+                    followingLatest = false
+                    let shown = core.visibleChat(id).rows("items")
+                    if let place = shown.firstIndex(where:{ $0.text("item_id") == fresh.item }) { lastSeen = place > 0 ? shown[place - 1].text("item_id") : "" }
+                }
+                placed = true
+                try? await Task.sleep(for:.milliseconds(100))
+                keeper.calm = !Task.isCancelled
+                keeper.tell()
+            }
+            .onAppear {
+                keeper.moved = { near in if followingLatest != near { followingLatest = near } }
+                keeper.seen = { sight in saw(sight) }
+                keeper.top = { loadEarlier() }
+                keeper.tell()
+            }
+            .onDisappear {
+                // They hold the page, and the page holds the keeper.
+                keeper.moved = nil
+                keeper.seen = nil
+                keeper.top = nil
+            }
+            // Tapping the field goes to the end from there.
+            .onChange(of:highlight,initial:true) { _,sought in if !sought.isEmpty { followingLatest = false } }
+            .onChange(of:items.last?.text("item_id")) { _,last in if nearEnd, placed, let last { lastSeen = last } }
+            .onChange(of:draggingHistory) { _,dragging in readTo.moving = dragging }
+            .onChange(of:viewport.size.height) { _,_ in
+                // Once the list has its new room. During layout it would run ahead of the keyboard.
+                DispatchQueue.main.async { keeper.resized() }
+            }
+            .onChange(of:focused) { _,isFocused in
+                // An answer or a change is written where the message is.
+                if isFocused && !followingLatest && draft.quote.isEmpty && editing == nil { followingLatest = true; keeper.go(.end) }
+            }
+            .onChange(of:latestRequest) { _,_ in followingLatest = true; keeper.go(.end,animated:true) }
+        }
+    }
+
+    /// What moved on the screen: for the button to the newest message, for translating, and for what was read.
+    private func saw(_ sight: HistoryKeeper.Sight) {
+        let near = sight.below <= 40, end = sight.below <= 14, far = sight.below > sight.height * 0.5
+        if atBottom != end { atBottom = end }
+        if nearEnd != near { nearEnd = near }
+        if farFromEnd != far { farFromEnd = far }
+        if draggingHistory != sight.moving { draggingHistory = sight.moving }
+        let gone = onScreen.value.subtracting(sight.rows.keys)
+        for item in gone { seen.place(item,nil); readTo.place(item,false) }
+        if core.visibleChat(id).object("translate").flag("on") { for (item,frame) in sight.rows { seen.place(item,frame) } }
+        if core.tellsSeen { for (item,frame) in sight.rows { readTo.place(item,ReadTo.shows(frame,in:sight.height)) } }
+        let now = Set(sight.rows.keys)
+        onScreen.value = now
+        guard placed else { return }
+        if near { if let last = core.visibleChat(id).rows("items").last?.text("item_id"), last != lastSeen { lastSeen = last } }
+        // Read on the way down, for the number on the button.
+        else if let lowest = sight.rows.filter({ $0.value.midY < sight.height }).max(by:{ $0.value.maxY < $1.value.maxY }), !gone.isEmpty || sight.moving { pass(lowest.key) }
+    }
+
+    /// Asked for while the person is still well below the oldest message, so that it is there in time.
+    private func loadEarlier() {
+        let data = core.visibleChat(id)
+        guard placed, !earlierFailed, data.flag("has_earlier"), let oldest = data.rows("items").first(where:{ $0.text("kind") != "day" })?.text("item_id"), oldest != askedBefore else { return }
+        askedBefore = oldest
+        core.earlier { earlierFailed = true; askedBefore = nil }
+        Task {
+            // Nothing came. The person can try it.
+            try? await Task.sleep(for:.seconds(12))
+            if askedBefore == oldest, core.visibleChat(id).rows("items").first(where:{ $0.text("kind") != "day" })?.text("item_id") == oldest { earlierFailed = true; askedBefore = nil }
         }
     }
 
@@ -684,42 +701,35 @@ struct Chat: View {
         }
         .contentShape(Rectangle())
     }
-}
 
-enum ConversationAnchor: Hashable { case viewport, latest, new }
-
-/// A message on screen, known by its own id.
-struct ShownMessage: Identifiable {
-    let id: String
-    let item: JSON
-    static func rows(_ items: [JSON]) -> [ShownMessage] {
-        var seen = Set<String>()
-        return items.compactMap { item in
-            let id = item.text("item_id")
-            return seen.insert(id).inserted ? ShownMessage(id: id, item: item) : nil
+    private func asks(_ request: JSON, _ app: JSON) -> some View {
+        VStack(spacing: 8) {
+            if !app.isEmpty { Avatar(row: ["avatar":request.object("avatar"), "app":app], size: 72) }
+            Text(request.text("title")).font(.headline)
+            card(request.text("subtitle"))
+            if !request.text("text").isEmpty {
+                Text(verbatim: "“\(request.text("text"))”").padding(.vertical, 4)
+            }
+            card(request.text("code_prompt"))
+            card(request.text("comparison_code"), font: .title.monospacedDigit())
+            if request.flag("busy") { ProgressView() }
+            if !request.text("error").isEmpty { Text(verbatim: request.text("error")).foregroundStyle(.red) }
+            Actions(item: request.merging(["conversation_id":id]) { _, new in new }, key: "conversation_id")
+            card(request.text("footnote"), font: .footnote)
         }
+        .multilineTextAlignment(.center).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 }
 
-/// A message is drawn again only when something about it changed, not with every letter typed below.
-private struct SettledRow<Content: View>: View, Equatable {
-    let item: JSON
-    let features: ChatFeatures
-    let canWrite: Bool
-    /// nil while messages aren’t being selected.
-    let picked: Bool?
-    let original: Bool
-    let translated: Bool
-    let quote: String?
-    @ViewBuilder let content: () -> Content
-    var body: some View { VStack(spacing: 0) { content() } }
-    static func == (a: Self, b: Self) -> Bool {
-        a.canWrite == b.canWrite && a.picked == b.picked && a.original == b.original && a.translated == b.translated && a.quote == b.quote && a.features == b.features
-            && NSDictionary(dictionary: a.item).isEqual(to: b.item)
-    }
+/// Worked out only if somebody asks, and then once.
+private final class Later<Value> {
+    private let make: () -> Value
+    lazy var value = make()
+    init(_ make: @escaping () -> Value) { self.make = make }
 }
 
-struct ConversationBottom: PreferenceKey {
-    static let defaultValue: CGFloat? = nil
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
+/// What the page remembers without being drawn again for it.
+private final class Kept<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
 }

@@ -13,7 +13,7 @@ struct MessageMenu {
     let original: Bool
     let act: (Action) -> Void
 
-    enum Action { case info, reply, forward, copy, copyTranslation(String), translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool), decline, stop }
+    enum Action { case info, reply, forward, copy, copyPart(String), copyTranslation(String), reactions, translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool), decline, stop }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -25,19 +25,22 @@ struct MessageMenu {
         UIAction(title:title,image:UIImage(systemName:image),attributes:destructive ? .destructive : []) { _ in act(action) }
     }
 
+    static func replies(_ item: JSON, _ features: ChatFeatures) -> Bool {
+        features.quote && ["message", "transfer"].contains(item.text("kind")) && !MessageContent(item).title.isEmpty && (!features.mark || ChannelChat.sent(item))
+    }
+
     /// Nil where there is nothing to do.
     var menu: UIMenu? {
         guard ["message", "transfer"].contains(item.text("kind")) else { return nil }
         let message = MessageContent(item)
         var rows = [UIMenuElement]()
         if features.react && !item.text("item_id").isEmpty {
-            rows.append(UIMenu(title:"React",image:UIImage(systemName:"face.smiling"),children:features.reactions.map { emoji in
-                UIAction(title:emoji) { _ in act(.react(emoji)) }
-            }))
+            rows.append(Reactions.bar(item,features.reactions,more:{ act(.reactions) }) { act(.react($0)) })
         }
-        if canWrite && features.quote && !message.title.isEmpty && (!features.mark || ChannelChat.sent(item)) { rows.append(button("Reply","arrowshape.turn.up.left",.reply)) }
+        if canWrite && Self.replies(item,features) { rows.append(button("Reply","arrowshape.turn.up.left",.reply)) }
         if ForwardBatch([item]) != nil { rows.append(button("Forward","arrowshape.turn.up.right",.forward)) }
         if !message.body.isEmpty || message.picture != nil { rows.append(button("Copy","doc.on.doc",.copy)) }
+        if let part = Self.part(message.body,item.text("item_id")) { rows.append(button("Copy part","text.cursor",.copyPart(part))) }
         if let words = VoiceText.words(item) { rows.append(button("Copy text","doc.on.doc",.copyTranslation(words))) }
         let translated = Translation.words(item)
         if let translated { rows.append(button("Copy translation","character.bubble",.copyTranslation(translated))) }
@@ -68,7 +71,16 @@ struct MessageMenu {
         if offers("recall_message") {
             rows.append(button(Self.recallAction(item).text("label").nonempty ?? "Delete for everyone","trash",destructive:true,.recall))
         }
-        return UIMenu(children:rows)
+        // What the sign under the message stands for.
+        return UIMenu(title:MessageEnd.meaning(item) ?? "",children:rows)
+    }
+
+    /// The words to choose from, where there is more than one to choose. Hidden ones only once they were shown.
+    private static func part(_ body: String, _ item: String) -> String? {
+        let text = body.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard text.contains(where:\.isWhitespace) || text.count > 12 else { return nil }
+        let words = MessageWords.read(body)
+        return MainActor.assumeIsolated { ShownWords.shared.items.contains(item) } ? words.plain : words.masked
     }
 }
 
@@ -103,7 +115,7 @@ enum MessageClipboard {
             UIPasteboard.general.image = image
             return
         }
-        UIPasteboard.general.string = messages.map(\.title).filter { !$0.isEmpty }.joined(separator:"\n")
+        UIPasteboard.general.string = messages.map({ MessageWords.read($0.title).plain }).filter { !$0.isEmpty }.joined(separator:"\n")
     }
 
     static func copy(_ text: String) { UIPasteboard.general.string = text }

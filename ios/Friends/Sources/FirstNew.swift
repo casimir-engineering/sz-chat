@@ -7,7 +7,9 @@ final class FirstNew {
     /// The first of them, once it is known.
     private(set) var item: String?
     /// Some of them aren’t on this page yet.
-    private(set) var needsEarlier = false
+    private(set) var needsEarlier = false { didSet { if needsEarlier { searched = true } } }
+    /// Earlier pages were needed for it, so the end must not be seen before the list stands at it.
+    private(set) var searched = false
 
     private static func counts(_ item: JSON) -> Bool {
         item.text("direction") == "in" && ["message","transfer"].contains(item.text("kind"))
@@ -20,7 +22,8 @@ final class FirstNew {
         let coming = items.filter(Self.counts)
         if coming.count >= count { item = coming[coming.count - count].text("item_id") }
         else if !earlier { item = coming.first?.text("item_id") }
-        needsEarlier = item == nil && !coming.isEmpty
+        // So many would be too much to go through, and the page would stay empty meanwhile: the chat opens at its end.
+        if item == nil, count > 400 { give() } else { needsEarlier = item == nil && !coming.isEmpty }
         return item
     }
 

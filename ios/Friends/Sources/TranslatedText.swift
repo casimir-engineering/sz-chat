@@ -8,6 +8,8 @@ struct TranslatedText: View {
     let original: Bool
     /// The whole chat is being translated: what the bar at the top says isn't said again under each message.
     let whole: Bool
+    /// Takes the room that the time needs at the end of the last line.
+    var tail: Text?
     let tap: (TranslationLine.Tap) -> Void
     @State private var slow = false
     /// It came while this was on screen, and its words were held back until now.
@@ -20,10 +22,10 @@ struct TranslatedText: View {
         let waiting = whole && item.object("translation").text("state") == "waiting"
         if new && !original {
             // Grey lines as long as the words that are coming.
-            Text(text).redacted(reason:.placeholder).modifier(Shimmer(active:true)).allowsHitTesting(false)
+            Text(verbatim:MessageWords.read(text).masked).redacted(reason:.placeholder).modifier(Shimmer(active:true)).allowsHitTesting(false)
                 .accessibilityLabel("Translating…").onAppear { held = true }
         } else if ready == nil || original || both {
-            Text(MessageLinks.text(text)).modifier(Shimmer(active:waiting))
+            MessageText(raw:text,item:item.text("item_id"),tail:tail).modifier(Shimmer(active:waiting))
                 .task(id:waiting) {
                     slow = false
                     guard waiting else { return }
@@ -35,7 +37,7 @@ struct TranslatedText: View {
         }
         if let ready, both || !original {
             if both { Divider() }
-            Text(MessageLinks.text(ready)).modifier(FadesIn(active:held))
+            MessageText(raw:ready,item:item.text("item_id"),tail:tail).modifier(FadesIn(active:held))
         }
         TranslationLine(translation:waiting && slow ? item.object("translation").merging(["asked":true]) { _,new in new } : item.object("translation"),
                         original:original,quiet:whole,tap:tap)
