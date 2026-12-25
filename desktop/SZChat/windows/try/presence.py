@@ -115,7 +115,8 @@ def _():
         bo.ask("seen", conversation_id=chat, item_id=last.get("id") or last.get("item_id"))
     except AssertionError as error:
         say("seen:", str(error)[:200], list(last)[:12])
-    time.sleep(5)
+    bo.ask("mark_read", conversation_id=chat)
+    time.sleep(6)
     say("Ada's message:", [n for n in names() if "I am writing" in n])
     shot("read")
 

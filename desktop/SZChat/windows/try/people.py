@@ -98,24 +98,25 @@ downloads = pathlib.Path(os.environ["USERPROFILE"]) / "Downloads"
 find(text="Accept", kind="Button", seconds=60)
 time.sleep(1)
 shot("offered")
-for name in ("Harbour.jpg", "清单 list.pdf"):
-    click(text="Accept", kind="Button")
-    time.sleep(1)
-    shot("accepting")
-    [b for b in screen.window().descendants(control_type="Button") if b.element_info.name == "Accept"][0].click_input()
-    time.sleep(7)
-    say(name, "there:", (downloads / name).exists())
+time.sleep(4)
+say("the photo came by itself:", any("Picture Harbour.jpg" == (w.element_info.name or "") for w in screen.parts()))
+click(text="Accept", kind="Button")
+time.sleep(1)
+shot("accepting")
+asked = [b for b in screen.window().descendants(control_type="Button") if b.element_info.name == "Accept"]
+if asked:
+    asked[0].click_input()
 until = time.monotonic() + 120
-while time.monotonic() < until and not all((downloads / f.name).exists() for f in (photo, note)):
+while time.monotonic() < until and not (downloads / note.name).exists():
     time.sleep(0.5)
+time.sleep(1)
 shot("files")
-for f in (photo, note):
-    got = downloads / f.name
-    say(f.name, "in Downloads:", got.exists() and got.read_bytes() == f.read_bytes())
-    try:
-        say("  marked:", open(str(got) + ":Zone.Identifier").read().split())
-    except OSError as error:
-        say("  not marked", error)
+got = downloads / note.name
+say(note.name, "in Downloads:", got.exists() and got.read_bytes() == note.read_bytes())
+try:
+    say("  marked:", open(str(got) + ":Zone.Identifier").read().split())
+except OSError as error:
+    say("  not marked", error)
 
 back = work / "From Ada.zip"
 back.write_bytes(secrets.token_bytes(5_000_000))
