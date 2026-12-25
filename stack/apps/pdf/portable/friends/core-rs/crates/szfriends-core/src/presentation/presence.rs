@@ -46,6 +46,22 @@ impl SnapshotBuilder {
         json!({"typing": typing, "online": facts.here, "last_seen_ms": last_seen, "label": label, "short": short})
     }
 
+    /// The same for a chat of a linked app: somebody writes there, or records. `name`: in a group, who.
+    pub(crate) fn linked_presence(&self, recording: bool, name: Option<&str>) -> Value {
+        let s = &self.strings;
+        let key = if recording { "presence.recording" } else { "presence.writing" };
+        let (label, short) = match name {
+            Some(name) => {
+                let said = s.text_with(&format!("{key}.who"), &[("name", name)]);
+                (said.clone(), said)
+            }
+            None if recording => (s.text(key), s.text("presence.recording.short")),
+            None => (s.text(key), s.text(key)),
+        };
+        let typing = if recording { "voice" } else { "text" };
+        json!({"typing": typing, "online": false, "last_seen_ms": null, "label": label, "short": short})
+    }
+
     /// The list's `privacy_question`: before anything of this is shared, once there is a friend.
     pub fn privacy_question(&self, shared: Option<u8>, people: &[PersonFacts]) -> Value {
         if shared.is_some() || !people.iter().any(|p| p.relation == Relation::Friend) {

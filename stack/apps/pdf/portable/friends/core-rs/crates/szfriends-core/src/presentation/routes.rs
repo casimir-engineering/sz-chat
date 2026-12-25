@@ -6,7 +6,9 @@
 
 use serde_json::{json, Value};
 
-use super::facts::{LiveRoute, OnlineReach, PersonFacts, Relation, RouteKind, RouteMethod, RouteMoving, RouteVpn};
+use super::facts::{
+    ItemFacts, LiveRoute, OnlineReach, PersonFacts, Relation, RouteKind, RouteMethod, RouteMoving, RouteVpn, TransferState,
+};
 use super::shared::route_method_name;
 use super::SnapshotBuilder;
 
@@ -357,6 +359,19 @@ impl SnapshotBuilder {
             "queued"
         };
         format!("{family}.{suffix}")
+    }
+
+    /// A friend's file accepted here while nobody is connected to bring it: it comes with the next session.
+    pub(crate) fn file_awaits_friend(&self, item: &ItemFacts, person: &PersonFacts) -> bool {
+        item.state() == TransferState::Receiving
+            && !(item.outgoing || item.finishing || person.linked || self.is_you(person))
+            && item.active_routes.is_empty()
+            && !matches!(self.shown_route(person), ShownRoute::Local | ShownRoute::Online)
+    }
+
+    /// `waiting_key` for such a file: ".arrives" where one of the person's own says ".queued".
+    pub(crate) fn arriving_key(&self, family: &str, person: &PersonFacts) -> String {
+        self.waiting_key(family, person).replace(".queued", ".arrives")
     }
 
     /// The composer's note about when things go, or None while a session is up or being made.

@@ -47,6 +47,19 @@ pub fn note_captions(conn: &Connection, device: &[u8; 32]) -> super::Result<bool
     mark_read(conn, &captions_name(device), 1)
 }
 
+/// The same for messages of a linked app that disappear by themselves.
+fn ends_name(device: &[u8; 32]) -> String {
+    let digest = szfriends_crypto::blake2b::<20>(None, &[b"ends", device]);
+    format!("{CHANGES}{}", hex::encode(digest))
+}
+pub fn takes_ends(conn: &Connection, device: &[u8; 32]) -> bool {
+    matches!(super::sync_log::state(conn, &ends_name(device)), Ok(Value::Integer(1..)))
+}
+/// Whether that was news.
+pub fn note_ends(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
+    mark_read(conn, &ends_name(device), 1)
+}
+
 /// Feedback the person sent carries no name, so their devices tell each other which was theirs, the same way.
 fn feedback_name(item: &str) -> String {
     let digest = szfriends_crypto::blake2b::<20>(None, &[b"feedback", item.as_bytes()]);
@@ -103,8 +116,18 @@ pub fn refuses_files(conn: &Connection, friend: &[u8; 32]) -> bool {
     is_muted(conn, &files_name(friend))
 }
 pub fn set_refuses_files(conn: &Connection, friend: &[u8; 32], refuses: bool) -> super::Result<bool> {
-    let now = (super::unix_now() * 1000.0) as i64;
-    mark_read(conn, &files_name(friend), (now & !1) + i64::from(refuses))
+    set_switch(conn, &files_name(friend), refuses)
+}
+
+/// A switch the person moved on this device, under [`MUTE`]: odd for on. Their last word counts whatever the clocks
+/// say, so it is always later than the one held, which may come from a clock that was ahead.
+pub fn set_switch(conn: &Connection, name: &str, on: bool) -> super::Result<bool> {
+    let held = match super::sync_log::state(conn, name) {
+        Ok(Value::Integer(held)) => held,
+        _ => 0,
+    };
+    let at = held.saturating_add(1).max((super::unix_now() * 1000.0) as i64);
+    mark_read(conn, name, if (at & 1 == 1) == on { at } else { at.saturating_add(1) })
 }
 
 /// `name` with its prefix. Whether that was news.
@@ -131,7 +154,7 @@ pub(crate) fn mark_time(bytes: &[u8]) -> i64 {
 
 
 const MARKER: &str = "\nSZP2 {";
-const QUIET: [&str; 15] = [
+const QUIET: [&str; 16] = [
     "\"from_me\":true",
     "\"history\":true",
     "\"update\":true",
@@ -147,9 +170,10 @@ const QUIET: [&str; 15] = [
     "\"kind\":\"media\"",
     "\"kind\":\"action\"",
     "\"kind\":\"hello\"",
+    "\"kind\":\"read\"",
 ];
 /// Records about an app and its conversations, never a line of one.
-const RECORDS: [&str; 9] = [
+const RECORDS: [&str; 10] = [
     "\"kind\":\"result\"",
     "\"kind\":\"thread\"",
     "\"kind\":\"members\"",
@@ -159,6 +183,7 @@ const RECORDS: [&str; 9] = [
     "\"kind\":\"media\"",
     "\"kind\":\"action\"",
     "\"kind\":\"hello\"",
+    "\"kind\":\"read\"",
 ];
 
 /// Whether a message never counts as unread and never notifies: imports, the person's own messages from the other

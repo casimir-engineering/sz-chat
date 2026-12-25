@@ -146,6 +146,7 @@ const CAPABILITIES: &[&str] = &[
     "groups.mute",
     "groups.files",
     "groups.members",
+    "groups.mention",
     "groups.search",
     "mesh.relay",
     "chat.folders",
@@ -158,6 +159,7 @@ const CAPABILITIES: &[&str] = &[
     "chats.delete",
     "chat.coming",
     "chat.notes",
+    "chat.typing",
     plugins::needs::CAPABILITY,
     plugins::link::CAPABILITY,
     "messages.cancel",
@@ -291,7 +293,9 @@ impl Service {
             }
             store.record_identity(&identity.public_key()).map_err(|e| StartError::Store(e.to_string()))?;
         }
-        message_info::install(&store).map_err(|e| StartError::Store(e.to_string()))?;
+        if let Err(error) = message_info::install(&store) {
+            log!("no details of messages until the next start: {error}");
+        }
         let service = Self::run(identity, store);
         // A test build's network conditions (`crate::netsim`): its control, and the network change it announces.
         #[cfg(feature = "netsim")]
@@ -709,6 +713,8 @@ fn run(mut state: State, inbox: Receiver<Input>) {
         folders::carry::pass(&mut state);
         #[cfg(feature = "feedback")]
         state.channels_carried();
+        #[cfg(feature = "translate")]
+        state.translate_pass();
         state.notify_pass(state.dirty);
         if state.dirty {
             state.thumbnails_pass();

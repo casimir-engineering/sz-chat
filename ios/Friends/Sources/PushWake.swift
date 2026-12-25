@@ -382,3 +382,32 @@ final class PushWake: NSObject, PKPushRegistryDelegate, ObservableObject {
         if index == 0, !fetches.isEmpty { advanceFetch(Friends.shared) }
     }
 }
+
+extension Friends {
+    /// While the app is closed, the host decides what rings here. Many people close it right after muting a chat, so
+    /// iOS is asked to let it run until the host knows.
+    func mute(_ id: String, _ muted: Bool, showResultMessage: Bool = true, failure: ((JSON) -> Void)? = nil,
+              done: ((JSON) -> Void)? = nil) {
+        if supportsPushMutes {
+            var time = UIBackgroundTaskIdentifier.invalid
+            var open = true
+            let end = {
+                guard open else { return }
+                open = false
+                UIApplication.shared.endBackgroundTask(time)
+            }
+            time = UIApplication.shared.beginBackgroundTask(withName: "Mute") { MainActor.assumeIsolated { end() } }
+            // The service answers within 20 seconds, unless it stopped or refused the change.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { end() }
+            call("set_muted", ["conversation_id": id, "muted": muted], showResultMessage: showResultMessage,
+                 // Without one, the app says itself what went wrong.
+                 failure: failure.map { tell in { error in tell(error); end() } }, done: { [weak self] result in
+                done?(result)
+                guard let self else { return end() }
+                self.call("push_mutes", [:], showResultMessage: false, failure: { _ in end() }) { _ in end() }
+            })
+        } else {
+            call("set_muted", ["conversation_id": id, "muted": muted], showResultMessage: showResultMessage, failure: failure, done: done)
+        }
+    }
+}

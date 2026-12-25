@@ -66,6 +66,7 @@ struct ChatRow {
 	bool selected = false;
 	bool group = false;
 	int count = 0;
+	bool mentioned = false; // Something unread speaks to the person.
 	QString source; // Set for a linked app.
 	QString app;
 	bool appOnly = false;

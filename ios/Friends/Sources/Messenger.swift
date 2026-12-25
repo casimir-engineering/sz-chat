@@ -77,6 +77,7 @@ private struct Root: View {
                 }
         }
         .id(home)
+        .modifier(AsksPrivacy(here:path.isEmpty && phase == .active))
         .coveredSheet(isPresented:$core.scanning,onDismiss:openScanned) {
             Scanner { scanned = $0; core.scanning = false }
         }
@@ -178,6 +179,7 @@ struct ChatList: View {
     @State private var folderPick: FolderPick?
     @State private var nextEditor: FolderEdit?
     @State private var folderChange: FolderChange?
+    @State private var moving: ChatFolder?
     @State private var assistantChats: [String]?
     @State private var manage = false
     @State private var deleting: ChatRow?
@@ -208,8 +210,13 @@ struct ChatList: View {
         let entries = entries
         guard unreadFirst, query.isEmpty else { return entries }
         var parts: [[Entry]] = [[],[],[]]
-        for entry in entries { parts[core.local.pinned.contains(entry.id) ? 0 : waits(entry) || held.contains(entry.id) ? 1 : 2].append(entry) }
+        for entry in entries { parts[core.local.pinned.contains(entry.id) || inFolder(entry) ? 0 : waits(entry) || held.contains(entry.id) ? 1 : 2].append(entry) }
         return parts.flatMap { $0 }
+    }
+
+    /// The folders in an open folder stay above its chats.
+    private func inFolder(_ entry: Entry) -> Bool {
+        if case .folder = entry { currentFolder != nil } else { false }
     }
 
     /// An app's unread chats can be older than those that are here.
@@ -226,7 +233,7 @@ struct ChatList: View {
     /// Chats of a linked app are listed in its tab, in the folders they were added to, and wherever they are searched or archived.
     private func listed(_ id: String) -> Bool {
         if let app = activeApp { return LinkedChat.inApp(id,app.id) }
-        if let ids = chosen?.ids { return ids.contains(id) }
+        if let folder = chosen { return (query.isEmpty ? folder.ids : folder.all).contains(id) }
         return !LinkedChat.isRef(id) || showArchive || !query.isEmpty
     }
 
@@ -253,10 +260,12 @@ struct ChatList: View {
     }
 
     private var folders: [Entry] {
-        guard home, !selecting, !showArchive, core.chatsReady else { return [] }
+        guard home || currentFolder != nil, !selecting, !showArchive, core.chatsReady, let book = core.folderBook else { return [] }
         let all = allRows.filter { !core.local.archived.contains($0.text("conversation_id")) }
-        return (core.folderBook?.folders ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-            .map { folder in .folder(folder,all.filter { folder.ids.contains($0.text("conversation_id")) }) }
+        let within = currentFolder.map { book.within($0).subtracting([$0]) }
+        let shown = query.isEmpty ? book.inside(currentFolder)
+            : book.folders.filter { within?.contains($0.id) != false && $0.name.localizedCaseInsensitiveContains(query) }
+        return shown.map { folder in .folder(folder,all.filter { folder.all.contains($0.text("conversation_id")) }) }
     }
 
     /// The main list: what is pinned, then friends in the library’s order, with groups and folders among them by time.
@@ -297,7 +306,7 @@ struct ChatList: View {
     }
 
     private func shownHit(_ id: String) -> Bool {
-        activeApp.map { LinkedChat.inApp(id,$0.id) } ?? chosen.map { $0.ids.contains(id) } ?? true
+        activeApp.map { LinkedChat.inApp(id,$0.id) } ?? chosen.map { $0.all.contains(id) } ?? true
     }
 
     @ViewBuilder private func chatItem(_ entry: ChatRow) -> some View {
@@ -337,7 +346,8 @@ struct ChatList: View {
             }
             ForEach(sorted) {
                 switch $0 {
-                case .folder(let folder,let chats): FolderRow(folder:folder,chats:chats) { go(ChatDestination(folder:folder.id,info:true)) }
+                case .folder(let folder,let chats): FolderRow(folder:folder,chats:chats,path:query.isEmpty ? "" : core.folderBook?.path(folder) ?? "",
+                                                             move:core.nestsFolders ? { moving = folder } : nil) { go(ChatDestination(folder:folder.id,info:true)) }
                 case .chat(let entry): chatItem(entry)
                 }
             }
@@ -423,7 +433,7 @@ struct ChatList: View {
         .background(Wallpaper(chat: false).ignoresSafeArea())
         .overlay {
             if !core.ready || (home && !core.chatsReady) { ProgressView().accessibilityLabel("Starting SZ Chat") }
-            else if let folder = chosen, rows.isEmpty && query.isEmpty && !showArchive && !selecting {
+            else if let folder = chosen, rows.isEmpty && folders.isEmpty && query.isEmpty && !showArchive && !selecting {
                 ContentUnavailableView {
                     Label("No chats here",systemImage:"folder").shown()
                 } actions: {
@@ -463,6 +473,7 @@ struct ChatList: View {
         // At the top: from the bottom it would slide over the message field of a chat being opened.
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
         .coveredSheet(item:$editor) { FolderEditor(edit:$0) }
+        .coveredSheet(item:$moving) { FolderMover(folder:$0) { folderChange = $0 } }
         .coveredSheet(item:$folderPick,onDismiss:{ editor = nextEditor; nextEditor = nil }) { pick in
             FolderSheet(chats:pick.chats,title:pick.title) { folderChange = $0; finishSelection() } create: {
                 nextEditor = FolderEdit(book:core.folderBook ?? pick.book,selected:pick.chats)
@@ -506,6 +517,10 @@ struct ChatList: View {
                     SortButton()
                     Menu {
                         Button { selecting = true } label: { Label("Select chats",systemImage:"checkmark.circle").shown() }
+                        if core.nestsFolders, let book = core.folderBook {
+                            Button { editor = FolderEdit(book:book,parent:folder.id) } label: { Label("New folder",systemImage:"folder.badge.plus").shown() }
+                            Button { moving = folder } label: { Label("Move to folder",systemImage:"folder.badge.gearshape").shown() }
+                        }
                         Button { go(ChatDestination(folder:folder.id,info:true)) } label: { Label("Edit folder",systemImage:"folder").shown() }
                     } label: { Words("Edit") }
                 } else {
@@ -630,7 +645,7 @@ struct ChatList: View {
     private func muteButton(_ entry: ChatRow) -> some View {
         let id = entry.id
         let muted = entry.data.flag("muted")
-        return Button { core.call("set_muted",["conversation_id":id,"muted":!muted]) } label: {
+        return Button { core.mute(id,!muted) } label: {
             Label(muted ? "Unmute" : "Mute",systemImage:muted ? "bell" : "bell.slash").shown()
         }
     }
@@ -657,6 +672,9 @@ struct ChatList: View {
                     if let draft {
                         Text(verbatim: "Draft · " + (draft.body.isEmpty ? draft.quote : draft.body))
                             .foregroundStyle(.orange).lineLimit(2).font(.subheadline)
+                    } else if !row.object("presence").text("typing").isEmpty {
+                        let now = row.object("presence")
+                        Text(verbatim:now.text("short").nonempty ?? now.text("label")).foregroundStyle(.tint).lineLimit(1).font(.subheadline)
                     } else {
                         Text(row.text("subtitle")).foregroundStyle(.secondary).lineLimit(2).font(.subheadline)
                     }
@@ -744,6 +762,12 @@ struct Profile: View {
                     NavigationLink { TranslationSettings() } label: { Label("Translation", systemImage: "character.bubble").shown() }
                 }
                 NavigationLink { NotificationsSettings() } label: { Label("Notifications and sounds", systemImage: "bell.badge").shown() }
+                if let label = core.settings.object("privacy").text("label").nonempty {
+                    NavigationLink { FriendsPrivacy() } label: { Label { Text(verbatim:label).shown() } icon: { Image(systemName:"eye").shown() } }
+                }
+                if let label = core.settings.object("auto_files").text("label").nonempty {
+                    NavigationLink { ArrivingFiles() } label: { Label { Text(verbatim:label) } icon: { Image(systemName:"photo.badge.arrow.down").shown() } }
+                }
                 if core.supportsMesh, !core.settings.object("mesh").isEmpty {
                     NavigationLink { RelaySettings() } label: {
                         Label("Bluetooth relays", systemImage: "antenna.radiowaves.left.and.right").shown()

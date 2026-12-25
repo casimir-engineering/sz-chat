@@ -140,3 +140,10 @@ Only in groups their creator distributes (`store/groups/members.rs`, `service/gr
   what it wrote itself.
 - **Earlier apps** know only `first`, once: they can be asked in if they never were in the group, and removed. Then, and when the group ends, they get an ordinary message that says so. They have to update before they can be added again.
 - Groups of friends without `distribution` keep the people who agreed to them.
+
+## Mentions
+
+(`store/groups/mentions.rs`, capability `groups.mention`.) Who is meant is in the ID of the message or edit: the 16 bytes its author picks and signs (`[2,"text",group,id,…]`, `[2,"change",group,id,…]`; without distribution the frame's ID).
+From the top: 32 random bits; 12 check bits; 3 bits, how many people (1–7); 81 bits, divided evenly among them, the rest zero. With H(what, random, x) = SHA-256("SZFriends group mention v1\0" ‖ what ‖ random ‖ x), first bits first:
+the check is H("check", random, group ID as text ‖ the last 84 bits as 16 bytes), a person's bits are H("who", random, SHA-256("SZFriends group member v1\0" ‖ group ID as text ‖ their key)). An ID whose check does not fit mentions nobody, and neither does a message without "@" outside quotes and addresses.
+The list: `[2,"people",group,[[who,label,alias,here,time],…]]`, at most 40 rows, from the creator to people who told 6 (`GROUP_LEVEL`): `who` is that last hash, `label` the end of `member-…`, `here` 0 once they are gone; the newest `time` counts. The person's devices tell each other as `gd/p/<group>/<first digit of who>`.

@@ -7,11 +7,12 @@ struct Actions: View {
     @EnvironmentObject var core: Friends
     let item: JSON
     let key: String
+    var without: Set<String> = []
 
     var body: some View {
         let allowed = ["retry_item", "cancel_message", "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_device", "fetch_from_friend",
                        "accept_request", "decline_request", "cancel_request", "approve_join", "deny_join"]
-        let actions = item.rows("actions").filter { allowed.contains($0.text("action")) }
+        let actions = item.rows("actions").filter { allowed.contains($0.text("action")) && !without.contains($0.text("action")) }
         HStack {
             ForEach(actions.indices, id: \.self) { i in
                 let action = actions[i]
@@ -39,8 +40,9 @@ struct Chat: View {
     /// How the message begins that is about to be deleted.
     @State private var goes = ""
     @State private var recalling: JSON?
-    @State private var editing: (id: String, text: String)?
+    @State private var editing: (id: String, text: String, mentions: [Mentioned])?
     @StateObject private var roster = ChatMembers()
+    @StateObject private var members = GroupPeople()
     @State private var cursor = FieldCursor()
     @State private var info: MessageInfo.Request?
     @State private var atBottom = false
@@ -90,6 +92,7 @@ struct Chat: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var pending: PendingBatch?
     @StateObject private var voice: VoiceInput
+    @StateObject private var typing = TypingNotice()
     @State private var importing = false
     @State private var pasted: [PastedPicture] = []
     @State private var sending = false
@@ -367,9 +370,11 @@ struct Chat: View {
             }
         case .share(let path): MessageShare.open(path)
         case .react(let emoji): run("react",key,["emoji":emoji])
-        case .edit: editing = (key,message.body); focused = true
+        case .edit: editing = (key,message.body,[]); focused = true
         case .recall: goes = beginning(item); recalling = item
         case .delete: goes = beginning(item); deleting = [key]
+        case .decline: core.call("decline_offer",["transfer_id":item.text("transfer_id")])
+        case .stop: core.call("cancel_transfer",["transfer_id":item.text("transfer_id")])
         case .mark(let done): if done { marking = item } else { core.mark(item,done:false,in:id) }
         }
     }
@@ -671,8 +676,17 @@ struct Chat: View {
                 // Between friends the place of the line stays, so the name doesn’t move when it comes.
                 if ChatFeatures(data,id:id).contact || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
                     HStack(spacing: 5) {
-                        Text(verbatim: header.text("subtitle").nonempty ?? " ").shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                        RouteBadge(header.object("route"))
+                        let now = data.object("presence")
+                        if let label = now.text("label").nonempty {
+                            ViewThatFits(in:.horizontal) {
+                                Text(verbatim:label).lineLimit(1)
+                                Text(verbatim:now.text("short").nonempty ?? label).lineLimit(1).minimumScaleFactor(0.75)
+                            }.font(.caption).foregroundStyle(now.text("typing").isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                        } else {
+                            Text(verbatim: header.text("subtitle").nonempty ?? " ").shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                        }
+                        // Beside "last seen" the way to them says nothing and takes the room of the time.
+                        if now.isEmpty || now.flag("online") || !now.text("typing").isEmpty { RouteBadge(header.object("route")) }
                     }
                 }
             }
@@ -683,10 +697,11 @@ struct Chat: View {
     private func composer(_ features: ChatFeatures) -> some View {
         VStack(spacing: 4) {
             if LinkedChat.isRef(id), let need = core.needs.first(where:{ LinkedChat.inApp(id,$0.app) }) { NeedLine(need:need,here:id) }
-            if features.mention, focused, editing == nil, let term = MentionList.term(cursor.before(draft.body)) {
-                let people = MentionList.matching(roster.people,term)
-                if !people.isEmpty { MentionList(people:people) { mention($0,for:term) } }
-                else if roster.loaded && roster.people.allSatisfy({ $0.flag("self") }) {
+            if features.mention, focused, let term = naming {
+                let all = group == nil ? roster.people : members.people(core.chat,contacts:core.personRows)
+                let people = MentionList.matching(all,term)
+                if !people.isEmpty { MentionList(people:people,twice:MentionList.twice(all)) { mention($0,for:term) } }
+                else if group == nil && roster.loaded && roster.people.allSatisfy({ $0.flag("self") }) {
                     Words("No members found").font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -719,20 +734,39 @@ struct Chat: View {
         }
         // One field, one thing at a time.
         .onChange(of:editing != nil) { _,active in if active { voice.keep() } }
-        .onChange(of:features.mention && MentionList.term(cursor.before(draft.body)) != nil,initial:true) { _,naming in
-            if naming { roster.load(id,core:core,all:true) }
+        // What was left in the field from before isn’t being written now.
+        .onChange(of:draft.body) { _,text in if features.contact && focused && editing == nil { typing.wrote(text,to:id) } }
+        .onChange(of:features.contact && voice.recording) { _,on in typing.records(on,for:id) }
+        .onDisappear { typing.records(false,for:id) }
+        .onChange(of:features.mention && naming != nil,initial:true) { _,naming in
+            guard naming else { return }
+            if group == nil { roster.load(id,core:core,all:true) } else { members.load(core.chat,core:core) }
         }
         .animation(reduced ? nil : .spring(response: 0.3, dampingFraction: 0.9), value: draft.quote.isEmpty)
     }
 
+    private var field: String { editing?.text ?? draft.body }
+
+    /// What was typed after an @, up to the cursor. A message of a linked chat is changed without mentions.
+    private var naming: String? {
+        editing != nil && group == nil ? nil : MentionList.term(cursor.before(field))
+    }
+
     private func mention(_ person: JSON, for term: String) {
         let name = person.text("name")
+        // Somebody chosen by mistake and deleted again doesn’t count for another person of that name.
+        let before = cursor.before(field)
+        let without = before.dropLast(term.count + 1) + field.dropFirst(before.count)
+        let kept = Mentioned.still(editing?.mentions ?? draft.mentions ?? [],in:String(without))
         if !cursor.replace(last:term.count + 1,with:"@" + name + " ") {
-            revise(body:draft.body.dropLast(term.count + 1) + "@" + name + " ")
+            let text = field.dropLast(term.count + 1) + "@" + name + " "
+            if editing == nil { revise(body:text) } else { editing?.text = text }
         }
         guard !person.text("id").isEmpty else { return }
+        let people = kept + [Mentioned(id:person.text("id"),name:name)]
+        guard editing == nil else { editing?.mentions = people; return }
         var value = draft
-        value.mentions = (value.mentions ?? []) + [Mentioned(id:person.text("id"),name:name)]
+        value.mentions = people
         core.edit { $0.update(value, in: id) }
     }
 
@@ -805,7 +839,10 @@ struct Chat: View {
     private var editButton: some View {
         Button {
             guard let editing else { return }
-            run("edit_message",editing.id,["text":editing.text.trimmingCharacters(in:.whitespacesAndNewlines)])
+            var fields: JSON = ["text":editing.text.trimmingCharacters(in:.whitespacesAndNewlines)]
+            let named = Mentioned.fields(editing.mentions,in:editing.text,of:id)
+            if !named.isEmpty { fields["mentions"] = named }
+            run("edit_message",editing.id,fields)
             self.editing = nil
         } label: { Image(systemName:"checkmark.circle.fill").shown().font(.largeTitle) }
         .disabled(editing?.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty != false)
@@ -878,8 +915,8 @@ struct Chat: View {
             if ChannelChat.isRef(id) { fields["text"] = value.body.trimmingCharacters(in:.whitespacesAndNewlines) }
         }
         if !files.isEmpty { fields["attachments"] = files }
-        if LinkedChat.isRef(id) {
-            let named = Mentioned.still(value.mentions ?? [],in:value.body)
+        if LinkedChat.isRef(id) || GroupChat.rawID(id) != nil {
+            let named = Mentioned.fields(value.mentions ?? [],in:value.body,of:id)
             if !named.isEmpty { fields["mentions"] = named }
         }
         func tidy() { ChannelChat.tidy(files,for:id) }

@@ -170,6 +170,8 @@ impl State {
             ViewKind::Groups => {
                 let mut groups = self.store.groups_view().ok()?;
                 for group in groups["groups"].as_array_mut()? {
+                    #[cfg(feature = "translate")]
+                    self.translate_group_row(builder, group);
                     self.describe_mute(group);
                     builder.finish_group(group);
                     self.describe_group_files(builder, group);
@@ -189,7 +191,10 @@ impl State {
             },
             ViewKind::Badge => builder.badge(&world.people, world.join_requests.len()),
             ViewKind::List => {
-                let previews = self.preview_items(&world.people);
+                #[cfg_attr(not(feature = "translate"), allow(unused_mut))]
+                let mut previews = self.preview_items(&world.people);
+                #[cfg(feature = "translate")]
+                self.translate_previews(builder, &world.people, &mut previews);
                 let mut list = builder.list(&world.people, &previews, &world.profile, &subscription.query, world.now);
                 if world.devices.is_some() {
                     list["join_requests"] = builder.join_request_rows(&world.join_requests, world.now);
@@ -244,6 +249,8 @@ impl State {
         if subscription.view == ViewKind::List && client.is_chat_app() {
             data["plugins_revision"] = json!(self.connects.revision());
             data["folders_revision"] = json!(self.carry.revision);
+            #[cfg(feature = "translate")]
+            self.translate_work(&client.audience, &mut data);
             #[cfg(feature = "feedback")]
             if client.audience.has(super::feedback::CAPABILITY) && self.feedback.is_on() {
                 data["feedback_revision"] = json!(self.feedback.revision());

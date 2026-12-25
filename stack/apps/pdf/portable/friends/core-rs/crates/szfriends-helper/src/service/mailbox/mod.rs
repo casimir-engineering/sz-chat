@@ -280,7 +280,15 @@ impl Mailbox {
                     Job::Receive(_) => true,
                     Job::Request(r) => matches!(
                         r["type"].as_str(),
-                        Some("mailbox_list" | "mailbox_get" | "mailbox_ack" | "mailbox_decline" | "mailbox_grant")
+                        Some(
+                            "mailbox_list"
+                                | "mailbox_get"
+                                | "mailbox_ack"
+                                | "mailbox_decline"
+                                | "mailbox_grant"
+                                | "mailbox_wake_quiet"
+                                | "mailbox_wake_channel"
+                        )
                     ),
                     _ => false,
                 })
@@ -425,6 +433,8 @@ impl Mailbox {
         if r["ok"] != true {
             if matches!(op, "mailbox_begin" | "mailbox_put") {
                 self.failed_upload(state, r["error"].as_str().unwrap_or_default());
+            } else if op == "mailbox_wake_quiet" {
+                self.quiet_failed();
             }
             return;
         }
@@ -447,7 +457,11 @@ impl Mailbox {
             }
             "mailbox_wake_quiet" => self.quiet_told(&req),
             #[cfg(feature = "feedback")]
-            "mailbox_wake_channel" => self.channels_told(&req),
+            "mailbox_wake_channel" => {
+                self.channels_told(&req);
+                // Changed again meanwhile.
+                self.tell_channels(state);
+            }
             "mailbox_list" => {
                 if req["after"].is_null() && r["next"].is_null() && r["items"].as_array().is_some_and(Vec::is_empty) {
                     self.empty = self.listed;

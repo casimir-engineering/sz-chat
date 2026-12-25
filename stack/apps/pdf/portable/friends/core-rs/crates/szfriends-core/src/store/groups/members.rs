@@ -392,7 +392,7 @@ fn me(c: &Connection) -> Result<Key> {
 fn takes(c: &Connection, root: &Key) -> Result<bool> {
     Ok(files::level(c, root)? >= TAKES)
 }
-fn queue(c: &Connection, conv: &str, item: &str, event: &Value) -> Result<()> {
+pub(super) fn queue(c: &Connection, conv: &str, item: &str, event: &Value) -> Result<()> {
     c.execute(
         "INSERT INTO outbox(entry_id,conversation_id,kind,state,created_at,queued_at,updated_at,item_id,payload)
          VALUES(?1,?2,?3,0,?4,?4,?4,?5,?6)",
@@ -423,7 +423,7 @@ pub(super) fn answered(c: &Connection, gid: &str, from: &Key, device: &Key, op: 
     if before == now {
         return Ok(vec![]);
     }
-    Ok(match (before, now) {
+    let mut all = match (before, now) {
         (_, Some(Now::In)) => {
             let mut targets = own::tell_members(c, gid, Some(from), false)?;
             targets.extend(changes::tell(c, gid, true)?);
@@ -435,7 +435,9 @@ pub(super) fn answered(c: &Connection, gid: &str, from: &Key, device: &Key, op: 
         }
         (Some(Now::In), Some(Now::Left)) => tell(c, gid, LINES[1], from, round)?,
         _ => vec![],
-    })
+    };
+    all.extend(mentions::tell(c, gid)?);
+    Ok(all)
 }
 /// The person's own answer to the newest invitation: its number, which an earlier one has not.
 pub(super) fn answer(c: &Connection, gid: &str, mine: &Key, accept: bool) -> Result<i64> {
@@ -443,25 +445,34 @@ pub(super) fn answer(c: &Connection, gid: &str, mine: &Key, accept: bool) -> Res
     note(c, gid, &Word::new(mine, if accept { JOINED } else { DECLINED }, s.round, "", &me(c)?))?;
     Ok(s.round)
 }
-/// `[2,"members",group,outs,count,line,who,alias,round,time]` from the creator to everybody in who knows it: how many there
-/// are now, and who joined, left or was removed. `who` is a name for them in this group alone, `outs` how many
-/// this device of the creator's removed: whoever writes next says so to the creator's others ([`after`]).
-fn tell(c: &Connection, gid: &str, line: &str, who: &Key, round: i64) -> Result<Vec<String>> {
-    let count = recount(c, gid)?;
-    let outs = outs(c, gid, &me(c)?)?;
+/// As they call themselves, not as the person does.
+pub(super) fn alias(c: &Connection, gid: &str, who: &Key) -> Result<String> {
     let alias = "SELECT p.alias FROM group_posts p JOIN group_history h USING(gid,sender,mid)
         WHERE p.gid=?1 AND p.sender=?2 ORDER BY h.seq DESC LIMIT 1";
     let alias: Option<String> = c.query_row(alias, params![gid, who], |r| r.get(0)).optional()?;
-    let alias = match alias {
+    Ok(match alias {
         Some(alias) => alias,
-        // As they call themselves, not as the person does.
         None => c
             .query_row("SELECT name FROM friends WHERE identity_pk=?1", [who], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten()
             .filter(|name| valid_title(name))
             .unwrap_or_else(|| "Somebody".into()),
-    };
+    })
+}
+/// Whether the creator's lines say that they left or were removed, and did not join again since.
+pub(super) fn gone(c: &Connection, gid: &str, who: &Key) -> Result<bool> {
+    let lines = words(c, "gid=?1 AND root=?2 AND what LIKE 'line.%'", params![gid, who])?;
+    let last = lines.iter().max_by_key(|w| (w.round, w.what != LINES[0]));
+    Ok(last.is_some_and(|w| w.what != LINES[0]))
+}
+/// `[2,"members",group,outs,count,line,who,alias,round,time]` from the creator to everybody in who knows it: how many there
+/// are now, and who joined, left or was removed. `who` is a name for them in this group alone, `outs` how many
+/// this device of the creator's removed: whoever writes next says so to the creator's others ([`after`]).
+fn tell(c: &Connection, gid: &str, line: &str, who: &Key, round: i64) -> Result<Vec<String>> {
+    let count = recount(c, gid)?;
+    let outs = outs(c, gid, &me(c)?)?;
+    let alias = alias(c, gid, who)?;
     let at = (unix_now() * 1000.0) as i64;
     let event = json!([2, "members", gid, outs, count, line, hex::encode(hidden(gid, who)), alias, round, at]);
     let mut q = c.prepare("SELECT root,conv FROM group_members WHERE gid=?1 AND answer=1 AND conv IS NOT NULL AND root<>?2")?;
@@ -475,7 +486,7 @@ fn tell(c: &Connection, gid: &str, line: &str, who: &Key, round: i64) -> Result<
     }
     Ok(targets)
 }
-fn hidden(gid: &str, who: &Key) -> Key {
+pub(super) fn hidden(gid: &str, who: &Key) -> Key {
     Sha256::digest([b"SZFriends group member v1\0".as_slice(), gid.as_bytes(), who].concat()).into()
 }
 fn outs(c: &Connection, gid: &str, device: &Key) -> Result<i64> {
@@ -643,7 +654,7 @@ pub(super) fn authorize(c: &Connection, gid: &str, key: &Key, creator: &Key, eve
     let good = match event[1].as_str() {
         Some("add") => mine == *creator && s.now == Now::Invited && event[3] == s.round,
         Some("out" | "ended" | "text") => mine == *creator,
-        Some("members") => mine == *creator && s.now == Now::In,
+        Some("members" | "people") => mine == *creator && s.now == Now::In,
         Some("leave") => key == creator,
         _ => false,
     };
@@ -743,6 +754,8 @@ impl Store {
                 return Ok(());
             }
             install(c)?;
+            mentions::install(c)?;
+            changes::install(c)?;
             let mut q = c.prepare("SELECT gid FROM group_threads JOIN group_distribution USING(gid) WHERE owner=?1")?;
             let mine = q.query_map([own(c)?], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for gid in mine {
@@ -791,6 +804,7 @@ impl Store {
                     targets.extend(tell(c, gid, LINES[2], &root, s.round)?);
                 }
             }
+            targets.extend(mentions::tell(c, gid)?);
             let (first, one_each) = (first(c, gid)?.is_some(), one_each(c, gid)?);
             for conv in add {
                 let root = friend(c, conv)?;

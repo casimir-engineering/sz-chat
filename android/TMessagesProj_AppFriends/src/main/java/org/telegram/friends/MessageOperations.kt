@@ -33,6 +33,12 @@ internal fun splitReply(text: String): QuotedMessage? {
     return QuotedMessage(quote, text.substring(boundary + 2))
 }
 
+/** What stands under a photo or file that answers something. Without words of its own, nothing follows what it answers. */
+internal fun splitCaption(text: String) = splitReply(text) ?: splitReply(text + "\n\n")
+
+/** A message for one line of a list: the words, without what they answer. */
+internal fun ownWords(text: String) = splitCaption(text)?.let { it.body.ifBlank { "Reply" } } ?: text
+
 internal fun replyExcerpt(item: JSONObject): String {
     val text = item.string("text")
     return when (item.string("kind")) {
@@ -56,23 +62,56 @@ internal fun takesFiles(chat: String, files: List<File>) = !isChannelRef(chat) |
 // With the Android send.files capability drop_label is only offered for
 // accepted friends without a pending key change. A request or a link-only
 // contact must never appear as a forwarding target.
-internal fun forwardRecipients(list: JSONObject?, sourceId: String, query: String = "", file: Boolean = false) =
+internal fun forwardRecipients(list: JSONObject?, query: String = "", file: Boolean = false) =
     dialogs(list, null).filter {
-        it.string("conversation_id") != sourceId && it.string("kind") != "you" &&
-            it.string("title").isNotBlank() && found(query, it.string("title")) &&
+        it.string("title").isNotBlank() && found(query, it.string("title")) &&
             !it.optBoolean("blocked") && (it.string("drop_label").isNotBlank() || !file && it.optBoolean("can_send"))
     }
 
-/** What a forwarded message takes along: its words, or its file. */
-internal data class Forwarded(val text: String = "", val file: File? = null, val name: String = "") {
-    fun draft() = Draft(text, listOfNotNull(file))
+/** What a forwarded message takes along: its words, or its file. Photos sent together have the same [album]. */
+internal data class Forwarded(val text: String = "", val file: File? = null, val name: String = "", val album: String = "")
+
+/** What goes out for these messages, in their order. Photos of one album stay together; no text is longer than [bytes]. */
+internal fun forwardDrafts(messages: List<Forwarded>, bytes: Int = Int.MAX_VALUE): List<Draft> {
+    val together = mutableListOf<MutableList<Forwarded>>()
+    for (message in messages) {
+        val before = together.lastOrNull()
+        if (before != null && message.album.isNotEmpty() && before.last().album == message.album) before += message
+        else together += mutableListOf(message)
+    }
+    return together.flatMap { group ->
+        val files = group.mapNotNull(Forwarded::file)
+        val text = group.map(Forwarded::text).filter(String::isNotBlank).joinToString("\n")
+        if (text.toByteArray().size <= bytes) listOf(Draft(text, files))
+        else listOfNotNull(files.takeIf { it.isNotEmpty() }?.let { Draft("", it) }) + textParts(text, bytes).map { Draft(it) }
+    }
+}
+
+/** Cuts a long text at the end of a line or word, where there is one not too far back. */
+private fun textParts(text: String, bytes: Int): List<String> {
+    val parts = mutableListOf<String>()
+    var rest = text
+    while (rest.toByteArray().size > bytes) {
+        var end = 0
+        var size = 0
+        while (end < rest.length) {
+            val point = rest.codePointAt(end)
+            size += when { point < 0x80 -> 1; point < 0x800 -> 2; point < 0x10000 -> 3; else -> 4 }
+            if (size > bytes) break
+            end += Character.charCount(point)
+        }
+        val cut = listOf('\n', ' ').map { rest.lastIndexOf(it, end - 1) }.firstOrNull { it > end / 2 }?.plus(1) ?: end
+        parts += rest.substring(0, cut).trimEnd()
+        rest = rest.substring(cut)
+    }
+    return (parts + rest).filter(String::isNotBlank)
 }
 
 internal fun forwarded(item: JSONObject): Forwarded? = when (item.string("kind")) {
-    "message" -> item.string("text").takeIf { it.isNotBlank() }?.let { Forwarded(it) }
+    "message" -> item.string("text").takeIf { it.isNotBlank() && !unfinished(item) }?.let { Forwarded(it) }
     "transfer" -> item.optJSONObject("file")?.let { file ->
         file.string("path").takeIf { it.isNotBlank() && FriendsHost.wasOffered(it) }
-            ?.let { Forwarded(item.string("caption"), File(it), mediaName(item).ifBlank { file.string("name") }) }
+            ?.let { Forwarded(item.string("caption"), File(it), mediaName(item).ifBlank { file.string("name") }, item.optJSONObject("album")?.string("id").orEmpty()) }
     }
     else -> null
 }
@@ -84,7 +123,7 @@ internal fun canDeleteHere(item: JSONObject) = item.string("kind") in setOf("mes
 
 /** The words of a message, as they can be copied. */
 internal fun copyText(item: JSONObject): String = when (item.string("kind")) {
-    "message" -> splitReply(item.string("text"))?.body ?: item.string("text")
+    "message" -> coming(item)?.string("caption") ?: splitReply(item.string("text"))?.body ?: item.string("text")
     "transfer" -> item.string("caption").ifEmpty { voiceWords(item) }
     else -> ""
 }
@@ -92,7 +131,7 @@ internal fun copyText(item: JSONObject): String = when (item.string("kind")) {
 /** The text of a voice message, once it was asked for. */
 internal fun voiceWords(item: JSONObject) = item.optJSONObject("transcript")?.string("text").orEmpty()
 
-private val inline = setOf("accept_offer", "retry_item", "open", "open_file")
+private val inline = setOf("accept_offer", "fetch_from_friend", "retry_item", "open", "open_file", "load_item")
 private val destructive = setOf("decline_offer", "cancel_transfer", "cancel_message", "recall_message")
 
 // Taking a message back brings its own question, which ActionConfirmation shows.
@@ -115,7 +154,7 @@ internal fun messageCommand(item: JSONObject, action: JSONObject): MessageComman
     val message = item.string("kind") == "message"
     if (!transfer && !message) return null
     val command = when (name) {
-        "accept_offer", "decline_offer", "cancel_transfer" ->
+        "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_friend" ->
             if (transfer) MessageCommand(name, "transfer_id", item.string("transfer_id")) else null
         "cancel_message" -> if (message) MessageCommand(name, "message_id", item.string("item_id")) else null
         "recall_message", "edit_message" -> MessageCommand(name, "item_id", item.string("item_id"))

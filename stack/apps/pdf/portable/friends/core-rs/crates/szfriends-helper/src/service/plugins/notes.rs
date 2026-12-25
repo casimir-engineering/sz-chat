@@ -12,6 +12,9 @@ const FRESH: Duration = Duration::from_secs(300);
 
 /// How long its word stays once the session that brought it is gone: another one brings it again.
 const PASSED_ON: Duration = Duration::from_secs(20);
+/// How long the word that somebody writes counts, and how often it is said again while it goes on.
+const WRITES: Duration = Duration::from_secs(12);
+const WRITES_AGAIN: Duration = Duration::from_secs(4);
 
 /// Whether messages come in over there, in this device's own time.
 #[derive(Clone, PartialEq)]
@@ -30,6 +33,18 @@ pub(super) struct Notes {
     sent: HashMap<u64, BTreeMap<String, u64>>,
     /// What linked apps said, by app.
     heard: BTreeMap<String, Heard>,
+    /// Who writes, by app and chat: from the app to this device, or from a device to the app.
+    writing: BTreeMap<(String, String), Writes>,
+    /// Chats in which devices were told that the person writes, and when.
+    told: BTreeMap<(String, String), (bool, Instant)>,
+}
+
+struct Writes {
+    name: String,
+    recording: bool,
+    until: Instant,
+    /// The newest message in the chat then: whoever wrote the next one has stopped.
+    after: i64,
 }
 
 struct Heard {
@@ -47,6 +62,9 @@ fn state_of(v: &Value) -> Option<&'static str> {
 pub(super) fn say(state: &mut State, req: &Value) -> Answer {
     let peer = field(req, "peer_id", 256)?.to_owned();
     let source = ident(req, "source")?.to_owned();
+    if req["typing"].is_object() {
+        return say_writing(state, &peer, &source, &req["typing"]);
+    }
     let v = &req["link"];
     let time = |key: &str| v[key].as_i64().filter(|at| *at > 0);
     let link = Link { state: state_of(v).ok_or_else(invalid)?, since: time("since_ms"), checked: time("checked_ms") };
@@ -101,8 +119,13 @@ fn hear(state: &mut State) {
         let Some(peer) = state.carrier_conversation(id).map(str::to_owned) else { continue };
         for note in said {
             let Ok(note) = serde_json::from_slice::<Value>(&note) else { continue };
-            let (Ok(source), Some(said)) = (ident(&note, "source"), state_of(&note["link"])) else { continue };
+            let Ok(source) = ident(&note, "source") else { continue };
             let app = app_id(&peer, source);
+            if note["typing"].is_object() {
+                news |= hear_writing(state, &app, &note["typing"]);
+                continue;
+            }
+            let Some(said) = state_of(&note["link"]) else { continue };
             let linked = "SELECT 1 FROM szp_apps WHERE app=?1 AND linked=1";
             if !exists(state.store.connection(), linked, [&app]).unwrap_or(false) {
                 continue;
@@ -123,6 +146,9 @@ fn hear(state: &mut State) {
         heard.gone.is_none_or(|at| at.elapsed() < PASSED_ON)
     });
     news |= notes.heard.len() != held;
+    let writing = notes.writing.len();
+    notes.writing.retain(|_, writes| writes.until > Instant::now());
+    news |= notes.writing.len() != writing;
     state.connects.notes = notes;
     if news {
         state.changed();
@@ -134,6 +160,7 @@ impl State {
     pub(in crate::service) fn notes_tick(&mut self) {
         hear(self);
         send(self);
+        tell_writing(self);
     }
 }
 
@@ -151,4 +178,117 @@ pub(super) fn join(state: &State, app: &str, row: &mut Value) {
     if let Some(since) = link.since.filter(|_| link.state == "down") {
         row["since_ms"] = json!(since);
     }
+}
+
+// Somebody writes. The same note both ways: `{"source","typing":{"thread","what":"text"|"voice"|"none","name"?}}`. Never over
+// the relay, as between friends: when packets go would tell it.
+
+fn note_writing(state: &mut State, peer: &str, source: &str, about: &Value) {
+    let note = json!({"source":source,"typing":about}).to_string();
+    for id in state.status_sessions() {
+        if state.routes.asleep(id) {
+            continue;
+        }
+        let Some(session) = state.sessions.map.get_mut(&id) else { continue };
+        let relay = session.meta.race_route(&session.channel) == szfriends_core::wire::RouteMethod::Relay;
+        if relay || session.conversation.as_deref() != Some(peer) {
+            continue;
+        }
+        session.channel.send_note(note.clone().into_bytes(), monotonic_now());
+        state.flush_writes(id);
+    }
+}
+
+/// `plugin_note {peer_id, source, typing: {thread, what, name?}}`: somebody writes in the app over there.
+fn say_writing(state: &mut State, peer: &str, source: &str, v: &Value) -> Answer {
+    let what = ["text", "voice", "none"].into_iter().find(|what| v["what"] == *what).ok_or_else(invalid)?;
+    let mut about = json!({"thread":ident(v, "thread")?,"what":what});
+    if let Some(name) = more::line(v, "name", 120) {
+        about["name"] = json!(name);
+    }
+    note_writing(state, peer, source, &about);
+    Ok(json!({}))
+}
+
+fn newest(state: &State, app: &str, thread: &str) -> i64 {
+    let c = state.store.connection();
+    let sql = "SELECT COALESCE(max(seq),0) FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0";
+    c.query_row(sql, [app, thread], |r| r.get(0)).unwrap_or(0)
+}
+
+/// On a device: from its linked app. At the app: from one of the person's devices.
+fn hear_writing(state: &mut State, app: &str, v: &Value) -> bool {
+    let Ok(thread) = ident(v, "thread") else { return false };
+    let known = "SELECT 1 FROM szp_threads WHERE app=?1 AND thread=?2";
+    let key = (app.to_owned(), thread.to_owned());
+    let recording = match v["what"].as_str() {
+        Some("text") => false,
+        Some("voice") => true,
+        _ => return state.connects.notes.writing.remove(&key).is_some(),
+    };
+    if state.connects.notes.writing.len() >= 256 || !exists(state.store.connection(), known, [app, thread]).unwrap_or(false) {
+        return false;
+    }
+    let after = newest(state, app, thread);
+    let name = more::line(v, "name", 120).unwrap_or_default();
+    let writes = Writes { name: name.clone(), recording, until: Instant::now() + WRITES, after };
+    let before = state.connects.notes.writing.insert(key, writes);
+    before.is_none_or(|before| before.name != name || before.recording != recording || before.after != after)
+}
+
+/// For the chat's views: who writes there now. Only if the person lets others see it of them too.
+pub(super) fn who_writes(state: &State, app: &str, thread: &str) -> Option<(String, bool)> {
+    let writes = state.connects.notes.writing.get(&(app.to_owned(), thread.to_owned()))?;
+    let there = state.shows_writing() && writes.until > Instant::now() && newest(state, app, thread) == writes.after;
+    there.then(|| (writes.name.clone(), writes.recording))
+}
+
+/// For the app over there: the chats in which this device's person writes.
+pub(super) fn writing(state: &State, peer: &str, source: &str) -> Vec<Value> {
+    let app = app_id(peer, source);
+    let there = state.connects.notes.writing.iter().filter(|((of, _), writes)| *of == app && writes.until > Instant::now());
+    there.map(|((_, thread), writes)| json!({"thread_id":thread,"what":if writes.recording { "voice" } else { "text" }})).collect()
+}
+
+/// The person writes here, in a chat whose app can show that.
+fn tell_writing(state: &mut State) {
+    let now: BTreeMap<(String, String), bool> = state
+        .writes_linked()
+        .into_iter()
+        .filter_map(|(chat, recording)| {
+            let (app, thread) = chat.strip_prefix(REF)?.split_once(':')?;
+            Some(((app.to_owned(), thread.to_owned()), recording))
+        })
+        .collect();
+    let told = std::mem::take(&mut state.connects.notes.told);
+    if now.is_empty() && told.is_empty() {
+        return;
+    }
+    let mut kept = BTreeMap::new();
+    let ended = told.keys().filter(|key| !now.contains_key(*key)).map(|key| (key.clone(), None)).collect::<Vec<_>>();
+    for ((app, thread), recording) in ended.into_iter().chain(now.into_iter().map(|(key, recording)| (key, Some(recording)))) {
+        let key = (app, thread);
+        if let (Some(recording), Some((before, at))) = (recording, told.get(&key)) {
+            if recording == *before && at.elapsed() < WRITES_AGAIN {
+                kept.insert(key, (recording, *at));
+                continue;
+            }
+        }
+        let c = state.store.connection();
+        let of = "SELECT a.peer,a.source FROM szp_apps a JOIN szp_threads t ON t.app=a.app WHERE a.app=?1 AND a.linked=1
+            AND t.thread=?2 AND t.outgoing=0 AND instr(t.extra,'\"typing\"')>0";
+        let of: Option<(String, String)> =
+            c.query_row(of, [&key.0, &key.1], |r| Ok((r.get(0)?, r.get(1)?))).optional().unwrap_or_default();
+        let Some((peer, source)) = of else { continue };
+        let what = match recording {
+            Some(true) => "voice",
+            Some(false) => "text",
+            None => "none",
+        };
+        note_writing(state, &peer, &source, &json!({"thread":key.1,"what":what}));
+        if let Some(recording) = recording {
+            kept.insert(key, (recording, Instant::now()));
+        }
+    }
+    state.connects.notes.told = kept;
 }

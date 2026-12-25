@@ -45,6 +45,10 @@ pub struct LinkedChat {
     pub mentioned: bool,
     /// The emoji one may react with, or "any"; null: the usual ones.
     pub reaction_choices: Value,
+    /// How many seconds a message stays that is written here, or 0 for good.
+    pub expires_s: i64,
+    /// Who writes there now, and whether they record a voice message.
+    pub writes: Option<(String, bool)>,
     /// A picture that didn't come can be asked for again.
     pub loads: bool,
     /// The newest message's time in milliseconds, or 0.
@@ -141,6 +145,11 @@ fn with_app(mut shown: Value, of: &LinkedApp) -> Value {
 }
 
 impl SnapshotBuilder {
+    fn linked_writes(&self, chat: &LinkedChat) -> Value {
+        let Some((name, recording)) = chat.writes.as_ref().filter(|_| self.audience().has(super::PRESENCE)) else { return Value::Null };
+        self.linked_presence(*recording, Some(name.as_str()).filter(|name| chat.group && !name.is_empty()))
+    }
+
     /// The chat as a person, for the words that name one.
     pub fn linked_person(chat: &LinkedChat) -> PersonFacts {
         person(&chat.id, &chat.title, &chat.picture, chat.can_send)
@@ -393,6 +402,11 @@ impl SnapshotBuilder {
             "muted": chat.muted,
             "mentioned": chat.mentioned,
         });
+        // As in the list for people.
+        let writes = self.linked_writes(chat);
+        if !writes.is_null() {
+            row["presence"] = writes;
+        }
         if let Some(state) = newest.and_then(|item| super::newest::newest_linked_state(&item.facts)) {
             row["newest_state"] = json!(state);
         }
@@ -475,6 +489,10 @@ impl SnapshotBuilder {
         data["features"] = json!(chat.features);
         if !chat.reaction_choices.is_null() {
             data["reaction_choices"] = chat.reaction_choices.clone();
+        }
+        data["presence"] = self.linked_writes(chat);
+        if chat.expires_s > 0 {
+            data["expires_s"] = json!(chat.expires_s);
         }
         with_app(data, &chat.app)
     }

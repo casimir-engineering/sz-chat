@@ -245,8 +245,11 @@ impl SnapshotBuilder {
         let mut extra = String::new();
         let mut status_key = format!("transfer.status.{}", transfer_state_name(state));
         let finishing = item.finishing && state == TransferState::Receiving;
+        let awaits = self.file_awaits_friend(item, person);
         if finishing {
             status_key = "transfer.finishing".into();
+        } else if awaits {
+            status_key = self.arriving_key("transfer.status", person);
         } else if moving {
             status_key = format!("transfer.status.{verb}{}", if timed { "_timed" } else { "" });
         } else if state == TransferState::WaitingForYou && item.asked_because_disk_low {
@@ -321,6 +324,9 @@ impl SnapshotBuilder {
         if finishing {
             spoken_key = "transfer.spoken.in.finishing".into();
         }
+        if awaits {
+            spoken_key = "transfer.spoken.in.awaited".into();
+        }
         let assistant = self.assistant_label(item, person);
         // Every spoken template lists "{file}, {kind}, {size}", so the assistant is said right after the file's facts.
         let said_size = assistant.as_ref().map(|a| format!("{size}, {}", s.spoken_fragment(a)));
@@ -346,6 +352,8 @@ impl SnapshotBuilder {
         }
         let progress = if finishing {
             json!({"fraction": 1.0, "determinate": true, "accessibility_label": s.text("transfer.progress.finishing")})
+        } else if awaits && item.bytes_done == 0 {
+            Value::Null
         } else if moving {
             json!({
                 "fraction": percent as f64 / 100.0,

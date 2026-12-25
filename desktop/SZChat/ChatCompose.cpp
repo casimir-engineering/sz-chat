@@ -436,7 +436,7 @@ void ChatWindow::State::stopExtras() {
 }
 
 // Those of the chosen people whose “@Name” is still in the text, in its order.
-static QJsonArray mentionedIn(const QString &text, QJsonArray chosen) {
+static QJsonArray stillIn(const QString &text, QJsonArray chosen) {
 	auto result = QJsonArray();
 	for (auto at = text.indexOf(u'@'); at >= 0; at = text.indexOf(u'@', at + 1)) {
 		auto best = -1;
@@ -448,6 +448,15 @@ static QJsonArray mentionedIn(const QString &text, QJsonArray chosen) {
 			length = name.size();
 		}
 		if (best >= 0) result.append(chosen.takeAt(best));
+	}
+	return result;
+}
+
+// The same as the library takes them.
+static QJsonArray mentionedIn(const QString &text, const QJsonArray &chosen, bool group) {
+	auto result = QJsonArray();
+	for (const auto person : stillIn(text, chosen)) {
+		result.append(QJsonObject{ { group ? u"conversation_id"_q : u"id"_q, person[u"id"] }, { u"name"_q, person[u"name"] } });
 	}
 	return result;
 }
@@ -482,6 +491,9 @@ void ChatWindow::State::sendDraft() {
 	const auto words = grouped && draft.paths.isEmpty();
 	auto args = QJsonObject{{ words ? u"group_id"_q : u"conversation_id"_q, grouped && !words ? u"group:"_q + id : id }};
 	auto command = words ? u"send_group_message"_q : u"send_message"_q;
+	if (text && (linked ? editing.isEmpty() : grouped && can("mention"))) {
+		if (const auto people = mentionedIn(draft.text, draft.mentions, grouped); !people.isEmpty()) args.insert(u"mentions"_q, people);
+	}
 	if (!editing.isEmpty()) {
 		command = u"edit_message"_q;
 		args.insert(u"item_id"_q, editing);
@@ -492,7 +504,6 @@ void ChatWindow::State::sendDraft() {
 		if (!quote.isEmpty()) args.insert(u"quote_item_id"_q, quote);
 		const auto whole = text || !quote.isEmpty();
 		if (whole) args.insert(u"text"_q, body);
-		if (linked && text) if (const auto people = mentionedIn(body, draft.mentions); !people.isEmpty()) args.insert(u"mentions"_q, people);
 		if (!draft.paths.isEmpty()) {
 			auto files = QJsonArray();
 			for (const auto &path : draft.paths) {
@@ -769,25 +780,34 @@ static QString mentionWord(const QPlainTextEdit *edit, int *start = nullptr) {
 // In the person’s own groups: the members, as far as this device knows them, and whoever wrote what is shown.
 QJsonArray ChatWindow::State::mentionPeople() const {
 	auto result = QJsonArray();
-	// Two people of a linked chat can have the same name. The ID tells them apart there.
-	const auto add = [&](const QString &name, const QString &key = {}, const QJsonObject &avatar = {}) {
-		const auto person = QJsonObject{ { u"id"_q, key }, { u"name"_q, name }, { u"avatar"_q, avatar } };
-		if (!name.isEmpty() && !result.contains(person)) result.append(person);
+	// Two people can have the same name. The ID tells them apart. Groups had none before library 62.
+	const auto known = can("mention");
+	auto keys = QSet<QString>();
+	const auto add = [&](const QString &name, const QString &key, const QJsonObject &avatar, const QString &mark) {
+		const auto person = QJsonObject{ { u"id"_q, known ? key : QString() }, { u"name"_q, name }, { u"avatar"_q, avatar }, { u"mark"_q, mark } };
+		if (name.isEmpty() || (known && keys.contains(key)) || result.contains(person)) return;
+		keys.insert(key);
+		result.append(person);
 	};
 	const auto guest = grouped && str(conversation, "distribution") == u"owner" && !flag(conversation, "is_creator");
 	const auto people = mentions.chat == id ? mentions.list : grouped ? conversation[u"members"].toArray() : QJsonArray();
 	for (const auto value : people) {
 		const auto person = value.toObject();
-		if (flag(person, "self") || flag(person, "left") || (guest && !flag(person, "creator"))) continue;
-		add(str(person, "name"), grouped ? QString() : str(person, "id"), obj(person, "avatar"));
+		if (flag(person, "self") || flag(person, "left")) continue;
+		if (grouped && (known ? !flag(person, "joined") : guest && !flag(person, "creator"))) continue;
+		const auto alias = str(person, "alias");
+		const auto key = str(person, grouped ? "conversation_id" : "id");
+		add(alias.isEmpty() ? str(person, "name") : alias, key, obj(person["avatar"].isObject() || !grouped ? person : contact(key), "avatar"),
+			alias.isEmpty() ? QString() : str(person, "name"));
 	}
 	if (guest) for (const auto value : shownItems()) {
 		const auto item = value.toObject();
 		if (flag(item, "outgoing")) continue;
 		// Someone who is no friend has a mark behind the name there, to tell two of the same name apart.
 		const auto name = str(item, "sender");
-		const auto known = str(item, "sender_conversation_id").startsWith(u"member-"_q) ? name.section(u" · "_q, 0, -2) : name;
-		if (known != u"Member") add(known); // It stands there while the name isn’t known.
+		const auto key = str(item, "sender_conversation_id");
+		const auto plain = key.startsWith(u"member-"_q) ? name.section(u" · "_q, 0, -2) : name;
+		if (plain != u"Member") add(plain, key, {}, plain == name ? QString() : name); // It stands there while the name isn’t known.
 	}
 	return result;
 }
@@ -795,7 +815,7 @@ QJsonArray ChatWindow::State::mentionPeople() const {
 void ChatWindow::State::suggestMembers() {
 	const auto word = grouped || can("mention") ? mentionWord(composer) : QString();
 	mentions.box->hide();
-	if (word.isEmpty()) return;
+	if (word.isEmpty()) return mentions.chat.clear(); // The next @ asks anew who is in the chat.
 	const auto whole = !grouped || flag(conversation, "has_more_members");
 	if (whole && mentions.chat != id) {
 		mentions.chat = id;
@@ -817,9 +837,13 @@ void ChatWindow::State::suggestMembers() {
 	for (const auto value : known) {
 		const auto person = value.toObject();
 		if (!ListSearch::matches(str(person, "name"), word.mid(1))) continue;
-		const auto item = new QListWidgetItem(str(person, "name"), mentions.box);
+		const auto name = str(person, "name");
+		// Of two with the same name, those who aren’t friends show the sign that stands above their messages too.
+		const auto same = std::ranges::count_if(known, [&](const QJsonValue &other) { return other[u"name"].toString() == name; }) > 1;
+		const auto mark = str(person, "mark");
+		const auto item = new QListWidgetItem(same && !mark.isEmpty() ? mark : name, mentions.box);
 		item->setData(Qt::UserRole, person);
-		if (!grouped) {
+		if (can("mention")) {
 			// Two people can have the same name.
 			auto face = Avatar(obj(person, "avatar"), str(person, "name"), st::icon);
 			item->setIcon(iconOf(face, w->devicePixelRatioF()));
@@ -847,10 +871,13 @@ void ChatWindow::State::takeSuggestion() {
 	cursor.setPosition(start + int(word.size()), QTextCursor::KeepAnchor);
 	const auto person = item->data(Qt::UserRole).toJsonObject();
 	if (!str(person, "id").isEmpty()) {
-		drafts[draftKey].mentions.append(QJsonObject{ { u"id"_q, str(person, "id") }, { u"name"_q, str(person, "name") } });
+		// Somebody chosen by mistake and deleted again must not count for another person of that name.
+		auto &chosen = drafts[draftKey].mentions;
+		chosen = stillIn(composer->toPlainText().remove(start, word.size()), chosen);
+		chosen.append(QJsonObject{ { u"id"_q, str(person, "id") }, { u"name"_q, str(person, "name") } });
 	}
 	const auto spaced = composer->document()->characterAt(start + int(word.size())) == u' ';
-	cursor.insertText(u"@"_q + item->text() + (spaced ? QString() : u" "_q));
+	cursor.insertText(u"@"_q + str(person, "name") + (spaced ? QString() : u" "_q));
 	if (spaced) cursor.movePosition(QTextCursor::NextCharacter);
 	composer->setTextCursor(cursor);
 	composer->setFocus();

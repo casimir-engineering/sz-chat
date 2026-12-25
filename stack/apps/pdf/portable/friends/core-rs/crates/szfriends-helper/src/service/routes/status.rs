@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [65, 61];
+const SZCHAT_RELEASE: [u32; 2] = [66, 63];
 
 impl super::RoutesArea {
     /// Whether the app at the other end of session `id` shows `what` (`status::shows`).
@@ -73,6 +73,7 @@ impl State {
         }
         if arrived {
             self.learn_captions();
+            self.learn_ends();
             self.routes.events += 1;
             self.schedule_group_devices(); // who takes part in groups with several devices (groups.rs)
         }
@@ -104,6 +105,23 @@ impl State {
             if szfriends_core::store::linked::note_captions(self.store.connection(), &device).unwrap_or(false) {
                 self.changed();
             }
+        }
+    }
+
+    /// Devices that take a linked app's messages away at their end. Noted for each, since a person's devices share all
+    /// they get: one that does not would keep them (`plugins/ends.rs`).
+    fn learn_ends(&mut self) {
+        let takes = |(id, status): (&u64, &Status)| {
+            let does = status.shows & szfriends_core::wire::status::shows::ENDS != 0;
+            does.then(|| self.sessions.map.get(id)?.channel.remote_identity().copied()).flatten()
+        };
+        let devices: Vec<[u8; 32]> = self.routes.received.iter().filter_map(takes).collect();
+        let mut news = false;
+        for device in devices {
+            news |= szfriends_core::store::linked::note_ends(self.store.connection(), &device).unwrap_or(false);
+        }
+        if news {
+            self.pump_sync(); // what waited for this word
         }
     }
 
@@ -228,6 +246,7 @@ impl State {
         if self.clients.values().any(|c| c.audience.has("szchat.updates")) {
             status.szchat_release = Some(SZCHAT_RELEASE);
         }
+        status.shows |= szfriends_core::wire::status::shows::ENDS;
         if self.shows_captions() {
             status.shows |= szfriends_core::wire::status::shows::CAPTIONS;
         }

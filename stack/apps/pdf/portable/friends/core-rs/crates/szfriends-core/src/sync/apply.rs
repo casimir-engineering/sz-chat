@@ -204,9 +204,11 @@ impl SyncEngine {
                 }
             }
             name if [linked::READ, linked::MUTE, linked::CHANGES, linked::DELETED].iter().any(|p| name.starts_with(p)) => {
-                // Never a time to come: that would read what is not there yet.
+                // Never a time to come: that would read what is not there yet. A switch keeps the time it came with, so
+                // that this device's next word is later than it on the other one too.
                 let (at, most) = (linked::mark_time(value), (crate::store::unix_now() * 1000.0) as i64 + 300_000);
-                let at = if at > most { (most & !1) | (at & 1) } else { at };
+                let ahead = at > most && !name.starts_with(linked::MUTE);
+                let at = if ahead { (most & !1) | (at & 1) } else { at };
                 if linked::mark_read(conn, name, at).is_err() {
                     return Applied::Failed;
                 }

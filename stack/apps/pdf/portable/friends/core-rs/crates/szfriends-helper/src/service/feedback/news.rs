@@ -108,6 +108,8 @@ impl State {
         let fresh = std::mem::take(&mut self.feedback.channels[at].fresh);
         let channel = self.feedback.channels[at].id.clone();
         let conversation = chat_id(&channel);
+        #[cfg(feature = "translate")]
+        self.translate_came(fresh.iter().map(|id| (conversation.clone(), id.clone())).collect());
         if fresh.is_empty() || !self.channel_tells(&channel) || self.notify_focused(&conversation) {
             return;
         }

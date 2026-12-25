@@ -227,6 +227,8 @@ impl State {
             &record.conversation_id,
             json!({"frame": "offer_reply", "transfer_id": transfer_id, "accept": true}),
         );
+        // Without a session with that device nothing else says so, and the offer would stay on the page.
+        self.changed();
         // The answer first, then where the download stands: a sender starts on the PROGRESS that follows (the
         // Objective-C helper's does), whatever the answer itself says.
         if let Some(id) = self.sessions.for_transfer(&record.conversation_id, transfer_id) {

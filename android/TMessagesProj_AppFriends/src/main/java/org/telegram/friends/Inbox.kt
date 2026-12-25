@@ -79,7 +79,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     // An app's tab searches that app only, and a folder its own chats.
                     val ref = hit.string("group_id").takeIf { it.isNotEmpty() }?.let { "group:$it" } ?: chat
                     if (chat !in carriers && (app == null || chat.startsWith("${appTab(app.id)}:")) &&
-                        (folder == null || ref in folder.chats)) visible.put(hit)
+                        (folder == null || ref in folder.all)) visible.put(hit)
                 }
                 put("results", visible)
             }
@@ -91,7 +91,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     val search = history.input
     val index = library.state
     BackHandler(active && archive && search == null) { store.archive = false }
-    BackHandler(active && folder != null && search == null) { store.tab = null }
+    BackHandler(active && folder != null && search == null) { store.tab = folder?.parent }
     var selected by remember { mutableStateOf<String?>(null) }
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
@@ -108,7 +108,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
             val ref = row.string("conversation_id")
             when {
                 app != null -> ref.startsWith("${appTab(app.id)}:")
-                folder != null -> chatRef(row) in folder.chats
+                folder != null -> chatRef(row) in if (search != null) folder.all else folder.chats
                 // The chats of linked apps have their own tabs. A search or the archive shows them all.
                 // One in a folder shows there only.
                 else -> search != null || archive || !isAppRef(ref) && (incomingRequest(row) || chatRef(row) !in sorted)
@@ -122,7 +122,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     var picked by remember(store) { mutableStateOf(emptySet<String>()) }
     val selectedRows = remember(picked, rows) { rows.filter { it.string("conversation_id") in picked } }
     // Folders are among the chats, and are selected in the same way.
-    val selectedFolders = if (over != null || app != null || search != null) emptyList() else base?.items.orEmpty().filter { folderKey(it.id) in picked }
+    val selectedFolders = if (archive || app != null || search != null) emptyList() else base?.inside(folder?.id).orEmpty().filter { folderKey(it.id) in picked }
     val localIds = selectedRows.mapTo(linkedSetOf()) { it.string("conversation_id") } + selectedFolders.map { folderKey(it.id) }
     val refs = selectedRows.mapTo(linkedSetOf(), ::chatRef)
     // The chats that are being put into folders, and their name or number. They stay the same while the list behind changes.
@@ -131,7 +131,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     // The chat that a swipe just put into the archive, or took out of it.
     var swiped by remember { mutableStateOf<String?>(null) }
     val into = filing
-    if (into != null) FolderChooser(store, into.first, into.second, plugins::shows, { filing = null }, { filing = null; folders(into.first) }) { change ->
+    if (into != null) FolderChooser(store, into.first, into.second, folder, plugins::shows, { filing = null }, { filing = null; folders(into.first) }) { change ->
         filing = null
         picked = emptySet()
         swiped = null
@@ -240,7 +240,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 val allArchived = localIds.all { it in index.archived }
                 fun batch(next: ChatIndex) { library.update(next); picked = emptySet() }
                 if (selectedFolders.isNotEmpty()) Header(localIds.size.toString(), back = { picked = emptySet() }) {
-                    FolderTools(store, library, selectedFolders, localIds) { picked = emptySet() }
+                    FolderTools(store, library, selectedFolders, localIds, refs, folder) { picked = emptySet() }
                 } else Header(localIds.size.toString(), back = { picked = emptySet() }) {
                     if (base != null) TelegramButton(R.drawable.msg_addfolder, "Add to folder") {
                         filing = refs to (selectedRows.singleOrNull()?.string("title") ?: "${refs.size} chats")
@@ -261,7 +261,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     }
                 }
             } else SearchHeader(history, (app?.name ?: folder?.name)?.let { "Search $it" }) {
-                if (folder != null) Header(folder.name, back = { store.tab = null }) {
+                if (folder != null) Header(folder.name, base?.path(folder).orEmpty(), back = { store.tab = folder.parent }) {
                     TelegramButton(R.drawable.msg_search, "Search chats") { history.edit("") }
                     TelegramButton(R.drawable.msg_edit, "Edit folders") { folders(null) }
                 } else Header(if (archive) "Archived Chats" else "SZ Chat", back = if (archive) ({ store.archive = false }) else null) {
@@ -331,10 +331,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     val app = tabs.getOrNull(place)
                     val rows = rowsOf(app)
                     val folderRows = remember(base, combined, index, app?.id, folder, search, archive) {
-                        if (base == null || app != null || folder != null || search != null || archive) emptyList()
-                        else index.rows(combined, null, false).let { chats -> base.items.map { folderRow(it, chats, index) } }
+                        if (base == null || app != null || search != null || archive) emptyList()
+                        else index.rows(combined, null, false).let { chats -> base.inside(folder?.id).map { folderRow(it, chats, index) } }
                     }
-                    val listed = remember(rows, folderRows) { if (folderRows.isEmpty()) rows else newestFirst(rows + folderRows, index.pins) }
+                    val listed = remember(rows, folderRows) { if (folderRows.isEmpty()) rows else if (folder != null) newestFirst(folderRows, index.pins) + rows else newestFirst(rows + folderRows, index.pins) }
                     val settling = waiting && app == null
                     // Older chats of the apps, which the library has not listed yet.
                     val older = data?.optBoolean("more_linked") == true && !archive && (app != null || search != null)
@@ -570,7 +570,7 @@ private fun faceLabel(row: JSONObject) = "${row.string("title")}, " + when {
 
 /** A folder in the list: its name, the newest message in it and what is unread. */
 private fun folderRow(folder: ChatFolder, chats: List<JSONObject>, index: ChatIndex): JSONObject {
-    val inside = chats.filter { !incomingRequest(it) && runCatching { chatRef(it) in folder.chats }.getOrDefault(false) }
+    val inside = chats.filter { !incomingRequest(it) && runCatching { chatRef(it) in folder.all }.getOrDefault(false) }
     val unread = inside.filter { it.optInt("unread_count") > 0 || it.optBoolean("unread") || it.string("conversation_id") in index.reminders }
     val newest = inside.maxByOrNull { it.optLong("timestamp_ms") }
     return JSONObject().put("kind", "folder").put("folder_id", folder.id).put("title", folder.name).put("picture", folder.picture)

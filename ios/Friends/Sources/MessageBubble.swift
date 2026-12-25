@@ -260,7 +260,7 @@ struct MessageBubble: View {
                     }
                     if let rest = item.object("partial").text("label").nonempty { Text(verbatim:rest).font(.footnote).foregroundStyle(.secondary) }
                     if !item.rows("actions").isEmpty {
-                        Actions(item: item, key: message.isFile ? "transfer_id" : "item_id")
+                        Actions(item: item, key: message.isFile ? "transfer_id" : "item_id", without: covered(message))
                     }
                     if !item.rows("reactions").isEmpty { reactions }
                     if !item.object("feedback").isEmpty || !item.object("done").isEmpty {
@@ -298,7 +298,7 @@ struct MessageBubble: View {
     }
 
     private func state(_ message: MessageContent) -> String {
-        item.object("status").text("label").nonempty ?? (outgoing || message.path == nil ? item.text("status_label") : "")
+        item.object("status").text("label").nonempty ?? (outgoing || message.path == nil && (arrival == nil || !shows(message)) ? item.text("status_label") : "")
     }
 
     private func footer(_ message: MessageContent) -> some View {
@@ -335,6 +335,29 @@ struct MessageBubble: View {
         Friends.shared.call("accept_offer",["transfer_id":item.text("transfer_id")])
     }
 
+    /// Whether a file that isn’t here waits for a tap or is on its way.
+    private var arrival: PicturePlace.Sign? {
+        guard !outgoing, MessageContent(item).path == nil else { return nil }
+        if item.rows("actions").contains(where:{ $0.text("action") == "accept_offer" }) { return .get }
+        let progress = item.object("progress")
+        return progress.isEmpty ? nil : .coming(progress.flag("determinate") ? progress["fraction"] as? Double : nil)
+    }
+
+    /// Drawn in its place, with a sign on it that says how far it is.
+    private func shows(_ message: MessageContent) -> Bool { ["photo","video","voice"].contains(message.media) && !item.flag("too_big") }
+
+    private var fileSize: String {
+        let file = item.object("file")
+        let bytes = file["size_bytes"] as? Int ?? file["size"] as? Int ?? 0
+        return file.text("size_label").nonempty ?? (bytes > 0 ? ByteCountFormatter.string(fromByteCount:Int64(bytes),countStyle:.file) : "")
+    }
+
+    /// The buttons a file doesn’t need: a tap on its place gets it, the rest is in the menu of the message.
+    private func covered(_ message: MessageContent) -> Set<String> {
+        guard message.isFile, arrival != nil, shows(message) else { return [] }
+        return ["accept_offer","decline_offer","cancel_transfer"]
+    }
+
     @ViewBuilder private func attachment(_ message: MessageContent) -> some View {
         let thumbnail = item.object("thumbnail")
         let progress = item.object("progress")
@@ -346,23 +369,24 @@ struct MessageBubble: View {
         } else if let path = message.picture, let size = BubblePictures.size(path) {
             Button { preview = true } label: { BubblePicture(path:path,size:size) }
                 .buttonStyle(.plain).accessibilityLabel("Photo")
-        } else if message.path == nil, ["photo","video"].contains(message.media), let size = BubblePictures.place(thumbnail) {
+        } else if message.path == nil, ["photo","video"].contains(message.media),
+                  let size = BubblePictures.place(thumbnail) ?? (arrival == nil ? nil : CGSize(width:220,height:220)) {
             // The picture itself isn’t here yet. Its preview takes the same place, also before that has arrived.
             // One that never can be here has nothing to tap.
             let never = item.flag("too_big")
+            let waits = arrival == .get
             Button(action:get) {
-                ZStack {
-                    if let image = ChatPictures.image(thumbnail.text("path")) {
-                        Image(uiImage:image).resizable().scaledToFill()
-                        if message.media == "video" && !never {
-                            Image(systemName:"play.fill").shown().font(.title).foregroundStyle(.white).shadow(radius:3)
-                        }
-                    } else {
-                        Color.secondary.opacity(0.14)
-                        Image(systemName:message.icon).shown().font(.title2).foregroundStyle(.secondary)
-                    }
-                }.frame(width:size.width,height:size.height).clipShape(RoundedRectangle(cornerRadius:11))
-            }.buttonStyle(.plain).allowsHitTesting(!never).accessibilityLabel(message.media == "video" ? "Video" : "Photo")
+                PicturePlace(picture:ChatPictures.image(thumbnail.text("path")),icon:message.icon,size:size,
+                             sign:never ? .none : arrival ?? (outgoing && message.media == "video" ? .play : .none),
+                             note:waits && !never ? fileSize : "",film:message.media == "video")
+            }
+            .buttonStyle(.plain).allowsHitTesting(waits && !never)
+            .accessibilityLabel(waits ? item.object("get").text("label").nonempty ?? (message.media == "video" ? "Download video" : "Download photo")
+                                : message.media == "video" ? "Video" : "Photo")
+        } else if let path = message.path, message.media == "video", FilmPicture.place(path) != nil {
+            Button { preview = true } label: {
+                FilmPicture(path:path,icon:message.icon,seconds:Double(item["duration_ms"] as? Int ?? 0) / 1000)
+            }.buttonStyle(.plain).accessibilityLabel("Video")
         } else {
             let row = HStack(spacing:10) {
                 Image(systemName:message.icon).shown().font(.title2).foregroundStyle(.tint)
@@ -375,7 +399,7 @@ struct MessageBubble: View {
                 Button { preview = true } label: { row }.buttonStyle(.plain).accessibilityHint("Opens the file")
             } else { row }
         }
-        if message.path == nil || outgoing, progress.flag("determinate"), let fraction = progress["fraction"] as? Double, fraction < 1 {
+        if message.path == nil && (arrival == nil || !shows(message)) || outgoing, progress.flag("determinate"), let fraction = progress["fraction"] as? Double, fraction < 1 {
             ProgressView(value:min(max(fraction,0),1)).frame(width:180)
         }
     }

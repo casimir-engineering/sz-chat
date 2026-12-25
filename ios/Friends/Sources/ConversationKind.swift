@@ -54,7 +54,7 @@ struct ChatFeatures: Equatable {
         voice = direct || offered.contains("voice")
         quote = !linked || offered.contains("quote")
         members = linked ? offered.contains("members") && chat.flag("group") : !direct
-        mention = linked && offered.contains("mention") && chat.flag("group")
+        mention = !direct && offered.contains("mention") && (!linked || chat.flag("group"))
         let few = (chat["reaction_choices"] as? [String] ?? []).filter { !$0.isEmpty && $0.count <= 4 }
         reactions = few.isEmpty ? ["👍","❤️","😂","😮","😢","🙏"] : Array(few.prefix(30))
         react = offered.contains("react")

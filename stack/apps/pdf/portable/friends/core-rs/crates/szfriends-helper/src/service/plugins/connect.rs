@@ -76,6 +76,8 @@ pub(crate) struct Connects {
     pub(super) due: std::cell::RefCell<Option<i64>>,
     pub(super) links: super::link::Links,
     pub(super) notes: super::notes::Notes,
+    /// The store as `ends.rs` last looked at it, and when the next message has its end.
+    pub(super) ends: (Option<u64>, Option<i64>),
 }
 
 impl Connects {
@@ -358,6 +360,7 @@ pub(in crate::service) fn pass(state: &mut State) {
         state.connects.adopted = Some(state.store.version());
     }
     advance(state);
+    super::ends::pass(state);
     if state.connects.due.borrow().is_some_and(|at| now() > at) {
         *state.connects.due.borrow_mut() = None;
         state.changed();

@@ -381,6 +381,7 @@ impl Store {
             group["avatar"] =
                 json!({ "kind": "image", "path": std::path::absolute(&file).unwrap_or(file).to_string_lossy() });
         }
+        group["mentioned"] = json!(mentions::waits(c, &gid)?);
         if may(c, &gid)? {
             group["may_change"] = json!(true);
         }
