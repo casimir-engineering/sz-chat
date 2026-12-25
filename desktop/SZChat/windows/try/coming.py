@@ -112,7 +112,11 @@ def _():
 @step("two of the same name")
 def _():
     app.members("room", [Member("me", "Ada", me=True), Member("mei", "Mei Lin"), Member("two", "Mei Lin"), Member("lina", "Mei Lina"), Member("elo", "Élodie Roux")])
-    time.sleep(3)
+    time.sleep(20)
+    screen.chat("SZ Chat Feedback") if [n for n in names() if n.startswith("SZ Chat Feedback")] else keyboard.send_keys("{ESC}{ESC}")
+    time.sleep(1)
+    screen.chat("Weekend")
+    time.sleep(1.5)
     say("listed:", after("@mei"))
     shot("same-name")
     keyboard.send_keys("{DOWN}{ENTER}")

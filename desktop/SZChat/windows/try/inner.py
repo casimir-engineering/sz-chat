@@ -134,7 +134,7 @@ def _():
     find(text="two.bin", seconds=60)
     time.sleep(2)
     shot("offered")
-    offers = [b for b in parts(control_type="Button") if b.is_visible() and (b.element_info.name or "").startswith("Download")]
+    offers = [b for b in parts(control_type="Button") if b.is_visible() and (b.element_info.name or "").startswith(("Accept", "Download"))]
     say("offers:", [b.element_info.name for b in offers])
     if not offers:
         return
@@ -147,7 +147,7 @@ def _():
     shot("first-done")
     peer.process.kill()
     time.sleep(1)
-    [b for b in parts(control_type="Button") if b.is_visible() and (b.element_info.name or "").startswith("Download")][-1].click_input()
+    [b for b in parts(control_type="Button") if b.is_visible() and (b.element_info.name or "").startswith(("Accept", "Download"))][-1].click_input()
     time.sleep(1.5)
     say("the other side is gone:", status())
     shot("starting")
