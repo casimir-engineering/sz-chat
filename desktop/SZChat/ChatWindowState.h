@@ -499,6 +499,7 @@ private:
 		QJsonObject state; // What was chosen for all chats.
 		QWidget *bar = nullptr;
 		QPushButton *turn = nullptr;
+		QPointer<QDialog> question; // All chats of a linked app, or one.
 		QSet<QString> notNow; // Languages the person didn’t want to download.
 		QTimer timer;
 		QNetworkAccessManager *network = nullptr;
@@ -527,8 +528,17 @@ private:
 	QString readingLanguage() const;
 	void buildTranslateBar(QVBoxLayout *chat);
 	void changeTranslation(const QJsonObject &fields);
-	void offerTranslation(QMenu *menu);
-	void turnTranslation(bool on, bool next = false);
+	[[nodiscard]] bool translatedHere() const;
+	void addTranslationChoices(QMenu *menu);
+	[[nodiscard]] QJsonObject appOf(const QString &chat) const;
+	[[nodiscard]] QString appTitle(const QJsonObject &app) const;
+	void translateChat(const QString &chat, bool on, bool next = false, std::function<void()> then = {});
+	[[nodiscard]] bool agreedTo(const QString &what) const;
+	void rememberAgreed(const QStringList &what);
+	void startTranslation(const QString &chat, bool every = false);
+	void askTranslation(const QJsonObject &app, const QString &chat);
+	void settleTranslation(const QJsonObject &app, const QString &chat, const QString &engine, bool every);
+	void glance(const QString &view, const QJsonObject &params, std::function<void(QJsonObject)> done);
 	[[nodiscard]] bool translatesApp(const QString &app) const;
 	void translateApp(const QJsonObject &app, bool on);
 	void firstTranslation(std::function<void()> then);

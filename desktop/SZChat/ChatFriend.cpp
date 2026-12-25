@@ -285,10 +285,18 @@ void ChatWindow::State::addTranslate(QVBoxLayout *box, const QString &ref) {
 		if (!guard || *now == data) return;
 		*now = data;
 		view->setVisible(!data.isEmpty());
-		show(flag(data, "on"), str(data, "engine"));
-		check->setProperty("known", flag(data, "on"));
+		const auto on = flag(data, "on") || flag(data, "given");
+		show(on, str(data, "engine"));
+		check->setProperty("known", on);
+		check->setProperty("nobody", str(data, "engine").isEmpty());
 	};
 	connect(check, &QCheckBox::toggled, check, [=, this](bool on) {
+		if (on && translation.single && check->property("nobody").toBool()) {
+			// Who translates is asked first. The tick comes when it is on.
+			const QSignalBlocker quiet(check);
+			check->setChecked(false);
+			return startTranslation(key);
+		}
 		check->setEnabled(false);
 		send(u"translate_chat"_q, { { u"conversation_id"_q, key }, { u"on"_q, on } },
 			[=, this, guard = QPointer<QCheckBox>(check)](bool ok, QJsonObject) {

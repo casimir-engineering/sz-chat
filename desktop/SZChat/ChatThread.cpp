@@ -352,7 +352,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			}
 			options.picking = choosing;
 			options.original = translation.original.contains(handle);
-			options.everywhere = flag(obj(conversation, "translate"), "on");
+			options.everywhere = translatedHere();
 			if (arriving(item)) translation.arriving.insert(handle);
 			else options.arrived = translation.arriving.remove(handle);
 			options.answered = answered(quoted(item));

@@ -190,11 +190,13 @@ void ChatWindow::State::translationMenu() {
 	menu->setObjectName(u"translateMenu"_q);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
 	const auto chat = id;
-	const auto on = flag(here, "on");
-	if (translation.single && !on) {
-		offerTranslation(menu);
-	} else if (translation.single) {
-		menu->addAction(tr("Show original messages"), this, [this] { turnTranslation(false); });
+	const auto on = translatedHere();
+	if (translation.single) {
+		menu->addAction(on ? tr("Show original messages") : tr("Translate this chat"), this, [=, this] {
+			if (on) translateChat(chat, false);
+			else startTranslation(chat);
+		})->setObjectName(u"translateThis"_q);
+		addTranslationChoices(menu);
 	} else {
 		const auto entry = menu->addAction(tr("Translate this chat"), this, [=, this] {
 			send(u"translate_chat"_q, { { u"conversation_id"_q, chat }, { u"on"_q, !on } }, [this](bool ok, QJsonObject) {
