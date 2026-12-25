@@ -127,6 +127,9 @@ def _():
     typed("harbour")
     time.sleep(3)
     shot("search")
+    click(text="Search all messages")
+    time.sleep(3)
+    shot("search-all")
     keyboard.send_keys("{ESC}")
 
 

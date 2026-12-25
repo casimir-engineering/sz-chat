@@ -1,9 +1,13 @@
 """One's own stickers: kept from a chat of a linked app, sent, removed. WebP, still and moving, and GIF.
 
-stick.py <new installer> <helper> <folder>"""
+stick.py <new installer> <helper> <folder> [<a newer installer>]"""
 
+import dataclasses
+import os
+import sys
 import pathlib
 
+given = list(sys.argv)
 source = pathlib.Path(__file__).with_name("needs.py").read_text(encoding="utf-8")
 exec(compile(source[:source.index("taps, asked = [], store.asked")], "needs.py", "exec"))
 from connector import Media
@@ -142,6 +146,47 @@ def _():
     time.sleep(1.5)
     say("back:", len(there("sticker-")))
     shot("undone")
+
+
+@step("after the update a removed sticker keeps its picture")
+def _():
+    import subprocess
+    if len(given) < 5:
+        return
+    home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat" / "SZ Chat.exe"
+
+    def again():
+        subprocess.run([str(home), "--quit"], timeout=30)
+        time.sleep(4)
+        subprocess.Popen([str(home)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        screen.window(60)
+        time.sleep(5)
+        screen.chat("Weekend 周末")
+        time.sleep(4)
+
+    keyboard.send_keys("{ESC}")
+    subprocess.run([str(home), "--quit"], timeout=30)
+    time.sleep(4)
+    print("installed", subprocess.run([str(pathlib.Path(given[4]).resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=300).returncode, flush=True)
+    time.sleep(3)
+    again()
+    shot("updated")
+    click("stickers")
+    time.sleep(2)
+    for _ in range(3):
+        kept = there("sticker-")
+        if not kept:
+            break
+        kept[-1].click_input(button="right")
+        time.sleep(1)
+        click(text="Remove", kind="MenuItem")
+        time.sleep(1.5)
+    say("left in the panel:", len(there("sticker-")))
+    keyboard.send_keys("{ESC}")
+    again()
+    again()
+    shot("after-two-starts")
+    say("in the chat:", [(w.element_info.name, str(w.element_info.rectangle)) for w in cards()])
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")
