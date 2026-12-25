@@ -43,6 +43,7 @@ class Messenger : Application() {
         Updates.start(this)
         if (BuildConfig.UPDATE_TEST) return
         check(FriendsHome.isolated(this)) { "A local Friends identity is required" }
+        AppLock.install(this)
         MessageNotifications.install(this)
         PhoneAssistant.install(this)
         MuteTimes.install(this)
@@ -78,6 +79,16 @@ class MainActivity : ComponentActivity() {
         BackgroundCalls.reconcile(this)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!BuildConfig.UPDATE_TEST) AppLock.entered(this)
+    }
+
+    override fun onStop() {
+        if (!BuildConfig.UPDATE_TEST) AppLock.left()
+        super.onStop()
+    }
+
     override fun onPause() {
         MessageNotifications.launcherVisible = false
         if (!BuildConfig.UPDATE_TEST) BackgroundCalls.setForeground(this, false)
@@ -94,6 +105,7 @@ class MainActivity : ComponentActivity() {
             setContent { TelegramTheme { Surface(Modifier.fillMaxSize()) { Box(Modifier.safeDrawingPadding()) { UpdateScreen() } } } }
             return
         }
+        AppLock.attach(this)
         BackgroundCalls.attach(this)
         if (savedInstanceState == null) {
             MessageNotifications.open(intent)
@@ -104,7 +116,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             TelegramTheme {
                 LaunchedEffect(Unit) { FriendsHost.start() }
-                MessengerScreens()
+                Lockable { MessengerScreens() }
             }
         }
     }
@@ -126,6 +138,8 @@ private sealed interface Page {
     data object Notifications : Page
     data object Storage : Page
     data object Privacy : Page
+    data object Lock : Page
+    data object Calls : Page
     data object Mesh : Page
     data object PhoneAssistant : Page
     data object AddFriends : Page
@@ -139,6 +153,7 @@ private sealed interface Page {
     data class Details(val chat: Chat, val account: String, val request: JSONObject?, val from: Page = chat) : Page
     data class GroupInfo(val account: String, val id: String, val from: Page) : Page
     data class Person(val account: String, val from: Page, val person: PersonRef) : Page
+    data class Shared(val account: String, val chat: String, val title: String, val kind: SharedKind, val from: Page) : Page
     data class SharedFiles(val arrival: FriendsHost.OpenRequest) : Page
 
     /** For a feedback: which screen it is, never whose. */
@@ -153,6 +168,8 @@ private sealed interface Page {
         Notifications -> "Notifications and sounds"
         Storage -> "Data and storage"
         Privacy -> "Privacy"
+        Lock -> "App lock"
+        Calls -> "Calls"
         Mesh -> "Mesh relay"
         PhoneAssistant -> "Phone assistant"
         AddFriends -> "Add friends"
@@ -165,6 +182,7 @@ private sealed interface Page {
         is Chat -> if (isChannelRef(id)) "Feedback channel" else "Chat"
         is Details -> if (isChannelRef(chat.id)) "Channel info" else "Contact info"
         is Person -> "Contact info"
+        is Shared -> "Shared media"
         is SharedFiles -> "Send files"
         is GroupInfo -> "Group info"
     }
@@ -341,11 +359,12 @@ private fun MessengerScreens() {
             (current is Page.NewGroup && current.account != account) ||
             (current is Page.Folders && current.account != account) ||
             (current is Page.Person && current.account != account) ||
+            (current is Page.Shared && current.account != account) ||
             (current is Page.Details && current.account != account)) page = Page.Chats
     }
     // Its app was unlinked, here or on another device.
     LaunchedEffect(page, plugins.apps) {
-        val open = (page as? Page.Chat)?.id ?: (page as? Page.Details)?.chat?.id ?: (page as? Page.Person)?.person?.chat ?: return@LaunchedEffect
+        val open = (page as? Page.Chat)?.id ?: (page as? Page.Details)?.chat?.id ?: (page as? Page.Person)?.person?.chat ?: (page as? Page.Shared)?.chat ?: return@LaunchedEffect
         if (plugins.loaded && plugins.failure == null && !plugins.shows(open)) page = Page.Chats
     }
     // A channel that was removed here, or on another account. One just joined isn't in the list yet.
@@ -409,7 +428,7 @@ private fun MessengerScreens() {
             }
         }
     }
-    CallOverlay(ready, account)
+    OverLock { CallOverlay(ready, account) }
     LaunchedEffect(page, library.loaded) {
         val selected = (page as? Page.Chat)?.id ?: (page as? Page.Group)?.let { groupKey(it.id) }
         if (selected != null && selected in library.state.reminders) library.update(library.state.remind(selected))
@@ -458,11 +477,12 @@ private fun MessengerScreens() {
             is Page.Details -> page = current.from
             is Page.GroupInfo -> page = current.from
             is Page.Person -> page = current.from
+            is Page.Shared -> page = current.from
             is Page.Devices -> page = current.from
             is Page.Assistant -> { dismissInput(); page = current.from }
             is Page.Translation -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
-            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Privacy, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
+            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Privacy, Page.Lock, Page.Calls, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
             Page.Cities -> page = Page.Appearance
             Page.AddFriends, is Page.NewGroup -> leave()
             else -> home()
@@ -470,7 +490,7 @@ private fun MessengerScreens() {
     }
     BackHandler(page != Page.Chats) { back() }
     // A group keeps its place while its own pages are open over it, and starts at the newest message otherwise.
-    val under = generateSequence(page) { (it as? Page.GroupInfo)?.from ?: (it as? Page.Person)?.from }.firstNotNullOfOrNull { it as? Page.Group }
+    val under = generateSequence(page) { (it as? Page.GroupInfo)?.from ?: (it as? Page.Person)?.from ?: (it as? Page.Shared)?.from }.firstNotNullOfOrNull { it as? Page.Group }
     DisposableEffect(under) { onDispose { under?.let { holder.removeState(groupPlace(it)) } } }
     // Subscribe on entry to Settings so its child pages can draw immediately.
     // Discard private account data when leaving this branch or switching users.
@@ -482,6 +502,7 @@ private fun MessengerScreens() {
     LaunchedEffect(account) { Translation.open(translating, account) }
     CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
         LocalCarriers provides carriers, LocalGroups provides groupList?.data,
+        LocalShowShared provides { chat, title, kind -> dismissInput(); page = Page.Shared(account, chat, title, kind, page) },
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         TranslationNotices()
         Box(Modifier.safeDrawingPadding().imePadding()) {
@@ -501,6 +522,7 @@ private fun MessengerScreens() {
                     (to == (from as? Page.Details)?.from) ||
                     (to == (from as? Page.GroupInfo)?.from) ||
                     (to == (from as? Page.Person)?.from) ||
+                    (to == (from as? Page.Shared)?.from) ||
                     (to == (from as? Page.Devices)?.from) ||
                     (to == (from as? Page.Folders)?.from) ||
                     (to == (from as? Page.Assistant)?.from) ||
@@ -542,9 +564,11 @@ private fun MessengerScreens() {
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
                             { page = Page.Storage }, { page = Page.Mesh },
                             { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) },
-                            { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy })
+                            { page = Page.PhoneAssistant }, { page = Page.Translation(current) }, { page = Page.Privacy }, { page = Page.Lock }, { page = Page.Calls })
                     }
                     Page.Privacy -> PrivacySettings(back)
+                    Page.Lock -> AppLockSettings(account, back)
+                    Page.Calls -> CallList(back) { past -> page = if (past.group) Page.Group(account, past.peer) else Page.Chat(past.peer) }
                     is Page.Translation -> key(account) { TranslationSettings(back) }
                     Page.Profile -> key(account) { NativeProfile(profileData, back) { page = Page.Devices(current) } }
                     is Page.Devices -> NativeDevices(profileData, settingsData, back)
@@ -568,6 +592,11 @@ private fun MessengerScreens() {
                     }
                     is Page.Person -> if (current.account == account) key(account, current.person) {
                         PersonScreen(current.person, ready, back) { page = Page.Chat(it) }
+                    }
+                    is Page.Shared -> if (current.account == account) key(account, current.chat) {
+                        SharedMedia(current.chat, current.title, current.kind, ready, back) { item ->
+                            page = if (current.chat.startsWith("group:")) Page.Group(account, current.chat.removePrefix("group:"), item) else Page.Chat(current.chat, item)
+                        }
                     }
                     is Page.NewGroup -> if (current.account == account) {
                         NewGroup(groupList, leave, { page = Page.AddFriends }) { page = Page.Group(account, it) }

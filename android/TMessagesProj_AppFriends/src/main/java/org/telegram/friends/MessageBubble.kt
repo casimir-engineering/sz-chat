@@ -146,6 +146,7 @@ internal fun MessageBubble(
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
     val colors = MaterialTheme.colorScheme
+    if (item.string("event") == "call") { CallLine(item, chat.takeIf { live && selected == null }, modifier); return }
     if (!file && item.string("kind") != "message") {
         val label = item.string("label")
         Text((if (item.string("kind") == "day") label.asLabel() else label).ifBlank { item.string("text") }, modifier.fillMaxWidth().padding(8.dp),

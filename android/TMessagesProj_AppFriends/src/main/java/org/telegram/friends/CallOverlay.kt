@@ -76,14 +76,15 @@ internal fun CallOverlay(ready: Boolean, account: String) {
     key(client) {
         val authorize = rememberCallAuthorization(client)
         client.confirm?.let { target ->
-            AlertDialog(onDismissRequest = { client.confirm = null },
-                title = { Text(if (target.group != null) "Call group?" else "Call ${target.name}?") },
+            if (target.group == null) CallChoice(target.name, { client.confirm = null }) { video -> authorize(target.copy(video = video)) }
+            else AlertDialog(onDismissRequest = { client.confirm = null },
+                title = { Text("Call group?") },
                 text = {
-                    Text(if (target.group != null) {
+                    Text(run {
                         val sharing = if (client.groupMedia) "Participants on supported versions can share video or a screen. Another device may take over if you leave."
                             else "Only you can share your camera or screen."
                         "${target.name}\n\nYour microphone turns on when someone joins. Your device mixes the audio. $sharing"
-                    } else "This call is encrypted. Your microphone turns on when they answer.")
+                    })
                 },
                 confirmButton = { TextButton(onClick = { authorize(target) }) { Text("Call") } },
                 dismissButton = { TextButton(onClick = { client.confirm = null }) { Text("Cancel") } })
@@ -195,6 +196,7 @@ private fun CallScreen(client: DirectCalls, accept: (DialRequest) -> Unit) {
         properties = DialogProperties(dismissOnClickOutside = false,
             dismissOnBackPress = playing != null || client.video?.controlsHidden == true,
             decorFitsSystemWindows = false, usePlatformDefaultWidth = false)) {
+        StaysOverLock()
         CallSurface(client, accept, locked = false)
     }
 }
@@ -221,8 +223,9 @@ private fun CallSurface(client: DirectCalls, accept: (DialRequest) -> Unit, lock
     val video = client.video
     val group = client.call?.key?.conference == true
     val canSend = client.call?.reconnecting != true || video?.source != Source.Off
-    CallContent(client, peer, accept, video, if ((video?.ready == true && canSend) || video?.prompt == true)
-        videoActions(video, group) else null)
+    val controls = if ((video?.ready == true && canSend) || video?.prompt == true) videoActions(video, group) else null
+    StartCamera(client, controls)
+    CallContent(client, peer, accept, video, controls)
 }
 
 @Composable

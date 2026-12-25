@@ -17,6 +17,7 @@ import org.json.JSONObject
 
 internal data class DialRequest(
     val peer: String, val name: String, val incoming: CallKey? = null, val group: GroupSession? = null,
+    val video: Boolean = false,
 ) {
     fun startFields() = JSONObject().put(if (group != null) "group_id" else "conversation_id", peer)
     fun matches(key: CallKey): Boolean = peer == key.peer && when {
@@ -67,6 +68,8 @@ internal class DirectCalls(
         private set
     override var startedAt by mutableStateOf<Long?>(null)
         private set
+    /** A video call was started, and its camera has yet to be. */
+    var camera by mutableStateOf(false)
     private var consent: CallKey? = null
     private var audio: CallAudio? = null
     private var audioJob: Job? = null
@@ -116,6 +119,8 @@ internal class DirectCalls(
 
     private fun reset() {
         revision++
+        call?.let { CallHistory.ended(it, startedAt) }
+        camera = false
         startedAt = null
         video?.close()
         video = null
@@ -190,6 +195,12 @@ internal class DirectCalls(
         engine.mute(captureMuted)
     }
 
+    /** False while the sound isn’t there yet. */
+    fun loud(): Boolean {
+        if (!speaker && audio?.route(true) == true) speaker = true
+        return speaker
+    }
+
     override fun route() {
         if (audio?.route(!speaker) == true) speaker = !speaker
         else error = "That audio output isn’t available."
@@ -221,6 +232,7 @@ internal class DirectCalls(
         if (call == null) { confirm = null; permission = null; error = null }
         if (call?.key != next.key) ringingSince = SystemClock.elapsedRealtime()
         call = next
+        CallHistory.began(next)
         // Talking to them, or calling them back, answers a call missed before.
         if (next.phase != Phase.Incoming && before?.phase != next.phase) IncomingNotifications.cancelMissed(context, next)
         if (next.phase != Phase.Active) return
@@ -282,6 +294,7 @@ internal class DirectCalls(
         }
         confirm = null
         busy = true
+        camera = target.video
         val ticket = ++revision
         // The action and the permission grant both belong to a visible
         // activity. Promote before waiting for the helper or opening audio.
@@ -368,7 +381,10 @@ internal class DirectCalls(
                         if (previous?.reconnecting != true) {
                             receivedAudio(response, previous?.key, next).forEach { audio?.enqueue(it) }
                         }
-                        if (next?.phase == Phase.Active && next.key == previous?.key) video?.receive(response)
+                        if (next?.phase == Phase.Active && next.key == previous?.key) {
+                            video?.receive(response)
+                            if (listOf(fields, response).any { it.string("video_kind") !in setOf("", "off") }) CallHistory.pictures(next.key.id)
+                        }
                     }
                 } catch (_: Exception) {
                     currentCoroutineContext().ensureActive()

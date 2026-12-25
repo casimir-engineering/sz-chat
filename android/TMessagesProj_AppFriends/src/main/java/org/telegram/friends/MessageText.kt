@@ -271,15 +271,20 @@ internal fun MessageWords(raw: String, item: String, size: Int, outgoing: Boolea
     parts.singleOrNull()?.takeIf { !it.block }?.let { PlainPart(it, item, size, outgoing, open, last, menu) } ?: Column {
         for (part in parts) if (part.block) CodeBlock(part.text, size) else PlainPart(part, item, size, outgoing, open, null, menu)
     }
-    asking?.let { (address, server) ->
-        AlertDialog(onDismissRequest = { asking = null }, title = { Text("Open this link?") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Its address can be mistaken for another one. It leads to:")
-                Text(server, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
-            } },
-            dismissButton = { TextButton({ asking = null }) { Text("Cancel") } },
-            confirmButton = { TextButton({ asking = null; openLink(context, address) }) { Text("Open") } })
-    }
+    asking?.let { (address, server) -> DoubtfulLink(address, server) { asking = null } }
+}
+
+/** Asks before a link whose address can be mistaken for another one. */
+@Composable
+internal fun DoubtfulLink(address: String, server: String, close: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(onDismissRequest = close, title = { Text("Open this link?") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Its address can be mistaken for another one. It leads to:")
+            Text(server, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
+        } },
+        dismissButton = { TextButton(close) { Text("Cancel") } },
+        confirmButton = { TextButton({ close(); openLink(context, address) }) { Text("Open") } })
 }
 
 private fun styled(part: WordsPart, color: Color, ink: Color, size: Int, covered: Boolean): AnnotatedString = buildAnnotatedString {

@@ -133,6 +133,7 @@ internal object BackgroundCalls {
                     val job = SupervisorJob(coroutineContext.job)
                     session = job
                     val owner = CoroutineScope(job + Dispatchers.Main.immediate)
+                    CallHistory.open(app, id)
                     val calls = DirectCalls(app, id, owner)
                     client = calls
                     calls.setForeground(resumed.isNotEmpty())
@@ -196,6 +197,7 @@ internal object BackgroundCalls {
         token == this.token && key != null && client?.call?.key == key
 
     fun missed(call: DirectCall) {
+        CallHistory.missed(call)
         if (::app.isInitialized && key == call.key) {
             refresh()
             IncomingNotifications.missed(app, call)

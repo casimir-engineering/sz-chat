@@ -1,0 +1,245 @@
+package org.telegram.friends
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import app.shenzhen.friends.plugin.FriendsHost
+import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** One call this phone made or was offered. [seconds] is null when nobody was on the line. */
+internal data class PastCall(
+    val id: String, val peer: String, val name: String, val group: Boolean, val outgoing: Boolean,
+    val at: Long, val seconds: Long? = null, val missed: Boolean = false, val video: Boolean = false,
+) {
+    /** The chat it belongs to. */
+    val chat get() = if (group) "group:$peer" else peer
+
+    val label get() = when {
+        missed -> "Missed"
+        outgoing && seconds == null -> "Not answered"
+        seconds == null -> "Declined"
+        else -> (if (outgoing) "Outgoing" else "Incoming") + (if (video) " video call" else "") + ", " + callLength(seconds)
+    }
+
+    fun json() = JSONObject().put("id", id).put("peer", peer).put("name", name).put("group", group).put("outgoing", outgoing)
+        .put("at", at).put("seconds", seconds ?: JSONObject.NULL).put("missed", missed).put("video", video)
+
+    companion object {
+        fun of(row: JSONObject) = PastCall(row.string("id"), row.string("peer"), row.string("name"), row.optBoolean("group"),
+            row.optBoolean("outgoing"), row.optLong("at"), if (row.isNull("seconds")) null else row.optLong("seconds"),
+            row.optBoolean("missed"), row.optBoolean("video"))
+    }
+}
+
+internal fun callLength(seconds: Long) = when {
+    seconds < 60 -> "$seconds s"
+    seconds < 3600 -> "${seconds / 60} min"
+    else -> "${seconds / 3600} h ${seconds % 3600 / 60} min"
+}
+
+private fun callMoment(ms: Long): String {
+    val day = chatDay(ms) ?: return ""
+    return if (day == java.time.LocalDate.now()) clockLabel(ms) else "${dayLabel(day)}, ${clockLabel(ms)}"
+}
+
+/** The calls of this phone, newest first. They stay on it. Main thread only. */
+internal object CallHistory {
+    private const val MOST = 200
+    private var account = ""
+    var calls by mutableStateOf(emptyList<PastCall>())
+        private set
+    private var file: File? = null
+
+    /** Another account on this phone starts with an empty list, and the old one's is gone. */
+    fun open(context: Context, id: String) {
+        if (id == account || id.isBlank()) return
+        account = id
+        val place = File(context.noBackupFilesDir, "calls.json").also { file = it }
+        val saved = runCatching { JSONObject(place.readText()) }.getOrNull()?.takeIf { it.string("account") == id }
+        calls = saved?.entries("calls").orEmpty().map(PastCall::of)
+        if (saved == null) place.delete()
+    }
+
+    private fun save(next: List<PastCall>) {
+        calls = next.take(MOST)
+        val text = JSONObject().put("account", account).put("calls", JSONArray(calls.map { it.json() })).toString()
+        val place = file ?: return
+        runCatching {
+            val fresh = File(place.path + ".new")
+            fresh.writeText(text)
+            if (!fresh.renameTo(place)) fresh.delete()
+        }
+    }
+
+    private fun change(id: String, change: (PastCall) -> PastCall) {
+        if (calls.any { it.id == id }) save(calls.map { if (it.id == id) change(it) else it })
+    }
+
+    fun began(call: DirectCall) {
+        if (calls.any { it.id == call.key.id }) return
+        save(listOf(PastCall(call.key.id, call.key.peer, call.name, call.key.conference, call.phase != Phase.Incoming,
+            System.currentTimeMillis())) + calls)
+    }
+
+    fun ended(call: DirectCall, startedAt: Long?) = change(call.key.id) { past ->
+        past.copy(name = call.name.ifBlank { past.name }, seconds = startedAt?.let { (SystemClock.elapsedRealtime() - it) / 1000 })
+    }
+
+    /** One of the two showed a picture. Only then was it a video call, and the chat says the same. */
+    fun pictures(id: String) { if (calls.any { it.id == id && !it.video }) change(id) { it.copy(video = true) } }
+
+    fun missed(call: DirectCall) = change(call.key.id) { it.copy(missed = true) }
+
+    fun forget(id: String) = save(calls.filter { it.id != id })
+    fun clear() = save(emptyList())
+}
+
+/** Asks which kind of call. The camera is asked for before anybody's phone rings. */
+@Composable
+internal fun CallChoice(name: String, cancel: () -> Unit, call: (video: Boolean) -> Unit) {
+    val context = LocalContext.current
+    val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    var answer by remember { mutableStateOf<Boolean?>(null) }
+    var refused by remember { mutableStateOf(false) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answer = it }
+    LaunchedEffect(answer, state) {
+        val allowed = answer ?: return@LaunchedEffect
+        if (state != Lifecycle.State.RESUMED) return@LaunchedEffect
+        answer = null
+        if (allowed) call(true) else refused = true
+    }
+    AlertDialog(onDismissRequest = cancel,
+        title = { Text("Call $name?") },
+        text = {
+            Text(if (refused) "SZ Chat may not use the camera. You can allow it in Android’s settings, or make a voice call."
+                else "This call is encrypted. Your microphone turns on when they answer, and in a video call your camera too.")
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!refused) TextButton({
+                    if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) call(true)
+                    else runCatching { camera.launch(Manifest.permission.CAMERA) }.onFailure { refused = true }
+                }) { Text("Video call") }
+                TextButton({ call(false) }) { Text("Voice call") }
+            }
+        },
+        dismissButton = { TextButton(cancel) { Text("Cancel") } })
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun CallList(back: () -> Unit, open: (PastCall) -> Unit) {
+    var clearing by remember { mutableStateOf(false) }
+    var held by remember { mutableStateOf<String?>(null) }
+    val rows = FriendsHost.list.collectAsState().value?.entries("rows").orEmpty().associateBy { it.string("conversation_id") }
+    val colors = MaterialTheme.colorScheme
+    val calls = CallHistory.calls
+    Column(Modifier.fillMaxSize()) {
+        Header("Calls", back = back) {
+            if (calls.isNotEmpty()) TelegramButton(R.drawable.msg_delete, "Clear the list") { clearing = true }
+        }
+        if (calls.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No calls yet", color = colors.onSurfaceVariant) }
+        else LazyColumn(Modifier.fillMaxSize()) {
+            items(calls, key = { it.id }) { past ->
+                val row = rows[past.peer]
+                val name = row?.string("title").orEmpty().ifBlank { past.name }.ifBlank { if (past.group) "Group call" else "Unknown caller" }
+                Box {
+                    Row(Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = "More", onLongClick = { held = past.id }, onClickLabel = "Open the chat") { open(past) }
+                        .padding(start = 16.dp, end = 6.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                        FriendsAvatar((if (past.group) GroupPictures.of(past.peer) else row?.optJSONObject("avatar")) ?: remember(name) { initialsAvatar(name) }, 48.dp)
+                        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                            Text(name, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = if (past.missed) colors.error else colors.onSurface)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(painterResource(if (past.outgoing) R.drawable.chat_calls_outgoing else R.drawable.chat_calls_incoming), null,
+                                    Modifier.size(16.dp), tint = if (past.missed) colors.error else colors.primary)
+                                Text("${past.label} · ${callMoment(past.at)}", fontSize = 14.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (!past.group) DirectCallButton(row)
+                    }
+                    DropdownMenu(held == past.id, { held = null }) {
+                        DropdownMenuItem({ Text("Remove from the list") }, { held = null; CallHistory.forget(past.id) })
+                    }
+                }
+            }
+        }
+    }
+    if (clearing) AlertDialog({ clearing = false }, title = { Text("Clear the list of calls?") },
+        text = { Text("Your chats stay as they are.") },
+        confirmButton = { TextButton({ clearing = false; CallHistory.clear() }) { Text("Clear", color = colors.error) } },
+        dismissButton = { TextButton({ clearing = false }) { Text("Cancel") } })
+}
+
+/** A call in the chat, as a message of the one who called. A tap calls [peer] again, after the question. */
+@Composable
+internal fun CallLine(item: JSONObject, peer: String?, modifier: Modifier = Modifier) {
+    val call = item.optJSONObject("call")
+    val outgoing = call?.optBoolean("outgoing") == true
+    val missed = call?.optBoolean("missed") == true
+    val row = FriendsHost.list.collectAsState().value?.entries("rows")?.firstOrNull { it.string("conversation_id") == peer }
+    val client = BackgroundCalls.client
+    val again = if (client == null || row == null || !callablePeer(row)) null else ({ client.confirm = DialRequest(row.string("conversation_id"), row.string("title")) })
+    val colors = MaterialTheme.colorScheme
+    Box(modifier.fillMaxWidth().padding(top = 5.dp), if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
+        Surface(shape = bubbleShape(outgoing, Place.ALONE), color = if (outgoing) colors.primaryContainer else colors.surfaceVariant,
+            contentColor = if (outgoing) Tones.messageOut.now else Tones.messageIn.now) {
+            Row(Modifier.widthIn(max = 310.dp + TAIL).clickable(enabled = again != null && !inCall, onClickLabel = "Call back") { again?.invoke() }
+                .padding(bubblePadding(outgoing)).padding(vertical = 2.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Icon(painterResource(if (outgoing) R.drawable.chat_calls_outgoing else R.drawable.chat_calls_incoming), null, Modifier.size(18.dp),
+                    tint = if (missed) Tones.danger.now else if (outgoing) Tones.checkOut.now else Tones.quoteIn.now)
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(item.string("text"), fontSize = LocalAppearance.current.textSize.sp)
+                    val at = item.optLong("timestamp_ms")
+                    if (at > 0) Text(clockLabel(at), style = Texts.messageTime, color = if (outgoing) Tones.timeOut.now else Tones.timeIn.now)
+                }
+                Icon(painterResource(if (call?.optBoolean("video") == true) R.drawable.msg_videocall else R.drawable.msg_calls), null, Modifier.size(22.dp),
+                    tint = if (outgoing) Tones.checkOut.now else Tones.quoteIn.now)
+            }
+        }
+    }
+}
+
+/** A video call: the camera starts as soon as they have answered, and the sound comes from the speaker unless there is a headset. */
+@Composable
+internal fun StartCamera(client: DirectCalls, controls: VideoActions?) {
+    if (!client.camera || controls == null || client.call?.phase != Phase.Active) return
+    val context = LocalContext.current
+    LaunchedEffect(client) {
+        controls.startCamera()
+        if (!headset(context)) for (attempt in 1..20) { if (client.loud()) break; delay(200) }
+        client.camera = false
+    }
+}
+
+private fun headset(context: Context) = context.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+    it.type !in setOf(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
+        AudioDeviceInfo.TYPE_TELEPHONY, AudioDeviceInfo.TYPE_REMOTE_SUBMIX)
+}

@@ -111,6 +111,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) {
                     error?.let { Text(it, Modifier.padding(horizontal = 8.dp), color = colors.error) }
                     if (!group) PersonFacts(profile.facts)
+                    if (ready) SharedMediaRow(id, title)
                     ContactSection {
                         MuteSwitch(id, facts.optBoolean("muted"), ready && !busy) { error = it }
                     }

@@ -60,10 +60,10 @@ val uiSources by tasks.registering(Sync::class) {
                 "msg_videocall", "msg_screencast", "msg_screencast_off", "msg_photo_switch2",
                 "msg_calls", "msg_endcall", "msg_voice_muted", "msg_voice_unmuted",
                 "msg_call_speaker", "msg_call_earpiece", "msg_gallery", "msg_location", "msg_groups", "msg_groups_create",
-                "msg_addphoto", "msg_link", "msg_qrcode", "msg_notifications", "msg_newphone", "msg_filled_storageusage", "msg_info",
+                "msg_addphoto", "msg_link", "msg_limit_links", "msg_qrcode", "msg_notifications", "msg_newphone", "msg_filled_storageusage", "msg_info",
                 "msg_folders", "msg_addfolder", "msg_removefolder", "msg_bot", "msg_check_s", "chats_undo", "msg_copy", "msg_select", "msg_openin", "msg_saved", "msg_translate", "msg_permissions",
                 "input_smile", "input_keyboard", "smiles_tab_*", "msg_emoji_*", "media_crop", "media_draw", "pagedown", "list_check",
-                "list_halfcheck", "msg_halfcheck", "msg_mute*", "msg_shareout", "msg_photos", "msg_filehq", "msg_silent", "msg_pinnedlist",
+                "list_halfcheck", "msg_halfcheck", "msg_mute*", "msg_shareout", "msg_photos", "msg_filehq", "msg_filled_data_photos", "msg_filled_data_files", "filled_link", "chat_calls_incoming", "chat_calls_outgoing", "msg_filled_data_voice", "msg_silent", "msg_pinnedlist",
                 // Only for the pictures of folders and groups.
                 "msg_jobtitle", "msg_work", "msg_smile_status", "msg_input_like", "msg_fave", "msg_input_gift", "msg_emoji_food", "menu_shop",
                 "menu_cashtag", "msg_payment_card", "msg_emoji_travel", "msg_payment_delivery", "msg_map", "msg_language", "msg_satellite",
@@ -92,7 +92,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "org.telegram.friends.RoutePreviewTest"
-        versionCode = 65
+        versionCode = 66
         buildConfigField("boolean", "UPDATE_TEST", "false")
         buildConfigField("boolean", "UPDATE_ENABLED", "false")
         buildConfigField("String", "UPDATE_BASE", "\"https://github.com/casimir-engineering/sz-chat/releases/latest/download/\"")

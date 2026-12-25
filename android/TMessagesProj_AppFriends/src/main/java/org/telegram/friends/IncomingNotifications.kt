@@ -31,6 +31,8 @@ internal object IncomingNotifications {
     private const val RING_GROUP = "szchat.ring"
     private const val MISSED_CHANNEL = "missed-calls"
     const val INCOMING_CHANNEL = "incoming-calls"
+    // Shows a call while CallRinger rings. How it rings is still set in INCOMING_CHANNEL.
+    const val SHOWN_CHANNEL = "incoming-calls-shown"
     const val LISTENER_CHANNEL = "direct-listener"
     private const val SERVICE_CHANNEL = "call-service"
     const val VIEW = "app.shenzhen.messenger.VIEW_CALL"
@@ -54,6 +56,16 @@ internal object IncomingNotifications {
             ).apply {
                 setSound(ringtone, audio)
                 enableVibration(true)
+                setShowBadge(false)
+            })
+        }
+        if (system.getNotificationChannel(SHOWN_CHANNEL) == null) {
+            system.createNotificationChannel(NotificationChannel(
+                SHOWN_CHANNEL, "Incoming call screen", NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "The ringtone is set in Incoming calls."
+                setSound(null, null)
+                enableVibration(false)
                 setShowBadge(false)
             })
         }
@@ -144,16 +156,17 @@ internal object IncomingNotifications {
         .setShowWhen(!ongoing)
 
     private fun incoming(
-        context: Context, token: String, call: DirectCall, fullScreen: Boolean, callStyle: Boolean,
+        context: Context, token: String, call: DirectCall, fullScreen: Boolean, callStyle: Boolean, rings: Boolean,
     ): Notification {
+        val channel = if (rings) INCOMING_CHANNEL else SHOWN_CHANNEL
         val view = open(context, token, VIEW)
         val answer = open(context, token, ANSWER)
         val decline = stop(context, token, DECLINE)
         val label = "Incoming ${callType(call)}"
-        val public = redacted(context, INCOMING_CHANNEL, label, view, ongoing = true)
+        val public = redacted(context, channel, label, view, ongoing = true)
             .addAction(R.drawable.msg_endcall, "Decline", decline)
             .addAction(R.drawable.msg_calls, "Answer", answer).build()
-        val builder = base(context, INCOMING_CHANNEL)
+        val builder = base(context, channel)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentTitle(caller(call))
@@ -164,7 +177,8 @@ internal object IncomingNotifications {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setTimeoutAfter(30_000)
+            .setTimeoutAfter(CallRinger.MOST_MS)
+        if (!rings) builder.setDeleteIntent(CallRinger.dismissed(context))
         if (fullScreen) builder.setFullScreenIntent(view, true)
         if (callStyle && Build.VERSION.SDK_INT >= 31) {
             builder.setStyle(NotificationCompat.CallStyle.forIncomingCall(
@@ -175,26 +189,29 @@ internal object IncomingNotifications {
                 .addAction(R.drawable.msg_calls, "Answer", answer).inGroup(RING_GROUP)
         }
         // Use Android's ringtone, vibration, channel settings and Do Not Disturb policy.
-        return builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
+        return builder.build().apply { if (rings) flags = flags or Notification.FLAG_INSISTENT }
     }
 
     @SuppressLint("MissingPermission")
     fun show(context: Context, token: String, call: DirectCall, fullScreen: Boolean): Boolean {
         ensureChannels(context)
         if (!canNotify(context)) return false
-        return postIncoming(context, token, call, fullScreen) {
+        val ringer = CallRinger.canRing(context)
+        val shown = postIncoming(context, token, call, fullScreen, rings = !ringer) {
             if (it.group == RING_GROUP) manager(context).notify(RING_GROUP_ID,
-                summary(context, INCOMING_CHANNEL, RING_GROUP).setTimeoutAfter(30_000).build())
+                summary(context, it.channelId, RING_GROUP).setTimeoutAfter(CallRinger.MOST_MS).build())
             manager(context).notify(RING_ID, it)
         }
+        if (shown && ringer) CallRinger.start(context)
+        return shown
     }
 
     internal fun postIncoming(
-        context: Context, token: String, call: DirectCall, fullScreen: Boolean = true,
+        context: Context, token: String, call: DirectCall, fullScreen: Boolean = true, rings: Boolean = true,
         post: (Notification) -> Unit,
     ): Boolean {
         fun attempt(wake: Boolean, callStyle: Boolean): Boolean = try {
-            post(incoming(context, token, call, wake, callStyle))
+            post(incoming(context, token, call, wake, callStyle, rings))
             true
         } catch (_: SecurityException) {
             false
@@ -207,6 +224,7 @@ internal object IncomingNotifications {
     }
 
     fun cancel(context: Context) {
+        CallRinger.stop()
         manager(context).cancel(RING_ID)
         manager(context).cancel(RING_GROUP_ID)
     }
@@ -318,7 +336,7 @@ internal object IncomingNotifications {
         val notification = base(context, MISSED_CHANNEL)
             .setCategory(Notification.CATEGORY_MISSED_CALL)
             .setContentTitle(title)
-            .setContentText(caller(call))
+            .setContentText(if (AppLock.check()) null else caller(call))
             .setContentIntent(inbox)
             .setAutoCancel(true)
             .inGroup(MISSED_GROUP)

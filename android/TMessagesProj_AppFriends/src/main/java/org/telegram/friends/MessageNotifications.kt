@@ -49,6 +49,7 @@ private const val CHANNEL = "szchat.messages"
 private const val REVISION = "szchat.revision"
 internal const val NOTICE_HISTORY = "szchat.history"
 private const val INPUT = "text"
+private const val HIDDEN = "szchat.hidden"
 /** Notification.FLAG_LIFETIME_EXTENDED_BY_DIRECT_REPLY, which the SDK does not name. */
 private const val ANSWERED = 0x00010000
 private val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -276,6 +277,31 @@ internal object MessageNotifications : NotificationPresenter {
             .setSmallIcon(R.drawable.chat_notification).setContentTitle("SZ Chat")
             .setContentText("New message").setLocalOnly(true).build())
 
+    /** While the app is locked a card says only that something came. */
+    private fun hidden(context: Context, tag: String, revision: String, count: Int, words: Boolean, grouped: Boolean, silent: Boolean) = base(context)
+        .setContentTitle("SZ Chat").setContentText(if (!words) "Open SZ Chat to see what’s new" else if (count > 1) "$count new messages" else "New message")
+        .setContentIntent(openChat(context, tag)).setDeleteIntent(action(context, DISMISS, tag, revision)).setNumber(count).setSilent(silent)
+        .apply {
+            if (grouped) setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            extras.putString(REVISION, revision)
+            extras.putBoolean(HIDDEN, true)
+        }.build()
+
+    /** The app has just locked: the cards that are there lose their names and words. */
+    @SuppressLint("MissingPermission")
+    fun hideAll(context: Context) {
+        val manager = context.notifier()
+        if (!Notifications.allowed(context)) return
+        for (shown in manager.activeNotifications) {
+            val old = shown.notification
+            if (shown.id == IncomingNotifications.MISSED_ID) manager.notify(shown.tag, shown.id,
+                Notification.Builder.recoverBuilder(context, old).setContentText(null).setOnlyAlertOnce(true).build())
+            if (shown.id != CHILD || old.extras.getBoolean(HIDDEN)) continue
+            manager.notify(shown.tag, CHILD, hidden(context, shown.tag, old.extras.getString(REVISION).orEmpty(), old.number,
+                old.category == Notification.CATEGORY_MESSAGE && old.actions != null, old.group == GROUP, silent = true))
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun display(context: Context, tag: String, batch: List<Request>, again: Boolean = false) {
         val manager = context.notifier()
@@ -334,7 +360,7 @@ internal object MessageNotifications : NotificationPresenter {
                 action(context, READ, tag, revision)).setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
                 .setAuthenticationRequired(true).setShowsUserInterface(false).build())
         }
-        manager.notify(tag, CHILD, builder.build())
+        manager.notify(tag, CHILD, if (AppLock.check()) hidden(context, tag, revision, count, messages, children.any { it.tag != tag }, again || latest.silent) else builder.build())
         revisions.posted(tag, revision)
         updateGroup(context)
     }

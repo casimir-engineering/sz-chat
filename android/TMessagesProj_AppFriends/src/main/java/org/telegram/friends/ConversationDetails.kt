@@ -261,6 +261,7 @@ internal fun ConversationDetails(
                             })
                     }
                 }
+                if (request == null && data != null) SharedMediaRow(id, title)
                 if (row?.has("muted") == true && request == null) ContactSection {
                     MuteSwitch(id, row.optBoolean("muted"), ready && !busy) { error = it }
                 }

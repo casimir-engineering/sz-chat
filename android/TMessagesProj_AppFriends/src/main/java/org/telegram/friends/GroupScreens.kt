@@ -182,6 +182,7 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, message
                 ContactSection { MuteSwitch(groupKey(id), summary.optBoolean("muted"), feed != null) { failed = it } }
                 failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
+            if (summary?.string("state") in setOf("active", "unavailable")) SharedMediaRow("group:$id", title)
             if (feed != null && data != null) GroupPeopleActions(feed, data) { adding = true }
             data?.string("files_note")?.takeIf { it.isNotBlank() }?.let {
                 Text(it, Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 17.sp,

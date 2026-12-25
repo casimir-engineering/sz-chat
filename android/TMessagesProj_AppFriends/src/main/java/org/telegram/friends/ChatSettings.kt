@@ -76,7 +76,7 @@ internal suspend fun watchNativeView(view: String, account: String, accept: (JSO
 @Composable
 internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
                           devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, assistant: () -> Unit,
-                          phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit) {
+                          phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit, lock: () -> Unit, calls: () -> Unit) {
     val context = LocalContext.current
     val list by FriendsHost.list.collectAsState()
     val footer = list?.optJSONObject("footer")
@@ -106,6 +106,7 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
             }
             HorizontalDivider(thickness = 0.5.dp)
             SettingsLink(R.drawable.msg_edit, "Edit profile", profile)
+            if ("calls.direct" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_calls, "Calls", calls)
             SettingsLink(R.drawable.msg_notifications, "Notifications and sounds", notifications)
             SettingsLink(R.drawable.msg_permissions, "Privacy", privacy)
             SettingsLink(R.drawable.msg_newphone, "Devices", devices)
@@ -257,6 +258,7 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
     val auto = settings?.optJSONObject("auto_accept")
     var pending by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
+    val use = rememberStorageUse()
     Column(Modifier.fillMaxSize()) {
         Header("Data and storage", back = back)
         LazyColumn {
@@ -266,6 +268,7 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
                     Text("Stored privately in SZ Chat", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            storageUse(use)
             item { AutoFiles(settings) }
             if (auto != null) {
                 item { Text(auto.string("label").asLabel(), Modifier.padding(18.dp), color = MaterialTheme.colorScheme.primary,
