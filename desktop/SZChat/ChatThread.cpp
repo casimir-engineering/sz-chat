@@ -231,6 +231,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	const auto complete = findNew();
 	if (!first) noteNew(atEnd);
 	else noteNew(true);
+	const auto part = pickedText();
 	clear(messages);
 	QWidget *requestCard = nullptr;
 	messages->addStretch(1);
@@ -463,6 +464,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	}
 	showAll(messages);
 	colorFound();
+	if (!choosing) pickAgain(lineOf(part.item), part);
 	// A centred widget gets no height for the lines that wrap.
 	if (requestCard) requestCard->setFixedHeight(requestCard->layout()->totalHeightForWidth(requestCard->width()));
 	messages->activate();

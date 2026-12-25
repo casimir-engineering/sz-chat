@@ -176,6 +176,7 @@ void Composer::keyPressEvent(QKeyEvent *event) {
 		if (submit && !event->isAutoRepeat()) submit();
 		return;
 	}
+	if (event->matches(QKeySequence::Copy) && !textCursor().hasSelection() && copyPicked()) return;
 	QPlainTextEdit::keyPressEvent(event);
 }
 
