@@ -35,7 +35,17 @@ impl State {
         if let Some(routes) = self.routes_wakeup() {
             wait = wait.min(routes);
         }
+        #[cfg(feature = "online")]
+        if let Some(at) = self.mailbox_due() {
+            wait = wait.min(Duration::from_secs_f64((at - unix_now()).max(0.0)));
+        }
         wait
+    }
+
+    /// When the mailbox looks again because something was written: not with mobile data off, when it does not look.
+    #[cfg(feature = "online")]
+    fn mailbox_due(&self) -> Option<f64> {
+        self.mailbox.due().filter(|_| !self.mobile_data_off())
     }
 
     /// Which of [`next_wakeup`](Self::next_wakeup)'s times are already past: what the loop's floor names when it holds.
@@ -62,6 +72,10 @@ impl State {
         let devices = [self.devices.capture_at, self.devices.groups_at, self.devices.code_deadline.map(|(_, at)| at), self.devices.refresh_at];
         if devices.into_iter().flatten().any(|at| at <= unix) {
             due.push("own devices".to_owned());
+        }
+        #[cfg(feature = "online")]
+        if self.mailbox_due().is_some_and(|at| at <= unix) {
+            due.push("mailbox".to_owned());
         }
         if self.nearby_wakeup().is_some_and(|at| at <= unix) {
             due.push("nearby".to_owned());
@@ -98,6 +112,10 @@ impl State {
     pub fn tick_due(&self) -> bool {
         let now = unix_now();
         let devices = [self.devices.capture_at, self.devices.groups_at, self.devices.code_deadline.map(|(_, at)| at), self.devices.refresh_at];
+        #[cfg(feature = "online")]
+        if self.mailbox_due().is_some_and(|at| at <= now) {
+            return true;
+        }
         devices.into_iter().flatten().chain(self.nearby_wakeup()).any(|at| at <= now)
     }
 
@@ -107,6 +125,7 @@ impl State {
         self.calls_tick();
         self.call_history();
         self.retry_messages();
+        self.unanswered_offers();
         #[cfg(feature = "online")]
         self.late_messages();
         self.nearby_tick();

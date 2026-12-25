@@ -22,6 +22,9 @@ struct Tone {
 // The key of a tone, or “photo”.
 [[nodiscard]] QString chosen();
 [[nodiscard]] const QImage &photo();
+// The same as it lies behind the chats: blurred, if the person wants that.
+[[nodiscard]] QImage shown();
+[[nodiscard]] QImage soft(const QImage &photo);
 void setTone(const QString &key);
 // Keeps a copy of its own, without the place and camera in it. False when that isn’t possible.
 [[nodiscard]] bool setPhoto(const QImage &photo);

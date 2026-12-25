@@ -664,7 +664,7 @@ private:
 	void loadAssistantAgents(QString select = {});
 	void selectAssistantAgent(const QString &id);
 	void submitAssistantPrompt();
-	void appendAssistantTurn(const QString &role, const QString &content);
+	void appendAssistantTurn(const QString &role, const QString &content, int turn = -1);
 	void applyMesh(const QJsonObject &settings);
 	void open(const QString &id, bool group, const QJsonObject &summary);
 	void closeConversation();

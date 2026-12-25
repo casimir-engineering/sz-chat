@@ -115,7 +115,7 @@ impl State {
         if self.store.block_check_is_quick(transfer) {
             let checked = self.store.begin_block_check(transfer, conversation).map(|check| check.run());
             match checked.and_then(|checked| self.store.complete_block_check(checked)) {
-                Ok(path) if !path.as_os_str().is_empty() => self.send_ack(id, &wire),
+                Ok(path) if !path.as_os_str().is_empty() => self.send_file_ack(id, &wire),
                 Ok(_) => {}
                 Err(error) => crate::log!("a file received by blocks did not check: {error}"),
             }
@@ -149,7 +149,7 @@ impl State {
                 // Acknowledged to the device that offered it (ADR 0016); without a session with it, their next WANT finds it saved.
                 if let (Some(id), Some(wire)) = (self.sessions.for_transfer(&conversation, &transfer), unhex(&transfer))
                 {
-                    self.send_ack(id, &wire);
+                    self.send_file_ack(id, &wire);
                     self.service(id);
                 }
             }

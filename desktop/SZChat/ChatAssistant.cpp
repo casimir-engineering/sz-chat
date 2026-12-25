@@ -182,7 +182,7 @@ void ChatWindow::State::assistant() {
 	assistantComposer->setFocus();
 }
 
-void ChatWindow::State::appendAssistantTurn(const QString &role, const QString &content) {
+void ChatWindow::State::appendAssistantTurn(const QString &role, const QString &content, int turn) {
 	if (content.isEmpty()) return;
 	const auto width = std::clamp(assistantHistoryView->viewport()->width() * 3 / 4,
 		st::sideMin, st::messageLimit);
@@ -193,6 +193,9 @@ void ChatWindow::State::appendAssistantTurn(const QString &role, const QString &
 	};
 	const auto row = bubble(messageItem(role, content), options);
 	row->setObjectName(role == u"user"_q ? u"assistantUserBubble"_q : u"assistantReplyBubble"_q);
+	// So that a chosen part of it is found again.
+	if (turn < 0) turn = int(talk.turns.size()) - 1;
+	row->setProperty("item", u"turn-"_q + QString::number(turn));
 	assistantMessages->addWidget(row);
 	assistantMessages->activate();
 	QTimer::singleShot(0, this, [this] {

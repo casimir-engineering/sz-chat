@@ -18,6 +18,15 @@ const LATE: Duration = Duration::from_secs(1);
 /// A session that answers and confirms nothing at all for this long is still renewed once.
 const STUCK: Duration = Duration::from_secs(60);
 
+/// An offer of a file that waits for its confirmation.
+pub(in crate::service) struct Offered {
+    pub wire: String,
+    pub path: u64,
+    pub at: Instant,
+    /// The connection was asked for a sign of life because of it.
+    pub asked: bool,
+}
+
 pub(in crate::service) struct Receipt {
     sent: Instant,
     deadline: Instant,
@@ -71,6 +80,29 @@ impl State {
             }
         }
         self.send_on(path, frame)
+    }
+
+    /// An offered file not confirmed within [`CONFIRMED`], and nothing heard since on the connection it went over: that
+    /// one is asked whether it is still there, as for a message sent twice. It closes if not, and the file goes another
+    /// way, or to the host. An app that ended without a goodbye held the file for up to 30 s.
+    pub(in crate::service) fn unanswered_offers(&mut self) {
+        let mut due = Vec::new();
+        for offer in self.sessions.map.values_mut().flat_map(|s| s.offered.iter_mut()) {
+            if !offer.asked && offer.at.elapsed() >= CONFIRMED {
+                offer.asked = true;
+                due.push(offer.path);
+            }
+        }
+        due.sort_unstable();
+        due.dedup();
+        for path in due {
+            if self.reached(path) != Some(false) || self.answers(path) {
+                continue;
+            }
+            if let Some(device) = self.sessions.map.get(&path).and_then(|s| s.channel.remote_identity().copied()) {
+                self.probe_device(&device, None);
+            }
+        }
     }
 
     /// Messages sent and not confirmed within [`LATE`], on a session that confirmed nothing else either: to the mailbox

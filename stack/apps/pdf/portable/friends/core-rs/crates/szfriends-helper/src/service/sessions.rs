@@ -34,9 +34,15 @@ pub struct Session {
     /// Outbox entries written on this session and not yet acknowledged.
     pub in_flight: HashSet<String>,
     pub(super) receipts: HashMap<String, paths::Receipt>,
+    /// Offers of files written on it, or on a lane of its, and not confirmed yet.
+    pub(super) offered: Vec<paths::Offered>,
     pub profile_sent: bool,
     /// Our previews sent on this session whose ACK has not come (thumbnails.rs): their ACKs share the offer's id.
     pub thumbnails_sent: HashSet<String>,
+    /// Files whose offer or preview may still be acknowledged beside the file itself: offered on a session this one
+    /// took over from, or taken before the ACK of the offer came.
+    /// Whatever sends an offer twice on one session puts its file here as well.
+    pub other_acks: HashSet<String>,
     finished: bool,
     pub meta: LinkMeta,
 }
@@ -48,6 +54,12 @@ pub struct Sessions {
     pub groups: super::lanes::Groups,
     /// A friend's offers, by transfer id: the identity of their device that sent each (ADR 0016), this run only.
     pub offer_devices: HashMap<String, [u8; 32]>,
+    /// What the receivers of our files on their way have safely stored (`blocks.rs`).
+    pub(super) stored_there: HashMap<String, super::blocks::StoredThere>,
+    /// Friends' files whose preview is acknowledged after the file (`thumbnails.rs`).
+    pub(super) preview_acks: HashSet<String>,
+    /// The same for an offer that came again while its file was coming (`transfers.rs`).
+    pub(super) offer_acks: HashSet<String>,
     /// Files a device asked for in vain, and when its session was closed for it (`blocks.rs`, `asked_in_vain`).
     pub(super) in_vain: HashMap<([u8; 32], String), Instant>,
     next: u64,
@@ -289,8 +301,10 @@ impl State {
             expecting: HashMap::new(),
             in_flight: HashSet::new(),
             receipts: HashMap::new(),
+            offered: Vec::new(),
             profile_sent: false,
             thumbnails_sent: HashSet::new(),
+            other_acks: HashSet::new(),
             finished: false,
             meta,
         };
@@ -476,7 +490,7 @@ impl State {
                     ) else {
                         continue;
                     };
-                    self.send_ack(id, &wire);
+                    self.send_file_ack(id, &wire);
                     self.flush_writes(id);
                 }
                 Err(error) => log!("a received file could not be saved: {error}"),

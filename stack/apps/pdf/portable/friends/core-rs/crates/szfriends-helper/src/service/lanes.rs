@@ -469,9 +469,10 @@ impl State {
         }
         let head = self.head_of(id);
         let Some(session) = self.sessions.map.get(&head) else { return (false, false) };
-        let sending = !session.block_senders.is_empty();
+        let mut moving = session.block_senders.iter().filter(|(t, _)| self.still_moving(t)).peekable();
+        let sending = moving.peek().is_some();
         let receiving = !session.block_receivers.is_empty();
-        let owed = session.block_senders.values().any(|s| !s.serve.all_acknowledged())
+        let owed = moving.any(|(_, s)| !s.serve.all_acknowledged())
             || session.block_receivers.iter().any(|t| !self.store.blocks_all_durable(t));
         (sending || receiving, owed)
     }

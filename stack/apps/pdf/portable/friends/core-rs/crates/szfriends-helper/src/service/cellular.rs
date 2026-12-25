@@ -373,7 +373,7 @@ impl State {
         ids.iter().filter_map(|id| self.sessions.map.get(id)).any(|s| {
             !s.senders.is_empty()
                 || !s.receivers.is_empty()
-                || !s.block_senders.is_empty()
+                || s.block_senders.keys().any(|t| self.still_moving(t))
                 || !s.block_receivers.is_empty()
         })
     }
