@@ -85,7 +85,7 @@ int drawSign(QPainter &p, const QString &sign, const QRect &area, QColor ink) {
 	return size.width();
 }
 
-Quote quoted(const QJsonObject &item) {
+Quote quoted(const QJsonObject &item, bool whole) {
 	auto result = Quote{ {}, {}, {}, str(item, str(item, "kind") == u"transfer" ? "caption" : "text") };
 	const auto quote = obj(item, "quote");
 	if (!quote.isEmpty()) {
@@ -94,7 +94,7 @@ Quote quoted(const QJsonObject &item) {
 		result.item = str(quote, "item_id");
 	}
 	const auto end = result.body.indexOf(u"\n\n");
-	if (result.body.startsWith(u"> ") && end > 0 && end < 512) {
+	if (result.body.startsWith(u"> ") && end > 0 && (whole || end < 512)) {
 		if (quote.isEmpty()) result.text = result.body.left(end).replace(u"\n> "_q, u"\n"_q).mid(2);
 		result.body = result.body.mid(end + 2);
 	}
@@ -108,7 +108,13 @@ QString voiceWords(const QJsonObject &item) {
 QString translated(const QJsonObject &item) {
 	const auto state = obj(item, "translation");
 	if (str(state, "state") != u"ready") return {};
-	return quoted({ { u"text"_q, str(state, "text") } }).body;
+	return quoted({ { u"text"_q, str(state, "text") } }, true).body;
+}
+
+QString translatedQuote(const QJsonObject &item) {
+	const auto state = obj(item, "translation");
+	if (str(state, "state") != u"ready" || flag(state, "uncertain")) return {};
+	return quoted({ { u"text"_q, str(state, "text") } }, true).text;
 }
 
 QString filePath(const QJsonObject &item) {
@@ -613,7 +619,7 @@ void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &
 			// Something of the original is missing in it, so both are there to compare.
 			text = QObject::tr("Translated automatically from %1").arg(from);
 			column->addWidget(new MessageText(beside));
-		} else {
+		} else if (!options.everywhere) {
 			text = options.original ? QObject::tr("Show translation")
 				: QObject::tr("Translated automatically from %1 · Show original").arg(from);
 			command = u"switch_translation"_q;
@@ -625,7 +631,9 @@ void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &
 		if (reason == u"credit") {
 			text = QObject::tr("Your OpenRouter credit is used up");
 		} else if (reason == u"day") {
-			text = QObject::tr("No more translations today");
+			text = QObject::tr("That’s all for today. Free translation works again tomorrow.");
+		} else if (reason == u"long") {
+			text = QObject::tr("This message is too long to translate.");
 		} else if (reason == u"month") {
 			text = QObject::tr("No more translations this month");
 		} else {
@@ -711,7 +719,11 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto limit = options.limit;
 	const auto file = kind == u"transfer";
 	const auto mine = str(item, "direction") == u"out";
-	const auto quote = quoted(item);
+	auto quote = quoted(item);
+	auto answered = quote.text.isEmpty() ? QString() : options.answered;
+	if (answered.isEmpty() && !quote.text.isEmpty()) answered = translatedQuote(item);
+	if (answered.isEmpty() && !quote.text.isEmpty()) answered = str(item, "quote_translation");
+	if (!options.original && !answered.isEmpty()) quote.text = answered;
 	const auto path = filePath(item);
 	const auto image = file && isPicture(item) ? picture(item, limit) : nullptr;
 	const auto sticker = image && flag(item, "sticker");
@@ -868,6 +880,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		}
 		if (text) add(QObject::tr("Copy"), u"copy"_q);
 		if (!said.isEmpty()) add(QObject::tr("Copy text"), u"copy_voice_text"_q);
+		if (meaning.isEmpty() ? !answered.isEmpty() : options.everywhere && !doubtful) {
+			add(options.original ? QObject::tr("Show translation") : QObject::tr("Show original"), u"switch_translation"_q);
+		}
 		if (!meaning.isEmpty()) add(QObject::tr("Copy translation"), u"copy_translation"_q);
 		else if (image && !path.isEmpty()) add(QObject::tr("Copy picture"), u"copy"_q);
 		if (const auto state = str(obj(item, "translation"), "state"); options.translate && text && state != u"ready" && state != u"waiting"

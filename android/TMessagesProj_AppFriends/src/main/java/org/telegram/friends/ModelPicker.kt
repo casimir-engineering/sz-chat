@@ -92,9 +92,9 @@ internal abstract class ModelList {
 internal object Models : ModelList() {
     override val note = "Prices are for a million tokens, about 750,000 words. Long requests can cost more."
 
-    // What a request of the Assistant asks for: a text reply in a given form, from a provider that keeps nothing.
+    // The Assistant works with tools and the translation asks for a given form, both from a provider that keeps nothing.
     private const val ADDRESS = "https://openrouter.ai/api/v1/models?output_modalities=text" +
-        "&supported_parameters=structured_outputs&endpoints=/api/v1/chat/completions&zdr=true"
+        "&supported_parameters=structured_outputs,tools&endpoints=/api/v1/chat/completions&zdr=true"
 
     override suspend fun load() {
         if (list == null) list = read(fetch(ADDRESS)).also { check(it.isNotEmpty()) }

@@ -104,17 +104,26 @@ void ChatWindow::State::renderChats() {
 	struct Line {
 		qint64 moment = 0;
 		QWidget *tile = nullptr;
-		int pin = 0;
+		int pin = 0; // Its place among the pinned ones, or their number.
+		int rank = 0;
 	};
 	QList<Line> lines, folderLines;
 	const auto pins = kept.pins.size();
+	const auto sorted = kept.unreadFirst && query.isEmpty();
+	const auto line = [&](QWidget *tile, qint64 moment, int pin, bool unread, const QString &ref) {
+		if (sorted && unread) amongUnread.insert(ref);
+		return !sorted ? Line{ moment, tile, pin < 0 ? int(pins) : pin }
+			: Line{ moment, tile, 0, pin >= 0 ? 0 : amongUnread.contains(ref) ? 1 : 2 };
+	};
 	QSet<QString> folderMembers;
 	if (app.isEmpty()) {
 		const auto open = currentFolder.isEmpty() ? folderState[u"folders"_q].toArray() : QJsonArray{ folder(currentFolder) };
 		for (const auto value : open) {
 			for (const auto member : value[u"chat_ids"].toArray()) folderMembers.insert(member.toString());
 		}
-		renderFolders(query, [&](QWidget *tile, qint64 moment) { folderLines.append({ moment, tile, int(pins) }); });
+		renderFolders(query, [&](QWidget *tile, qint64 moment, int pin, bool unread) {
+			folderLines.append(line(tile, moment, pin, unread, tile->objectName()));
+		});
 	}
 	auto count = 0;
 	auto archive = ChatRow{ .key = u"archived"_q, .title = tr("Archived chats") };
@@ -228,7 +237,7 @@ void ChatWindow::State::renderChats() {
 				chatMenu(ref, tile->mapToGlobal(position));
 			});
 		}
-		lines.append({ moment, tile, pin < 0 ? int(pins) : int(pin) });
+		lines.append(line(tile, moment, int(pin), view.unread || view.count > 0 || incoming(summary), ref));
 	};
 	for (const auto value : groupList[u"groups"].toArray()) add(value.toObject(), true);
 	for (const auto value : inbox[u"rows"].toArray()) add(value.toObject(), false);
@@ -236,7 +245,7 @@ void ChatWindow::State::renderChats() {
 	for (const auto value : plugin.rows) add(value.toObject(), false);
 	lines += folderLines;
 	std::stable_sort(lines.begin(), lines.end(), [](const Line &a, const Line &b) {
-		return a.pin != b.pin ? a.pin < b.pin : a.moment > b.moment;
+		return a.rank != b.rank ? a.rank < b.rank : a.pin != b.pin ? a.pin < b.pin : a.moment > b.moment;
 	});
 	if (currentFolder.isEmpty() && !archived.isEmpty()) {
 		archive.detail = archived.mid(0, 4).join(u", "_q);
@@ -245,6 +254,12 @@ void ChatWindow::State::renderChats() {
 		rows->addWidget(line);
 	}
 	for (const auto &line : lines) rows->addWidget(line.tile);
+	if (sorted && !app.isEmpty() && plugin.more && askedOlder < 10 && olderFrom != plugin.rows.size()) {
+		// Unread chats may be among the older ones.
+		olderFrom = int(plugin.rows.size());
+		++askedOlder;
+		askQuietly(u"load_earlier"_q, {{ u"subscription"_q, listToken }}, [](bool, QJsonObject) {});
+	}
 	if (!app.isEmpty() && plugin.more) {
 		rows->addWidget(control(u"moreChats"_q, tr("Earlier chats"), [this] {
 			send(u"load_earlier"_q, {{ u"subscription"_q, listToken }});

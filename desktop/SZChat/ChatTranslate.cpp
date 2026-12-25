@@ -403,8 +403,11 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 	rest->addWidget(about);
 
 	const auto service = new QWidget();
-	const auto access = new QFormLayout(service);
-	access->setContentsMargins(0, 0, 0, 0);
+	const auto parts = new QVBoxLayout(service);
+	parts->setContentsMargins(0, 0, 0, 0);
+	parts->setSpacing(st::gap);
+	const auto access = new QFormLayout();
+	parts->addLayout(access);
 	access->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 	const auto model = new QLineEdit(str(now, "model"));
 	model->setObjectName(u"translateModel"_q);
@@ -428,7 +431,7 @@ void ChatWindow::State::editTranslation(const QJsonObject &now) {
 	access->addRow(tr("OpenRouter key"), keys);
 	const auto place = label({}, u"meta"_q, true);
 	place->setObjectName(u"translateKeyNote"_q);
-	access->addRow(QString(), place);
+	parts->addWidget(place); // In the form it would get the height of a much narrower text.
 	const auto showKey = [=, this] {
 		const auto there = !translationKey().isEmpty();
 		forget->setVisible(there);

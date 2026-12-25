@@ -12,7 +12,7 @@ internal data class Access(
     val titles: Boolean = false, val excerpts: Boolean = false, val shareFolders: Boolean = false,
 ) {
     val coversChats get() = all || chats.isNotEmpty() || folders.isNotEmpty()
-    val granted get() = coversChats || shareFolders
+    val granted get() = coversChats && (titles || excerpts)
     fun scope(base: Folders, available: Set<String>): Set<String> {
         if (all) return available
         val picked = chats.toMutableSet()
@@ -23,12 +23,10 @@ internal data class Access(
         .put("folder_ids", JSONArray(folders)).put("titles", titles)
         .put("excerpts", excerpts).put("share_folders", shareFolders)
     fun summary(): String = listOfNotNull(
-        "All chats".takeIf { all },
+        "all chats".takeIf { all },
         (if (chats.size == 1) "1 chat" else "${chats.size} chats").takeIf { !all && chats.isNotEmpty() },
-        (if (folders.size == 1) "1 folder" else "${folders.size} folders").takeIf { !all && folders.isNotEmpty() },
-        "titles".takeIf { titles && coversChats }, "previews".takeIf { excerpts && coversChats },
-        "references only".takeIf { coversChats && !titles && !excerpts }, "folder names".takeIf { shareFolders }
-    ).joinToString(" · ").ifEmpty { "No access" }
+        (if (folders.size == 1) "the chats in 1 folder" else "the chats in ${folders.size} folders").takeIf { !all && folders.isNotEmpty() },
+    ).joinToString(" and ").ifEmpty { "none of your chats" }
     companion object {
         fun read(data: JSONObject) = Access(data.getBoolean("all"), data.strings("chat_ids").toSet(),
             data.strings("folder_ids").toSet(), data.getBoolean("titles"), data.getBoolean("excerpts"),
@@ -44,7 +42,20 @@ internal data class Agent(val id: String, val name: String, val model: String, v
     }
 }
 
-// Linked apps and channels stay outside Assistant.
+/** What an agent can read, for the person. */
+internal fun reading(context: Context, account: String, agent: Agent): String = when {
+    !agent.grant.granted -> "Can’t read your chats"
+    Allowed(context, account, agent.id).reads -> "Can read: ${agent.grant.summary()}"
+    agent.grant.titles -> "Can see the names of: ${agent.grant.summary()}"
+    else -> "Can’t read your chats"
+}
+
+/** Every chat the Assistant can act on. Linked apps and channels stay outside it. */
+internal fun assistantChats(directory: Map<String, JSONObject>) = directory.filterValues {
+    val id = it.string("conversation_id")
+    !isLinkedRef(id) && if (it.string("kind") == "group") it.string("group_state") in setOf("active", "invited") else id != "you" && it.string("kind") != "you"
+}
+
 internal fun accessibleChats(directory: Map<String, JSONObject>) = directory.filterValues {
     if (isLinkedRef(it.string("conversation_id"))) false
     else if (it.string("kind") == "group") it.string("group_state") == "active" else callablePeer(it)
@@ -58,12 +69,14 @@ private object Conversations {
     private fun file(context: Context, account: String, agent: String) =
         SealedFile(context, "szchat.assistant.1", "AssistantChat", "szchat.assistant.1/$account/$agent")
 
-    suspend fun read(context: Context, account: String, agent: String): Pair<List<Turn>, String>? = scope.async {
+    class Saved(val turns: List<Turn>, val draft: String, val refs: JSONObject?)
+    suspend fun read(context: Context, account: String, agent: String): Saved? = scope.async {
         val data = file(context, account, agent).read()?.let { JSONObject(String(it, Charsets.UTF_8)) } ?: return@async null
-        data.entries("turns").map { Turn(it.getBoolean("user"), it.getString("text"), it.optString("told", it.getString("text"))) } to data.string("draft")
+        Saved(data.entries("turns").map { Turn(it.getBoolean("user"), it.getString("text"), it.optString("told", it.getString("text"))) },
+            data.string("draft"), data.optJSONObject("refs"))
     }.await()
 
-    fun write(context: Context, account: String, agent: String, turns: List<Turn>, draft: String) = scope.launch {
+    fun write(context: Context, account: String, agent: String, turns: List<Turn>, draft: String, refs: JSONObject? = null) = scope.launch {
         runCatching {
             val file = file(context, account, agent)
             if (turns.isEmpty() && draft.isEmpty()) return@launch file.delete()
@@ -71,7 +84,7 @@ private object Conversations {
             val rows = turns.takeLastWhile { left -= it.size + it.text.length; left >= 0 }.map { turn ->
                 JSONObject().put("user", turn.user).put("text", turn.text).apply { if (turn.told != turn.text) put("told", turn.told) }
             }
-            file.write(JSONObject().put("turns", JSONArray(rows)).put("draft", draft).toString().toByteArray())
+            file.write(JSONObject().put("turns", JSONArray(rows)).put("draft", draft).putOpt("refs", refs).toString().toByteArray())
         }
     }
 }
@@ -96,9 +109,19 @@ internal class AssistantSession(val account: String, private val context: Contex
         private set
     var once by mutableStateOf(Access())
     var initial by mutableStateOf(emptySet<String>())
+    /** Opened to write something: the keyboard comes up by itself, once. */
+    var typing = false
     val turns = mutableStateListOf<Turn>()
     val draft = mutableStateOf(Draft())
-    var proposal by mutableStateOf<Proposal?>(null)
+    /** What was done in this conversation, and what the person is asked now. */
+    val lines = mutableStateListOf<DoneLine>()
+    var pause by mutableStateOf<Pause<*>?>(null)
+    var refs = Refs()
+        private set
+    /** The names behind friend requests that were listed. */
+    val requests = mutableMapOf<String, String>()
+    /** What the app has open. The screens keep it up to date. */
+    var app: AgentApp? = null
     var notice by mutableStateOf<String?>(null)
     var generation: Job? = null
     fun clearContext() {
@@ -111,7 +134,10 @@ internal class AssistantSession(val account: String, private val context: Contex
         thinking = false
         turns.clear()
         draft.value = Draft()
-        proposal = null
+        lines.clear()
+        pause = null
+        refs = Refs()
+        requests.clear()
         notice = null
         clearContext()
     }
@@ -129,13 +155,11 @@ internal class AssistantSession(val account: String, private val context: Contex
     /** Saves the conversation as it is now. Not before the saved one is here, which this would replace. */
     fun keep() {
         val agent = active?.id ?: return
-        if (ready && context != null) Conversations.write(context, account, agent, turns.toList(), draft.value.body)
+        if (ready && context != null) Conversations.write(context, account, agent, turns.toList(), draft.value.body, refs.save())
     }
     fun choose(agent: Agent) {
         val same = active?.id == agent.id
         if (active != null && !same) { keep(); leave() }
-        // A plan was made with the access of that moment.
-        if (same && active != agent) proposal = null
         active = agent
         failure = null
         if (!same) open(agent)
@@ -149,9 +173,10 @@ internal class AssistantSession(val account: String, private val context: Contex
                 val saved = runCatching { Conversations.read(context, account, agent.id) }
                 ensureActive()
                 if (saved.isFailure) continue
-                saved.getOrNull()?.let { (before, words) ->
-                    turns.addAll(0, before)
-                    if (draft.value.empty && words.isNotEmpty()) draft.value = Draft(words)
+                saved.getOrNull()?.let { before ->
+                    turns.addAll(0, before.turns)
+                    refs.load(before.refs)
+                    if (draft.value.empty && before.draft.isNotEmpty()) draft.value = Draft(before.draft)
                 }
                 if (notice == CLOSED) notice = null
                 ready = true

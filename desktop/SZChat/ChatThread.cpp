@@ -272,6 +272,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			}
 			options.picking = choosing;
 			options.original = translation.original.contains(handle);
+			options.everywhere = flag(obj(conversation, "translate"), "on");
+			options.answered = answered(quoted(item));
 			options.keyless = str(obj(conversation, "translate"), "engine") == u"openrouter" && translationKey().isEmpty();
 			options.slow = str(obj(conversation, "translate"), "engine") == u"relay";
 			options.translate = translation.single && !handle.isEmpty();

@@ -1,5 +1,7 @@
 package org.telegram.friends
 
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -11,13 +13,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
@@ -26,14 +31,30 @@ import java.util.UUID
 internal fun NewGroup(groups: GroupFeed?, home: () -> Unit, find: () -> Unit, created: (String) -> Unit) {
     val inbox = ordinaryChats()
     val friends = remember(inbox) { groupMembers(inbox) }
-    GroupPicker(friends, groups != null, groups?.supportsOwner == true, home, find) { title, ids, token, direct ->
-        created(requireNotNull(groups).create(title, ids, token, direct))
+    val context = LocalContext.current
+    var picture by remember { mutableStateOf<JSONObject?>(null) }
+    val changeable = "groups.change" in FriendsHost.helperCapabilities()
+    GroupPicker(friends, groups != null, groups?.supportsOwner == true, home, find, if (!changeable) null else { title, enabled ->
+        PictureChoice(title, picture, picture != null, enabled, { picture = it }) { GroupAvatar(it) }
+    }) { title, ids, token, direct ->
+        val group = requireNotNull(groups).create(title, ids, token, direct)
+        // The group exists and its invitations are out, with or without the picture.
+        val chosen = picture
+        if (chosen != null) try { FriendsHost.call("change_group", JSONObject().put("group_id", group).put("picture", chosen)) }
+        catch (_: TimeoutCancellationException) { pictureMissing(context) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { pictureMissing(context) }
+        created(group)
     }
 }
+
+private fun pictureMissing(context: Context) =
+    Toast.makeText(context, "The group is ready, but its picture wasn’t saved. Choose it again under Group info.", Toast.LENGTH_LONG).show()
 
 @Composable
 internal fun GroupPicker(
     friends: List<JSONObject>, connected: Boolean, allowsOwner: Boolean, home: () -> Unit, find: () -> Unit,
+    picture: (@Composable (String, Boolean) -> Unit)? = null,
     create: suspend (String, List<String>, String, Boolean) -> Unit,
 ) {
     val contacts = remember(friends) { friends.associateBy { it.string("conversation_id") } }
@@ -82,10 +103,12 @@ internal fun GroupPicker(
         }
         LazyColumn(Modifier.weight(1f), state = scroll) {
             item {
-                OutlinedTextField(title, { title = it.take(250) },
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    label = { Text("Group name") }, singleLine = true, enabled = !busy,
-                    isError = title.isNotBlank() && !validGroupTitle(title))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (picture != null) Box(Modifier.padding(end = 12.dp)) { picture(title, !busy) }
+                    OutlinedTextField(title, { title = it.take(250) }, Modifier.weight(1f),
+                        label = { Text("Group name") }, singleLine = true, enabled = !busy,
+                        isError = title.isNotBlank() && !validGroupTitle(title))
+                }
                 if (allowsOwner) Row(
                     Modifier.fillMaxWidth().toggleable(direct, !busy, Role.Switch) { directChosen = it }
                         .padding(horizontal = 18.dp, vertical = 4.dp),

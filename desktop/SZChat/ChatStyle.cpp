@@ -611,22 +611,36 @@ PictureButton::PictureButton(Avatar *picture, const QString &label) {
 			p.drawEllipse(QRectF(rect()).adjusted(1, 1, -1, -1));
 		}
 		if (!_change) return;
-		const auto side = std::clamp(width() * 27 / 100, int(st::margin), int(st::button));
-		const auto sign = QRect(width() - side, height() - side, side, side);
+		const auto place = sign();
+		const auto side = place.width();
 		p.setPen(QPen(_c.surface, 2));
 		p.setBrush(_c.accent);
-		p.drawEllipse(QRectF(sign).adjusted(1, 1, -1, -1));
+		p.drawEllipse(QRectF(place).adjusted(1, 1, -1, -1));
 		TelegramUi::icon(u"picture-camera"_q, TelegramUi::contrastText(_c.accent)).paint(&p,
-			sign.adjusted(side / 4, side / 4, -side / 4, -side / 4));
+			place.adjusted(side / 4, side / 4, -side / 4, -side / 4));
 	};
 	_over = over;
 }
 
-void PictureButton::setChange(bool can, const Colors &c) {
+QRect PictureButton::sign() const {
+	const auto side = std::clamp(width() * 27 / 100, int(st::margin), int(st::button));
+	return { width() - side, height() - side, side, side };
+}
+
+bool PictureButton::onSign() const {
+	return _change && sign().contains(_at);
+}
+
+void PictureButton::mousePressEvent(QMouseEvent *event) {
+	_at = event->position().toPoint();
+	QAbstractButton::mousePressEvent(event);
+}
+
+void PictureButton::setChange(bool can, const Colors &c, bool opens) {
 	_change = can;
 	_c = c;
-	setEnabled(can);
-	if (can) setCursor(Qt::PointingHandCursor);
+	setEnabled(can || opens);
+	if (can || opens) setCursor(Qt::PointingHandCursor);
 	else unsetCursor();
 	setToolTip(can ? accessibleName().toHtmlEscaped() : QString());
 	_over->update();

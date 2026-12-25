@@ -311,6 +311,9 @@ void ChatWindow::State::linkApp(QJsonObject app) {
 void ChatWindow::State::chooseFolder(const QString &folder) {
 	if (folder==currentFolder) return refreshList();
 	currentFolder=folder;
+	amongUnread.clear();
+	askedOlder=0;
+	olderFrom=-1;
 	refreshList();
 	list->verticalScrollBar()->setValue(0);
 }

@@ -1,4 +1,5 @@
 #include "ChatPictures.h"
+#include "ChatPreview.h"
 #include "ChatRows.h"
 #include "ChatWindowState.h"
 
@@ -159,7 +160,7 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 	const auto apply = [=, this](const QString &field, const QJsonValue &value, std::function<void(bool)> done) {
 		askQuietly(u"change_group"_q, {{ u"group_id"_q, key }, { field, value }}, [=](bool ok, QJsonObject) { done(ok); });
 	};
-	connect(change, &QAbstractButton::clicked, this, [=, this] {
+	const auto anew = [=, this] {
 		if (dialog) return;
 		const auto now = obj(info.data, "avatar");
 		changePicture(w, {
@@ -168,6 +169,25 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 			.face = [=](int size) { return new Avatar(now, name(), size); },
 			.set = [=](const QJsonObject &value, std::function<void(bool)> done) { apply(u"picture"_q, value, std::move(done)); },
 		});
+	};
+	const auto photo = [this] {
+		const auto now = obj(info.data, "avatar");
+		return str(now, "kind") == u"image" ? str(now, "path") : QString();
+	};
+	const auto changes = [=, this] {
+		return changesGroups && !linked && info.data[u"features"].toArray().contains(u"picture"_q);
+	};
+	connect(change, &QAbstractButton::clicked, this, [=, this] {
+		if (photo().isEmpty() || change->onSign()) {
+			if (changes()) anew();
+			return;
+		}
+		auto choices = QList<ChatPreview::Choice>();
+		if (changes()) choices.append({ u"changePhoto"_q, tr("Change picture…"), [=, this](QDialog *over, const QString &) {
+			over->close();
+			QTimer::singleShot(0, this, anew);
+		} });
+		if (!ChatPreview::show(w, photo(), name(), {}, choices)) notify(tr("Couldn’t open this picture."));
 	});
 	const auto editing = new QWidget();
 	const auto fields = new QHBoxLayout(editing);
@@ -210,7 +230,8 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 		heading->setText(title);
 		if (!linked) summary->setText(groupHeadline(data));
 		const auto offered = changesGroups && !linked ? data[u"features"].toArray() : QJsonArray();
-		change->setChange(offered.contains(u"picture"_q), palette);
+		change->setAccessibleName(photo().isEmpty() ? tr("Change picture") : tr("Show picture"));
+		change->setChange(offered.contains(u"picture"_q), palette, !photo().isEmpty());
 		rename->setVisible(offered.contains(u"rename"_q));
 		if (rename->isHidden()) editing->hide();
 		if (fill && data.contains(u"members"_q)) fill(data);

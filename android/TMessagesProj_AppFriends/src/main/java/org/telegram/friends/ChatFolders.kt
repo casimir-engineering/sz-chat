@@ -218,41 +218,63 @@ private fun PluginAppsPanel(store: PluginStore, pictures: Boolean) {
 private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<String, JSONObject>,
                        plugins: PluginStore, pictures: Boolean, back: () -> Unit, saved: (ChatFolder?) -> Unit) {
     val scope = rememberCoroutineScope()
-    val old = edit.folder
+    var kept by remember { mutableStateOf(edit.folder) }
+    val old = kept
     var name by remember { mutableStateOf(old?.name.orEmpty()) }
     var chats by remember { mutableStateOf(edit.selected) }
+    var picture by remember { mutableStateOf<JSONObject?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var pictureFailed by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    val ready = !store.busy && !saving
     val valid = validGroupTitle(name)
     val changed = name.trim() != old?.name || chats != old.chats
     // A change elsewhere doesn't matter here while this folder is as it was.
     val base = store.state?.takeIf { now -> old == null || now.named(old.id)?.let { it.name == old.name && it.chats == old.chats } == true } ?: edit.base
-    val stale = base.revision != store.state?.revision
-    Column(Modifier.fillMaxSize()) {
-        Header(if (old == null) "New folder" else "Edit folder", "${chats.count(plugins::shows)} selected", back) {
-            if (old != null) TelegramButton(R.drawable.msg_delete, "Delete folder", enabled = !store.busy && !stale) { deleting = true }
-            TelegramButton(R.drawable.input_done, "Save folder", enabled = changed && valid && !store.busy && !stale) {
-                scope.launch {
-                    if (store.apply(base, editFolder(old, name, chats))) {
-                        saved(store.state?.items?.find { if (old == null) base.named(it.id) == null else it.id == old.id })
-                    }
+    val stale = !saving && base.revision != store.state?.revision
+    fun save() {
+        saving = true
+        pictureFailed = false
+        scope.launch {
+            var done = false
+            try {
+                if (changed) {
+                    if (!store.apply(base, editFolder(old, name, chats))) return@launch
+                    kept = store.state?.items?.find { if (old == null) base.named(it.id) == null else it.id == old.id }
                 }
-            }
+                // Only a folder that exists can get a picture. If that fails, the page stays with it, for another try.
+                val folder = kept
+                val chosen = picture
+                if (folder != null && chosen != null) store.setPicture(folder.id, chosen)
+                done = true
+                saved(folder)
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) { pictureFailed = true }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { pictureFailed = true }
+            finally { if (!done) saving = false }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Header(if (edit.folder == null) "New folder" else "Edit folder", "${chats.count(plugins::shows)} selected", back) {
+            if (edit.folder != null) TelegramButton(R.drawable.msg_delete, "Delete folder", enabled = ready && !stale) { deleting = true }
+            TelegramButton(R.drawable.input_done, "Save folder", enabled = (changed || picture != null) && valid && ready && !stale, onClick = ::save)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (pictures && old != null) {
-                val picture = store.state?.named(old.id)?.picture.orEmpty()
-                var changing by remember { mutableStateOf(false) }
-                Box(Modifier.padding(end = 12.dp)) {
-                    PictureButton(!store.busy, { changing = true }) { FolderPicture(picture, 64.dp) }
-                }
-                if (changing) PictureSheet(old.name, picture.isNotBlank(), { changing = false }, { store.setPicture(old.id, it) }) { FolderPicture(picture, it) }
+            if (pictures) Box(Modifier.padding(end = 12.dp)) {
+                val now = old?.let { store.state?.named(it.id) }?.picture.orEmpty()
+                val removed = picture?.string("kind") == "none"
+                PictureChoice(name, picture, if (picture == null) now.isNotBlank() else !removed, ready, {
+                    picture = it ?: JSONObject().put("kind", "none").takeIf { now.isNotBlank() }
+                    pictureFailed = false
+                }) { FolderPicture(if (removed) "" else now, it) }
             }
             OutlinedTextField(name, { name = it.take(160) }, Modifier.weight(1f),
-                label = { Text("Folder name") }, singleLine = true, enabled = !store.busy, isError = name.isNotEmpty() && !valid)
+                label = { Text("Folder name") }, singleLine = true, enabled = ready, isError = name.isNotEmpty() && !valid)
         }
         val error = when {
             stale -> "Folders changed. Reopen the folder to edit it."
             name.isNotEmpty() && !valid -> "Use 1–80 letters or symbols."
+            pictureFailed -> "Couldn’t save the picture. Try again."
             else -> store.failure
         }
         error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
@@ -260,13 +282,13 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
             fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Clearing the selection must not drop conversations that aren't listed now.
         val unseen = edit.selected.filterNotTo(linkedSetOf(), plugins::shows)
-        ChatPicker(directory, chats, Modifier.weight(1f), !store.busy) { chats = it + unseen }
+        ChatPicker(directory, chats, Modifier.weight(1f), ready) { chats = it + unseen }
     }
     if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = { Text("Its chats stay. They show in the main list again, unless they’re in another folder.") },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         confirmButton = { TextButton(enabled = !store.busy, onClick = {
             deleting = false
-            scope.launch { if (store.apply(edit.base, listOf(folderAction("delete", old.id)))) saved(null) }
+            scope.launch { if (store.apply(base, listOf(folderAction("delete", old.id)))) saved(null) }
         }) { Text("Delete folder", color = MaterialTheme.colorScheme.error) } })
 }
 

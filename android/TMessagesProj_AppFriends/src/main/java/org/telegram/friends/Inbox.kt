@@ -369,7 +369,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                         val pinned = remember(listed, index.pins) { index.pins.filter(keys.toSet()::contains) }
                         LazyColumn(Modifier.fillMaxSize().dragPins(drag, pinned, search == null && localIds.isEmpty() && library.loaded, { picked = emptySet() },
                             { id, other -> library.update(library.state.movePin(id, other), typing = true) }, library::flush),
-                            list, PaddingValues(bottom = 90.dp)) {
+                            list, PaddingValues(bottom = if (base != null && !archive) UnderAssistant else UnderPencil)) {
                         items(listed, key = ::listKey) { row ->
                             if (row.string("kind") == "folder") {
                                 DialogRow(row, Modifier.animateItem(), face = if (localIds.isEmpty()) ({ info("folder:" + row.string("folder_id")) }) else null) {
@@ -447,26 +447,27 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
             }
         }
         swiped?.let { id ->
-            Snackbar(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else 90.dp),
+            Snackbar(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant else UnderPencil),
                 action = { TextButton({ swiped = null; library.update(library.state.archive(id)) }) {
                     Text("Undo", color = MaterialTheme.colorScheme.inversePrimary)
                 } }) { Text(if (id in index.archived) "Chat archived" else "Chat taken out of the archive") }
         }
-        if (!archive && search == null && localIds.isEmpty()) Box(Modifier.align(Alignment.BottomEnd).keepClear().padding(18.dp)) {
-            FloatingActionButton({ newChat = true }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary) {
-                Icon(painterResource(R.drawable.msg_edit), "New message")
-            }
-            DropdownMenu(expanded = newChat, onDismissRequest = { newChat = false },
-                properties = PopupProperties(focusable = true),
-                modifier = Modifier.widthIn(min = 205.dp), shape = MaterialTheme.shapes.large,
-                containerColor = MaterialTheme.colorScheme.surface) {
-                MenuAction(R.drawable.msg_contacts, "Contacts") { newChat = false; contacts() }
-                if (base != null) {
-                    MenuAction(R.drawable.msg_bot, "Assistant") { newChat = false; assistant(emptySet()) }
-                    MenuAction(R.drawable.msg_addfolder, "New folder") { newChat = false; folders(emptySet()) }
+        if (!archive && search == null && localIds.isEmpty()) Column(Modifier.align(Alignment.BottomEnd).keepClear(),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            if (base != null) AssistantButton { assistant(emptySet()) }
+            Box(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 18.dp)) {
+                FloatingActionButton({ newChat = true }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary) {
+                    Icon(painterResource(R.drawable.msg_edit), "New message")
                 }
-                if (groups != null) MenuAction(R.drawable.msg_groups_create, "New group") { newChat = false; newGroup() }
-                MenuAction(R.drawable.msg_addcontact, "Add friends") { newChat = false; addFriends() }
+                DropdownMenu(expanded = newChat, onDismissRequest = { newChat = false },
+                    properties = PopupProperties(focusable = true),
+                    modifier = Modifier.widthIn(min = 205.dp), shape = MaterialTheme.shapes.large,
+                    containerColor = MaterialTheme.colorScheme.surface) {
+                    MenuAction(R.drawable.msg_contacts, "Contacts") { newChat = false; contacts() }
+                    if (base != null) MenuAction(R.drawable.msg_addfolder, "New folder") { newChat = false; folders(emptySet()) }
+                    if (groups != null) MenuAction(R.drawable.msg_groups_create, "New group") { newChat = false; newGroup() }
+                    MenuAction(R.drawable.msg_addcontact, "Add friends") { newChat = false; addFriends() }
+                }
             }
         }
     }

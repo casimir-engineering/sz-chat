@@ -1,3 +1,4 @@
+#include "ChatPreview.h"
 #include "ChatPictures.h"
 #include "ChatRows.h"
 #include "ChatWindowState.h"
@@ -56,6 +57,9 @@ void ChatWindow::State::showProfile() {
 	const auto info = new QVBoxLayout(card);
 	info->setSpacing(st::gap);
 	profileAvatar = new Avatar({}, tr("Me"), st::largeAvatar);
+	tappable(profileAvatar, [this] { return !ownPhoto.isEmpty(); }, [this] {
+		if (!ChatPreview::show(w, ownPhoto, name->text())) notify(tr("Couldn’t open this picture."));
+	});
 	info->addWidget(profileAvatar, 0, Qt::AlignCenter);
 	identity = label({}, u"title"_q, true);
 	identity->setAlignment(Qt::AlignCenter);

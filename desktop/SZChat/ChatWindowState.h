@@ -38,6 +38,7 @@ public:
 	void suspendCallVideo();
 	void endCall();
 	void focusAlerts();
+	void showListAnew();
 	void watchChannels();
 	void handleAlert(QString token, QString action, QString text);
 
@@ -194,7 +195,7 @@ private:
 	void linkApp(QJsonObject app);
 	void chooseFolder(const QString &folder = {}); // A folder’s id, app:<id> or nothing for the main list.
 	void updateTabs();
-	void renderFolders(const QString &query, const std::function<void(QWidget*, qint64)> &place);
+	void renderFolders(const QString &query, const std::function<void(QWidget*, qint64, int, bool)> &place);
 	QJsonObject folder(const QString &id) const;
 	static constexpr auto kArchive = QLatin1StringView("archived:"); // Stands for a folder’s ID, which never has a colon.
 	bool inArchive() const;
@@ -207,7 +208,13 @@ private:
 		QStringList pins;
 		QSet<QString> muted;
 		QSet<QString> archived;
+		bool unreadFirst = false;
 	} kept;
+	// What stands among the unread chats. One that was just read stays there until the list is shown anew.
+	QSet<QString> amongUnread;
+	int askedOlder = 0, olderFrom = -1; // Fetching an app’s older chats, as unread ones may be among them.
+	void sortUnreadFirst(bool on);
+	QPushButton *sortButton = nullptr;
 	QString keptKey(const char *name) const;
 	void loadKept();
 	void saveKept();
@@ -227,6 +234,7 @@ private:
 	bool takeFiles(const QMimeData *data, bool commit);
 	bool addFiles(const QStringList &files);
 	void refreshExtras();
+	[[nodiscard]] QString answered(const ChatUi::Quote &quote) const;
 	void startReply(const QJsonObject &item);
 	void startEdit(const QJsonObject &item);
 	void stopExtras();
@@ -287,6 +295,15 @@ private:
 	ChatUi::Elided *extraText = nullptr;
 	QHBoxLayout *attachmentPictures = nullptr;
 	void folderMenu(QMenu *menu, const QString &chat);
+	[[nodiscard]] QString folderNamed(const QString &name) const;
+	void applyFolders(const QJsonArray &actions, std::function<void()> then = nullptr);
+	void takeFolders(QJsonObject state);
+	void addToFolder(const QString &chat);
+	void folderOptions(const QString &folder, QPoint position);
+	void renameFolder(const QString &folder);
+	void changeFolderPicture(const QString &folder, QWidget *over = nullptr, std::function<void()> then = nullptr);
+	void deleteFolder(const QString &folder);
+	void finishFolder();
 	void changeFolder(const QString &folder, const QString &chat, bool add);
 	QPushButton *feedbackButton();
 	void showFeedbackButtons();
@@ -541,6 +558,8 @@ private:
 	void onReply(QString key, bool ok, QJsonObject result, QJsonObject error);
 	void send(QString command, QJsonObject fields, Handler done = {});
 	void notify(QString message);
+	// With a button beside it. `over` runs once it can no longer be clicked.
+	void offer(const QString &message, const QString &action, std::function<void()> run, std::function<void()> over = nullptr);
 	void clearAccount(bool keepDrafts = false);
 	void dropDrafts();
 	void loadDrafts();
@@ -671,9 +690,12 @@ private:
 	QLineEdit *name = nullptr;
 	QLineEdit *friendsId = nullptr;
 	ChatUi::Avatar *profileAvatar = nullptr;
+	QString ownPhoto;
 	QLabel *identity = nullptr;
 	QLabel *idNote = nullptr;
 	QLabel *notice = nullptr;
+	QPushButton *noticeAction = nullptr;
+	std::function<void()> noticeRun, noticeOver;
 	QTimer dismiss, sunset, reconnect;
 	QElapsedTimer connectedFor;
 	QString offlineReason;
@@ -692,6 +714,7 @@ private:
 	QByteArray savedDrafts; // As they are on disk.
 	QJsonObject inbox, nearby, groupList, profileData, conversation;
 	QJsonObject folderState;
+	QString leavingFolder; // Deleted, and can still come back.
 	QJsonArray assistantAgents;
 	QJsonObject assistantAgentData;
 	QJsonObject assistantOnce;

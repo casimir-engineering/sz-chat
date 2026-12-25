@@ -22,6 +22,8 @@ void ChatWindow::State::loadKept() {
 	if (account.isEmpty()) return;
 	const auto settings = QSettings();
 	kept.pins = settings.value(keptKey("pins")).toStringList();
+	kept.unreadFirst = settings.value(keptKey("unreadFirst")).toBool();
+	sortUnreadFirst(kept.unreadFirst);
 	const auto quiet = settings.value(keptKey("muted")).toStringList();
 	kept.muted = QSet<QString>(quiet.cbegin(), quiet.cend());
 	const auto away = settings.value(keptKey("archived")).toStringList();
@@ -52,8 +54,26 @@ void ChatWindow::State::saveKept() {
 	if (account.isEmpty()) return;
 	auto settings = QSettings();
 	settings.setValue(keptKey("pins"), kept.pins);
+	settings.setValue(keptKey("unreadFirst"), kept.unreadFirst);
 	settings.setValue(keptKey("muted"), QStringList(kept.muted.cbegin(), kept.muted.cend()));
 	settings.setValue(keptKey("archived"), QStringList(kept.archived.cbegin(), kept.archived.cend()));
+}
+
+void ChatWindow::State::sortUnreadFirst(bool on) {
+	kept.unreadFirst = on;
+	sortButton->setAccessibleName(on ? tr("Unread chats are first") : tr("Newest chats are first"));
+	sortButton->setToolTip(on ? tr("Show newest chats first") : tr("Show unread chats first"));
+	setIcon(sortButton, on ? u"unreadFirst"_q : u"unread"_q, palette);
+	amongUnread.clear();
+	askedOlder = 0;
+	olderFrom = -1;
+}
+
+void ChatWindow::State::showListAnew() {
+	askedOlder = 0;
+	if (!kept.unreadFirst || amongUnread.isEmpty()) return;
+	amongUnread.clear();
+	refreshList();
 }
 
 QJsonObject ChatWindow::State::row(const QString &ref) const {

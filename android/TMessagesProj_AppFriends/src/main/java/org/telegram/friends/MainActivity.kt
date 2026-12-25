@@ -290,36 +290,49 @@ private fun MessengerScreens() {
     fun launchAssistant(from: Page, selection: Set<String>) {
         assistant.clearContext()
         assistant.initial = selection
+        assistant.typing = selection.isEmpty() && from == Page.Chats
         page = Page.Assistant(from)
     }
-    fun navigate(control: Control) {
-        val destination = when (control.tool) {
-            Tool.SETTINGS -> Page.Settings
-            Tool.PROFILE -> Page.Profile
-            Tool.NOTIFICATIONS, Tool.CALLS -> Page.Notifications
-            Tool.STORAGE -> Page.Storage
-            Tool.DEVICES -> Page.Devices(Page.Settings)
-            Tool.UPDATES -> Page.Updates
-            Tool.APPEARANCE -> Page.Appearance
-            Tool.CITIES -> Page.Cities
-            Tool.RELAY -> Page.Mesh
-            Tool.ADD_FRIENDS, Tool.NEARBY -> Page.AddFriends
-            Tool.NEW_GROUP -> Page.NewGroup(account)
-            Tool.FOLDERS -> Page.Folders(account, Page.Chats)
-            Tool.CHAT, Tool.CALL -> {
-                val ref = control.chats.single()
-                if (ref !in directory || isLinkedRef(ref)) return
-                if (ref.startsWith("group:")) Page.Group(account, ref.removePrefix("group:")) else Page.Chat(ref)
-            }
-            Tool.CHATS, Tool.ARCHIVED, Tool.SEARCH -> {
-                folders.archive = control.tool == Tool.ARCHIVED
-                folders.tab = null
-                folders.search = control.value.takeIf { control.tool == Tool.SEARCH }
+    /** Where the Assistant leads once it is done, unless the person has gone elsewhere meanwhile. */
+    fun show(target: AgentPage) {
+        if (page !is Page.Assistant) return
+        val chat = target.chat?.takeIf { it in directory && !isLinkedRef(it) }
+        val group = chat?.takeIf { it.startsWith("group:") }?.removePrefix("group:")
+        page = when (target.name) {
+            "chats", "archived", "search", "folder" -> {
+                folders.archive = target.name == "archived"
+                folders.tab = target.folder
+                folders.search = target.words?.takeIf { target.name == "search" }
                 Page.Chats
             }
+            "chat" -> if (group != null) Page.Group(account, group) else Page.Chat(chat ?: return)
+            "chat info" -> if (group != null) Page.GroupInfo(account, group, page) else Page.Details(Page.Chat(chat ?: return), account, null, page)
+            "folders" -> Page.Folders(account, page)
+            "settings" -> Page.Settings
+            "appearance" -> Page.Appearance
+            "city" -> Page.Cities
+            "profile" -> Page.Profile
+            "devices" -> Page.Devices(page)
+            "notifications" -> Page.Notifications
+            "privacy" -> Page.Privacy
+            "storage" -> Page.Storage
+            "mesh relay" -> Page.Mesh
+            "translation" -> Page.Translation(page)
+            "phone assistant" -> Page.PhoneAssistant
+            "updates" -> if (BuildConfig.UPDATE_ENABLED) Page.Updates else return
+            "add friends" -> Page.AddFriends
+            "new group" -> Page.NewGroup(account)
             else -> return
         }
-        page = destination
+    }
+    val style = LocalAppearance.current
+    val window = androidx.activity.compose.LocalActivity.current
+    val assistantDirectory = remember(directory) { assistantChats(directory) }
+    SideEffect {
+        assistant.app = AgentApp(context, style, folders, library, assistantDirectory, ::show) { words ->
+            if (Feedback.text.isBlank()) Feedback.text = words
+            window?.let { Feedback.open(it, "Assistant") }
+        }
     }
     LaunchedEffect(page, account) {
         val current = page
@@ -513,10 +526,7 @@ private fun MessengerScreens() {
                     }
                     is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, shared = folderChanges != null, only = current.only) }
                     is Page.Assistant -> key(assistantOwner) {
-                        AssistantChat(assistant, folders, library, remember(directory) { accessibleChats(directory) }, groupList != null, back) {
-                            dismissInput()
-                            navigate(it)
-                        }
+                        AssistantChat(assistant, folders, library, assistantDirectory, back)
                     }
                     Page.AddFriends -> key(account) { AddFriends(account, visibleList.takeIf { ready }, leave, scannedId, { scannedId = null }) { page = Page.Chat(it) } }
                     Page.Contacts -> holder.SaveableStateProvider("contacts:$account") {
