@@ -18,7 +18,7 @@ internal val UnderAssistant = 150.dp
 internal fun AssistantButton(modifier: Modifier = Modifier, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     // Stands out a little from the list, by day and by night.
-    FloatingActionButton(open, modifier.size(44.dp), shape = CircleShape, containerColor = colors.onSurface.copy(alpha = .1f).compositeOver(colors.background),
+    FloatingActionButton(open, modifier.size(44.dp), shape = CircleShape, containerColor = colors.onSurface.copy(alpha = .1f).compositeOver(colors.surface),
         contentColor = colors.primary) {
         Icon(painterResource(R.drawable.msg_bot), "Assistant", Modifier.size(24.dp))
     }

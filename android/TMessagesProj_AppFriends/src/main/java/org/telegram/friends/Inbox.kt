@@ -118,14 +118,21 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     val places = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var picked by remember(store) { mutableStateOf(emptySet<String>()) }
     val selectedRows = remember(picked, rows) { rows.filter { it.string("conversation_id") in picked } }
-    val localIds = selectedRows.mapTo(linkedSetOf()) { it.string("conversation_id") }
+    // Folders are among the chats, and are selected in the same way.
+    val selectedFolders = if (over != null || app != null || search != null) emptyList() else base?.items.orEmpty().filter { folderKey(it.id) in picked }
+    val localIds = selectedRows.mapTo(linkedSetOf()) { it.string("conversation_id") } + selectedFolders.map { folderKey(it.id) }
     val refs = selectedRows.mapTo(linkedSetOf(), ::chatRef)
-    var showFolders by remember { mutableStateOf(false) }
+    // The chats that are being put into folders, and their name or number. They stay the same while the list behind changes.
+    var filing by remember { mutableStateOf<Pair<Set<String>, String>?>(null) }
     BackHandler(localIds.isNotEmpty()) { picked = emptySet() }
-    if (showFolders && refs.isNotEmpty()) FolderSheet(store, refs,
-        { showFolders = false }, { showFolders = false; picked = emptySet() }) {
-        showFolders = false
-        folders(refs)
+    // The chat that a swipe just put into the archive, or took out of it.
+    var swiped by remember { mutableStateOf<String?>(null) }
+    val into = filing
+    if (into != null) FolderChooser(store, into.first, into.second, plugins::shows, { filing = null }, { filing = null; folders(into.first) }) { change ->
+        filing = null
+        picked = emptySet()
+        swiped = null
+        store.changed = change
     }
     var muting by remember { mutableStateOf<String?>(null) }
     fun mute(change: suspend () -> Unit) {
@@ -142,8 +149,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
             mute { MuteTimes.mute(id, until) }
         }
     }
-    // The chat that a swipe just put into the archive, or took out of it.
-    var swiped by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(swiped) {
         if (swiped != null) {
             kotlinx.coroutines.delay(5000)
@@ -231,8 +236,12 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 val allPinned = localIds.all { it in index.pins }
                 val allArchived = localIds.all { it in index.archived }
                 fun batch(next: ChatIndex) { library.update(next); picked = emptySet() }
-                Header(localIds.size.toString(), back = { picked = emptySet() }) {
-                    if (base != null) TelegramButton(R.drawable.msg_addfolder, "Add to folder") { showFolders = true }
+                if (selectedFolders.isNotEmpty()) Header(localIds.size.toString(), back = { picked = emptySet() }) {
+                    FolderTools(store, library, selectedFolders, localIds) { picked = emptySet() }
+                } else Header(localIds.size.toString(), back = { picked = emptySet() }) {
+                    if (base != null) TelegramButton(R.drawable.msg_addfolder, "Add to folder") {
+                        filing = refs to (selectedRows.singleOrNull()?.string("title") ?: "${refs.size} chats")
+                    }
                     // Conversations of linked apps and channels never go to Assistant.
                     if (base != null && refs.none(::isLinkedRef)) TelegramButton(R.drawable.msg_bot, "Ask Assistant") { assistant(refs) }
                     if (localIds.size == 1) {
@@ -372,8 +381,11 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                             list, PaddingValues(bottom = if (base != null && !archive) UnderAssistant else UnderPencil)) {
                         items(listed, key = ::listKey) { row ->
                             if (row.string("kind") == "folder") {
-                                DialogRow(row, Modifier.animateItem(), face = if (localIds.isEmpty()) ({ info("folder:" + row.string("folder_id")) }) else null) {
-                                    if (localIds.isEmpty()) store.tab = row.string("folder_id")
+                                val key = listKey(row)
+                                DialogRow(row, if (drag.key == key) Modifier.held(drag) else Modifier.animateItem(), pinned = key in index.pins, checked = key in localIds,
+                                    face = if (localIds.isEmpty()) ({ info("folder:" + row.string("folder_id")) }) else null,
+                                    options = { picked = localIds.toggleChat(key) }) {
+                                    if (localIds.isEmpty()) store.tab = row.string("folder_id") else picked = localIds.toggleChat(key)
                                 }
                                 return@items
                             }
@@ -446,6 +458,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                 }
             }
         }
+        if (active && swiped == null) FolderChangeBar(store, Modifier.align(Alignment.BottomCenter)
+            .padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant else UnderPencil))
         swiped?.let { id ->
             Snackbar(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant else UnderPencil),
                 action = { TextButton({ swiped = null; library.update(library.state.archive(id)) }) {
@@ -535,8 +549,9 @@ private class ListPlace(private val list: LazyListState, private var before: Lis
     }
 }
 
-private fun listKey(row: JSONObject) =
-    if (row.string("kind") == "folder") "folder/${row.string("folder_id")}" else row.string("conversation_id")
+/** The name of a chat or folder in the list, in the selection and among the pins. */
+internal fun listKey(row: JSONObject) =
+    if (row.string("kind") == "folder") folderKey(row.string("folder_id")) else row.string("conversation_id")
 
 /** What a tap on the picture opens, for screen readers. */
 private fun faceLabel(row: JSONObject) = "${row.string("title")}, " + when {
@@ -565,7 +580,7 @@ private fun folderRow(folder: ChatFolder, chats: List<JSONObject>, index: ChatIn
 }
 
 @Composable
-private fun MenuAction(icon: Int, label: String, action: () -> Unit) {
+internal fun MenuAction(icon: Int, label: String, action: () -> Unit) {
     DropdownMenuItem(text = { Text(label) }, onClick = action,
         leadingIcon = { Icon(painterResource(icon), null, Modifier.size(24.dp)) })
 }

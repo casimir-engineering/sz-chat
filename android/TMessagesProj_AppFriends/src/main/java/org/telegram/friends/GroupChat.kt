@@ -180,6 +180,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                     ({ showPerson(PersonRef("group:$id", member, item.string("sender"), null)) })
                                 },
                                 onForward = { forward = listOf(it) },
+                                quoteInYours = remember(item, history) { translatedQuote(item, history) },
                                 extra = translateChoices(id, item, data?.optJSONObject("translate")),
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
@@ -216,7 +217,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             Button(onClick = { perform { feed.answer(true) } }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Join group") }
         }
         if (search.visible) SearchControls(search)
-        else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed) { error = it }
+        else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed, page = history) { error = it }
     }
     if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },
         confirmButton = { TextButton(onClick = { decline = false; perform { feed.answer(false) } }) { Text("Decline") } },

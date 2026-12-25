@@ -28,7 +28,7 @@ import org.telegram.ui.Components.EditTextSuggestionsFix
 
 @Composable
 internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONObject, onSent: () -> Unit, group: GroupSession? = null,
-                      features: Set<String>? = null, most: Int = 20, deliver: (suspend (Draft) -> Unit)? = null, report: (String?) -> Unit) {
+                      features: Set<String>? = null, most: Int = 20, page: List<JSONObject> = emptyList(), deliver: (suspend (Draft) -> Unit)? = null, report: (String?) -> Unit) {
     var draft by draftState
     var picking by remember(id) { mutableStateOf(false) }
     var sending by remember(id) { mutableStateOf(false) }
@@ -128,7 +128,11 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 5.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.input_reply), "Replying to", Modifier.size(26.dp), tint = colors.primary)
-            Box(Modifier.weight(1f).padding(horizontal = 10.dp)) { QuotedText(reply.quote, limit = 2) }
+            Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                // What is sent stays as it was written.
+                val inYours = remember(reply.quote, draft.quoted, page) { translatedQuote(reply.quote, draft.quoted.orEmpty(), page) }
+                QuotedText(inYours.ifEmpty { reply.quote }, limit = 2)
+            }
             TelegramButton(R.drawable.msg_cancel, "Dismiss reply", colors.onSurfaceVariant, enabled) {
                 draft = draft.replyingTo(null)
             }
