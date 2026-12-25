@@ -2,7 +2,7 @@
 include(FetchContent)
 
 # Windows has a number of its own: it isn't released with every version for the Mac.
-set(SZCHAT_BUILD 72)
+set(SZCHAT_BUILD 73)
 
 # Used only to try out an update with a key and a server of one's own: never in a release.
 set(SZCHAT_TEST_BUILD "" CACHE STRING "Build number of a trial build")
@@ -37,7 +37,18 @@ target_link_libraries(SZChatWidgets PUBLIC ZXing::ZXing
 target_link_options(SZChatWidgets PUBLIC /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 set_source_files_properties(ChatFeedback.cpp PROPERTIES COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD}")
 if(NOT SZCHAT_LOCAL_ONLY)
-    target_sources(SZChatWidgets PRIVATE WinUpdate.cpp WinUpdatePieces.cpp WinUpdatePieces.h)
+    target_sources(SZChatWidgets PRIVATE WinUpdate.cpp WinUpdatePieces.cpp WinUpdatePieces.h UpdateDifference.cpp UpdateDifference.h)
+    # Puts an update together from what changed. Version 1.5.7.
+    set(ZSTD_BUILD_PROGRAMS OFF)
+    set(ZSTD_BUILD_TESTS OFF)
+    set(ZSTD_BUILD_SHARED OFF)
+    set(ZSTD_BUILD_COMPRESSION OFF)
+    set(ZSTD_BUILD_DICTBUILDER OFF)
+    set(ZSTD_LEGACY_SUPPORT OFF)
+    FetchContent_Declare(zstd GIT_REPOSITORY https://github.com/facebook/zstd.git
+        GIT_TAG f8745da6ff1ad1e7bab384bd1f9d742439278e99 SOURCE_SUBDIR build/cmake EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(zstd)
+    target_link_libraries(SZChatWidgets PRIVATE libzstd_static)
     target_compile_definitions(SZChatWidgets PUBLIC SZCHAT_WIN_UPDATES=1)
     set_source_files_properties(WinUpdate.cpp PROPERTIES
         COMPILE_DEFINITIONS "SZCHAT_BUILD=${SZCHAT_BUILD};${SZCHAT_TEST_UPDATES}")

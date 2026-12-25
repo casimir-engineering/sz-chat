@@ -88,6 +88,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 		noticeOver = nullptr;
 		dismiss.stop();
 		notice->parentWidget()->hide();
+		if (noticeShown) noticeShown();
 		if (const auto run = std::exchange(noticeRun, nullptr)) run();
 	});
 	telling->addWidget(noticeAction);
@@ -97,6 +98,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 	dismiss.setSingleShot(true);
 	connect(&dismiss, &QTimer::timeout, this, [this] {
 		notice->parentWidget()->hide();
+		if (noticeShown) noticeShown();
 		noticeRun = nullptr;
 		if (const auto over = std::exchange(noticeOver, nullptr)) over();
 	});
@@ -471,6 +473,7 @@ void ChatWindow::State::offer(const QString &message, const QString &action, std
 	noticeRun = std::move(run);
 	noticeOver = std::move(over);
 	notice->parentWidget()->show();
+	if (noticeShown) noticeShown();
 	dismiss.start(action.isEmpty() ? 4600 : 5000);
 }
 
@@ -530,8 +533,11 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	endCall();
 	// Joining gives this Mac another account. Its page stays to say so.
 	if (dialog && (keepDrafts || dialog != linking.sheet)) dialog->done(QDialog::Rejected);
+	if (folderDialog) folderDialog->done(QDialog::Rejected);
 	linking.busy = false;
 	callbacks.clear();
+	placing = false; // Nobody answers any more.
+	nextPlaces.clear();
 	translation.quiet.clear();
 	translation.state = {};
 	translation.arriving.clear();

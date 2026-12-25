@@ -360,15 +360,16 @@ void ChatWindow::State::changeFolderPicture(const QString &id, QWidget *over, st
 	});
 }
 
-void ChatWindow::State::manageFolders(const QStringList &with, const QString &only, QString outer) {
+void ChatWindow::State::manageFolders(const QStringList &with, const QString &only, QString outer, bool making) {
 	// In an app’s tab it offers the chats of that app. Without one of them an older library wouldn’t have it there.
 	const auto tab = with.isEmpty() && only.isEmpty() && outer.isEmpty() ? sourceApp() : QString();
-	const auto fresh = !outer.isEmpty() || !tab.isEmpty(); // Only to make one in there.
-	if (outer.isEmpty() && with.isEmpty()) outer = currentFolder;
+	const auto fresh = making || !outer.isEmpty() || !tab.isEmpty(); // Only to make one in there.
+	if (!fresh && with.isEmpty() && only.isEmpty()) return folderPage();
+	if (outer.isEmpty() && with.isEmpty() && !making) outer = currentFolder;
 	if (!nestedFolders || folder(outer).isEmpty()) outer.clear();
-	if (!online || !supportsFolders || dialog || (!only.isEmpty() && folder(only).isEmpty())) return;
-	const auto popup = new QDialog(w);
-	dialog = popup;
+	if (!online || !supportsFolders || dialogOpen() || (!only.isEmpty() && folder(only).isEmpty())) return;
+	const auto popup = new QDialog(below());
+	opened(popup);
 	popup->setAttribute(Qt::WA_DeleteOnClose);
 	popup->setObjectName(u"foldersDialog"_q);
 	popup->setWindowTitle(fresh ? tr("New folder") : only.isEmpty() ? tr("Chat folders") : tr("Folder settings"));
@@ -377,24 +378,6 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
-	if (only.isEmpty() && !fresh && !plugin.apps.isEmpty()) {
-		const auto links = new LongCombo();
-		links->setObjectName(u"pluginSettings"_q);
-		links->addItem(tr("Manage linked apps…"));
-		for (const auto value : plugin.apps) {
-			const auto a = value.toObject();
-			const auto from = str(contact(str(a,"peer_id")), "title");
-			links->addItem((flag(a,"linked") ? tr("Unlink %1") : tr("Link %1"))
-				.arg(str(a,"name")) + (from.isEmpty() ? QString() : u" · "_q + from));
-		}
-		const auto snapshot = plugin.apps;
-		connect(links, &QComboBox::activated, popup, [=, this](int i) {
-			if (i <= 0) return;
-			popup->reject();
-			linkApp(snapshot.at(i-1).toObject());
-		});
-		box->addWidget(links);
-	}
 	const auto folder = new LongCombo();
 	folder->setObjectName(u"folderChoice"_q);
 	folder->addItem(tr("New folder"), QString());
@@ -491,24 +474,7 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 	const auto footer = new QHBoxLayout();
 	const auto undo = control(u"undoAssistantFolders"_q,
 		tr("Undo assistant changes (%1)").arg(folderState[u"undo_count"_q].toInt()),
-		[=, this] {
-			if (!online || folderState[u"undo_count"_q].toInt() <= 0
-				|| !confirm(tr("Undo all assistant changes?"),
-					tr("Restore folders and settings changed by assistants. Keep your later edits."),
-					tr("Undo changes"))) return;
-			const auto request = host->send(u"chat_folders_undo"_q,
-				{{ u"revision"_q, folderRevision }});
-			callbacks.insert(request, [this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject result) {
-				if (!ok) {
-					notify(tr("Couldn’t undo changes. Reopen Folders and try again."));
-					return;
-				}
-				takeFolders(result);
-				tellAssistant(u"(The person has undone all changes.)"_q);
-				if (guard) guard->accept();
-				loadFolders();
-			});
-		});
+		[=, this] { undoAssistantFolders([guard = QPointer<QDialog>(popup)] { if (guard) guard->accept(); }); });
 	undo->setEnabled(folderState[u"can_undo"_q].toBool());
 	if (!only.isEmpty() || fresh || folderState[u"undo_count"_q].toInt() <= 0) {
 		undo->hide();

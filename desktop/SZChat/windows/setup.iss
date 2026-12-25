@@ -21,14 +21,24 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=no
 RestartApplications=no
+#ifdef Plain
+; Not published: an app makes this one from its own files and what changed (updates/README.md). Packing would hide those.
+Compression=none
+SolidCompression=no
+#else
 Compression=lzma2/ultra64
 SolidCompression=yes
+#endif
 WizardStyle=modern
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\{#Exe}
 UninstallDisplayName={#App}
 OutputDir={#Output}
+#ifdef Plain
+OutputBaseFilename=SZChat-windows-x64-plain
+#else
 OutputBaseFilename=SZChat-windows-x64
+#endif
 
 [Files]
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs

@@ -17,6 +17,7 @@ import sys
 import tempfile
 from zipfile import BadZipFile, ZipFile
 
+from deltas import together
 from package_release import check_public_key, files, openssl, prepare, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,6 +195,11 @@ def stage_release(args, temporary, android, mac, pin):
     if base64.b64encode(public_der) != pin:
         raise ValueError("manifest signing key does not match the installed client pins")
     stage = temporary / "assets"
+    # The same installer without packing, from the same build (windows/package.ps1).
+    plain = args.windows and args.windows.with_name("SZChat-windows-x64-plain.exe")
+    if plain and not together(args.windows, plain.name):
+        print("No differences for windows-x64: the installer without packing is missing or from another build")
+        plain = None
     releases = []
     if "android" in args.only:
         releases.append(("android-arm64", android, args.apk, args.android_notes))
@@ -207,10 +213,12 @@ def stage_release(args, temporary, android, mac, pin):
         releases.append(("windows-x64", windows_release(args.windows), args.windows, args.windows_notes))
     for platform, (build, version), artifact, notes in releases:
         prepare(stage, args.key, public_pem, platform, build, version, artifact, notes,
-                args.previous_assets if args.previous_assets and files(args.previous_assets, platform)[0].exists() else None)
+                args.previous_assets if args.previous_assets and files(args.previous_assets, platform)[0].exists() else None,
+                args.bases / platform if args.bases else None, plain if platform == "windows-x64" else None)
         verify(stage, public_pem, platform)
+    count = len(list(stage.iterdir()))
     stage.rename(args.stage)
-    print(f"Prepared {2 * len(releases)} release assets in {args.stage}")
+    print(f"Prepared {count} release assets in {args.stage}")
 
 
 def main():
@@ -223,6 +231,7 @@ def main():
     parser.add_argument("--previous-apk", type=Path, default=DIST / "SZChat-preview.apk")
     parser.add_argument("--previous-mac", type=Path, default=DIST / "SZChat-macOS-arm64.zip")
     parser.add_argument("--previous-assets", type=Path)
+    parser.add_argument("--bases", type=Path, help="earlier packages, <platform>/<build>, to make differences from")
     parser.add_argument("--android-notes", default="")
     parser.add_argument("--mac-notes", default="")
     parser.add_argument("--only", choices=("android", "mac", "windows"), action="append",

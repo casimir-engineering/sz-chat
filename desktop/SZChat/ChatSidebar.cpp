@@ -56,6 +56,7 @@ void ChatWindow::State::refreshList() {
 	addCount->setVisible(requests);
 	createButton->setEnabled(online && groups);
 	menuSettings->setVisible(!meshOptions.isEmpty());
+	menuApps->setVisible(online && !plugin.apps.isEmpty());
 	updateTabs();
 	folderButton->setText(tabApp().isEmpty() ? tr("Folders") : tr("New folder"));
 	folderButton->setVisible(supportsFolders && (nestedFolders || tabApp().isEmpty() || !sourceApp().isEmpty()));

@@ -62,6 +62,10 @@ package = bad / new / "SZChat-windows-x64.exe"
 data = bytearray(package.read_bytes())
 data[len(data) // 2] ^= 1
 package.write_bytes(data)
+for change in bad.glob("*.zst"):
+    data = bytearray(change.read_bytes())
+    data[len(data) // 2] ^= 1
+    change.write_bytes(data)
 feed = serve(bad)
 subprocess.Popen([str(home / "SZ Chat.exe")])
 screen.window()
