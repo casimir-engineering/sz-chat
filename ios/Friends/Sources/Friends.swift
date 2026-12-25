@@ -91,6 +91,8 @@ final class Friends: ObservableObject {
     @Published var supportsVoiceText = false
     /// Its creator can give a group another name or a picture.
     @Published var changesGroups = false
+    @Published var mutesGroups = false
+    @Published var managesMembers = false
     @Published var groupRows: [JSON] = []
     @Published var nearby: JSON = [:]
     private var nearbySubscription = ""
@@ -395,6 +397,8 @@ final class Friends: ObservableObject {
             supportsGroupMedia = supportsGroupCalls && (frame["capabilities"] as? [String] ?? []).contains("calls.group.media")
             supportsOwnerGroups = (frame["capabilities"] as? [String] ?? []).contains("groups.owner")
             changesGroups = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.change")
+            mutesGroups = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.mute")
+            managesMembers = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.members")
             if supportsGroups { call("subscribe", ["view": "groups"]) }
             if let selected { open(selected,reading:reading,open:onlyOpen) }
             #if LOCAL_ONLY || targetEnvironment(simulator)
@@ -434,6 +438,8 @@ final class Friends: ObservableObject {
             supportsGroupSearch = false
             supportsOwnerGroups = false
             changesGroups = false
+            mutesGroups = false
+            managesMembers = false
             groupRows.removeAll()
             pending.removeAll()
             loadLocal([:])
@@ -659,7 +665,7 @@ final class Friends: ObservableObject {
     func send(_ media: [PendingMedia], to conversation: String) {
         guard let first = media.first else { return }
         guard ready, chat.text("conversation_id") == conversation, chat.object("composer").flag("enabled"),
-              GroupChat.rawID(conversation) == nil else { notice = "This conversation is unavailable."; return }
+              ChatFeatures(chat, id: conversation).attach else { notice = "This conversation is unavailable."; return }
         do {
             let files = try media.map { item -> JSON in
                 let target = try item.commit()

@@ -132,9 +132,24 @@ struct PrivatePreview: View {
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var phone = DirectCalls.shared
     @State private var image: UIImage?
+    /// The photo in sight, once another one was swiped to.
+    @State private var turned: String?
+    @State private var others: [String:UIImage] = [:]
     @State private var text: String?
     private var document: Bool {
         pending == nil && PrivateMedia.directory(of:path) != nil && QLPreviewController.canPreview(URL(fileURLWithPath:path) as NSURL)
+    }
+    /// The photos of the chat this one is in, oldest first.
+    private var photos: [MessageContent] {
+        guard pending == nil else { return [] }
+        let found = core.chat.rows("items").map(MessageContent.init).filter { $0.picture != nil && !$0.sticker }
+        return found.contains { $0.path == path } ? found : []
+    }
+    private var current: String { turned ?? path }
+    private var title: String { photos.first { $0.path == current }?.name ?? name }
+    private func tapped() {
+        guard !voiceOver else { return }
+        withAnimation(reduced ? nil : .easeInOut(duration:0.2)) { controls.toggle() }
     }
     @State private var loading = true
     @State private var player: AVAudioPlayer?
@@ -159,9 +174,17 @@ struct PrivatePreview: View {
                         transport
                     }
                 } else if let image {
-                    ZoomedPhoto(image:image) {
-                        guard !voiceOver else { return }
-                        withAnimation(reduced ? nil : .easeInOut(duration:0.2)) { controls.toggle() }
+                    Group {
+                        if photos.count > 1 {
+                            TabView(selection:Binding(get:{ current },set:{ turned = $0 })) {
+                                ForEach(photos,id:\.path) { photo in
+                                    let file = photo.path ?? ""
+                                    PhotoPage(path:file,image:file == path ? image : others[file],tapped:tapped) { others[file] = $0 }
+                                        .tag(file)
+                                }
+                            }.tabViewStyle(.page(indexDisplayMode:.never))
+                                .onChange(of:current) { _,now in if now == photos.first?.path && core.chat.flag("has_earlier") { core.earlier() } }
+                        } else { ZoomedPhoto(image:image,toggle:tapped) }
                     }
                     .ignoresSafeArea()
                     .onChange(of:voiceOver) { _,active in if active { controls = true } }
@@ -177,13 +200,13 @@ struct PrivatePreview: View {
                         }
                     }
                     .coveredSheet(isPresented:$scanning) {
-                        if let bitmap = image.cgImage { ImageScan(image:bitmap) }
+                        if let bitmap = (current == path ? image : others[current])?.cgImage { ImageScan(image:bitmap) }
                     }
                 } else if let text { ScrollView { Text(verbatim:text).padding() } }
                 else if document { DocumentPreview(file:URL(fileURLWithPath:path)).ignoresSafeArea(edges:.bottom) }
                 else { ContentUnavailableView("No preview", systemImage:"doc", description:Text("Share the file to open it in another app.")).shown() }
             }
-            .screen("Preview",title:pending == nil ? name.nonempty ?? "Preview" : "Send to " + core.chat.object("header").text("title"))
+            .screen("Preview",title:pending == nil ? title.nonempty ?? "Preview" : "Send to " + core.chat.object("header").text("title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(controls ? .visible : .hidden, for:.navigationBar)
             .toolbarColorScheme(image == nil ? nil : .dark,for:.navigationBar)
@@ -191,7 +214,7 @@ struct PrivatePreview: View {
                 ToolbarItem(placement:.cancellationAction) { Button(pending == nil ? "Done" : "Cancel") { dismiss() } }
                 if pending == nil && PrivateMedia.directory(of:path) != nil {
                     ToolbarItem(placement:.primaryAction) {
-                        ShareLink(item:URL(fileURLWithPath:path)) { Label("Share",systemImage:"square.and.arrow.up").shown() }
+                        ShareLink(item:URL(fileURLWithPath:current)) { Label("Share",systemImage:"square.and.arrow.up").shown() }
                     }
                 }
                 if let pending, let conversation {
@@ -305,5 +328,28 @@ struct PrivatePreview: View {
             return (UIImage(cgImage:image),nil,nil,false)
         case nil: return none
         }
+    }
+}
+
+/// One of the photos to swipe through. It keeps its picture only while it is near.
+private struct PhotoPage: View {
+    let path: String
+    let image: UIImage?
+    let tapped: () -> Void
+    let loaded: (UIImage?) -> Void
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image { ZoomedPhoto(image:image,toggle:tapped) } else { ProgressView().tint(.white) }
+        }
+        .ignoresSafeArea()
+        .task {
+            guard image == nil else { return }
+            let file = URL(fileURLWithPath:path)
+            guard let directory = PrivateMedia.directory(of:path) else { return }
+            let read = await Task.detached(priority:.userInitiated) { PrivatePreview.read(file,directory:directory).0 }.value
+            if !Task.isCancelled { loaded(read) }
+        }
+        .onDisappear { loaded(nil) }
     }
 }

@@ -98,3 +98,9 @@ Use `message_info` with a group ID and the local `history_id` as `message_id`. D
 After validating a post, compare the author's key with the authenticated peer locally. For a forwarded post, return only the locally observed transport and a forwarded flag. Leave the total count unknown. Clients discard the retired MESSAGE tag 61 from older senders. Encoders reject it, including on mailbox and radio paths.
 
 The debug preference defaults to off. Both modes return the same closed set of delivery facts. No names, keys, addresses, pseudonyms or earlier links are included in Message Info. During upgrade, migrate recognized local transport classes, drop legacy node records and discard combined counts for forwarded posts.
+
+## Muting
+
+`set_muted` for `group:<gid>` (service/groups.rs `mute_group`) keeps a mark `lm/` + 40 hex digits of SHA-256 of `group`, a zero byte and the group's ID, with a time that is odd while muted: the same mark a friend's chat has
+(`store/linked.rs`), so an older device of the person carries it on without knowing it. `mailbox/quiet.rs` names a waiting item's group under the sender's presence secret; a muted group is named with every member, so
+the host wakes no device for it. The group itself never hears of it.

@@ -12,7 +12,7 @@ extension LinkedChat {
     /// Chats that aren’t between friends: those of linked apps, and channels.
     static func outside(_ id: String) -> Bool { isRef(id) || ChannelChat.isRef(id) }
 
-    /// Rows that can be muted and marked as read: linked chats, channels, and those with a friend.
+    /// Rows that are marked as read by the ID of their chat: linked chats, channels, and those with a friend. They can also be muted.
     static func quiets(_ row: JSON) -> Bool {
         let id = row.text("conversation_id")
         if outside(id) { return true }
@@ -47,9 +47,9 @@ struct ChatFeatures: Equatable {
         let linked = channel || LinkedChat.isRef(id)
         let direct = !linked && GroupChat.rawID(id) == nil
         let offered = Set(chat["features"] as? [String] ?? [])
-        photo = linked ? offered.contains("photo") : direct
-        file = linked ? offered.contains("file") : direct
-        voice = linked ? offered.contains("voice") : direct
+        photo = direct || offered.contains("photo")
+        file = direct || offered.contains("file")
+        voice = direct || offered.contains("voice")
         quote = !linked || offered.contains("quote")
         members = linked ? offered.contains("members") && chat.flag("group") : !direct
         mention = linked && offered.contains("mention") && chat.flag("group")

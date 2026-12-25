@@ -197,6 +197,11 @@ struct GroupInfo: View {
     @State private var loading = false
     @State private var pageError = false
     @State private var revision = UUID()
+    @State private var adding = false
+    @State private var removing: JSON?
+    @State private var leaving = false
+    @State private var busy = false
+    @State private var problem: String?
     private var chat: JSON { core.chat.text("conversation_id") == id ? core.chat : [:] }
     private var roster: GroupRoster { pages ?? GroupRoster(chat) }
     private var guest: Bool { chat.text("distribution") == "owner" && !chat.flag("is_creator") }
@@ -219,6 +224,24 @@ struct GroupInfo: View {
         })
     }
 
+    private func offers(_ feature: String) -> Bool {
+        core.managesMembers && (chat["features"] as? [String] ?? []).contains(feature)
+    }
+
+    /// Who is in the group and how far they are. The pages loaded so far belong to it.
+    private var standing: String {
+        chat.text("audience_label") + chat.rows("members").map { "\n\($0.text("conversation_id")) \(Self.state($0)) \($0.flag("left"))" }.joined()
+    }
+
+    private func change(_ call: String, _ fields: JSON, or failure: String) {
+        guard let group = GroupChat.rawID(id) else { return }
+        busy = true
+        core.call(call,fields.merging(["group_id":group]) { a,_ in a },showResultMessage:false,failure:{ error in
+            busy = false
+            problem = GroupChat.reason(error.text("code")) ?? error.text("message").nonempty ?? failure
+        }) { _ in busy = false }
+    }
+
     private static func state(_ member: JSON) -> String {
         if member.flag("needs_update") { return "Needs to update SZ Chat first" }
         return member.flag("declined") ? "Declined" : member.flag("creator") ? "Creator" : member.flag("joined") ? "Joined" : "Invited"
@@ -226,7 +249,7 @@ struct GroupInfo: View {
 
     var body: some View {
         List {
-            let members = roster.people.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
+            let members = roster.people.filter { !$0.flag("left") }.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
             Section {
                 GroupIdentity(id:id,chat:chat,row:row) { message(id) }
                 if guest {
@@ -238,9 +261,13 @@ struct GroupInfo: View {
                 }
             }
             TranslateChat(id:id)
+            if core.mutesGroups { MuteChat(id:id,before:row.flag("muted")) }
             if chat.isEmpty { ProgressView().frame(maxWidth:.infinity).listRowBackground(Color.clear) }
             else { Section(guest ? "Creator and you" : "Members") {
                 PickSearch(query:$query,count:roster.people.count)
+                if offers("add") { Button { adding = true } label: { Label("Add people",systemImage:"person.badge.plus").shown() } }
+                let note = chat.text("members_note")
+                if !note.isEmpty { Text(verbatim:note).font(.footnote).foregroundStyle(.secondary) }
                 if members.isEmpty && !query.isEmpty { NothingFound() }
                 ForEach(members.indices, id:\.self) { i in
                     let member = members[i]
@@ -250,11 +277,14 @@ struct GroupInfo: View {
                             Text(Self.state(member)).font(.caption).foregroundStyle(.secondary)
                         }
                     } icon: { Image(systemName:member.flag("joined") ? "person.fill.checkmark" : "person").shown() }
+                    let removable = offers("remove") && member.flag("can_remove")
                     if member.text("conversation_id").isEmpty { label } else {
                         NavigationLink {
                             PersonProfile(person:PersonRef(conversation:id,member:member.text("conversation_id"),
                                                            name:member.text("name")),message:message)
                         } label: { label }
+                        .swipeActions(edge:.trailing,allowsFullSwipe:false) { if removable { remove(member) } }
+                        .contextMenu { if removable { remove(member) } }
                     }
                 }
             } }
@@ -269,14 +299,123 @@ struct GroupInfo: View {
                 }
                 .disabled(loading)
             }
+            let leave = chat.object("leave")
+            if offers("leave") && !leave.text("label").isEmpty {
+                Section { Button(role:.destructive) { leaving = true } label: { Text(verbatim:leave.text("label")) } }
+            }
         }
-        .onChange(of:chat.text("audience_label")) { _,_ in
+        .disabled(busy)
+        .coveredSheet(isPresented:$adding) {
+            AddMembers(id:id,name:chat.object("header").text("title"),
+                       taken:Set(roster.people.filter { !$0.flag("left") }.map { $0.text("conversation_id") } + (chat["cannot_add"] as? [String] ?? [])))
+        }
+        .modifier(AskInOwnWords(ask:removing?.object("remove_confirm") ?? [:],asking:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),
+                                subject:removing) { member in
+            change("change_members",["remove":[member.text("conversation_id")]],or:"Couldn’t remove \(member.text("name")). Try again.")
+        })
+        .modifier(AskInOwnWords(ask:chat.object("leave").object("confirm"),asking:$leaving,subject:leaving ? chat : nil) { _ in
+            change("leave_group",[:],or:"That didn’t work. Try again.")
+        })
+        .alert("Group",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
+            Button("OK") { problem = nil }
+        } message: { Text(problem ?? "") }
+        .onChange(of:standing) { _,_ in
             pages = nil
             revision = UUID()
             loading = false
             pageError = false
         }
         .screen("Group info").navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func remove(_ member: JSON) -> some View {
+        Button(role:.destructive) { removing = member } label: { Label("Remove",systemImage:"person.badge.minus").shown() }
+    }
+}
+
+/// A question whose words come with what it is about.
+private struct AskInOwnWords: ViewModifier {
+    let ask: JSON
+    @Binding var asking: Bool
+    let subject: JSON?
+    let act: (JSON) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(ask.text("title"),isPresented:$asking,presenting:subject) { subject in
+            Button(ask.text("confirm_label").nonempty ?? "OK",role:ask.flag("destructive") ? .destructive : nil) { act(subject) }
+            Button(ask.text("cancel_label").nonempty ?? "Cancel",role:.cancel) {}
+        } message: { _ in Text(verbatim:ask.text("body")) }
+    }
+}
+
+/// Friends to invite to a group that is there already.
+private struct AddMembers: View {
+    let id: String
+    let name: String
+    /// Those who are in already, or can’t be.
+    let taken: Set<String>
+    @EnvironmentObject private var core: Friends
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var search = InviteSearch()
+    @State private var query = ""
+    @State private var selected: Set<String> = []
+    @State private var busy = false
+    @State private var problem: String?
+
+    private func add() {
+        guard let group = GroupChat.rawID(id) else { return }
+        busy = true
+        core.call("change_members",["group_id":group,"add":selected.sorted()],showResultMessage:false,failure:{ error in
+            busy = false
+            problem = GroupChat.reason(error.text("code")) ?? error.text("message").nonempty ?? "Couldn’t add them. Try again."
+        }) { _ in dismiss() }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    PickSearch(query:$query,count:search.allowed.count,prompt:"Search friends")
+                    let friends = search.rows
+                    if friends.isEmpty {
+                        if query.isEmpty { Words("No friends to add").foregroundStyle(.secondary) } else { NothingFound() }
+                    }
+                    ForEach(friends) { person in
+                        let chosen = selected.contains(person.id)
+                        Button { if chosen { selected.remove(person.id) } else { selected.insert(person.id) } } label: {
+                            HStack {
+                                Avatar(row:person.row)
+                                Text(verbatim:person.row.text("title")).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName:chosen ? "checkmark.circle.fill" : "circle").shown()
+                                    .font(.title2).foregroundStyle(chosen ? Color.accentColor : .secondary)
+                            }
+                        }
+                        .accessibilityAddTraits(chosen ? .isSelected : [])
+                    }
+                } footer: {
+                    Words("They see only what is written after they join.")
+                }
+            }
+            .disabled(busy)
+            .screen("Add people").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement:.confirmationAction) { Button(words:"Add") { add() }.disabled(busy || selected.isEmpty) }
+            }
+            .onChange(of:query) { _,text in search.search(text) }
+            .onReceive(core.$list) { list in
+                search.populate(list.rows("rows").filter { !taken.contains($0.text("conversation_id")) })
+            }
+            .onChange(of:search.allowed) { _,ids in selected.formIntersection(ids) }
+        }
+        .interactiveDismissDisabled(busy)
+        .alert("Add people",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
+            Button("OK") { problem = nil }
+        } message: { Text(problem ?? "") }
+        .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
+        .onChange(of:core.ready) { _,ready in if !ready { dismiss() } }
     }
 }
 

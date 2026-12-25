@@ -198,7 +198,13 @@ void ChatWindow::State::showTalk() {
 	if (accessSummary(obj(assistantAgentData, "grant")).isEmpty()) {
 		box->addWidget(control(u"assistantChooseAccess"_q, tr("Choose chats I can read"), [this] { assistantSettings(); }), 0, Qt::AlignLeft);
 	}
-	assistantMessages->addWidget(card, 0, Qt::AlignHCenter);
+	const auto line = new QWidget();
+	const auto across = new QHBoxLayout(line);
+	across->setContentsMargins(0, 0, 0, 0);
+	across->addStretch(1);
+	across->addWidget(card, 100);
+	across->addStretch(1);
+	assistantMessages->addWidget(line);
 }
 
 // The lines above the field: what goes along every time, and what only with the next message.

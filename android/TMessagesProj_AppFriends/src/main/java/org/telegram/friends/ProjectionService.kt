@@ -11,7 +11,9 @@ import java.util.UUID
 // A one-use, process-local handoff. No projection token in a service intent,
 // saved state, PendingIntent or notification. This service is never restarted.
 class ProjectionService : Service() {
-    internal class Grant(val data: Intent, val ready: (MediaProjection) -> Unit, val stopped: () -> Unit) {
+    internal class Grant(val data: Intent, val ready: (MediaProjection) -> Unit, val stopped: () -> Unit,
+                         /** For a call. Otherwise for the one picture of a feedback. */
+                         val call: Boolean = true) {
         val ticket = UUID.randomUUID().toString()
     }
 
@@ -21,6 +23,8 @@ class ProjectionService : Service() {
         private const val STOP = "app.shenzhen.messenger.STOP_SCREEN_SHARE"
         private var pending: Grant? = null
         private var running: ProjectionService? = null
+
+        internal val busy get() = pending != null || running != null
 
         internal fun start(context: Context, grant: Grant) {
             require(pending == null && running == null)
@@ -74,13 +78,14 @@ class ProjectionService : Service() {
             val open = PendingIntent.getActivity(this, ID, Intent(this, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val status = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.msg_screencast)
-                .setContentTitle("Screen sharing enabled").setContentText("Return to SZ Chat to manage the call.")
+                .setContentTitle(if (token.call) "Screen sharing enabled" else "Taking a picture for your feedback")
+                .setContentText(if (token.call) "Return to SZ Chat to manage the call." else null)
                 .setOngoing(true).setLocalOnly(true).setVisibility(Notification.VISIBILITY_SECRET)
                 .setContentIntent(open).setOnlyAlertOnce(true)
                 .addAction(Notification.Action.Builder(null, "Stop sharing", stop).build())
-                .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+                .apply { if (Build.VERSION.SDK_INT >= 31 && token.call) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
                 .build()
-            val microphone = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            val microphone = if (token.call && Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
             startForeground(ID, status, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or microphone)
             val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(lock, filter, RECEIVER_NOT_EXPORTED)

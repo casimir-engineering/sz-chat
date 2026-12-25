@@ -189,7 +189,7 @@ internal fun SearchHeader(search: HistorySearch, label: String? = null, content:
         if (!active) content() else Column {
             val focus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
-            Row(Modifier.fillMaxWidth().keepClear().height(60.dp).padding(horizontal = 6.dp),
+            Row(Modifier.fillMaxWidth().keepClear().height(headerHeight()).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 TelegramButton(R.drawable.msg_arrow_back, "Close search") {
                     keyboard?.hide()

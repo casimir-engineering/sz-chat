@@ -8,6 +8,13 @@ struct ForwardBatch: Identifiable {
     let summary: String
     var hasFiles: Bool { parts.contains { if case .file = $0 { return true } else { return false } } }
 
+    func fits(_ chat: ChatFeatures) -> Bool {
+        parts.allSatisfy {
+            guard case .file(let file) = $0 else { return true }
+            return chat.file || chat.photo && PrivateMedia.photos.contains(file.pathExtension.lowercased())
+        }
+    }
+
     init?(_ items: [JSON]) {
         var parts = [Part]()
         var lines = [String]()
@@ -43,7 +50,7 @@ struct ForwardSheet: View {
         guard id != source else { return false }
         if ChannelChat.isRef(id) { return row.flag("can_send") && batch.parts.allSatisfy(ChannelChat.takes) }
         if LinkedChat.isRef(id) { return row.flag("can_send") && (!batch.hasFiles || !row.text("drop_label").isEmpty) }
-        if GroupChat.rawID(id) != nil { return row.text("group_state") == "active" && !batch.hasFiles }
+        if GroupChat.rawID(id) != nil { return row.text("group_state") == "active" && batch.fits(ChatFeatures(row,id:id)) }
         return ChatState.canForward(row,from:source)
     }
 

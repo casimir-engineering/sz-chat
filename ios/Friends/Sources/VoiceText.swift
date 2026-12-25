@@ -12,6 +12,13 @@ import SwiftUI
     nonisolated static var offered: Bool { if #available(iOS 26, *) { return DeviceListener.offered } else { return false } }
     nonisolated static var capabilities: [String] { offered ? ["voice.text.v1"] : [] }
 
+    /// What to know before a language is downloaded.
+    @MainActor static func download(_ costly: Bool) -> String {
+        "Your \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") downloads this language from Apple once. It can take several hundred megabytes. "
+            + (costly ? "You aren’t on Wi-Fi now, so this uses your mobile data. " : "")
+            + "After that, you can see the text of voice messages in it, also without the internet."
+    }
+
     /// What it says, once somebody asked. Only ever shown and copied here: a reply or a forward doesn't take it along.
     nonisolated static func words(_ item: JSON) -> String? { item.object("transcript").text("text").nonempty }
 
@@ -72,6 +79,7 @@ struct VoiceWords: View {
     @State private var here: [String] = []
     @State private var choosing = false
     @State private var wanted: String?
+    @State private var costly = false
 
     private var id: String { item.text("item_id") }
 
@@ -93,15 +101,16 @@ struct VoiceWords: View {
             .confirmationDialog("Which language is spoken?",isPresented:$choosing,titleVisibility:.visible) {
                 ForEach(known,id:\.self) { language in
                     Button(here.contains(language) ? Translation.name(language) : "\(Translation.name(language)) (download)") {
-                        if here.contains(language) { own.write(id,in:chat,file:path,language:language) } else { wanted = language }
+                        if here.contains(language) { own.write(id,in:chat,file:path,language:language) }
+                        else { Task { costly = await Connection.costly(); wanted = language } }
                     }
                 }
             }
             .alert("Download \(Translation.name(wanted ?? ""))?",isPresented:Binding(get:{ wanted != nil },set:{ if !$0 { wanted = nil } }),presenting:wanted) { language in
                 Button("Download") { own.fetch(language,for:id,in:chat,file:path) }
-                Button("Cancel",role:.cancel) {}
+                Button("Not now",role:.cancel) {}
             } message: { _ in
-                Text("Your iPhone downloads this language from Apple once. It can take several hundred megabytes. After that, voice messages in it are written down here, without the internet.")
+                Text(VoiceText.download(costly))
             }
         }
     }

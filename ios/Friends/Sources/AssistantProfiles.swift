@@ -1,6 +1,6 @@
 import Foundation
 
-/// Resolve the live union at preview time. Renames keep their membership,
+/// Resolve the live union when a message is sent. Renames keep their membership,
 /// deleted folders grant nothing and new chats only enter via a live scope.
 struct AssistantContext: Equatable {
     var selected = Set<String>()
@@ -9,10 +9,9 @@ struct AssistantContext: Equatable {
     var titles = false
     var excerpts = false
     var folders = false
-    var history = false
 
     var set: Bool {
-        !selected.isEmpty || !folderIDs.isEmpty || all || folders || history
+        !selected.isEmpty || !folderIDs.isEmpty || all || folders
     }
     var summary: String {
         var parts: [String] = []
@@ -22,7 +21,6 @@ struct AssistantContext: Equatable {
             if !folderIDs.isEmpty { parts.append(folderIDs.count == 1 ? "1 folder" : "\(folderIDs.count) folders") }
         }
         if folders { parts.append("Folder names") }
-        if history { parts.append("Recent turns") }
         return parts.joined(separator:" · ")
     }
 
@@ -30,11 +28,11 @@ struct AssistantContext: Equatable {
         var scope: [String] = []
         var shared: [String] = []
         if all {
-            scope.append("All eligible chats, including future chats")
+            scope.append("All chats, later ones too")
         } else {
             if !selected.isEmpty { scope.append(selected.count == 1 ? "1 chat" : "\(selected.count) chats") }
             if !folderIDs.isEmpty {
-                scope.append((folderIDs.count == 1 ? "1 folder" : "\(folderIDs.count) folders") + ", including future chats")
+                scope.append((folderIDs.count == 1 ? "1 folder" : "\(folderIDs.count) folders") + ", with chats you add later")
             }
         }
         if !scope.isEmpty {

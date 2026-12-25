@@ -77,15 +77,30 @@ struct ChatChoice: Identifiable {
     var isGroup: Bool { GroupChat.rawID(id) != nil }
 }
 
-struct AssistantTurn: Identifiable {
-    let id = UUID()
+struct AssistantTurn: Identifiable, Codable {
+    var id = UUID()
     let outgoing: Bool
     let text: String
-    let time = Date()
-    var history: JSON { ["role":outgoing ? "user" : "assistant", "content":String(text.unicodeScalars.prefix(8000))] }
+    var time = Date()
+    /// What else belongs to it for the agent: the chats that went along, or what became of a suggestion.
+    var more: String?
+    private var message: JSON { ["role":outgoing ? "user" : "assistant", "content":[text,more ?? ""].filter { !$0.isEmpty }.joined(separator:"\n\n")] }
+
+    /// As much of a conversation as fits, without its beginning.
+    static func recent(_ turns: [AssistantTurn], bytes: Int) -> [JSON] {
+        var left = bytes
+        var found = [JSON]()
+        for turn in turns.reversed() {
+            let message = turn.message
+            left -= message.text("content").utf8.count + 40
+            guard left >= 0 else { break }
+            found.append(message)
+        }
+        return found.reversed()
+    }
 }
 
-/// A request is frozen at review time. Only the helper's alias-based body goes to HTTPS.
+/// A request is frozen when it is sent. Only the helper's alias-based body goes to HTTPS.
 struct AssistantRequest: Identifiable {
     let id = UUID()
     let fields: JSON
@@ -96,6 +111,10 @@ struct AssistantRequest: Identifiable {
     let prompt: String
     let model: String
     let includeFolders: Bool
+    /// What was said before.
+    let earlier: [AssistantTurn]
+    /// Titles and messages of chats that go along, as the agent sees them.
+    let shared: String
 
     let agent: AssistantProfile
 
@@ -130,8 +149,12 @@ struct AssistantRequest: Identifiable {
         guard Set(titles.keys) == selected, titles.count == chats.count else { return nil }
         self.fields = ["agent_id":agent.id, "agent_version":agent.version, "once":once.grant,
                        "revision":book.revision, "prompt":prompt, "model":model,
-                       "history":once.history ? history.suffix(12).map(\.history) : [], "chats":chats, "share_folders":includeFolders,
+                       "history":[], "chats":chats, "share_folders":includeFolders,
                        "controls":options.map { ["id":$0.rawValue, "description":$0.description] }]
+        earlier = history
+        shared = chats.filter { !$0.text("title").isEmpty }.map { row in
+            "- " + row.text("title") + (row.text("excerpt").isEmpty ? "" : ": " + row.text("excerpt"))
+        }.joined(separator:"\n")
         self.model = model
         self.titles = titles
         self.account = account

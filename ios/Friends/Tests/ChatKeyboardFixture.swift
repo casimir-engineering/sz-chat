@@ -55,7 +55,7 @@ enum ChatKeyboardFixture {
         case "assistant_agents":
             let agent: JSON = ["id":"a","version":1,"name":"Assistant","model":"openai/gpt-4.1-mini","grant":AssistantContext().grant]
             reply(id,result:["agents":[agent]],to:core)
-            core.assistant.key = "local-test-only"
+            _ = Translation.shared.keep("local-test-only")
         case "assistant_agent_save":
             let agent: JSON = ["id":"b","version":2,"name":request.text("name"),"model":request.text("model"),
                                "grant":request.object("grant")]

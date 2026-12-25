@@ -361,7 +361,7 @@ struct ChatList: View {
                 }
             }
         }
-        .alert("Delete “\(deleting?.data.text("title") ?? "")” from this device?",isPresented:Binding(
+        .alert(deleting.map { GroupChat.rawID($0.id) == nil ? "Delete “\($0.data.text("title"))” from this device?" : "Delete “\($0.data.text("title"))”?" } ?? "",isPresented:Binding(
             get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),presenting:deleting) { entry in
             Button("Delete chat",role:.destructive) {
                 core.call("delete_history",["conversation_id":entry.id],showResultMessage:false,failure:{ _ in
@@ -373,7 +373,10 @@ struct ChatList: View {
                 }
             }
             Button("Cancel",role:.cancel) {}
-        } message: { entry in Text("It stays in \(entry.data.object("app").text("name")). A new message brings it back here.") }
+        } message: { entry in
+            if GroupChat.rawID(entry.id) == nil { Text("It stays in \(entry.data.object("app").text("name")). A new message brings it back here.") }
+            else { Text("Its messages are deleted from all your devices.") }
+        }
         .navigationDestination(item:$adding) { AddFriend(id:$0) }
         .navigationDestination(item:$channel) { Chat(id:$0) }
         .modifier(LeaveChannel(id:leaving?.id ?? "",name:leaving?.data.text("title") ?? "",asking:Binding(get:{ leaving != nil },set:{ if !$0 { leaving = nil } })))
@@ -515,14 +518,26 @@ struct ChatList: View {
         if (entry.data["unread_count"] as? Int ?? 0) > 0 {
             Button { core.call("mark_read",["conversation_id":id]) } label: { Label("Mark as read",systemImage:"checkmark.message").shown() }
         }
-        let muted = entry.data.flag("muted")
-        Button { core.call("set_muted",["conversation_id":id,"muted":!muted]) } label: {
-            Label(muted ? "Unmute" : "Mute",systemImage:muted ? "bell" : "bell.slash").shown()
-        }
+        muteButton(entry)
         if LinkedChat.isRef(id) {
             Button(role:.destructive) { deleting = entry } label: { Label("Delete chat",systemImage:"trash").shown() }
         } else if ChannelChat.isRef(id) {
             Button(role:.destructive) { leaving = entry } label: { Label("Remove from chats",systemImage:"minus.circle").shown() }
+        }
+    }
+
+    @ViewBuilder private func groupOptions(_ entry: ChatRow) -> some View {
+        if core.mutesGroups { muteButton(entry) }
+        if (entry.data["features"] as? [String] ?? []).contains("delete") {
+            Button(role:.destructive) { deleting = entry } label: { Label("Delete chat",systemImage:"trash").shown() }
+        }
+    }
+
+    private func muteButton(_ entry: ChatRow) -> some View {
+        let id = entry.id
+        let muted = entry.data.flag("muted")
+        return Button { core.call("set_muted",["conversation_id":id,"muted":!muted]) } label: {
+            Label(muted ? "Unmute" : "Mute",systemImage:muted ? "bell" : "bell.slash").shown()
         }
     }
 
@@ -574,6 +589,7 @@ struct ChatList: View {
             .contextMenu {
                 if entry.id != "you", !entry.id.hasPrefix("request:"), !entry.data.flag("blocked") { folderOptions(entry.id) }
                 if LinkedChat.quiets(entry.data) { chatOptions(entry) }
+                else if GroupChat.rawID(entry.id) != nil { groupOptions(entry) }
             }
             .listRowBackground(Color.clear)
             .swipeActions(edge: .leading) {

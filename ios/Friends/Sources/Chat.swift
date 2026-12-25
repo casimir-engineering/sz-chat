@@ -54,6 +54,12 @@ struct Chat: View {
     /// The list is where it belongs: at its end, or at the message searched for. Shown only then.
     @State private var placed = false
     @State private var scrolled = false
+    @State private var fresh = FirstNew()
+    /// The end is out of sight, and by more than a glance.
+    @State private var nearEnd = true
+    @State private var farFromEnd = false
+    /// The last message there was when the end was in sight.
+    @State private var lastSeen = ""
     @StateObject private var open: OpenChat
     @State private var latestRequest = 0
     @GestureState private var draggingHistory = false
@@ -199,6 +205,9 @@ struct Chat: View {
             NavigationStack { TranslationSettings().toolbar { Button(words:"Done") { translationSettings = false } } }
         }
         .downloadsLanguages($languages) { translation.downloaded(retrying:untranslated,in:id) }
+        .onChange(of:languages) { asked,now in
+            if #available(iOS 26, *), let asked, now == nil { Task { await LanguagesHere.remember(asked) } }
+        }
         .onChange(of:SeenMessages.Reading(data,id:id,active:phase == .active && core.ready && about == nil,revision:translation.revision),initial:true) { _,now in
             seen.reading = now
         }
@@ -254,6 +263,18 @@ struct Chat: View {
         guard group == nil, about == nil, phase == .active, core.ready, core.chat.text("conversation_id") == id,
               let row = core.list.rows("rows").first(where: { $0.text("conversation_id") == id }), LinkedChat.quiets(row) else { return 0 }
         return row["unread_count"] as? Int ?? 0
+    }
+
+    private func pass(_ message: String) {
+        let items = core.visibleChat(id).rows("items")
+        guard let place = items.lastIndex(where:{ $0.text("item_id") == message }),
+              place > items.lastIndex(where:{ $0.text("item_id") == lastSeen }) ?? -1 else { return }
+        lastSeen = message
+    }
+
+    /// The number beside this chat in the list.
+    private func listed() -> Int {
+        (core.groupRows + core.list.rows("rows")).first { $0.text("conversation_id") == id }?["unread_count"] as? Int ?? 0
     }
 
     private func visibleUnread(_ data: JSON) -> String? {
@@ -319,7 +340,11 @@ struct Chat: View {
         case .forward: forwarding = ForwardBatch([item])
         case .copy: MessageClipboard.copy([item])
         case .copyTranslation(let words): MessageClipboard.copy(words)
-        case .translate: translation.retry(key,in:id)
+        case .translate:
+            if let language = Translation.missing(item) {
+                untranslated = key
+                languages = LanguagePair(from:language,to:translation.state.text("to"))
+            } else { translation.retry(key,in:id) }
         case .copyLink(let address): MessageClipboard.copy(address)
         case .select: focused = false; picks = [key]
         case .save:
@@ -411,6 +436,7 @@ struct Chat: View {
         let request = data.object("request")
         let app = request.isEmpty ? [:] : core.list.rows("rows").first { $0.text("conversation_id") == id }?.object("app") ?? data.object("app")
         let highlight = data.text("highlight_item_id")
+        let new = initialMessage == nil ? fresh.find(items,earlier:data.flag("has_earlier"),new:listed()) : nil
         let translating = data.object("translate").flag("on")
         return GeometryReader { viewport in
             ScrollViewReader { proxy in
@@ -447,6 +473,7 @@ struct Chat: View {
                         ForEach(ShownMessage.rows(items)) { entry in
                             let item = entry.item
                             let canWrite = data.object("composer").flag("enabled")
+                            if entry.id == new { NewMessagesLine().id(ConversationAnchor.new) }
                             SettledRow(item: item, features: features, canWrite: canWrite, picked: picks.map { $0.contains(entry.id) },
                                        original: originals.contains(entry.id)) {
                                 row(item, features)
@@ -463,6 +490,10 @@ struct Chat: View {
                                     let frame = row.frame(in:.named(ConversationAnchor.viewport))
                                     return translating && frame.maxY > 0 && frame.minY < viewport.size.height ? frame : nil
                                 } action: { seen.place(entry.id,$0) }
+                                // Read on the way down, for the number on the button.
+                                .onGeometryChange(for:Bool.self) { row in
+                                    row.frame(in:.named(ConversationAnchor.viewport)).midY < viewport.size.height
+                                } action: { came in if came && placed && !nearEnd { pass(entry.id) } }
                                 .transition(reduced ? .identity : .move(edge: .bottom).combined(with: .opacity))
                         }
                     }
@@ -471,14 +502,32 @@ struct Chat: View {
                     // What is already there when the chat opens doesn’t slide in.
                     .task(id: items.isEmpty) {
                         guard !items.isEmpty else { return }
-                        for _ in 0..<2 {
-                            if highlight.isEmpty { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
+                        if highlight.isEmpty {
+                            for _ in 0..<8 where fresh.needsEarlier {
+                                core.earlier()
+                                try? await Task.sleep(for: .milliseconds(120))
+                            }
+                            if fresh.needsEarlier { fresh.give() }
+                        }
+                        let first = highlight.isEmpty && fresh.item != nil
+                        if first { followingLatest = false }
+                        for _ in 0..<(first ? 3 : 2) {
+                            if first { proxy.scrollTo(ConversationAnchor.new, anchor: .top) }
+                            else if highlight.isEmpty { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
                             else { proxy.scrollTo(highlight, anchor: .center) }
                             try? await Task.sleep(for: .milliseconds(20))
+                        }
+                        if first {
+                            let shown = core.visibleChat(id).rows("items")
+                            if let place = shown.firstIndex(where:{ $0.text("item_id") == fresh.item }) {
+                                lastSeen = place > 0 ? shown[place - 1].text("item_id") : ""
+                            }
                         }
                         placed = true
                         try? await Task.sleep(for: .milliseconds(100))
                         settled = !Task.isCancelled
+                        // All of it fits on the screen.
+                        if first && nearEnd { followingLatest = true; lastSeen = core.visibleChat(id).rows("items").last?.text("item_id") ?? "" }
                     }
                     Color.clear.frame(height: 1)
                         .background {
@@ -502,9 +551,15 @@ struct Chat: View {
                 .onPreferenceChange(ConversationBottom.self) { bottom in
                     let nearLatest = bottom.map { $0 <= viewport.size.height + 40 } ?? false
                     atBottom = bottom.map { $0 <= viewport.size.height + 14 } ?? false
-                    if nearLatest || draggingHistory { followingLatest = nearLatest }
+                    if nearEnd != nearLatest { nearEnd = nearLatest }
+                    let far = bottom.map { $0 > viewport.size.height * 1.5 } ?? true
+                    if farFromEnd != far { farFromEnd = far }
+                    if nearLatest, placed, let last = items.last?.text("item_id"), last != lastSeen { lastSeen = last }
+                    // While the list is being put at the first new message, passing its end means nothing.
+                    if draggingHistory || nearLatest && (placed || fresh.item == nil) { followingLatest = nearLatest }
                 }
-                .onChange(of: items.last?.text("item_id")) { _, _ in
+                .onChange(of: items.last?.text("item_id")) { _, last in
+                    if nearEnd, placed, let last { lastSeen = last }
                     if followingLatest && highlight.isEmpty { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
                 }
                 // Messages grow when they fail, are edited, get a reaction or their file arrives. The end, or the message
@@ -516,6 +571,12 @@ struct Chat: View {
                         if !highlight.isEmpty { if !scrolled { proxy.scrollTo(highlight, anchor: .center) } }
                         else if followingLatest { proxy.scrollTo(ConversationAnchor.latest, anchor: .bottom) }
                         else if let held { seen.keep(held,in:viewport.size.height) { proxy.scrollTo($0,anchor:$1) } }
+                    }
+                }
+                .overlay(alignment:.bottomTrailing) {
+                    let missed = nearEnd || lastSeen.isEmpty ? 0 : FirstNew.after(lastSeen,items)
+                    if placed && picks == nil && !data.flag("has_later") && !nearEnd && (farFromEnd || missed > 0) {
+                        ToNewest(new:missed) { latestRequest += 1 }.transition(.opacity)
                     }
                 }
                 .onChange(of: draggingHistory) { _, dragging in if dragging { scrolled = true } }
@@ -530,6 +591,7 @@ struct Chat: View {
                     }
                 }
                 .onChange(of: viewport.size.height) { _, _ in
+                    if !placed && fresh.item != nil && highlight.isEmpty { proxy.scrollTo(ConversationAnchor.new, anchor: .top); return }
                     guard followingLatest else { return }
                     // Scroll after SwiftUI applies the new inset. Doing this during
                     // layout jumps to the final position ahead of the keyboard.
@@ -556,18 +618,24 @@ struct Chat: View {
 
     private func chatTitle(_ data: JSON) -> some View {
         let header = data.object("header")
-        return VStack(spacing: 2) {
-            HStack(spacing: 5) {
-                Text(verbatim: header.text("title")).font(.headline).lineLimit(1)
-                if data.flag("muted") {
-                    Image(systemName:"bell.slash.fill").shown().font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted")
-                }
-            }
-            // Between friends the place of the line stays, so the name doesn’t move when it comes.
-            if ChatFeatures(data,id:id).contact || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
+        // The row of the list has the picture before the chat is there.
+        let row = (core.groupRows + core.list.rows("rows")).first { $0.text("conversation_id") == id }
+            ?? ["conversation_id":id, "avatar":header.object("avatar"), "app":data.object("app"), "group":data.flag("group")]
+        return HStack(spacing: 8) {
+            if !header.text("title").isEmpty { Avatar(row:row,size:34) }
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(verbatim: header.text("subtitle").nonempty ?? " ").shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                    RouteBadge(header.object("route"))
+                    Text(verbatim: header.text("title")).font(.headline).lineLimit(1)
+                    if data.flag("muted") {
+                        Image(systemName:"bell.slash.fill").shown().font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted")
+                    }
+                }
+                // Between friends the place of the line stays, so the name doesn’t move when it comes.
+                if ChatFeatures(data,id:id).contact || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
+                    HStack(spacing: 5) {
+                        Text(verbatim: header.text("subtitle").nonempty ?? " ").shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                        RouteBadge(header.object("route"))
+                    }
                 }
             }
         }
@@ -626,6 +694,8 @@ struct Chat: View {
                 if importing { ProgressView().padding(6) }
                 else {
                     Menu {
+                        let note = core.chat.text("files_note")
+                        if !note.isEmpty { Section { Text(verbatim:note) } }
                         if features.photo {
                             Button { photos = true } label: {
                                 Label(features.file ? "Photo or video" : "Photo", systemImage:"photo.on.rectangle").shown()
@@ -749,6 +819,8 @@ struct Chat: View {
     }
 
     private func deliver(_ value: Draft, with files: [JSON], done: @escaping () -> Void) {
+        // A group has a call of its own for text alone.
+        let group = files.isEmpty ? group : nil
         var fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
                             "text":value.outgoing, "client_token":value.token]
         if group == nil, !value.quote.isEmpty, let quoted = value.quoteID {
@@ -813,7 +885,7 @@ struct ChatMessageField: View {
     }
 }
 
-enum ConversationAnchor: Hashable { case viewport, latest }
+enum ConversationAnchor: Hashable { case viewport, latest, new }
 
 /// A message on screen, known by its own id.
 struct ShownMessage: Identifiable {

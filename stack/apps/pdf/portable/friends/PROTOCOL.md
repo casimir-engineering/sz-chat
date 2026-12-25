@@ -283,6 +283,7 @@ Lowercase dotted strings. Unknown ones are ignored on both sides.
 | `received.folder` | Received files are published to a folder the person can choose (§ Views, `settings` and `received`): `data.received`'s `value`, `path` and `change`, the intent `set_received_folder` and the `received` view. Without it the intent fails with `unknown_intent`, `subscribe` to `received` with `invalid_field`, and hosts offer no Change… |
 | `online` | Online friends (M2): the helper reaches friends over the Internet, and its words say so (§ Shared objects, Route, online). Absent in M1: no snapshot shows an Online or Connecting state or Internet wording |
 | `conversation.preview` | The `conversation_preview` view is implemented (§ Views): a host can show a conversation the moment the person opens it, from a snapshot taken before, without marking anything read |
+| `conversation.media` | `conversation_media` lists what a chat holds of one kind: photos and videos, files, links or voice messages. Only in the `welcome` of a chat app; without it the intent fails with `unknown_intent` or `not_allowed` |
 | `notifications` | This helper posts system notifications (§ Notifications): `set_focus`, `set_notifications`, `allow_notifications`, the settings' `notifications` and the list's `notifications` banner. Without it those intents fail with `unknown_intent` |
 | `folders.share` | Shared folders (§ Shared folders): `set_shared_folders`, `list_shared_folders`, `browse_shared`, `stat_shared` and `copy_shared`. Without it they fail with `unknown_intent` and hosts offer no sharing |
 | `groups`, `groups.owner` | Groups with friends, described with their views and intents in `docs/groups.md`. In a group the person created, an entry of `members` may carry `needs_update: true`: that member cannot get the invitation before they update their app. Absent: not known, or not so. A host that does not know the field shows them as waiting |
@@ -362,6 +363,7 @@ composer on the reply already shows the sent message. Field types are in § Sche
 | `start_visibility` | — | Visible to people nearby for 5 minutes; result `deadline`. Repeating does not extend a running deadline |
 | `stop_visibility` | — | Stop being visible now |
 | `search_messages` | `query`, `conversation_id?`, `limit?`, `offset?` | Local search of messages and transfer records: conversation search, and Cmd+K without `conversation_id`. No network |
+| `conversation_media` | `conversation_id`, `kind`, `before?`, `limit?` | A page of one kind of a chat's items, newest first: `media` (photos, videos and GIFs, without stickers), `voice` (voice messages), `files` (every other transfer except stickers, in any state) or `links` (messages, captions and cards with a web address). An item can be of two kinds. `conversation_id` is a friend, `you`, a linked chat (with `chats.linked`) or `group:<group_id>` (with `groups`); any other is `not_found` with `field` `conversation_id`. It answers once and is no subscription. It marks nothing read and gets no photo or file: `file.path` is null where the file is not on this device |
 | `assistant_open_scope` | `scope` | Open scoped chat access for one assistant request: `scope.kind` `conversations` with `scope.conversation_ids`, or `all` |
 | `assistant_search` | `scope_id`, `query`, `limit?` | Search within the scope; bounded excerpts |
 | `assistant_read` | `scope_id`, `message_id`, `before?`, `after?` | Messages around one message within the scope |
@@ -1868,6 +1870,7 @@ Friends button's tooltip, to which a host may add its shortcut, and `beta_note` 
 | Name | 1 to 40 characters after trimming, no control characters | `name_invalid` |
 | Filter and search query | 200 characters | `invalid_field` |
 | `search_messages` limit | default 20, at most 50 | clamped |
+| `conversation_media` limit | default 60, 1 to 100 | clamped |
 | Picture input | 5 MiB decoded, 8192 px on the longer side | `picture_invalid` |
 | Picture stored and sent | 256 × 256 px, at most 48 KiB (49,152 bytes), so it fits one session frame | re-encoded |
 | Assistant scope | 64 conversations or all; 10 minutes | `scope_invalid` |
@@ -2859,6 +2862,13 @@ limit?: integer
 offset?: integer
 ```
 
+```schema intent.conversation_media
+conversation_id: string
+kind: "media"|"files"|"links"|"voice"
+before?: string|null         # a result's cursor as it was; without it the newest
+limit?: integer
+```
+
 ```schema intent.assistant_open_scope
 scope.kind: enum(conversations,all)
 scope.conversation_ids: array when scope.kind=conversations
@@ -3061,6 +3071,15 @@ result.results[].excerpt: array
 result.results[].excerpt[]: @segment
 result.more: bool
 result.empty_label: string|null
+```
+
+```schema result.conversation_media
+result.items: array                  # each as in the conversation's own view (a group's as its messages), without day rows, events and what was deleted or taken back
+result.items[].timestamp_ms: integer # when it was sent
+result.more: bool
+result.cursor: string|null           # for before; null when more is false. It holds when messages come, or the last item is deleted
+result.kinds?: array                 # without before: which of the four the chat has anything of
+result.kinds[]: string
 ```
 
 ```schema result.assistant_open_scope

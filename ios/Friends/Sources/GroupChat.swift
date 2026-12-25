@@ -103,10 +103,11 @@ enum GroupChat {
         let id = "group:" + data.text("group_id")
         guard rawID(id) != nil else { return nil }
         let active = data.text("state") == "active"
-        let subtitle = pause(data.text("unavailable_reason"))
+        let subtitle = data.text("notice").nonempty ?? pause(data.text("unavailable_reason"))
             ?? (active && !data.text("preview").isEmpty ? data.text("preview") : status(data))
         let updated = Int(((data["updated_at"] as? NSNumber)?.doubleValue ?? 0) * 1000)
         return ["conversation_id":id, "title":data.text("title"), "avatar":data.object("avatar"), "group_state":data.text("state"), "subtitle":subtitle, "group_summary":status(data),
+                "muted":data.flag("muted"), "features":data["features"] as? [String] ?? [],
                 "unread":data.text("state") == "invited" || data.flag("unread"),
                 "unread_count":max(0, data["unread_count"] as? Int ?? 0),
                 "latest_history_id":data.text("latest_history_id"), "time_label":ChatTime.list(updated), "timestamp_ms":updated]
@@ -114,7 +115,7 @@ enum GroupChat {
 
     static func snapshot(_ data: JSON) -> JSON? {
         guard let row = row(data) else { return nil }
-        let unavailable = pause(data.text("unavailable_reason"))
+        let unavailable = data.text("notice").nonempty ?? pause(data.text("unavailable_reason"))
         let active = unavailable == nil && data.text("state") == "active" && data.flag("can_send")
         let creator = data["is_creator"] as? Bool ?? (data.text("distribution") != "owner"
             && data.rows("members").contains { $0.flag("self") && $0.flag("creator") })
@@ -138,16 +139,22 @@ enum GroupChat {
                         "label":message.text("label")]
             }
             let itemID = history.isEmpty ? "\(origin.utf8.count):\(origin):" + message.text("message_id") : history
-            return ["kind":"message", "item_id":itemID, "history_id":history, "text":message.text("text"),
-                    "translation":message.object("translation"),
+            let common: JSON = ["kind":"message", "item_id":itemID, "history_id":history, "text":message.text("text"),
+                    "quote":message.object("quote"), "translation":message.object("translation"),
                     "highlighted":!history.isEmpty && history == highlight, "edited":message.flag("edited"),
                     "reactions":message.rows("reactions"), "actions":message.rows("actions"),
                     "time_label":time(message["sent_at"], includeDate:true), "status":["label":outgoing ? label : ""],
                     "direction":outgoing ? "out" : "in", "group_sender":outgoing ? "" : message.text("sender"),
                     "sender_id":outgoing ? "" : sender]
+            guard message.text("kind") == "transfer" else { return common }
+            // A file has the same fields as one in any other chat.
+            return message.merging(common) { _,known in known }
+                .merging(["kind":"transfer", "status_label":message.text("transfer_label")]) { _,file in file }
         }
         return ["conversation_id":row.text("conversation_id"), "avatar":data.object("avatar"), "header":header, "items":items,
-                "features":data["features"] as? [String] ?? [], "translate":data.object("translate"),
+                "features":data["features"] as? [String] ?? [], "muted":data.flag("muted"), "leave":data.object("leave"),
+                "files_note":data.text("files_note"), "members_note":data.text("members_note"),
+                "cannot_add":data["cannot_add"] as? [String] ?? [], "translate":data.object("translate"),
                 "highlight_item_id":items.first(where: { $0.flag("highlighted") })?.text("item_id") ?? "",
                 "has_earlier":data.flag("has_earlier"), "has_later":data.flag("has_later"),
                 "unread_count":row["unread_count"] as? Int ?? 0,

@@ -373,7 +373,7 @@ that cannot connect ends with a note that they need a newer one.
 ## Translation
 
 From build 44, and only while the library offers it. **Settings → Translation** is off at first. It shows messages others wrote in your language, in the chats
-where you turn on **Translate this chat** (in the chat's info or **Group details**). The library decides what
+where you turn on **Translate this chat** (in the chat's info or **Group info**). The library decides what
 to translate and writes the request; the app sends it to OpenRouter with your own key and model. The key is
 encrypted on this phone by the Android Keystore and isn't in backups. The original is one tap away, and is what gets
 quoted, copied, forwarded and searched. `build.sh` turns the library's part on with `SZFRIENDS_TRANSLATE=1`.
@@ -386,7 +386,7 @@ choices. Confirm the invitation list before sending. Groups support text up to
 4096 UTF-8 bytes per message. Up to build 43 each person needs their original
 device with no linked devices. From build 44 groups are on all devices of each
 member once every member's app supports it, and the creator can rename a group
-and give it a picture in **Group details**.
+and give it a picture in **Group info**.
 
 - React to a message, edit your own or delete it for everyone once every member's
   app supports it. Choose **Select** to copy or forward several messages.
