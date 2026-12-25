@@ -38,7 +38,7 @@ void remove(const QString &, std::function<void(bool)> done) {
 // What the person taps under a voice message.
 void ChatWindow::State::voiceTextAction(const QJsonObject &item, const QString &command) {
 	const auto key = itemKey(item);
-	const auto place = VoicePlace{ id, key, filePath(item) };
+	const auto place = VoicePlace{ id, key, filePath(item), account };
 	if (command == u"voice_hide"_q) return keepVoiceText(place, {}, {});
 	if (command == u"voice_stop"_q) {
 		ChatListener::stopFetching(voiceText.fetching.take(key));

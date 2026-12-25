@@ -468,11 +468,13 @@ private:
 	struct {
 		bool supported = false;
 		bool here = false; // This computer writes them down itself. Otherwise the person’s OpenRouter key does it.
+		bool plain = false; // The service doesn’t say the language and the silent parts.
 		QHash<QString, QString> stages; // “writing”, “getting”, “nothing”, “failed” or “language”.
 		QHash<QString, QString> fetching;
 	} voiceText;
 	struct VoicePlace {
 		QString chat, key, path;
+		QString owner = {}; // The profile it was clicked in.
 	};
 	void voiceTextAction(const QJsonObject &item, const QString &command);
 	void chooseVoiceLanguage(const VoicePlace &place, const ChatListener::Languages &known);
