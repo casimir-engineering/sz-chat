@@ -76,9 +76,9 @@ for number in range(times):
     @step(f"Bo calls the moment the connection is there, {number + 1}")
     def _():
         leave()
-        say("after quitting, Bo's list:", follow(lambda t: t == "not connected", 45)[1])
+        say("after quitting, Bo's list:", follow(lambda t: not t.startswith(("Online", "On ")), 45)[1])
         launched = launch()
-        there_, told = follow(lambda t: t not in ("not connected", "no row"), 60)
+        there_, told = follow(lambda t: t.startswith("Online"), 60)
         say("after the start, Bo's list:", told)
         if not there_:
             return
