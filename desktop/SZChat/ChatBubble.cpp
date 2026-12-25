@@ -151,6 +151,30 @@ QString plainText(const QJsonObject &item) {
 
 namespace {
 
+// What the search compares, and where each letter of it stands in the text.
+struct Folded {
+	QString text;
+	QList<int> places;
+};
+
+Folded folded(const QString &text) {
+	auto result = Folded();
+	for (auto i = 0; i < text.size(); ++i) {
+		auto letter = text.at(i);
+		if (letter.category() == QChar::Mark_NonSpacing) continue;
+		for (auto tag = letter.decompositionTag(); tag == QChar::Canonical || tag == QChar::Wide || tag == QChar::Narrow;
+				tag = letter.decompositionTag()) {
+			const auto parts = letter.decomposition();
+			// Korean syllables stay whole.
+			if (parts.isEmpty() || letter.script() == QChar::Script_Hangul) break;
+			letter = parts.at(0);
+		}
+		result.text.append(letter.toCaseFolded());
+		result.places.append(i);
+	}
+	return result;
+}
+
 struct Link {
 	int start = 0;
 	int length = 0;
@@ -250,6 +274,24 @@ public:
 		setAccessibleName(QObject::tr("New message"));
 	}
 
+	void setTerms(const QStringList &terms) {
+		auto found = QList<QPair<int, int>>();
+		const auto here = _arriving || terms.isEmpty() ? Folded() : folded(text());
+		for (const auto &term : terms) {
+			const auto before = found.size();
+			for (auto at = here.text.indexOf(term); at >= 0; at = here.text.indexOf(term, at + term.size())) {
+				const auto from = here.places.at(at);
+				found.append({ from, here.places.at(at + term.size() - 1) + 1 - from });
+			}
+			if (found.size() > before) continue;
+			found.clear();
+			break;
+		}
+		if (_found == found) return;
+		_found = found;
+		update();
+	}
+
 	QUrl linkAt(QPoint point) const {
 		if (_links.isEmpty()) return {};
 		auto area = QTextLayout();
@@ -282,6 +324,13 @@ protected:
 			format.setForeground(QColor(ink.lightness() > 140 ? 0x8CC8FF : 0x156BA4));
 			format.setFontUnderline(true);
 			formats.append({ link.start, link.length, format });
+		}
+		for (const auto &[from, length] : _found) {
+			auto format = QTextCharFormat();
+			auto wash = QColor(ink.lightness() > 140 ? 0x6AB3F3 : 0x156BA4);
+			wash.setAlpha(90);
+			format.setBackground(wash);
+			formats.append({ from, length, format });
 		}
 		area.setFormats(formats);
 		arrange(area, width());
@@ -340,6 +389,7 @@ private:
 	}
 
 	QList<Link> _links;
+	QList<QPair<int, int>> _found; // Where the words somebody searches for stand.
 	QUrl _pressed;
 	QLabel *_time = nullptr;
 	bool _arriving = false;
@@ -786,6 +836,23 @@ void addVoiceLine(QVBoxLayout *column, const Bubble &options, bool there) {
 	column->addLayout(row);
 }
 
+}
+
+QStringList searchTerms(const QString &query) {
+	auto result = folded(query).text.simplified().split(u' ', Qt::SkipEmptyParts);
+	result.removeDuplicates();
+	return result;
+}
+
+bool hasTerms(const QString &text, const QStringList &terms) {
+	const auto here = folded(text).text;
+	return !terms.isEmpty() && std::all_of(terms.begin(), terms.end(), [&](const QString &term) { return here.contains(term); });
+}
+
+void colorTerms(QWidget *list, const QStringList &terms) {
+	for (const auto label : list->findChildren<QLabel*>()) {
+		if (const auto words = dynamic_cast<MessageText*>(label)) words->setTerms(terms);
+	}
 }
 
 QWidget *bubble(const QJsonObject &item, const Bubble &options) {

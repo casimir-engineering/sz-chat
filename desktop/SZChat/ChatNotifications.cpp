@@ -413,7 +413,8 @@ void ChatWindow::State::keepReply(const Reply &reply) {
 		box->setTextFormat(Qt::PlainText);
 		box->setTextInteractionFlags(Qt::TextSelectableByMouse);
 		box->setText(tr("Your reply wasn’t sent"));
-		box->setInformativeText(tr("You can’t send messages to this chat right now. Copy your reply if you still need it:")
+		box->setInformativeText((key.isEmpty() ? tr("SZ Chat was closed before your reply went out. Copy it if you still need it:")
+				: tr("You can’t send messages to this chat right now. Copy your reply if you still need it:"))
 			+ u"\n\n"_q + reply.text);
 		box->open();
 		return;

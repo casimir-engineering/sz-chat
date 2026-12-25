@@ -42,6 +42,7 @@ void ChatWindow::State::buildMessageSearch() {
 		finder.failed = finder.more = false;
 		finder.offset = 0;
 		finder.selectOnReply = false;
+		colorFound();
 		if (!jump.message.isEmpty()) {
 			stop(jump.token);
 			jump = {};
@@ -89,6 +90,8 @@ void ChatWindow::State::closeSearch(bool animate) {
 	finder.field->clear();
 	finder.scope->clear();
 	finder.global = false;
+	colorFound();
+	if (turnFound({})) refreshThread();
 	TelegramUi::slide(sidebar, before, true);
 	if (composerBar->isVisible()) composer->setFocus();
 }
@@ -215,7 +218,9 @@ void ChatWindow::State::showMatches() {
 	if (!status.isEmpty()) {
 		const auto hint = label(status, u"meta"_q, true);
 		hint->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
-		finder.rows->addWidget(hint, 0, Qt::AlignCenter);
+		// Centred as a widget it gets no height for lines that wrap.
+		hint->setAlignment(Qt::AlignCenter);
+		finder.rows->addWidget(hint);
 	}
 	finder.rows->addStretch();
 	finder.rows->activate();
@@ -225,6 +230,27 @@ void ChatWindow::State::showMatches() {
 			if (selected && selected->isVisible()) finder.list->ensureWidgetVisible(selected);
 		});
 	}
+}
+
+// The words somebody searches for, in the messages of the open chat.
+void ChatWindow::State::colorFound() {
+	const auto searching = sidebar->currentIndex() && (!finder.global || !highlighted.isEmpty());
+	colorTerms(history, searching ? searchTerms(finder.field->text()) : QStringList());
+}
+
+// A message that has the words only as it was written shows that for as long as the search is at it.
+bool ChatWindow::State::turnFound(const QString &key) {
+	const auto before = std::exchange(finder.turned, {});
+	const auto back = !before.isEmpty() && translation.original.remove(before);
+	if (key.isEmpty() || !sidebar->currentIndex() || translation.original.contains(key)) return back;
+	const auto item = itemWith(key);
+	const auto meaning = translated(item);
+	const auto terms = searchTerms(finder.field->text());
+	if (meaning.isEmpty() || flag(obj(item, "translation"), "uncertain")
+		|| hasTerms(meaning, terms) || !hasTerms(quoted(item).body, terms)) return back;
+	translation.original.insert(key);
+	finder.turned = key;
+	return true;
 }
 
 void ChatWindow::State::jumpToMessage(QJsonObject hit) {
@@ -256,6 +282,7 @@ void ChatWindow::State::replaceHistory(QString key, QJsonObject data) {
 		}
 		chatToken = jump.token;
 		highlighted = jump.message;
+		marked.start();
 		channel.open = false;
 		channel.filter->setChecked(false);
 		jump = {};
@@ -263,5 +290,6 @@ void ChatWindow::State::replaceHistory(QString key, QJsonObject data) {
 	}
 	if (!jumping && data == conversation) return;
 	conversation = data;
+	if (jumping) turnFound(highlighted);
 	refreshThread(jumping);
 }

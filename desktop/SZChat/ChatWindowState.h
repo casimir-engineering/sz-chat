@@ -755,7 +755,10 @@ private:
 		bool selectOnReply = false;
 		bool failed = false;
 		int offset = 0;
+		QString turned; // The message that shows what was written, because only that has the words.
 	} finder;
+	void colorFound();
+	bool turnFound(const QString &key);
 	struct HistoryJump {
 		QString token;
 		QString message;
@@ -763,6 +766,7 @@ private:
 		bool group = false;
 	} jump;
 	QString highlighted;
+	QElapsedTimer marked; // Since the jump to it. Its mark goes away by itself.
 	QString listenTo; // The voice message that was clicked before it was here.
 	QElapsedTimer listenSince;
 	QScrollArea *list = nullptr;

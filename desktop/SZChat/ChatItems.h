@@ -173,6 +173,11 @@ struct Bubble {
 // A line about the chat itself, in the middle.
 QLabel *notice(const QString &text, int limit);
 QWidget *bubble(const QJsonObject &item, const Bubble &options);
+// Words as the search compares them: small letters without accents.
+QStringList searchTerms(const QString &query);
+bool hasTerms(const QString &text, const QStringList &terms);
+// Colors them in the messages below `list` that have them all. No terms take the color away.
+void colorTerms(QWidget *list, const QStringList &terms);
 // How far one’s own message got: “waiting” (still on this device), “sent” (it left here or arrived), “read” or “failed”.
 QString signOf(const QJsonObject &item);
 // Draws it at the right end of `area` and tells how wide it is.
