@@ -629,7 +629,7 @@ impl Route {
                 return None;
             }
             // No receipt: it comes again another way.
-            keys::Sender::Unsigned { .. } => return None,
+            keys::Sender::Held { .. } => return None,
         }
         let wire = hex::encode(item.frame.get(tag::ID)?);
         let typ = item.frame.frame_type;

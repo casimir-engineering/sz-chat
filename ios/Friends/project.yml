@@ -2,7 +2,7 @@ name: SZMessenger
 settings:
   base:
     MARKETING_VERSION: "0.5.0"
-    CURRENT_PROJECT_VERSION: "31"
+    CURRENT_PROJECT_VERSION: "32"
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -52,6 +52,7 @@ targets:
         NSCameraUsageDescription: Scan QR codes and Friends IDs, and share your camera when you choose video during a call.
         NSPhotoLibraryAddUsageDescription: Save pictures and videos from your chats to Photos.
         NSMicrophoneUsageDescription: Record voice messages or speak during a call you place or accept.
+        NSSpeechRecognitionUsageDescription: Shows voice messages as text when you tap Show text.
         NSLocalNetworkUsageDescription: Discover friends on your network to share messages and files directly.
         NSBonjourServices: ["_szfriends._tcp"]
         NSBluetoothAlwaysUsageDescription: Reach nearby friends and relay encrypted messages over Bluetooth.

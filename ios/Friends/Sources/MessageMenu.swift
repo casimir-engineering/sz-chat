@@ -9,7 +9,7 @@ struct MessageMenu: View {
     let translating: Bool
     let act: (Action) -> Void
 
-    enum Action { case info, reply, forward, copy, copyTranslation(String), translate, copyLink(String), select, save, react(String), edit, recall, delete }
+    enum Action { case info, reply, forward, copy, copyTranslation(String), translate, copyLink(String), select, save, react(String), edit, recall, delete, mark(Bool) }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -32,9 +32,10 @@ struct MessageMenu: View {
                     }
                 } label: { Label("React",systemImage:"face.smiling").shown() }
             }
-            if canWrite && features.quote && !message.title.isEmpty { button("Reply","arrowshape.turn.up.left",.reply) }
+            if canWrite && features.quote && !message.title.isEmpty && (!features.mark || ChannelChat.sent(item)) { button("Reply","arrowshape.turn.up.left",.reply) }
             if ForwardBatch([item]) != nil { button("Forward","arrowshape.turn.up.right",.forward) }
             if !message.body.isEmpty || message.picture != nil { button("Copy","doc.on.doc",.copy) }
+            if let words = VoiceText.words(item) { button("Copy text","doc.on.doc",.copyTranslation(words)) }
             if let words = Translation.words(item) { button("Copy translation","character.bubble",.copyTranslation(words)) }
             if translating && Translation.onRequest(item) { button("Translate","character.bubble",.translate) }
             if SharedCard(item)?.url != nil { button("Copy link","link",.copyLink(item.object("card").text("url"))) }
@@ -43,6 +44,10 @@ struct MessageMenu: View {
                 ShareLink(item:URL(fileURLWithPath:path)) { Label("Share",systemImage:"square.and.arrow.up").shown() }
             }
             if offers("edit_message") { button("Edit","pencil",.edit) }
+            if features.mark && ChannelChat.markable(item) {
+                if item.object("done").isEmpty { button("Mark as done","checkmark.seal",.mark(true)) }
+                else { button("Mark as open","arrow.uturn.backward",.mark(false)) }
+            }
             button("Select","checkmark.circle",.select)
             if features.info { button("Info","info.circle",.info) }
             if features.deleteMessage { button("Delete","trash",role:.destructive,.delete) }
@@ -163,14 +168,16 @@ struct ChatMembersPage: View {
     }
 }
 
-private struct MuteChat: View {
+struct MuteChat: View {
     let id: String
+    /// What the list says, until the chat itself is there.
+    var before = false
     @EnvironmentObject private var core: Friends
     @State private var wanted: Bool?
     @State private var failed = false
 
     var body: some View {
-        let muted = core.chat.flag("muted")
+        let muted = core.chat.isEmpty ? before : core.chat.flag("muted")
         Section {
             Toggle(words:"Mute notifications",isOn:Binding(get:{ wanted ?? muted },set:change)).disabled(wanted != nil)
                 .onChange(of:muted) { _,_ in wanted = nil }

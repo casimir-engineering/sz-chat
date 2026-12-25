@@ -36,8 +36,9 @@ pub(super) enum Sender {
     Known,
     /// The device signed it with another connection key.
     Changed(Key),
-    /// A device that signs its items did not sign this one. `late`: it was written after the device began to.
-    Unsigned { late: bool },
+    /// Not shown. A device that signs its items did not sign this one; `warn`: it was written after the device began to.
+    /// Or an earlier key of the device signed it: it waited while the friend went on to the one we know now.
+    Held { warn: bool },
 }
 
 /// The connection key we know a friend's device by.
@@ -65,13 +66,31 @@ pub(super) fn sender(
     if let Some(key) = signer {
         // Kept for the other key as well: it counts from the moment the person accepts it.
         announced(store, device, &key, mailbox, true);
-        return if known.is_none_or(|known| known == key) { Sender::Known } else { Sender::Changed(key) };
+        let earlier = is_earlier(store, person, device, &key, known, sent);
+        if let Some(sent) = sent {
+            let _ = store.key_used(device, &key, sent);
+        }
+        return match known {
+            Some(known) if known != key && earlier => Sender::Held { warn: false },
+            Some(known) if known != key => Sender::Changed(key),
+            _ => Sender::Known,
+        };
     }
     let since = known.and_then(|key| store.mailbox_key(device, &key).ok()).and_then(|k| k.signs_since);
     match since {
         None if !present => Sender::Known,
-        since => Sender::Unsigned { late: sent.zip(since).is_some_and(|(sent, since)| sent > since + CLOCKS) },
+        since => Sender::Held { warn: sent.zip(since).is_some_and(|(sent, since)| sent > since + CLOCKS) },
     }
+}
+
+/// Whether the friend's device had `key` before the one we know, or before the one that waits for the person's answer:
+/// that one was in use after this item was written. Without the item's date, after `key` was last.
+fn is_earlier(store: &Store, person: &Person, device: &Key, key: &Key, known: Option<Key>, sent: Option<f64>) -> bool {
+    let first = person.identity_key.as_ref() == Some(device);
+    let waiting = first.then(|| store.pending_static_key(&person.conversation_id).ok().flatten()).flatten();
+    let used = |key: &Key| store.key_used_at(device, key).ok().flatten();
+    let Some(current) = waiting.or(known).filter(|current| current != key) else { return false };
+    used(&current).zip(sent.or_else(|| used(key))).is_some_and(|(current, then)| then < current)
 }
 
 /// The device with the connection key `static_key` proved it, and said what its mailbox key is and whether it signs.
@@ -113,6 +132,7 @@ impl State {
         };
         let mailbox = mailbox.and_then(|k| k.try_into().ok());
         announced(&mut self.store, &device, &static_key, mailbox, mailbox.is_some());
+        let _ = self.store.key_used(&device, &static_key, unix_now());
         if self.store.key_proved(&device, &static_key).unwrap_or(false) {
             self.changed();
         }

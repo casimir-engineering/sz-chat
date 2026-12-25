@@ -70,8 +70,9 @@ struct Chat: View {
         _open = StateObject(wrappedValue:OpenChat(id))
     }
 
-    private func revise(body: String? = nil, quote: String? = nil, of item: String? = nil) {
-        let value = Draft(body: body ?? draft.body, quote: quote ?? draft.quote, quoteID: quote == nil ? draft.quoteID : item)
+    private func revise(body: String? = nil, quote: String? = nil, of item: String? = nil, from sender: FeedbackSender? = nil) {
+        let value = Draft(body: body ?? draft.body, quote: quote ?? draft.quote, quoteID: quote == nil ? draft.quoteID : item,
+                          feedback: quote == nil ? draft.feedback : sender)
         core.edit { $0.update(value, in: id) }
     }
     @State private var choosingFiles = false
@@ -89,13 +90,23 @@ struct Chat: View {
     @State private var translationSettings = false
     @State private var languages: LanguagePair?
     @State private var untranslated = ""
+    /// In a channel: only what isn’t done yet.
+    @State private var onlyOpen = false
+    @State private var marking: JSON?
+    @State private var asked: JSON?
+    /// Somebody who sent feedback, to be added as a friend.
+    @State private var adding: String?
 
     var body: some View {
         let data = core.visibleChat(id)
         let header = data.object("header")
         let features = ChatFeatures(data, id: id)
         messageHistory(data, features)
+        .overlay { if ChannelChat.isRef(id) { emptyChannel(data) } }
         .background(Wallpaper(chat: true).ignoresSafeArea())
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if features.mark && picks == nil { ChannelFilter(onlyOpen:Binding(get:{ onlyOpen },set:show)) }
+        }
         .safeAreaInset(edge: .bottom) {
             if picks != nil { pickBar(data, features) }
             else if data.flag("has_later") {
@@ -130,7 +141,7 @@ struct Chat: View {
                     // An icon for it as well would leave no room for a group’s name.
                     Button(action:showInfo) { chatTitle(data).modifier(FeedbackCover()) }
                         .buttonStyle(.plain)
-                        .accessibilityHint(features.members || features.group ? "Opens group info" : "Opens contact info")
+                        .accessibilityHint(ChannelChat.isRef(id) ? "Opens channel info" : features.members || features.group ? "Opens group info" : "Opens contact info")
                 } else {
                     chatTitle(data).modifier(FeedbackCover())
                 }
@@ -182,6 +193,8 @@ struct Chat: View {
         .navigationDestination(item:$about) { place in
             InfoPage(place,over:true,members:roster,removed:{ removedContact = true }) { about = nil }
         }
+        .navigationDestination(item:$adding) { AddFriend(id:$0) }
+        .modifier(MarkDialogs(chat:id,marking:$marking,asked:$asked))
         .coveredSheet(isPresented:$translationSettings) {
             NavigationStack { TranslationSettings().toolbar { Button(words:"Done") { translationSettings = false } } }
         }
@@ -225,12 +238,12 @@ struct Chat: View {
         }
         .onAppear {
             if removedContact { dismiss() }
-            else if !core.cover(id,false,by:open.screen) { core.open(id, at: initialMessage, by: open.screen, since: open.path) }
+            else if !core.cover(id,false,by:open.screen) { core.open(id, at: initialMessage, by: open.screen, since: open.path, open: onlyOpen) }
         }
         .onDisappear {
             seen.reading = nil
             // Below its own page the chat stays as it was left.
-            if about == nil { core.close(id, by: open.screen) }
+            if about == nil && adding == nil { core.close(id, by: open.screen) }
             voice.keep()
             VoicePlayer.shared.stop()
         }
@@ -253,6 +266,27 @@ struct Chat: View {
         focused = false
         core.cover(id,true,by:open.screen)
         about = ChatDestination(conversation:id,info:true)
+    }
+
+    private func show(open: Bool) {
+        guard open != onlyOpen else { return }
+        onlyOpen = open
+        followingLatest = true
+        core.open(id,open:open)
+        latestRequest += 1
+    }
+
+    /// A quoted message can be one that is done.
+    private func show(message: String) {
+        onlyOpen = false
+        core.open(id,at:message)
+    }
+
+    private func answer(_ sender: FeedbackSender) {
+        guard sender.chat.isEmpty else { write(sender.chat); return }
+        focused = false
+        core.cover(id,true,by:open.screen)
+        adding = sender.friendsID
     }
 
     /// To the chat with somebody whose profile is open.
@@ -280,7 +314,7 @@ struct Chat: View {
         case .info: info = MessageInfo.Request(conversation:id,item:item)
         case .reply:
             editing = nil
-            revise(quote:Draft.excerpt(message.title),of:key)
+            revise(quote:Draft.excerpt(message.title),of:key,from:FeedbackSender(item))
             focused = true
         case .forward: forwarding = ForwardBatch([item])
         case .copy: MessageClipboard.copy([item])
@@ -297,6 +331,7 @@ struct Chat: View {
         case .edit: editing = (key,message.body); focused = true
         case .recall: recalling = item
         case .delete: deleting = [key]
+        case .mark(let done): if done { marking = item } else { core.mark(item,done:false,in:id) }
         }
     }
 
@@ -320,14 +355,15 @@ struct Chat: View {
 
     @ViewBuilder private func row(_ item: JSON, _ features: ChatFeatures) -> some View {
         let key = item.text("item_id")
-        let bubble = MessageBubble(item:item,react:features.react ? { run("react",key,["emoji":$0]) } : nil,
-                                   openQuote:{ core.open(id,at:$0) },
-                                   openSender:item.text("sender_id").isEmpty ? nil : {
+        let bubble = MessageBubble(item:item,chat:LinkedChat.outside(id) || GroupChat.rawID(id) != nil ? nil : id,
+                                   react:features.react ? { run("react",key,["emoji":$0]) } : nil,
+                                   openQuote:{ show(message:$0) },
+                                   openSender:ChannelChat.isRef(id) || item.text("sender_id").isEmpty ? nil : {
                                        person = PersonRef(conversation:id,member:item.text("sender_id"),name:MessageContent(item).sender,
                                                           avatar:item.object("sender_avatar"))
                                    },
                                    resolveCard:{ run("resolve_card",key) },
-                                   original:originals.contains(key)) { tap in
+                                   original:originals.contains(key),translation:{ tap in
             switch tap {
             case .switched: originals.formSymmetricDifference([key])
             case .retry: translation.retry(key,in:id)
@@ -336,7 +372,7 @@ struct Chat: View {
                 untranslated = key
                 languages = LanguagePair(from:language,to:translation.state.text("to"))
             }
-        }
+        },answer:answer,showDone:{ asked = item })
         if let picks, ["message","transfer"].contains(item.text("kind")) {
             let active = picks.contains(key)
             Button { if active { self.picks?.remove(key) } else { self.picks?.insert(key) } } label: {
@@ -348,6 +384,14 @@ struct Chat: View {
             }.buttonStyle(.plain).accessibilityLabel([MessageContent(item).title,item.text("time_label")].filter { !$0.isEmpty }.joined(separator:", "))
                 .accessibilityAddTraits(active ? .isSelected : [])
         } else { bubble }
+    }
+
+    @ViewBuilder private func emptyChannel(_ data: JSON) -> some View {
+        if data.rows("items").isEmpty && data["items"] != nil {
+            if data.object("channel").flag("loading") || data.flag("has_earlier") { ProgressView() }
+            else if onlyOpen { ContentUnavailableView("Everything is done",systemImage:"checkmark.circle").shown() }
+            else { ContentUnavailableView("No messages yet",systemImage:"bubble.left").shown() }
+        }
     }
 
     @ViewBuilder private func card(_ text: String, font: Font = .body) -> some View {
@@ -519,10 +563,12 @@ struct Chat: View {
                     Image(systemName:"bell.slash.fill").shown().font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted")
                 }
             }
-            HStack(spacing: 5) {
-                // Without a line yet its place stays, so the name doesn’t move when it comes.
-                Text(verbatim: header.text("subtitle").nonempty ?? (ChatFeatures(data,id:id).contact ? " " : "")).shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                RouteBadge(header.object("route"))
+            // Between friends the place of the line stays, so the name doesn’t move when it comes.
+            if ChatFeatures(data,id:id).contact || !header.text("subtitle").isEmpty || !Route(header.object("route")).indicators.isEmpty {
+                HStack(spacing: 5) {
+                    Text(verbatim: header.text("subtitle").nonempty ?? " ").shown(ifFixed:header.text("subtitle")).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                    RouteBadge(header.object("route"))
+                }
             }
         }
         .contentShape(Rectangle())
@@ -538,6 +584,10 @@ struct Chat: View {
                 FieldBanner(text:QuotedText(sender:"Edit message",text:editing.text),cancel:"Cancel editing") { self.editing = nil }
             } else if !draft.quote.isEmpty {
                 FieldBanner(text:QuotedText(text:draft.quote),cancel:"Cancel reply") { revise(quote: "") }
+                // As it is now, or as it was when the answer was begun.
+                if let sender = core.chat.rows("items").first(where:{ $0.text("item_id") == draft.quoteID }).map(FeedbackSender.init) ?? draft.feedback {
+                    AnswerNote(sender:sender,answer:answer)
+                }
             }
             if editing == nil && !pasted.isEmpty {
                 ScrollView(.horizontal) {
@@ -552,6 +602,7 @@ struct Chat: View {
         }
         .padding(8).background(.bar)
         .onChange(of:core.folderAccount,initial:true) { _,account in
+            ChannelChat.keepOldDraft(id,account:account)
             pasted = PastedPicture.all(id,account:account)
             voice.load(account)
         }
@@ -661,7 +712,7 @@ struct Chat: View {
             guard core.ready, core.chat.text("conversation_id") == id else { return }
             let value = draft
             let empty = written.isEmpty
-            guard value.outgoing.utf8.count <= (core.chat.object("composer")["max_text_bytes"] as? Int ?? 32768) else {
+            guard !ChannelChat.isRef(id) || written.unicodeScalars.count <= ChannelChat.longest, value.outgoing.utf8.count <= (core.chat.object("composer")["max_text_bytes"] as? Int ?? 32768) else {
                 core.notice = "This message is too long. Shorten the message or remove the quote."
                 return
             }
@@ -691,16 +742,27 @@ struct Chat: View {
     private func send(_ value: Draft, with files: [JSON] = [], done: @escaping () -> Void = {}) {
         sending = true
         latestRequest += 1
+        ChannelChat.fitting(files,for:id) { files in
+            guard let files else { sending = false; core.notice = ChannelChat.unreadable; return }
+            deliver(value,with:files,done:done)
+        }
+    }
+
+    private func deliver(_ value: Draft, with files: [JSON], done: @escaping () -> Void) {
         var fields: JSON = [group == nil ? "conversation_id" : "group_id":group ?? id,
                             "text":value.outgoing, "client_token":value.token]
-        if group == nil, !value.quote.isEmpty, let quoted = value.quoteID { fields["quote_item_id"] = quoted }
+        if group == nil, !value.quote.isEmpty, let quoted = value.quoteID {
+            fields["quote_item_id"] = quoted
+            // The quote goes on its own there.
+            if ChannelChat.isRef(id) { fields["text"] = value.body.trimmingCharacters(in:.whitespacesAndNewlines) }
+        }
         if !files.isEmpty { fields["attachments"] = files }
-        func tidy() { files.forEach { SmallPicture.remove($0.text("preview")) } }
+        func tidy() { ChannelChat.tidy(files,for:id) }
         core.call(group == nil ? "send_message" : "send_group_message", fields, failure: { reply in
             tidy()
             sending = false
             let message = reply.text("message")
-            core.notice = GroupChat.reason(reply.text("code"))
+            core.notice = ChannelChat.reason(reply.text("code"),in:id) ?? GroupChat.reason(reply.text("code"))
                 ?? (message.isEmpty ? "Couldn’t send the message. Try again." : message)
         }) { _ in
             tidy()

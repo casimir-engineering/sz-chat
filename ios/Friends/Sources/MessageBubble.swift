@@ -186,6 +186,8 @@ struct MessageContent {
 struct MessageBubble: View {
     @Environment(\.colorScheme) private var scheme
     let item: JSON
+    /// The private chat it is in, for the text of its voice messages.
+    var chat: String?
     var react: ((String) -> Void)?
     var openQuote: ((String) -> Void)?
     var openSender: (() -> Void)?
@@ -194,6 +196,9 @@ struct MessageBubble: View {
     /// The person switched this message back to how it was written.
     var original = false
     var translation: ((TranslationLine.Tap) -> Void)?
+    /// Writes to somebody who sent feedback.
+    var answer: ((FeedbackSender) -> Void)?
+    var showDone: (() -> Void)?
     @State private var preview = false
     private var outgoing: Bool { item.text("direction") == "out" }
 
@@ -235,6 +240,7 @@ struct MessageBubble: View {
                         else { quote(message) }
                     }
                     if message.isFile { attachment(message) }
+                    if message.isVoice, message.body.isEmpty, let chat { VoiceWords(item:item,chat:chat,path:message.path,original:original,translation:translation) }
                     if let card = SharedCard(item) {
                         if !card.caption.isEmpty { Text(MessageLinks.text(card.caption)) }
                         MessageCard(card:card,resolve:resolveCard)
@@ -252,6 +258,9 @@ struct MessageBubble: View {
                         Actions(item: item, key: message.isFile ? "transfer_id" : "item_id")
                     }
                     if !item.rows("reactions").isEmpty { reactions }
+                    if !item.object("feedback").isEmpty || !item.object("done").isEmpty {
+                        ChannelLines(item:item,answer:answer,showDone:showDone)
+                    }
                     if item.flag("edited") || !item.text("time_label").isEmpty || !state(message).isEmpty {
                         // Without a bubble the time stands on the wallpaper.
                         if message.sticker { footer(message).padding(.horizontal,8).padding(.vertical,3).background(.regularMaterial,in:Capsule()) }

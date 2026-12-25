@@ -126,7 +126,7 @@ impl Mailbox {
                         self.wait(id);
                         return None;
                     }
-                    keys::Sender::Unsigned { late } => {
+                    keys::Sender::Held { warn } => {
                         if already_here(&state.store, &person, &content.frame, &wire) {
                             if content.frame.frame_type == FrameType::Message {
                                 self.paused.remove(&id);
@@ -144,7 +144,7 @@ impl Mailbox {
                             }
                             let first = person.identity_key == Some(delivery.device);
                             let live = state.sessions.live_for(&person.conversation_id).is_some();
-                            if late && first && looks > 1 && !live {
+                            if warn && first && looks > 1 && !live {
                                 state.hold_unsigned(&person);
                             }
                             return None;

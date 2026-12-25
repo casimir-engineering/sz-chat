@@ -45,8 +45,6 @@ final class Friends: ObservableObject {
     var connectionsRefresh: DispatchWorkItem?
     @Published var scanning = false
     @Published var supportsFeedback = false
-    @Published var channels = [FeedbackChannel]()
-    @Published var feedbackRevision: Int?
     private var foldersRevision: Int?
     /// A szchat:// link from another app. It is asked about like a scanned code.
     @Published var openedLink: OpenedLink?
@@ -58,13 +56,16 @@ final class Friends: ObservableObject {
     var appsReady: Bool { !supportsPlugins || (appsLoaded && (connectionsLoaded || !supportsLinkedChats)) }
     var connectedPeers: Set<String> { Set(connections.map(\.peer).filter { !$0.isEmpty }) }
     var carrierIDs: Set<String> { Set(linkedApps.map(\.peer)).union(connectedPeers) }
-    var personRows: [JSON] {
+    var personRows: [JSON] { chatRows.filter { !ChannelChat.isRef($0.text("conversation_id")) } }
+    /// Chats with friends and channels, in the library’s order.
+    var chatRows: [JSON] {
         let raw = list.rows("rows")
         guard supportsPlugins else { return raw }
         guard appsReady else { return [] }
         let hidden = carrierIDs
         return raw.filter { !hidden.contains($0.text("conversation_id")) && !LinkedChat.isRef($0.text("conversation_id")) }
     }
+    var channelChoices: [ChatChoice] { ChatChoice.available(chatRows.filter { ChannelChat.isRef($0.text("conversation_id")) }) }
     /// Chats of linked apps, private and groups.
     var linkedRows: [JSON] {
         guard appsReady else { return [] }
@@ -87,6 +88,7 @@ final class Friends: ObservableObject {
     @Published var supportsGroupSearch = false
     @Published var supportsOwnerGroups = false
     @Published var supportsTranslation = false
+    @Published var supportsVoiceText = false
     /// Its creator can give a group another name or a picture.
     @Published var changesGroups = false
     @Published var groupRows: [JSON] = []
@@ -366,7 +368,7 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "chat.plugins", "chat.plugins2", "chats.linked", "feedback.v1", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"] + Translation.capabilities,
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "send.files", "groups", "groups.search", "chat.folders", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"] + Translation.capabilities + VoiceText.capabilities,
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
@@ -375,6 +377,7 @@ final class Friends: ObservableObject {
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
             supportsFeedback = (frame["capabilities"] as? [String] ?? []).contains("feedback.v1")
             supportsTranslation = (frame["capabilities"] as? [String] ?? []).contains("translate.v1")
+            supportsVoiceText = (frame["capabilities"] as? [String] ?? []).contains("voice.text.v1")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
             supportsPushWake = (frame["capabilities"] as? [String] ?? []).contains("push.wake.v1")
             canSetFocus = (frame["capabilities"] as? [String] ?? []).contains("notifications")
@@ -382,7 +385,6 @@ final class Friends: ObservableObject {
             ready = true
             if supportsTranslation { Translation.shared.load() }
             watchChannels()
-            refreshChannels()
             for view in ["list", "profile", "join", "settings"] { call("subscribe", ["view": view]) }
             supportsCalls = (frame["capabilities"] as? [String] ?? []).contains("calls.direct")
             supportsGroups = (frame["capabilities"] as? [String] ?? []).contains("groups")
@@ -394,7 +396,7 @@ final class Friends: ObservableObject {
             supportsOwnerGroups = (frame["capabilities"] as? [String] ?? []).contains("groups.owner")
             changesGroups = supportsGroups && (frame["capabilities"] as? [String] ?? []).contains("groups.change")
             if supportsGroups { call("subscribe", ["view": "groups"]) }
-            if let selected { open(selected,reading:reading) }
+            if let selected { open(selected,reading:reading,open:onlyOpen) }
             #if LOCAL_ONLY || targetEnvironment(simulator)
             if !ProcessInfo.processInfo.arguments.contains("-noDiscovery") { call("activate") }
             #else
@@ -410,9 +412,8 @@ final class Friends: ObservableObject {
             supportsLinkedChats = false
             supportsFeedback = false
             supportsTranslation = false
+            supportsVoiceText = false
             Translation.shared.reset()
-            channels = []
-            feedbackRevision = nil
             foldersRevision = nil
             resetApps()
             supportsFolders = false
@@ -466,10 +467,6 @@ final class Friends: ObservableObject {
                 if folders != foldersRevision {
                     foldersRevision = folders
                     if folders != nil { refreshFolders() }
-                }
-                if let revision = data["feedback_revision"] as? Int, revision != feedbackRevision {
-                    feedbackRevision = revision
-                    refreshChannels()
                 }
                 warmRows(data.rows("rows"))
                 PrivateNotifications.shared.deliver()
@@ -552,7 +549,7 @@ final class Friends: ObservableObject {
         let route = row.object("route")
         let header: JSON = ["title":row.text("title"), "route":route,
                             "subtitle":GroupChat.rawID(id) == nil ? route.text("label") : row.text("group_summary")]
-        let writable = LinkedChat.isRef(id) ? row.flag("can_send") : !row.text("drop_label").isEmpty
+        let writable = LinkedChat.outside(id) ? row.flag("can_send") : !row.text("drop_label").isEmpty
         return ["header":header, "composer":["visible":writable, "enabled":false]]
     }
 
@@ -566,6 +563,8 @@ final class Friends: ObservableObject {
 
     /// False when only a page about the chat was opened, not its messages. They stay unread.
     private var reading = true
+    /// Only what isn’t done yet is shown in a channel.
+    private var onlyOpen = false
     /// A page lies over the messages.
     private var covered = false
 
@@ -577,10 +576,11 @@ final class Friends: ObservableObject {
         return true
     }
 
-    func open(_ id: String, at message: String? = nil, by screen: UUID? = nil, since path: Int = 0, reading: Bool = true) {
+    /// `open` leaves out what is marked as done in a channel.
+    func open(_ id: String, at message: String? = nil, by screen: UUID? = nil, since path: Int = 0, reading: Bool = true, open onlyOpen: Bool = false) {
         if let screen, screen != shownBy, path < shownPath, selected != nil {
             // It appears once more while it makes room for the chat that is open now.
-            waiting = (screen, { [weak self] in self?.open(id, at: message, by: screen, since: path, reading: reading) })
+            waiting = (screen, { [weak self] in self?.open(id, at: message, by: screen, since: path, reading: reading, open: onlyOpen) })
             return
         }
         if reading { PrivateNotifications.shared.clear(id) }
@@ -601,12 +601,14 @@ final class Friends: ObservableObject {
         }
         selected = id
         self.reading = reading
+        self.onlyOpen = onlyOpen
         if !reading && chat.isEmpty, let preview = previews[id] { chat = preview }
         publishFocus()
         let request = selection
         if ready {
             var fields: JSON = ["conversation_id": id]
             if let message { fields["message_id"] = message }
+            if onlyOpen { fields["open"] = true }
             var intent = "open_conversation"
             if let raw = GroupChat.rawID(id) {
                 guard supportsGroups else { return }
@@ -680,15 +682,24 @@ final class Friends: ObservableObject {
     /// The small pictures are read during the call and not needed after it.
     func sendFiles(_ files: [JSON], to conversation: String, token: String,
                    failure: ((JSON) -> Void)? = nil, done: (() -> Void)? = nil) {
-        func tidy() { files.forEach { SmallPicture.remove($0.text("preview")) } }
-        call("send_files", ["conversation_id": conversation, "files": files, "client_token": token],
-             showResultMessage: failure == nil, failure: { error in
-            tidy()
-            if let failure { failure(error) }
-            else { self.notice = GroupChat.reason(error.text("code")) ?? error.text("message").nonempty ?? "Couldn’t send. Try again." }
-        }) { _ in
-            tidy()
-            done?()
+        ChannelChat.fitting(files, for: conversation) { files in
+            guard let files else {
+                if let failure { failure([:]) } else { self.notice = ChannelChat.unreadable }
+                return
+            }
+            func tidy() { ChannelChat.tidy(files, for: conversation) }
+            self.call("send_files", ["conversation_id": conversation, "files": files, "client_token": token],
+                      showResultMessage: failure == nil, failure: { error in
+                tidy()
+                if let failure { failure(error) }
+                else {
+                    self.notice = ChannelChat.reason(error.text("code"), in: conversation) ?? GroupChat.reason(error.text("code"))
+                        ?? error.text("message").nonempty ?? "Couldn’t send. Try again."
+                }
+            }) { _ in
+                tidy()
+                done?()
+            }
         }
     }
 

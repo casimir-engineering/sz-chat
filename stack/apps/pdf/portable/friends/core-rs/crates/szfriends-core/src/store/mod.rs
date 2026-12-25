@@ -222,6 +222,7 @@ impl Store {
         moved::follow(&conn, &state_dir)?;
         trust::prepare(&conn)?;
         let_in::prepare(&conn)?;
+        mailbox_keys::prepare(&conn)?;
         let search_uses_index = search::prepare(&conn, !options.disable_trigram)?;
         // An entry caught mid-send after a crash is sent again under the same id; the recipient deduplicates.
         conn.execute(

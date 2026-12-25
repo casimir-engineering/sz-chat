@@ -43,7 +43,7 @@ struct FolderBook: Equatable {
         guard let original else { return [["op":"create", "name":title, "chat_ids":ids.sorted()]] }
         var actions: [JSON] = []
         if original.name != title { actions.append(["op":"rename", "folder_id":original.id, "name":title]) }
-        if original.ids.union(ids).contains(where:LinkedChat.isRef) {
+        if original.ids.union(ids).contains(where:LinkedChat.outside) {
             // Chats of an app that isn't linked now stay in the folder, so send only what changed.
             let added = ids.subtracting(original.ids), removed = original.ids.subtracting(ids)
             if !added.isEmpty { actions.append(["op":"add", "folder_id":original.id, "chat_ids":added.sorted()]) }
