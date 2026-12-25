@@ -85,6 +85,9 @@ def _():
     sys.argv = kept
     time.sleep(3)
     for turn in range(3):
+        if turn:
+            click(text="Example Chat", kind="Button")
+            time.sleep(1)
         screen.chat("Weekend")
         time.sleep(1)
         paste(f"Plain **here** {turn}")
@@ -93,6 +96,8 @@ def _():
             shot("linked")
         say(turn, "linked:", repr(field()))
         keyboard.send_keys("^a{DEL}")
+        [b for b in parts(control_type="Button") if b.is_visible() and (b.element_info.name or "").split(",")[0] == "Chats"][0].click_input()
+        time.sleep(1)
         screen.chat("Bo Lindgren")
         time.sleep(1)
         say(turn, "back:", repr(field()), "still open:", bool(screen.windows()))
