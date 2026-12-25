@@ -61,8 +61,12 @@ private struct Root: View {
                 .navigationDestination(for: ChatDestination.self) { place in
                     if place.info {
                         InfoPage(place,removed:{ path.removeAll { $0 == place || place.folder != nil && $0.folder == place.folder } }) {
-                            path.append(ChatDestination(conversation:place.conversation))
+                            let chat = ChatDestination(conversation:place.conversation)
+                            // From somebody in Contacts the way back leads to the chats.
+                            if path.contains(where:\.contacts) { path = [chat] } else { path.append(chat) }
                         }
+                    } else if place.contacts {
+                        Contacts { path.append($0) }
                     } else if place.archive {
                         ChatList(archive:true,leave:{ path.removeAll(where:\.archive) },go:{ path.append($0) })
                     } else if let folder = place.folder {
@@ -148,7 +152,10 @@ struct ChatList: View {
         }
     }
 
-    private var allRows: [JSON] { core.groupRows + core.chatRows + core.linkedRows }
+    private var allRows: [JSON] { (core.groupRows + core.chatRows + core.linkedRows).filter {
+        // Somebody whose chat was deleted is still found, and stays while something is written to them.
+        !$0.flag("chat_deleted") || !query.isEmpty || core.local.drafts[$0.text("conversation_id")] != nil
+    } }
     @State private var appID: String?
     @State private var channel: String?
     private var activeApp: LinkedApp? { core.linkedApps.first(where: { $0.id == appID }) }
@@ -361,11 +368,12 @@ struct ChatList: View {
                 }
             }
         }
-        .alert(deleting.map { GroupChat.rawID($0.id) == nil ? "Delete “\($0.data.text("title"))” from this device?" : "Delete “\($0.data.text("title"))”?" } ?? "",isPresented:Binding(
+        .alert(deleting.map(deletion) ?? "",isPresented:Binding(
             get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),presenting:deleting) { entry in
-            Button("Delete chat",role:.destructive) {
-                core.call("delete_history",["conversation_id":entry.id],showResultMessage:false,failure:{ _ in
-                    core.notice = "Couldn’t delete this chat. Try again."
+            Button("Delete",role:.destructive) {
+                core.call("delete_history",["conversation_id":entry.id],showResultMessage:false,failure:{ error in
+                    core.notice = (["not_allowed","stale","group_needs_update"].contains(error.text("code")) ? error.text("message").nonempty : nil)
+                        ?? "Couldn’t delete this chat. Try again."
                 }) { _ in
                     core.edit { $0.forget(entry.id) }
                     PastedPicture.forget(entry.id,account:core.folderAccount)
@@ -373,10 +381,7 @@ struct ChatList: View {
                 }
             }
             Button("Cancel",role:.cancel) {}
-        } message: { entry in
-            if GroupChat.rawID(entry.id) == nil { Text("It stays in \(entry.data.object("app").text("name")). A new message brings it back here.") }
-            else { Text("Its messages are deleted from all your devices.") }
-        }
+        } message: { Text(deletionNote($0)) }
         .navigationDestination(item:$adding) { AddFriend(id:$0) }
         .navigationDestination(item:$channel) { Chat(id:$0) }
         .modifier(LeaveChannel(id:leaving?.id ?? "",name:leaving?.data.text("title") ?? "",asking:Binding(get:{ leaving != nil },set:{ if !$0 { leaving = nil } })))
@@ -433,6 +438,7 @@ struct ChatList: View {
                     }
                     if core.supportsGroups {
                         Menu {
+                            Button { go(ChatDestination(contacts:true)) } label: { Label("Contacts",systemImage:"person.crop.circle").shown() }
                             Button { adding = "" } label: { Label("Add friends",systemImage:"person.badge.plus").shown() }
                             Button { creating = true } label: { Label("New group",systemImage:"person.3").shown() }
                         } label: { Label("New chat",systemImage:"square.and.pencil").shown() }
@@ -442,6 +448,26 @@ struct ChatList: View {
                 }
             }
         }
+    }
+
+    private func deletion(_ entry: ChatRow) -> String {
+        let name = entry.data.text("title")
+        if GroupChat.rawID(entry.id) != nil || entry.data.flag("group") { return "Delete the chat “\(name)”?" }
+        return "Delete your chat with \(name)?"
+    }
+
+    private func deletionNote(_ entry: ChatRow) -> String {
+        if LinkedChat.isRef(entry.id) {
+            return core.deletesChats ? "The messages are deleted on your devices. The others keep their copies.\n\nIt comes back when somebody writes."
+                : "The messages are deleted on this device. It stays in \(entry.data.object("app").text("name")) and comes back here when somebody writes."
+        }
+        if GroupChat.rawID(entry.id) != nil {
+            let member = core.deletesChats && entry.data.text("group_state") == "active"
+            return "The messages are deleted on your devices. The others keep their copies." +
+                (member ? "\n\nYou stay in the group, and the chat comes back when somebody writes." : "")
+        }
+        let name = entry.data.text("title")
+        return "The messages are deleted on your devices. \(name) keeps their copy, and anything you sent that is still waiting to go won’t be sent.\n\n\(name) stays in your contacts."
     }
 
     private func finishSelection() {
@@ -523,6 +549,8 @@ struct ChatList: View {
             Button(role:.destructive) { deleting = entry } label: { Label("Delete chat",systemImage:"trash").shown() }
         } else if ChannelChat.isRef(id) {
             Button(role:.destructive) { leaving = entry } label: { Label("Remove from chats",systemImage:"minus.circle").shown() }
+        } else if core.deletesChats && id != "you" && !id.hasPrefix("request:") && !entry.data.flag("blocked") && entry.data.object("waiting").isEmpty {
+            Button(role:.destructive) { deleting = entry } label: { Label("Delete chat",systemImage:"trash").shown() }
         }
     }
 

@@ -174,6 +174,8 @@ struct ChatDestination: Hashable {
     /// One of the person's own folders instead of a chat.
     var folder: String? = nil
     var archive = false
+    /// The people to write to.
+    var contacts = false
     /// The page about it instead of the chat or the folder itself.
     var info = false
 }

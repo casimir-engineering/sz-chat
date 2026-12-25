@@ -88,6 +88,10 @@ final class Friends: ObservableObject {
     @Published var supportsGroupSearch = false
     @Published var supportsOwnerGroups = false
     @Published var supportsTranslation = false
+    /// Single messages, and a chat from its next message on.
+    @Published var translatesSingle = false
+    /// A deleted chat leaves the list, and its friend or group stays.
+    @Published var deletesChats = false
     @Published var supportsVoiceText = false
     /// Its creator can give a group another name or a picture.
     @Published var changesGroups = false
@@ -378,6 +382,8 @@ final class Friends: ObservableObject {
             supportsLinkedChats = supportsPlugins && (frame["capabilities"] as? [String] ?? []).contains("chat.plugins2")
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
             supportsFeedback = (frame["capabilities"] as? [String] ?? []).contains("feedback.v1")
+            deletesChats = (frame["capabilities"] as? [String] ?? []).contains("chats.delete")
+            translatesSingle = (frame["capabilities"] as? [String] ?? []).contains("translate.v2")
             supportsTranslation = (frame["capabilities"] as? [String] ?? []).contains("translate.v1")
             supportsVoiceText = (frame["capabilities"] as? [String] ?? []).contains("voice.text.v1")
             supportsMesh = (frame["capabilities"] as? [String] ?? []).contains("mesh.relay")
@@ -416,6 +422,8 @@ final class Friends: ObservableObject {
             supportsLinkedChats = false
             supportsFeedback = false
             supportsTranslation = false
+            translatesSingle = false
+            deletesChats = false
             supportsVoiceText = false
             Translation.shared.reset()
             foldersRevision = nil

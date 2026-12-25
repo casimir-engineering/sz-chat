@@ -248,7 +248,7 @@ void ChatWindow::State::loadContacts() {
 		const auto person = value.toObject();
 		const auto ref = str(person, "conversation_id");
 		if (ref.isEmpty() || ref == u"you" || ref.contains(u':') || str(person, "kind") == u"group" || flag(person, "blocked")
-			|| pending(person) || !obj(person, "waiting").isEmpty() || carrier(ref, false)) continue;
+			|| pending(person) || carrier(ref, false)) continue;
 		friends.append({ ref, str(person, "title"), {}, {}, {} });
 	}
 	sortContacts(friends);
