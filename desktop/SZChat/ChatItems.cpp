@@ -497,7 +497,8 @@ bool UnreadMarks::setUnread(Unread unread, const Colors &c) {
 	update();
 	const auto wide = (unread.loud ? markWidth(several(unread.loud)) : 0) + (unread.muted ? markWidth(several(unread.muted)) : 0)
 		+ (unread.loud && unread.muted ? st::gap : 0);
-	const auto wanted = QSize(wide, st::title + st::line);
+	// A tab ends right after it, and its words stand a little below the middle.
+	const auto wanted = QSize(wide + st::gap, st::title + st::line + 2);
 	if (size() == wanted) return false;
 	setFixedSize(wanted);
 	return true;
@@ -506,7 +507,7 @@ bool UnreadMarks::setUnread(Unread unread, const Colors &c) {
 void UnreadMarks::paintEvent(QPaintEvent *) {
 	auto p = QPainter(this);
 	p.setRenderHint(QPainter::Antialiasing);
-	drawMarks(p, _unread, width(), 0, _loud, _muted);
+	drawMarks(p, _unread, width() - st::gap, 2, _loud, _muted);
 }
 
 }

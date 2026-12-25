@@ -34,6 +34,18 @@ def turn(text, word, ended=False):
         say(word, "typed at click", at, "arrived after", round(time.monotonic() - began_at, 1), "s; running:", len(running()))
     except TimeoutError:
         say(word, "typed at click", at, "DID NOT ARRIVE; running:", len(running()))
+        from pywinauto import Desktop
+        from toast import front
+        say("in front:", front())
+        for top in Desktop(backend="uia").windows():
+            if top.element_info.name.startswith("SZ Chat") or any(str(top.element_info.process_id) == n for n in running()):
+                say("window:", top.element_info.name, [w.element_info.name for w in top.descendants(control_type="Text") if word in (w.element_info.name or "")
+                    or "reply" in (w.element_info.name or "")], [w.window_text() for w in top.descendants(control_type="Edit")][:4])
+        shot("ended-behind")
+        if screen.windows():
+            screen.window().set_focus()
+            time.sleep(1)
+            shot("ended-window")
     shot(word)
     time.sleep(4)
 

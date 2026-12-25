@@ -82,8 +82,11 @@ void ChatWindow::State::updateTabs() {
 		auto marks=static_cast<UnreadMarks*>(appTabs->tabButton(i,QTabBar::RightSide));
 		if (entry.unread!=Unread()) {
 			if (!marks) marks=new UnreadMarks();
-			// The bar makes room for it again only when told.
-			if (marks->setUnread(entry.unread,palette)) appTabs->setTabButton(i,QTabBar::RightSide,marks);
+			// The bar makes room for it again only when told, and then hides the one it had.
+			if (marks->setUnread(entry.unread,palette)) {
+				appTabs->setTabButton(i,QTabBar::RightSide,marks);
+				marks->show();
+			}
 		} else if (marks) {
 			appTabs->setTabButton(i,QTabBar::RightSide,nullptr);
 			marks->deleteLater();
