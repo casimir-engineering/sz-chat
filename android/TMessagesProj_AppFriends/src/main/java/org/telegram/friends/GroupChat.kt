@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -121,6 +122,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val available = feed?.searchable == true && data?.string("state") in setOf("active", "unavailable")
     val search = rememberHistorySearch((feed as? GroupFeed)?.account.orEmpty(), HistoryScope(group = id),
         available, extended = available, query = { checkNotNull(feed).search(it) }) { feed?.seek(it) }
+    val pins = rememberPins((feed as? GroupFeed)?.account.orEmpty(), "group:$id")
+    pins.Follow(list, history, data?.string("highlight_item_id").orEmpty())
     val places = remember(history) { placesOf(history) }
     var away by remember(id) { mutableStateOf(false) }
     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
@@ -131,7 +134,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val visible by remember(list, first) {
         derivedStateOf {
             !list.isScrollInProgress && (first == null || list.layoutInfo.visibleItemsInfo.any {
-                it.index == 0 && it.key == first
+                it.index == 0 && it.key == first && it.offset + it.size > 0
             })
         }
     }
@@ -154,8 +157,12 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        if (chosen.isNotEmpty()) Header(chosen.size.toString(), back = { picked = emptySet() }) {
+    val over = remember { OverChat() }
+    ChatPage(over) {
+        // Where nothing can be written any more, the reason stands in place of the field.
+        val ended = groupNotice(summary)?.takeIf { !send && (groupOver(summary) || summary?.string("notice").orEmpty().isNotBlank()) }
+        OverChatTop(over) {
+        if (chosen.isNotEmpty()) ChatHeader(chosen.size.toString(), back = { picked = emptySet() }) {
             TelegramButton(R.drawable.msg_copy, "Copy") {
                 copyPrivateText(context, "Messages", chosen.map { plainWords(copyText(it)) }.filter { it.isNotBlank() }.joinToString("\n"))
                 picked = emptySet()
@@ -165,21 +172,15 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             TranslateChosen(id, chosen, data?.optJSONObject("translate")) { picked = emptySet() }
         } else SearchHeader(search) {
             // The members and everything else about the group are behind its picture and name.
-            Header(title, summary?.let(::groupSummary).orEmpty(), home, onTitleClick = info.takeIf { data != null }, face = { HeaderFace(face) }) {
-                if (available) TelegramButton(R.drawable.msg_search, "Search messages",
-                    enabled = draft.value.pending.isEmpty()) { search.edit("") }
-                TranslateButton(id, data?.optJSONObject("translate"))
-                GroupCallButton(id, feed)
+            ChatHeader(title, summary?.let(::groupSummary).orEmpty(), home, onTitleClick = info.takeIf { data != null }, face = { HeaderFace(face) }) {
+                SearchAndTranslate(id, data?.optJSONObject("translate"), available, draft.value.pending.isEmpty(), groupCall(id, feed)) { search.edit("") }
             }
         }
-        // Where nothing can be written any more, the reason stands in place of the field.
-        val ended = groupNotice(summary)?.takeIf { !send && (groupOver(summary) || summary?.string("notice").orEmpty().isNotBlank()) }
-        if (ended == null) groupNotice(summary)?.let {
-            Text(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        if (ended == null) groupNotice(summary)?.let { ChatNote(it) }
+        PinnedLine(pins, messages.takeIf { data != null }) { if (data?.string("highlight_item_id") != it) feed?.seek(it) }
         TranslateBar(id, data?.optJSONObject("translate"))
-        Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
-            ChatPattern()
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
                 feed == null -> Text("Group unavailable", Modifier.align(Alignment.Center))
                 feed.failure -> Button(onClick = { feed.revision++ }, Modifier.align(Alignment.Center)) { Text("Retry") }
@@ -195,8 +196,8 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                 else -> {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                     away = followMessages(list, history, sent, data.string("highlight_item_id"), quiet, maxHeight)
-                    LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
+                    LazyColumn(Modifier.fillMaxSize().behind(over), state = list, reverseLayout = true,
+                        contentPadding = over.padding(4.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { row ->
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE, Modifier.animateItem(null, tween(160), null),
@@ -211,7 +212,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 },
                                 onForward = { forward = listOf(it) },
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
-                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + files.choices(item),
+                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + pins.choices(item) + files.choices(item),
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
                                     change("react", item.string("item_id"), JSONObject().put("emoji", emoji), "Couldn’t react. Try again.")
@@ -243,21 +244,21 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                     }
                 }
             }
-            if (search.list) SearchList(search)
+            if (search.list) SearchList(search, over)
             notice?.let {
                 Snackbar(Modifier.align(Alignment.BottomCenter).padding(12.dp)) { Text(it) }
             }
         }
-        error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-        if (invited) Row(Modifier.fillMaxWidth().keepClear().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OverChatColumn(over) {
+            error?.let { Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), color = MaterialTheme.colorScheme.error) }
+            if (!search.visible && send && feed != null) Composer(id, draft, composer, { sent++ }, feed, sendable, page = history) { error = it }
+            else if (!search.visible) ended?.let { ChatNote(it, Modifier.keepClear()) }
+        if (invited) Row(Modifier.fillMaxWidth().keepClear().padding(Sizes.fieldSide).floating(RoundedCornerShape(Sizes.capsuleCorner)).padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { decline = true }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Decline") }
             Button(onClick = { perform { feed.answer(true) } }, modifier = Modifier.weight(1f), enabled = !busy) { Text("Join group") }
         }
         if (search.visible) SearchControls(search)
-        else if (send && feed != null) Composer(id, draft, composer, { sent++ }, feed, sendable, page = history) { error = it }
-        else ended?.let {
-            Text(it, Modifier.fillMaxWidth().keepClear().padding(horizontal = 16.dp, vertical = 18.dp), textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (decline && invited) AlertDialog(onDismissRequest = { decline = false }, title = { Text("Decline group invitation?") }, text = { Text(if (distributed(data)) "You won’t join this group." else "The group can’t start unless everyone joins.") },

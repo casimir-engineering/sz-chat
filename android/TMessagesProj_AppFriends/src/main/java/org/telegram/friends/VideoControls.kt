@@ -87,19 +87,18 @@ internal fun TextPrioritySwitch(video: CallVideo) {
 }
 
 @Composable
-internal fun VideoButtons(actions: VideoActions) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-        when (actions.source) {
-            Source.Off -> {
-                CallControl(R.drawable.msg_videocall, "Start video", click = actions.startCamera)
-                CallControl(R.drawable.msg_screencast, "Share screen", click = actions.startScreen)
-            }
-            Source.Camera -> {
-                CallControl(R.drawable.msg_videocall, "Stop video", selected = actions.cameraSending, click = actions.stop)
-                CallControl(R.drawable.msg_photo_switch2, "Flip camera", click = actions.flip)
-            }
-            Source.Screen -> CallControl(R.drawable.msg_screencast_off, "Stop sharing", selected = true, click = actions.stop)
+internal fun RowScope.VideoButtons(actions: VideoActions) {
+    val part = Modifier.weight(1f)
+    when (actions.source) {
+        Source.Off -> {
+            CallControl(R.drawable.msg_videocall, "Start video", part, click = actions.startCamera)
+            CallControl(R.drawable.msg_screencast, "Share screen", part, click = actions.startScreen)
         }
+        Source.Camera -> {
+            CallControl(R.drawable.msg_videocall, "Stop video", part, selected = actions.cameraSending, click = actions.stop)
+            CallControl(R.drawable.msg_photo_switch2, "Flip camera", part, click = actions.flip)
+        }
+        Source.Screen -> CallControl(R.drawable.msg_screencast_off, "Stop sharing", part, selected = true, click = actions.stop)
     }
 }
 

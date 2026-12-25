@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -136,10 +137,10 @@ internal fun Switch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, mod
     })
 }
 
-/** One page after another: the new one comes in over the old one, and going back takes it away again. */
+/** One page after another: the new one comes in over the old one, and going back takes it away again. Two with the same [key] are one page. */
 @Composable
-internal fun <S> PageChange(target: S, back: (from: S, to: S) -> Boolean, label: String, page: @Composable (S) -> Unit) =
-    AnimatedContent(target, transitionSpec = { screenChange(back(initialState, targetState)) }, label = label) { shown ->
+internal fun <S> PageChange(target: S, back: (from: S, to: S) -> Boolean, label: String, key: (S) -> Any? = { it }, page: @Composable (S) -> Unit) =
+    AnimatedContent(target, transitionSpec = { screenChange(back(initialState, targetState)) }, label = label, contentKey = key) { shown ->
         // Nothing of the page below may show through.
         Surface(Modifier.fillMaxSize()) { page(shown) }
     }
@@ -158,10 +159,10 @@ internal fun RoundChatButton(icon: Int, says: String, modifier: Modifier = Modif
         val dark = LocalAppearance.current.dark
         Box(Modifier.size(Sizes.roundButton).shadow(if (dark) 0.dp else 2.dp, CircleShape).background(Tones.roundButton.now, CircleShape)
             .border(.5.dp, if (dark) Color(0x20FFFFFF) else Color(0x11000000), CircleShape).clip(CircleShape)
-            .clickable(onClickLabel = says, role = Role.Button, onClick = click), Alignment.Center) {
+            .clickable(role = Role.Button, onClick = click), Alignment.Center) {
             Icon(painterResource(icon), says, tint = Tones.glassIcon.now)
         }
         if (count > 0) Text((if (count > 999) "999+" else count.toString()).asLabel(), Modifier.align(Alignment.TopCenter).offset(y = (-9).dp)
-            .background(Tones.roundBadge.now, CircleShape).defaultMinSize(minWidth = 20.dp).padding(horizontal = 6.dp, vertical = 2.dp),
+            .background(Tones.roundBadge.now, CircleShape).defaultMinSize(minWidth = 20.dp).padding(horizontal = 6.dp, vertical = 2.dp).clearAndSetSemantics { },
             color = Color.White, style = Texts.chatBadge, textAlign = TextAlign.Center, maxLines = 1)
     }

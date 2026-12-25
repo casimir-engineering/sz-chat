@@ -369,7 +369,7 @@ internal fun VoiceOrSend(voice: VoiceInput, empty: Boolean, enabled: Boolean, se
         Box(Modifier.size(48.dp).graphicsLayer {
             val size = voice.motion.button()
             scaleX = size; scaleY = size; alpha = if (size <= .1f) 0f else 1f
-        }.drawBehind { drawCircle(accent, 19.dp.toPx(), alpha = shown) }, Alignment.Center) {
+        }.drawBehind { drawCircle(accent, 22.dp.toPx(), alpha = shown) }, Alignment.Center) {
             if (sending > 0f) Box(Modifier.graphicsLayer { alpha = sending; scaleX = .1f + .9f * sending; scaleY = scaleX }) { send() }
             if (sending < 1f) Icon(painterResource(R.drawable.input_mic), null, Modifier.size(24.dp)
                 .graphicsLayer { alpha = 1f - sending; scaleX = 1f - .9f * sending; scaleY = scaleX }, tint = Color.White)

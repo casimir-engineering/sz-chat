@@ -281,7 +281,7 @@ internal fun DoubtfulLink(address: String, server: String, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("Open this link?") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Its address can be mistaken for another one. It leads to:")
-            Text(server, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
+            Text(server, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, style = LocalTextStyle.current.leftToRight())
         } },
         dismissButton = { TextButton(close) { Text("Cancel") } },
         confirmButton = { TextButton({ close(); openLink(context, address) }) { Text("Open") } })
@@ -373,7 +373,7 @@ private fun CodeBlock(text: String, size: Int) {
                 Text("Code", Modifier.padding(vertical = 5.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text("Copy", Modifier.clickable { copyPrivateText(context, "Code", text) }.padding(vertical = 5.dp), fontSize = 13.sp)
             }
-            Text(text, fontFamily = FontFamily.Monospace, fontSize = (size - 2).sp, lineHeight = (size + 3).sp)
+            Text(text, fontFamily = FontFamily.Monospace, fontSize = (size - 2).sp, lineHeight = (size + 3).sp, style = LocalTextStyle.current.leftToRight())
         }
     }
 }

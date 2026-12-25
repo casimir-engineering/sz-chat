@@ -21,9 +21,7 @@ import android.view.inspector.WindowInspector
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -308,10 +306,7 @@ private fun LockScreen(activity: Activity) {
 private val delays = listOf(0 to "At once", 60 to "After 1 minute", 300 to "After 5 minutes", 3600 to "After 1 hour")
 
 @Composable
-internal fun AppLockSettings(account: String, back: () -> Unit) = Column(Modifier.fillMaxSize()) {
-    Header("App lock", back = back)
-    Column(Modifier.verticalScroll(rememberScrollState())) { LockChoices(account) }
-}
+internal fun AppLockSettings(account: String, back: () -> Unit) = SettingsPage("App lock", back) { LockChoices(account) }
 
 @Composable
 private fun LockChoices(account: String) {
@@ -319,28 +314,29 @@ private fun LockChoices(account: String) {
     val context = LocalContext.current
     var secure by remember { mutableStateOf(AppLock.hasScreenLock(context)) }
     LifecycleResumeEffect(Unit) { secure = AppLock.hasScreenLock(context); onPauseOrDispose { } }
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     if (!secure) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) {
-            Text("Lock SZ Chat", fontSize = 17.sp)
-            Text("Your phone needs a screen lock first, such as a PIN, a pattern or a fingerprint.", fontSize = 14.sp, color = quiet)
-            TextButton({
+        SettingsCard {
+            SettingsRow("Set up a screen lock") {
                 val intent = Intent(Settings.ACTION_SECURITY_SETTINGS)
                 if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
-            }, contentPadding = PaddingValues(0.dp)) { Text("Set one up") }
+            }
         }
+        SettingsNote("To lock SZ Chat, your phone needs a screen lock first, such as a PIN, a pattern or a fingerprint.")
         return
     }
-    Preference("Lock SZ Chat", AppLock.on, "Opens only with your fingerprint, your face or your phone’s screen lock.") { value ->
-        AppLock.ask(activity, if (value) "Lock SZ Chat" else "Turn off the lock") { AppLock.set(value, activity) }
+    SettingsCard {
+        SettingsSwitch("Lock SZ Chat", AppLock.on, note = "Opens only with your fingerprint, your face or your phone’s screen lock.") { value ->
+            AppLock.ask(activity, if (value) "Lock SZ Chat" else "Turn off the lock") { AppLock.set(value, activity) }
+        }
     }
     if (!AppLock.on) return
-    Text("When you leave SZ Chat, lock it", Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp),
-        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-    for ((seconds, label) in delays) Row(Modifier.fillMaxWidth().selectable(AppLock.after == seconds, role = Role.RadioButton) { AppLock.lockAfter(seconds) }
-        .heightIn(min = 48.dp).padding(horizontal = 18.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        RadioButton(AppLock.after == seconds, null)
-        Text(label, fontSize = 17.sp)
+    SettingsCard {
+        SettingsHeading("When you leave SZ Chat, lock it")
+        for ((seconds, label) in delays) Row(Modifier.fillMaxWidth().selectable(AppLock.after == seconds, role = Role.RadioButton) { AppLock.lockAfter(seconds) }
+            .heightIn(min = Sizes.row).padding(horizontal = Sizes.rowSide), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            RadioButton(AppLock.after == seconds, null)
+            Text(label, style = Texts.row)
+        }
     }
     val linked = LocalCarriers.current.orEmpty().isNotEmpty()
     val assistant = PhoneAssistant.access(context, account).use
@@ -350,8 +346,6 @@ private fun LockChoices(account: String) {
         assistant -> "Your phone’s assistant can still do what you allowed it."
         else -> null
     }
-    Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), Arrangement.spacedBy(8.dp)) {
-        for (line in listOfNotNull("While it’s locked, notifications don’t say who wrote or what. When someone calls, you see who it is and can answer.", access,
-            if (Build.VERSION.SDK_INT < 33) "While this is on, you can’t take screenshots of SZ Chat." else null)) Text(line, fontSize = 14.sp, color = quiet)
-    }
+    for (line in listOfNotNull("While it’s locked, notifications don’t say who wrote or what. When someone calls, you see who it is and can answer.", access,
+        if (Build.VERSION.SDK_INT < 33) "While this is on, you can’t take screenshots of SZ Chat." else null)) SettingsNote(line)
 }

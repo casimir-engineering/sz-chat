@@ -5,15 +5,15 @@ import android.text.format.Formatter
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,38 +87,55 @@ internal fun rememberStorageUse(): StorageUse? {
     return use
 }
 
+/** One piece of a card whose rows are the entries of a list. */
+@Composable
+internal fun CardPart(first: Boolean = false, last: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val top = if (first) Sizes.cardCorner else 0.dp
+    val bottom = if (last) Sizes.cardCorner else 0.dp
+    Surface(Modifier.fillMaxWidth().padding(start = Sizes.cardSide, end = Sizes.cardSide, top = if (first) Sizes.cardGap else 0.dp),
+        shape = RoundedCornerShape(top, top, bottom, bottom), color = Tones.card.now, contentColor = Tones.text.now) { Column(content = content) }
+}
+
 internal fun LazyListScope.storageUse(use: StorageUse?) {
     val data = use?.data ?: return
     val chats = use.chats
     item {
         val context = LocalContext.current
-        val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), Arrangement.spacedBy(6.dp)) {
-            Text("On this phone", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+        CardPart(first = true, last = true) {
+            SettingsHeading("On this phone")
             for ((name, bytes) in listOf("Photos and files" to use.files, "Messages" to data.optLong("messages_bytes"), "Other" to data.optLong("other_bytes")))
-                Row { Text(name, Modifier.weight(1f), fontSize = 16.sp); Text(size(context, bytes), fontSize = 16.sp, color = quiet) }
-            if (use.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            use.result?.let { Text(it, color = quiet, fontSize = 14.sp) }
-            if (chats.size > 1) TextButton({ use.asking = JSONObject() }, enabled = !use.busy, contentPadding = PaddingValues(0.dp)) { Text("Delete photos and files…") }
+                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = Sizes.rowSide), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f), style = Texts.row)
+                    Text(size(context, bytes), style = Texts.row, color = Tones.textGray.now)
+                }
+            if (use.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = Sizes.rowSide, vertical = 8.dp))
+            use.result?.let { Text(it, Modifier.padding(horizontal = Sizes.rowSide, vertical = 8.dp), style = Texts.note, color = Tones.textGray.now) }
+            if (chats.size > 1) SettingsRow("Delete photos and files…", danger = true, enabled = !use.busy) { use.asking = JSONObject() }
         }
     }
-    items(if (use.all) chats else chats.take(5), key = { "use:" + it.string("conversation_id") }) { chat ->
+    if (chats.isEmpty()) return
+    val shown = if (use.all) chats else chats.take(5)
+    val more = shown.size < chats.size
+    item { CardPart(first = true) { SettingsHeading("Photos and files by chat") } }
+    itemsIndexed(shown, key = { _, chat -> "use:" + chat.string("conversation_id") }) { index, chat ->
         val context = LocalContext.current
         val title = chat.string("title")
-        Row(Modifier.fillMaxWidth().clickable(enabled = !use.busy, onClickLabel = "Delete photos and files") { use.asking = chat }
-            .padding(horizontal = 18.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            val picture = chat.optJSONObject("avatar")
-            if (chat.string("conversation_id").startsWith("group:") && picture?.string("kind") != "image") GroupAvatar(42.dp)
-            else FriendsAvatar(picture ?: remember(title) { initialsAvatar(title) }, 42.dp)
-            Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(Kept.entries.filter { it.bytes(chat) > 0 }.joinToString(" · ") { it.label }, fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        CardPart(last = !more && index == shown.lastIndex) {
+            Row(Modifier.fillMaxWidth().clickable(enabled = !use.busy, onClickLabel = "Delete photos and files") { use.asking = chat }
+                .heightIn(min = Sizes.personRow).padding(horizontal = Sizes.rowSide, vertical = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                val picture = chat.optJSONObject("avatar")
+                if (chat.string("conversation_id").startsWith("group:") && picture?.string("kind") != "image") GroupAvatar(Sizes.personPicture)
+                else FriendsAvatar(picture ?: remember(title) { initialsAvatar(title) }, Sizes.personPicture)
+                Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = Texts.personName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Kept.entries.filter { it.bytes(chat) > 0 }.joinToString(" · ") { it.label }, style = Texts.rowDetail,
+                        color = Tones.textGray.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(size(context, bytesOf(chat)), style = Texts.row, color = Tones.textGray.now)
             }
-            Text(size(context, bytesOf(chat)), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    if (chats.size > 5 && !use.all) item { TextButton({ use.all = true }, Modifier.padding(horizontal = 6.dp)) { Text("Show all ${chats.size} chats") } }
+    if (more) item { CardPart(last = true) { SettingsRow("Show all ${chats.size} chats") { use.all = true } } }
 }
 
 @Composable

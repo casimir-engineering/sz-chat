@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -149,8 +148,7 @@ internal fun MessageBubble(
     if (item.string("event") == "call") { CallLine(item, chat.takeIf { live && selected == null }, modifier); return }
     if (!file && item.string("kind") != "message") {
         val label = item.string("label")
-        Text((if (item.string("kind") == "day") label.asLabel() else label).ifBlank { item.string("text") }, modifier.fillMaxWidth().padding(8.dp),
-            textAlign = TextAlign.Center, fontSize = 13.sp, color = colors.onSurfaceVariant)
+        ServiceLine((if (item.string("kind") == "day") label.asLabel() else label).ifBlank { item.string("text") }, modifier)
         return
     }
     val messageSize = LocalAppearance.current.textSize

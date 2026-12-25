@@ -27,6 +27,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     var anchor by remember(id, ownerId, highlight) { mutableStateOf(highlight) }
     var quiet by remember(id, ownerId) { mutableStateOf<String?>(null) }
     val search = rememberHistorySearch(ownerId, HistoryScope(direct = id), ready) { anchor = it }
+    val pins = rememberPins(ownerId, id)
     val firstRow = remember(id, inbox) {
         inbox?.entries("rows")?.firstOrNull { it.string("conversation_id") == id }
     }
@@ -176,8 +177,10 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         }
     }
     channel?.Dialogs()
-    Column(Modifier.fillMaxSize()) {
-        if (chosen.isNotEmpty()) Header(chosen.size.toString(), back = { picked = emptySet() }) {
+    val over = remember { OverChat() }
+    ChatPage(over) {
+        OverChatTop(over) {
+        if (chosen.isNotEmpty()) ChatHeader(chosen.size.toString(), back = { picked = emptySet() }) {
             val words = chosen.map { plainWords(copyText(it)) }.filter { it.isNotBlank() }
             val messages = chosen.mapNotNull(::forwarded)
             if (words.isNotEmpty()) TelegramButton(R.drawable.msg_copy, "Copy") {
@@ -188,7 +191,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
             TranslateChosen(id, chosen, data?.optJSONObject("translate")) { picked = emptySet() }
             if (chosen.all(::canDeleteHere)) TelegramButton(R.drawable.msg_delete, "Delete") { deleting = picked }
         } else SearchHeader(search) {
-            Header(header?.string("title") ?: "Chat",
+            ChatHeader(header?.string("title") ?: "Chat",
                 display?.optInt("member_count")?.takeIf { linked && it > 0 && display.optBoolean("group") }?.let(::peopleLabel)
                     ?: data?.optJSONObject("header")?.string("subtitle").orEmpty().ifBlank { route?.string("label").orEmpty() }
                         // How a friend is connected takes a moment to find out. Its place is kept, so that the name doesn't move.
@@ -201,15 +204,14 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     channel.openOnly = !openOnly
                     sent++
                 }, { Text("Open") }, Modifier.padding(horizontal = 4.dp))
-                if (ready && request == null) TelegramButton(R.drawable.msg_search, "Search messages",
-                    enabled = draft.value.pending.isEmpty()) { search.edit("") }
-                TranslateButton(id, data?.optJSONObject("translate"))
-                if (ready) DirectCallButton(firstRow)
+                SearchAndTranslate(id, data?.optJSONObject("translate"), ready && request == null, draft.value.pending.isEmpty(),
+                    if (ready) directCall(firstRow) else null) { search.edit("") }
             }
         }
+        PinnedLine(pins, remember(data) { data?.entries("items") }) { anchor = it }
         TranslateBar(id, data?.optJSONObject("translate"))
-        Box(Modifier.fillMaxWidth().weight(1f).background(chatBackdrop())) {
-            ChatPattern()
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
                 request != null -> Button(onClick = { more(request) }, modifier = Modifier.align(Alignment.Center)) {
                     Text(request.string("title").ifBlank { "Review friend request" })
@@ -229,11 +231,12 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     LoadLater(list, history, later) { quiet = it; anchor = it }
                     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
                     place.Follow(list, history, later, depth)
+                    pins.Follow(list, history, target)
                     var away by remember { mutableStateOf(false) }
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                     away = followMessages(list, history, sent, target, quiet, maxHeight)
-                    LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
+                    LazyColumn(Modifier.fillMaxSize().behind(over), state = list, reverseLayout = true,
+                        contentPadding = over.padding(4.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { row ->
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE,
@@ -246,7 +249,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
-                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + if (data == null) emptyList() else files.choices(item) + channel?.choices(item).orEmpty(),
+                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + if (data == null) emptyList() else pins.choices(item) + files.choices(item) + channel?.choices(item).orEmpty(),
                                 footer = channel?.footer(item, answer),
                                 place = places[item.string("item_id")] ?: Place.ALONE,
                                 onFile = if (data == null || !hasFile(item)) null else ({ files.open(item, data.entries("items")) }),
@@ -309,20 +312,24 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     }
                 }
             }
-            if (search.list) SearchList(search)
+            if (search.list) SearchList(search, over)
             notice?.let {
                 Snackbar(Modifier.align(Alignment.BottomCenter).padding(12.dp)) { Text(it) }
             }
         }
-        error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-        if (!search.visible) channel?.AnswerNote(remember(data, draft.value.quoted) {
-            draft.value.quoted?.let { quoted -> data?.entries("items")?.firstOrNull { it.string("item_id") == quoted } }
-        }, answer)
-        if (!search.visible) NeedsYouLine(id)
-        if (search.visible) SearchControls(search)
-        else if (composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
-            anchor = null
-            sent++
-        }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty()) { error = it }
+        OverChatColumn(over) {
+            error?.let { Text(it, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), color = MaterialTheme.colorScheme.error) }
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                if (!search.visible) channel?.AnswerNote(remember(data, draft.value.quoted) {
+                    draft.value.quoted?.let { quoted -> data?.entries("items")?.firstOrNull { it.string("item_id") == quoted } }
+                }, answer)
+                if (!search.visible) NeedsYouLine(id)
+            }
+            if (!search.visible && composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
+                anchor = null
+                sent++
+            }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty()) { error = it }
+            if (search.visible) SearchControls(search)
+        }
     }
 }

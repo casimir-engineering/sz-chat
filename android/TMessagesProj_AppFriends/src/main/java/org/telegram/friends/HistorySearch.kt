@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -182,11 +183,11 @@ internal fun rememberHistorySearch(
 
 @Composable
 internal fun SearchHeader(search: HistorySearch, label: String? = null, content: @Composable () -> Unit) =
-    SearchBar(search.input, label ?: if (search.scope.global) "Search chats and messages" else "Search messages", search::edit, content)
+    SearchBar(search.input, label ?: if (search.scope.global) "Search chats and messages" else "Search messages", search::edit, floats = !search.scope.global, content)
 
 /** The top of a page, [content], or the field to search it. [input] is null while nobody searches. */
 @Composable
-internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, content: @Composable () -> Unit) {
+internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, floats: Boolean = false, content: @Composable () -> Unit) {
     val ease = remember { Easing { CubicBezierInterpolator.EASE_OUT.getInterpolation(it) } }
     AnimatedContent(input != null, transitionSpec = {
         (fadeIn(tween(155, easing = ease)) togetherWith fadeOut(tween(100))).using(null)
@@ -194,13 +195,12 @@ internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, co
         if (!active) content() else Column {
             val focus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
-            Row(Modifier.fillMaxWidth().keepClear().height(headerHeight()).padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                TelegramButton(R.drawable.msg_arrow_back, "Close search") {
-                    keyboard?.hide()
-                    edit(null)
-                }
-                val colors = MaterialTheme.colorScheme
+            val colors = MaterialTheme.colorScheme
+            fun close() {
+                keyboard?.hide()
+                edit(null)
+            }
+            val field: @Composable RowScope.() -> Unit = {
                 BasicTextField(input.orEmpty(), edit, Modifier.weight(1f).focusRequester(focus),
                     singleLine = true, textStyle = LocalTextStyle.current.copy(fontSize = 18.sp, color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),
@@ -217,9 +217,20 @@ internal fun SearchBar(input: String?, hint: String, edit: (String?) -> Unit, co
                     focus.requestFocus()
                     keyboard?.show()
                 }
-                ScanButton()
             }
-            HorizontalDivider(thickness = .5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            if (floats) ChatBar {
+                BackCapsule("Close search", ::close)
+                Capsule(Modifier.weight(1f), side = 8.dp, content = field)
+                Capsule(side = 1.dp) { ScanButton() }
+            } else {
+                Row(Modifier.fillMaxWidth().keepClear().height(headerHeight()).padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TelegramButton(R.drawable.msg_arrow_back, "Close search", onClick = ::close)
+                    field()
+                    ScanButton()
+                }
+                HorizontalDivider(thickness = .5.dp, color = colors.outlineVariant)
+            }
             LaunchedEffect(focus) { focus.requestFocus() }
         }
     }
@@ -232,7 +243,8 @@ internal fun SearchControls(search: HistorySearch) {
     val keyboard = LocalSoftwareKeyboardController.current
     val count = search.hits.size
     val at = search.index
-    Row(Modifier.fillMaxWidth().keepClear().heightIn(min = 48.dp).padding(horizontal = 6.dp),
+    Row(Modifier.fillMaxWidth().keepClear().padding(start = Sizes.fieldSide, end = Sizes.fieldSide, top = 4.dp, bottom = Sizes.fieldBottom)
+        .floating(RoundedCornerShape(Sizes.capsuleCorner)).heightIn(min = Sizes.capsule).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         TelegramButton(R.drawable.msg_go_up, "Older match", enabled = at + 1 < count || search.page.more && !search.loading) {
             keyboard?.hide()
@@ -257,11 +269,11 @@ internal fun SearchControls(search: HistorySearch) {
 }
 
 @Composable
-internal fun SearchList(search: HistorySearch) {
+internal fun SearchList(search: HistorySearch, over: OverChat) {
     val keyboard = LocalSoftwareKeyboardController.current
-    Surface(Modifier.fillMaxSize()) {
+    Surface(Modifier.fillMaxSize().behind(over)) {
         val position = rememberLazyListState(search.index)
-        LazyColumn(state = position) {
+        LazyColumn(state = position, contentPadding = over.padding(0.dp, 0.dp)) {
             itemsIndexed(search.hits, key = { _, hit -> hit.string("message_id") }) { index, hit ->
                 Column(Modifier.fillMaxWidth().clickable { keyboard?.hide(); search.select(index) }
                     .padding(horizontal = 16.dp, vertical = 10.dp)) {

@@ -35,14 +35,8 @@ class UpdateActivity : ComponentActivity() {
 @Composable
 internal fun UpdateLink(open: () -> Unit) {
     val state by Updates.state.collectAsState()
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 58.dp).padding(horizontal = 18.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.msg_download), null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
-        Text("App updates", Modifier.weight(1f).padding(start = 20.dp), fontSize = 17.sp)
-        Text(if (state.ready) "Install" else if (state.release != null) "Available" else "Build ${BuildConfig.VERSION_CODE}".asLabel(),
-            color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
-    }
-    HorizontalDivider(Modifier.padding(start = 64.dp), thickness = 0.5.dp)
+    SettingsRow("App updates", R.drawable.msg_download, Tile.GRAY,
+        if (state.ready) "Install" else if (state.release != null) "Available" else "Build ${BuildConfig.VERSION_CODE}".asLabel(), open = open)
 }
 
 @Composable

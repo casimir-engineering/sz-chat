@@ -143,7 +143,7 @@ private fun OpenLink(address: String, close: () -> Unit) {
     val context = LocalContext.current
     AlertDialog(onDismissRequest = close, title = { Text("Open this link?") },
         text = {
-            SelectionContainer { Text(address, Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) }
+            SelectionContainer { Text(address, Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), style = LocalTextStyle.current.leftToRight()) }
         },
         confirmButton = { TextButton({
             openLink(context, address)

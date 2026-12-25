@@ -32,10 +32,10 @@ internal suspend fun withPreviews(files: List<File>, send: suspend (Map<File, Fi
 internal val videoForms = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp")
 
 // Its first picture, turned the way the video plays.
-private fun frame(video: File): Bitmap = MediaMetadataRetriever().run {
+internal fun frame(video: File, side: Int = PREVIEW_SIDE): Bitmap = MediaMetadataRetriever().run {
     try {
         setDataSource(video.path)
-        checkNotNull(getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, PREVIEW_SIDE, PREVIEW_SIDE))
+        checkNotNull(getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, side, side))
     } finally { release() }
 }
 

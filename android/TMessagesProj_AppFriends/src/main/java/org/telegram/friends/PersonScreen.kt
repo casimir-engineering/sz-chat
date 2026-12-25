@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -119,25 +120,22 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, m
         else if (facts?.optBoolean("starting") != true) starting = false
     }
     val name = facts?.string("name").orEmpty().ifBlank { person.name }
-    Column(Modifier.fillMaxSize()) {
-        Header("Contact info", back = back)
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
-                Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-                PersonPicture(facts?.optJSONObject("avatar") ?: person.avatar, name, 132.dp)
-                Text(name, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                facts?.string("group_name")?.takeIf { it.isNotBlank() }?.let {
-                    Text("In this group: $it", color = colors.onSurfaceVariant, fontSize = 14.sp, textAlign = TextAlign.Center)
-                }
+    val scroll = rememberScrollState()
+    val nameEnd = with(LocalDensity.current) { (Sizes.profilePicture + 36.dp).roundToPx() }
+    ProfilePage(name, remember(nameEnd) { derivedStateOf { scroll.value > nameEnd } }.value, back) {
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(bottom = 20.dp)) {
+            ProfileTop(name, facts?.string("group_name")?.takeIf { it.isNotBlank() }?.let { "In this group: $it" }.orEmpty(), {
                 val chat = facts?.string("conversation_id").orEmpty()
                 val id = facts?.string("friends_id").orEmpty()
                 val self = facts?.optBoolean("self") == true
                 when {
+                    // The place of the button that comes as soon as we know which one.
+                    facts == null && !profile.failed -> Spacer(Modifier.height(Sizes.profileButton))
                     facts == null || self || facts.optBoolean("blocked") -> Unit
-                    chat.isNotBlank() -> TextButton({ message(chat) }) { Text("Message") }
+                    chat.isNotBlank() -> ProfileButton(ProfileSign.MESSAGE, "Message") { message(chat) }
                     starting || facts.optBoolean("starting") -> Text("Opening the chat…",
-                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
-                    facts.optBoolean("can_start") -> TextButton(enabled = ready && !busy, onClick = {
+                        Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                    facts.optBoolean("can_start") -> ProfileButton(ProfileSign.MESSAGE, "Message", ready && !busy) {
                         busy = true
                         error = null
                         scope.launch {
@@ -153,10 +151,10 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, m
                             catch (_: Exception) { error = "Couldn’t open the chat. Try again." }
                             finally { busy = false }
                         }
-                    }) { Text("Message") }
+                    }
                     facts.optBoolean("requested") || said != null -> Text(said ?: "Friend request sent",
-                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
-                    id.isNotBlank() -> TextButton(enabled = ready && !busy, onClick = {
+                        Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                    id.isNotBlank() -> ProfileButton(ProfileSign.ADD, "Add friend", ready && !busy) {
                         busy = true
                         error = null
                         scope.launch {
@@ -166,15 +164,16 @@ internal fun PersonScreen(person: PersonRef, ready: Boolean, back: () -> Unit, m
                             catch (_: Exception) { error = "Couldn’t send the request. Try again." }
                             finally { busy = false }
                         }
-                    }) { Text("Add friend") }
+                    }
                 }
+            }, {
                 (error ?: facts?.string("error")?.takeIf { it.isNotBlank() })?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, textAlign = TextAlign.Center) }
-            }
-            Column(Modifier.padding(horizontal = 16.dp)) {
+            }) { PersonPicture(facts?.optJSONObject("avatar") ?: person.avatar, name, Sizes.profilePicture) }
+            Column(Modifier.padding(top = Sizes.cardGap)) {
                 PersonFacts(facts)
                 if (profile.failed) {
-                    Text("Couldn’t load this profile.", Modifier.padding(horizontal = 8.dp), color = colors.error)
-                    TextButton({ scope.launch { profile.load() } }) { Text("Try again") }
+                    Text("Couldn’t load this profile.", Modifier.padding(horizontal = 30.dp), color = colors.error)
+                    TextButton({ scope.launch { profile.load() } }, Modifier.padding(horizontal = Sizes.rowSide)) { Text("Try again") }
                 }
             }
         }

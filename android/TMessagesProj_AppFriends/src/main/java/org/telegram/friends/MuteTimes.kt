@@ -165,9 +165,12 @@ internal fun MuteChoices(close: () -> Unit, choose: (Long?) -> Unit) {
     }, confirmButton = { TextButton(close) { Text("Cancel") } })
 }
 
-/** The switch on the page of a person or chat. */
+/** "Muted until 14:32" while that is so, else nothing. */
+internal fun mutedUntil(chat: String, muted: Boolean) = MuteTimes.until(chat)?.takeIf { muted }?.let { "Muted until ${endLabel(it)}".asLabel() }.orEmpty()
+
+/** Mutes or unmutes from the page of a person or chat. */
 @Composable
-internal fun MuteSwitch(chat: String, muted: Boolean, enabled: Boolean, report: (String?) -> Unit) {
+internal fun RowScope.MuteButton(chat: String, muted: Boolean, enabled: Boolean, report: (String?) -> Unit) {
     val scope = rememberCoroutineScope()
     var asking by remember(chat) { mutableStateOf(false) }
     var busy by remember(chat) { mutableStateOf(false) }
@@ -182,16 +185,8 @@ internal fun MuteSwitch(chat: String, muted: Boolean, enabled: Boolean, report: 
             finally { busy = false }
         }
     }
-    Row(Modifier.fillMaxWidth().toggleable(muted, enabled = enabled && !busy, role = Role.Switch) {
-        if (it) asking = true else change { MuteTimes.unmute(chat) }
-    }.padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("Mute notifications", fontSize = 16.sp)
-            MuteTimes.until(chat)?.takeIf { muted }?.let {
-                Text("Until ${endLabel(it)}".asLabel(), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Switch(muted, onCheckedChange = null, enabled = enabled && !busy)
+    ProfileButton(if (muted) ProfileSign.UNMUTE else ProfileSign.MUTE, if (muted) "Unmute" else "Mute", enabled && !busy) {
+        if (muted) change { MuteTimes.unmute(chat) } else asking = true
     }
     if (asking) MuteChoices({ asking = false }) { until ->
         asking = false

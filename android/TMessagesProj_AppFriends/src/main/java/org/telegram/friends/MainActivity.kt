@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             TelegramTheme {
                 LaunchedEffect(Unit) { FriendsHost.start() }
+                PatternAhead()
                 Lockable { MessengerScreens() }
             }
         }
@@ -127,7 +128,16 @@ class MainActivity : ComponentActivity() {
 private fun groupPlace(group: Page.Group) = "group:${group.account}:${group.id}:${group.highlight.orEmpty()}"
 
 /** What is on screen: a page, and over Chats the folder that is open or the archive. */
-private data class Shown(val page: Page, val over: String?)
+private data class Shown(val page: Page, val over: String?) {
+    /** The entry of the bottom bar that this page belongs to. */
+    val tab get() = when (page) {
+        Page.Chats -> MainTab.CHATS.takeIf { over == null }
+        Page.Contacts -> MainTab.CONTACTS
+        Page.Settings -> MainTab.SETTINGS
+        Page.Profile -> MainTab.PROFILE
+        else -> null
+    }
+}
 
 private sealed interface Page {
     data object Chats : Page
@@ -165,7 +175,7 @@ private sealed interface Page {
         is Folders -> "Chat folders"
         is Assistant -> "Assistant"
         is Translation -> "Translation"
-        Profile -> "Edit profile"
+        Profile -> "Profile"
         is Devices -> "Devices"
         Notifications -> "Notifications and sounds"
         Storage -> "Data and storage"
@@ -484,7 +494,7 @@ private fun MessengerScreens() {
             is Page.Assistant -> { dismissInput(); page = current.from }
             is Page.Translation -> { dismissInput(); page = current.from }
             is Page.Folders -> { dismissInput(); page = current.from }
-            Page.Appearance, Page.Updates, Page.Profile, Page.Notifications, Page.Storage, Page.Privacy, Page.Lock, Page.Calls, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
+            Page.Appearance, Page.Updates, Page.Notifications, Page.Storage, Page.Privacy, Page.Lock, Page.Calls, Page.Mesh, Page.PhoneAssistant -> page = Page.Settings
             Page.Cities -> page = Page.Appearance
             Page.AddFriends, is Page.NewGroup -> leave()
             else -> home()
@@ -507,7 +517,7 @@ private fun MessengerScreens() {
         LocalShowShared provides { chat, title, kind -> dismissInput(); page = Page.Shared(account, chat, title, kind, page) },
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         TranslationNotices()
-        Box(Modifier.safeDrawingPadding().imePadding()) {
+        Box {
             // A folder and the archive are pages over Chats.
             val over = when {
                 page != Page.Chats -> null
@@ -515,6 +525,10 @@ private fun MessengerScreens() {
                 else -> folders.state?.named(folders.tab)?.id
             }
             val shown = Shown(page, over)
+            // What waits in Chats, without the chats that are muted. A request counts as one.
+            val unread = remember(visibleList, groupList?.data) {
+                inboxWithGroups(visibleList, groupList?.data)?.entries("rows").orEmpty().sumOf { if (it.optBoolean("muted")) 0 else maxOf(it.optInt("unread_count"), if (incomingRequest(it)) 1 else 0) }
+            }
             PageChange(shown, { before, after ->
                 val from = before.page
                 val to = after.page
@@ -530,13 +544,24 @@ private fun MessengerScreens() {
                     (to == (from as? Page.Assistant)?.from) ||
                     (to == (from as? Page.Translation)?.from) ||
                     (from != Page.Chats && to == Page.Settings)
-            }, "Navigation") { place ->
-                when (val current = place.page) {
+            }, "Navigation", { if (it.tab == null) it else MainTab.CHATS }) { place ->
+                // An open chat goes to the edges of the screen, all other pages keep clear of them.
+                Box(if (place.page is Page.Chat || place.page is Page.Group) Modifier else Modifier.safeDrawingPadding().imePadding()) {
+                MainTabs(place.tab, unread, list?.optJSONObject("footer")?.optJSONObject("avatar"), {
+                    dismissInput()
+                    page = when (it) { MainTab.CHATS -> Page.Chats; MainTab.CONTACTS -> Page.Contacts; MainTab.SETTINGS -> Page.Settings; MainTab.PROFILE -> Page.Profile }
+                }) { tab -> when (val current = when (tab) {
+                    // Two of them are on screen while one follows the other.
+                    null -> place.page
+                    MainTab.CHATS -> Page.Chats
+                    MainTab.CONTACTS -> Page.Contacts
+                    MainTab.SETTINGS -> Page.Settings
+                    MainTab.PROFILE -> Page.Profile
+                }) {
                     Page.Chats -> holder.SaveableStateProvider(place.over?.let { "inbox/$it" } ?: "inbox") {
-                        Inbox(visibleList, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
+                        Inbox(visibleList, ready, library, { page = Page.AddFriends }, { page = Page.Devices(current) },
                             folders, { page = Page.Folders(account, current, it) }, { launchAssistant(current, it) },
                             groupList, plugins, { page = Page.NewGroup(account) },
-                            { holder.removeState("contacts:$account"); page = Page.Contacts },
                             { id, target -> page = Page.Group(account, id, target) },
                             { connecting = it }, { ref ->
                                 val id = ref.substringAfter(':')
@@ -556,14 +581,16 @@ private fun MessengerScreens() {
                     }
                     Page.AddFriends -> key(account) { AddFriends(account, visibleList.takeIf { ready }, leave, scannedId, { scannedId = null }) { page = Page.Chat(it) } }
                     Page.Contacts -> holder.SaveableStateProvider("contacts:$account") {
-                        Contacts(visibleList, ready, plugins, home, { fromContacts = true; page = Page.AddFriends },
-                            { fromContacts = true; page = Page.NewGroup(account) }.takeIf { groupList != null }) {
+                        var searching by remember { mutableStateOf(false) }
+                        LocalBar.current?.Hide(searching)
+                        Contacts(visibleList, ready, plugins, null, { fromContacts = true; page = Page.AddFriends },
+                            { fromContacts = true; page = Page.NewGroup(account) }.takeIf { groupList != null }, barSpace, { searching = it }) {
                             page = if (it.chat.isBlank()) Page.Person(account, current, it.person())
                                 else Page.Details(Page.Chat(it.chat), account, null, current)
                         }
                     }
                     Page.Settings -> holder.SaveableStateProvider("settings") {
-                        ChatSettings(home, { page = Page.Profile }, { page = Page.Appearance },
+                        ChatSettings(null, { page = Page.Profile }, { page = Page.Appearance },
                             { page = Page.Updates }, { page = Page.Devices(current) }, { page = Page.Notifications },
                             { page = Page.Storage }, { page = Page.Mesh },
                             { page = Page.Folders(account, current) }, { launchAssistant(current, emptySet()) },
@@ -573,7 +600,7 @@ private fun MessengerScreens() {
                     Page.Lock -> AppLockSettings(account, back)
                     Page.Calls -> CallList(back) { past -> page = if (past.group) Page.Group(account, past.peer) else Page.Chat(past.peer) }
                     is Page.Translation -> key(account) { TranslationSettings(back) }
-                    Page.Profile -> key(account) { NativeProfile(profileData, back) { page = Page.Devices(current) } }
+                    Page.Profile -> key(account) { NativeProfile(profileData, null) { page = Page.Devices(current) } }
                     is Page.Devices -> NativeDevices(profileData, settingsData, back)
                     Page.Notifications -> key(account) { AlertSettings(settingsData, back) }
                     Page.Mesh -> key(account) { MeshSettings(settingsData, back) }
@@ -624,9 +651,9 @@ private fun MessengerScreens() {
                             }
                         }
                     }
-                }
+                } } }
             }
-            FeedbackEdge(if (inCall) "Call" else page.label)
+            Box(Modifier.safeDrawingPadding().imePadding()) { FeedbackEdge(if (inCall) "Call" else page.label) }
         }
     } }
     FeedbackSheet()
@@ -657,7 +684,7 @@ internal fun headerHeight() = with(androidx.compose.ui.platform.LocalDensity.cur
 /** The picture of an open chat, beside its name. Until the chat is known, its place stays free, so that the name doesn't move. */
 @Composable
 internal fun HeaderFace(chat: JSONObject?) {
-    if (chat == null) Spacer(Modifier.size(40.dp)) else ChatAvatar(chat, 40.dp)
+    if (chat == null) Spacer(Modifier.size(Sizes.headerPicture)) else ChatAvatar(chat, Sizes.headerPicture)
 }
 
 @Composable
@@ -693,10 +720,10 @@ fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, rou
         actions()
         ScanButton()
     } }
-    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    if (LocalHeaderLine.current) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 }
 
-private val LocalButtonWidth = compositionLocalOf { 48.dp }
+internal val LocalButtonWidth = compositionLocalOf { 48.dp }
 
 @Composable
 fun TelegramButton(icon: Int, description: String, tint: Color = Tones.barIcon.now,

@@ -1,11 +1,23 @@
 package org.telegram.friends
 
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.Normalizer
 import java.util.Locale
@@ -32,8 +44,23 @@ internal fun found(query: String, vararg texts: String): Boolean {
 internal fun ListSearch(query: String, count: Int, modifier: Modifier = Modifier, hint: String = "Search",
                         enabled: Boolean = true, change: (String) -> Unit) {
     if (count < SEARCH_FROM && query.isEmpty()) return
-    OutlinedTextField(query, { change(it.take(120)) }, modifier.fillMaxWidth(), enabled, placeholder = { Text(hint.asLabel()) },
-        singleLine = true, shape = CircleShape)
+    val text = Tones.text.now
+    val keyboard = LocalSoftwareKeyboardController.current
+    BasicTextField(query, { change(it.take(120)) }, modifier.fillMaxWidth(), enabled, Texts.search.copy(color = text),
+        KeyboardOptions(imeAction = ImeAction.Search), KeyboardActions(onSearch = { keyboard?.hide() }), singleLine = true, cursorBrush = SolidColor(Tones.accent.now)) { field ->
+        Row(Modifier.fillMaxWidth().heightIn(min = Sizes.search).background(text.copy(alpha = if (LocalAppearance.current.dark) .07f else .05f), CircleShape),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.outline_search_1_24), null, Modifier.padding(horizontal = 12.dp).size(24.dp), tint = text.copy(alpha = .5f))
+            Box(Modifier.weight(1f).padding(vertical = 8.dp), Alignment.CenterStart) {
+                if (query.isEmpty()) Text(hint.asLabel(), style = Texts.search, color = text.copy(alpha = .5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                field()
+            }
+            if (query.isEmpty()) Spacer(Modifier.width(12.dp))
+            else Box(Modifier.size(48.dp, Sizes.search).clip(CircleShape).clickable(enabled, "Clear search", Role.Button) { change("") }, Alignment.Center) {
+                Icon(painterResource(R.drawable.miniplayer_close), "Clear search", tint = text.copy(alpha = .5f))
+            }
+        }
+    }
 }
 
 @Composable

@@ -32,6 +32,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     var draft by draftState
     var picking by remember(id) { mutableStateOf(false) }
     var sending by remember(id) { mutableStateOf(false) }
+    var attaching by remember(id) { mutableStateOf(false) }
     val enabled by rememberUpdatedState(state.optBoolean("enabled"))
     val submitted by rememberUpdatedState(onSent)
     val paused = !sending && draft.pending.isNotEmpty()
@@ -47,6 +48,10 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     val attaches = features == null || "photo" in features || "file" in features
     // Pictures being read that were pasted or came from the keyboard. Send waits for them.
     var reading by remember(id) { mutableIntStateOf(0) }
+    // The photo that is looked at before it is sent.
+    var looking by remember(id) { mutableStateOf<java.io.File?>(null) }
+    val edits = remember(id) { Edits() }
+    val emoji = remember(id) { EmojiPanelState() }
     LaunchedEffect(draft.reply?.quote) {
         if (draft.reply != null) {
             editor?.let { field ->
@@ -94,7 +99,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         drain()
     }
     val context = androidx.compose.ui.platform.LocalContext.current
-    fun take(given: GivenPictures) {
+    fun take(given: GivenPictures, look: Boolean = false) {
         report(null)
         val much = when {
             !attaches -> state.string("files_note").ifBlank { "Photos can’t be sent in this chat." }
@@ -108,11 +113,40 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             try {
                 val files = withContext(Dispatchers.IO) { keepPictures(context.applicationContext, given) }
                 draft = draft.withFiles(draft.files + files)
+                if (look) looking = files.first()
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { report("Couldn’t read this picture.") }
+            catch (_: Exception) { report("Couldn’t read this photo or video.") }
             finally { reading-- }
         }
     }
+    fun pickFiles() {
+        if (picking) return
+        picking = true
+        report(null)
+        scope.launch {
+            try {
+                val files = attachments()
+                if (features != null && "file" !in features && files.any { !isPicture(it) }) report("Only photos can be sent here.")
+                else if (draft.files.size + files.size > most) report(if (most == 1) "Send one photo at a time." else "Attach up to 20 files at once.")
+                else if (files.isNotEmpty()) draft = draft.withFiles(draft.files + files)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { failure(e) }
+            finally { picking = false }
+        }
+    }
+    if (attaches) AttachSheet(attaching, (most - draft.files.size).coerceAtLeast(1), { attaching = false },
+        if (features == null || "file" in features) ::pickFiles else null, report, state.string("files_note")) { take(GivenPictures(it, Unit), look = true) }
+    if (looking != null) SendPreview(draftState, looking, edits, overLimit, { looking = null },
+        if (enabled && !picking && reading == 0 && !paused) ({ looking = null; submit() }) else null)
+    val voice = rememberVoiceInput(id, draftState, features == null || "voice" in features, enabled && !picking && reading == 0 && !paused,
+        report, ::submit)
+    // Everything that belongs to the message is in one floating part, with the round button beside its last row.
+    Box(Modifier.fillMaxWidth().keepClear().padding(bottom = Sizes.fieldBottom)) {
+    val end = Sizes.fieldSide + Sizes.field + 6.dp
+    Box(Modifier.matchParentSize().padding(start = Sizes.fieldSide, end = end)
+        .floating(androidx.compose.foundation.shape.RoundedCornerShape(Sizes.fieldCorner)))
+    Column {
+    Column(Modifier.fillMaxWidth().padding(start = Sizes.fieldSide, end = end)) {
     if (paused) {
         val first = draft.pending.first()
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -142,66 +176,65 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     }
     if (group != null || features != null && "mention" in features) MentionChoices(id, group, draft.body, cursor, editor) { draft = draft.mentioning(it) }
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
-    val voice = rememberVoiceInput(id, draftState, features == null || "voice" in features, enabled && !picking && reading == 0 && !paused,
-        report, ::submit)
-    // Who can't get them, while there are some to send.
-    if (group != null && draft.files.isNotEmpty() && !voice.holds) state.string("files_note").takeIf { it.isNotBlank() }?.let {
-        Text(it, Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
-    }
-    if (draft.files.isNotEmpty() && !voice.holds) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if ((draft.files.isNotEmpty() || reading > 0) && !voice.holds) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         draft.files.forEach { file ->
-            val shown = if (isPicture(file)) rememberPicture(file.path, 256) else null
+            val shown = if (isSeen(file)) rememberStill(file, 256) else null
             val remove = { draft = draft.withFiles(draft.files - file) }
             if (shown != null) Row(Modifier.padding(end = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                .background(colors.secondaryContainer).clickable(enabled, onClick = remove).semantics { contentDescription = "Remove photo" },
-                verticalAlignment = Alignment.CenterVertically) {
-                Image(shown, null, Modifier.size(52.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-                Text("×", Modifier.padding(horizontal = 12.dp), color = colors.onSecondaryContainer, fontSize = 22.sp)
+                .background(colors.secondaryContainer), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(52.dp).clickable(enabled, onClickLabel = "Show") { looking = file }, Alignment.Center) {
+                    Image(shown, if (isVideo(file)) "Video" else "Photo", Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    if (isVideo(file)) Icon(painterResource(R.drawable.ic_play), null, Modifier.size(24.dp), tint = androidx.compose.ui.graphics.Color.White)
+                }
+                Box(Modifier.size(40.dp, 52.dp).clickable(enabled, onClick = remove)
+                    .semantics { contentDescription = if (isVideo(file)) "Remove video" else "Remove photo" }, Alignment.Center) {
+                    Text("×", color = colors.onSecondaryContainer, fontSize = 22.sp)
+                }
             } else InputChip(selected = true, enabled = enabled, onClick = remove,
                 modifier = Modifier.padding(end = 6.dp).semantics { contentDescription = "Remove ${fileLabel(file)}" },
                 label = { Text(fileLabel(file) + "  ×") })
         }
+        if (reading > 0) CircularProgressIndicator(Modifier.padding(12.dp).size(26.dp).semantics { contentDescription = "Reading" }, strokeWidth = 2.5.dp)
     }
-    VoiceRow(voice) { Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).underVoice(voice), verticalAlignment = Alignment.CenterVertically) {
-        if (!attaches) Spacer(Modifier.width(12.dp)) else TelegramButton(R.drawable.input_attach, "Attach files", colors.onSurfaceVariant,
-            enabled && !picking) {
-            if (!picking) {
-                picking = true
-                report(null)
-                scope.launch {
-                    try {
-                        val files = attachments()
-                        if (features != null && "file" !in features && files.any { !isPicture(it) }) report("Only photos can be sent here.")
-                        else if (draft.files.size + files.size > most) report(if (most == 1) "Send one photo at a time." else "Attach up to 20 files at once.")
-                        else if (files.isNotEmpty()) draft = draft.withFiles(draft.files + files)
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { failure(e) }
-                    finally { picking = false }
-                }
-            }
-        }
-        MessageEditor(draftState, state.string("placeholder"), enabled, take = ::take) { field ->
+    }
+    // A recording is drawn 28 from the end of its row to the middle of the button.
+    Box(Modifier.padding(end = 1.dp)) { VoiceRow(voice) { Row(Modifier.fillMaxWidth().padding(start = Sizes.fieldSide, end = Sizes.fieldSide - 1.dp), verticalAlignment = Alignment.Bottom) {
+        Row(Modifier.weight(1f).underVoice(voice).padding(start = 2.dp, end = 6.dp), verticalAlignment = Alignment.Bottom) {
+        Box(Modifier.size(Sizes.field)) { TelegramButton(if (emoji.open) R.drawable.input_keyboard else R.drawable.input_smile, if (emoji.open) "Keyboard" else "Emoji", Tones.fieldIcon.now, enabled) { emoji.toggle(editor) } }
+        Spacer(Modifier.width(6.dp))
+        MessageEditor(draftState, state.string("placeholder"), enabled, least = Sizes.field, take = { take(it) }) { field ->
             editor = field
             (field as? MessageField)?.moved = { cursor = it }
         }
+        if (!attaches) Spacer(Modifier.width(12.dp)) else Box(Modifier.size(Sizes.field)) { TelegramButton(R.drawable.input_attach, "Attach files", Tones.fieldIcon.now,
+            enabled && !picking) {
+            report(null)
+            editor?.let { it.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0) }
+            emoji.close()
+            attaching = true
+        } }
         }
         val sends = enabled && !picking && reading == 0 && !paused && !overLimit && !draft.empty && !voice.busy
-        VoiceOrSend(voice, draft.empty, sends) {
+        Box(Modifier.size(Sizes.field)) { VoiceOrSend(voice, draft.empty, sends) {
             TelegramButton(R.drawable.send_plane_24, state.string("send_label").ifBlank { "Send" }, androidx.compose.ui.graphics.Color.White, sends, sendOnRelease = true, onClick = voice::sendDraft)
-        }
-    } }
+        } }
+    } } }
+    }
+    }
+    EmojiPanel(emoji, editor)
 }
 
 internal fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
 
 @Composable
 internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder: String, enabled: Boolean,
-                                    memoryOnly: Boolean = false, take: ((GivenPictures) -> Unit)? = null, editor: (EditText) -> Unit = {}) {
+                                    memoryOnly: Boolean = false, least: androidx.compose.ui.unit.Dp = 48.dp,
+                                    ink: androidx.compose.ui.graphics.Color = Tones.fieldText.now, pale: androidx.compose.ui.graphics.Color = Tones.fieldHint.now,
+                                    take: ((GivenPictures) -> Unit)? = null, editor: (EditText) -> Unit = {}) {
     var draft by draftState
+    val accent = Tones.accent.now.toArgb()
     // The name is in the header already.
     val hint = if (placeholder.startsWith("Message ")) "Message" else placeholder
-    val colors = MaterialTheme.colorScheme
     val messageSize = LocalAppearance.current.textSize.sp
     val forget = KeyboardPrivacy.of(androidx.compose.ui.platform.LocalContext.current).on
     AndroidView(factory = { context ->
@@ -225,15 +258,16 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
         }
     }, update = {
         it.textSize = messageSize.value
-        if (it.hint != hint) it.hint = hint
+        it.says = hint
         if (it.isEnabled != enabled) it.isEnabled = enabled
         it.take = take
         it.forgetful(forget)
-        it.setTextColor(colors.onSurface.toArgb())
-        it.setHintTextColor(colors.onSurfaceVariant.toArgb())
+        it.setTextColor(ink.toArgb())
+        it.setHintTextColor(pale.toArgb())
+        it.mark(accent)
         editor(it)
         if (it.text.toString() != draft.body) it.replaceBody(draft.body)
-    }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shown = { draft.body.isEmpty() && isLabel(hint) })
+    }, modifier = Modifier.weight(1f).heightIn(min = least), shown = { draft.body.isEmpty() && isLabel(hint) })
 }
 
 private fun EditText.replaceBody(value: String) {

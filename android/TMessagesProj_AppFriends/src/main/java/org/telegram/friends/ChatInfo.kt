@@ -3,7 +3,8 @@ package org.telegram.friends
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,6 +16,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -54,7 +61,8 @@ internal class ChatMembers(private val id: String) {
             read += next.size
             people = (people + next).distinctBy { it.string("id") }
             more = page.optBoolean("more") && next.isNotEmpty()
-        } catch (cancel: CancellationException) { throw cancel }
+        } catch (_: TimeoutCancellationException) { failed = true }
+        catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { failed = true }
         finally { loading = false }
     }
@@ -75,8 +83,9 @@ internal class ChatMembers(private val id: String) {
             read = next.size
             people = next.distinctBy { it.string("id") }
             more = left
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { /* The next change tries again. */ }
+        } catch (_: TimeoutCancellationException) { /* The next change tries again. */ }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* The same. */ }
         finally { loading = false }
     }
 }
@@ -101,12 +110,18 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
     val members = remember(id) { ChatMembers(id) }
     LaunchedEffect(members, listed) { if (listed && members.people.isEmpty()) members.load() }
     val soFar = if (!listed || members.more) null else membersSoFar(members.people.size, members.people.any { it.optBoolean("self") }, count)
-    // A new view comes with every change in the chat.
-    LaunchedEffect(members, view) {
-        if (soFar != null) {
-            kotlinx.coroutines.delay(500)
-            members.refresh()
-        }
+    // The rest may come while the page is open. New members change only the revision, their number only the chat.
+    val waiting by rememberUpdatedState(soFar != null)
+    LaunchedEffect(members, listed) {
+        if (listed) combine(snapshotFlow { view to members.more }, FriendsHost.list.map { it?.opt("plugins_revision") }) { chat, change -> chat to change }
+            .distinctUntilChanged().conflate().collect {
+                delay(500)
+                if (waiting) {
+                    members.refresh()
+                    // Every message in a linked app changes the revision, and a large group has many pages.
+                    delay(1_500)
+                }
+            }
     }
     var filter by remember(id) { mutableStateOf("") }
     val people = remember(members.people, filter) {
@@ -133,35 +148,32 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
         }
     }
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize()) {
-        Header(if (channel) "Channel info" else if (group) "Group info" else "Contact info", back = back)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+    val scroll = rememberLazyListState()
+    ProfilePage(title, remember { derivedStateOf { scroll.firstVisibleItemIndex > 0 } }.value, back) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), scroll) {
             item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
-                    Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-                    val face = JSONObject().put("group", group).put("app", facts.optJSONObject("app"))
-                        .put("avatar", header?.optJSONObject("avatar") ?: row?.optJSONObject("avatar") ?: initialsAvatar(title))
+                val face = JSONObject().put("group", group).put("app", facts.optJSONObject("app"))
+                    .put("avatar", header?.optJSONObject("avatar") ?: row?.optJSONObject("avatar") ?: initialsAvatar(title))
+                val muted = facts.optBoolean("muted")
+                ProfileTop(title, if (group && count > 0) peopleLabel(count).asLabel() else "", {
+                    ProfileButton(ProfileSign.MESSAGE, if (channel) "Open" else "Message", press = message)
+                    MuteButton(id, muted, ready && !busy) { error = it }
+                }, { mutedUntil(id, muted).takeIf { it.isNotBlank() }?.let { ProfileLine(it) } }) {
                     // In a chat of two it is that person's profile.
-                    if (channel) ChannelAvatar(132.dp)
-                    else if (group) GrowingPicture(photoPath(face.optJSONObject("avatar")), title, sign = { AppBadge(face, 88.dp) }) {
-                        ChatAvatar(face, 88.dp, badge = false)
+                    if (channel) ChannelAvatar(Sizes.profilePicture)
+                    else if (group) GrowingPicture(photoPath(face.optJSONObject("avatar")), title, sign = { AppBadge(face, Sizes.profilePicture) }) {
+                        ChatAvatar(face, Sizes.profilePicture, badge = false)
                     }
-                    else PersonPicture(profile.facts?.optJSONObject("avatar") ?: face.optJSONObject("avatar"), title, 132.dp)
-                    Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                    if (group && count > 0) Text(peopleLabel(count).asLabel(), color = colors.onSurfaceVariant, fontSize = 14.sp)
-                    TextButton(onClick = message) { Text("Message") }
+                    else PersonPicture(profile.facts?.optJSONObject("avatar") ?: face.optJSONObject("avatar"), title, Sizes.profilePicture)
                 }
             }
             item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) {
-                    error?.let { Text(it, Modifier.padding(horizontal = 8.dp), color = colors.error) }
+                Column(Modifier.fillMaxWidth().padding(vertical = Sizes.cardGap), Arrangement.spacedBy(Sizes.cardGap)) {
+                    error?.let { Text(it, Modifier.padding(horizontal = 30.dp), color = colors.error) }
                     if (!group) PersonFacts(profile.facts)
                     if (ready) SharedMediaRow(id, title)
-                    ContactSection {
-                        MuteSwitch(id, facts.optBoolean("muted"), ready && !busy) { error = it }
-                    }
                     view?.optJSONObject("translate")?.takeIf { canTranslateChats() }?.let { ContactSection {
-                        TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                        TranslateChat(id, it, Modifier.padding(horizontal = Sizes.rowSide, vertical = 12.dp))
                     } }
                     ContactSection {
                         ContactRow(if (channel) "Remove from chats" else "Delete chat", tint = colors.error, enabled = ready && !busy) {
@@ -173,26 +185,25 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
             }
             if (listed) {
                 item {
-                    Text("Members", Modifier.padding(start = 24.dp, top = 22.dp, bottom = 6.dp), color = colors.primary,
-                        fontWeight = FontWeight.Medium)
-                    soFar?.let { Text(it.asLabel(), Modifier.padding(start = 24.dp, end = 24.dp, bottom = 6.dp), color = colors.onSurfaceVariant, fontSize = 14.sp) }
-                    ListSearch(filter, members.people.size, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    Text("Members", Modifier.padding(start = 30.dp, top = 6.dp, bottom = 6.dp), style = Texts.heading, color = Tones.heading.now)
+                    soFar?.let { Text(it.asLabel(), Modifier.padding(start = 30.dp, end = 30.dp, bottom = 6.dp), color = Tones.textGray.now, style = Texts.note) }
+                    ListSearch(filter, members.people.size, Modifier.padding(horizontal = Sizes.cardSide, vertical = 4.dp),
                         "Search members") { filter = it }
                     if (people.isEmpty() && members.people.isNotEmpty() && !members.loading && !members.more)
-                        NothingFound(Modifier.padding(horizontal = 24.dp))
+                        NothingFound(Modifier.padding(horizontal = 30.dp))
                 }
-                items(people, key = { it.string("id") }) { person ->
+                itemsIndexed(people, key = { _, it -> it.string("id") }) { index, person ->
                     val name = if (person.optBoolean("self")) "You" else person.string("name").ifBlank { "Member" }
-                    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Show profile") {
+                    Row(Modifier.cardPart(index == 0, index == people.lastIndex).clickable(onClickLabel = "Show profile") {
                         showPerson(PersonRef(id, person.string("id"), name, person.optJSONObject("avatar")))
-                    }.padding(horizontal = 24.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FriendsAvatar(person.optJSONObject("avatar") ?: remember(name) { initialsAvatar(name) }, 40.dp)
-                        Text(name, Modifier.padding(start = 12.dp), fontWeight = FontWeight.Medium, maxLines = 2,
+                    }.heightIn(min = Sizes.personRow).padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FriendsAvatar(person.optJSONObject("avatar") ?: remember(name) { initialsAvatar(name) }, Sizes.personPicture)
+                        Text(name, Modifier.padding(start = 11.dp), style = Texts.personName, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (members.more || members.failed) item {
-                    TextButton({ scope.launch { members.load() } }, Modifier.padding(horizontal = 12.dp), enabled = !members.loading) {
+                    TextButton({ scope.launch { members.load() } }, Modifier.padding(horizontal = Sizes.rowSide), enabled = !members.loading) {
                         Text(when { members.loading -> "Loading members…"; members.failed -> "Try again"; else -> "Show more" })
                     }
                 }

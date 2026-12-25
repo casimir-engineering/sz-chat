@@ -154,7 +154,7 @@ internal fun SharedMediaRow(chat: String, title: String) {
             for (kind in sharedKinds(chat)) Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { show(chat, title, kind) }
                 .heightIn(min = 72.dp).padding(horizontal = 4.dp, vertical = 10.dp), Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally) {
                 Icon(painterResource(kind.icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-                Text(kind.label, fontSize = 13.sp, lineHeight = 16.sp, textAlign = TextAlign.Center)
+                Text(if (kind == SharedKind.VOICE) "Voice" else kind.label, fontSize = 13.sp, lineHeight = 16.sp, textAlign = TextAlign.Center)
             }
         }
     }
@@ -369,7 +369,8 @@ private fun SharedLink(address: String, item: JSONObject, line: String, open: ()
         }
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             Text(card?.string("title").orEmpty().ifBlank { host }, style = Texts.personName, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(address, color = colors.primary, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(address, color = colors.primary, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = LocalTextStyle.current.leftToRight())
             Text(line, color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

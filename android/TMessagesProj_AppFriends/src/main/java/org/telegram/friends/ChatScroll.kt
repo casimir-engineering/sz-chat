@@ -6,19 +6,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -177,7 +172,7 @@ internal fun rememberChatPlace(id: String, unread: Int, most: Int = MOST_NEW): C
 internal fun ChatPlace.Follow(list: LazyListState, rows: List<JSONObject>, hasLater: Boolean, depth: ChatDepth?) {
     LaunchedEffect(this, list, rows, hasLater) {
         arrived(rows, hasLater)
-        snapshotFlow { list.layoutInfo.visibleItemsInfo.run { firstOrNull()?.key to lastOrNull()?.index } }.collect { (key, row) ->
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.run { firstOrNull { it.offset + it.size > 0 }?.key to lastOrNull()?.index } }.collect { (key, row) ->
             seen(key)
             if (row != null) depth?.reads(row, hasLater)
         }
@@ -296,8 +291,8 @@ internal fun EarlierRow(earlier: Earlier) {
 
 @Composable
 internal fun NewMessagesLine() {
-    Box(Modifier.fillMaxWidth().height(NEW_LINE).background(MaterialTheme.colorScheme.surface.copy(alpha = .85f), CircleShape), Alignment.Center) {
-        Text("New messages", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = nearbyInk())
+    Box(Modifier.fillMaxWidth().height(NEW_LINE).background(Tones.service.now), Alignment.Center) {
+        Text("New messages", style = Texts.dateLine, color = Tones.serviceText.now, maxLines = 1)
     }
 }
 
@@ -317,10 +312,12 @@ internal fun BoxScope.DayAtTop(list: LazyListState, rows: List<JSONObject>) {
     val day by remember(list) {
         derivedStateOf {
             val shown = list.layoutInfo.visibleItemsInfo
-            val top = shown.lastOrNull { it.key in current } ?: return@derivedStateOf null
+            // What is behind the name of the chat doesn't count.
+            val end = list.layoutInfo.run { viewportEndOffset - afterContentPadding }
+            val top = shown.lastOrNull { it.key in current && it.offset < end } ?: return@derivedStateOf null
             val (key, label) = current.getValue(top.key)
             val itself = shown.lastOrNull { it.key == key }
-            label.takeIf { itself == null || itself.offset + itself.size > list.layoutInfo.viewportEndOffset }
+            label.takeIf { itself == null || itself.offset + itself.size > end }
         }
     }
     var moving by remember { mutableStateOf(false) }
@@ -332,29 +329,17 @@ internal fun BoxScope.DayAtTop(list: LazyListState, rows: List<JSONObject>) {
     }
     var label by remember { mutableStateOf("") }
     day?.let { label = it }
-    AnimatedVisibility(moving && day != null, Modifier.align(Alignment.TopCenter).padding(top = 8.dp).clearAndSetSemantics { }, fadeIn(), fadeOut()) {
-        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = .92f), shadowElevation = 1.dp) {
-            Text(label.asLabel(), Modifier.padding(horizontal = 12.dp, vertical = 5.dp), fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    AnimatedVisibility(moving && day != null, Modifier.align(Alignment.TopCenter).padding(top = 4.dp).clearAndSetSemantics { }, fadeIn(), fadeOut()) {
+        ServiceLine(label.asLabel())
     }
 }
 
 /** Back to the newest message, with the number of new ones further down. */
 @Composable
 internal fun BoxScope.NewestMessages(count: Int = 0, show: () -> Unit) {
-    Box(Modifier.align(Alignment.BottomEnd).keepClear().padding(8.dp)) {
-        SmallFloatingActionButton(show, shape = CircleShape, containerColor = MaterialTheme.colorScheme.surface) {
-            Icon(painterResource(R.drawable.msg_arrow_back), when (count) {
-                0 -> "Newest messages"
-                1 -> "Newest messages, 1 new"
-                else -> "Newest messages, $count new"
-            }, Modifier.size(24.dp).rotate(-90f), tint = MaterialTheme.colorScheme.primary)
-        }
-        if (count > 0) Box(Modifier.align(Alignment.TopCenter).offset(y = (-7).dp).defaultMinSize(20.dp, 20.dp)
-            .background(MaterialTheme.colorScheme.primary, CircleShape).padding(horizontal = 5.dp).clearAndSetSemantics { }, Alignment.Center) {
-            Text((if (count > 999) "999+" else "$count").asLabel(), fontSize = 12.sp, lineHeight = 14.sp,
-                fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary)
-        }
-    }
+    RoundChatButton(R.drawable.pagedown, when (count) {
+        0 -> "Newest messages"
+        1 -> "Newest messages, 1 new"
+        else -> "Newest messages, $count new"
+    }, Modifier.align(Alignment.BottomEnd).keepClear(), count, show)
 }

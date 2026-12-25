@@ -59,7 +59,7 @@ internal fun distributed(data: JSONObject?) = data?.string("distribution") == "o
 internal fun groupSummary(data: JSONObject): String {
     val total = data.optInt("member_count")
     if (groupOver(data)) return if (total == 1) "1 person" else "$total people"
-    if (!distributed(data)) return "$total members · ${groupState(data)}"
+    if (!distributed(data)) return peopleLabel(total) + if (data.string("state") == "active") "" else " · ${groupState(data)}"
     return if (data.optBoolean("is_creator") && !data.isNull("joined_count") && data.string("state") != "unavailable")
         "${data.optInt("joined_count")} of $total joined"
     else "$total people · ${groupState(data)}"

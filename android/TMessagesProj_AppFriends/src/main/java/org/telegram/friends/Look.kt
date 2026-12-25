@@ -52,6 +52,8 @@ internal object Tones {
     val switchOff = Tone(0xFFA6ADB3, 0xFF606060) // switchTrack
     val switchOn = Tone(0xFF229AF0, 0xFF459CE3) // switchTrackChecked
 
+    val profileButton = Tone(0xFF000000, 0xFFFFFFFF) // ProfileActionsView, sign and word
+
     // The list of chats.
     val chatName = Tone(0xFF1A1D21, 0xFFF1F1F1) // chats_name
     val chatMessage = Tone(0xFF75787A, 0xFF828282) // chats_message
@@ -68,6 +70,7 @@ internal object Tones {
     val chatPinned = Tone(0x06000000, 0x0BFFFFFF) // chats_pinnedOverlay
     val chatSelected = Tone(0x0F000000, 0x0FFFFFFF) // chats_tabletSelectedOverlay
     val chatArchive = Tone(0xFF53A6F3, 0xFF458AD2) // chats_archiveBackground
+    val check = Tone(0xFF5EC245, 0xFF5EC245) // checkbox
     val chatOnline = Tone(0xFF29A8E7, 0xFF37A4F9) // chats_onlineCircle
     val pencil = Tone(0xFF4DA0EB, 0xFF229AF0) // featuredStickers_addButton
 
@@ -107,6 +110,10 @@ internal object Tones {
     val roundBadge = Tone(0xFF229AF0, 0xFF51AAEE) // chat_goDownButtonCounterBackground
     val glass = Tone(0xFFFFFFFF, 0xFF232324) // glass_targetMainTabs, at Glass.ALPHA
     val glassIcon = Tone(0x991B2227, 0xA0FFFFFF) // glass_defaultIcon
+
+    // The bar at the bottom. The original has no colors of its own for the night there.
+    val tab = Tone(0xFF1A1D21, 0xFFFFFFFF) // glass_tabUnselected
+    val tabChosen = Tone(0xFF1A91E6, 0xFF51AAEE) // glass_tabSelected
 
     // Menus and dialogs.
     val menu = Tone(0xFFFFFFFF, 0xFF282829) // actionBarDefaultSubmenuBackground
@@ -154,6 +161,7 @@ internal object Sizes {
     // Cards on a gray page (RecyclerListView.setSections, TextCell, TextDetailCell).
     val cardSide = 12.dp
     val cardGap = 12.dp
+    val search = 40.dp // FragmentSearchField
     val cardCorner = 16.dp
     val row = 50.dp
     val rowTwoLines = 60.dp
@@ -164,7 +172,7 @@ internal object Sizes {
     val tileText = 18.dp // between the tile and the text
     val ownPicture = 90.dp // SettingsActivity
     val profilePicture = 96.dp // ProfileActivity
-    val profileButton = 74.dp // ProfileActionsView, the height
+    val profileButton = 54.dp // ProfileActionsView, the tile without the room around it
 
     // The floating parts of a chat (ChatActivity, BlurredBackgroundDrawable).
     val capsule = 46.dp
@@ -224,7 +232,13 @@ internal object Texts {
     val personName = strong(16.sp)
     val personDetail = plain(15.sp)
     val letter = strong(22.sp) // beside a section of contacts
+    val profileName = strong(19.6.sp) // ProfileActivity
+    val profileButton = strong(11.sp)
+    val callName = plain(28.sp) // VoIPFragment
+    val callStatus = plain(15.sp)
+    val callButton = plain(12.sp)
     val heading = strong(14.sp)
+    val search = plain(15.sp) // FragmentSearchField
     val row = plain(16.sp)
     val rowDetail = plain(13.sp)
     val note = plain(14.sp)

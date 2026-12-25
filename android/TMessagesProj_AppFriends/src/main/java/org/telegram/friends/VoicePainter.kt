@@ -248,14 +248,14 @@ internal class VoicePainter(context: Context, val colors: VoiceColors) {
                 VoiceMotion.Exit.CANCEL -> { seen = 1 - part((m.out - 30) / 90); r = radius; waves *= seen }
                 VoiceMotion.Exit.SHORT -> {
                     val p = both.getInterpolation(part(m.out / 150))
-                    r = lerp(radius, dp(19f), p); x = lerp(x, restX, p); waves *= 1 - p
+                    r = lerp(radius, dp(22f), p); x = lerp(x, restX, p); waves *= 1 - p
                     color = ColorUtils.blendARGB(color, colors.send, p)
                     seen = if (m.out < 150) 1f else 0f
                 }
                 VoiceMotion.Exit.STOP -> {
                     val p = part(m.out / (560 * .62f))
                     val eased = if (p < .5f) 4 * p * p * p else 1 - (-2 * p + 2).let { it * it * it } / 2
-                    r = lerp(radius, dp(19f), eased); x = lerp(x, restX, eased); waves *= 1 - part(p * 2)
+                    r = lerp(radius, dp(22f), eased); x = lerp(x, restX, eased); waves *= 1 - part(p * 2)
                     color = ColorUtils.blendARGB(color, colors.send, eased)
                     seen = if (m.out < 400) 1f else 0f
                 }
@@ -277,9 +277,9 @@ internal class VoicePainter(context: Context, val colors: VoiceColors) {
                 fill.color = alpha(color, seen)
                 c.drawCircle(x, cy, r, fill)
                 val sending = when { exit == VoiceMotion.Exit.SEND || exit == VoiceMotion.Exit.STOP -> 1f; m.locked == 0L -> 0f; else -> m.since(m.locked, 0, 150) }
-                val fits = part(r / dp(19f))
+                val fits = part(r / dp(22f))
                 if (sending < 1) icon(c, microphone, x, cy, 24f * (1 - sending * .5f) * fits, -1, (1 - sending) * seen)
-                if (sending > 0) icon(c, plane, x, cy, 24f * (.5f + .5f * sending) * fits * (1 + .1f * part((r - dp(19f)) / dp(22f))), -1, sending * seen)
+                if (sending > 0) icon(c, plane, x, cy, 24f * (.5f + .5f * sending) * fits * (1 + .1f * part((r - dp(22f)) / dp(22f))), -1, sending * seen)
             }
         }
 

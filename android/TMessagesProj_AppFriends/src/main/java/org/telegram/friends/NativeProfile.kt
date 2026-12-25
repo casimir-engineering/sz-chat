@@ -17,7 +17,8 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -54,7 +55,7 @@ import java.io.File
 import kotlin.math.roundToInt
 
 @Composable
-internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> Unit) {
+internal fun NativeProfile(data: JSONObject?, back: (() -> Unit)?, devices: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -100,60 +101,52 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
         check(id.isNotBlank() && id == FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id"))
         FriendsHost.call("set_picture", JSONObject().put("picture", image))
     }
-    Column(Modifier.fillMaxSize().background(colors.surface)) {
-        Header("Edit profile", back = back)
+    val scroll = rememberLazyListState()
+    ProfilePage(name.ifBlank { "Profile" }, remember { derivedStateOf { scroll.firstVisibleItemIndex > 0 } }.value, back) {
         if (busy || data == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (data == null) return@Column
-        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 20.dp)) {
+        if (data == null) return@ProfilePage
+        LazyColumn(Modifier.fillMaxWidth(), scroll, PaddingValues(bottom = 20.dp + barSpace)) {
             item {
-                Column(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                ProfileTop(name.ifBlank { "Your profile" }, buttons = {
+                    ProfileButton(ProfileSign.PHOTO, "Set photo", !busy, pickPhoto)
+                    ProfileButton(ProfileSign.ANIMAL, "Choose animal", !busy && picture != null) { choosing = true }
+                    ProfileButton(ProfileSign.EDIT, if (name.isBlank()) "Set name" else "Edit name", !busy) { editing = name }
+                }) {
                     val face = picture?.optJSONObject("avatar") ?: initialsAvatar(name.ifBlank { id })
                     val photo = photoPath(face)
                     if (photo.isNotEmpty()) GrowingPicture(photo, name.ifBlank { "Your picture" }, pickPhoto,
-                        sign = { ChangeSign(32.dp, "Choose photo", !busy, pickPhoto) }) { FriendsAvatar(face, 92.dp) }
-                    else Box(Modifier.clickable(enabled = !busy, role = Role.Button,
-                        onClickLabel = "Choose photo", onClick = pickPhoto)) {
-                        FriendsAvatar(face, 92.dp)
-                        Box(Modifier.align(Alignment.BottomEnd).size(32.dp).clip(CircleShape).background(colors.primary),
-                            contentAlignment = Alignment.Center) {
-                            Icon(painterResource(R.drawable.msg_addphoto), "Choose photo", Modifier.size(20.dp), colors.onPrimary)
-                        }
-                    }
-                    Row {
-                        TextButton(onClick = pickPhoto, enabled = !busy) { Text("Set photo") }
-                        TextButton(onClick = { choosing = true }, enabled = !busy && picture != null) { Text("Choose animal") }
-                    }
+                        sign = { ChangeSign(32.dp, "Choose photo", !busy, pickPhoto) }) { FriendsAvatar(face, Sizes.profilePicture) }
+                    else PictureButton(!busy, pickPhoto, 32.dp) { FriendsAvatar(face, Sizes.profilePicture) }
                 }
-                ProfileRow(R.drawable.msg_edit, name.ifBlank { "Set name" }, "Display name", !busy) { editing = name }
-                HorizontalDivider(Modifier.padding(start = 64.dp), thickness = 0.5.dp)
-                ProfileRow(R.drawable.msg_newphone, "Devices", "", !busy, devices)
+                Spacer(Modifier.height(Sizes.cardGap))
+                SettingsCard { SettingsRow("Devices", R.drawable.msg2_devices, enabled = !busy, open = devices) }
             }
             if (url.isNotBlank()) item {
-                ProfileTitle("Invite link")
-                ProfileRow(R.drawable.msg_link, "Copy invite link", "", !busy) {
-                    val clip = ClipData.newPlainText("Invite link", url)
-                    clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
-                    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
-                    if (android.os.Build.VERSION.SDK_INT < 33) notice("Link copied")
-                }
-                Text("Anyone with the link can add you without approval.", Modifier.padding(horizontal = 18.dp),
-                    color = colors.onSurfaceVariant, fontSize = 14.sp)
-                if (friend?.optJSONObject("reset")?.string("action") == "reset_friend_link") {
-                    TextButton(onClick = { resetting = url }, enabled = !busy, modifier = Modifier.padding(start = 6.dp)) {
-                        Text("Reset link", color = colors.error)
+                Column(Modifier.padding(top = Sizes.cardGap), Arrangement.spacedBy(8.dp)) {
+                    SettingsCard {
+                        SettingsHeading("Invite link")
+                        SettingsRow("Copy invite link", R.drawable.msg_link, enabled = !busy) {
+                            val clip = ClipData.newPlainText("Invite link", url)
+                            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+                            if (android.os.Build.VERSION.SDK_INT < 33) notice("Link copied")
+                        }
+                        if (friend?.optJSONObject("reset")?.string("action") == "reset_friend_link")
+                            SettingsRow("Reset link", R.drawable.msg_retry, danger = true, enabled = !busy) { resetting = url }
                     }
+                    SettingsNote("Anyone with the link can add you without approval.")
                 }
             }
             if (downloads.isNotEmpty()) {
-                item { ProfileTitle("Download links") }
-                item { ListSearch(query, downloads.size, Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) { query = it } }
+                item { Text("Download links", Modifier.padding(start = 30.dp, top = 14.dp, bottom = 6.dp).semantics { heading() }, style = Texts.heading, color = Tones.heading.now) }
+                item { ListSearch(query, downloads.size, Modifier.padding(horizontal = Sizes.cardSide, vertical = 4.dp)) { query = it } }
                 val shown = downloads.filter { found(query, it.string("file_name")) }
-                if (shown.isEmpty()) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
-                items(shown, key = { it.string("link_id") }) { link ->
-                    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp).heightIn(min = 60.dp),
+                if (shown.isEmpty()) item { NothingFound(Modifier.padding(horizontal = 30.dp)) }
+                itemsIndexed(shown, key = { _, it -> it.string("link_id") }) { index, link ->
+                    Row(Modifier.cardPart(index == 0, index == shown.lastIndex).padding(start = Sizes.rowSide, end = 6.dp).heightIn(min = Sizes.rowTwoLines),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(link.string("file_name"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(link.string("file_name"), style = Texts.row, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(listOf(link.string("downloads_label"), link.string("expires_label")).filter { it.isNotEmpty() }
                                 .joinToString(" · "), color = colors.onSurfaceVariant, fontSize = 14.sp)
                         }
@@ -216,26 +209,6 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
             },
             dismissButton = { TextButton(onClick = ::dismiss, enabled = !busy) { Text("Cancel") } })
     }
-}
-
-@Composable
-private fun ProfileRow(icon: Int, title: String, detail: String, enabled: Boolean, click: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = click).heightIn(min = 60.dp)
-        .padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(icon), null, Modifier.size(26.dp), tint = colors.primary)
-        Column(Modifier.weight(1f).padding(start = 20.dp)) {
-            Text(title, fontSize = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (detail.isNotBlank()) Text(detail, fontSize = 14.sp, color = colors.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun ProfileTitle(title: String) {
-    HorizontalDivider(thickness = 8.dp, color = MaterialTheme.colorScheme.surfaceContainer)
-    Text(title, Modifier.padding(start = 18.dp, top = 15.dp, bottom = 4.dp),
-        fontSize = 15.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
 }
 
 @Composable

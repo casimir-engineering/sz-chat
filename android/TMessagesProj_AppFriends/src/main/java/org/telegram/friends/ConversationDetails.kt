@@ -210,39 +210,37 @@ internal fun ConversationDetails(
         if (code.isNotBlank()) ComparisonCode(code, item.string("comparison_code_accessibility_label"))
         if (codeInWarning) ContactNotes("", "", item.string("body"))
         if (codeChanged && item.string("state") != "verified") Text("The code has changed. Compare it again.",
-            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 13.sp, color = colors.error)
+            Modifier.padding(horizontal = Sizes.rowSide, vertical = 4.dp), fontSize = 13.sp, color = colors.error)
         val answer = item.optJSONObject("action")
         if (answer != null) ContactAction(answer, ready && !busy && (codeSettled || answer.string("action") !in codeIntents)) { choose(answer, code) }
         else if (code.isNotBlank()) Spacer(Modifier.height(12.dp))
     }
-    Column(Modifier.fillMaxSize()) {
-        Header("Contact info", back = back)
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PersonPicture(data?.optJSONObject("avatar") ?: row?.optJSONObject("avatar"), title, 132.dp)
-                Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+    val scroll = rememberScrollState()
+    val nameEnd = with(LocalDensity.current) { (Sizes.profilePicture + 36.dp).roundToPx() }
+    ProfilePage(title, remember(nameEnd) { derivedStateOf { scroll.value > nameEnd } }.value, back) {
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)) {
+            val muted = row?.optBoolean("muted") == true
+            ProfileTop(title, "", {
+                ProfileButton(ProfileSign.MESSAGE, "Message", press = message)
+                if (row?.has("muted") == true && request == null) MuteButton(id, muted, ready && !busy) { error = it }
+                if (ready) ProfileCall(row)
+            }, {
                 route?.let {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(it.label, color = colors.onSurfaceVariant, fontSize = 14.sp)
+                        ProfileLine(it.label)
                         RouteIndicator(it)
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = message) { Text("Message") }
-                    if (ready) DirectCallButton(row)
-                }
-            }
+                mutedUntil(id, muted).takeIf { it.isNotBlank() }?.let { ProfileLine(it) }
+            }) { PersonPicture(data?.optJSONObject("avatar") ?: row?.optJSONObject("avatar"), title, Sizes.profilePicture) }
 
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (error != null) Text(requireNotNull(error), color = colors.error, modifier = Modifier.padding(8.dp))
+            Column(Modifier.fillMaxWidth().padding(vertical = Sizes.cardGap),
+                verticalArrangement = Arrangement.spacedBy(Sizes.cardGap)) {
+                if (error != null) Text(requireNotNull(error), color = colors.error, modifier = Modifier.padding(horizontal = 30.dp))
                 if (data == null && request == null) {
-                    if (error != null) TextButton(onClick = { error = null; retry++ }) { Text("Try again") }
-                    else if (ready) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else Text("Connecting…", color = colors.onSurfaceVariant, modifier = Modifier.padding(8.dp))
+                    if (error != null) TextButton(onClick = { error = null; retry++ }, Modifier.padding(horizontal = Sizes.rowSide)) { Text("Try again") }
+                    else if (ready) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 30.dp))
+                    else Text("Connecting…", color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 30.dp))
                 }
                 // First on the page, with the code before the answers: nobody should have to look for it.
                 keyChange?.let { alert ->
@@ -267,11 +265,8 @@ internal fun ConversationDetails(
                     }
                 }
                 if (request == null && data != null) SharedMediaRow(id, title)
-                if (row?.has("muted") == true && request == null) ContactSection {
-                    MuteSwitch(id, row.optBoolean("muted"), ready && !busy) { error = it }
-                }
                 translate?.takeIf { canTranslateChats() }?.let { ContactSection {
-                    TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                    TranslateChat(id, it, Modifier.padding(horizontal = Sizes.rowSide, vertical = 12.dp))
                 } }
                 request?.let { card ->
                     ContactSection {
@@ -292,7 +287,7 @@ internal fun ConversationDetails(
                         run("set_auto_accept", JSONObject().put("conversation_id", id).put("enabled", it))
                     }
                     Row(Modifier.fillMaxWidth().toggleable(enabled, enabled = ready && !busy, role = Role.Switch,
-                        onValueChange = toggle).padding(horizontal = 16.dp, vertical = 12.dp),
+                        onValueChange = toggle).padding(horizontal = Sizes.rowSide, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text(automatic.string("title"), fontSize = 16.sp)
@@ -310,7 +305,6 @@ internal fun ConversationDetails(
                 if (actions.isNotEmpty()) ContactSection {
                     actions.forEach { ContactAction(it, ready && !busy) { choose(it) } }
                 }
-                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -348,12 +342,7 @@ private fun ContactConfirmation(action: JSONObject, title: String, cancel: () ->
 }
 
 @Composable
-internal fun ContactSection(content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-        Column(content = content)
-    }
-}
+internal fun ContactSection(content: @Composable ColumnScope.() -> Unit) = SettingsCard(content = content)
 
 @Composable
 internal fun ContactRow(
@@ -369,9 +358,9 @@ internal fun ContactRow(
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button,
         onClickLabel = clickLabel, onClick = onClick) else Modifier)
-        .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+        .heightIn(min = if (subtitle.isNullOrBlank()) Sizes.row else Sizes.rowTwoLines).padding(horizontal = Sizes.rowSide, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = if (enabled) tint else colors.onSurface.copy(alpha = .38f), fontSize = 16.sp,
                 style = if (leftToRight) LocalTextStyle.current.leftToRight() else LocalTextStyle.current)
             subtitle?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp) }
@@ -393,7 +382,7 @@ private fun ContactAction(action: JSONObject, enabled: Boolean, run: () -> Unit)
 private fun ComparisonCode(code: String, spoken: String) {
     val groups = code.split(' ')
     val row = if (groups.size < 8) groups.size else if (LocalDensity.current.fontScale > 1.3f) 2 else 4
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+    Column(Modifier.padding(horizontal = Sizes.rowSide, vertical = 4.dp)
         .clearAndSetSemantics { contentDescription = spoken.ifBlank { code } },
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         groups.chunked(row).forEach {
@@ -408,7 +397,7 @@ private fun ComparisonCode(code: String, spoken: String) {
 private fun ContactNotes(before: String, code: String, after: String) {
     val lines = listOf(before, code, after)
     if (lines.none { it.isNotBlank() }) return
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.padding(horizontal = Sizes.rowSide, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         lines.forEachIndexed { index, line ->
             if (line.isNotBlank()) Text(line,
                 fontFamily = if (index == 1) FontFamily.Monospace else FontFamily.Default,

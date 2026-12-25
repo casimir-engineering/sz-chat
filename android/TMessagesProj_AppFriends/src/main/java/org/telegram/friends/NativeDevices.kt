@@ -181,7 +181,7 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
                         val username = account.orEmpty().removePrefix("@")
                         if (devices.optJSONObject("add") != null && username.isNotBlank()) {
                             DeviceHeading("Link another device")
-                            Text("On your other device, choose Use my existing profile and enter @$username." +
+                            Text("On your other device, choose Use my existing profile and enter \u2066@$username\u2069." +
                                 if (inactive) " Your ID isn’t active yet, so keep both devices next to each other." else "",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -357,7 +357,7 @@ private fun DeviceJoin(
     connection(join.optJSONObject("route"))?.let { RouteIndicator(it) }
     join.optJSONObject("id_field")?.let { field ->
         OutlinedTextField(id, { if (it.length <= 128) id = it }, Modifier.fillMaxWidth(),
-            label = { Text(field.string("placeholder").ifBlank { "Friends ID" }) },
+            textStyle = LocalTextStyle.current.leftToRight(), label = { Text(field.string("placeholder").ifBlank { "Friends ID" }) },
             singleLine = true, enabled = enabled,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
         OutlinedButton(onClick = { scanning = true }, modifier = Modifier.fillMaxWidth(), enabled = enabled) {

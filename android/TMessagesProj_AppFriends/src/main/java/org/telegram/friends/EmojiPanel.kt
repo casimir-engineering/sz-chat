@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -122,7 +123,11 @@ internal fun EmojiPanel(state: EmojiPanelState, editor: EditText?) {
         val rest = (height * rise.value - keyboard).coerceAtLeast(0f)
         (if (searching) maxOf(rest, 230.dp.toPx()) else rest).toDp()
     }
-    Box(Modifier.fillMaxWidth().height(shown).clipToBounds().background(Tones.menu.now).pointerInput(Unit) { }, Alignment.TopCenter) {
+    val ground = Tones.menu.now
+    Box(Modifier.fillMaxWidth().height(shown).drawBehind {
+        // Behind the buttons of the phone too.
+        drawRect(ground, size = androidx.compose.ui.geometry.Size(size.width, size.height + bars.getBottom(this) * rise.value))
+    }.clipToBounds().pointerInput(Unit) { }, Alignment.TopCenter) {
         Box(Modifier.fillMaxWidth().requiredHeight(maxOf(shown, 230.dp)).wrapContentHeight(Alignment.Top)) {
             EmojiGrid(Modifier.fillMaxSize(), onSearch = { searching = it }, erase = {
                 editor?.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))

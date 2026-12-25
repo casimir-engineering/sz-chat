@@ -20,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -203,17 +202,17 @@ internal fun CallList(back: () -> Unit, open: (PastCall) -> Unit) {
                 val name = row?.string("title").orEmpty().ifBlank { past.name }.ifBlank { if (past.group) "Group call" else "Unknown caller" }
                 Box {
                     Row(Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = "More", onLongClick = { held = past.id }, onClickLabel = "Open the chat") { open(past) }
-                        .padding(start = 16.dp, end = 6.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                        .heightIn(min = Sizes.personRow).padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(Sizes.personTextStart - Sizes.personPicture), Alignment.CenterVertically) {
                         val picture = if (past.group) GroupPictures.of(past.peer) else row?.optJSONObject("avatar")
-                        if (past.group && picture == null) GroupAvatar(48.dp)
-                        else FriendsAvatar(picture ?: remember(name) { initialsAvatar(name) }, 48.dp)
-                        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-                            Text(name, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = if (past.missed) colors.error else colors.onSurface)
+                        if (past.group && picture == null) GroupAvatar(Sizes.personPicture)
+                        else FriendsAvatar(picture ?: remember(name) { initialsAvatar(name) }, Sizes.personPicture)
+                        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                            Text(name, style = Texts.personName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = if (past.missed) Tones.danger.now else Tones.chatName.now)
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(painterResource(if (past.outgoing) R.drawable.chat_calls_outgoing else R.drawable.chat_calls_incoming), null,
-                                    Modifier.size(16.dp), tint = if (past.missed) colors.error else colors.primary)
-                                Text("${past.label} · ${callMoment(past.at)}", fontSize = 14.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Modifier.size(16.dp), tint = if (past.missed) Tones.danger.now else Tones.accent.now)
+                                Text("${past.label} · ${callMoment(past.at)}", style = Texts.personDetail, color = Tones.textGray.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (!past.group) DirectCallButton(row)

@@ -4,10 +4,13 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.drawable.Drawable
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.text.TextUtils
 import android.view.ActionMode
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.webkit.MimeTypeMap
@@ -18,6 +21,7 @@ import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import app.shenzhen.friends.plugin.FriendsHost
 import java.io.File
+import java.io.RandomAccessFile
 
 /**
  * Pictures given to a message field: pasted, from the keyboard, or dropped on it. Whoever takes them keeps [source]
@@ -41,6 +45,42 @@ internal class MessageField(context: Context) : EditText(context) {
     override fun onSelectionChanged(start: Int, end: Int) {
         super.onSelectionChanged(start, end)
         moved?.invoke(if (start == end) end else -1)
+    }
+
+    /** What the empty field says. It stays in one line: a long name in it would make the field higher. */
+    var says = ""
+        set(value) { if (field != value) { field = value; requestLayout() } }
+    private var fitting = false
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val room = MeasureSpec.getSize(widthMeasureSpec) - totalPaddingLeft - totalPaddingRight - 1
+        val line = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED || room <= 0) says
+            else TextUtils.ellipsize(says, paint, room.toFloat(), TextUtils.TruncateAt.END).toString()
+        // It is being measured right now, so it needn't ask for that again.
+        if (hint?.toString() != line) { fitting = true; hint = line; fitting = false }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    override fun requestLayout() { if (!fitting) super.requestLayout() }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.hintText = says
+        if (text.isNullOrEmpty()) info.text = says
+    }
+
+    private var marked = 0
+
+    /** The color of the cursor, its handles and, paler, of selected text. */
+    fun mark(color: Int) {
+        if (marked == color) return
+        marked = color
+        highlightColor = color and 0xFFFFFF or (0x59 shl 24)
+        fun tinted(drawable: Drawable?) = drawable?.mutate()?.apply { setTint(color) }
+        tinted(textCursorDrawable)?.let { setTextCursorDrawable(it) }
+        tinted(textSelectHandle)?.let { setTextSelectHandle(it) }
+        tinted(textSelectHandleLeft)?.let { setTextSelectHandleLeft(it) }
+        tinted(textSelectHandleRight)?.let { setTextSelectHandleRight(it) }
     }
 
     private var menu: ActionMode? = null
@@ -90,8 +130,9 @@ internal class MessageField(context: Context) : EditText(context) {
 internal fun keepPictures(context: Context, given: GivenPictures): List<File> {
     val folder = FriendsHost.newOutgoingFolder()
     try {
-        return given.uris.mapIndexed { index, uri ->
+        val kept = given.uris.mapIndexed { index, uri ->
             val type = context.contentResolver.getType(uri).orEmpty()
+            if (type.startsWith("video/")) return@mapIndexed keepVideo(context, uri, type, File(folder, index.toString()).apply { mkdirs() })
             val form = when (type) { "image/heif" -> "heic"; else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(type).orEmpty() }
             val place = File(folder, index.toString()).apply { mkdirs() }
             val name = if (index == 0) "Picture" else "Picture ${index + 1}"
@@ -105,9 +146,52 @@ internal fun keepPictures(context: Context, given: GivenPictures): List<File> {
                 File(place, "$name.jpg").also { check(part.renameTo(it)) }
             }
         }
+        given.uris.forEach { forgetShot(context, it) }
+        return kept
     } catch (failure: Exception) {
         folder.deleteRecursively()
         throw failure
+    }
+}
+
+private fun keepVideo(context: Context, uri: Uri, type: String, place: File): File {
+    val form = when (type) { "video/quicktime" -> "mov"; "video/x-matroska" -> "mkv"; else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(type) }
+    val video = File(place, "Video.${form?.takeIf { it in videoForms } ?: "mp4"}")
+    checkNotNull(context.contentResolver.openInputStream(uri)).use { input -> video.outputStream().use { input.copyTo(it) } }
+    check(video.length() > 0)
+    videoWithoutPlace(video)
+    return video
+}
+
+private val spot = Regex("""[+-]\d{1,2}\.\d+[+-]\d{1,3}\.\d+(?:[+-][\d.]+)?""")
+
+/** Blanks where a video was taken. Cameras write it as text, or as a "loci" part, into the "moov" part at the start or the end of the file. */
+private fun videoWithoutPlace(file: File) = RandomAccessFile(file, "rw").use { all ->
+    var at = 0L
+    while (at + 8 <= all.length()) {
+        all.seek(at)
+        val short = all.readInt().toLong() and 0xffffffffL
+        val name = ByteArray(4).also(all::readFully).toString(Charsets.ISO_8859_1)
+        val head = if (short == 1L) 16 else 8
+        val size = when (short) { 0L -> all.length() - at; 1L -> all.readLong(); else -> short }
+        if (size < head || at + size > all.length()) return@use
+        if (name == "moov" && size <= 64 * 1024 * 1024) {
+            val bytes = ByteArray((size - head).toInt()).also { all.seek(at + head); all.readFully(it) }
+            val text = bytes.toString(Charsets.ISO_8859_1)
+            for (found in spot.findAll(text)) bytes.fill(0, found.range.first, found.range.last + 1)
+            var loci = text.indexOf("loci", 4)
+            while (loci >= 0) {
+                val long = java.nio.ByteBuffer.wrap(bytes, loci - 4, 4).int
+                if (long in 24..1024 && loci - 4 + long <= bytes.size) {
+                    "free".toByteArray().copyInto(bytes, loci)
+                    bytes.fill(0, loci + 4, loci - 4 + long)
+                }
+                loci = text.indexOf("loci", loci + 4)
+            }
+            all.seek(at + head)
+            all.write(bytes)
+        }
+        at += size
     }
 }
 

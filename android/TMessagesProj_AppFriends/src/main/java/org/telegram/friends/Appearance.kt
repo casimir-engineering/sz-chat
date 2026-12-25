@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +36,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import coil3.imageLoader
 import coil3.request.ImageRequest
+import coil3.size.Scale
 import coil3.svg.SvgDecoder
 import kotlinx.coroutines.delay
 import java.util.TimeZone
@@ -51,7 +54,7 @@ internal class Appearance(context: Context) {
         private set
     var textSize by mutableIntStateOf(prefs.getInt("size", 16).coerceIn(12, 24))
         private set
-    var radius by mutableIntStateOf(prefs.getInt("radius", 16).coerceIn(4, 22))
+    var radius by mutableIntStateOf(prefs.getInt("radius", Sizes.bubbleCorner.value.toInt()).coerceIn(4, 22))
         private set
     var pattern by mutableStateOf(prefs.getBoolean("pattern", true))
         private set
@@ -163,14 +166,26 @@ internal fun bubbleShape(outgoing: Boolean): RoundedCornerShape {
     return RoundedCornerShape(radius, radius, if (outgoing) tail else radius, if (outgoing) radius else tail)
 }
 
+private fun patternRequest(context: Context) = ImageRequest.Builder(context).data(R.raw.default_pattern).decoderFactory(SvgDecoder.Factory())
+
+/** Draws the pattern once ahead, in the size of the window, so that the first chat opens with it. */
+@Composable
+internal fun PatternAhead() {
+    val context = LocalContext.current
+    val window = LocalWindowInfo.current.containerSize
+    val on = LocalAppearance.current.pattern
+    LaunchedEffect(window, on) {
+        if (on && window.width > 0 && window.height > 0)
+            context.imageLoader.execute(patternRequest(context).size(window.width, window.height).scale(Scale.FILL).build())
+    }
+}
+
 @Composable
 internal fun BoxScope.ChatPattern() {
     val context = LocalContext.current
     val alpha by androidx.compose.animation.core.animateFloatAsState(
         if (!LocalAppearance.current.pattern) 0f else if (LocalAppearance.current.dark) .045f else .085f, tween(180), label = "Pattern")
-    if (alpha > 0f) AsyncImage(model = remember(context) {
-        ImageRequest.Builder(context).data(R.raw.default_pattern).decoderFactory(SvgDecoder.Factory()).build()
-    }, contentDescription = null, modifier = Modifier.matchParentSize(), alpha = alpha,
+    if (alpha > 0f) AsyncImage(model = remember(context) { patternRequest(context).build() }, contentDescription = null, modifier = Modifier.matchParentSize(), alpha = alpha,
         colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface), contentScale = ContentScale.Crop)
 }
 
@@ -188,18 +203,6 @@ private fun BubbleSample(body: String, outgoing: Boolean) {
                 color = ink.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 16.sp)
         }
     }
-}
-
-@Composable
-internal fun AppearanceLink(open: () -> Unit) {
-    val style = LocalAppearance.current
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 58.dp).padding(horizontal = 18.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.msg_palette), null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
-        Text("Appearance", Modifier.weight(1f).padding(start = 20.dp), fontSize = 17.sp)
-        Text(style.mode.title, color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
-    }
-    HorizontalDivider(Modifier.padding(start = 64.dp), thickness = 0.5.dp)
 }
 
 @Composable

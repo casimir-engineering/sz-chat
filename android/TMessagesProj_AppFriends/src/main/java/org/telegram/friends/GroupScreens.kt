@@ -3,7 +3,9 @@ package org.telegram.friends
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,7 +24,7 @@ import org.json.JSONObject
 
 @Composable
 internal fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, modifier: Modifier = Modifier.heightIn(max = 460.dp),
-                        padding: PaddingValues = PaddingValues(), above: (@Composable () -> Unit)? = null) {
+                        list: LazyListState = rememberLazyListState(), above: (@Composable () -> Unit)? = null) {
     val showPerson = LocalShowPerson.current
     val inbox by FriendsHost.list.collectAsState()
     val contacts = remember(inbox) { inbox?.entries("rows")?.associateBy { it.string("conversation_id") }.orEmpty() }
@@ -69,23 +71,24 @@ internal fun GroupRoster(data: JSONObject, feed: GroupSession, heading: String, 
         LaunchedEffect(filter.isNotBlank(), loading) {
             if (filter.isNotBlank() && more && !failed && !loading) scope.launch { load() }
         }
-        LazyColumn(Modifier.fillMaxWidth().then(modifier), contentPadding = padding) {
+        val page = above != null
+        LazyColumn(Modifier.fillMaxWidth().then(modifier), list, PaddingValues(bottom = if (page) 20.dp else 0.dp)) {
             above?.let { item { it() } }
-            item {
+            item { Column(if (page) Modifier.padding(horizontal = 30.dp).padding(bottom = 8.dp) else Modifier) {
                 if (heading.isNotEmpty()) Text(heading, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 Text(if (groupOver(data)) groupNotice(data).orEmpty() else groupExplanation(data), Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 20.sp)
                 data.string("members_note").takeIf { it.isNotBlank() }?.let { Text(it, Modifier.padding(top = 4.dp), fontSize = 15.sp, lineHeight = 20.sp) }
                 if (guest) Text("Only the creator sees the full list.", Modifier.padding(top = 4.dp),
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = .78f), fontSize = 14.sp)
                 if (data.string("state") == "invited" && groupsOnOneDevice()) Text(GROUP_DEVICE_LIMIT, Modifier.padding(top = 6.dp), fontSize = 14.sp)
-                TranslateChat(data.string("group_id"), data.optJSONObject("translate"), Modifier.padding(vertical = 10.dp))
+                if (!page) TranslateChat(data.string("group_id"), data.optJSONObject("translate"), Modifier.padding(vertical = 10.dp))
                 ListSearch(filter, if (more) maxOf(data.optInt("member_count"), first.size + extra.size) else first.size + extra.size,
                     Modifier.padding(vertical = 6.dp), "Search members") { filter = it }
                 if (rows.isEmpty() && filter.isNotBlank() && (!more || failed)) NothingFound()
-            }
-            items(rows) { member ->
+            } }
+            itemsIndexed(rows) { index, member ->
                 val row = contacts[member.string("conversation_id")]
-                GroupMember(member, row, inbox, if ("remove" in feed.membership && member.optBoolean("can_remove") && member.optJSONObject("remove_confirm") != null)
+                GroupMember(if (page) Modifier.cardPart(index == 0, index == rows.lastIndex) else Modifier.fillMaxWidth(), if (page) 11.dp else 0.dp, member, row, inbox, if ("remove" in feed.membership && member.optBoolean("can_remove") && member.optJSONObject("remove_confirm") != null)
                     ({ removing = member }) else null) {
                     showPerson(PersonRef("group:" + data.string("group_id"), if (member.optBoolean("self")) "you" else member.string("conversation_id"),
                         if (member.optBoolean("self")) "You" else member.string("name").ifBlank { "Member" }, it))
@@ -127,15 +130,14 @@ private fun RenameGroup(old: String, close: () -> Unit, save: suspend (String) -
 }
 
 @Composable
-private fun GroupMember(member: JSONObject, row: JSONObject?, inbox: JSONObject?, remove: (() -> Unit)?, open: (JSONObject?) -> Unit) {
+private fun GroupMember(modifier: Modifier, side: Dp, member: JSONObject, row: JSONObject?, inbox: JSONObject?, remove: (() -> Unit)?, open: (JSONObject?) -> Unit) {
     val self = member.optBoolean("self")
     val name = if (self) "You" else member.string("name").ifBlank { "Member" }
     val avatar = if (self) inbox?.optJSONObject("footer")?.optJSONObject("avatar") else row?.optJSONObject("avatar")
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Show profile") { open(avatar) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        FriendsAvatar(avatar ?: remember(name) { initialsAvatar(name) }, 40.dp)
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(name, maxLines = 2,
-                fontWeight = FontWeight.Medium, overflow = TextOverflow.Ellipsis)
+    Row(modifier.clickable(onClickLabel = "Show profile") { open(avatar) }.heightIn(min = Sizes.personRow).padding(horizontal = side, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        FriendsAvatar(avatar ?: remember(name) { initialsAvatar(name) }, Sizes.personPicture)
+        Column(Modifier.weight(1f).padding(start = 11.dp)) {
+            Text(name, maxLines = 2, style = Texts.personName, overflow = TextOverflow.Ellipsis)
             Text(when {
                 member.optBoolean("creator") -> "Creator"
                 member.optBoolean("declined") -> "Declined"
@@ -166,41 +168,42 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, deleted
     val picture: @Composable (Dp) -> Unit = { size ->
         ChatAvatar(remember(face?.toString()) { JSONObject().put("kind", "group").putOpt("avatar", face) }, size)
     }
+    val chat = remember(summary) { inboxWithGroups(JSONObject(), JSONObject().put("groups", JSONArray(listOfNotNull(summary))))?.entries("rows").orEmpty() }
+    var failed by remember { mutableStateOf<String?>(null) }
     // Then there is nothing left to change or to be quiet about.
     val over = groupOver(summary)
     val changeable = !over && feed != null && "picture" in feed.changeable
     val photo = photoPath(face)
     val large = rememberLargePicture()
     val top: @Composable () -> Unit = {
-        Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-            if (photo.isEmpty() && changeable) PictureButton(true, { changing = true }, 36.dp) { picture(132.dp) }
-            else GrowingPlace(large, photo,
-                sign = { if (changeable) ChangeSign(36.dp, "Change picture") { changing = true } }) { picture(132.dp) }
-            Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-            summary?.let { Text(groupSummary(it), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(message) { Text("Message") }
-                if (!over && feed != null && "rename" in feed.changeable) TextButton({ renaming = true }) { Text("Rename group") }
-                val chat = remember(summary) { inboxWithGroups(JSONObject(), JSONObject().put("groups", JSONArray(listOfNotNull(summary))))?.entries("rows").orEmpty() }
-                if (chat.any(::deletableChat)) TextButton({ deleteChats(chat, deleted) }) { Text("Delete chat", color = MaterialTheme.colorScheme.error) }
-            }
+        Column(Modifier.fillMaxWidth().padding(bottom = Sizes.cardGap), Arrangement.spacedBy(Sizes.cardGap)) {
             // Only there when the library can mute groups.
-            if (!over && summary?.has("muted") == true && summary.string("state") !in setOf("invited", "declined")) {
-                var failed by remember { mutableStateOf<String?>(null) }
-                ContactSection { MuteSwitch(groupKey(id), summary.optBoolean("muted"), feed != null) { failed = it } }
-                failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            val mutes = summary?.has("muted") == true && summary.string("state") !in setOf("invited", "declined") && !over
+            val muted = summary?.optBoolean("muted") == true
+            ProfileTop(title, summary?.let(::groupSummary).orEmpty(), {
+                ProfileButton(ProfileSign.MESSAGE, "Message", press = message)
+                if (mutes) MuteButton(groupKey(id), muted, feed != null) { failed = it }
+                ProfileGroupCall(id, feed)
+            }, { if (mutes) mutedUntil(groupKey(id), muted).takeIf { it.isNotBlank() }?.let { ProfileLine(it) } }) {
+                if (photo.isEmpty() && changeable) PictureButton(true, { changing = true }, 32.dp) { picture(Sizes.profilePicture) }
+                else GrowingPlace(large, photo, sign = { if (changeable) ChangeSign(32.dp, "Change picture") { changing = true } }) { picture(Sizes.profilePicture) }
             }
+            failed?.let { Text(it, Modifier.padding(horizontal = 30.dp), color = MaterialTheme.colorScheme.error) }
             if (summary?.string("state") in setOf("active", "unavailable")) SharedMediaRow("group:$id", title)
-            if (feed != null && data != null) GroupPeopleActions(feed, data) { adding = true }
-            data?.string("files_note")?.takeIf { it.isNotBlank() }?.let {
-                Text(it, Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center, fontSize = 13.sp, lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            val delete = { deleteChats(chat, deleted) }.takeIf { chat.any(::deletableChat) }
+            if (feed != null && data != null) GroupPeopleActions(feed, data, delete) { adding = true }
+            else if (delete != null) ContactSection { ContactRow("Delete chat", tint = MaterialTheme.colorScheme.error, onClick = delete) }
+            data?.string("files_note")?.takeIf { it.isNotBlank() }?.let { SettingsNote(it) }
+            data?.optJSONObject("translate")?.takeIf { canTranslateChats() }?.let { ContactSection {
+                TranslateChat(data.string("group_id"), it, Modifier.padding(horizontal = Sizes.rowSide, vertical = 12.dp))
+            } }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        Header("Group info", back = back)
-        if (data != null) GroupRoster(data, feed, "", Modifier.weight(1f), PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp), top)
+    val list = rememberLazyListState()
+    ProfilePage(title, remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }.value, back, {
+        if (!over && feed != null && "rename" in feed.changeable) TelegramButton(R.drawable.msg_edit, "Rename group") { renaming = true }
+    }) {
+        if (data != null) GroupRoster(data, feed, "", Modifier.weight(1f), list, top)
         else {
             top()
             if (feed?.failure == true) Button({ feed.revision++ }, Modifier.align(Alignment.CenterHorizontally)) { Text("Retry") }

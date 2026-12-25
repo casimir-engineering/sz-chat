@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -74,7 +76,7 @@ internal suspend fun watchNativeView(view: String, account: String, accept: (JSO
 }
 
 @Composable
-internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
+internal fun ChatSettings(back: (() -> Unit)?, profile: () -> Unit, appearance: () -> Unit, updates: () -> Unit,
                           devices: () -> Unit, notifications: () -> Unit, storage: () -> Unit, mesh: () -> Unit, folders: () -> Unit, assistant: () -> Unit,
                           phoneAssistant: () -> Unit, translation: () -> Unit, privacy: () -> Unit, lock: () -> Unit, calls: () -> Unit) {
     val context = LocalContext.current
@@ -85,47 +87,45 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
     val given = id.isNotEmpty() && idReady(footer)
     val waiting = nativeView("profile")?.optJSONObject("id")?.takeIf { it.string("state") in setOf("waiting", "setting_up") }
     var qr by remember(id) { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        Header("Settings", back = back) { ThemeToggle() }
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Edit profile", onClick = profile)
-                .padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                FriendsAvatar(footer?.optJSONObject("avatar"), 64.dp)
-                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Text(footer?.string("name").orEmpty().ifBlank { "My profile" }, fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (given) Text("@$id", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp, style = LocalTextStyle.current.leftToRight())
-                    else footer?.string("id_label")?.takeIf(String::isNotBlank)?.let {
-                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
-                    }
-                }
-                if (given) TelegramButton(R.drawable.msg_qrcode, "My QR code") { qr = true }
-            }
+    val activity = androidx.activity.compose.LocalActivity.current
+    val assistantAvailable by produceState(false) { value = PhoneAssistant.available(context.applicationContext) }
+    val capabilities = FriendsHost.helperCapabilities()
+    SettingsPage("Settings", back, { ThemeToggle() }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.clip(CircleShape).clickable(onClickLabel = "Profile", onClick = profile)) { FriendsAvatar(footer?.optJSONObject("avatar"), Sizes.ownPicture) }
+            Text(footer?.string("name").orEmpty().ifBlank { "My profile" }, Modifier.padding(top = 12.dp), fontSize = 22.sp, fontWeight = Texts.strong,
+                color = Tones.text.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (given) Text("@$id", Modifier.padding(top = 3.dp), color = Tones.textGray.now, style = Texts.note.leftToRight())
+            else footer?.string("id_label")?.takeIf(String::isNotBlank)?.let { Text(it, Modifier.padding(top = 3.dp), color = Tones.textGray.now, style = Texts.note) }
             waiting?.string("note")?.takeIf(String::isNotBlank)?.let {
-                Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                Text(it, Modifier.padding(top = 10.dp), color = Tones.textNote.now, style = Texts.note, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
-            HorizontalDivider(thickness = 0.5.dp)
-            SettingsLink(R.drawable.msg_edit, "Edit profile", profile)
-            if ("calls.direct" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_calls, "Calls", calls)
-            SettingsLink(R.drawable.msg_notifications, "Notifications and sounds", notifications)
-            SettingsLink(R.drawable.msg_permissions, "Privacy", privacy)
-            SettingsLink(R.drawable.msg_secret, "App lock", lock)
-            SettingsLink(R.drawable.msg_newphone, "Devices", devices)
-            SettingsLink(R.drawable.msg_filled_storageusage, "Data and storage", storage)
-            if ("mesh.relay" in FriendsHost.helperCapabilities()) SettingsLink(R.drawable.msg_link, "Help people nearby", mesh)
-            AppearanceLink(appearance)
-            if (Translation.offered) SettingsLink(R.drawable.msg_translate, "Translation", translation)
-            if ("chat.folders" in FriendsHost.helperCapabilities()) {
-                SettingsLink(R.drawable.msg_folders, "Chat folders", folders)
-                SettingsLink(R.drawable.msg_bot, "Assistant", assistant)
-            }
-            val assistantAvailable by produceState(false) { value = PhoneAssistant.available(context.applicationContext) }
-            if (assistantAvailable) SettingsLink(R.drawable.msg_bot, "Phone assistant", phoneAssistant)
+        }
+        SettingsCard {
+            SettingsRow("Edit profile", R.drawable.settings_account, Tile.BLUE, open = profile)
+            if (given) SettingsRow("My QR code", R.drawable.msg_qrcode, Tile.GRAY) { qr = true }
+            if ("calls.direct" in capabilities) SettingsRow("Calls", R.drawable.settings_calls, Tile.GREEN, open = calls)
+        }
+        SettingsCard {
+            SettingsRow("Appearance", R.drawable.settings_chat, Tile.ORANGE, LocalAppearance.current.mode.title, open = appearance)
+            SettingsRow("Privacy", R.drawable.settings_privacy, Tile.GREEN, open = privacy)
+            SettingsRow("App lock", R.drawable.msg_secret, Tile.GRAY, open = lock)
+            SettingsRow("Notifications and sounds", R.drawable.settings_sounds, Tile.RED, open = notifications)
+            SettingsRow("Data and storage", R.drawable.settings_data, Tile.DEEP_BLUE, open = storage)
+            if ("chat.folders" in capabilities) SettingsRow("Chat folders", R.drawable.settings_folders, Tile.BLUE, open = folders)
+            SettingsRow("Devices", R.drawable.settings_devices, Tile.CYAN, open = devices)
+            if (Translation.offered) SettingsRow("Translation", R.drawable.settings_language, Tile.PURPLE, open = translation)
+            if ("mesh.relay" in capabilities) SettingsRow("Help people nearby", R.drawable.msg_link, Tile.GRAY, open = mesh)
+        }
+        if ("chat.folders" in capabilities || assistantAvailable) SettingsCard {
+            if ("chat.folders" in capabilities) SettingsRow("Assistant", R.drawable.msg_bot, Tile.GRAY, open = assistant)
+            if (assistantAvailable) SettingsRow("Phone assistant", R.drawable.msg_bot, Tile.GRAY, open = phoneAssistant)
+        }
+        if (Feedback.available || BuildConfig.UPDATE_ENABLED) SettingsCard {
             if (Feedback.available) {
-                val activity = androidx.activity.compose.LocalActivity.current
                 val button = FeedbackButton.of(context)
-                SettingsLink(R.drawable.feedback, "Send feedback", { activity?.let { Feedback.open(it, "Settings") } })
-                Preference("Feedback button", button.shown, "A small tab at the edge of the screen", button::show)
+                SettingsRow("Send feedback", R.drawable.feedback, Tile.GRAY) { activity?.let { Feedback.open(it, "Settings") } }
+                SettingsSwitch("Feedback button", button.shown, note = "A small tab at the edge of the screen", set = button::show)
             }
             if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
         }
@@ -153,29 +153,11 @@ private fun ProfileCode(id: String, bitmap: android.graphics.Bitmap?, close: () 
 }
 
 @Composable
-private fun SettingsLink(icon: Int, title: String, open: () -> Unit, destructive: Boolean = false) {
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 58.dp).padding(horizontal = 18.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(icon), null, Modifier.size(26.dp), tint = if (destructive) colors.error else colors.primary)
-        Text(title, Modifier.weight(1f).padding(start = 20.dp), fontSize = 17.sp,
-            color = if (destructive) colors.error else colors.onSurface)
-    }
-    HorizontalDivider(Modifier.padding(start = 64.dp), thickness = 0.5.dp)
-}
+private fun SettingsLink(icon: Int, title: String, open: () -> Unit, destructive: Boolean = false) =
+    SettingsRow(title, icon, danger = destructive, open = open)
 
 @Composable
-internal fun Preference(title: String, value: Boolean, note: String = "", set: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(value, role = Role.Switch, onValueChange = set)
-        .heightIn(min = 58.dp).padding(horizontal = 18.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(title, fontSize = 17.sp)
-            if (note.isNotBlank()) Text(note, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(value, onCheckedChange = null)
-    }
-}
+internal fun Preference(title: String, value: Boolean, note: String = "", set: (Boolean) -> Unit) = SettingsSwitch(title, value, note = note, set = set)
 
 @Composable
 internal fun settingsAction(): (String, JSONObject) -> Unit {
@@ -195,9 +177,8 @@ internal fun AlertSettings(settings: JSONObject?, back: () -> Unit) {
     val context = LocalContext.current
     val block = settings?.optJSONObject("notifications")
     val run = settingsAction()
-    Column(Modifier.fillMaxSize()) {
-        Header("Notifications and sounds", back = back)
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+    SettingsPage("Notifications and sounds", back) {
+        SettingsCard {
             for (field in listOf("enabled", "preview", "mobile_data")) {
                 val option = block?.optJSONObject(field) ?: continue
                 val note = when (field) {
@@ -210,6 +191,8 @@ internal fun AlertSettings(settings: JSONObject?, back: () -> Unit) {
                 }
             }
             BackgroundSettings()
+        }
+        SettingsCard {
             SettingsLink(R.drawable.msg_notifications, "Android notification settings", {
                 val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -236,11 +219,9 @@ internal fun PhoneAssistantSettings(account: String, back: () -> Unit) {
             finally { saving = false }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        Header("Phone assistant", back = back)
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("Choose what the assistant on your phone can do in SZ Chat when you ask it. Not every assistant works with SZ Chat yet.",
-                Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+    SettingsPage("Phone assistant", back) {
+        SettingsNote("Choose what the assistant on your phone can do in SZ Chat when you ask it. Not every assistant works with SZ Chat yet.")
+        SettingsCard {
             Preference("Find chats, message and call", access.use,
                 "It sees the names of your friends and groups, and sends messages without asking you again. You confirm each call.") {
                 set(AssistantAccess(it, it && access.read))
@@ -260,35 +241,33 @@ internal fun StorageSettings(settings: JSONObject?, back: () -> Unit) {
     var pending by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     val use = rememberStorageUse()
-    Column(Modifier.fillMaxSize()) {
-        Header("Data and storage", back = back)
-        LazyColumn {
-            item {
-                Column(Modifier.padding(18.dp)) {
-                    Text("Received files", fontSize = 17.sp)
-                    Text("Stored privately in SZ Chat", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+    Column(Modifier.fillMaxSize().background(Tones.page.now)) {
+        CompositionLocalProvider(LocalHeaderLine provides false) { Header("Data and storage", back = back) }
+        LazyColumn(contentPadding = PaddingValues(bottom = Sizes.cardGap + barSpace)) {
             storageUse(use)
             item { AutoFiles(settings) }
             if (auto != null) {
-                item { Text(auto.string("label").asLabel(), Modifier.padding(18.dp), color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold) }
                 val friends = auto.entries("friends")
-                item { ListSearch(query, friends.size, Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) { query = it } }
                 val shown = friends.filter { found(query, it.string("title")) }
-                if (shown.isEmpty() && friends.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 18.dp)) }
-                items(shown, key = { it.string("conversation_id") }) { friend ->
-                    Preference(friend.string("title"), friend.optBoolean("enabled")) {
-                        run("set_auto_accept", JSONObject().put("conversation_id", friend.string("conversation_id")).put("enabled", it))
+                item {
+                    CardPart(first = true, last = shown.isEmpty()) {
+                        SettingsHeading(auto.string("label").asLabel())
+                        ListSearch(query, friends.size, Modifier.padding(horizontal = Sizes.rowSide, vertical = 4.dp)) { query = it }
+                        if (shown.isEmpty() && friends.isNotEmpty()) NothingFound(Modifier.padding(horizontal = Sizes.rowSide))
+                    }
+                }
+                itemsIndexed(shown, key = { _, friend -> friend.string("conversation_id") }) { index, friend ->
+                    CardPart(last = index == shown.lastIndex) {
+                        SettingsSwitch(friend.string("title"), friend.optBoolean("enabled")) {
+                            run("set_auto_accept", JSONObject().put("conversation_id", friend.string("conversation_id")).put("enabled", it))
+                        }
                     }
                 }
             }
-            for (field in listOf("history", "reset")) {
-                val row = settings?.optJSONObject(field) ?: continue
-                if (row.optJSONObject("confirm") != null) item {
-                    SettingsLink(R.drawable.msg_delete, if (field == "history") "Delete history" else "Reset account",
-                        { pending = field }, destructive = true)
+            val removals = listOf("history", "reset").filter { settings?.optJSONObject(it)?.optJSONObject("confirm") != null }
+            if (removals.isNotEmpty()) item {
+                CardPart(first = true, last = true) {
+                    for (field in removals) SettingsRow(if (field == "history") "Delete history" else "Reset account", R.drawable.msg_delete, danger = true) { pending = field }
                 }
             }
         }

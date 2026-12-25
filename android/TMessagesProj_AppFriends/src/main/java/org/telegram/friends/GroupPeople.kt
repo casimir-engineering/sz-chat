@@ -35,13 +35,14 @@ internal fun aboutPeople(row: JSONObject) = row.string("kind") == "event" && row
 
 /** "Add people" and "Leave group" on the group's page, each only where the library offers it. */
 @Composable
-internal fun GroupPeopleActions(feed: GroupSession, data: JSONObject, add: () -> Unit) {
+internal fun GroupPeopleActions(feed: GroupSession, data: JSONObject, delete: (() -> Unit)?, add: () -> Unit) {
     val leave = data.optJSONObject("leave")?.takeIf { "leave" in feed.membership }
     var asking by remember { mutableStateOf<JSONObject?>(null) }
-    if ("add" !in feed.membership && leave == null) return
+    if ("add" !in feed.membership && leave == null && delete == null) return
     ContactSection {
         if ("add" in feed.membership) ContactRow("Add people", tint = MaterialTheme.colorScheme.primary, onClick = add)
         leave?.let { ContactRow(it.string("label"), tint = MaterialTheme.colorScheme.error) { asking = it.optJSONObject("confirm") } }
+        delete?.let { ContactRow("Delete chat", tint = MaterialTheme.colorScheme.error, onClick = it) }
     }
     asking?.let { question ->
         AskFirst(question, "Couldn’t leave the group. Try again.", { asking = null }) { feed.leave() }

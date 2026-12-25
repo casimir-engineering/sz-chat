@@ -64,7 +64,7 @@ internal fun AddFriends(account: String, inbox: JSONObject?, back: () -> Unit, s
         Nearby(inbox, top = { Column(Modifier.fillMaxWidth().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(id, ::edit, Modifier.fillMaxWidth(), enabled = !sending,
-                label = { Text("Their ID") }, singleLine = true, isError = failure != null,
+                textStyle = LocalTextStyle.current.leftToRight(), label = { Text("Their ID") }, singleLine = true, isError = failure != null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
             OutlinedButton(onClick = { focus.clearFocus(); scan?.invoke() }, enabled = !sending && scan != null,
                 modifier = Modifier.fillMaxWidth()) { Text("Scan ID or QR code") }

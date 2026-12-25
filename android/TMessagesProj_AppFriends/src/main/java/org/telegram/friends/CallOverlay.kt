@@ -20,7 +20,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -49,21 +48,24 @@ import java.util.Locale
 private val activeClient get() = BackgroundCalls.client
 internal val inCall get() = activeClient?.let { it.call != null || it.busy } ?: false
 
-@Composable
-internal fun DirectCallButton(row: JSONObject?) {
-    val client = activeClient ?: return
-    if (row == null || !callablePeer(row)) return
-    TelegramButton(R.drawable.msg_calls, "Voice call", enabled = !inCall) {
+internal fun directCall(row: JSONObject?): HeaderCall? {
+    val client = activeClient ?: return null
+    if (row == null || !callablePeer(row)) return null
+    return HeaderCall("Voice call") {
         client.confirm = DialRequest(row.string("conversation_id"), row.string("title"))
     }
 }
 
 @Composable
-internal fun GroupCallButton(id: String, feed: GroupSession?) {
-    val client = activeClient ?: return
-    val data = feed?.data ?: return
-    if (!client.groupsEnabled || feed.failure || !callableGroup(data, id)) return
-    TelegramButton(R.drawable.msg_calls, "Call group", enabled = !inCall) {
+internal fun DirectCallButton(row: JSONObject?) {
+    directCall(row)?.let { TelegramButton(R.drawable.msg_calls, it.word, enabled = !inCall, onClick = it.start) }
+}
+
+internal fun groupCall(id: String, feed: GroupSession?): HeaderCall? {
+    val client = activeClient ?: return null
+    val data = feed?.data ?: return null
+    if (!client.groupsEnabled || feed.failure || !callableGroup(data, id)) return null
+    return HeaderCall("Call group") {
         client.confirm = DialRequest(id, data.string("title"), group = feed)
     }
 }
@@ -284,8 +286,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
         indication = null, onClickLabel = action, onClick = video::toggleControls,
     ).semantics { contentDescription = action } else Modifier
-    Box(Modifier.fillMaxSize().then(toggle).background(Brush.verticalGradient(
-        listOf(Color(0xFF296981), Color(0xFF203752), Color(0xFF10233A))))) {
+    Box(Modifier.fillMaxSize().then(toggle).callBackground(active, call?.reconnecting == true)) {
         if (hasVideo) {
             RemoteVideo(video)
             if (video.remoteShape == null) Box(Modifier.matchParentSize().background(Color.Black))
@@ -293,7 +294,7 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
         if (gallery != null) GalleryContent(client, video, gallery, sending, name, people, started, warn)
         else if (showControls) Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
+            horizontalAlignment = Alignment.CenterHorizontally) {
             if (hasVideo) {
                 Row(Modifier.background(Color.Black.copy(.62f), CircleShape).padding(horizontal = 18.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -304,21 +305,21 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                 }
                 Spacer(Modifier.weight(1f))
             } else {
-                Text(if (group) "SZ Chat  ·  Encrypted group call" else "SZ Chat  ·  Encrypted call", color = Color.White.copy(.88f), fontSize = 15.sp)
+                Text(if (group) "SZ Chat  ·  Encrypted group call" else "SZ Chat  ·  Encrypted call", color = Color.White.copy(.88f), style = Texts.callStatus)
+                Spacer(Modifier.weight(1f))
                 Column(Modifier.padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    FriendsAvatar((if (!group) peer?.optJSONObject("avatar") else if (locked) null else GroupPictures.of(call.key.peer)) ?: remember(name) { initialsAvatar(name) }, 118.dp)
-                    Text(name, Modifier.padding(top = 18.dp), color = Color.White, fontSize = 29.sp, lineHeight = 35.sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    CallPicture(!active) { FriendsAvatar((if (!group) peer?.optJSONObject("avatar") else if (locked) null else GroupPictures.of(call.key.peer)) ?: remember(name) { initialsAvatar(name) }, 135.dp) }
+                    Text(name, Modifier.padding(top = 10.dp), color = Color.White, style = Texts.callName, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center)
                     if (active) CallDuration(started) else Text(when {
                         client.busy || call?.connecting == true -> "Connecting…"
                         group && incoming -> "Incoming group call"
                         incoming -> "Incoming call"
                         else -> "Calling…"
-                    }, Modifier.padding(top = 8.dp), color = Color.White, fontSize = 19.sp)
+                    }, Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus)
                     if (group && !locked) {
                         Text(if (incoming) "Hosted by ${call.hostName.ifBlank { "the group creator" }}" else people,
-                            Modifier.padding(top = 8.dp), color = Color.White, fontSize = 16.sp,
+                            Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus,
                             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     }
                     if (!locked && call?.reconnecting != true) Text(when (call?.route) {
@@ -328,8 +329,9 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                         "bluetooth" -> "Bluetooth"
                         "internet" -> "Internet"
                         else -> if (call?.phase == Phase.Active) "Connected" else ""
-                    }, Modifier.padding(top = 6.dp), color = Color.White.copy(.86f), fontSize = 15.sp)
+                    }, Modifier.padding(top = 6.dp), color = Color.White.copy(.86f), style = Texts.callStatus)
                 }
+                Spacer(Modifier.weight(2f))
             }
             Column(if (hasVideo) Modifier.background(Color.Black.copy(.68f), androidx.compose.foundation.shape.RoundedCornerShape(26.dp))
                 .padding(vertical = 8.dp) else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -378,26 +380,22 @@ internal fun CallContent(client: CallControls, peer: JSONObject?, accept: (DialR
                     }
                 }
                 if (active && video != null && sending?.source == Source.Screen) TextPrioritySwitch(video)
-                if (active && sending != null) VideoButtons(sending)
-                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly) {
-                    if (active) CallControl(if (client.muted) R.drawable.msg_voice_muted else R.drawable.msg_voice_unmuted,
-                        if (client.muted) "Unmute" else "Mute", selected = client.muted, click = client::mute)
-                    CallControl(R.drawable.msg_endcall, when {
-                        incoming -> "Decline"
-                        call?.leaveOnly == true -> "Leave call"
-                        else -> "End call"
-                    },
-                        Color(0xFFC83743)) {
-                        if (client.call?.key == call?.key && client.call?.phase == call?.phase) client.end()
-                    }
-                    if (incoming && !client.busy) {
-                        CallControl(R.drawable.msg_calls, "Answer", Color(0xFF147949)) {
+                fun end() { if (client.call?.key == call?.key && client.call?.phase == call?.phase) client.end() }
+                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), if (active) Arrangement.Start else Arrangement.SpaceEvenly) {
+                    if (active) {
+                        val part = Modifier.weight(1f)
+                        CallControl(if (client.speaker) R.drawable.msg_call_earpiece else R.drawable.msg_call_speaker,
+                            if (client.speaker) "Default" else "Speaker", part, selected = client.speaker, click = client::route)
+                        if (sending != null) VideoButtons(sending)
+                        CallControl(if (client.muted) R.drawable.msg_voice_muted else R.drawable.msg_voice_unmuted,
+                            if (client.muted) "Unmute" else "Mute", part, selected = client.muted, click = client::mute)
+                        CallControl(R.drawable.msg_endcall, if (call?.leaveOnly == true) "Leave call" else "End call", part, callEnd, click = ::end)
+                    } else {
+                        if (incoming && !client.busy) CallControl(R.drawable.msg_calls, "Answer", color = callAccept, large = true) {
                             accept(DialRequest(call.key.peer, name, call.key))
                         }
-                    } else if (active) {
-                        CallControl(if (client.speaker) R.drawable.msg_call_earpiece else R.drawable.msg_call_speaker,
-                            if (client.speaker) "Default" else "Speaker", selected = client.speaker, click = client::route)
+                        CallControl(R.drawable.msg_endcall, if (incoming) "Decline" else if (call?.leaveOnly == true) "Leave call" else "End call",
+                            color = callEnd, large = true, click = ::end)
                     }
                 }
             }
@@ -430,17 +428,5 @@ internal fun CallDuration(start: Long) {
         }
     }
     Text(String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60),
-        Modifier.padding(top = 8.dp), color = Color.White, fontSize = 19.sp)
-}
-
-@Composable
-internal fun CallControl(icon: Int, label: String, color: Color = Color.White.copy(.15f),
-                        selected: Boolean = false, click: () -> Unit) {
-    Column(Modifier.widthIn(min = 74.dp).clickable(role = Role.Button, onClick = click),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(64.dp).background(if (selected) Color.White else color, CircleShape), Alignment.Center) {
-            Icon(painterResource(icon), null, Modifier.size(32.dp), tint = if (selected) Color(0xFF193956) else Color.White)
-        }
-        Text(label, Modifier.padding(top = 9.dp), color = Color.White, fontSize = 14.sp)
-    }
+        Modifier.padding(top = 6.dp), color = Color.White, style = Texts.callStatus)
 }

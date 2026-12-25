@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,11 +45,11 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, settings: () -> Unit,
+internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     addFriends: () -> Unit, accountRequests: () -> Unit,
     store: FolderStore, folders: (Set<String>?) -> Unit, assistant: (Set<String>) -> Unit,
     groups: GroupFeed?, plugins: PluginStore,
-    newGroup: () -> Unit, contacts: () -> Unit, openGroup: (String, String?) -> Unit,
+    newGroup: () -> Unit, openGroup: (String, String?) -> Unit,
     openConnection: (String) -> Unit = {}, info: (String) -> Unit = {}, over: String?, active: Boolean, open: (String, String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -95,6 +96,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     }
     LaunchedEffect(app?.id) { if (app != null) history.edit(null) }
     val search = history.input
+    LocalBar.current?.Hide(search != null)
     val index = library.state
     BackHandler(active && archive && search == null) { store.archive = false }
     BackHandler(active && folder != null && search == null) { store.leave(folder) }
@@ -181,6 +183,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     val selectedFolders = if (picked.isEmpty() || archive || search != null) emptyList() else base?.shown(folder, app?.id, appIds).orEmpty().filter { folderKey(it.id) in picked }
     val localIds = selectedRows.mapTo(linkedSetOf()) { it.string("conversation_id") } + selectedFolders.map { folderKey(it.id) }
     val refs = selectedRows.mapTo(linkedSetOf(), ::chatRef)
+    val peek = remember(store) { mutableStateOf<String?>(null) }
+    ChatPeek(peek, combined, ready, store.account, active) { row ->
+        if (row.string("kind") == "group") openGroup(row.string("group_id"), null) else open(row.string("conversation_id"), null)
+    }
     // The chats that are being put into folders, and their name or number. They stay the same while the list behind changes.
     var filing by remember { mutableStateOf<Pair<Set<String>, String>?>(null) }
     var more by remember { mutableStateOf(false) }
@@ -290,7 +296,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     }
     val alert = data?.optJSONObject("removed") ?: data?.optJSONObject("banner")
     val count = data?.optJSONArray("join_requests")?.length() ?: 0
-    Box(Modifier.fillMaxSize()) {
+    val pencil = remember { Floating() }
+    LaunchedEffect(over, tab, search == null) { pencil.shown = true }
+    Box(Modifier.fillMaxSize().nestedScroll(pencil)) {
         Column(Modifier.fillMaxSize()) {
             if (localIds.isNotEmpty()) {
                 val allPinned = localIds.all { it in index.pins }
@@ -344,7 +352,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                                 color = MaterialTheme.colorScheme.onError)
                         }
                     }
-                    TelegramButton(R.drawable.msg_settings, "Settings", onClick = settings)
                 }
             }
             if (search == null && !archive && folder == null && localIds.isEmpty()) {
@@ -421,19 +428,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     }
                     if (app != null && search == null && !archive && needs.none { it.app == app.id }) links[app.id]?.let { LinkLine(it, linkTime) { aboutLink = app.id } }
                     if (search == null && !archive && hidden.isNotEmpty() && folder == null && app == null && localIds.isEmpty()) {
-                        Row(Modifier.fillMaxWidth().clickable { store.archive = true }.padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(46.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
-                                contentAlignment = Alignment.Center) {
-                                Icon(painterResource(R.drawable.chats_archive), null, tint = MaterialTheme.colorScheme.onPrimary)
-                            }
-                            Column(Modifier.padding(start = 16.dp)) {
-                                Text("Archived Chats", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                                Text(hidden.joinToString(limit = 4) { it.string("title") }, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        HorizontalDivider(Modifier.padding(start = 78.dp))
+                        ArchiveRow(hidden.joinToString(limit = 4) { it.string("title") }) { store.archive = true }
                     }
                     if (rows.isEmpty() && folderRows.isEmpty() && matches.isEmpty() && data != null && !waiting && !history.failed && !history.loading && !older) {
                         val empty = data.optJSONObject("empty")
@@ -463,13 +458,14 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                         val list = key(ChatOrder.unreadFirst) { rememberChatList(keys, first) }
                         val drag = remember(list) { PinDrag(list) }
                         val pinned = remember(listed, index.pins) { index.pins.filter(keys.toSet()::contains) }
-                        LazyColumn(Modifier.fillMaxSize().dragPins(drag, pinned, first == null && search == null && localIds.isEmpty() && library.loaded, { picked = emptySet() },
+                        fun Modifier.moves(id: String) = pinMoves(id, if (first == null && search == null) pinned else emptyList()) { from, to -> library.update(library.state.movePin(from, to)) }
+                        LazyColumn(Modifier.fillMaxSize().dragPins(drag, pinned, first == null && search == null && library.loaded, { val before = picked; { picked = before; peek.value == null } },
                             { id, other -> library.update(library.state.movePin(id, other), typing = true) }, library::flush),
-                            list, PaddingValues(bottom = if (base != null && !archive) UnderAssistant else UnderPencil)) {
+                            list, PaddingValues(bottom = if (base != null && !archive) UnderAssistant + barSpace else if (LocalBar.current == null) 90.dp else barSpace)) {
                         items(listed, key = ::listKey) { row ->
                             if (row.string("kind") == "folder") {
                                 val key = listKey(row)
-                                DialogRow(row, if (drag.key == key) Modifier.held(drag) else Modifier.animateItem(), pinned = key in index.pins, checked = key in localIds,
+                                DialogRow(row, (if (drag.key == key) Modifier.held(drag) else Modifier.animateItem()).moves(key), pinned = key in index.pins, checked = key in localIds,
                                     face = if (localIds.isEmpty()) ({ info("folder:" + row.string("folder_id")) }) else null,
                                     options = { picked = localIds.toggleChat(key) }) {
                                     if (localIds.isEmpty()) store.tab = row.string("folder_id") else picked = localIds.toggleChat(key)
@@ -487,13 +483,14 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                                     library.update(library.state.archive(id))
                                     swiped = id
                                 }, if (drag.key == id) Modifier.held(drag) else Modifier.animateItem()) {
-                            DialogRow(row, pinned = id in index.pins, marked = id in index.reminders,
+                            DialogRow(row, Modifier.moves(id), pinned = id in index.pins, marked = id in index.reminders,
                                 draft = index.drafts[id],
                                 checked = id in localIds, badge = app == null,
                                 // A request has nothing to show but itself. While chats are being selected, the picture selects too.
                                 face = if (localIds.isNotEmpty() || incomingRequest(row)) null else ({
                                     info(chatRef(row))
                                 }),
+                                peek = if (canPeek(row)) ({ peek.value = id }) else null,
                                 options = if (incomingRequest(row)) null else ({ picked = localIds.toggleChat(id) })) {
                                     when {
                                         localIds.isNotEmpty() -> if (!incomingRequest(row)) picked = localIds.toggleChat(id)
@@ -546,24 +543,21 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
             }
         }
         if (active && swiped == null) FolderChangeBar(store, Modifier.align(Alignment.BottomCenter)
-            .padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant else UnderPencil))
+            .padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant + barSpace else maxOf(90.dp, barSpace)))
         swiped?.let { id ->
-            Snackbar(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant else UnderPencil),
+            Snackbar(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (archive) 12.dp else if (base != null) UnderAssistant + barSpace else maxOf(90.dp, barSpace)),
                 action = { TextButton({ swiped = null; library.update(library.state.archive(id)) }) {
                     Text("Undo", color = MaterialTheme.colorScheme.inversePrimary)
                 } }) { Text(if (id in index.archived) "Chat archived" else "Chat taken out of the archive") }
         }
-        if (!archive && search == null && localIds.isEmpty()) Column(Modifier.align(Alignment.BottomEnd).keepClear(),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            if (base != null) AssistantButton { assistant(emptySet()) }
-            Box(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 18.dp)) {
-                FloatingActionButton({ newChat = true }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary) {
-                    Icon(painterResource(R.drawable.msg_edit), "New message")
-                }
+        if (!archive && search == null && localIds.isEmpty()) Column(Modifier.align(Alignment.BottomEnd).keepClear().padding(end = Sizes.pencilEnd, bottom = Sizes.pencilBottom + if (LocalBar.current == null) 0.dp else Sizes.tabs + Sizes.tabsGap),
+            Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+            if (base != null) AssistantButton(pencil.shown) { assistant(emptySet()) }
+            Box {
+                PencilButton(pencil.shown) { newChat = true }
                 DropdownMenu(expanded = newChat, onDismissRequest = { newChat = false },
                     properties = PopupProperties(focusable = true),
                     modifier = Modifier.widthIn(min = 205.dp)) {
-                    MenuAction(R.drawable.msg_contacts, "Contacts") { newChat = false; contacts() }
                     if (base != null) MenuAction(R.drawable.msg_addfolder, "New folder") { newChat = false; folders(emptySet()) }
                     if (groups != null) MenuAction(R.drawable.msg_groups_create, "New group") { newChat = false; newGroup() }
                     MenuAction(R.drawable.msg_addcontact, "Add friends") { newChat = false; addFriends() }
@@ -649,7 +643,7 @@ internal fun listKey(row: JSONObject) =
     if (row.string("kind") == "folder") folderKey(row.string("folder_id")) else row.string("conversation_id")
 
 /** What a tap on the picture opens, for screen readers. */
-private fun faceLabel(row: JSONObject) = "${row.string("title")}, " + when {
+internal fun faceLabel(row: JSONObject) = "${row.string("title")}, " + when {
     row.string("kind") == "folder" -> "folder settings"
     isChannelRef(row.string("conversation_id")) -> "channel info"
     row.string("kind") == "group" || row.optBoolean("group") -> "group info"
@@ -690,77 +684,5 @@ internal fun ChatOption(icon: Int, label: String, action: () -> Unit) {
 }
 
 @Composable
-internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: Boolean = false, marked: Boolean = false,
-    draft: Draft? = null, checked: Boolean = false, options: (() -> Unit)? = null, badge: Boolean = true,
-    face: (() -> Unit)? = null, open: () -> Unit) {
-    val tint = MaterialTheme.colorScheme.primary
-    val interaction = if (options == null) Modifier.clickable(onClick = open) else
-        Modifier.combinedClickable(onClick = open, onLongClick = options, onLongClickLabel = "Select chat")
-    Row(modifier.fillMaxWidth().then(if (checked) Modifier.background(tint.copy(alpha = .12f))
-        else if (pinned) Modifier.background(tint.copy(alpha = 0.045f)) else Modifier)
-        .then(interaction).padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (checked) Box(Modifier.size(54.dp).background(tint, CircleShape), Alignment.Center) {
-            Icon(painterResource(R.drawable.msg_check_s), "Selected", Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onPrimary)
-        } else Box(if (face == null) Modifier else Modifier.clip(CircleShape).combinedClickable(role = Role.Button, onClick = face,
-            onLongClick = options, onLongClickLabel = if (options == null) null else "Select chat").semantics { contentDescription = faceLabel(row) }) {
-            Box(if (face == null) Modifier else Modifier.clearAndSetSemantics { }) {
-                when (row.string("kind")) {
-                    "folder" -> FolderPicture(row.string("picture"), 54.dp)
-                    else -> ChatAvatar(row, 54.dp, badge)
-                }
-            }
-        }
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(row.string("title"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (draft != null && row.isNull("waiting")) Row {
-                Text("Draft  ", color = MaterialTheme.colorScheme.error, fontSize = 15.sp)
-                Text(draft.body.ifBlank { draft.files.firstOrNull()?.let(::fileLabel) ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" }, fontSize = 15.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else Text(remember(row) { previewWords(row.string("subtitle")) }, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(row.string("time_label").asLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                connection(row.optJSONObject("route"), row.optJSONObject("found"))?.let { RouteIndicator(it) }
-                val unread = row.optInt("unread_count")
-                val muted = row.optBoolean("muted")
-                if (muted) MutedIcon()
-                if (unread > 0 && row.optBoolean("mentioned")) Text("@", color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                if (unread > 0) Box(Modifier.defaultMinSize(22.dp, 22.dp)
-                    .background(if (muted || row.optBoolean("quiet")) MaterialTheme.colorScheme.onSurfaceVariant else tint, CircleShape)
-                    .padding(horizontal = 6.dp).semantics {
-                        contentDescription = if (unread == 1) "1 unread message" else "$unread unread messages"
-                    }, contentAlignment = Alignment.Center) {
-                    Text(unread.toString().asLabel(), fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimary,
-                        fontWeight = FontWeight.SemiBold)
-                } else if (marked || row.optBoolean("unread")) Box(Modifier.size(12.dp).background(tint, CircleShape)
-                    .semantics { contentDescription = "Unread" })
-                else if (pinned) Icon(painterResource(R.drawable.list_pin), "Pinned", Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-    HorizontalDivider(Modifier.padding(start = 78.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-}
-
-
-@Composable
 internal fun nearbyInk() = if (LocalAppearance.current.dark) androidx.compose.ui.graphics.Color(0xFF92CEFF)
     else androidx.compose.ui.graphics.Color(0xFF1267A5)
-
-
-@Composable
-private fun MutedIcon() {
-    val ink = MaterialTheme.colorScheme.onSurfaceVariant
-    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-        Icon(painterResource(R.drawable.msg_notifications), "Muted", Modifier.fillMaxSize(), tint = ink)
-        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-            drawLine(ink, androidx.compose.ui.geometry.Offset(size.width * .12f, size.height * .1f),
-                androidx.compose.ui.geometry.Offset(size.width * .88f, size.height * .92f), 1.6.dp.toPx())
-        }
-    }
-}

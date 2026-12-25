@@ -3,6 +3,7 @@ package org.telegram.friends
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,11 +43,13 @@ internal fun TranslateChosen(chat: String, chosen: List<JSONObject>, translate: 
         TelegramButton(R.drawable.msg_translate, "Translate") { Translation.message(chat, items); done() }
 }
 
+internal fun translateOffered(translate: JSONObject?) =
+    Translation.single && translate?.string("language").orEmpty().isNotEmpty() && translate?.optBoolean("hidden") == true
+
 /** In the header of a chat in another language whose bar was hidden. */
 @Composable
 internal fun TranslateButton(chat: String, translate: JSONObject?) {
-    val language = translate?.string("language").orEmpty()
-    if (!Translation.single || language.isEmpty() || translate?.optBoolean("hidden") != true) return
+    if (translate == null || !translateOffered(translate)) return
     var how by remember(chat) { mutableStateOf(false) }
     val on = translate.optBoolean("on")
     TelegramButton(R.drawable.msg_translate, if (on) "Show original messages" else "Translate this chat") {
@@ -65,7 +68,8 @@ internal fun TranslateBar(chat: String, translate: JSONObject?) {
     var how by remember(chat) { mutableStateOf(false) }
     var menu by remember(chat) { mutableStateOf(false) }
     var other by remember(chat) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = Sizes.capsuleGap, end = Sizes.capsuleGap, bottom = 4.dp).floating(RoundedCornerShape(20.dp), Tones.topPanel.now)
+        .heightIn(min = 40.dp).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(role = Role.Button) { if (on) Translation.turn(chat, false) else how = true }.heightIn(min = 40.dp),
             Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.msg_translate), null, Modifier.size(20.dp), tint = colors.primary)
@@ -83,7 +87,6 @@ internal fun TranslateBar(chat: String, translate: JSONObject?) {
             }
         }
     }
-    HorizontalDivider(thickness = .5.dp, color = colors.outlineVariant)
     if (how) TranslateHow(chat) { how = false }
     if (other) Languages("Translate to", Translation.state?.strings("languages").orEmpty(), setOf(toLanguage()), many = false, { other = false }) { chosen ->
         other = false

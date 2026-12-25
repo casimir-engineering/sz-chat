@@ -82,11 +82,11 @@ internal fun Text(
     fontStyle: FontStyle? = null, fontWeight: FontWeight? = null, fontFamily: FontFamily? = null,
     letterSpacing: TextUnit = TextUnit.Unspecified, textDecoration: TextDecoration? = null, textAlign: TextAlign? = null, lineHeight: TextUnit = TextUnit.Unspecified,
     overflow: TextOverflow = TextOverflow.Clip, softWrap: Boolean = true, maxLines: Int = Int.MAX_VALUE, minLines: Int = 1,
-    style: TextStyle = LocalTextStyle.current, shown: Boolean = true,
+    style: TextStyle = LocalTextStyle.current, shown: Boolean = true, autoSize: androidx.compose.foundation.text.TextAutoSize? = null,
 ) = androidx.compose.material3.Text(text, modifier.coverText(color, style) { shown && isLabel(text) }, color, fontSize = fontSize,
     fontStyle = fontStyle, fontWeight = weight(fontWeight), fontFamily = fontFamily, letterSpacing = letterSpacing, textDecoration = textDecoration,
     textAlign = textAlign, lineHeight = lineHeight, overflow = overflow, softWrap = softWrap, maxLines = maxLines,
-    minLines = minLines, style = style)
+    minLines = minLines, style = style, autoSize = autoSize)
 
 @Composable
 internal fun Text(
