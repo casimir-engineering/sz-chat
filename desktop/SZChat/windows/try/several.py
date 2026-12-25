@@ -8,6 +8,36 @@ source = pathlib.Path(__file__).with_name("folders.py").read_text(encoding="utf-
 exec(compile(source[:source.index('@step("add to a new folder")')], "folders.py", "exec"))
 from pywinauto.keyboard import send_keys
 
+
+
+def lines():
+    """A row is a button, and a check box while several are being chosen."""
+    edge = screen.window().element_info.rectangle.left
+    found = {}
+    for w in parts():
+        box = w.element_info.rectangle
+        if w.element_info.control_type in ("Button", "CheckBox") and w.is_visible() and 0 <= box.left - edge < 60 and box.width() > 200:
+            found[box.top] = (w.element_info.name or "", box)
+    return [found[top] for top in sorted(found)]
+
+
+def rows():
+    return [name for name, box in lines()]
+
+
+def place(name):
+    for text, box in lines():
+        if name in text:
+            return box
+    raise TimeoutError(name)
+
+
+def on_row(name, button="right"):
+    box = place(name)
+    mouse.click(button, (box.left + 90, (box.top + box.bottom) // 2))
+    time.sleep(0.8)
+
+
 PEOPLE = ("Bo Lindgren", "Cy Morgan", "Dora Quist")
 ACTIONS = ("folderChosen", "pinChosen", "muteChosen", "readChosen", "archiveChosen", "deleteChosen")
 
@@ -23,15 +53,6 @@ def ctrl(name):
 def bar():
     count = there("chosenCount")
     return [count[0].element_info.name if count else "no bar"] + [there(a)[0].element_info.name for a in ACTIONS if there(a)]
-
-
-def place(name):
-    edge = screen.window().element_info.rectangle.left
-    for w in parts(control_type="Button"):
-        box = w.element_info.rectangle
-        if name in (w.element_info.name or "") and w.is_visible() and 0 <= box.left - edge < 60 and box.width() > 200:
-            return box
-    raise TimeoutError(name)
 
 
 def drag(name, onto, drop=True):

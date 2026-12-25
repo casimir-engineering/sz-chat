@@ -162,7 +162,7 @@ def _():
     say("the other side is gone:", status())
     shot("starting")
     began_here = time.monotonic()
-    while time.monotonic() - began_here < 45 and any("Starting" in n for n in names()):
+    while time.monotonic() - began_here < 45 and any("Starting" in n or "Receiving" in n for n in names()):
         time.sleep(1)
     say("after", round(time.monotonic() - began_here), "s:", status(), told())
     shot("not-started")
