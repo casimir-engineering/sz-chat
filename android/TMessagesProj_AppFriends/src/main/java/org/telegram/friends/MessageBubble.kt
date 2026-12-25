@@ -103,6 +103,8 @@ internal fun MessageBubble(
     onTranslate: (() -> Unit)? = null,
     // What else belongs to this message, above its time.
     footer: (@Composable ColumnScope.() -> Unit)? = null,
+    // Opens its file.
+    onFile: (() -> Unit)? = null,
 ) {
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
@@ -189,9 +191,9 @@ internal fun MessageBubble(
                             forwardAction?.let { CustomAccessibilityAction("Forward") { it(); true } },
                         ) + links.map { CustomAccessibilityAction("Open ${it.address}") { openLink(context, it.address); true } }
                     }
-                    .combinedClickable(enabled = hasMenu, onClickLabel = "Message options",
+                    .combinedClickable(enabled = hasMenu, onClickLabel = if (onFile != null && !voice && !sticker) "Open" else "Message options",
                         onLongClickLabel = "Message options", onLongClick = { menu = true },
-                        onClick = { menu = true })
+                        onClick = { if (onFile != null && !voice && !sticker) onFile() else menu = true })
                     .padding(horizontal = 12.dp, vertical = 7.dp)) {
                     item.string("sender").takeIf { it.isNotBlank() }?.let { name ->
                         Text(name, if (onSender == null) Modifier else Modifier.clickable(onClickLabel = "Show profile", onClick = onSender),
@@ -203,7 +205,7 @@ internal fun MessageBubble(
                         open = if (answered.isEmpty() || onQuote == null) null else ({ onQuote(answered) }))
                     if (file) {
                         if (sticker) StickerContent(picture!!) { menu = hasMenu }
-                        else if (picture != null) PictureContent(item, picture, opening?.let { { onAction(it) } }) { menu = hasMenu }
+                        else if (picture != null) PictureContent(item, picture, opening?.let { { onAction(it) } } ?: onFile) { menu = hasMenu }
                         if (voice) VoiceContent(item, outgoing, opening?.takeIf { it.string("action") == "accept_offer" }?.let { { onAction(it) } })
                         // A sticker comes by itself and quickly, so nothing needs saying meanwhile.
                         if (!sticker || item.optJSONObject("progress") == null) FileContent(item, pictured, voice)

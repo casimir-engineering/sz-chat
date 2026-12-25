@@ -1,6 +1,7 @@
 package org.telegram.friends
 
 import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
 import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -36,14 +37,32 @@ internal data class MessagePicture(val path: String, val width: Int, val height:
 internal val pictureForms = setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
 private val sizes = LruCache<String, MessagePicture>(400)
 
-internal fun privateFile(path: String) = File(path).canonicalFile.also {
-    require(it.toPath().startsWith(FriendsHost.home.canonicalFile.toPath()) && it.isFile && it.length() <= 32L * 1024 * 1024)
+internal fun privateFile(path: String, most: Long = 32L * 1024 * 1024) = File(path).canonicalFile.also {
+    require(it.toPath().startsWith(FriendsHost.home.canonicalFile.toPath()) && it.isFile && it.length() <= most)
+}
+
+private fun formOf(name: String) = name.substringAfterLast('.', "").lowercase()
+
+/** What [read] finds in a video, of any length. */
+private fun <T> fromVideo(path: String, read: MediaMetadataRetriever.() -> T): T = MediaMetadataRetriever().run {
+    try { setDataSource(privateFile(path, Long.MAX_VALUE).path); read() } finally { release() }
+}
+
+private fun MediaMetadataRetriever.number(key: Int) = extractMetadata(key)?.toIntOrNull() ?: 0
+
+private fun videoSize(path: String) = fromVideo(path) {
+    val width = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+    val height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+    require(width > 0 && height > 0)
+    if (number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0) MessagePicture(path, height, width) else MessagePicture(path, width, height)
 }
 
 // Only the start of the file is read here, so that the bubble has its size from the first frame.
 private fun localPicture(path: String): MessagePicture? {
-    if (path.substringAfterLast('.', "").lowercase() !in pictureForms) return null
+    val form = formOf(path)
+    if (form !in pictureForms && form !in videoForms) return null
     sizes.get(path)?.let { return it }
+    if (form in videoForms) return runCatching { videoSize(path) }.getOrNull()?.also { sizes.put(path, it) }
     return runCatching {
         val file = privateFile(path)
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -57,7 +76,10 @@ private fun localPicture(path: String): MessagePicture? {
 
 /** Whether the picture says all there is, unlike that of a document, which needs its name beside it. */
 internal fun isPhotoOrVideo(item: JSONObject) = item.string("media") in setOf("photo", "video") ||
-    item.optJSONObject("file")?.string("name").orEmpty().substringAfterLast('.', "").lowercase() in pictureForms
+    formOf(item.optJSONObject("file")?.string("name").orEmpty()) in pictureForms || isVideo(item)
+
+internal fun isVideo(item: JSONObject) = item.string("media") == "video" ||
+    item.string("media").isEmpty() && formOf(item.optJSONObject("file")?.string("name").orEmpty()) in videoForms
 
 /** The picture itself once it is on this phone. Before that, the small one that came with it. */
 internal fun messagePicture(item: JSONObject): MessagePicture? {
@@ -77,6 +99,9 @@ internal fun rememberPicture(path: String, most: Int = LONGEST): ImageBitmap? {
         if (path.isBlank() || picture.value != null ) return@LaunchedEffect
         picture.value = withContext(Dispatchers.IO) {
             runCatching {
+                if (formOf(path) in videoForms) return@runCatching fromVideo(path) {
+                    checkNotNull(getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, most, most)).asImageBitmap()
+                }
                 val file = privateFile(path)
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
                     val longest = maxOf(info.size.width, info.size.height)
@@ -103,8 +128,8 @@ internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -
         .combinedClickable(onClickLabel = if (open == null) "Message options" else "Open",
             onLongClickLabel = "Message options", onLongClick = menu, onClick = open ?: menu),
         contentAlignment = Alignment.Center) {
-        if (picture != null) Image(picture, mediaName(item).ifBlank { "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
-        if (item.string("media") == "video") Surface(shape = androidx.compose.foundation.shape.CircleShape,
+        if (picture != null) Image(picture, mediaName(item).ifBlank { if (isVideo(item)) "Video" else "Photo" }, Modifier.fillMaxSize(), ContentScale.Crop)
+        if (isVideo(item)) Surface(shape = androidx.compose.foundation.shape.CircleShape,
             color = Color.Black.copy(alpha = .5f), contentColor = Color.White) {
             Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_play), null, Modifier.padding(10.dp).size(28.dp))
         }

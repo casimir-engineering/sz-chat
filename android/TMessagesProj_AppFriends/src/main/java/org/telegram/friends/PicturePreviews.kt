@@ -29,7 +29,7 @@ internal suspend fun withPreviews(files: List<File>, send: suspend (Map<File, Fi
     }
 }
 
-private val videoForms = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp")
+internal val videoForms = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp")
 
 // Its first picture, turned the way the video plays.
 private fun frame(video: File): Bitmap = MediaMetadataRetriever().run {

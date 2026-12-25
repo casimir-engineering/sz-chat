@@ -4,12 +4,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,13 +112,7 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                     error?.let { Text(it, Modifier.padding(horizontal = 8.dp), color = colors.error) }
                     if (!group) PersonFacts(profile.facts)
                     ContactSection {
-                        val muted = facts.optBoolean("muted")
-                        Row(Modifier.fillMaxWidth().toggleable(muted, enabled = ready && !busy, role = Role.Switch) {
-                            run("set_muted", JSONObject().put("muted", it), "Couldn’t change this. Try again.")
-                        }.padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                            Text("Mute notifications", Modifier.weight(1f), fontSize = 16.sp)
-                            Switch(muted, onCheckedChange = null, enabled = ready && !busy)
-                        }
+                        MuteSwitch(id, facts.optBoolean("muted"), ready && !busy) { error = it }
                     }
                     view?.optJSONObject("translate")?.let { ContactSection {
                         TranslateChat(id, it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
