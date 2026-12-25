@@ -168,9 +168,14 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, deleted
     }
     // Then there is nothing left to change or to be quiet about.
     val over = groupOver(summary)
+    val changeable = !over && feed != null && "picture" in feed.changeable
+    val photo = photoPath(face)
+    val large = rememberLargePicture()
     val top: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-            if (!over && feed != null && "picture" in feed.changeable) PictureButton(true, { changing = true }, 36.dp) { picture(132.dp) } else picture(132.dp)
+            if (photo.isEmpty() && changeable) PictureButton(true, { changing = true }, 36.dp) { picture(132.dp) }
+            else GrowingPlace(large, photo,
+                sign = { if (changeable) ChangeSign(36.dp, "Change picture") { changing = true } }) { picture(132.dp) }
             Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             summary?.let { Text(groupSummary(it), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -201,6 +206,8 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, deleted
             if (feed?.failure == true) Button({ feed.revision++ }, Modifier.align(Alignment.CenterHorizontally)) { Text("Retry") }
         }
     }
+    // Not inside the list: that is drawn anew when somebody joins.
+    LargePictureViewer(large, photo, title, { changing = true }.takeIf { changeable })
     if (feed != null) {
         if (renaming) RenameGroup(title, { renaming = false }) { feed.changeGroup(JSONObject().put("title", it)) }
         if (changing) PictureSheet(PictureUse.group(title), face != null, { changing = false }, {

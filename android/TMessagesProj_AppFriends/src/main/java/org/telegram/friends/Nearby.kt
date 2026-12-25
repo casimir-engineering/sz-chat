@@ -284,7 +284,7 @@ private fun CodeDetails(person: NearbyPerson, feed: NearbySession) {
             val code = card.string("comparison_code")
             if (code.isNotBlank()) Text(code, Modifier.clearAndSetSemantics {
                 contentDescription = card.string("comparison_code_accessibility_label").ifBlank { code }
-            }, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp, fontSize = 22.sp)
+            }, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp, fontSize = 22.sp, style = LocalTextStyle.current.leftToRight())
             Quiet(card.string("code_prompt"))
         }
     }

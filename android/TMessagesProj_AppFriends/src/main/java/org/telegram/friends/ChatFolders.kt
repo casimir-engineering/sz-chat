@@ -42,8 +42,8 @@ internal suspend fun changePicture(context: android.content.Context, change: sus
 private fun pictureNotice(context: android.content.Context) =
     android.widget.Toast.makeText(context, "Couldn’t change the picture. Try again.", android.widget.Toast.LENGTH_SHORT).show()
 
-/** [parent] is the folder that a new one is made in. */
-private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val selected: Set<String>, val parent: ChatFolder? = null)
+/** [parent] is the folder that a new one is made in, [app] the linked app whose tab it is made in. */
+private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val selected: Set<String>, val parent: ChatFolder? = null, val app: String? = null)
 
 @Composable
 internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>, initial: Set<String>?,
@@ -58,14 +58,16 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
     }
     var query by remember { mutableStateOf("") }
     // With [only], this page is for that one folder.
-    var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it, base.named(store.tab).takeIf { nestedFolders() }) }
+    var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it, base.named(store.tab).takeIf { nestedFolders() },
+        // A new folder made in an app's tab is to be there. Without a chat of the app it would be in Chats.
+        plugins.tabs.firstOrNull { app -> appTab(app) == store.tab && it.all { chat -> chat.startsWith("${appTab(app)}:") } }) }
         ?: base.named(only)?.let { FolderEdit(base, it, it.chats) }) }
     fun cancel() { if (initial != null || only != null) back() else edit = null }
     BackHandler(edit != null) { cancel() }
     PageChange(edit, { _, to -> to == null }, "Folder editor") { editing ->
         if (editing != null) EditFolder(store, editing, directory, plugins, shared, ::cancel) { saved ->
             if (initial != null) {
-                store.tab = saved?.id
+                if (editing.app == null) store.openFolder(saved?.id, plugins.tabs)
                 open()
             } else cancel()
         } else Column {
@@ -201,6 +203,12 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
     val changed = name.trim() != old?.name || chats != old.chats
     // A change elsewhere doesn't matter here while this folder is as it was.
     val base = store.state?.takeIf { now -> old == null || now.named(old.id)?.let { it.name == old.name && it.chats == old.chats } == true } ?: edit.base
+    // The name of the tab where the folder is, or will be with these chats. Null: in Chats.
+    fun tabWith(chats: Set<String>): String? {
+        val top = (old ?: edit.parent)?.let { base.above(it).firstOrNull() ?: it }
+        val app = tabOf(top?.all.orEmpty() - old?.chats.orEmpty() + chats, plugins.tabs)
+        return plugins.apps.firstOrNull { it.id == app }?.name
+    }
     val stale = !saving && base.revision != store.state?.revision
     fun save() {
         saving = true
@@ -227,7 +235,7 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
     Column(Modifier.fillMaxSize()) {
         Header(if (edit.folder != null) "Edit folder" else if (edit.parent != null) "New folder in ${edit.parent.name}" else "New folder", "${chats.count(plugins::shows)} selected", back) {
             if (edit.folder != null) TelegramButton(R.drawable.msg_delete, "Delete folder", enabled = ready && !stale) { deleting = true }
-            TelegramButton(R.drawable.input_done, "Save folder", enabled = (changed || picture != null) && valid && ready && !stale, onClick = ::save)
+            TelegramButton(R.drawable.input_done, "Save folder", enabled = (changed || picture != null) && valid && (edit.app == null || chats.isNotEmpty()) && ready && !stale, onClick = ::save)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (pictures) Box(Modifier.padding(end = 12.dp)) {
@@ -248,14 +256,18 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
             else -> store.failure
         }
         error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-        Text("Chats in a folder no longer show in the main list.", Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        Text(if (edit.app != null && chats.isEmpty()) "Choose at least one chat."
+            else "Chats in a folder no longer show ${tabWith(chats)?.let { "under “$it”" } ?: "in the main list"}.", Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Clearing the selection must not drop conversations that aren't listed now.
         val unseen = edit.selected.filterNotTo(linkedSetOf(), plugins::shows)
-        ChatPicker(directory, chats, Modifier.weight(1f), ready) { chats = it + unseen }
+        val offered = remember(directory, edit.app) { if (edit.app == null) directory else directory.filterKeys { it.startsWith("${appTab(edit.app)}:") } }
+        ChatPicker(offered, chats, Modifier.weight(1f), ready) { chats = it + unseen }
     }
-    if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = { Text(if (store.state?.inside(old.id).orEmpty().isEmpty()) "Its chats stay. They show in the main list again, unless they’re in another folder."
-            else "Its chats and the folders inside stay. The chats show in the main list again, unless they’re in another folder.") },
+    if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = {
+            val list = tabWith(old.chats)?.let { "under “$it”" } ?: "in the main list"
+            Text(if (store.state?.inside(old.id).orEmpty().isEmpty()) "Its chats stay. They show $list again, unless they’re in another folder."
+                else "Its chats and the folders inside stay. The chats show $list again, unless they’re in another folder.") },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         confirmButton = { TextButton(enabled = !store.busy, onClick = {
             deleting = false

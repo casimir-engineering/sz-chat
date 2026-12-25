@@ -42,12 +42,21 @@ internal data class ChatFolder(val id: String, val name: String, val chats: Set<
 /** Whether a folder can be in another one. */
 internal fun nestedFolders() = "chat.folders.nested" in FriendsHost.helperCapabilities()
 
+/** The one of [apps] that all of [chats] come from. */
+internal fun tabOf(chats: Set<String>, apps: List<String>): String? =
+    if (chats.isEmpty()) null else apps.find { app -> "${appTab(app)}:".let { own -> chats.all { it.startsWith(own) } } }
+
 internal data class Folders(val revision: Long, val items: List<ChatFolder>, val canUndo: Boolean) {
     fun named(id: String?) = items.find { it.id == id }
     /** The folders directly in this one, or at the top. */
     fun inside(id: String?) = items.filter { it.parent == id }
     /** The folders that [folder] is in, the outermost first. */
     fun above(folder: ChatFolder) = generateSequence(named(folder.parent)) { named(it.parent) }.take(items.size).toList().asReversed()
+    /** The linked app in whose tab a folder is, with all that it is in: all the chats there are that app's. Null: it is in Chats. [apps] have a tab. */
+    fun tabOf(folder: ChatFolder, apps: List<String>) = tabOf((above(folder).firstOrNull() ?: folder).all, apps)
+    /** The folders to show among the chats: those in [folder], or the top ones of Chats, or of the tab of [app]. */
+    fun shown(folder: ChatFolder?, app: String?, apps: List<String>) =
+        if (folder != null) inside(folder.id) else inside(null).filter { tabOf(it, apps) == app }
     fun path(folder: ChatFolder) = above(folder).joinToString(" › ") { it.name }
     /** This folder and all that are in it. Every folder is listed before what it holds. */
     fun within(id: String): Set<String> = items.fold(setOf(id)) { found, item -> if (item.parent in found) found + item.id else found }
@@ -123,7 +132,17 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
         private set
     var failure by mutableStateOf<String?>(null)
         private set
-    var tab by mutableStateOf<String?>(null)
+    private var place by mutableStateOf<String?>(null)
+    /** The tab that is open, or that the open folder was opened from: a linked app's, or null for Chats. */
+    var under by mutableStateOf<String?>(null)
+        private set
+    /** The open tab as in [under], or the open folder. */
+    var tab: String?
+        get() = place
+        set(value) {
+            place = value
+            if (value == null || isAppRef(value)) under = value
+        }
     var search by mutableStateOf<String?>(null)
     var archive by mutableStateOf(false)
     /** What was just done with folders. It stays here until the chats are on screen again. */
@@ -134,6 +153,15 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
         archive = false
     }
 
+    /** Opens a folder from elsewhere than its row in a list. Back then leads to where it is. [apps] have a tab. */
+    fun openFolder(id: String?, apps: List<String>) {
+        tab = state?.let { now -> now.named(id)?.let { now.tabOf(it, apps) } }?.let(::appTab)
+        tab = id
+    }
+
+    /** Out of [folder], into the one it is in, or back to the tab. */
+    fun leave(folder: ChatFolder?) { tab = folder?.parent ?: under }
+
     private suspend fun request(kind: String, fields: JSONObject): Boolean {
         if (busy) return false
         busy = true
@@ -141,7 +169,7 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
         try {
             state = Folders.read(dispatch(kind, fields))
             // The tab of a linked app is no folder of the library.
-            if (tab?.let(::isAppRef) != true && state?.named(tab) == null) tab = null
+            if (tab?.let(::isAppRef) != true && state?.named(tab) == null) tab = under
             return true
         } catch (_: TimeoutCancellationException) {
             failure = "Check your folders before trying again."

@@ -301,7 +301,7 @@ private fun DeviceApproval(
         Text(row.string("subtitle"), color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (row.string("state") == "approved") {
             row.string("code").takeIf(String::isNotBlank)?.let { code ->
-                Text(code, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium,
+                Text(code, style = MaterialTheme.typography.headlineMedium.leftToRight(), fontWeight = FontWeight.Medium,
                     modifier = Modifier.semantics {
                         contentDescription = row.string("code_accessibility_label").ifBlank { code }
                     })

@@ -173,8 +173,8 @@ internal object Quiet {
 
     /** Time to try whether pushes get through: another way to the Internet, or none came for hours. */
     fun tries(context: Context) = !always(context) && vpn(context) != null && !(prefs(context).run {
-        // The host was out of reach a moment ago: not at every look.
-        since(getLong("tried", 0)) < 60 * MINUTE && getString("tried_on", null) == network(context)
+        // The host was out of reach a moment ago: not at every look, but soon again while the person has the app open.
+        since(getLong("tried", 0)) < (if (BackgroundCalls.visible) 5 else 60) * MINUTE && getString("tried_on", null) == network(context)
     }) && if (doubts(context)) since(prefs(context).getLong("doubt", 0)) > 2 * MINUTE
         else testDue(context) || network(context) != prefs(context).getString("network", null)
 

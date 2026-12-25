@@ -259,7 +259,7 @@ internal fun ConversationDetails(
                     if (friendsId.isNotBlank()) ContactSection {
                         val confirmed = snapshot.string("id_confirmed_label").takeIf { snapshot.optBoolean("id_confirmed") }
                         ContactRow(friendsId, listOfNotNull("Friends ID", confirmed).joinToString(" · "),
-                            trailing = "Copy", clickLabel = snapshot.string("copy_id_accessibility_label").ifBlank { "Copy Friends ID" },
+                            trailing = "Copy", clickLabel = snapshot.string("copy_id_accessibility_label").ifBlank { "Copy Friends ID" }, leftToRight = true,
                             onClick = {
                                 context.getSystemService(ClipboardManager::class.java)
                                     ?.setPrimaryClip(ClipData.newPlainText("Friends ID", friendsId))
@@ -363,6 +363,7 @@ internal fun ContactRow(
     trailing: String? = null,
     clickLabel: String? = null,
     enabled: Boolean = true,
+    leftToRight: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -371,7 +372,8 @@ internal fun ContactRow(
         .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, color = if (enabled) tint else colors.onSurface.copy(alpha = .38f), fontSize = 16.sp)
+            Text(title, color = if (enabled) tint else colors.onSurface.copy(alpha = .38f), fontSize = 16.sp,
+                style = if (leftToRight) LocalTextStyle.current.leftToRight() else LocalTextStyle.current)
             subtitle?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp) }
         }
         trailing?.let { Text(it, color = colors.primary, fontWeight = FontWeight.Medium) }
@@ -396,7 +398,8 @@ private fun ComparisonCode(code: String, spoken: String) {
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         groups.chunked(row).forEach {
             Text(it.joinToString(" "), fontFamily = FontFamily.Monospace, fontSize = if (groups.size < 8) 22.sp else 19.sp,
-                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, color = MaterialTheme.colorScheme.onSurface)
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, color = MaterialTheme.colorScheme.onSurface,
+                style = LocalTextStyle.current.leftToRight())
         }
     }
 }
@@ -409,7 +412,8 @@ private fun ContactNotes(before: String, code: String, after: String) {
         lines.forEachIndexed { index, line ->
             if (line.isNotBlank()) Text(line,
                 fontFamily = if (index == 1) FontFamily.Monospace else FontFamily.Default,
-                fontSize = if (index == 1) 22.sp else 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                fontSize = if (index == 1) 22.sp else 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = if (index == 1) LocalTextStyle.current.leftToRight() else LocalTextStyle.current)
         }
     }
 }

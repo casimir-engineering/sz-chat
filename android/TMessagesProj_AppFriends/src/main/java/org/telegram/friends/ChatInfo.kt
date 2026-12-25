@@ -143,7 +143,9 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
                         .put("avatar", header?.optJSONObject("avatar") ?: row?.optJSONObject("avatar") ?: initialsAvatar(title))
                     // In a chat of two it is that person's profile.
                     if (channel) ChannelAvatar(132.dp)
-                    else if (group) ChatAvatar(face, 88.dp)
+                    else if (group) GrowingPicture(photoPath(face.optJSONObject("avatar")), title, sign = { AppBadge(face, 88.dp) }) {
+                        ChatAvatar(face, 88.dp, badge = false)
+                    }
                     else PersonPicture(profile.facts?.optJSONObject("avatar") ?: face.optJSONObject("avatar"), title, 132.dp)
                     Text(title, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                     if (group && count > 0) Text(peopleLabel(count).asLabel(), color = colors.onSurfaceVariant, fontSize = 14.sp)

@@ -88,13 +88,19 @@ internal fun GroupAvatar(size: Dp) {
 internal fun ChatAvatar(row: JSONObject, size: Dp, badge: Boolean = true) {
     val group = (row.string("kind") == "group" || row.optBoolean("group")) &&
         row.optJSONObject("avatar")?.string("kind") != "image"
-    val app = row.optJSONObject("app")
     Box(Modifier.size(size)) {
         if (isChannelRef(row.string("conversation_id"))) ChannelAvatar(size)
         else if (group) GroupAvatar(size) else FriendsAvatar(row.optJSONObject("avatar"), size)
-        if (app != null && badge) Box(Modifier.align(Alignment.BottomEnd).size(size * .4f + 3.dp)
-            .background(MaterialTheme.colorScheme.surface, CircleShape), contentAlignment = Alignment.Center) {
-            AppIcon(app.string("source"), app.string("name"), size * .4f, label = app.string("name"), icon = app.string("icon"))
-        }
+        if (badge) AppBadge(row, size)
+    }
+}
+
+/** The icon of the app that a chat comes from, at the corner of its picture. */
+@Composable
+internal fun BoxScope.AppBadge(row: JSONObject, size: Dp) {
+    val app = row.optJSONObject("app") ?: return
+    Box(Modifier.align(Alignment.BottomEnd).size(size * .4f + 3.dp)
+        .background(MaterialTheme.colorScheme.surface, CircleShape), contentAlignment = Alignment.Center) {
+        AppIcon(app.string("source"), app.string("name"), size * .4f, label = app.string("name"), icon = app.string("icon"))
     }
 }

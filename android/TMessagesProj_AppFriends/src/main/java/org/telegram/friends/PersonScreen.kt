@@ -1,15 +1,12 @@
 package org.telegram.friends
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -29,7 +26,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.io.File
 
 /** Somebody in a chat, with the name and picture shown where they were tapped. [chat] is a conversation, or "group:" and a group. */
 internal data class PersonRef(val chat: String, val member: String, val name: String, val avatar: JSONObject?)
@@ -86,12 +82,7 @@ internal fun rememberProfile(chat: String, member: String?, wanted: Boolean): Pe
 @Composable
 internal fun PersonPicture(avatar: JSONObject?, name: String, size: Dp) {
     val shown = avatar ?: remember(name) { initialsAvatar(name) }
-    val path = shown.string("path").takeIf { shown.string("kind") == "image" }.orEmpty()
-    var open by remember(name) { mutableStateOf(false) }
-    Box(Modifier.clip(CircleShape).then(if (path.isBlank()) Modifier else Modifier.clickable(onClickLabel = "Show picture") { open = true })) {
-        FriendsAvatar(shown, size)
-    }
-    if (open && path.isNotBlank()) PrivateImageViewer(File(path), name) { open = false }
+    GrowingPicture(photoPath(shown), name) { FriendsAvatar(shown, size) }
 }
 
 /** What else is known about them, each with Copy. */
@@ -104,7 +95,7 @@ internal fun PersonFacts(facts: JSONObject?) {
     val rows = listOf("Friends ID" to "friends_id", "Username" to "username", "Phone" to "phone")
         .map { (label, field) -> label to facts?.string(field).orEmpty() }.filter { (label, value) -> value.isNotBlank() && !(hidden && label == "Friends ID") }
     if (rows.isNotEmpty()) ContactSection {
-        for ((label, value) in rows) ContactRow(value, label, trailing = "Copy", clickLabel = "Copy") { copyPrivateText(context, label, value) }
+        for ((label, value) in rows) ContactRow(value, label, trailing = "Copy", clickLabel = "Copy", leftToRight = true) { copyPrivateText(context, label, value) }
     }
 }
 

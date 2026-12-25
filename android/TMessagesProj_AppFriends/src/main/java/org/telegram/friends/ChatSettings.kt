@@ -94,7 +94,7 @@ internal fun ChatSettings(back: () -> Unit, profile: () -> Unit, appearance: () 
                 Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                     Text(footer?.string("name").orEmpty().ifBlank { "My profile" }, fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (given) Text("@$id", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
+                    if (given) Text("@$id", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp, style = LocalTextStyle.current.leftToRight())
                     else footer?.string("id_label")?.takeIf(String::isNotBlank)?.let {
                         Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
                     }
@@ -142,7 +142,7 @@ internal fun idReady(footer: JSONObject?) = footer?.optBoolean("id_ready", true)
 @Composable
 private fun ProfileCode(id: String, bitmap: android.graphics.Bitmap?, close: () -> Unit) {
     val context = LocalContext.current
-    AlertDialog(onDismissRequest = close, title = { Text("@$id") }, text = {
+    AlertDialog(onDismissRequest = close, title = { Text("@$id", style = LocalTextStyle.current.leftToRight()) }, text = {
         bitmap?.let { Image(it.asImageBitmap(), "My QR code", Modifier.fillMaxWidth().aspectRatio(1f)) }
     }, confirmButton = {
         TextButton(onClick = {

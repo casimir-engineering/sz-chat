@@ -107,9 +107,13 @@ internal fun NativeProfile(data: JSONObject?, back: () -> Unit, devices: () -> U
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 20.dp)) {
             item {
                 Column(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.clickable(enabled = !busy, role = Role.Button,
+                    val face = picture?.optJSONObject("avatar") ?: initialsAvatar(name.ifBlank { id })
+                    val photo = photoPath(face)
+                    if (photo.isNotEmpty()) GrowingPicture(photo, name.ifBlank { "Your picture" }, pickPhoto,
+                        sign = { ChangeSign(32.dp, "Choose photo", !busy, pickPhoto) }) { FriendsAvatar(face, 92.dp) }
+                    else Box(Modifier.clickable(enabled = !busy, role = Role.Button,
                         onClickLabel = "Choose photo", onClick = pickPhoto)) {
-                        FriendsAvatar(picture?.optJSONObject("avatar") ?: initialsAvatar(name.ifBlank { id }), 92.dp)
+                        FriendsAvatar(face, 92.dp)
                         Box(Modifier.align(Alignment.BottomEnd).size(32.dp).clip(CircleShape).background(colors.primary),
                             contentAlignment = Alignment.Center) {
                             Icon(painterResource(R.drawable.msg_addphoto), "Choose photo", Modifier.size(20.dp), colors.onPrimary)

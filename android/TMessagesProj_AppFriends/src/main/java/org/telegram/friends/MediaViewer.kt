@@ -19,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -57,8 +58,8 @@ import java.io.File
 import kotlin.math.abs
 
 
-/** A photo or video over the whole screen. [small]: a small picture of it, for the first moment. */
-internal class ViewerPage(val file: File, val name: String, val small: MessagePicture? = null) {
+/** A photo or video over the whole screen. [small]: a small picture of it, for the first moment. [ready]: already read. */
+internal class ViewerPage(val file: File, val name: String, val small: MessagePicture? = null, val ready: Bitmap? = null) {
     val video = file.extension.lowercase() in videoForms
 }
 
@@ -77,10 +78,11 @@ private class PhotoState {
 internal fun PrivateImageViewer(file: File, title: String? = null, name: String = file.name, close: () -> Unit) =
     MediaViewer(listOf(ViewerPage(file, name)), 0, title, close = close)
 
-/** Photos and videos, one after the other. [forward] and [elsewhere] are for the page with that number. */
+/** Photos and videos, one after the other. [forward] and [elsewhere] are for the page with that number.
+ *  [place]: where a picture that is [ViewerPage.ready] grows out of. A tap lets it go back. [change] is a button for it. */
 @Composable
 internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = null, forward: ((Int) -> Unit)? = null,
-                         elsewhere: ((Int) -> Unit)? = null, close: () -> Unit) {
+                         elsewhere: ((Int) -> Unit)? = null, place: PicturePlace? = null, change: (() -> Unit)? = null, close: () -> Unit) {
     val context = LocalContext.current
     val pager = rememberPagerState(start) { pages.size }
     val photos = remember { List(pages.size) { PhotoState() } }
@@ -107,30 +109,58 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
         onDispose { if (before != null) activity.requestedOrientation = before }
     }
 
-    Dialog(onDismissRequest = { if (reading) reading = false else close() },
+    val grown = remember { Animatable(if (place == null) 1f else 0f) }
+    var leaving by remember { mutableStateOf(false) }
+    val moving by remember { derivedStateOf { place != null && (leaving || grown.value < 1f) } }
+    fun leave(then: () -> Unit = {}) {
+        if (place == null) return close()
+        if (leaving) return
+        leaving = true
+        scope.launch {
+            grown.animateTo(0f, tween(280, easing = growth))
+            // The one on the page is there again before this one goes.
+            place.away = false
+            repeat(2) { withFrameNanos { } }
+            close()
+            then()
+        }
+    }
+
+    Dialog(onDismissRequest = { if (reading) reading = false else leave() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        FullScreen(chrome || !page.video)
+        FullScreen(chrome || !page.video, still = place != null, before = remember { derivedStateOf { grown.value < .5f } }.value)
+        if (place != null) LaunchedEffect(Unit) {
+            // From here on this window shows the same picture in the same place.
+            repeat(2) { withFrameNanos { } }
+            if (leaving) return@LaunchedEffect
+            place.away = true
+            grown.animateTo(1f, tween(380, easing = growth))
+        }
         val pull = remember { Animatable(0f) }
         var height by remember { mutableIntStateOf(1) }
         val far = with(LocalDensity.current) { 110.dp.toPx() }
         val fast = with(LocalDensity.current) { 900.dp.toPx() }
         val gone = (pull.value / height).coerceIn(0f, 1f)
         Box(Modifier.fillMaxSize().onSizeChanged { height = it.height.coerceAtLeast(1) }
-            .graphicsLayer { alpha = 1f }.background(Color.Black.copy(alpha = 1f - gone))
+            .graphicsLayer { alpha = 1f }.drawBehind { drawRect(Color.Black.copy(alpha = (1f - gone) * grown.value)) }
             .draggable(rememberDraggableState { by -> scope.launch { pull.snapTo((pull.value + by).coerceAtLeast(0f)) } }, Orientation.Vertical,
-                enabled = photo.scale <= 1f && !reading, onDragStopped = { speed ->
+                enabled = photo.scale <= 1f && !reading && !moving, onDragStopped = { speed ->
                     scope.launch {
-                        if (pull.value > far || pull.value > 0f && speed > fast) {
+                        if (place != null && (pull.value > far || pull.value > 0f && speed > fast)) leave()
+                        else if (pull.value > far || pull.value > 0f && speed > fast) {
                             pull.animateTo(height.toFloat(), tween(180))
                             close()
                         } else pull.animateTo(0f)
                     }
                 })) {
-            HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { translationY = pull.value }, pageSpacing = 16.dp,
+            HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer {
+                translationY = pull.value
+                if (moving) alpha = 0f
+            }, pageSpacing = 16.dp,
                 userScrollEnabled = photo.scale <= 1f && !reading, key = { it }) { at ->
                 val shown = pages[at]
                 Box(Modifier.fillMaxSize().pointerInput(at) {
-                    detectTapGestures(onTap = { chrome = !chrome }, onDoubleTap = if (shown.video) null else ({ place ->
+                    detectTapGestures(onTap = { if (place != null) leave() else chrome = !chrome }, onDoubleTap = if (shown.video) null else ({ place ->
                         val state = photos[at]
                         if (state.scale > 1f) state.reset() else {
                             state.scale = 2.5f
@@ -142,28 +172,34 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
                     else Photo(shown, photos[at])
                 }
             }
+            if (moving) page.ready?.let { ready ->
+                val image = remember(ready) { ready.asImageBitmap() }
+                val here = LocalView.current
+                Canvas(Modifier.fillMaxSize()) { growing(image, place?.within(here), photo.scale, photo.pan + Offset(0f, pull.value), grown.value) }
+            }
+            val signs = Modifier.graphicsLayer { alpha = ((grown.value - .7f) / .3f).coerceIn(0f, 1f) }
             if (chrome && !reading && pull.value == 0f) {
                 if (player != null && !player.broken) PlayButton(player, Modifier.align(Alignment.Center))
-                Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0xCC101820))
+                Row(Modifier.align(Alignment.TopCenter).then(signs).fillMaxWidth().background(Color(0xCC101820))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                     .keepClear().padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = close, modifier = Modifier.size(48.dp).semantics { contentDescription = "Back" }) {
+                    IconButton(onClick = { leave() }, modifier = Modifier.size(48.dp).semantics { contentDescription = "Back" }) {
                         Icon(painterResource(R.drawable.msg_arrow_back), "Back", tint = Color.White)
                     }
                     Text(title ?: page.name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                    if (photo.bitmap != null) TextButton(onClick = {
+                    if (photo.bitmap != null && place == null) TextButton(onClick = {
                         photo.rotation = (photo.rotation + 90) % 360
                         photo.reset()
                     }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .semantics { contentDescription = "Rotate image" }) { Text("Rotate", color = Color.White) }
                 }
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                Column(Modifier.align(Alignment.BottomCenter).then(signs).fillMaxWidth()
                     .then(if (player == null) Modifier else Modifier.background(Color(0x99101820)))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
                     if (player != null && !player.broken) VideoBar(player)
-                    if ((page.video || photo.bitmap != null) && title == null) FlowRow(Modifier.fillMaxWidth().padding(8.dp),
+                    if ((page.video || photo.bitmap != null) && (title == null || place != null)) FlowRow(Modifier.fillMaxWidth().padding(8.dp),
                         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp)) {
                         fun hand(failure: String, done: String? = null, run: suspend () -> Unit) {
                             if (handing) return
@@ -177,12 +213,14 @@ internal fun MediaViewer(pages: List<ViewerPage>, start: Int, title: String? = n
                             }
                         }
                         ViewerButton("Save", !handing) { hand("Couldn’t save it. Try again.", "Saved to your photos") { saveFile(context, page.file, page.name) } }
-                        ViewerButton("Share", !handing) {
+                        // The picture of a person or a group is there to be looked at and saved.
+                        if (place == null) ViewerButton("Share", !handing) {
                             player?.pause()
                             hand("Couldn’t share it. Try again.") { shareFile(context, page.file, page.name) }
                         }
                         if (forward != null) ViewerButton("Forward") { forward(pager.settledPage) }
-                        if (!page.video) ViewerButton("Text & QR") { reading = true }
+                        if (change != null) ViewerButton("Change picture") { leave(change) }
+                        if (!page.video && place == null) ViewerButton("Text & QR") { reading = true }
                     }
                 }
             }
@@ -198,21 +236,24 @@ private fun ViewerButton(title: String, enabled: Boolean = true, run: () -> Unit
 
 private tailrec fun Context.activity(): Activity? = when (this) { is Activity -> this; is ContextWrapper -> baseContext.activity(); else -> null }
 
-/** The window up to the edges, without the phone's bars while [bars] is off. */
+/** The window up to the edges, without the phone's bars while [bars] is off. [still]: it comes and goes without a movement or
+ *  shadow of its own. [before]: the page behind it still shows through, so the phone's signs keep its color. */
 @Composable
-private fun FullScreen(bars: Boolean) {
+private fun FullScreen(bars: Boolean, still: Boolean = false, before: Boolean = false) {
     val view = LocalView.current
     val window = (view.parent as? DialogWindowProvider)?.window ?: return
+    if (still) remember(window) { window.setWindowAnimations(0); window.setDimAmount(0f); true }
+    val light = before && !LocalAppearance.current.dark
     LaunchedEffect(window) {
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
     }
-    LaunchedEffect(window, bars) {
+    LaunchedEffect(window, bars, light) {
         WindowCompat.getInsetsController(window, view).run {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (bars) show(WindowInsetsCompat.Type.systemBars()) else hide(WindowInsetsCompat.Type.systemBars())
         }
@@ -234,6 +275,7 @@ private fun PhotoState.inside(to: Offset, width: Int, height: Int): Offset {
 private fun Photo(page: ViewerPage, state: PhotoState) {
     val small = rememberPicture(page.small?.path.orEmpty())
     LaunchedEffect(page) {
+        if (page.ready != null) state.bitmap = page.ready
         if (state.bitmap != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) { runCatching { decodePrivateImage(page.file) } }
         state.bitmap = loaded.getOrNull()
@@ -241,7 +283,7 @@ private fun Photo(page: ViewerPage, state: PhotoState) {
     }
     // Only the photo that is seen stays in memory.
     DisposableEffect(page) { onDispose { state.bitmap = null; state.failed = false } }
-    val image = state.bitmap
+    val image = state.bitmap ?: page.ready
     Box(Modifier.fillMaxSize().pointerInput(page) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false)

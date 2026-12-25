@@ -76,6 +76,9 @@ internal class PluginStore(private val dispatch: suspend (String, JSONObject) ->
     private suspend fun request(kind: String, args: JSONObject, late: String? = null): JSONObject =
         try { dispatch(kind, args) } catch (_: TimeoutCancellationException) { throw IllegalStateException(late) }
 
+    /** The linked apps. Each has a tab. */
+    val tabs get() = apps.filter { it.linked }.map { it.id }
+
     /** Contacts that only carry an app's messages. They are no chats of their own. */
     val carrierPeers get() = carriersOf(apps, connections)
 

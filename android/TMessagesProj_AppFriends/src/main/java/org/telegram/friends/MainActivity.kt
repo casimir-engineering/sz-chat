@@ -47,6 +47,7 @@ class Messenger : Application() {
         MessageNotifications.install(this)
         PhoneAssistant.install(this)
         MuteTimes.install(this)
+        ChatOrder.install(this)
         NeedsYouNotices.install(this)
         AppLock.started()
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", listOf("*"),
@@ -320,7 +321,7 @@ private fun MessengerScreens() {
         page = when (target.name) {
             "chats", "archived", "search", "folder" -> {
                 folders.archive = target.name == "archived"
-                folders.tab = target.folder
+                folders.openFolder(target.folder, plugins.tabs)
                 folders.search = target.words?.takeIf { target.name == "search" }
                 Page.Chats
             }
@@ -661,10 +662,10 @@ internal fun HeaderFace(chat: JSONObject?) {
 
 @Composable
 fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, route: Connection? = null,
-           onTitleClick: (() -> Unit)? = null, face: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+           onTitleClick: (() -> Unit)? = null, shrinks: Boolean = false, face: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
     // Keep room for the title when several buttons share a narrow screen.
     val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 380
-    CompositionLocalProvider(LocalButtonWidth provides if (narrow) 42.dp else 48.dp) { Row(
+    CompositionLocalProvider(LocalButtonWidth provides if (shrinks && narrow) 38.dp else if (narrow) 42.dp else 48.dp) { Row(
         Modifier.fillMaxWidth().keepClear().height(headerHeight()).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (back != null) TelegramButton(R.drawable.msg_arrow_back, "Back", onClick = back)
         val click = if (onTitleClick == null) Modifier else Modifier.fillMaxHeight()
@@ -673,7 +674,9 @@ fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, rou
         face?.invoke()
         Column(Modifier.weight(1f).padding(start = if (face != null) 10.dp else if (back == null) 12.dp else 4.dp),
             verticalArrangement = Arrangement.Center) {
-            Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                // Smaller rather than cut off beside many buttons.
+                autoSize = if (shrinks) androidx.compose.foundation.text.TextAutoSize.StepBased(12.sp, 20.sp, 0.5.sp) else null)
             if (subtitle.isNotBlank() || route != null) Row(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
