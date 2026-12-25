@@ -188,6 +188,8 @@ internal fun CallList(back: () -> Unit, open: (PastCall) -> Unit) {
     val rows = FriendsHost.list.collectAsState().value?.entries("rows").orEmpty().associateBy { it.string("conversation_id") }
     val colors = MaterialTheme.colorScheme
     val calls = CallHistory.calls
+    var query by remember { mutableStateOf("") }
+    fun nameOf(past: PastCall) = rows[past.peer]?.string("title").orEmpty().ifBlank { past.name }.ifBlank { if (past.group) "Group call" else "Unknown caller" }
     // Each time one of these chats gets a new line, which may be the call that was taken on another device.
     val missed = calls.filter { it.missed && !it.group }.take(20)
     LaunchedEffect(missed.map { it.id }, missed.map { rows[it.peer]?.string("subtitle") }) { CallHistory.settle(context) }
@@ -197,9 +199,12 @@ internal fun CallList(back: () -> Unit, open: (PastCall) -> Unit) {
         }
         if (calls.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No calls yet", color = colors.onSurfaceVariant) }
         else LazyColumn(Modifier.fillMaxSize()) {
-            items(calls, key = { it.id }) { past ->
+            val shown = if (query.isBlank()) calls else calls.filter { found(query, nameOf(it)) }
+            item(key = "search") { ListSearch(query, calls.size, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), "Search calls") { query = it } }
+            if (shown.isEmpty()) item(key = "none") { NothingFound(Modifier.padding(horizontal = 16.dp)) }
+            items(shown, key = { it.id }) { past ->
                 val row = rows[past.peer]
-                val name = row?.string("title").orEmpty().ifBlank { past.name }.ifBlank { if (past.group) "Group call" else "Unknown caller" }
+                val name = nameOf(past)
                 Box {
                     Row(Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = "More", onLongClick = { held = past.id }, onClickLabel = "Open the chat") { open(past) }
                         .heightIn(min = Sizes.personRow).padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(Sizes.personTextStart - Sizes.personPicture), Alignment.CenterVertically) {

@@ -46,7 +46,13 @@ internal object PictureSearch {
     }
     const val SHOWN = 12
 
-    private fun coded(text: String) = URLEncoder.encode(text.take(200), "UTF-8")
+    private fun coded(text: String) = URLEncoder.encode(few(text), "UTF-8")
+    /** The page promises that the search engines get only a few words, whatever the person or the model wrote. */
+    private fun few(text: String): String {
+        val words = text.trim().split(Regex("\\s+")).take(8).joinToString(" ")
+        val short = words.takeCodePoints(60)
+        return if (short == words || words.startsWith("$short ")) short else short.substringBeforeLast(' ')
+    }
     private suspend fun <T> caught(act: suspend () -> T): Result<T> = try { Result.success(act()) }
         catch (stop: CancellationException) { currentCoroutineContext().ensureActive(); Result.failure(stop) }
         catch (failure: Exception) { Result.failure(failure) }

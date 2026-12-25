@@ -68,25 +68,35 @@ internal fun ChatPeek(peek: MutableState<String?>, list: JSONObject?, ready: Boo
     val before = remember(id) { arrayOfNulls<JSONObject>(1) }
     if (now != null) before[0] = now
     // Gone meanwhile, here or on another device. Or the person is somewhere else, after a tap on a notification.
-    val gone = !active || list != null && now == null
+    // Once it opens the chat, it stays until the page has come over the list.
+    var opened by remember(id) { mutableStateOf(false) }
+    val gone = !opened && (!active || list != null && now == null)
     LaunchedEffect(id, gone) { if (gone) peek.value = null }
     val row = before[0]
-    if (!gone && row != null) key(id) { PeekWindow(row, ready, account, { peek.value = null }) { peek.value = null; open(row) } }
+    if (!gone && row != null) key(id) { PeekWindow(row, ready, account, { peek.value = null }) { if (!opened) { opened = true; open(row) } } }
 }
 
 @Composable
 private fun PeekWindow(row: JSONObject, ready: Boolean, account: String, close: () -> Unit, open: () -> Unit) {
     var leaving by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf(false) }
+    var size by remember { mutableFloatStateOf(1f) }
     val shown = remember { Animatable(0f) }
-    LaunchedEffect(leaving) {
-        if (!leaving) shown.animateTo(1f, tween(OPEN_MS, easing = overshoot))
+    LaunchedEffect(leaving, opening) {
+        // Gone when the page is there, not before: the list would show between them.
+        if (opening) {
+            shown.animateTo(0f, tween(Motion.PAGE_MS * 3 / 5, Motion.PAGE_MS * 2 / 5, Motion.standard))
+            close()
+        } else if (!leaving) shown.animateTo(1f, tween(OPEN_MS, easing = overshoot))
         else {
             shown.animateTo(0f, tween(Motion.PAGE_MS, easing = Motion.standard))
             close()
         }
     }
-    val leave = { leaving = true }
-    val tapped by rememberUpdatedState(open)
+    val leave = { if (!opening) leaving = true }
+    // It may still be growing. It then fades as large as it is.
+    val enter = { if (!leaving && !opening) { size = .7f + .3f * shown.value; opening = true; open() } }
+    val tapped by rememberUpdatedState(enter)
     Dialog(leave, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         val dark = LocalAppearance.current.dark
@@ -101,22 +111,22 @@ private fun PeekWindow(row: JSONObject, ready: Boolean, account: String, close: 
         }
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.matchParentSize().drawBehind { drawRect(Color.Black, alpha = DIM * shown.value.coerceIn(0f, 1f)) }
-                .pointerInput(Unit) { detectTapGestures { leaving = true } })
+                .pointerInput(Unit) { detectTapGestures { leave() } })
             // A screen on its side has no height to give away.
             val above = if (LocalConfiguration.current.screenHeightDp < 480) 8.dp else 52.dp
             val list = rememberLazyListState()
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 8.dp, vertical = above)
                 .graphicsLayer {
                     alpha = shown.value.coerceIn(0f, 1f)
-                    scaleX = .7f + .3f * shown.value
+                    scaleX = if (opening) size else .7f + .3f * shown.value
                     scaleY = scaleX
                 }
                 .clip(RoundedCornerShape(Sizes.menuCorner)).background(MaterialTheme.colorScheme.surface).onlyTap(list) { tapped() }
                 .semantics {
                     paneTitle = row.string("title")
-                    dismiss { leaving = true; true }
+                    dismiss { leave(); true }
                 }) {
-                PeekMessages(row, ready, account, list, open)
+                PeekMessages(row, ready, account, list, enter)
             }
         }
     }

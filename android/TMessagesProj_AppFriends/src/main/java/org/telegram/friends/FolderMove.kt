@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 /**
  * Puts [folders], and [chats] selected with them, into another folder. All of them are in [from] now, or in the main
@@ -40,12 +41,19 @@ internal fun FolderMover(store: FolderStore, folders: List<ChatFolder>, chats: S
     val outermost = from?.let { state.above(it).firstOrNull() ?: it }
 
     /** Into [target], or out of all folders. A new folder is made where they are now, with [name]. */
-    suspend fun move(target: ChatFolder?, name: String? = null): Boolean {
+    suspend fun move(target: ChatFolder?, name: String? = null, picture: JSONObject? = null): Boolean {
         val before = store.state ?: return false
         tried = true
         if (name != null && !store.apply(before, listOf(folderAction("create", name = name, parent = from?.id)))) return false
+        val made = if (name == null) null else store.state?.items?.find { before.named(it.id) == null } ?: return false
+        // Before the move: with it the selection ends, and this page with that.
+        if (made != null && picture != null) try { store.setPicture(made.id, picture) } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+            // As if nothing had been done, for another try with the same name and picture.
+            store.state?.let { store.apply(it, listOf(folderAction("delete", made.id))) }
+            throw e
+        }
         val base = store.state ?: return false
-        val made = if (name == null) null else base.items.find { before.named(it.id) == null } ?: return false
         val into = made ?: target
         val siblings = before.inside(from?.id).map { it.id }
         val added = into?.let { chats - it.chats }.orEmpty()
@@ -104,5 +112,5 @@ internal fun FolderMover(store: FolderStore, folders: List<ChatFolder>, chats: S
             }
         }
     }
-    if (naming) NameFolder(store, "New folder", "", null, "Create", { naming = false }) { move(null, it) }
+    if (naming) NameFolder(store, "New folder", "", null, "Create", { naming = false }) { name, picture -> move(null, name, picture) }
 }

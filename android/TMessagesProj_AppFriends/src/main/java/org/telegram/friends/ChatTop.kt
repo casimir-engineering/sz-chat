@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import org.json.JSONObject
@@ -53,6 +54,13 @@ private fun narrow() = LocalConfiguration.current.screenWidthDp < 380
 /** On a small screen, or with large text on a phone, one button more would leave no room for the name. */
 @Composable
 private fun tight() = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 330
+
+/** With large text, a long line gets smaller before it is cut, but never smaller than it is with ordinary text. */
+@Composable
+private fun smallerIfLong(size: TextUnit): TextAutoSize? {
+    val density = LocalDensity.current
+    return if (density.fontScale > 1.05f) TextAutoSize.StepBased(with(density) { size.value.dp.toSp() }, size) else null
+}
 
 /** The round parts of [ChatHeader], beside each other. */
 @Composable
@@ -90,18 +98,16 @@ internal fun ChatHeader(title: String, subtitle: String = "", back: () -> Unit, 
             .padding(start = if (face == null) 14.dp else 2.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             face?.invoke()
             Column(Modifier.weight(1f).padding(start = if (face == null) 0.dp else Sizes.headerTextStart - Sizes.headerPicture)) {
-                // A long name gets smaller before it is cut, but never smaller than it is with ordinary text.
-                val density = LocalDensity.current
-                val least = with(density) { Texts.headerTitle.fontSize.value.dp.toSp() }
                 Text(title, color = Tones.barTitle.now, style = Texts.headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    autoSize = if (density.fontScale > 1.05f) TextAutoSize.StepBased(least, Texts.headerTitle.fontSize) else null)
+                    autoSize = smallerIfLong(Texts.headerTitle.fontSize))
                 if (subtitle.isNotBlank() || route != null) Row(
                     Modifier.offset(y = (-1).dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
                     val words = route?.label?.ifBlank { subtitle } ?: subtitle
                     if (status != null) status() else Text(words, Modifier.weight(1f, fill = false).then(
                         // The marks beside it say it too.
                         if (route?.description?.contains(words) == true) Modifier.clearAndSetSemantics {} else Modifier),
-                        color = Tones.barSubtitle.now, style = Texts.headerSubtitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        color = Tones.barSubtitle.now, style = Texts.headerSubtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        autoSize = smallerIfLong(Texts.headerSubtitle.fontSize))
                     if (route != null) RouteIndicator(route)
                 }
             }

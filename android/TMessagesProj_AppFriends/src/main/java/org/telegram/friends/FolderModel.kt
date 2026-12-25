@@ -57,6 +57,12 @@ internal data class Folders(val revision: Long, val items: List<ChatFolder>, val
     /** The folders to show among the chats: those in [folder], or the top ones of Chats, or of the tab of [app]. */
     fun shown(folder: ChatFolder?, app: String?, apps: List<String>) =
         if (folder != null) inside(folder.id) else inside(null).filter { tabOf(it, apps) == app }
+    /** The folders that a search for [query] finds, however deep they are: below [folder], in the tab of [app], or everywhere. */
+    fun matching(query: String, folder: ChatFolder?, app: String?, apps: List<String>): List<ChatFolder> {
+        if (query.isBlank()) return emptyList()
+        val below = folder?.let { within(it.id) - it.id }
+        return items.filter { found(query, it.name) && (below == null || it.id in below) && (app == null || tabOf(it, apps) == app) }
+    }
     fun path(folder: ChatFolder) = above(folder).joinToString(" › ") { it.name }
     /** This folder and all that are in it. Every folder is listed before what it holds. */
     fun within(id: String): Set<String> = items.fold(setOf(id)) { found, item -> if (item.parent in found) found + item.id else found }

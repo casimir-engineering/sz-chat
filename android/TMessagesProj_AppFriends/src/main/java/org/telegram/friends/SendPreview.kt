@@ -144,12 +144,15 @@ internal fun SendPreview(draftState: MutableState<Draft>, first: File?, edits: E
                     if (tooLong) Text("Message is too long.", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Color(0xFFFF8A80))
                     if (shown.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(6.dp)) {
                         shown.forEachIndexed { index, file ->
-                            val small = rememberStill(file, 160, edits.still(file))
-                            Box(Modifier.size(50.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2D31))
-                                .border(2.dp, if (file == now) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
-                                .clickable(onClickLabel = "Show") { scope.launch { pager.animateScrollToPage(index) } }
-                                .semantics { contentDescription = "${index + 1} of ${shown.size}" }) {
-                                if (small != null) Image(small, null, Modifier.fillMaxSize(), ContentScale.Crop)
+                            // Those that stay keep their picture when one goes.
+                            key(file) {
+                                val small = rememberStill(file, 160, edits.still(file))
+                                Box(Modifier.size(50.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2D31))
+                                    .border(2.dp, if (file == now) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp))
+                                    .clickable(onClickLabel = "Show") { scope.launch { pager.animateScrollToPage(index) } }
+                                    .semantics { contentDescription = "${index + 1} of ${shown.size}" }) {
+                                    if (small != null) Image(small, null, Modifier.fillMaxSize(), ContentScale.Crop)
+                                }
                             }
                         }
                     }

@@ -243,24 +243,23 @@ private fun GenerateStep(place: PictureUse, maker: Maker, finder: Finder, saving
             if (maker.busy) Text("This can take a minute or two.", small, color = colors.onSurfaceVariant, fontSize = 14.sp)
             else if (finder.busy) Text("Looking for a picture that fits…", small, color = colors.onSurfaceVariant, fontSize = 14.sp)
             else if (made != null && made.cost.isNotEmpty()) Text("This picture cost ${made.cost}.", small, color = colors.onSurfaceVariant, fontSize = 14.sp)
-            else if (found != null) {
-                Text("From ${found.site}", small, color = colors.onSurfaceVariant, fontSize = 13.sp, textAlign = TextAlign.Center)
-                if (found.cost.isNotEmpty()) Text("This search cost ${found.cost}.", small, color = colors.onSurfaceVariant, fontSize = 13.sp)
-            }
+            else if (found != null) Text("From ${found.site}", small, color = colors.onSurfaceVariant, fontSize = 13.sp, textAlign = TextAlign.Center)
             for (problem in listOfNotNull(finder.problem.takeIf { !working }, maker.problem.takeIf { !working })) {
                 Text(problem.reason, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error)
                 if (problem.code == 401) TextButton({ asking = if (problem == finder.problem) ::find else ::make }) { Text("Enter another key") }
             }
+            if (!working && finder.cost.isNotEmpty() && (found != null || finder.problem != null))
+                Text("This search cost ${finder.cost}.", small, color = colors.onSurfaceVariant, fontSize = 13.sp)
             if ((maker.stopped || finder.stopped) && !working) Text("Stopped. OpenRouter may still charge for it.", Modifier.padding(top = 4.dp), color = colors.onSurfaceVariant)
             OutlinedTextField(maker.words, { maker.words = it.takeCodePoints(400) }, Modifier.fillMaxWidth().padding(top = 8.dp),
                 enabled = enabled, label = { Text("Describe the picture") }, maxLines = 4)
             val eyes = Models.looking()
-            val price = Models.lookPrice(eyes)?.let { if (it.startsWith("less")) ", for $it each time" else ", for about $it each time" }.orEmpty()
+            val price = Models.lookPrice(eyes)?.let { if (it.startsWith("less")) ", usually for $it each time" else ", usually for about $it each time" }.orEmpty()
             val name = Models.list?.firstOrNull { it.id == eyes }?.name ?: eyes.substringAfter('/')
             Text(buildString {
                 append("“Find” has $name choose a picture from the internet$price. OpenRouter and the company behind $name get your description")
                 append(if (place.name.isEmpty()) ". " else " and the name of the ${place.what}. ")
-                append("Bing and Openverse get only a few search words.\n\n“Generate” makes a new picture. OpenRouter and the company behind the model below get your description.\n\n")
+                append("Bing and Openverse get only a few search words. The pictures are loaded from the websites they are on.\n\n“Generate” makes a new picture. OpenRouter and the company behind the model below get your description.\n\n")
                 append("We ask OpenRouter and these companies not to keep any of it.")
             }, Modifier.padding(top = 6.dp), fontSize = 13.sp, lineHeight = 17.sp, color = colors.onSurfaceVariant)
             PictureModelRow(option, model, enabled) { picking = true }

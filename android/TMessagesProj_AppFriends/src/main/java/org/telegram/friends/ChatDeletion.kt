@@ -109,6 +109,8 @@ internal fun deletionNotes(rows: List<JSONObject>): List<String> {
             friends.isNotEmpty() -> "The messages are deleted on your devices. The others keep their copies. " +
                 "Anything still waiting to go to a friend won’t be sent."
             chats.all { it.string("kind") == "you" } -> "The messages are deleted on your devices."
+            one && groups.isEmpty() && chats[0].string("kind") != "group" ->
+                "The messages are deleted on your devices. ${rows[0].string("title")} keeps their copy."
             else -> "The messages are deleted on your devices. The others keep their copies."
         })
         val stays = when {

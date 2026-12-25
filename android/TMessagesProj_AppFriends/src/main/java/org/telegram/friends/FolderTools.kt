@@ -2,10 +2,12 @@ package org.telegram.friends
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -59,7 +61,7 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
             }
         }
     }
-    renaming?.let { folder -> NameFolder(store, "Rename folder", folder.name, folder, "Rename", { renaming = null }) { name ->
+    renaming?.let { folder -> NameFolder(store, "Rename folder", folder.name, folder, "Rename", { renaming = null }) { name, _ ->
         val base = store.state
         (name == folder.name || base != null && store.apply(base, listOf(folderAction("rename", folder.id, name = name)))).also { if (it) done() }
     } }
@@ -73,32 +75,62 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
     if (deleting.isNotEmpty()) DeleteFolders(store, library, deleting, { deleting = emptyList() }, done)
 }
 
-/** Asks for a name that no other folder has than [own]. [save] says whether it worked. */
+/** Asks for a name that no other folder has than [own], and for a picture. [save] says whether it worked, and throws if the picture didn't. */
 @Composable
-internal fun NameFolder(store: FolderStore, title: String, before: String, own: ChatFolder?, button: String, close: () -> Unit, save: suspend (String) -> Boolean) {
+internal fun NameFolder(store: FolderStore, title: String, before: String, own: ChatFolder?, button: String, close: () -> Unit, save: suspend (String, JSONObject?) -> Boolean) {
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
     var name by remember { mutableStateOf(before) }
     var tried by remember { mutableStateOf(false) }
+    var picture by remember { mutableStateOf<JSONObject?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var pictureFailed by remember { mutableStateOf(false) }
+    // What has begun is not left halfway.
+    val leave = { if (!saving) close() }
+    val pictures = FriendsHost.list.collectAsState().value?.opt("folders_revision") != null
     val valid = validGroupTitle(name)
-    val taken = store.state?.items.orEmpty().any { it.id != own?.id && it.name.equals(name.trim(), ignoreCase = true) }
+    // While it is being saved, the new folder is there already, with this very name.
+    val taken = !saving && store.state?.items.orEmpty().any { it.id != own?.id && it.name.equals(name.trim(), ignoreCase = true) }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
+    AlertDialog(onDismissRequest = leave, title = { Text(title) }, text = {
         Column {
-            OutlinedTextField(name, { name = it.take(160) }, Modifier.fillMaxWidth().focusRequester(focus),
-                label = { Text("Folder name") }, singleLine = true, enabled = !store.busy, isError = taken || name.isNotEmpty() && !valid)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (pictures) Box(Modifier.padding(end = 12.dp)) {
+                    val now = own?.picture.orEmpty()
+                    val removed = picture?.string("kind") == "none"
+                    PictureChoice(PictureUse.folder(name.trim()), picture, if (picture == null) now.isNotBlank() else !removed, !saving && !store.busy, {
+                        picture = it ?: JSONObject().put("kind", "none").takeIf { now.isNotBlank() }
+                        pictureFailed = false
+                    }) { FolderPicture(if (removed) "" else now, it) }
+                }
+                OutlinedTextField(name, { name = it.take(160) }, Modifier.weight(1f).focusRequester(focus),
+                    label = { Text("Folder name") }, singleLine = true, enabled = !saving && !store.busy, isError = taken || name.isNotEmpty() && !valid)
+            }
             val problem = when {
                 taken -> "You already have a folder with this name."
                 name.isNotEmpty() && !valid -> "Use 1–80 letters or symbols."
+                pictureFailed -> "Couldn’t save the picture. Try again."
                 tried -> store.failure
                 else -> null
             }
             problem?.let { Text(it, Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.error) }
         }
-    }, dismissButton = { TextButton(close) { Text("Cancel") } }, confirmButton = {
-        TextButton(enabled = valid && !taken && !store.busy, onClick = {
+    }, dismissButton = { TextButton(leave, enabled = !saving) { Text("Cancel") } }, confirmButton = {
+        TextButton(enabled = valid && !taken && !saving && !store.busy, onClick = {
             tried = true
-            scope.launch { if (save(name.trim())) close() }
+            saving = true
+            pictureFailed = false
+            scope.launch {
+                try {
+                    // The page can be gone once the name is saved, so a folder that is there gets its picture first.
+                    val chosen = picture
+                    if (own != null && chosen != null) store.setPicture(own.id, chosen)
+                    if (save(name.trim(), chosen)) close()
+                } catch (_: kotlinx.coroutines.TimeoutCancellationException) { pictureFailed = true }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { pictureFailed = true }
+                finally { saving = false }
+            }
         }) { Text(button) }
     })
 }

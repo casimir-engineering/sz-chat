@@ -270,8 +270,13 @@ internal fun KeyDialog(busy: Boolean, close: () -> Unit,
 @Composable
 internal fun Languages(title: String, known: List<String>, before: Set<String>, many: Boolean, close: () -> Unit, save: (Set<String>) -> Unit) {
     var chosen by remember { mutableStateOf(before) }
+    var query by remember { mutableStateOf("") }
+    val shown = known.filter { found(query, languageName(it), java.util.Locale.forLanguageTag(it).getDisplayLanguage(java.util.Locale.ENGLISH)) }
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
-        LazyColumn { items(known, key = { it }) { code ->
+        val list = androidx.compose.foundation.lazy.rememberLazyListState()
+        Column { ListSearch(query, known.size, Modifier.padding(bottom = 8.dp), "Search languages") { query = it; list.requestScrollToItem(0) }
+        if (shown.isEmpty()) NothingFound()
+        LazyColumn(state = list) { items(shown, key = { it }) { code ->
             val picked = code in chosen
             Row(Modifier.fillMaxWidth().then(if (many) Modifier.toggleable(picked, role = Role.Checkbox) { chosen = if (it) chosen + code else chosen - code }
                 else Modifier.selectable(picked, role = Role.RadioButton) { save(setOf(code)) }).heightIn(min = 48.dp),
@@ -279,7 +284,7 @@ internal fun Languages(title: String, known: List<String>, before: Set<String>, 
                 if (many) Checkbox(picked, onCheckedChange = null) else RadioButton(picked, onClick = null)
                 Text(languageName(code), fontSize = 16.sp)
             }
-        } }
+        } } }
     }, dismissButton = { if (many) TextButton(close) { Text("Cancel") } },
         confirmButton = { if (many) TextButton({ save(chosen) }) { Text("Save") } else TextButton(close) { Text("Cancel") } })
 }

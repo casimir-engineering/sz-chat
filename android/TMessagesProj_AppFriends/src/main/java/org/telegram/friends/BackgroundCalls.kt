@@ -367,6 +367,8 @@ internal object BackgroundCalls {
                 }
             } finally {
                 tasks--
+                // It may have found that no push gets through any more.
+                ConnectionCheck.update(app, checks)
                 if (lock.isHeld) lock.release()
             }
         }

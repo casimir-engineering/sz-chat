@@ -165,7 +165,10 @@ internal fun SheetAction(icon: Int, label: String, enabled: Boolean, action: () 
 internal fun RowScope.FolderLine(folder: ChatFolder, detail: String) {
     FolderPicture(folder.picture, 42.dp)
     Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-        Text(folder.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FolderSign(16.sp)
+            Text(folder.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (detail.isNotEmpty()) Text(detail, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

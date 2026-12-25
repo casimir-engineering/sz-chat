@@ -85,6 +85,9 @@ internal object Quiet {
             .let { if (lost(context)) minOf(it, 30 * MINUTE) else it }
     }
 
+    /** Only the looks bring messages here: no push arrives, and the person didn't choose to stay connected. */
+    fun silent(context: Context) = rests(context) && unreached(context)
+
     /** No push arrives here: messages wait for the next look, and a call doesn't ring. */
     private fun unreached(context: Context): Boolean {
         if (lost(context) || !PushWake.supported(context)) return true

@@ -133,9 +133,17 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val linked = remember(combined, base) {
         combined?.entries("rows").orEmpty().any { isAppRef(it.string("conversation_id")) } || base?.items.orEmpty().any { it.all.any(::isAppRef) }
     }
-    val waiting = search == null && !archive && over == null &&
+    // Not for long: better a chat that moves once than a list that stays empty.
+    var late by remember(store.account) { mutableStateOf(false) }
+    val waiting = !late && search == null && !archive && over == null &&
         (base == null && store.failure == null && store.account.isNotBlank() && "chat.folders" in FriendsHost.helperCapabilities() ||
             linked && !plugins.loaded && "chat.plugins" in FriendsHost.helperCapabilities())
+    LaunchedEffect(store.account, waiting, combined != null) {
+        if (waiting && combined != null) {
+            kotlinx.coroutines.delay(1500)
+            late = true
+        }
+    }
     val lists = remember(combined, search, index, archive, folder, base, waiting, first, appIds) { HashMap<String?, List<JSONObject>>() }
     /** The chats of Chats, or of a linked app: while one tab follows the other, both are on screen. */
     fun rowsOf(app: PluginApp?) = lists.getOrPut(app?.id) {
@@ -417,10 +425,11 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                     val app = tabs.getOrNull(place)
                     val rows = rowsOf(app)
                     val folderRows = remember(base, combined, index, app?.id, folder, search, archive, waiting, appIds) {
-                        if (base == null || combined == null || waiting || search != null || archive) emptyList()
-                        else index.rows(combined, null, false).let { chats -> base.shown(folder, app?.id, appIds).map { folderRow(it, chats, index, it.id in partly) } }
+                        if (base == null || combined == null || waiting || archive) emptyList()
+                        else index.rows(combined, null, false).let { chats -> (if (search != null) base.matching(search, folder, app?.id, appIds) else base.shown(folder, app?.id, appIds)).map { folderRow(it, chats, index, it.id in partly) } }
                     }
-                    val listed = remember(rows, folderRows, first) { if (folderRows.isEmpty()) rows else if (folder != null) sorted(folderRows) + rows else sorted(rows + folderRows) }
+                    // A search shows the folders above the chats, in the person's own order.
+                    val listed = remember(rows, folderRows, first, search != null) { if (folderRows.isEmpty()) rows else if (search != null) folderRows + rows else if (folder != null) sorted(folderRows) + rows else sorted(rows + folderRows) }
                     // Older chats of the apps, which the library has not listed yet.
                     val older = data?.optBoolean("more_linked") == true && !archive && (app != null || search != null || folder?.id in partly)
                     if (search == null && !archive && folder == null) needs.forEach { item ->
@@ -455,7 +464,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                     } else places.SaveableStateProvider(app?.let { appTab(it.id) } ?: folder?.id ?: "chats") {
                         val keys = remember(listed) { listed.map(::listKey) }
                         // A new list for each order: it stands at its top at once, and no row slides over another.
-                        val list = key(ChatOrder.unreadFirst) { rememberChatList(keys, first) }
+                        val list = key(ChatOrder.unreadFirst) { rememberChatList(keys, first, search) }
                         val drag = remember(list) { PinDrag(list) }
                         val pinned = remember(listed, index.pins) { index.pins.filter(keys.toSet()::contains) }
                         fun Modifier.moves(id: String) = pinMoves(id, if (first == null && search == null) pinned else emptyList()) { from, to -> library.update(library.state.movePin(from, to)) }
@@ -467,8 +476,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 val key = listKey(row)
                                 DialogRow(row, (if (drag.key == key) Modifier.held(drag) else Modifier.animateItem()).moves(key), pinned = key in index.pins, checked = key in localIds,
                                     face = if (localIds.isEmpty()) ({ info("folder:" + row.string("folder_id")) }) else null,
-                                    options = { picked = localIds.toggleChat(key) }) {
-                                    if (localIds.isEmpty()) store.tab = row.string("folder_id") else picked = localIds.toggleChat(key)
+                                    // What can be done with a folder depends on the one it is in. A search shows them from anywhere.
+                                    options = if (search != null) null else ({ picked = localIds.toggleChat(key) })) {
+                                    if (localIds.isEmpty()) store.tab = row.string("folder_id") else if (search == null) picked = localIds.toggleChat(key)
                                 }
                                 return@items
                             }
@@ -591,14 +601,14 @@ internal fun tabPages(tab: Int, tabs: List<String?>, swiped: (Int) -> Unit): Pag
 /** A list of chats, which move up as messages come. At its top it stays there and shows them. Further down the person
  *  keeps their place, also when they come back from a chat. */
 @Composable
-private fun rememberChatList(keys: List<String>, unread: Set<String>?): LazyListState {
+private fun rememberChatList(keys: List<String>, unread: Set<String>?, search: String?): LazyListState {
     val list = rememberLazyListState()
     val place = rememberSaveable(saver = listSaver(
         save = { place: ListPlace -> place.seen().flatMap { listOf(it.key, it.index, it.offset) } },
         restore = { saved -> ListPlace(list, saved.chunked(3) { Seen(it[0] as String, it[1] as Int, it[2] as Int) }) },
     )) { ListPlace(list, emptyList()) }
     // Before the new rows are laid out, so that no other position shows in between.
-    SideEffect { place.follow(keys, unread) }
+    SideEffect { place.follow(keys, unread, search) }
     return list
 }
 
@@ -607,14 +617,24 @@ private data class Seen(val key: String, val index: Int, val offset: Int)
 private class ListPlace(private val list: LazyListState, private var before: List<Seen>) {
     private var keys: List<String>? = null
     private var unread: Set<String>? = null
+    private var search: String? = null
 
     /** The chats on screen, or those that were when the list was last shown. */
     fun seen() = list.layoutInfo.visibleItemsInfo
         .mapNotNull { item -> (item.key as? String)?.let { Seen(it, item.index, item.offset) } }.ifEmpty { before }
 
-    fun follow(next: List<String>, first: Set<String>?) {
+    fun follow(next: List<String>, first: Set<String>?, words: String?) {
+        val typed = words != search && !words.isNullOrBlank()
+        search = words
         val read = if (first == null) emptySet() else unread.orEmpty() - first
         unread = first
+        // What a search finds begins at its top, also when only the messages below are others.
+        if (typed) {
+            before = seen()
+            keys = next.ifEmpty { null }
+            list.requestScrollToItem(0)
+            return
+        }
         if (next == keys) return
         val back = keys == null
         val seen = seen()

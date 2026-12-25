@@ -26,8 +26,11 @@ private fun FolderRow(icon: Int, label: String, detail: String = "", enabled: Bo
         .heightIn(min = 50.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (picture.isNotBlank()) FolderPicture(picture, 24.dp)
         else Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-        Text(label, Modifier.weight(1f).padding(horizontal = 12.dp), fontSize = 16.sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
+        Row(Modifier.weight(1f).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Without a picture of its own, the sign is there already.
+            if (picture.isNotBlank()) FolderSign(16.sp)
+            Text(label, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (detail.isNotEmpty()) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
     }
 }

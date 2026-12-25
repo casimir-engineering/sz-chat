@@ -29,7 +29,7 @@ internal class PictureUse(val what: String, val name: String, val sizes: String)
 }
 
 /** One picture, finished. [site]: whose website it is from. */
-internal class PickedPicture(val image: Bitmap, val site: String, /** What this search cost so far. */ val cost: String) {
+internal class PickedPicture(val image: Bitmap, val site: String) {
     val at = SystemClock.elapsedRealtime()
 }
 
@@ -43,6 +43,9 @@ internal class Finder(private val context: Context, private val use: PictureUse,
     var problem by mutableStateOf<ModelFailure?>(null)
         private set
     var stopped by mutableStateOf(false)
+        private set
+    /** What the last search cost, also one that found nothing. */
+    var cost by mutableStateOf("")
         private set
     private var job by mutableStateOf<Job?>(null)
     val busy get() = job != null
@@ -75,6 +78,7 @@ internal class Finder(private val context: Context, private val use: PictureUse,
         if (busy) return
         problem = null
         stopped = false
+        cost = ""
         val text = words.trim()
         if ("sk-or-v1-" in text || key in text) { problem = ModelFailure("Take your key out of the description."); return }
         val another = same(text)
@@ -92,14 +96,14 @@ internal class Finder(private val context: Context, private val use: PictureUse,
                 if (ready == null && !another) { look(text, key, dark); ready = finish() }
                 if (job !== own) return@launch
                 if (ready == null) problem = ModelFailure((if (another) "No other picture fits." else "No picture found that fits.") + " Change the description or generate one.")
-                else { shown = PickedPicture(ready.first, ready.second, if (spent.signum() > 0) PictureModels.cost(spent) else ""); asked = text }
+                else { shown = PickedPicture(ready.first, ready.second); asked = text }
             } catch (stop: CancellationException) { throw stop }
             catch (failure: ModelFailure) { if (job === own) problem = failure }
             catch (failure: WebFailure) { if (job === own) problem = ModelFailure(failure.message.orEmpty()) }
             catch (_: java.net.SocketTimeoutException) { if (job === own) problem = ModelFailure("The search took too long. Try again.") }
             catch (_: java.io.IOException) { if (job === own) problem = ModelFailure("Couldn’t reach OpenRouter. Check your internet connection.") }
             catch (_: Exception) { if (job === own) problem = ModelFailure("The search didn’t work. Try again.") }
-            finally { if (job === own) job = null }
+            finally { if (job === own) { cost = if (spent.signum() > 0) PictureModels.cost(spent) else ""; job = null } }
         }
         job = own
         own.start()
@@ -112,7 +116,7 @@ internal class Finder(private val context: Context, private val use: PictureUse,
     }
 
     /** The other way is tried now. */
-    fun quiet() { problem = null; stopped = false }
+    fun quiet() { problem = null; stopped = false; if (shown == null) cost = "" }
 
     /** The best one left, finished. Null when none is left. */
     private suspend fun finish(): Pair<Bitmap, String>? {
@@ -199,7 +203,7 @@ internal class Finder(private val context: Context, private val use: PictureUse,
             "Leave the list empty if none fits. " +
             "left, top, right, bottom: the box around the subject, without captions and anything else, from 0 to 1000 of the picture's width and height. " +
             "symbol: true for a plain drawing in one colour that may be redrawn in white like the app's own; false for logos, photos, drawings in several colours, and whenever the person asked for its colour. " +
-            "background: the colour to put behind it if its own background is plain or missing. Suit the subject and what the person says, and keep it easy to see. Keep: its own background belongs to it.",
+            "background: the colour to put behind it if its own background is plain or missing. Suit the subject and what the person says, and make it stand out from the page as well: no White on a light page and no Dark on a dark one, except for a logo that needs it. Keep: its own background belongs to it.",
             content, form(mapOf("fitting" to type("array").put("items", row))))
         return answer.entries("fitting").mapNotNull { one ->
             val of = all.getOrNull(one.optInt("number") - 1) ?: return@mapNotNull null
