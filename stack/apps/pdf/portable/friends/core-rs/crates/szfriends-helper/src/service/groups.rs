@@ -438,14 +438,14 @@ impl State {
 
     /// Muted on one of the person's devices, on all of them: told like a friend's chat ([`linked::MUTE`]).
     pub(super) fn mute_group(&mut self, gid: &str, req: &Value) -> Answer {
-        let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
+        let (muted, until) = super::plugins::chats::mute_wish(req)?;
         let c = self.store.connection();
         let here = "SELECT EXISTS(SELECT 1 FROM group_threads WHERE gid=?1)";
         // No table: nobody made a group yet.
         if !c.query_row(here, [gid], |r| r.get(0)).unwrap_or(false) {
             return Err(IntentError::new("not_found"));
         }
-        linked::set_switch(c, &mute_name(gid), muted).map_err(error)?;
+        linked::mute(c, &mute_name(gid), muted, until).map_err(error)?;
         self.changed();
         #[cfg(feature = "online")]
         self.mutes_changed();
@@ -455,11 +455,24 @@ impl State {
         linked::is_muted(self.store.connection(), &mute_name(gid))
     }
     pub(super) fn describe_mute(&self, group: &mut Value) {
-        let muted = group["group_id"].as_str().is_some_and(|gid| self.group_muted(gid));
-        group["muted"] = json!(muted);
+        let gid = group["group_id"].as_str().unwrap_or("").to_owned();
+        group["muted"] = json!(self.group_muted(&gid));
+        group["muted_until_ms"] = json!(self.group_muted_until(&gid));
+    }
+    pub(super) fn group_muted_until(&self, gid: &str) -> Option<i64> {
+        linked::muted_until(self.store.connection(), &mute_name(gid))
+    }
+    /// A chat muted until now is heard again.
+    pub(super) fn end_mutes(&mut self) {
+        if linked::end_mutes(self.store.connection()).unwrap_or(false) {
+            self.schedule_sync_capture();
+            self.changed();
+            #[cfg(feature = "online")]
+            self.mutes_changed();
+        }
     }
     /// The muted groups with everybody whose device may bring their messages here, as `mailbox/quiet.rs` names them.
-    pub(super) fn muted_groups(&self) -> Vec<(String, String)> {
+    pub(super) fn muted_groups(&self) -> Vec<(String, String, i64)> {
         let c = self.store.connection();
         let all = "SELECT gid,conv FROM group_members WHERE conv IS NOT NULL";
         let rows = c.prepare(all).and_then(|mut q| {
@@ -469,7 +482,7 @@ impl State {
         let mut out = vec![];
         for (gid, conversation) in rows.unwrap_or_default() {
             if *muted.entry(gid.clone()).or_insert_with(|| self.group_muted(&gid)) {
-                out.push((conversation, format!("group\0{gid}")));
+                out.push((conversation, format!("group\0{gid}"), self.group_muted_until(&gid).unwrap_or(0)));
             }
         }
         out

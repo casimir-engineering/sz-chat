@@ -325,7 +325,7 @@ pub(super) fn take(c: &Connection, seq: i64, peer: &str, outgoing: bool, v: &Val
             c.execute(
                 "INSERT INTO szp_media(app,media,part,state,reply,transfer,ts) VALUES(?1,?2,?3,'',?4,?5,?6)
                 ON CONFLICT DO UPDATE SET reply=excluded.reply,transfer=excluded.transfer,ts=excluded.ts
-                WHERE state<>'done'",
+                WHERE state<>'done' AND (state<>'wanted' OR reply=excluded.reply)",
                 params![app, id, part, reply, transfer, ts.unwrap_or_else(now)],
             )
             .map_err(internal)?;

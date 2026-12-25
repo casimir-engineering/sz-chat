@@ -168,11 +168,18 @@ struct Transfer {
     /// away stays open with none, as the receiver may hold parts of it (§ 3 counts it).
     open: BTreeMap<u32, Vec<Placement>>,
     open_bytes: u64,
+    /// Until a HAVE: the lane its leaves went on ([`Scheduler::first_on`]).
+    first_on: Option<LaneId>,
 }
 
 impl Transfer {
     fn bytes(&self, block: u32) -> u64 {
         self.geometry.span(block).1 as u64
+    }
+
+    /// The lane its first block goes on, while no lane holds any.
+    fn waits_for_first(&self) -> Option<LaneId> {
+        self.first_on.filter(|_| self.open.values().all(Vec::is_empty))
     }
 
     /// The unassigned blocks' bytes without visiting each: every block but the last is whole.
@@ -421,7 +428,16 @@ impl Scheduler {
             unassigned: BTreeSet::new(),
             open: BTreeMap::new(),
             open_bytes: 0,
+            first_on: None,
         });
+    }
+
+    /// The leaves of `key` went on `lane`, and until a HAVE its blocks may be sent on no other: one of them goes there,
+    /// or a file of a single block given to another lane would wait until that one counts as silent.
+    pub fn first_on(&mut self, key: TransferKey, lane: LaneId) {
+        if let Some(transfer) = self.transfers.iter_mut().find(|t| t.key == key) {
+            transfer.first_on = Some(lane);
+        }
     }
 
     /// The transfer ended (done, cancelled, failed): its blocks are dropped from every lane.
@@ -482,6 +498,7 @@ impl Scheduler {
         if ranges.iter().any(|&(first, count)| u64::from(first) + u64::from(count) > u64::from(blocks)) {
             return Err(SchedulerError::OutOfRange);
         }
+        self.transfers[at].first_on = None;
         let mut acked: Vec<(LaneId, u64)> = Vec::new();
         for &(first, count) in ranges {
             for block in first..first + count {

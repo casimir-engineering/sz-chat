@@ -11,7 +11,7 @@ use szfriends_core::store::TransferState;
 /// Pictures and previews asked for at a time.
 const AT_ONCE: i64 = 12;
 /// New photos up to this size come by themselves. A voice message is only got when a person asks for it.
-const BY_ITSELF: u64 = 10_000_000;
+pub(in crate::service) const BY_ITSELF: u64 = 10_000_000;
 /// Stickers up to this size also from before the app was linked.
 const STICKER: u64 = 2_000_000;
 /// A preview is small: nobody asked for a larger file.
@@ -19,6 +19,12 @@ const PREVIEW: u64 = 256 * 1024;
 /// An answer that did not come in this long is asked for again when wanted.
 const PATIENCE: i64 = 24 * 3600 * 1000;
 const ASKED: i64 = 120_000;
+/// The device that has a file may be out of reach this long before the source is asked for it.
+const APART: i64 = 10_000;
+
+/// The files that are copied from another of the person's devices, by transfer: what a tap asked for (else it comes
+/// ahead), and when a device that has it was last connected.
+pub(super) type Copying = std::collections::BTreeMap<String, (Option<Want>, i64)>;
 
 /// The state of one the person deleted here to make room: it comes back when they ask for it, not by being seen.
 pub(super) const CLEARED: &str = "cleared";
@@ -33,10 +39,11 @@ pub(in crate::service) struct Want {
     pub event: String,
 }
 
+#[derive(Clone)]
 pub(super) struct Held {
     pub(super) state: String,
     path: String,
-    transfer: String,
+    pub(super) transfer: String,
     ts: i64,
 }
 pub(super) fn held(c: &Connection, app: &str, media: &str, part: &str) -> Option<Held> {
@@ -233,7 +240,11 @@ pub(super) fn show(state: &State, app: &super::chats::App, thread: &str, event: 
         }
     }
     let small = !on_tap && media["kind"] == "photo" && facts.file_size <= BY_ITSELF;
-    if !reply && (sticker || small && look == Look::New && !cleared) && facts.transfer_state == Some(Shown::WaitingForYou) {
+    let photo = small && look == Look::New && !cleared;
+    if !reply
+        && facts.transfer_state == Some(Shown::WaitingForYou)
+        && (sticker || photo && state.linked_photo_fits(facts.file_size))
+    {
         want(state, &app.facts.id, id, "original", thread, event, &found);
     }
 }
@@ -311,7 +322,7 @@ pub(super) fn pass(state: &mut State) {
             open += 1;
         }
     }
-    if state.connects.media_seen == Some(state.store.version()) {
+    if state.connects.media_seen == Some((state.store.version(), state.photo_network())) && !super::ahead::due(state) && !due(state) {
         return;
     }
     let coming: Vec<(String, String, String, String)> = state
@@ -320,11 +331,17 @@ pub(super) fn pass(state: &mut State) {
         .prepare("SELECT app,media,part,transfer FROM szp_media WHERE state='wanted' AND transfer<>''")
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())
         .unwrap_or_default();
+    state.connects.copying.retain(|id, _| coming.iter().any(|(_, _, _, transfer)| transfer == id));
     for (app, media, part, transfer) in coming {
         take(state, &app, &media, &part, &transfer);
     }
+    // Looked at again after a while, not at every step.
+    for (_, since) in state.connects.copying.values_mut().filter(|(_, since)| now() >= since + APART) {
+        *since = now();
+    }
     take_answers(state);
-    state.connects.media_seen = Some(state.store.version());
+    super::ahead::pass(state);
+    state.connects.media_seen = Some((state.store.version(), state.photo_network()));
 }
 
 /// One wanted file: accepted when offered, noted once it is here.
@@ -347,7 +364,9 @@ fn take(state: &mut State, app: &str, media: &str, part: &str, transfer: &str) {
         _ => {
             // Offered to this device, to another one of the person's, or not yet anywhere.
             state.store.set_publish_folder(transfer, folder(state, part, media));
-            if !state.accept_offer(transfer, true) && row.is_none() {
+            if let Some(connected) = elsewhere(state, transfer) {
+                copy(state, transfer, connected, |state| set(state, "", ""));
+            } else if !state.accept_offer(transfer, true) && row.is_none() {
                 let _ = state.fetch_from_device(transfer);
             }
         }
@@ -408,9 +427,18 @@ pub(super) fn get(state: &mut State, want: &Want) -> Result<()> {
     if known.as_ref().is_some_and(|h| h.state == "wanted" && h.transfer.is_empty() && now() - h.ts < ASKED) {
         return Ok(());
     }
+    // It is being copied from another device already: from now on for this tap.
+    if let Some(held) = known.as_ref().filter(|h| h.state == "wanted" && elsewhere(state, &h.transfer).is_some()) {
+        state.connects.copying.entry(held.transfer.clone()).or_insert((None, now())).0 = Some(want.clone());
+        return Ok(());
+    }
     let transfer = known.as_ref().filter(|h| h.state.is_empty()).map(|h| h.transfer.clone()).unwrap_or_default();
     let still = !transfer.is_empty()
         && match state.store.transfer(&transfer).ok().flatten() {
+            _ if elsewhere(state, &transfer).is_some() => {
+                state.connects.copying.insert(transfer.clone(), (Some(want.clone()), now()));
+                state.fetch_from_device(&transfer).is_ok()
+            }
             Some(t) => matches!(t.state, TransferState::WaitingForYou | TransferState::Receiving),
             None => state.fetch_from_device(&transfer).is_ok() || state.store.adopt_synced_offer(&transfer).is_ok(),
         };
@@ -423,6 +451,12 @@ pub(super) fn get(state: &mut State, want: &Want) -> Result<()> {
         .map_err(internal)?;
         return Ok(());
     }
+    ask(state, want)
+}
+
+/// Asks the source for one, whatever was sent of it before.
+pub(super) fn ask(state: &mut State, want: &Want) -> Result<()> {
+    let c = state.store.connection();
     let reply = new_id();
     c.execute(
         "INSERT INTO szp_media(app,media,part,state,reply,transfer,ts) VALUES(?1,?2,?3,'wanted',?4,'',?5)
@@ -432,6 +466,55 @@ pub(super) fn get(state: &mut State, want: &Want) -> Result<()> {
     .map_err(internal)?;
     let more = json!({"media_id":want.media,"part":want.part});
     super::chats::act(state, &want.app, &want.thread, &want.event, "fetch", more, &reply)
+}
+
+/// Whether another of the person's devices has the whole file of `transfer`, and if so, whether one is connected.
+pub(super) fn elsewhere(state: &State, transfer: &str) -> Option<bool> {
+    let file = szfriends_core::store::sync_files::sync_file(state.store.connection(), transfer).ok().flatten()?;
+    let mut holders = file.holders.iter().filter(|holder| state.is_own_device(holder)).peekable();
+    holders.peek()?;
+    Some(holders.any(|holder| state.own_device_live_link(holder).is_some()))
+}
+
+/// Goes on with a copy from another device. When that is out of reach for too long, a tap asks the source, and what
+/// came ahead is given `back`: `ahead` decides anew.
+fn copy(state: &mut State, transfer: &str, connected: bool, back: impl Fn(&State)) {
+    if let Some((want, since)) = state.connects.copying.get_mut(transfer) {
+        if connected {
+            *since = now();
+        } else if now() >= *since + APART {
+            let want = want.take();
+            state.connects.copying.remove(transfer);
+            state.cancel_fetch_from_device(transfer);
+            match want {
+                Some(want) => drop(ask(state, &want)),
+                None => back(state),
+            }
+            return;
+        }
+    }
+    if !connected {
+        // Begun before the app was started anew.
+        state.connects.copying.entry(transfer.to_owned()).or_insert((None, now()));
+    }
+    if !state.devices.engine.is_file_requested(&state.store, transfer) {
+        let _ = state.fetch_from_device(transfer);
+    }
+}
+
+/// One that another of the person's devices asked for and has now is copied from there (`take`). A friend's offer goes
+/// to one device: with two that take it, the second would never get the end of it.
+pub(super) fn copies(state: &mut State, want: &Want, transfer: &str) {
+    let sql = "UPDATE szp_media SET state='wanted',ts=?4 WHERE app=?1 AND media=?2 AND part=?3 AND state=''";
+    let c = state.store.connection();
+    if c.execute(sql, params![want.app, want.media, want.part, now()]).is_ok_and(|rows| rows > 0) {
+        state.connects.copying.insert(transfer.to_owned(), (None, now()));
+    }
+}
+
+/// Whether a copy may have lost the device it comes from (`copy`).
+pub(super) fn due(state: &State) -> bool {
+    state.connects.copying.values().any(|(_, since)| now() >= since + APART)
 }
 
 pub(super) fn new_id() -> String {
@@ -455,6 +538,15 @@ pub(super) fn stop(state: &mut State, app: &str, media: &str) -> Result<()> {
     Ok(())
 }
 
+/// The transfer that answers `reply`, when two devices asked for the same file and its row has the other one's ID.
+fn asked_twice(c: &Connection, peer: &str, reply: &str) -> Option<String> {
+    let sql = "SELECT x.app,x.data FROM szp_actions x JOIN szp_apps a ON a.app=x.app
+        WHERE a.peer=?1 AND x.reply=?2 AND x.outgoing=0 AND x.action='fetch' AND x.result='sent'";
+    let (app, data): (String, String) = c.query_row(sql, [peer, reply], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    let data: Value = serde_json::from_str(&data).ok()?;
+    held(c, &app, data["media_id"].as_str()?, data["part"].as_str()?).map(|held| held.transfer).filter(|t| !t.is_empty())
+}
+
 /// The source's own calls about files.
 pub(super) fn source_call(state: &mut State, kind: &str, req: &Value) -> Answer {
     let peer = field(req, "peer_id", 256)?.to_owned();
@@ -470,7 +562,10 @@ pub(super) fn source_call(state: &mut State, kind: &str, req: &Value) -> Answer 
         .map_err(internal)?;
     match kind {
         "plugin_media_state" => {
-            let transfer = sent.ok_or_else(|| IntentError::new("not_found"))?;
+            let transfer = match sent {
+                Some(transfer) => transfer,
+                None => asked_twice(c, &peer, &reply).ok_or_else(|| IntentError::new("not_found"))?,
+            };
             let state = match state.store.transfer(&transfer).ok().flatten().map(|t| t.state) {
                 Some(TransferState::Delivered) => "done",
                 Some(TransferState::Failed | TransferState::Declined | TransferState::Cancelled) | None => "failed",

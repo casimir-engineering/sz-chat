@@ -171,7 +171,7 @@ void ChatWindow::State::showTalk() {
 	const auto box = new QVBoxLayout(card);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
-	box->addWidget(label(tr("Tell me what to do in SZ Chat: sort chats into folders, find a chat or a message, write to somebody, look something up on the web. "
+	box->addWidget(label(tr("Tell me what to do in SZ Chat: sort chats into folders, find a chat or a message, write to somebody, look something up on the web, give a folder a picture. "
 		"You see here what I did. I ask you before I send a message, unless you allowed it for good, and always before I delete a chat or a message. You can undo most other things."), {}, true));
 	if (!QSettings().value(u"assistant/toldAll"_q).toBool()) {
 		box->addWidget(label(tr("What you write here goes to OpenRouter and the company that runs the model, together with this conversation, "

@@ -12,6 +12,12 @@ class QStackedWidget;
 
 namespace ChatUi {
 
+// The app’s own pictures, by their English names, and one of them on a color of kPictureColors.
+[[nodiscard]] QStringList pictureIcons();
+[[nodiscard]] QImage iconPicture(int icon, int color);
+// As the library takes it: square, small and with nothing in it but the picture.
+[[nodiscard]] QJsonObject pictureField(const QImage &picture);
+
 // Where a folder or a group gets another picture.
 struct PictureChange {
 	QString name;

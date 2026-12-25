@@ -61,8 +61,16 @@ QImage middle(const QImage &picture, int side) {
 		.scaled(side, side, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
+}
+
+QStringList ChatUi::pictureIcons() {
+	auto result = QStringList();
+	for (const auto name : kIcons) result.append(QString::fromLatin1(name));
+	return result;
+}
+
 // An icon becomes an ordinary picture, so that every device can show it.
-QImage iconPicture(int icon, int color) {
+QImage ChatUi::iconPicture(int icon, int color) {
 	auto result = QImage(kSide, kSide, QImage::Format_RGB32);
 	result.fill(QColor::fromRgb(kPictureColors[color].color));
 	auto p = QPainter(&result);
@@ -71,8 +79,7 @@ QImage iconPicture(int icon, int color) {
 	return result;
 }
 
-// Square, small and with nothing in it but the picture.
-QJsonObject pictureField(const QImage &picture) {
+QJsonObject ChatUi::pictureField(const QImage &picture) {
 	auto flat = QImage(kSide, kSide, QImage::Format_RGB32);
 	flat.fill(Qt::white);
 	QPainter(&flat).drawImage(0, 0, middle(picture, kSide));
@@ -86,6 +93,8 @@ QJsonObject pictureField(const QImage &picture) {
 	}
 	return { { u"kind"_q, u"image"_q }, { u"data_base64"_q, QString::fromLatin1(bytes.toBase64()) } };
 }
+
+namespace {
 
 // One color, or one icon on the chosen color.
 class Option final : public QRadioButton {

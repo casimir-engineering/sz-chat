@@ -48,6 +48,8 @@ pub struct Sessions {
     pub groups: super::lanes::Groups,
     /// A friend's offers, by transfer id: the identity of their device that sent each (ADR 0016), this run only.
     pub offer_devices: HashMap<String, [u8; 32]>,
+    /// Files a device asked for in vain, and when its session was closed for it (`blocks.rs`, `asked_in_vain`).
+    pub(super) in_vain: HashMap<([u8; 32], String), Instant>,
     next: u64,
 }
 

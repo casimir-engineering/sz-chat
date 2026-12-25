@@ -2,7 +2,7 @@
 include(FetchContent)
 
 # Windows has a number of its own: it isn't released with every version for the Mac.
-set(SZCHAT_BUILD 63)
+set(SZCHAT_BUILD 64)
 
 # Used only to try out an update with a key and a server of one's own: never in a release.
 set(SZCHAT_TEST_BUILD "" CACHE STRING "Build number of a trial build")

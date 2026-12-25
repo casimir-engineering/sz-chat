@@ -11,6 +11,7 @@ namespace {
 
 constexpr auto kTallest = 320;
 constexpr auto kDeepest = 6;
+constexpr auto kFace = 96;
 
 // Beside the bubbles, as wide as it needs but no wider than a dialog.
 QWidget *besideBubbles(QWidget *view, int most) {
@@ -90,6 +91,13 @@ void ChatWindow::State::Agent::showPause() {
 	const auto title = ChatHide::personal(label(question->title, asking ? QString() : u"name"_q, true));
 	title->setObjectName(u"assistantQuestion"_q);
 	box->addWidget(title);
+	if (!question->picture.isNull()) {
+		const auto face = new Avatar({}, {}, kFace);
+		face->setObjectName(u"assistantPicture"_q);
+		face->setAccessibleName(tr("The new picture"));
+		face->setPicture(question->picture);
+		box->addWidget(face, 0, Qt::AlignLeft);
+	}
 	if (!question->detail.isEmpty()) {
 		const auto quiet = question->kind != Pause::Kind::Card;
 		const auto detail = ChatHide::personal(label(question->detail, quiet ? u"meta"_q : QString(), true));
@@ -203,6 +211,12 @@ void ChatWindow::State::Agent::showLine(const std::shared_ptr<Line> &line) {
 	const auto across = new QHBoxLayout(card);
 	across->setContentsMargins(st::inset, st::gap, st::gap, st::gap);
 	across->setSpacing(st::gap);
+	if (!line->picture.isNull() && line->state != Line::State::Undone) {
+		const auto face = new Avatar({}, {}, st::avatar);
+		face->setAccessibleName(tr("The new picture"));
+		face->setPicture(line->picture);
+		across->addWidget(face, 0, Qt::AlignVCenter);
+	}
 	const auto words = new QVBoxLayout();
 	words->setSpacing(st::line * 2);
 	const auto text = ChatHide::personal(label(line->text, {}, true));

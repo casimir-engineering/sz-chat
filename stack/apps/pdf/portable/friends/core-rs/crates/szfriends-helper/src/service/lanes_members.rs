@@ -49,6 +49,8 @@ impl State {
         if let Some(schedule) = self.sessions.groups.schedules.remove(&id) {
             self.sessions.groups.schedules.insert(head, schedule);
         }
+        // Before its blocks go back, so that a first one goes where the leaves went.
+        self.leaves_again(head, id);
         // The dead session's blocks go back to the others now, not at the next pass.
         let now = szfriends_core::session::monotonic_now();
         let events = self.sessions.groups.by_head.get_mut(&head).map(|g| g.lanes.take_events()).unwrap_or_default();
@@ -63,7 +65,6 @@ impl State {
             }
         }
         self.pulls.head_moved(id, head);
-        self.leaves_again(head, id);
         self.boost_group_moved(id, head);
         self.sessions.groups.late_answered.retain(|(lane, _, _)| *lane != id);
         if own {

@@ -652,6 +652,10 @@ impl HostClient {
                     self.verifies(&json!({"host_sig":message.get("wake_alert_sig")}), &["wake_alert".into(),"1".into()]),
                     "wake_channel": message["wake_channel"] == 1 &&
                     self.verifies(&json!({"host_sig":message.get("wake_channel_sig")}), &["wake_channel".into(),"1".into()]),
+                    "wake_mail": message["wake_mail"] == 1 &&
+                    self.verifies(&json!({"host_sig":message.get("wake_mail_sig")}), &["wake_mail".into(),"1".into()]),
+                    "mail_url": self.connected_entry().and_then(|e| e.urls.first())
+                        .and_then(|url| url.strip_prefix("ws")).map(|rest| format!("http{rest}")),
                     "rest": rests, "wake_key":wake_key,
                     "host":self.connected_entry().map(|e| &e.id), "generation":self.generation}),
             )));

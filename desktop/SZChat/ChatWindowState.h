@@ -643,6 +643,11 @@ private:
 	QJsonObject meshOptions;
 	bool relayPausedForCall = false;
 	QPushButton *meshButton = nullptr;
+	bool storage = false; // Whether the library knows what each chat takes.
+	QJsonObject autoFiles;
+	QPushButton *filesButton = nullptr;
+	void applyFiles(const QJsonObject &settings);
+	void filesPage();
 	ChatUi::Colors palette;
 	ChatCallEngine *engine = nullptr;
 	ChatCallPanel *call = nullptr;

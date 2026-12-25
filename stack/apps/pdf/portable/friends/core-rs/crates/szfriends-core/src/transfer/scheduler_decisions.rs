@@ -205,7 +205,11 @@ impl Scheduler {
             };
             let (bytes, block_bytes) = (self.transfers[at].bytes(block), self.transfers[at].geometry.block_bytes());
             let grouped = if grouping { self.grouped_lanes_for(at, block, &eligible) } else { None };
-            let Some(lane) = self.pick(grouped.as_deref().unwrap_or(&eligible), bytes, block_bytes, unassigned) else {
+            let first = self.transfers[at].waits_for_first().filter(|lane| eligible.contains(lane));
+            let lane = first
+                .and_then(|lane| self.pick(&[lane], bytes, block_bytes, unassigned))
+                .or_else(|| self.pick(grouped.as_deref().unwrap_or(&eligible), bytes, block_bytes, unassigned));
+            let Some(lane) = lane else {
                 if grouped.is_some_and(|g| g.len() < eligible.len()) {
                     skipped.insert((at, block));
                     continue;

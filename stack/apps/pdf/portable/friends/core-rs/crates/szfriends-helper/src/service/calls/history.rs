@@ -25,6 +25,7 @@ pub(super) struct Running {
 impl State {
     /// After every command, frame and pass, since a call may be declined within a moment: notes one that began, was answered or is over.
     pub(in crate::service) fn call_history(&mut self) {
+        self.call_settled();
         let now = if let Some(d) = self.calls.dial.as_ref() {
             Some((d.id(), d.conversation().to_owned(), true, false, false, d.rang()))
         } else {
@@ -79,6 +80,20 @@ impl State {
         if active && running.talking.is_none() {
             running.talking = Some(Instant::now());
         }
+    }
+
+    /// Another of the person's devices declined the call that rings here: its line came. It stops here too, without
+    /// waiting for the caller, whose app may not tell the others.
+    fn call_settled(&mut self) {
+        let rings = |c: &&Call| c.phase == Phase::Incoming && c.guest.is_none();
+        let Some(call) = self.calls.current.as_ref().filter(rings) else { return };
+        let (id, link) = (call.id, call.link);
+        let Some(declined) = self.store.declined_elsewhere(&call.conversation, &hex(&id)) else { return };
+        self.calls.elsewhere = Some((id, if declined { "declined_elsewhere" } else { "answered_elsewhere" }));
+        // The caller may ring again on another connection.
+        self.calls.declined = Some((id, Instant::now(), false));
+        self.decline_on(link, id, false);
+        self.calls.current = None;
     }
 
     /// The person ends or declines it here.

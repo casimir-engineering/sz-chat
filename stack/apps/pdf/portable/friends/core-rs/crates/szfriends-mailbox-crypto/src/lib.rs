@@ -56,14 +56,20 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn keypair(identity: &Identity) -> (Private, Public) {
+/// What opens the items sealed for this device, and nothing else: it cannot sign, seal in this person's name or give the
+/// identity back. For a process beside the app that must not have the identity ([`open_first`]).
+pub fn reading_key(identity: &Identity) -> Zeroizing<[u8; 32]> {
     // Use the complete canonical SZFI-v1 secret (including the Ed25519 seed), never public material or the
     // X25519 scalar alone. This keeps the mailbox key stable across restarts without a second key store.
     let mut seed = Zeroizing::new([0u8; 32]);
     hkdf::Hkdf::<Sha256>::new(None, &identity.secret_item())
         .expand(b"SZFriends mailbox X-Wing v1", seed.as_mut())
         .expect("one HKDF block");
-    Hybrid::derive_keypair(seed.as_ref())
+    seed
+}
+
+fn keypair(identity: &Identity) -> (Private, Public) {
+    Hybrid::derive_keypair(reading_key(identity).as_ref())
 }
 
 /// Stable public certificate. Distribute this byte string alongside the device's existing Friends identity.
@@ -196,6 +202,81 @@ pub fn seal_reader(
     Ok(())
 }
 
+/// An item's checked header: what every record is sealed with.
+struct Opened {
+    len: u64,
+    digest: [u8; 32],
+    cipher: ChaCha20Poly1305,
+}
+
+impl Opened {
+    fn read(
+        key: &Private,
+        device: &[u8; 32],
+        sender_device: &[u8; 32],
+        recipient: &[u8; 32],
+        id: &[u8; 32],
+        reader: &mut impl Read,
+    ) -> Result<Self, Error> {
+        let mut prefix = [0; PREFIX_LEN];
+        reader.read_exact(&mut prefix)?;
+        if !prefix.starts_with(ENVELOPE) {
+            return Err(Error::Invalid);
+        }
+        let len = u64::from_be_bytes(prefix[6..14].try_into().expect("8 bytes"));
+        let count = usize::from(prefix[14]);
+        sealed_len(count, len)?;
+        let mut header = context(sender_device, recipient, id, &prefix);
+        let offset = header.len();
+        header.resize(offset + count * SLOT_LEN, 0);
+        reader.read_exact(&mut header[offset..])?;
+        let mut sig = [0; SIGNATURE];
+        reader.read_exact(&mut sig)?;
+        if !verify(&sig, &header, MAILBOX_HEADER_DOMAIN, sender_device) {
+            return Err(Error::Invalid);
+        }
+
+        let mut seen = HashSet::new();
+        let mut mine = None;
+        for slot in header[offset..].chunks_exact(SLOT_LEN) {
+            if !seen.insert(&slot[..32]) {
+                return Err(Error::Invalid);
+            }
+            if slot[..32] == *device {
+                mine = Some(&slot[32..]);
+            }
+        }
+        let (enc, wrap) = mine.ok_or(Error::Invalid)?.split_at(1120);
+        let enc = Enc::from_bytes(enc).map_err(|_| Error::Invalid)?;
+        let aad = [&header[..offset], device].concat();
+        let content_key = Zeroizing::new(
+            hpke::single_shot_open::<Wrap, HkdfSha256, Hybrid>(&OpModeR::Base, key, &enc, WRAP_INFO, wrap, &aad)
+                .map_err(|_| Error::Invalid)?,
+        );
+        let cipher = ChaCha20Poly1305::new_from_slice(&content_key).map_err(|_| Error::Invalid)?;
+        Ok(Self { len, digest: Sha256::digest(&header).into(), cipher })
+    }
+
+    /// The next record's content, in `buf`.
+    fn record(
+        &self,
+        sender_device: &[u8; 32],
+        nonce: &Nonce,
+        n: usize,
+        reader: &mut impl Read,
+        buf: &mut Zeroizing<Vec<u8>>,
+    ) -> Result<(), Error> {
+        let mut sig = [0; SIGNATURE];
+        buf.resize(n + TAG, 0);
+        reader.read_exact(buf)?;
+        reader.read_exact(&mut sig)?;
+        if !verify(&sig, &record_digest(&self.digest, nonce, buf), MAILBOX_RECORD_DOMAIN, sender_device) {
+            return Err(Error::Invalid);
+        }
+        self.cipher.decrypt_in_place(nonce, &self.digest, &mut **buf).map_err(|_| Error::Invalid)
+    }
+}
+
 /// Verify the complete item. Write into a private temporary file and publish it only after success, durable
 /// storage and replay checks. A failed read may already have written a verified prefix to the writer.
 pub fn open_reader(
@@ -206,65 +287,34 @@ pub fn open_reader(
     mut reader: impl Read,
     mut writer: impl Write,
 ) -> Result<(), Error> {
-    let mut prefix = [0; PREFIX_LEN];
-    reader.read_exact(&mut prefix)?;
-    if !prefix.starts_with(ENVELOPE) {
-        return Err(Error::Invalid);
-    }
-    let len = u64::from_be_bytes(prefix[6..14].try_into().expect("8 bytes"));
-    let count = usize::from(prefix[14]);
-    sealed_len(count, len)?;
-    let mut header = context(sender_device, recipient, id, &prefix);
-    let offset = header.len();
-    header.resize(offset + count * SLOT_LEN, 0);
-    reader.read_exact(&mut header[offset..])?;
-    let mut sig = [0; SIGNATURE];
-    reader.read_exact(&mut sig)?;
-    if !verify(&sig, &header, MAILBOX_HEADER_DOMAIN, sender_device) {
-        return Err(Error::Invalid);
-    }
-
-    let device = receiver.public_key();
-    let mut seen = HashSet::new();
-    let mut mine = None;
-    for slot in header[offset..].chunks_exact(SLOT_LEN) {
-        if !seen.insert(&slot[..32]) {
-            return Err(Error::Invalid);
-        }
-        if slot[..32] == device {
-            mine = Some(&slot[32..]);
-        }
-    }
-    let (enc, wrap) = mine.ok_or(Error::Invalid)?.split_at(1120);
-    let enc = Enc::from_bytes(enc).map_err(|_| Error::Invalid)?;
-    let aad = [&header[..offset], &device].concat();
-    let content_key = Zeroizing::new(
-        hpke::single_shot_open::<Wrap, HkdfSha256, Hybrid>(
-            &OpModeR::Base,
-            &keypair(receiver).0,
-            &enc,
-            WRAP_INFO,
-            wrap,
-            &aad,
-        )
-        .map_err(|_| Error::Invalid)?,
-    );
-    let cipher = ChaCha20Poly1305::new_from_slice(&content_key).map_err(|_| Error::Invalid)?;
-    let digest = Sha256::digest(&header);
+    let key = keypair(receiver).0;
+    let item = Opened::read(&key, &receiver.public_key(), sender_device, recipient, id, &mut reader)?;
     let mut buf = Zeroizing::new(Vec::with_capacity(CHUNK as usize + TAG));
-    for (nonce, n) in records(len) {
-        buf.resize(n + TAG, 0);
-        reader.read_exact(&mut buf)?;
-        reader.read_exact(&mut sig)?;
-        if !verify(&sig, &record_digest(&digest, &nonce, &buf), MAILBOX_RECORD_DOMAIN, sender_device) {
-            return Err(Error::Invalid);
-        }
-        cipher.decrypt_in_place(&nonce, &digest, &mut *buf).map_err(|_| Error::Invalid)?;
+    for (nonce, n) in records(item.len) {
+        item.record(sender_device, &nonce, n, &mut reader, &mut buf)?;
         writer.write_all(&buf)?;
     }
     require_end(reader)?;
     writer.flush()?;
     Ok(())
+}
+
+/// The first 64 KiB of an item's content, from its header and first record: `start` may end anywhere after them. `key` is
+/// the [`reading_key`] of `device`. It says nothing about the rest of the item, so nothing is acknowledged or kept for it.
+pub fn open_first(
+    key: &[u8; 32],
+    device: &[u8; 32],
+    sender_device: &[u8; 32],
+    recipient: &[u8; 32],
+    id: &[u8; 32],
+    mut start: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let key = Hybrid::derive_keypair(key).0;
+    let item = Opened::read(&key, device, sender_device, recipient, id, &mut start)?;
+    let mut buf = Zeroizing::new(vec![]);
+    let (nonce, n) = records(item.len).next().ok_or(Error::Invalid)?;
+    item.record(sender_device, &nonce, n, &mut start, &mut buf)?;
+    Ok(buf)
 }
 
 /// Convenience API for a small item in memory. Use [`seal_reader`] for files.

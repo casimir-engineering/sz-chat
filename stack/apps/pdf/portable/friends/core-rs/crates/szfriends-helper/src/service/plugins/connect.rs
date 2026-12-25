@@ -67,7 +67,10 @@ pub(crate) struct Connects {
     pub(super) wants: std::cell::RefCell<std::collections::BTreeSet<super::media::Want>>,
     /// App, chat and message whose text is only begun, on screen now.
     pub(super) rests: std::cell::RefCell<std::collections::BTreeSet<(String, String, String)>>,
-    pub(super) media_seen: Option<u64>,
+    /// Files that come from another of the person's devices (`media.rs`).
+    pub(super) copying: super::media::Copying,
+    pub(super) media_seen: Option<(u64, Option<crate::service::auto_files::Network>)>,
+    pub(super) left: super::ahead::Left,
     /// Deletions of another device whose chat was not here, and the newest message they were looked for in.
     pub(super) deleted: Option<(Vec<(String, i64)>, i64)>,
     /// The message that the one being sent answers.

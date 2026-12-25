@@ -157,6 +157,16 @@ impl Store {
         )
     }
 
+    /// The line another of the person's devices wrote about a call that rang there too: whether it was declined there,
+    /// or answered and is over.
+    pub fn declined_elsewhere(&self, conversation_id: &str, call: &str) -> Option<bool> {
+        let sql = "SELECT event_args FROM messages WHERE conversation_id=?1 AND item_id=?2 AND event_kind=?3";
+        let arguments: String =
+            self.conn.query_row(sql, params![conversation_id, call, EVENT], |r| r.get(0)).optional().ok()??;
+        let arguments: BTreeMap<String, String> = serde_json::from_str(&arguments).ok()?;
+        arguments.get("state").map(|state| state == "declined")
+    }
+
     /// The words for a missed call nothing has told the person of: whether it was a video call.
     pub fn unheard_call(&self, conversation_id: &str, item: &str) -> Option<bool> {
         let sql = "SELECT event_args FROM messages WHERE conversation_id=?1 AND item_id=?2 AND event_kind=?3";

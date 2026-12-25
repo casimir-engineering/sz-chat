@@ -102,7 +102,14 @@ void ChatWindow::State::showProfile() {
 	languagesButton->hide();
 	links->addWidget(languagesButton);
 	info->addLayout(links);
-	info->addWidget(presence.button, 0, Qt::AlignHCenter);
+	const auto more = new QHBoxLayout();
+	more->addStretch();
+	filesButton = control(u"filesSettings"_q, tr("Photos and files"), [this] { filesPage(); });
+	filesButton->hide();
+	more->addWidget(filesButton);
+	more->addWidget(presence.button);
+	more->addStretch();
+	info->addLayout(more);
 #ifdef Q_OS_WIN
 	const auto start = settingCheck(info, u"startWithWindows"_q, tr("Open SZ Chat when I sign in to Windows"), WinApp::startsAtSignIn());
 	connect(start, &QCheckBox::clicked, this, [](bool on) { WinApp::setStartsAtSignIn(on); });

@@ -99,17 +99,21 @@ impl State {
             _ => None,
         });
         let at = at.max().unwrap_or(0);
-        let mut keys: Vec<String> = Vec::new();
-        for (conversation, chat) in crate::service::plugins::chats::muted_chats(self) {
+        let mut quiet: Vec<(String, i64)> = Vec::new();
+        for (conversation, chat, until) in crate::service::plugins::chats::muted_chats(self) {
             let person = self.store.person_with_conversation(&conversation).ok().flatten();
             if let Some(secret) = person.and_then(|p| p.presence_secret) {
-                keys.push(chat_key(&secret, &me, &chat));
+                quiet.push((chat_key(&secret, &me, &chat), until));
             }
         }
-        keys.sort();
-        keys.dedup();
-        keys.truncate(MAX);
-        Some(json!({"type":"mailbox_wake_quiet","at":at,"keys":keys}))
+        // One key twice: the longer mute, and 0 is for good.
+        quiet.sort_by_key(|(key, until)| (key.clone(), std::cmp::Reverse(if *until == 0 { i64::MAX } else { *until })));
+        quiet.dedup_by(|a, b| a.0 == b.0);
+        quiet.truncate(MAX);
+        let (keys, ends): (Vec<_>, Vec<_>) = quiet.into_iter().unzip();
+        // `ends`: until when each is muted, or 0. The host wakes the phones again by itself then; an older one passes
+        // over it. Always there: a list without it is an older device's, and the host keeps the ends it knew.
+        Some(json!({"type":"mailbox_wake_quiet","at":at,"keys":keys,"ends":ends}))
     }
 }
 

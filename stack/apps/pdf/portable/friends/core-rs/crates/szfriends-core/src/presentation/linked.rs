@@ -42,6 +42,8 @@ pub struct LinkedChat {
     pub member_count: Option<i64>,
     pub unread: i64,
     pub muted: bool,
+    /// Until when, in milliseconds, if that ends by itself.
+    pub muted_until: Option<i64>,
     pub mentioned: bool,
     /// The emoji one may react with, or "any"; null: the usual ones.
     pub reaction_choices: Value,
@@ -400,6 +402,7 @@ impl SnapshotBuilder {
             "group": chat.group,
             "can_send": chat.can_send,
             "muted": chat.muted,
+            "muted_until_ms": chat.muted_until,
             "mentioned": chat.mentioned,
         });
         // As in the list for people.
@@ -486,6 +489,7 @@ impl SnapshotBuilder {
         data["group"] = json!(chat.group);
         data["member_count"] = json!(chat.member_count);
         data["muted"] = json!(chat.muted);
+        data["muted_until_ms"] = json!(chat.muted_until);
         data["features"] = json!(chat.features);
         if !chat.reaction_choices.is_null() {
             data["reaction_choices"] = chat.reaction_choices.clone();

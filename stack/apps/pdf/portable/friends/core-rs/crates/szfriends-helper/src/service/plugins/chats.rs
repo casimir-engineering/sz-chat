@@ -134,6 +134,7 @@ impl<'c> Reader<'c> {
             member_count: extra["member_count"].as_i64(),
             unread: count(&mut self.threads.unread)?.unwrap_or(0),
             muted: is_muted(state, app, thread),
+            muted_until: muted_until(state, app, thread),
             reaction_choices: if has("react") { extra["reaction_choices"].clone() } else { Value::Null },
             loads: has("load"),
             writes: notes::who_writes(state, id, thread),
@@ -800,9 +801,27 @@ fn tell_read(state: &mut State, id: &str, thread: &str) -> Result<()> {
 pub(super) fn mark(state: &State, app: &App, thread: &str) -> Option<String> {
     Some(format!("{}{}", linked::READ, shared_name(state, app, thread)?))
 }
-fn is_muted(state: &State, app: &App, thread: &str) -> bool {
-    let name = shared_name(state, app, thread).map(|name| format!("{}{name}", linked::MUTE));
-    name.is_some_and(|name| linked::is_muted(state.store.connection(), &name))
+pub(super) fn is_muted(state: &State, app: &App, thread: &str) -> bool {
+    mute_name(state, app, thread).is_some_and(|name| linked::is_muted(state.store.connection(), &name))
+}
+fn muted_until(state: &State, app: &App, thread: &str) -> Option<i64> {
+    linked::muted_until(state.store.connection(), &mute_name(state, app, thread)?)
+}
+fn mute_name(state: &State, app: &App, thread: &str) -> Option<String> {
+    Some(format!("{}{}", linked::MUTE, shared_name(state, app, thread)?))
+}
+/// What `set_muted` asks for: `until_ms` with a mute that ends by itself.
+pub(in crate::service) fn mute_wish(req: &Value) -> std::result::Result<(bool, Option<i64>), IntentError> {
+    let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
+    let until = match &req["until_ms"] {
+        Value::Null => None,
+        until => {
+            let now = (szfriends_core::store::unix_now() * 1000.0) as i64;
+            let until = until.as_i64().filter(|until| (now..1 << 53).contains(until));
+            Some(until.ok_or_else(|| IntentError::field("invalid_field", "until_ms"))?)
+        }
+    };
+    Ok((muted, until))
 }
 /// A conversation's name between the person's own devices, which only they can make.
 fn shared_name(state: &State, app: &App, thread: &str) -> Option<String> {
@@ -1174,9 +1193,9 @@ fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
             state.notify_read(id);
         }
         "set_muted" => {
-            let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
+            let (muted, until) = mute_wish(req)?;
             let name = person_name(&person).ok_or_else(unavailable)?;
-            linked::set_switch(c, &name, muted).map_err(internal)?;
+            linked::mute(c, &name, muted, until).map_err(internal)?;
             #[cfg(feature = "online")]
             state.mutes_changed();
         }
@@ -1252,6 +1271,10 @@ fn person_name(person: &szfriends_core::store::Person) -> Option<String> {
 /// Whether the person wants no notifications from this friend, on any of their devices.
 pub(in crate::service) fn person_muted(state: &State, person: &szfriends_core::store::Person) -> bool {
     person_name(person).is_some_and(|name| linked::is_muted(state.store.connection(), &name))
+}
+
+pub(in crate::service) fn person_muted_until(state: &State, person: &szfriends_core::store::Person) -> Option<i64> {
+    linked::muted_until(state.store.connection(), &person_name(person)?)
 }
 
 fn on_item(state: &mut State, kind: &str, app: &App, thread: &str, row: &Row, item: &str) -> Answer {
@@ -1399,10 +1422,9 @@ fn on_chat(state: &mut State, client: u64, kind: &str, id: &str, req: &Value) ->
             Ok(json!({}))
         }
         "set_muted" => {
-            let muted = req["muted"].as_bool().ok_or_else(|| IntentError::field("invalid_field", "muted"))?;
-            let name = shared_name(state, &app, &thread).ok_or_else(unknown)?;
-            let c = state.store.connection();
-            linked::set_switch(c, &format!("{}{name}", linked::MUTE), muted).map_err(internal)?;
+            let (muted, until) = mute_wish(req)?;
+            let name = mute_name(state, &app, &thread).ok_or_else(unknown)?;
+            linked::mute(state.store.connection(), &name, muted, until).map_err(internal)?;
             state.changed();
             #[cfg(feature = "online")]
             state.mutes_changed();
@@ -1930,16 +1952,18 @@ pub(in crate::service) fn answer(state: &mut State, id: &str, text: &str) -> Ans
 }
 
 /// The muted chats: with friends (the conversation, nothing), groups (whoever passes on their messages, the group) and in
-/// linked apps (its sender's conversation, the app's and the chat's own name).
-pub(in crate::service) fn muted_chats(state: &State) -> Vec<(String, String)> {
+/// linked apps (its sender's conversation, the app's and the chat's own name). With each until when, or 0 for good.
+pub(in crate::service) fn muted_chats(state: &State) -> Vec<(String, String, i64)> {
     let c = state.store.connection();
     let marks = szfriends_core::store::sync_log::states_with_prefix(c, linked::MUTE).unwrap_or_default();
     if !marks.iter().any(|(name, _)| linked::is_muted(c, name)) {
         return vec![];
     }
     let people = state.store.people_by_latest_interaction().unwrap_or_default();
-    let mut muted: Vec<_> =
-        people.iter().filter(|p| person_muted(state, p)).map(|p| (p.conversation_id.clone(), String::new())).collect();
+    let people = people.iter().filter(|p| person_muted(state, p));
+    let mut muted: Vec<_> = people
+        .map(|p| (p.conversation_id.clone(), String::new(), person_muted_until(state, p).unwrap_or(0)))
+        .collect();
     muted.extend(state.muted_groups());
     for app in linked_apps(state, None).unwrap_or_default() {
         let threads: Vec<String> = c
@@ -1947,7 +1971,10 @@ pub(in crate::service) fn muted_chats(state: &State) -> Vec<(String, String)> {
             .and_then(|mut q| q.query_map([&app.facts.id], |r| r.get(0))?.collect())
             .unwrap_or_default();
         let quiet = threads.into_iter().filter(|thread| is_muted(state, &app, thread));
-        muted.extend(quiet.map(|thread| (app.peer.clone(), format!("{}\0{thread}", app.facts.source))));
+        muted.extend(quiet.map(|thread| {
+            let until = muted_until(state, &app, &thread).unwrap_or(0);
+            (app.peer.clone(), format!("{}\0{thread}", app.facts.source), until)
+        }));
     }
     muted
 }

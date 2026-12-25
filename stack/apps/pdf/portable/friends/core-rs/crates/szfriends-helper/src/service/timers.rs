@@ -140,6 +140,7 @@ impl State {
         }
         self.serving_tick();
         self.join_tick(unix_now());
+        self.end_mutes();
         self.sync_tick(unix_now());
         let online = self.gates.reach_online.due(self.idle_inputs(), REACH_ONLINE_AGAIN, now);
         if online {

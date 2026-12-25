@@ -5,6 +5,7 @@
 #include "ChatPreview.h"
 #include "TelegramUi.h"
 
+#include <QtCore/QDir>
 #include <QtCore/QJsonArray>
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
@@ -1010,8 +1011,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		for (const auto value : offers) {
 			const auto offer = value.toObject();
 			const auto command = str(offer, "action");
-			if (command != u"recall_message" && command != u"edit_message") continue;
-			menu->addAction(command == u"edit_message" ? QObject::tr("Edit") : QObject::tr("Delete for everyone…"), card,
+			const auto declines = placed && command == u"decline_offer";
+			if (command != u"recall_message" && command != u"edit_message" && !declines) continue;
+			menu->addAction(declines ? str(offer, "label") : command == u"edit_message" ? QObject::tr("Edit") : QObject::tr("Delete for everyone…"), card,
 				[=] { action(command, offer); })->setObjectName(command + u"Action"_q);
 		}
 		if (options.remove) add(QObject::tr("Delete…"), u"delete_item"_q);
@@ -1027,8 +1029,8 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	// The sign says it. Only what one can’t see from it stays in words: why not, and when.
 	auto meta = sign == u"sent" || sign == u"read" || (sign == u"waiting" && state != u"queued" && str(item, "kind") != u"transfer") ? QString() : status;
 	if (placed || ((image || voice) && !path.isEmpty() && !mine)) meta.clear();
-	// Where earlier versions put files. That isn’t the Downloads folder a person knows.
-	if (!mine && path.contains(u"/SZChat/Friends/Downloads/"_q)) meta.clear();
+	// SZ Chat’s own folder: its name tells a person nothing.
+	if (!mine && QDir::fromNativeSeparators(path).contains(u"/SZChat/Friends/"_q)) meta.clear();
 	if (flag(item, "edited")) meta.prepend(QObject::tr("Edited") + (meta.isEmpty() ? QString() : u" · "_q));
 	const auto stamp = timeLabel(item);
 	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
@@ -1043,10 +1045,10 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	for (const auto value : offers) {
 		const auto offer = value.toObject();
 		const auto command = str(offer, "action");
-		if (placed && command != u"decline_offer") continue;
+		if (placed) continue;
 		if (command != u"accept_offer" && command != u"decline_offer"
 			&& command != u"retry_item" && command != u"cancel_transfer"
-			&& command != u"cancel_message" && command != u"fetch_from_device") continue;
+			&& command != u"cancel_message" && command != u"fetch_from_device" && command != u"fetch_from_friend") continue;
 		const auto control = button(str(offer, "label"), command);
 		QObject::connect(control, &QPushButton::clicked, card,
 			[=] { action(command, offer); });

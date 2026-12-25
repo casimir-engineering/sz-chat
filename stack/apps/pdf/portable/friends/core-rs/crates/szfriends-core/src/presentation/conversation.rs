@@ -231,6 +231,7 @@ impl SnapshotBuilder {
         });
         if self.audience().has("chats.linked") {
             view["muted"] = json!(person.muted);
+            view["muted_until_ms"] = json!(person.muted_until);
             if person.changes && !request {
                 view["features"] = json!(["react", "recall", "edit"]);
             }

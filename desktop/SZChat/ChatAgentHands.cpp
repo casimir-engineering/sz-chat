@@ -141,6 +141,7 @@ QJsonObject ChatWindow::State::Agent::listFolders() {
 		auto row = QJsonObject{ { u"name"_q, folder.name }, { u"place"_q, all.inside(folder.parent).indexOf(folder.id) + 1 },
 			{ u"chats"_q, here }, { u"chat_count"_q, folder.chats.size() } };
 		if (const auto outer = all.with(folder.parent)) row.insert(u"in"_q, outer->name);
+		if (!obj(s->folder(folder.id), "avatar").isEmpty()) row.insert(u"has_picture"_q, true);
 		list.append(row);
 		refs.personal = true;
 	}
@@ -378,6 +379,12 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::prepare(Run run, QString too
 	} else if (tool == u"folder_delete") {
 		const auto folder = folderFor(folders(), given[u"folder"_q].toString());
 		result.run = [=, this] { return deleteFolder(run, folder); };
+	} else if (tool == u"folder_picture") {
+		result = co_await changeFolderPicture(run, given);
+	} else if (tool == u"group_picture") {
+		result = co_await changeGroupPicture(run, given);
+	} else if (tool == u"my_picture") {
+		result = co_await changeMyPicture(run, given);
 	} else if (tool == u"chat_change") {
 		const auto asked = refsOf(given, u"chats"_q);
 		if (asked.isEmpty() || asked.size() > 500) throw Refusal{ u"Give 1 to 500 chats."_q };
@@ -603,6 +610,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::deleteFolder(Run run, Folder 
 		return [=](const Folders &) { return QJsonArray{ QJsonObject{ { u"op"_q, op }, { u"folder_id"_q, id } } }; };
 	};
 	const auto old = folders();
+	const auto picture = folderPicture(folder.id);
 	const auto anew = std::make_shared<QString>();
 	(void)co_await apply(run, act(u"delete"_q));
 	co_return made(tr("Deleted the folder “%1”. What was in it is still here.").arg(folder.name), [=, this](Run again) -> ChatAgent::Task<> {
@@ -633,6 +641,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::deleteFolder(Run run, Folder 
 		if (!live) throw Refusal{ u"The folder couldn’t be made again."_q };
 		*anew = live->id;
 		const auto id = live->id, outer = live->parent;
+		if (picture && picture->contains(u"data_base64"_q)) co_await putFolderPicture(again, id, *picture);
 		(void)co_await apply(again, [=](const Folders &now) {
 			const auto place = int(old.inside(folder.parent).indexOf(folder.id));
 			if (!now.nested) return QJsonArray{ QJsonObject{ { u"op"_q, u"move"_q }, { u"folder_id"_q, id }, { u"index"_q, std::min(place, int(now.items.size()) - 1) } } };

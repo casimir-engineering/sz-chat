@@ -51,6 +51,7 @@ impl State {
             features: FEATURES.map(str::to_owned).to_vec(),
             unread: self.channel_unread(channel, seen)?,
             muted: self.channel_muted(channel),
+            muted_until: linked::muted_until(self.store.connection(), &mute_name(channel)),
             ..LinkedChat::default()
         })
     }
@@ -419,8 +420,8 @@ impl State {
                 self.channel_seen(&channel)
             }
             "mark_read" => self.channel_seen(&channel),
-            "set_muted" => req["muted"].as_bool().ok_or_else(|| field("muted")).and_then(|muted| {
-                linked::set_switch(self.store.connection(), &mute_name(&channel), muted).map_err(internal)?;
+            "set_muted" => crate::service::plugins::chats::mute_wish(req).and_then(|(muted, until)| {
+                linked::mute(self.store.connection(), &mute_name(&channel), muted, until).map_err(internal)?;
                 self.schedule_sync_capture();
                 self.changed();
                 #[cfg(feature = "online")]

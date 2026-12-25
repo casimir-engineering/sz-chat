@@ -27,6 +27,7 @@ constexpr auto kHops = 5;
 constexpr auto kPatience = 20000;
 constexpr auto kHits = 8;
 constexpr auto kLinks = 400;
+constexpr auto kPictures = 25;
 constexpr auto kAnchors = 2000;
 constexpr auto kWords = 200000;
 
@@ -260,6 +261,16 @@ WebPage readPage(const QString &address, const QString &html) {
 					result.links.append({ label, link, {} });
 				}
 				link.clear();
+			}
+		}
+		if (tag->name == u"img" && !tag->closing && result.pictures.size() < kPictures) {
+			auto source = tag->values.value(u"src"_q);
+			// Those that are loaded later stand somewhere else.
+			if (source.isEmpty() || source.startsWith(u"data:"_q)) source = tag->values.value(u"data-src"_q);
+			const auto picture = source.isEmpty() || source.size() > 500 ? QString() : resolved(address, inOneLine(source));
+			if (!picture.isEmpty() && !seen.contains(picture)) {
+				seen.insert(picture);
+				result.pictures.append({ inOneLine(tag->values.value(u"alt"_q).left(500)).left(120), picture, {} });
 			}
 		}
 		if (breaks.contains(tag->name) && !words.endsWith(u'\n')) words += u'\n';

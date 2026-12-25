@@ -506,7 +506,6 @@ impl Store {
                 return Err(StoreError::Stale);
             }
             if !snapshot_matches(&record, &mut verified) {
-                apply_event(conn, transfer_id, TransferEvent::Failed, Some(super::outbox::FAILURE_SOURCE_MISSING))?;
                 return Err(StoreError::FileMissing);
             }
             if !resuming {
@@ -515,6 +514,9 @@ impl Store {
             load(conn, transfer_id)?.ok_or(StoreError::NotFound)
         });
         self.receiving.verified_snapshots = verified;
+        if matches!(result, Err(StoreError::FileMissing)) {
+            self.copy_gone(transfer_id)?;
+        }
         result
     }
 

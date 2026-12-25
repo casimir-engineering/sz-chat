@@ -52,6 +52,12 @@ private:
 
 }
 
+bool comesOnClick(const QJsonObject &item) {
+	const auto media = str(item, "media");
+	return !obj(item, "get").isEmpty()
+		|| (str(item, "state") == u"receiving" && (media == u"photo" || media == u"video" || media == u"voice"));
+}
+
 Place placeOf(const QJsonObject &item, bool inPlace) {
 	const auto coming = obj(item, "coming");
 	if (!coming.isEmpty()) {
