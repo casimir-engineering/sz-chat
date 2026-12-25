@@ -13,8 +13,8 @@ bool offered() {
 	return false;
 }
 
-void languages(std::function<void(QStringList, QStringList)> done) {
-	done({}, {});
+void languages(std::function<void(Languages)> done) {
+	done({});
 }
 
 void write(const QString &, const QString &, std::function<void(Heard, QString, QString)> done) {
@@ -26,6 +26,10 @@ void fetch(const QString &, std::function<void(bool)> done) {
 }
 
 void stopFetching(const QString &) {
+}
+
+void remove(const QString &, std::function<void(bool)> done) {
+	done(false);
 }
 
 }
@@ -41,27 +45,35 @@ void ChatWindow::State::voiceTextAction(const QJsonObject &item, const QString &
 		return showVoiceStage(key, {});
 	}
 	const auto guard = QPointer<State>(this);
-	ChatListener::languages([=, this](QStringList installed, QStringList supported) {
+	ChatListener::languages([=, this](ChatListener::Languages known) {
 		if (!guard || id != place.chat) return;
-		if (command == u"voice_write"_q && !installed.isEmpty()) return writeVoiceText(place, {});
-		chooseVoiceLanguage(place, installed, supported);
+		if (command == u"voice_write"_q && !known.installed.isEmpty()) return writeVoiceText(place, {});
+		chooseVoiceLanguage(place, known);
 	});
 }
 
-void ChatWindow::State::chooseVoiceLanguage(const VoicePlace &place, const QStringList &installed, const QStringList &supported) {
+// Nothing is downloaded before the person said yes to this.
+bool ChatWindow::State::wantsVoiceLanguage(const QString &language, bool costly) {
+	const auto name = fullLanguage(language);
+	auto body = tr("SZ Chat needs it to write down voice messages in this language. It can take several hundred megabytes. "
+		"After that it works without the internet.");
+	if (costly) body += u"\n\n"_q + tr("This Mac is using mobile data right now.");
+	return confirm(tr("Download %1?").arg(name), body, tr("Download"), {}, nullptr, tr("Not now"));
+}
+
+void ChatWindow::State::chooseVoiceLanguage(const VoicePlace &place, const ChatListener::Languages &known) {
 	const auto menu = new QMenu(w);
 	menu->setObjectName(u"voiceLanguageMenu"_q);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
 	menu->addAction(tr("Which language is spoken?"))->setEnabled(false);
 	menu->addSeparator();
-	for (const auto &language : supported) {
-		const auto here = installed.contains(language);
+	for (const auto &language : known.supported) {
+		const auto here = known.installed.contains(language);
 		const auto name = fullLanguage(language);
 		menu->addAction(here ? name : tr("%1 (download)…").arg(name), this, [=, this] {
 			if (here) return writeVoiceText(place, language);
 			const auto guard = QPointer<State>(this);
-			const auto agreed = confirm(tr("Download %1?").arg(name), tr("Your Mac downloads this language from Apple once. It can take several "
-				"hundred megabytes. After that, voice messages in it are written down here, without the internet."), tr("Download"));
+			const auto agreed = wantsVoiceLanguage(language, known.costly);
 			if (guard && agreed) fetchVoiceLanguage(place, language);
 		});
 	}

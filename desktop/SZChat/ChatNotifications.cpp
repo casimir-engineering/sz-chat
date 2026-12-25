@@ -17,6 +17,8 @@ void ChatWindow::notificationAction(QString token, QString action, QString text)
 
 void ChatWindow::State::installAlerts() {
 	const auto prefs = QSettings();
+	const auto unwanted = prefs.value(u"translate/notNow"_q).toStringList();
+	translation.notNow = QSet<QString>(unwanted.begin(), unwanted.end());
 	notifications.names = prefs.value(u"alerts/names"_q, true).toBool();
 	notifications.sound = prefs.value(u"alerts/sound"_q, true).toBool();
 	notifications.calls = prefs.value(u"alerts/calls"_q, true).toBool();

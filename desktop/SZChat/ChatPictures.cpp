@@ -542,6 +542,24 @@ void ChatWindow::State::changePicture(QWidget *over, PictureChange change) {
 	popup->show();
 }
 
+// For something that isn’t made yet. The picture waits in `next` until it is.
+void ChatWindow::State::pickPicture(QWidget *over, const QString &name, std::shared_ptr<NextPicture> next) {
+	changePicture(over, {
+		.name = name,
+		.own = !next->field.isEmpty(),
+		.face = [=](int size) {
+			const auto result = new Avatar({}, name, size);
+			next->show(result);
+			return result;
+		},
+		.set = [=](const QJsonObject &value, std::function<void(bool)> done) {
+			next->field = str(value, "kind") == u"none" ? QJsonObject() : value;
+			next->changed();
+			done(true);
+		},
+	});
+}
+
 // The key that translations use as well.
 void ChatWindow::State::askKey(QWidget *over, std::function<void(QString)> done) {
 	const auto popup = new QDialog(over);

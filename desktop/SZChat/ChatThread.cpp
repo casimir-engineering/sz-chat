@@ -248,6 +248,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.picking = choosing;
 			options.original = translation.original.contains(handle);
 			options.keyless = str(obj(conversation, "translate"), "engine") == u"openrouter" && translationKey().isEmpty();
+			options.quiet = translation.notNow.contains(str(obj(item, "translation"), "from"));
 			options.picked = picked.keys.contains(handle);
 			options.hears = voiceText.supported && !grouped && !linkedChat();
 			options.hearing = voiceText.stages.value(handle);

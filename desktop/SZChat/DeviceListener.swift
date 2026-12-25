@@ -17,6 +17,8 @@ actor DeviceListener {
     struct Languages: Sendable {
         let installed: [String]
         let supported: [String]
+        /// Those this app asked for. The others are here for the system or another app.
+        let removable: [String]
     }
 
     enum Failure: Error { case missingLanguage }
@@ -30,7 +32,8 @@ actor DeviceListener {
     func languages() async -> Languages {
         let installed = await SpeechTranscriber.installedLocales.map(Self.code)
         let supported = await SpeechTranscriber.supportedLocales.map(Self.code)
-        return Languages(installed: Self.ordered(installed), supported: Self.ordered(supported + installed))
+        let own = await AssetInventory.reservedLocales.map(Self.code).filter(installed.contains)
+        return Languages(installed: Self.ordered(installed), supported: Self.ordered(supported + installed), removable: Self.ordered(own))
     }
 
     /// The words in `language`, or in the installed one that fits best. `nil` if there are none to be sure of.
@@ -49,6 +52,15 @@ actor DeviceListener {
     func fetch(_ language: String) async throws {
         guard let locale = await Self.locale(language, in: SpeechTranscriber.supportedLocales) else { throw Failure.missingLanguage }
         try await AssetInventory.assetInstallationRequest(supporting: [Self.transcriber(locale)])?.downloadAndInstall()
+    }
+
+    /// This app needs a language no more. The system deletes it later, unless something else on the device uses it.
+    func remove(_ language: String) async -> Bool {
+        var gone = false
+        for locale in await AssetInventory.reservedLocales where Self.code(locale) == language {
+            if await AssetInventory.release(reservedLocale: locale) { gone = true }
+        }
+        return gone
     }
 
     private static func best(_ file: URL, _ language: String?) async throws -> Heard? {

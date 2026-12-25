@@ -1,5 +1,6 @@
 #include "ChatListener.h"
 #include "ChatWindowState.h"
+#include "ChatTranslator.h"
 #include "ChatCallPanel.h"
 #include "MacUpdate.h"
 
@@ -434,7 +435,7 @@ bool ChatWindow::State::confirm(QString title, QString body, QString action) {
 	return confirm(title, body, action, {}, nullptr);
 }
 
-bool ChatWindow::State::confirm(QString title, QString body, QString action, const QString &other, bool *instead) {
+bool ChatWindow::State::confirm(QString title, QString body, QString action, const QString &other, bool *instead, const QString &no) {
 	auto box = QMessageBox(w);
 	box.setOption(QMessageBox::Option::DontUseNativeDialog); // It couldn’t have the feedback button.
 	box.setTextFormat(Qt::PlainText);
@@ -442,7 +443,7 @@ bool ChatWindow::State::confirm(QString title, QString body, QString action, con
 	box.setInformativeText(body);
 	const auto ok = box.addButton(action, QMessageBox::AcceptRole);
 	const auto third = other.isEmpty() ? nullptr : box.addButton(other, QMessageBox::ActionRole);
-	box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+	box.setDefaultButton(no.isEmpty() ? box.addButton(QMessageBox::Cancel) : box.addButton(no, QMessageBox::RejectRole));
 	box.exec();
 	if (instead) *instead = third && box.clickedButton() == third;
 	return box.clickedButton() == ok;
@@ -586,6 +587,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	translationSettingsButton->setVisible(translation.supported);
 	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
+	languagesButton->setVisible(voiceText.supported || (translation.supported && ChatTranslator::offered()));
 	online = true;
 	reconnect.stop();
 	connectedFor.start();

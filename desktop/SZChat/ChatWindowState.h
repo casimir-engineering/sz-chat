@@ -4,6 +4,7 @@
 #include "ChatWindow.h"
 #include "ChatFind.h"
 #include "ChatItems.h"
+#include "ChatListener.h"
 #include "ChatPictures.h"
 #include "ChatMesh.h"
 #include "FriendsClient.h"
@@ -260,6 +261,7 @@ private:
 	// Without the models that make pictures: those that write.
 	void chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done, ChatUi::PictureModels *pictures = nullptr);
 	void changePicture(QWidget *over, ChatUi::PictureChange change);
+	void pickPicture(QWidget *over, const QString &name, std::shared_ptr<ChatUi::NextPicture> next);
 	void askKey(QWidget *over, std::function<void(QString)> done);
 	bool keepKey(const QString &key);
 	ChatUi::PictureModels *pictureModels = nullptr;
@@ -333,6 +335,7 @@ private:
 		QStringList seen;
 		QSet<QString> original; // Messages that were switched back to what was written.
 		QSet<QString> quiet;
+		QSet<QString> notNow; // Languages the person didn’t want to download.
 		QTimer timer;
 		QNetworkAccessManager *network = nullptr;
 	} translation;
@@ -346,13 +349,17 @@ private:
 		QString chat, key, path;
 	};
 	void voiceTextAction(const QJsonObject &item, const QString &command);
-	void chooseVoiceLanguage(const VoicePlace &place, const QStringList &installed, const QStringList &supported);
+	void chooseVoiceLanguage(const VoicePlace &place, const ChatListener::Languages &known);
+	bool wantsVoiceLanguage(const QString &language, bool costly);
 	void fetchVoiceLanguage(const VoicePlace &place, const QString &language);
 	void writeVoiceText(const VoicePlace &place, const QString &language);
 	void keepVoiceText(const VoicePlace &place, const QString &text, const QString &language);
 	void showVoiceStage(const QString &key, const QString &stage);
 	QPushButton *translateButton = nullptr;
 	QPushButton *translationSettingsButton = nullptr;
+	QPushButton *languagesButton = nullptr;
+	void languagesPage();
+	void showVoiceLanguages(QWidget *list, std::function<void()> fit);
 	[[nodiscard]] QString translationKey();
 	void forgetTranslationKey(const QString &owner);
 	void askQuietly(const QString &command, const QJsonObject &fields, Handler done);
@@ -462,7 +469,7 @@ private:
 		std::function<void()> clicked, bool primary = false);
 	bool confirm(QString title, QString body, QString action);
 	// With a third way out. True if that one was chosen.
-	bool confirm(QString title, QString body, QString action, const QString &other, bool *instead);
+	bool confirm(QString title, QString body, QString action, const QString &other, bool *instead, const QString &no = {});
 	bool confirm(QString title, QString body, QString action, const QString &option, bool &also);
 	QScrollArea *scroll(QString name, QVBoxLayout **layout);
 

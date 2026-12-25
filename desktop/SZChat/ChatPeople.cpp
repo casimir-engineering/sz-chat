@@ -1,3 +1,4 @@
+#include "ChatPictures.h"
 #include "ChatWindowState.h"
 #include "MacUpdate.h"
 #ifdef Q_OS_WIN
@@ -90,6 +91,9 @@ void ChatWindow::State::showProfile() {
 	translationSettingsButton = control(u"translationSettings"_q, tr("Translation"), [this] { translationSettings(); });
 	translationSettingsButton->hide();
 	links->addWidget(translationSettingsButton);
+	languagesButton = control(u"languages"_q, tr("Languages"), [this] { languagesPage(); });
+	languagesButton->hide();
+	links->addWidget(languagesButton);
 	info->addLayout(links);
 #ifdef Q_OS_WIN
 	const auto start = settingCheck(info, u"startWithWindows"_q, tr("Open SZ Chat when I sign in to Windows"), WinApp::startsAtSignIn());
@@ -154,7 +158,27 @@ void ChatWindow::State::newGroup() {
 	title->setObjectName(u"groupName"_q);
 	title->setPlaceholderText(tr("Group name"));
 	title->setMaxLength(80);
-	box->addWidget(title);
+	const auto naming = new QHBoxLayout();
+	naming->setSpacing(st::inset);
+	const auto next = std::make_shared<NextPicture>();
+	const auto picture = new Avatar({}, {}, st::avatar);
+	const auto change = new PictureButton(picture, tr("Choose a picture"));
+	change->setObjectName(u"newGroupPicture"_q);
+	change->setChange(true, palette);
+	change->setVisible(changesGroups);
+	next->plain = [=, this](Avatar *view) {
+		const auto name = title->text().trimmed();
+		view->setIcon({}, {}, {});
+		view->setPerson({}, name);
+		if (name.isEmpty()) view->setIcon(u"group"_q, palette.accent, TelegramUi::contrastText(palette.accent));
+	};
+	next->changed = [=] { next->show(picture); };
+	next->changed();
+	connect(title, &QLineEdit::textChanged, popup, [=] { next->changed(); });
+	connect(change, &QAbstractButton::clicked, popup, [=, this] { pickPicture(popup, title->text().trimmed(), next); });
+	naming->addWidget(change);
+	naming->addWidget(title, 1);
+	box->addLayout(naming);
 	const auto direct = new QCheckBox(tr("Direct group"));
 	direct->setChecked(!ownerGroups);
 	direct->setEnabled(ownerGroups);
@@ -229,7 +253,12 @@ void ChatWindow::State::newGroup() {
 			if (!ok) return;
 			const auto key = str(result, "group_id");
 			guard->accept();
-			if (!key.isEmpty()) open(key, true, fields);
+			if (key.isEmpty()) return;
+			open(key, true, fields);
+			// The invitations are out, with or without it.
+			if (!next->field.isEmpty()) askQuietly(u"change_group"_q, {{ u"group_id"_q, key }, { u"picture"_q, next->field }}, [this](bool ok, QJsonObject) {
+				if (!ok) notify(tr("The group is ready, but its picture wasn’t saved. Click the picture above the chat to choose it again."));
+			});
 		});
 	});
 	update();
