@@ -23,6 +23,20 @@ struct Job {
     path: PathBuf,
     uniform_type: Option<String>,
     outgoing: bool,
+    /// `path` is this job's own (`hold`).
+    held: bool,
+}
+
+impl Job {
+    /// The snapshot goes as soon as the file has arrived, which can be before its turn here: a second name keeps it
+    /// until it is drawn. One left behind by a crash goes with the unknown files there at the next start.
+    fn hold(&mut self) {
+        let held = self.path.with_file_name(format!("{}-picture", self.transfer_id));
+        if self.outgoing && std::fs::hard_link(&self.path, &held).is_ok() {
+            self.path = held;
+            self.held = true;
+        }
+    }
 }
 
 type Queue = Arc<(Mutex<VecDeque<Job>>, Condvar)>;
@@ -83,6 +97,9 @@ fn renderer(queue: Queue, input: std::sync::mpsc::Sender<Input>) {
             }
         };
         let made = render(&job);
+        if job.held {
+            let _ = std::fs::remove_file(&job.path);
+        }
         let done = move |state: &mut State| {
             let sent = job.outgoing.then(|| job.transfer_id.clone());
             state.thumbnail_drawn(job, made);
@@ -99,11 +116,12 @@ fn renderer(queue: Queue, input: std::sync::mpsc::Sender<Input>) {
 }
 
 impl State {
-    fn draw_thumbnail(&mut self, job: Job) {
+    fn draw_thumbnail(&mut self, mut job: Job) {
         if !cfg!(target_os = "macos") {
             // Nothing draws previews here yet: a received file's sender picture goes as it would without one.
             return self.thumbnail_drawn(job, None);
         }
+        job.hold();
         let (jobs, ready) = &*self.thumbnails.queue;
         jobs.lock().unwrap_or_else(|e| e.into_inner()).push_back(job);
         ready.notify_one();
@@ -132,11 +150,17 @@ impl State {
         {
             let picture = record.source_path.as_ref().and_then(|file| self.thumbnails.supplied.get(file));
             let made = picture.and_then(|jpeg| super::pictures::small_jpeg(jpeg));
-            let job = Job { transfer_id: transfer_id.to_owned(), path, uniform_type, outgoing: true };
+            let job = Job { transfer_id: transfer_id.to_owned(), path, uniform_type, outgoing: true, held: false };
             return self.thumbnail_drawn(job, made);
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        self.draw_thumbnail(Job { transfer_id: transfer_id.to_owned(), path, uniform_type, outgoing: true });
+        self.draw_thumbnail(Job {
+            transfer_id: transfer_id.to_owned(),
+            path,
+            uniform_type,
+            outgoing: true,
+            held: false,
+        });
     }
 
     /// Keeps the picture. Sends nothing: a phone's is here before the words and the album are on the file.
@@ -151,7 +175,7 @@ impl State {
         });
         if job.outgoing {
             let (Some(made), Some(path)) = (made, written) else { return };
-            // Stale when the offer was answered or withdrawn meanwhile: then nobody needs the picture.
+            // Stale when it was declined, withdrawn or failed meanwhile: then nobody needs the picture.
             let kept = self.store.set_outgoing_thumbnail(&job.transfer_id, &path, made.width, made.height, &made.qoi);
             if kept.is_err() {
                 let _ = std::fs::remove_file(&path);
@@ -295,7 +319,8 @@ impl State {
             // Once per file: a preview already ours stays.
             let theirs = self.store.thumbnail(&transfer_id).is_none_or(|t| t.source == ThumbnailSource::Sender);
             if theirs {
-                let job = Job { transfer_id, path: PathBuf::from(path), uniform_type: None, outgoing: false };
+                let job =
+                    Job { transfer_id, path: PathBuf::from(path), uniform_type: None, outgoing: false, held: false };
                 self.draw_thumbnail(job);
             }
         }

@@ -54,7 +54,7 @@ void ChatWindow::State::languagesPage() {
 		});
 	}
 
-	if (voiceText.supported && voiceText.here) {
+	if (voiceText.supported) {
 		box->addSpacing(st::gap);
 		box->addWidget(label(tr("Text of voice messages"), u"section"_q));
 		const auto list = new QWidget();

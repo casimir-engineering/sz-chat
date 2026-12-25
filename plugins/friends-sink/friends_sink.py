@@ -19,8 +19,8 @@ MARKER = ".friends-sink-profile"
 APP_ID = "app.shenzhen.szchat"
 MAX_LINE = 65536
 FLAGS = ("can_reply", "from_me", "history", "group", "update")
-RICH = ("origin", "sender_id", "media", "card", "quote", "mentions", "mentions_me", "notice", "edited", "recalled",
-        "features", "picture", "member_count", "person")
+RICH = ("origin", "sender_id", "media", "coming", "card", "quote", "mentions", "mentions_me", "notice", "edited", "recalled", "removed",
+        "features", "picture", "member_count", "person", "reaction_choices", "partial", "expires", "expires_s", "forget")
 MAX_MESSAGE = 32768
 RECHECK_SECONDS = 60
 START_SECONDS = 45
@@ -162,6 +162,7 @@ class FriendsIpc:
             welcome = self.read_frame(deadline)
             if welcome.get("type") != "welcome":
                 raise SinkError("Friends helper rejected the local handshake")
+            self.capabilities = welcome.get("capabilities", [])
             self.call("activate")
         except Exception:
             self.close()
@@ -340,6 +341,12 @@ def plain(event: Any) -> Any:
 
 def full_event(event: dict[str, Any]) -> dict[str, Any]:
     """For the hub, which checked every field: the same event with photos, mentions and the rest."""
+    if event.get("kind") == "needs_you":
+        # Inside a record of the app: devices that know nothing of it take that silently.
+        inner = {key: event[key] for key in ("rev", "done", "title", "text", "text_desktop", "open", "thread_id", "since_ms", "reminder")
+                 if key in event}
+        return {"kind": "app", **{key: event[key] for key in ("source", "event_id", "timestamp_ms", "app_name", "rev", "alert") if key in event},
+                "needs_you": {"id": event["event_id"], **inner}}
     if event.get("kind", "thread") != "thread":
         return event
     clean = {**validate_event(plain(event)), **{key: event[key] for key in RICH if key in event and key != "origin"}}
@@ -434,10 +441,13 @@ def send_event(ipc: FriendsIpc, recipient: str, event: dict[str, Any]) -> dict[s
 
 
 def send_events(ipc: FriendsIpc, recipient: str, events: list[dict[str, Any]]) -> None:
-    """Many at once where the helper can, for an import. The same event never goes out twice."""
-    if len(events) > 1 and getattr(ipc, "bulk", True):
+    """Many at once where the helper can, for an import. The same event never goes out twice.
+    forget: our own profile keeps nothing of it once the device has it."""
+    forget = [event.pop("forget", False) for event in events]
+    if (len(events) > 1 or any(forget)) and getattr(ipc, "bulk", True):
         items = [{"text": readable_message(event), "client_token":
-                  idempotency_token(recipient, event["source"], event_key(event))} for event in events]
+                  idempotency_token(recipient, event["source"], event_key(event)),
+                  **({"forget": True} if gone else {})} for event, gone in zip(events, forget)]
         try:
             ipc.call("plugin_send", peer_id=recipient, items=items)
             ipc.bulk = True

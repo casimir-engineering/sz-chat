@@ -419,14 +419,14 @@ impl State {
                     _ => None,
                 };
                 let saved = sql.map_or(Ok(0), |sql| state.store.connection().execute(sql, [&channel, &id]));
+                let rests = state.at_rest();
                 let feedback = &mut state.feedback;
                 (feedback.drops_held, feedback.drops_at) = (false, None);
                 if let Err((status, retry_after)) = told.and(removed) {
                     feedback.drops_fails += 1;
-                    let asked = told_to_wait(status, retry_after, feedback.drops_fails);
+                    let asked = told_to_wait(status, retry_after);
                     feedback.drops_held = asked.is_some();
-                    feedback.drops_at =
-                        Some(Instant::now() + asked.unwrap_or_default().max(pause(feedback.drops_fails)));
+                    feedback.drops_at = Some(Instant::now() + until_next(feedback.drops_fails, asked, rests));
                     crate::log!("feedback: a message is not taken back yet (answer {status})");
                 } else if saved.is_err() {
                     feedback.drops_at = Some(Instant::now() + pause(1));

@@ -467,23 +467,17 @@ private:
 	// What voice messages say. How it is going, by message; a finished text comes with the message.
 	struct {
 		bool supported = false;
-		bool here = false; // This computer writes them down itself. Otherwise the person’s OpenRouter key does it.
-		bool plain = false; // The service doesn’t say the language and the silent parts.
 		QHash<QString, QString> stages; // “writing”, “getting”, “nothing”, “failed” or “language”.
 		QHash<QString, QString> fetching;
 	} voiceText;
 	struct VoicePlace {
 		QString chat, key, path;
-		QString owner = {}; // The profile it was clicked in.
 	};
 	void voiceTextAction(const QJsonObject &item, const QString &command);
 	void chooseVoiceLanguage(const VoicePlace &place, const ChatListener::Languages &known);
 	bool wantsVoiceLanguage(const QString &language, bool costly);
 	void fetchVoiceLanguage(const VoicePlace &place, const QString &language);
 	void writeVoiceText(const VoicePlace &place, const QString &language);
-	void hearOnline(const VoicePlace &place, const QString &language);
-	void chooseSpoken(const VoicePlace &place);
-	void sendRecording(const VoicePlace &place, const QString &language, const QString &key);
 	void keepVoiceText(const VoicePlace &place, const QString &text, const QString &language);
 	void showVoiceStage(const QString &key, const QString &stage);
 	QPushButton *translateButton = nullptr;

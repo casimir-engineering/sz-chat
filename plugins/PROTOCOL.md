@@ -98,7 +98,7 @@ unchanged record again does nothing.
 `ref = "app:<app_id>:<thread_id>"`. Folder `chat_ids` accept it when the app is linked and the thread exists. A
 conversation is always in its app's folder and can be in any number of other folders too. Unlinking hides it everywhere and keeps the
 membership, so linking again restores it. The contact of an app connected by a code is never in the `list` view, and never
-notifies while the app is unlinked. Refs are never offered to Assistant or its agents, not through a folder grant either.
+notifies while the app is unlinked. The Assistant in the app gets refs only after the person said yes to linked apps (asked once, also when "All chats" was chosen before); after "Not these" no ref and no name reaches the model. It sends into a linked chat, or marks one as read, only after a card. Agents outside the app never get refs, not through a folder grant either.
 In every list outside its own app folder a linked chat shows the app's icon; tapping opens the linked conversation.
 
 ### Folders on every device of the person
@@ -107,6 +107,54 @@ In every list outside its own app folder a linked chat shows the app's icon; tap
 - The `list` view has `folders_revision` (integer) at the top level. Read `chat_folders` again when it differs: a folder
   may have been changed on another device. Without the field (older helper) there are no pictures and nothing is shared.
 - A chat that has not arrived on this device yet is added to its folder by itself when it does.
+
+### Folders inside folders
+
+Helper capability `chat.folders.nested`. Without it folders are flat, and nothing below exists.
+
+- Each folder of `chat_folders`, and of every answer with folders, may have `parent_id`, the folder it is in (absent: at the
+  top), and has `all_chat_ids`: its chats and those of every folder below it, each once. Unread, newest message, muted and
+  search go by `all_chat_ids`; `chat_ids` stays what is directly in the folder, for editing. An open folder shows its
+  subfolders on top and below them only its own `chat_ids`.
+- Every folder in the answer is followed by what is in it, siblings in the person's order.
+- `chat_folders_apply`: `create` takes `parent_id`. `{"op":"place","folder_id","parent_id"?,"index"?}` puts a folder, with
+  what is in it, into another one (no `parent_id`: to the top) and to a position among those there (counted without the
+  folder itself; absent: last). `move` changes only the position in the folder it is in. `delete` moves the folders inside
+  one level up. `{"op":"restore","folder_id"}` brings back one of the last 8 folders deleted on this device, with the same
+  ID, chats, picture, position and the folders that were in it and were not moved since.
+- Errors with an `error.message` for the person: `folder_loop` (into itself or a folder inside it), `name_taken`
+  (`folder_id`: which one has the name; a name is there once in all, not once per parent), `not_found` (`field`: `parent_id` or
+  `folder_id`).
+- `"subfolders": true` in `assistant_prepare` and `assistant_plan`: the proposed actions may be `create` with `parent_id`, and
+  `place`. Send it only when the review says both in words. What an assistant may read does not grow: a folder allowed to it
+  means the chats directly in it.
+- Between the person's devices, where a folder is goes as a record of its own, the setting `fo/in/<folder id>` =
+  `{"in": <parent id or null>, "at": <ms>}`. Helpers before this keep it unread and never write it, so what is changed there
+  leaves the parents alone. When moves made apart close a loop, the first one stands and the folder of the last one
+  goes to the top, the same on every device. What was in a folder that is gone is where that folder was.
+
+### Folders in a linked app's tab
+
+Helper capability `chat.folders.tabs`. Without it nothing below exists: don't send `tab`, and offer no tab as a place.
+
+- A folder that is in no other folder may have `tab`: where the person put it. `"chats"`, or the `app_id` of an app that is linked here.
+  Without `tab` they never said: then the app decides by the chats in it. A folder inside another one has no `tab`; it goes with that one.
+- `chat_folders_apply`: `create` and `place` take `tab`, `"chats"` or an `app_id`, and then no `parent_id`.
+  `{"op":"place","folder_id","tab"}` puts a folder there, with what is in it, also out of another folder. `place` without `tab`
+  and without `parent_id` leaves the tab of a folder that is at the top already as it is, so it can still change the position alone; one that
+  comes out of another folder has none then, so send `tab` for that. `index` counts among all folders at the top, whichever
+  tab they are in.
+- Errors: `not_found` (`field`: `tab`) for an app that is not linked here; `invalid_field` for `tab` together with `parent_id`.
+- `delete`: the folders in it are where it was, in the same tab. `restore` and undo bring the tab back.
+- An app is unlinked: its folders say `"chats"` until it is linked again, also from another place (the same `source`), as long as only
+  one link of it is here. So with a second link of the same app, the folders of the first are in the tab of the second once the first
+  is unlinked. If two links were there when a folder was put into the tab, it waits in Chats for that very link.
+- Ask for the folders again when `plugins_revision` or `folders_revision` changes. An app whose tab the person hid counts as unlinked
+  for drawing: show its folders in Chats.
+- The Assistant can neither see nor choose a tab.
+- Between the person's devices it is in the record of the place, `fo/in/<folder id>`: `in` is then `"chats"` or
+  `"app-<name of the link>/<source>"`; without `/<source>` when two links of that app were there. A helper before this takes it for a
+  folder that is gone: there the folder is at the top, and it writes nothing of its own unless the person moves the folder.
 
 ### Pictures
 
@@ -166,15 +214,83 @@ any other client the view stays as it was. A linked chat's `conversation_id` is 
 |---|---|
 | `open_conversation {conversation_id, message_id?}`, `subscribe {view: "conversation"|"conversation_preview"}` | The ordinary `conversation` view. Only `open_conversation` marks it read |
 | `load_earlier`, `unsubscribe`, `set_focus` | As today. `load_earlier` on the `list` subscription brings older linked chats while it says `more_linked: true` |
-| `send_message {conversation_id, text, client_token, attachments?, quote_item_id?}`, `send_files` | As today. The ordinary `> quote` form of `text` is understood; `quote_item_id` names the exact message. "@Name" in `text` mentions that member; a client may also send `mentions`, which is ignored |
+| `send_message {conversation_id, text, client_token, attachments?, quote_item_id?}`, `send_files` | As today. The ordinary `> quote` form of `text` is understood; `quote_item_id` names the exact message. "@Name" in `text` mentions that member where the chat has the feature `mention`, otherwise it is only text; `mentions` says whom (below) |
 | `retry_item {item_id}`, `cancel_message {message_id}` | As today, offered in the item's `actions` |
 | `accept_offer`, `cancel_transfer {transfer_id}` | Get a photo or file, stop getting it |
 | `search_messages` | One chat with its ref, one app with `app_id`, or all chats. Hits have the ref as `conversation_id`, `app` and `timestamp_ms` |
 | `delete_history {conversation_id}` | Deletes the chat here. A new message brings it back, without the old ones |
 
+**Mentions.** `mentions: [{id, name}]` in `send_message` is who the person chose: `id` from `conversation_members`, `name` as it stands after "@" in `text`. Each counts
+only while "@name" still stands in the text and the person is a member. For two people with the same name, send them in the order of the text. Every other "@Name" in the text counts too if it is the full
+name of exactly one member, the longest first: "@Alice Wong" doesn't mean "Al", and a name that two members have mentions neither. Quoted lines (`>`) and e-mail addresses mention nobody, and "@Alicia" doesn't mean "Al".
+In a chat without the feature `mention` the message goes out as text. Earlier libraries ignore `mentions`, so it can always be sent.
+
 New calls, for linked chats:
 
-- `conversation_members {conversation_id, offset}` → `{members: [{id, name, self, avatar}], more}`, 100 at a time.
+- The people of a linked app, for a Contacts page. Announced as `contacts.linked`, only to SZ Chat's own apps; others get `not_allowed`.
+  - `plugin_contacts {app_id, offset?}` → `{contacts: [{id, name, avatar, conversation_id?, can_start?}], total, more}`, 1,000 at a time in the order of their ids: sort them for the
+    person's language. For an app that gave no contact list these are the people of its chats of two, with an `id` that begins with `chat:`. Pictures that aren't here yet aren't fetched.
+  - `plugin_contacts {app_id, ids}`, up to 100: only those, and their pictures are fetched. For the rows on the screen; ask again after a change of `plugins_revision`.
+  - `person {conversation_id: "app:<app_id>:contacts", member_id: id}` for the ids without `chat:`, as for a member. Without a chat: `can_start: true` (offer "Message"),
+    `starting: true` (it is being opened, up to 3 minutes), `error` (a line to show).
+  - `start_chat {conversation_id: "app:<app_id>:contacts", member_id}` → `{conversation_id}` when the chat is there, or `{}` when the app was asked: `person` gets a
+    `conversation_id` with a later `plugins_revision`. A chat deleted here comes back empty, and the app isn't asked. `unavailable`: not offered.
+- **A linked app needs the person** (capability `needs_you`, announced by the app and the library): signed out over there, or something to confirm on their phone.
+  - The `list` snapshot has, beside `rows`, `needs_you: [{app_id, app_name, id, rev, title, text, can_tap?, open?, chat?, since_ms, reminder}]`, at most one per linked app; missing when there is
+    nothing. Show it at the top of that app's chats, on every device, until it is gone from the list. It can't be dismissed.
+  - `title` and `text` are the app's own words, up to 120 and 500 characters, already the right ones for this kind of device: show them as they are, as plain text.
+  - `open` (only on phones): the bare scheme of an app, `example://`. A tap opens exactly this and nothing added to it. When nothing answers to it, the app isn't on this phone:
+    keep the text on the screen. `chat`: a `conversation_id` to open instead. `can_tap: true`: a tap means
+    something, also on a computer, where nothing opens but the app over there asks once more. Without it only the words count, and `needs_you_tap` answers `unavailable`.
+  - `needs_you_tap {app_id, event_id}`, `event_id` being the `id` of the row, → `{}` at once: the app over there may ask once more. One tap of the person is exactly one call: neither the app nor the library ever sends it
+    again by itself, not after a reconnect either. `stale`: this one is over.
+  - The notification has kind `needs_you`, `thread` `needs:<app_id>`, and the row as `needs_you`. It comes once for each `id`, and again when `reminder` goes up (1 after half an hour,
+    2 after four hours), also when the chats are muted. The library withdraws it when the request is over. Changed words come without a new one.
+    Messages in the chat that `chat` names make no notification of their own meanwhile.
+  - A computer that connects later gets only what is open.
+- **Things that aren't here yet** (the library says `chat.coming`; the app announces nothing):
+  - A message with `coming {kind, state, label, width, height, caption}` is a picture on its way: draw an empty one of that `kind` (`photo`, `video`, `sticker`) in place of `text`. `width` and `height` can
+    be null, `caption` is what the person wrote with it. `state` is `waiting`, or `failed` with `label`. It becomes the ordinary `transfer` with the same `item_id`.
+  - A message with `partial {state, label}` has only the beginning of its `text`. `label` ("Loading the rest…") goes below it and is no text of a person. When the whole text comes, `partial` is gone. The
+    library asks for the rest once, by itself, when the chat is on screen and the chat has the feature `load`.
+  - `load_item {conversation_id, item_id}` → `{}`: again, when `actions` has it. `unavailable` has a `message` to show.
+  - A `transfer` with `too_big: true` is `failed` for good; `status_label` says what the person can do.
+  - Ten minutes after a device showed something waiting, or three after it was asked for, it counts as failed there. What comes later replaces it even then.
+  - List, notification and spoken text keep the word ("Photo") or the beginning. No change of this kind notifies anybody.
+- **Reactions and the page of a person** (the library says `chat.coming`; the app announces nothing):
+  - `reaction_choices` on `conversation`: the emoji one may react with in that chat, as a list in the order to show them, or `"any"`. Missing: the usual six.
+  - The answer of `person` has `details: [{label, value}]`, lines about that person that the app over there knows. Show them as they are. Missing: there are none.
+  - Opening that page may bring a better picture or more lines a little later, with a new `plugins_revision`. The app asks for nothing. The person whose page it is learns nothing of it.
+- **Is the link working?** (capability `link_state`, announced by the app and the library): whether messages of a linked app come in, for a sign on its tab and a line above its chats.
+  - The `list` snapshot has, beside `rows`, `link_state: [{app_id, state, since_ms?, cause?, checked_ms?, heard_ms?}]`, at most one per linked app, muted or not.
+  - `state`: `ok`; `starting`, it is being looked for, for two minutes at most, or the app over there is starting; `down`, nothing comes in, `since_ms` is the last sign of life of the person's computer, or since when the app over there gets nothing, and is missing if nobody knows; `needs_you`, the app has an
+    open request (above), `since_ms` is when it began.
+  - **A message that just came in counts more than all that:** for two minutes after one that was written within the two minutes before, the state is `ok`, unless the app says later that something is wrong. What is
+    fetched from an app's past changes nothing.
+  - `starting` ends after two minutes, whoever said it: then it is `ok` or `down`. `since_ms` comes with it too: since when.
+  - `cause`, only with `starting` and `down`, and only for a line of text: `looking`, this device looks for the person's computer; `computer`, that computer isn't reached; `app`, the computer is, and the app over there says so. Missing or
+    unknown: say nothing about it.
+  - **No row: nothing is known here, so show nothing.** That is so without Internet on this device, and on a device that gets these chats through another one of the person's.
+  - `checked_ms`, only with `ok`: the app over there was really looked at then. Missing: say no time. The person's computer sends it about once a minute, so it moves on by itself.
+  - `heard_ms`: the last sign of life by this device's own clock, renewed at least once a minute while an app is in front. `ok` with a `heard_ms` of more than two minutes ago is drawn as `starting`:
+    the snapshot is from before this device slept. Apart from that an app works out nothing itself and keeps no old state.
+  - Nobody is notified of any of it.
+  - Looked at only while an app with `link_state` is connected and, on a phone, in front: then the library keeps a link to that computer, as with a friend whose chat is open.
+- **Messages that disappear** (nothing to announce: the library takes them away itself, on every device).
+  - An item has `expires: {after_s, at_ms}`. `at_ms` null: its time runs from when it is read, or for one's own from when the app over there has it. Otherwise it is the end.
+  - `conversation` has `expires_s` when what is written there disappears that many seconds after it was read. Missing: messages stay. The library adds it to what is sent.
+  - At the end the item is gone from the next snapshot, with its files, reactions, search entry and raw text, and it doesn't come back. No text, no trace, no notification. An app that shows such an item elsewhere, in a full-screen picture for instance, closes that then.
+  - Copies made outside the library (a saved photo, a screenshot, a backup, a copy on a device that stays off) are not touched. Never promise otherwise in a text.
+- **Notes of the moment**, between the library of the person's computer that runs a source and that of their devices (`chat.notes`): JSON in field 69 of a PING, over a live session only, at most 1,024 bytes,
+  and only to a device whose STATUS has the bit `shows` 4. Nothing of it is kept, sent later, put in the mailbox or able to wake a device; the newest counts. An older library reads a plain PING.
+  - `{"source": "...", "link": {"state": "ok" | "starting" | "down", "since_ago_ms"?, "checked_ago_ms"?}}`: whether messages come in from the app. Times say how long ago, so that two clocks need not agree.
+  - The device joins it with what it knows itself, and the worse of the two counts. `checked_ago_ms` older than five minutes is not shown. When the session is gone for 20 seconds, only what the device knows itself counts.
+  - The source says it with `plugin_note {peer_id, source, link: {state, since_ms?, checked_ms?}}`, times by its own clock. The bridge does that for a connector's `link()`; one that said `ok` and then nothing for five minutes counts as `down`.
+  - Typing (`chat.typing`): `{"source": "...", "typing": {"thread", "what": "text" | "voice" | "none", "name"?}}`, the same both ways, and never over the relay. The source says it with `plugin_note {peer_id, source, typing}` and reads the
+    person's with `plugin_requests`: `typing: [{thread_id, what}]`, the chats they write in now. It counts for 12 seconds, or until the next message from there. Only for a `thread` with the feature `typing`, and only if the person shares when they type.
+- **Typing in a linked chat** (`chats.presence`): call `set_typing` there as in any chat. The conversation and its row in the list have `presence` with only `typing`, `label` and `short`; in a group the label says who: "Lena is typing…". Nothing else to do.
+- `conversation_members {conversation_id, offset}` → `{members: [{id, name, self, avatar}], more, member_count?}`, 100 at a time. `member_count` (library 66): how many the app says there are, as in the header; it can be more than `members` names.
+  The first page also lets the app over there know that somebody looks, at most every ten minutes per group: more members may follow, with a new `plugins_revision`.
 - `person {conversation_id, member_id?}` → `{name, group_name?, self, avatar, username?, phone?, conversation_id?}`: the profile of a member, or without
   `member_id` of the other person in a chat of two. `username` and `phone` only when the source gave them; `conversation_id` is the chat of two with
   them when there is one here. Clients open it from the member list, from a sender's name or picture in a group and from the title of a chat of two: large
@@ -223,6 +339,102 @@ A chat whose app is not linked answers `not_found`. A call its chat has no featu
 - Between helpers these are the group events `change` (signed by its author and passed on by the creator, in a group the creator distributes) and `changes`, by which the creator
   tells the members whether all of them take changes. They go only to a device that set capability bit 23.
 
+**Groups on every device.** A member takes part with all their devices: each lists the group, has its messages since that person joined, and shares one unread count.
+A device connected later gets them too. Nothing is to be done in a client for this, and nothing is to be said about it.
+
+- A group works this way once every device of everybody who joined takes it. Until then a group in which somebody has several devices answers as before: `state: "unavailable"`,
+  now with `unavailable_reason: "group_needs_update"`, and `create_group` and `accept_group` answer the error `group_needs_update`. (Earlier libraries say
+  `group_single_device`.) The text in the group: "Works again once everyone has updated SZ Chat." After a refused `create_group` or `accept_group`:
+  "Someone in this group needs to update SZ Chat first."
+- A name or picture its creator gave a group: `change_group {group_id, title?, picture?}`, with at least one of them; `picture` as in `set_picture`, or `{kind: "none"}`.
+  Offer it only when the `welcome` lists `groups.change` and the group's `features` hold `rename` and `picture`: that is the creator, on any of their devices.
+  Everybody else gets `not_allowed`.
+- `avatar: {kind: "image", path}` on a group's row in the `groups` view and in `group_conversation`, when it has a picture; without one the field is missing.
+- The question before joining another profile, when this one is in groups: its `confirm.body` says what happens to them. A client whose question has its own words adds `confirm.groups`, a text to show as it is.
+
+**Muting a group**, capability `groups.mute`. `set_muted {conversation_id, muted}` with `conversation_id: "group:<group_id>"` → `{}`; `muted: true|false` is on every group's row in the
+`groups` view and in `group_conversation`. It holds on all of the person's devices, and nobody else learns of it. A muted group posts no notification; `unread_count` goes on counting.
+There is no feature for it: where the capability is, every group can be muted. `not_found` for a group that is not here.
+
+**Muting reaches the host at once** (2026-12-25), capability `push.mutes.v1` (phones)
+
+- `set_muted` tells the host in the same moment, instead of with the next round (every 8 seconds, at rest every 4 minutes). Apps change nothing for that. Applies to people, groups, linked chats and the feedback channel, muting and unmuting.
+- `push_mutes` (no fields; same conditions as `push_register`) is answered `{"told": true}` as soon as the host knows every chat that is muted now, `{"told": false}` after 20 seconds without that. A phone app sends it right after `set_muted` and keeps running until the answer.
+  After `false` nothing is lost: the library tells the host by itself once it is connected.
+- `push_rest` answers `moving: true` while a mute is on its way.
+
+**Muting until a time**, capability `chats.mute_until` (library 67)
+
+- `set_muted {conversation_id, muted: true, until_ms}` mutes until then, in milliseconds since 1970; without `until_ms` for good. For people, groups, linked chats and the feedback channel. `invalid_field` with `until_ms` for a time that is over or no whole number.
+- Beside every `muted` there is `muted_until_ms`: the time, or `null` for a chat that is not muted or muted for good.
+- The library ends it by itself, also when the app was closed at that time: `muted` turns `false` and the view changes. The app sets no timer.
+- What was said last holds: a new `set_muted` replaces the end, also with an earlier one.
+- All of the person's devices have the same end. A device with an older library shows the chat as muted, without a time, and hears of the end from the others once one of them runs.
+- A phone whose app is closed gets its visible pushes again from that time on, if the host knows ends; from an older host once one of the person's devices has run after the end.
+- Offer times only where the capability is, or the chat would stay muted for good.
+
+**Photos, files and voice messages in a group**, capability `groups.files`. `conversation_id` is `group:<group_id>`. The group's `features`, on its row and in `group_conversation`, say what this person can send now: `photo`, `file`, `voice`. Show the ordinary control for each that is there, nothing for one that is not.
+
+- `send_files {conversation_id, files, client_token}` and `send_message {conversation_id, text, client_token, attachments}`, with `files` and `attachments` as everywhere (`path`, `display_name`, `preview`).
+  With attachments, `text` is the caption of the first one; at most 4,096 bytes. Answers `{message_id, transfer_ids}` (`send_files`: `transfer_ids`). `send_group_message` stays, for text alone.
+- Such a message in `messages` has `kind: "transfer"` and, besides what every message there has (`history_id`, `sender`, `outgoing`, `sent_at`, `state`, `reactions`, `actions`), the fields of a photo in a linked chat:
+  `transfer_id`, `media: "photo"|"video"|"voice"|"file"`, `caption` (string or null), `duration_ms`, `file {name, size, path, …}`, `thumbnail {path, width, height}` (`path` `""` while no picture is here), `progress`, `transfer_state`, `transfer_label`.
+  `state` still says how far the message is, as today; `transfer_state` says where the file is: `waiting_for_you`, `receiving`, `received`, `failed`, and `sent` for one's own.
+  `text` holds the caption or `Photo`, `Video`, `Voice message`, or the file's name, for the row, the notification and for clients that don't know the kind.
+- `accept_offer {transfer_id}` gets one that waits (action labelled "Download"), `cancel_transfer {transfer_id}` stops getting it, as the item's `actions` offer. Photos and voice messages up to 10 MB come by themselves.
+  `transfer_id` is a word of its own (`group:…`): hand it back as it is.
+- What it answers is `quote {sender, text, item_id}` beside the `caption`, as in a linked chat; `caption` is without the quote's lines, `text` has them as before.
+- `recall_message`, `react`, `person` as for any message there. `edit_message` is not offered on a file. One's own file stops being sent by taking it back; `cancel_transfer` is only for one that is coming.
+- `progress` is the object a linked chat's file has. There is no size limit of the group's own: a file that can go in a private chat can go here.
+- `files_note`: a string to show quietly where one picks a photo or file, or missing. For example "Mia needs to update SZ Chat on all devices to see photos and files." Those people get the caption and a line that says so in place of the file.
+  It can be there without the three features too: then it says why this group can't take files now. Show it where the control would be, or in the group's details.
+- Several at once are an album as everywhere: `album {id, index, count}` on each of its messages, the caption on the first.
+
+**Mentions in SZ Chat's own groups** (2026-12-25), capability `groups.mention`, feature `mention` on the group (there whenever the person can write). `conversation_id` is `group:<group_id>`, as for `react`.
+
+- `mentions: [{conversation_id, name}]` on `send_group_message`, on `send_message` to a group (also with `attachments`: it is about the caption, on the first message), and on `edit_message`.
+  `conversation_id` is that of the row in `members` or `group_members`; `name` is what stands after "@" in the text. Names are found as in linked chats: the longest one after "@", not in an e-mail address, not in a quoted line,
+  not where a Latin name goes on with a letter. Whom the app names counts first; another "@Name" counts when exactly one member has that full name; of two with the same name, nobody. Somebody who is not in the group is passed over without an error.
+  At most 7 people per message; the first 7 in the text count. The text itself is sent as written.
+- `edit_message`: with `mentions`, those count from then on (`[]`: only those named in full). Without the field, whoever was mentioned stays so while their name is still there. An edit never posts a notification; the row shows it while the message is unread.
+- `mentioned: true` on a message of somebody else's that means this person. `mentioned: true|false` on the group, in `groups` and `group_conversation`: an unread message means them. It goes when the group is read, on any of their devices.
+- Such a message posts a notification although the group is muted, also when the app is closed. The notification itself is the ordinary one.
+- `group_members` (and `members` on `group_conversation`) now has everybody who is in the group, for guests too, in groups with `distribution`. A guest who is no friend has `conversation_id: "member-…"`, the same as `sender_conversation_id` of what they write,
+  `name` as above their messages ("Leo · 1a2b3c4d"), and **`alias`** ("Leo"): what they call themselves. Where `alias` is there, show and write that after "@". `person` works for them too. Rows with `left: true` or without `joined` are not to be offered, nor `self`.
+  In a group without `distribution`, `members` on `group_conversation` has everybody, as before.
+- Announce `groups.mention` together with `groups.files` and `groups.members`. The full list comes only to somebody all of whose devices announced all three once.
+
+*Earlier apps.* They see the text and nothing else, and hold nobody back. Two people with this library can mention each other in a group whose creator has an earlier one. There, guests know the creator and whoever has written, as before,
+and while the group is muted and the app closed, a mention that reaches the person through the mailbox does not ring: the notification comes when the app next runs.
+
+**Adding and removing people, leaving a group**, capability `groups.members`; features `add`, `remove` (the creator), `leave`
+
+- Groups without `distribution` (everybody is everybody's friend) have a fixed list: no `add`, `remove` or `leave`; `members_note` says so.
+- `change_members {group_id, add?: [conversation_id], remove?: [conversation_id]}` → `{}`. `add`: friends, invited as when the group was made (they accept or decline). `remove`: the `conversation_id` of rows in `members`.
+  Somebody added sees only what is written after they joined. Somebody removed gets nothing written afterwards. Both can be done while they, or others, are away.
+  Somebody who is in, or invited, already is passed over. If one of them can't be added, nobody is. There is no limit to how many.
+- `cannot_add: [conversation_id]` on `group_conversation`, for whoever has `add`: friends not to offer, because they are in, are invited, or need to update SZ Chat first.
+  `cannot_add_note` is a sentence about them for the page where people are chosen, e.g. "Mia and Leo need to update SZ Chat before you can add them."; missing when there is nothing to say. When `change_members` adds nobody, its error's `message` names who couldn't be added.
+- A row in `members`, and in the pages of `group_members`, has `can_remove: true` where that is offered, and `left: true` once they left or were removed: list those not at all. `member_count` leaves them out.
+- `leave: {label, confirm {title, body, confirm_label, cancel_label, destructive}}` on `group_conversation`: show `label` as the menu entry and ask `confirm` as it is, then `leave_group {group_id}` → `{}`. For the creator it ends the group for everyone, and the words say so.
+  A `remove` is asked with `remove_confirm` (the same fields) of that `members` row.
+- Afterwards the group stays with its messages, `can_send: false`, `state: "unavailable"` and `unavailable_reason: "left" | "removed" | "ended"`. **`notice`** is then the text to show in place of the writing field ("You left this group."); show `notice` whenever it is there, also for a reason you don't know.
+  It is on the row in `groups` too.
+- Taking a group off the list: feature `delete` and `delete_history {conversation_id}`, capability `chats.delete`. It is there for every group except an open invitation; afterwards the row has `chat_deleted: true`. A group the person left, was removed from, or that ended goes for good; any other comes back with its next message.
+- "Leo left", "You removed Leo", "Mei joined" are `messages` of `kind: "event"` with `label` and `text`, like a message that was taken back. Never unread, no notification.
+  Their `history_id` starts with `e`. `mark_group_read` and `message_id` of `group_conversation` take it and mean the message before that line; `latest_history_id` never is one. Nothing there can be reacted to, quoted or deleted.
+  A group the person left, was removed from, or that ended can still be marked as read.
+- Errors: `group_needs_update` when somebody's app is too old for that (`members_note` on the group says so beforehand, and then `add` and `remove` are missing), `not_allowed`, `stale`. Each comes with a `message` to show as it is.
+
+Between helpers these are group events too, in the field GROUP of a MESSAGE. None goes to a device that did not say it knows them (STATUS, inner field 15):
+
+- `[2,"chain",id,list,part,of,bytes]`: a person's signed list of devices, for their friends, in parts of 12,000 bytes.
+- `[2,"devices",group,0|1,time]`: the creator says whether the group works this way.
+- `[kind,"title",group,time,title]` and `[kind,"picture",group,time,picture,part,of,bytes]`: from the creator; the newest time holds.
+- A `post` or `change` written on another device than the one its author is known by has two more values after the signature: that device, and by whose word it is the author's
+  (`[[device,signer,signature],…]`, at most 8). A post of a device that was removed is taken only if it was written before, and for seven days; an edit, a taking back or a reaction of it never.
+- A refused group event is sent again later, less and less often: the other side may not have heard of a new device yet.
+
 **What to ask first**: the action `recall_message` has `confirm {title, body, confirm_label, cancel_label, destructive}`. Show it as it is: a file's body says something
 different from a message's.
 
@@ -233,6 +445,64 @@ different from a message's.
 
 **Previews from a phone**: each entry of `files` and `attachments` may have `preview`, the absolute path of a baseline JPEG (not progressive) made by the app, at most
 512 pixels a side and 512 KiB. The other side sees it before the file arrives. One that does not fit is left out; the file goes all the same.
+
+**Words with a photo or file, and albums** (from a client that announces `chats.captions`; the `welcome` lists it too):
+
+- One `send_message {conversation_id, text, client_token, attachments, quote_item_id?}`, `attachments` in the order shown. `text` goes with the first file when every device of both people shows such words and
+  it has at most 4,096 bytes; otherwise as a message of its own, as before. The client needn't know which: `message_id` is "" when it went with the file.
+- `caption` on a file's item, a string or null, in every state: waiting, declined, cancelled, failed. With `quote_item_id` the item has `quote` as a message has, and `caption` leaves the `> quote` form out.
+- `album: {id, index, count}`, or null: photos and videos of one `send_message` or `send_files`, at most ten; the eleventh begins the next. `index` counts from 0, `count` is how many of it are in this chat here, so it
+  changes while they arrive or when one is deleted or taken back. A file of another kind sent between the photos stands after the album. Null for a photo that stands alone, and for those of a friend with an older app. Each stays an item of its own.
+- `media: "photo"|"video"|"voice"|"file"` on a file's item, by its name's ending.
+- `sent_ms` on every item but the day lines: when it was sent, in milliseconds.
+- The words are found by search and shown by the list, a quote and the notification, and a link in them is among the `links` of `conversation_media`. `edit_message` changes them (`edited: true`); a file sent without words takes none.
+- Between helpers: STATUS, inner field 17 (4 bytes), bit 0, says that a device's app shows them; it is remembered, and told among the person's own devices. Only then an OFFER carries SENT_AT, TEXT, QUOTE and
+  ALBUM (66): an ID of 16 bytes, the place and the number (1 byte each). The ID counts only together with the time the album was sent. An older helper leaves out all four.
+
+**Photos, voice messages and videos by themselves** (from a client that announces `files.auto`; the `welcome` lists it too; without such a client every file waits as before):
+
+- From friends whose key isn't in question, decided once, when the offer is new: photos and voice messages on mobile data, and videos too on Wi-Fi or a cable, each up to a size. All else waits with `accept_offer` and
+  `decline_offer`. A Wi-Fi the system calls metered counts as mobile data; while roaming, or with data saver or low data mode on, nothing comes by itself.
+- `settings` has `auto_files: {label, note, mobile: {label, mb, value_label, choices: [{mb, label}]}, wifi: {…}}`; `mb` 0 is "Never". `set_auto_files {mobile_mb?, wifi_mb?}` → `{}` with an `mb` of the choices, else `invalid_field`.
+  For this device only. At first 10 on mobile data and 50 on Wi-Fi.
+- `set_auto_accept` of a friend stands above it: on, everything of theirs is taken as before; switched off, photos wait too, on all of the person's devices. Never touched, the sizes count.
+- `get: {label}` on a photo, video or voice message of a friend that waits, else null: draw its place with `file.size_label`, and one tap calls `accept_offer`. The label is for screen readers. `actions` still has both.
+- They are published in the store's `received/friends`, not in Downloads; `file.path` names them. One taken with a tap from an app with `files.auto` lies there too and doesn't count in the day's limits. `fetch_from_friend` puts a photo, video or voice message there too. The meta line doesn't say "accepted automatically".
+- Such a file doesn't make its row in the list `waiting`, and the notification says "{name} sent a photo", whether or not it is here yet.
+- In 24 hours, for each friend: 200 files, 100 MB on mobile data, 1 GB on Wi-Fi; for all friends on mobile data 200 MB. Nothing comes by itself when less than 2 GB would stay free. What came once, or was deleted here, doesn't come by itself again.
+- The phones' `route` object has `limited`: roaming, data saver or low data mode. It is never sent.
+
+**Read, typing, last seen** (`chats.presence`, between friends; the app announces it when it has the question and the three switches):
+
+- **The question comes first.** Nothing of the three is sent or shown until the person answered on one of their devices: not asked yet, on, or off.
+  - The `list` view has `privacy_question: {text, allow, choose, not_now}`, else null (also while the person has no friend). Show it in the chat list with these texts, as a question with three buttons.
+  - `allow`: `set_privacy {read: true, typing: true, last_seen: true}`.
+  - `not_now`: `set_privacy` with all three false. Nothing goes and the question doesn't come back, on any of the person's devices; the switches stay in the settings, off.
+  - `choose`: open the three switches, all off, and call `set_privacy` with all three when the person leaves that page. Until then nothing goes. Only what the person switches on is shared; leaving it untouched is the same as `not_now`.
+  - Closing the app or going past it is no answer. Never answer it for the person, and never call `set_privacy` at the start.
+- `set_privacy {read?, typing?, last_seen?}` → `{}`, true or false, for all of the person's devices. Any call is the answer; what it leaves out keeps its value, at first off. Other values: `invalid_field`.
+- The `settings` view has `privacy: {asked, label, note, read: {on, label, note}, typing: {…}, last_seen: {…}}`. With `asked: false` all three are off; do as after `choose`.
+- Each counts both ways: with one off, friends don't learn it and the person doesn't see it of anybody. "Read" counts from the moment it is switched on: what the person read before, or while it was off, is never told afterwards. A call that says "on" again changes nothing.
+- **Read:** own messages and files have `read`; true once the friend read them, and then the label (`status.label`, `status_label`) is "Read". `status.state` stays `delivered`. In the `list` view `newest_state` can be `"read"`.
+- **What counts as read** (`chats.seen`): the app says which message was on the screen, with `seen {conversation_id, item_id}` → `{}`. An app that announces `chats.seen` must do so, or friends never see "Read"; it does so only when the helper offers it too.
+  - `item_id`: the newest message or file that was on the screen, the person's own or the friend's; of an album its newest photo. Only while the list is at rest, the window is in front, the app is unlocked and nothing covers the chat. An item that isn't in the chat: `not_found`.
+  - Call it when that item changes, and again with the same item when a message comes into the visible part above it: a friend's message can cross with the person's own and be drawn above it. Not while scrolling.
+  - The friend is told "Read" up to that message and no further. It counts for all of the person's devices. Opening the chat, a message that arrives in the open chat, and writing one tell the friend nothing.
+  - `mark_read`, and an answer written in a notification, count as read up to the newest message.
+  - The person's own number of unread messages stays as it was: opening the chat clears it.
+  - In a group or a linked chat the answer is `{}` and nothing happens.
+  - An app without `chats.seen` counts a chat as read when it is opened, as before. A device of the person with an older library still tells the friend "Read" for a chat that was opened on any of them, until it is updated too.
+- **Typing:** `set_typing {conversation_id, what: "text"|"voice"|"none"}` → `{}` when it changes and again every 4 seconds while it goes on. It ends after 6 seconds without a call, and when a message is sent. In a chat where it has no use the answer is `{}` too.
+- **Last seen:** on a computer the app calls `set_active {active}` → `{}` when its window comes to the front and when it no longer is. On a phone the library knows.
+- The conversation view and the rows of the `list` view have `presence: {typing: "text"|"voice"|null, online, last_seen_ms, label, short}`, else null. `label`: "typing…", "recording a voice message…", "online", "last seen today at 14:02". `short`, where there is little room: "recording…", "last seen 14:02", "last seen yesterday", "last seen 23 Dec". Show it under the name; in the list only while `typing` isn't null, in place of the last message.
+- **When it goes.** At once on a direct connection. Over the relay read and last seen go every 30 seconds whatever happened, always the same length, and typing never, so the relay learns nothing from it. It never makes a connection or wakes a phone: an app in the background is told when it comes to the front. How far somebody read also goes with their next message, inside its encryption, wherever that waits.
+- A friend's older app: "Delivered" stays, `presence` is null. Groups have none of the three. Linked chats have only typing.
+
+Wire: STATUS `shows` bit 1 (2): this device's app shows it; PRESENCE goes to nobody else, and to nobody while their key change waits. PING field 67 PRESENCE, 18 bytes: version 1; bits 1 read, 2 typing, 4 last seen (what the sender shares), 8 here now, 16 writing, 32 recording; read up to this SENT_AT (u64 ms, 0 unknown); last here (u64 ms, whole minutes, 0 unknown). MESSAGE field 68 READ_TO, u64 ms, only to a friend who shares read too. READ_SPAN, field 70, 16 bytes, on PING next to PRESENCE (always, 0 and 0 say nothing) and on MESSAGE in place of READ_TO: two SENT_AT (u64 ms), read after the first and up to the second. The first is not 0 when some of the friend's messages were read before "read" was switched on; then PRESENCE says 0 for "read up to", and an older app, which would take all before it as read, hears nothing. The times are the ones the writer gave the messages, also when their clock was ahead (up to an hour) and the message was kept with its time of arrival. The receiver leaves out what lies between the time it held and the first one. It keeps only later times, none more than an hour past now. One exception: when the friend's device that told it says an earlier time in PRESENCE, a message got there late and is unread, and the earlier time counts.
+
+Own devices: an ITEM event has field 16, the time the sender gave a message, if that was ahead of its arrival.
+
+Known: a message that got there late, from before "read" was switched on, can be shown as read although it was not on the screen. A message that lands above the visible part of an open chat too, unless the app calls `seen` again.
 
 **Own files**: a file sent from this device has its path in `file.path` too, in private and linked chats, for as long as that file is still there as it was sent
 (same size, same modification time). Moved, deleted or changed: `path` is null, and the preview remains. A Mac sends the person's own file, so nothing is to be done there. A phone app
@@ -268,7 +538,7 @@ a feature in the list, and nothing for one that is not. In SZ Chat's own private
 - A photo, file or voice note is a `transfer` with the ordinary `file`, `thumbnail`, `state`, `progress`, `actions` and paths, and
   `caption`, `media: "photo"|"video"|"voice"|"file"`, `duration_ms`. Not here yet: `state: "waiting_for_you"` with the action
   `accept_offer`, labelled "Download". A photo or video always has `thumbnail: {path, width, height}`; `path` is `""` while no picture is here.
-  Files are under `received/` (own ones where they were, or `Outgoing/`), pictures and icons under `thumbnails/`, in the helper's home. New photos and voice notes up to 10 MB come by themselves when the chat is open.
+  Files are under `received/` (own ones where they were, or `Outgoing/`), pictures and icons under `thumbnails/`, in the helper's home. New photos up to 10 MB come by themselves, also while their chat is closed (§ Photos in advance), voice messages never.
 - `card` on a `message`: something shared, such as a link, see **Cards** below.
 - Own messages may have the actions `recall_message` and `edit_message`, only while the connector allows them.
 
@@ -300,7 +570,7 @@ Everything in a card was written by the source, which may be wrong or hostile. S
   ask by itself (Mac, Android).
 - `picture` is decoded like any picture from someone else: at the size it is shown.
 
-**Notifications** have `thread` and `conversation_id` = the ref, the chat's name as title and, in a group, "sender: text". Read state is shared
+**Notifications** have `thread` and `conversation_id` = the ref, the chat's name as title and, in a group, "sender: text"; there also `sender_id` (library 66), the `id` in `conversation_members` of who wrote the newest message, absent while previews are off. Read state is shared
 between the devices of one account, chat by chat. Pins, drafts and folders are kept by the client as for any chat, by `conversation_id`.
 
 **Friend requests** from an app are ordinary friend requests, in the same place, with the same controls and notification.
@@ -336,25 +606,46 @@ Source → app, fields:
 | `media {id, name, size, kind, mime?, width?, height?, duration_ms?, preview?, has_preview?, caption?}` | event | `kind`: `photo`, `video`, `voice`, `file`. `preview` up to 12 KiB before base64, never on `history`: `has_preview: true` there. `caption: false` when `text` is only the `Photo` or file name that older apps need |
 | `media.sticker: true` | event | With `kind: photo`: a sticker or an animated picture. Apps that know it draw it without a bubble, small (about 160 dp), and play GIF or animated WebP; the others show it as a photo. The item has `sticker: true`, `media: "photo"`; its original (`file.path`, unchanged) is fetched by itself when it comes on screen up to 2 MB, else with Download as any photo. Clients keep it out of the photo gallery: it is not among the pictures one leafs through from a photo, nor in a chat's list of photos. The source gives `name` the ending of its format (`.gif`, `.webp`, `.png`, `.jpg`): `file.path` keeps it, and clients choose by it whether it moves. List, notification and spoken text say Sticker. `text` stays `Sticker` with `caption: false` |
 | `card {kind, title, description?, site?, url?, open?, id?, preview?, has_preview?, resolve?, caption?}` | event | Something shared, see **Cards on the wire**. With a picture, `media` (a `photo`, never a sticker) stands beside it |
-| `quote {event_id?, sender?, text?}` | event | `text` up to 240 characters |
+| `coming {kind, state?, width?, height?, caption?}` | event without `media` and `card` | A picture that isn't here yet. `kind`: `photo`, `video` or `sticker`; `state`: `waiting` (default) or `failed`. `text` is the word with `caption: false`, or what the person wrote with it. An `update` with `media` ends it, one with neither keeps it, `coming: null` ends it without a picture |
+| `partial: true` | event | `text` is only the beginning. An `update` with the whole text and without `partial` completes it |
+| `media.on_tap: true` | event | Getting the original does something over there, so it is fetched only when a person asks. `size` is then more than 10,000,000 for libraries that don't know it: they fetch photos up to that by themselves, and before library 61 voice messages too |
+| `media.too_big: true` | event | The source will never have the original: no download is offered |
+| `quote {event_id?, sender?, text?}` | event | `text` up to 240 characters. Left out for a message that disappears: it is looked up while that is still here |
+| `expires {after_s, at_ms?}` | event, reply | It disappears `after_s` seconds (up to a year) after it was read. `at_ms`: its end, once that is known. The earliest end counts; an `update` never moves it back. A reply has no `at_ms`: it runs from the `result` `sent` or `submitted`. Only to devices whose `hello` has `expires` in `can` |
+| `expires_s` | thread | What a message written there carries as `after_s`. Absent: it stays |
 | `mentions: [{id, name}]`, `mentions_me: true` | event | `text` holds `@name` |
 | `notice: true` | event | About the chat, not by a person: "Mei added Leo". Never unread |
 | `edited: true` | event with `update` and `rev` | A person changed it |
 | `recalled: true` | event with `update` and `rev` | A person took it back. `text` says so for older apps, which then lose the old text too. With `history: true` it was taken back before the import |
+| `removed: true` | event with `recalled` | The source corrects its own mistake, a message stored twice for instance. The message goes from every device without a trace, a notification or an unread mark, and nothing brings it back. Apps that don't know the field show it as taken back. Only for the source's own events; a person's reply sent from the app stays |
 
 Source → app, kinds:
 
+- `read {source, thread_id, event_id, rev, timestamp_ms}`: the person read this chat in the app itself, up to and with this message. The highest `rev` counts. It never makes anything unread and is
+  shown nowhere. A message that isn't here yet is waited for. Only to devices whose `hello` has `read` in `can`.
 - `members {source, thread_id, event_id, timestamp_ms, members: [{id, name, picture?, me?, left?, username?, phone?, chat?}]}`, up to 100: changes per
   member, newest `timestamp_ms` wins. `username` up to 64 characters and `phone` up to 32, as the person themself could show or dial them; `chat` is the `thread_id` of
   the chat of two with them.
+- `thread` also: `reaction_choices`, a list of up to 100 emoji of up to 32 characters each in the order to show them, or `"any"`: what one may react with there. Missing: the usual six. Only with the feature `react`.
+- `thread` also, in a chat of two: `person.details: [{label, value}]`, at most 12 lines about the other person, label up to 40 characters, value up to 500, plain text. A new `person` replaces the old lines.
+- Feature `contact` on a `thread`, and from the app `action: "contact"` with only `thread_id`: the person opened the page of whom they talk to there. It comes at most every ten minutes for a chat. The source
+  may then publish the chat again, with a better picture or more `details`. No answer is waited for. **It goes only to the person's own computer that runs the source.** The source must not do anything with it that
+  the other one could notice, such as a visit to their profile that the app over there tells them about; if it can't look without that, it doesn't offer the feature.
+- Feature `typing` on a `thread`: the app can show that somebody writes here, so it is told. What it shows of others comes without the feature, see Notes of the moment.
+- Feature `load` on a `thread`, and from the app `action: "load"` with `event_id`: somebody wants that picture or the rest of that text now. Results: `sent` once the update is published, `failed`: they may try
+  again, `gone`: nothing is offered any more.
 - `reactions {source, thread_id, event_id, rev, reactions: [{emoji, count, by?: [{id, name}], me?}]}`: all of that message's reactions, highest `rev` wins.
 - `app {source, app_name, event_id, icon, scheme?, timestamp_ms}`: the app's icon, up to 16 KiB before base64. `scheme`: how links into the app begin, without the colon. The newest record counts.
+- `app {source, app_name, event_id, timestamp_ms, alert?, needs_you: {id, rev, title, text, text_desktop?, open?, thread_id?, since_ms, reminder?}}`, or `needs_you: {id, rev, done: true}`: the app
+  needs the person. One at a time for a source; the highest `rev` wins, whatever comes last. It is an `app` record, so apps that know nothing of it take it silently. `open`: a scheme and `://`,
+  by the rules for `scheme`; not together with `thread_id`. `alert: true` on a new one and on each reminder wakes a sleeping phone. `hello` with `level: 3`: a device of the person shows it, so
+  what is said in a message for older ones isn't needed there. The tap comes back as `action` `resolve` with an empty `thread_id` and the id as `event_id`.
 - `request {source, app_name, event_id, name, picture?, text, state: "waiting"|"accepted"|"declined"|"expired", can_decline?, thread_id?, rev, timestamp_ms}`: someone
   asks to become a contact. `event_id` is the request's stable id; highest `rev` wins; `text` is their greeting, up to 500 characters; `thread_id` once
   accepted. Requests from before the import: send only those still waiting.
 - `media`: the answer to a `fetch`. Only the library writes it.
 
-App → source: `reply` as today with `media`, `quote {event_id}`, `mentions`; `action`; `hello {source, level, timestamp_ms}`. The library writes and
+App → source: `reply` as today with `media`, `quote {event_id}`, `mentions`; `action`; `hello {source, level, can, timestamp_ms}`, where `can` lists what this library takes beyond its level: `expires`, `read`. The person's devices give each other all they get, so a device lists only what each of them takes, and sends `hello` again when that changes. They know it of each other from `shows` in STATUS (bit 3, always set). To a device of the person that hasn't said it within 10 s, a message with `expires` goes as one that is gone already. The library writes and
 reads them, the source sees them as rows.
 
 **Cards on the wire**
@@ -378,7 +669,18 @@ reads them, the source sees them as rows.
 - An `update` can add a card to a message, or an address or a picture to a card. What the new card leaves out stays, but for `caption` and `resolve`. A photo sent before becomes the picture of a card without one. As with every `update` there is no notification and nothing becomes unread.
 - What the library does not accept in a card is left out of it; a card without a usable title is no card, and `text` is shown.
 
-Previews and pictures are asked for only when they come on screen, originals when someone wants them. So importing old messages sends text only.
+Previews and pictures are asked for only when they come on screen, originals when someone wants them, except new photos. So importing old messages sends text only.
+
+**Photos in advance**
+
+The library sends `fetch` with `part: "original"` for a new photo as soon as its event is here, whether or not anyone opened the chat. For the source this is an ordinary `fetch`: it answers from the file it named with `ref`, and needs no other change.
+
+- Only `media.kind: "photo"`, stickers included, with a known `size` up to 10,000,000. Never with `on_tap` or `too_big`, never on `history` or the person's own messages, and not the picture of a card.
+- Never in advance: voice messages, videos, files, and the actions `read`, `contact`, `load` and `resolve`. A photo that came in advance sends no `read`: that goes out when the person opens the chat.
+- At most 4 are open at once, over all of the person's devices together: each device takes its share of the 4 by its place in the list of their devices. One without an answer for 10 minutes gives its place to the next. What one device asked for is copied to the others from there. Only when that takes more than half a minute, they send a `fetch` of their own.
+- Not in muted chats, not when older than a day, and each photo once: one that failed or was deleted to make room waits for a tap, one that was stopped for its chat to be opened.
+- The sizes the person chose for photos on mobile data and on Wi-Fi count here and in the open chat, and nothing comes by itself while roaming or in data saver. A phone that does not know its network yet waits until it does. In advance the limits for a day count too, with the linked app as one friend. This holds once an app with `files.auto` has introduced itself; without one, photos come only while the chat is open, as before.
+- A source for which getting a photo does something over there, or is slow or limited, says so with `on_tap`.
 
 **Library calls for the source's profile**
 
@@ -398,6 +700,7 @@ Previews and pictures are asked for only when they come on screen, originals whe
 - `plugin_media_done {peer_id, reply_id}`: the source has copied the file at `path`; it is deleted.
 - `plugin_media_send {peer_id, source, media_id, part, reply_id, path}` → `{}`: answers a fetch with a local file. Resumable; the same `reply_id` never sends twice.
   It is also the fetch's result. `plugin_media_state {peer_id, reply_id}` → `{state: "sending"|"done"|"failed"}`: keep the file while `sending`.
-- `plugin_send {peer_id, items: [{text, client_token}]}` (up to 64) → `{accepted}`: like that many `send_message`, in one step.
+- `plugin_send {peer_id, items: [{text, client_token, forget?}]}` (up to 64) → `{accepted}`: like that many `send_message`, in one step. `forget: true`: once the device has it, its words
+  leave this profile and its file; that it was sent stays known, so the same `client_token` is never sent again. While no device has it, it stays.
 
 An answer waits up to 24 hours for its source. The Python calls are described in `README.md`.

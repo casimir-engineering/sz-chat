@@ -150,6 +150,25 @@ impl TlsStream {
         Ok(this)
     }
 
+    /// Writes all of `buf`. It fails once none of it could leave for `limit`; the socket's own write timeout says how
+    /// often that is looked at.
+    pub fn write_all_within(&mut self, mut buf: &[u8], limit: Duration) -> io::Result<()> {
+        let mut moved = std::time::Instant::now();
+        while !buf.is_empty() {
+            // SAFETY: the context is live; `buf` is readable for its length.
+            match unsafe { szf_tls_write(self.tls, buf.as_ptr(), buf.len()) } {
+                n if n > 0 => {
+                    buf = &buf[n as usize..];
+                    moved = std::time::Instant::now();
+                }
+                0 | WANT_READ | WANT_WRITE if moved.elapsed() < limit => {}
+                0 | WANT_READ | WANT_WRITE => return Err(ErrorKind::TimedOut.into()),
+                _ => return Err(io::Error::other("TLS write")),
+            }
+        }
+        Ok(())
+    }
+
     /// The TCP connection underneath, for timeouts and shutting it down.
     pub fn tcp(&self) -> &TcpStream {
         &self.io

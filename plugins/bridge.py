@@ -29,26 +29,35 @@ from cryptography.exceptions import InvalidTag
 VERSION = b"SZP1"
 BINARY = b"SZB1"          # a frame with bytes: a piece of a file, a picture, a long list
 HOST, PORT, PATH = '127.0.0.1', 38473, '/v1/events'
-LIMIT = 32768
+LIMIT = 524288
+TEXT, LONGEST = 3000, 100000     # one message in SZ Chat; what a source may give, which run.py passes on as several
 CHUNK = 1048576          # of a file
 FILE_MAX = 2 * 1024**3
 PREVIEW_MAX, PICTURE_MAX, ICON_MAX = 12288, 65536, 16384
 DAY = 86400000
+STAY = 31536000          # seconds: the longest time a message that disappears may have
 SLUG = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
 FIELDS = {'source','event_id','thread_id','thread','sender','text','timestamp_ms'}
-FLAGS = ('can_reply','from_me','history','group','update','mentions_me','notice','edited','recalled')
-RICH = {'origin','sender_id','media','card','quote','mentions'}
+FLAGS = ('can_reply','from_me','history','group','update','mentions_me','notice','edited','recalled','removed','for_older','partial')
+RICH = {'origin','sender_id','media','coming','card','quote','mentions','expires','forget'}
 RECORD = {'kind','source','event_id','timestamp_ms'}
 KINDS = {  # besides RECORD: required, optional
-    'thread': ({'thread_id','thread'}, {'app_name','group','can_reply','features','picture','member_count','person'}),
+    'thread': ({'thread_id','thread'}, {'app_name','group','can_reply','features','picture','member_count','person','reaction_choices','expires_s'}),
     'reactions': ({'thread_id','rev','reactions'}, set()),
-    'recall': ({'thread_id','rev'}, {'history'}),
+    'recall': ({'thread_id','rev'}, {'history','removed'}),
+    'read': ({'thread_id','rev'}, set()),  # everything up to this message was read over there
     'members': ({'thread_id','members'}, set()),
     'app': ({'app_name','icon'}, {'scheme'}),
+    # The app can't go on without the person: signed out over there, or something to confirm on their phone.
+    'needs_you': ({'app_name','rev'}, {'done','title','text','text_desktop','open','thread_id','since_ms','reminder','alert'}),
+    # Whether messages come in over there. Never kept: only the newest counts, and only while it is new.
+    'link': ({'state'}, {'since_ms','checked_ms'}),
+    'typing': ({'thread_id','what'}, {'name'}),  # somebody writes there now. Kept by nobody
     'request': ({'app_name','name','text','state','rev'}, {'picture','can_decline','thread_id'})}
 # What the person can do in a chat, besides text.
-FEATURES = ('photo','file','voice','quote','mention','react','recall','edit','read')
+FEATURES = ('photo','file','voice','quote','mention','react','recall','edit','read','load','contact','typing')
 MEDIA = {'photo': 'Photo', 'video': 'Video', 'voice': 'Voice message', 'file': 'File'}
+COMING = ('photo','video','sticker')
 SMALL = 'card'             # the `ref` of a card's picture that is only here: the source is never asked for it
 CARDS = ('link','app','place','contact','record','other')
 ADDRESS_MAX = 2048
@@ -62,6 +71,7 @@ NEVER = (
 FAMILIES = ('android', 'app-', 'chrome', 'com.apple', 'edge', 'facetime-', 'itms-', 'macappstore', 'moz-', 'ms-', 'otpauth-', 'safari-', 'x-')
 PLAIN = {'source','reply_id','event_id','thread_id','timestamp_ms','text'}
 REPLY_LEASE = 90000
+LATER = 20000             # and one that the source gave back untouched comes again after this
 REPLY_AGE = 86400000     # an answer waits this long for its source, as in any chat app
 
 
@@ -108,6 +118,8 @@ def image(text, largest):
 
 
 MEMBER = ('name','picture','me','username','phone','chat')
+CONTACTS = 'contacts'  # members of this are the app's own contact list. No chat has this ID.
+CONTACT = ('name','picture','username','phone','chat','start')
 
 
 def contact(about):
@@ -116,6 +128,27 @@ def contact(about):
         line(about['username'], 64)
     if 'phone' in about:
         line(about['phone'], 32)
+
+
+def details(lines):
+    """What else the app shows about a person, each with a name of its own."""
+    check(type(lines) is list and 0 < len(lines) <= 12)
+    for about in lines:
+        shape(about, {'label','value'})
+        line(about['label'], 40)
+        line(about['value'], 500)
+
+
+def validate_coming(coming):
+    """A picture that is not here yet, or never will be. None: there is none to come any more."""
+    if coming is None:
+        return
+    shape(coming, {'kind'}, {'state','width','height','caption'})
+    check(coming['kind'] in COMING and coming.get('state', 'waiting') in ('waiting','failed'))
+    check(coming.get('caption', False) is False)
+    for side in ('width','height'):
+        if side in coming:
+            number(coming[side], 1, 100000)
 
 
 def people(items, most, *, optional=('name',)):
@@ -130,11 +163,11 @@ def people(items, most, *, optional=('name',)):
         contact(item)
         if 'chat' in item:
             slug(item['chat'])
-        check(all(item.get(flag, True) is True for flag in ('me', 'left')))
+        check(all(item.get(flag, True) is True for flag in ('me', 'left', 'start')))
 
 
 def validate_media(media):
-    shape(media, {'id','kind','name','size'}, {'mime','width','height','duration_ms','preview','has_preview','caption','ref','sticker'})
+    shape(media, {'id','kind','name','size'}, {'mime','width','height','duration_ms','preview','has_preview','caption','ref','sticker','too_big','on_tap'})
     token(media['id'])
     check(media['kind'] in MEDIA)
     line(media['name'], 255)
@@ -146,6 +179,7 @@ def validate_media(media):
             number(media[key], 1 if key != 'duration_ms' else 0, most)
     check(media.get('has_preview', True) is True and media.get('caption', False) is False)
     check('sticker' not in media or media['sticker'] is True and media['kind'] == 'photo')
+    check(media.get('too_big', True) is True and media.get('on_tap', True) is True)
     if 'preview' in media:
         image(media['preview'], PREVIEW_MAX)
     if 'ref' in media:
@@ -210,6 +244,9 @@ def validate_rich(event):
         slug(event['sender_id'])
     if 'media' in event:
         validate_media(event['media'])
+    if 'coming' in event:
+        validate_coming(event['coming'])
+        check('media' not in event and 'card' not in event)
     if 'card' in event:
         validate_card(event['card'])
         # A photo beside a card is the card's picture. Apps that know no cards show it with the text.
@@ -225,10 +262,17 @@ def validate_rich(event):
             line(event['quote']['text'], 240, several=True)
     if 'mentions' in event:
         people(event['mentions'], 50)
+    if 'expires' in event:
+        shape(event['expires'], {'after_s'}, {'at_ms'})
+        number(event['expires']['after_s'], 1, STAY)
+        number(event['expires'].get('at_ms', 1), 1, now() + STAY * 1000 + 300000)
+    check(event.get('forget', True) is True)
     check(not (event.get('edited') or event.get('recalled')) or event.get('update'))
+    check(not event.get('removed') or event.get('recalled'))
+    check(not event.get('partial') or not event.get('recalled') and 'coming' not in event)
 
 
-def validate(event, source, *, queued=False):
+def validate(event, source, *, queued=False, longest=TEXT):
     check(type(event) is dict)
     kind = event.get('kind')
     if 'kind' in event:
@@ -240,6 +284,7 @@ def validate(event, source, *, queued=False):
     for field in ('source','event_id','thread_id'):
         if field in event:
             slug(event[field])
+    check(kind == 'members' or event.get('thread_id') != CONTACTS)
     check(type(event['timestamp_ms']) is int and (queued or now()-7*DAY <= event['timestamp_ms'] <= now()+300000))
     if 'message_timestamp_ms' in event:
         check(type(event['message_timestamp_ms']) is int and 0 < event['message_timestamp_ms'] <= now()+300000)
@@ -254,8 +299,8 @@ def validate(event, source, *, queued=False):
     if 'app_name' in event:
         line(event['app_name'], 80)
     for field in ('thread','sender','text'):
-        if field in required and not (kind == 'request' and field == 'text'):
-            line(event[field], 3000 if field == 'text' else 120, several=field == 'text')
+        if field in required and not (kind == 'request' and field == 'text') and kind != 'needs_you':
+            line(event[field], longest if field == 'text' else 120, several=field == 'text')
     if not kind:
         validate_rich(event)
     elif kind == 'thread':
@@ -266,9 +311,17 @@ def validate(event, source, *, queued=False):
         if 'member_count' in event:
             number(event['member_count'], 0, 1000000)
         if 'person' in event:
-            shape(event['person'], (), {'username','phone'})
+            shape(event['person'], (), {'username','phone','details'})
             check(event['person'] and not event.get('group'))
             contact(event['person'])
+            if 'details' in event['person']:
+                details(event['person']['details'])
+        number(event.get('expires_s', 1), 1, STAY)
+        choices = event.get('reaction_choices', 'any')
+        if choices != 'any':
+            check(type(choices) is list and 0 < len(choices) <= 100 and all(type(c) is str for c in choices) and len(set(choices)) == len(choices))
+            for choice in choices:
+                line(choice, 32)
     elif kind == 'reactions':
         check(type(event['reactions']) is list and len(event['reactions']) <= 50)
         for reaction in event['reactions']:
@@ -278,13 +331,29 @@ def validate(event, source, *, queued=False):
             people(reaction.get('by', []), 100)
             check(reaction.get('me', True) is True)
     elif kind == 'members':
-        people(event['members'], 100, optional=(*MEMBER,'left'))
+        people(event['members'], 100, optional=(*(CONTACT if event['thread_id'] == CONTACTS else MEMBER),'left'))
     elif kind == 'request':
         line(event['name'], 120)
         check(event['text'] == '' or not line(event['text'], 500, several=True))
         check(event['state'] in ('waiting','accepted','declined','expired') and type(event.get('can_decline', False)) is bool)
         if 'picture' in event:
             token(event['picture'])
+    elif kind == 'typing':
+        check(event['what'] in ('text','voice','none') and ('name' not in event or not line(event['name'], 120)))
+    elif kind == 'link':
+        check(event['state'] in ('ok','starting','down'))
+        check('checked_ms' not in event or event['state'] == 'ok')
+        for time in ('since_ms','checked_ms'):
+            number(event.get(time, 1), 1, now()+300000)
+    elif kind == 'needs_you':
+        check(event.get('done', True) is True and ('done' in event) != ('title' in event and 'text' in event))
+        check('done' not in event or not set(event) & KINDS[kind][1] - {'done'})
+        for field, most in (('title', 120), ('text', 500), ('text_desktop', 500)):
+            if field in event:
+                line(event[field], most)
+        if 'open' in event:  # an app and nothing in it
+            check(type(event['open']) is str and event['open'].endswith('://') and len(event['open']) <= 34 and 'thread_id' not in event)
+            scheme(event['open'][:-3])
     elif kind == 'app':
         image(event['icon'], ICON_MAX)
         if 'scheme' in event:
@@ -363,8 +432,54 @@ def open_plain(path, root=None):
     return os.fdopen(file, 'rb')
 
 
-def unseal(key, frame, source, *, queued=False):
-    return validate(unpack(key,frame),source,queued=queued)
+def unseal(key, frame, source, *, queued=False, longest=TEXT):
+    return validate(unpack(key,frame),source,queued=queued,longest=longest)
+
+
+def pieces(text):
+    """A long text as several, cut at a line or a space where there is one, and never inside an emoji."""
+    found = []
+    text = text.strip()
+    while len(text) > TEXT:
+        end = max(text.rfind('\n', TEXT // 2, TEXT), 0) or max(text.rfind(' ', TEXT // 2, TEXT), 0)
+        if not end:
+            end = TEXT
+            while end > TEXT - 40 and (text[end] in '\u200d\ufe0f' or text[end-1] == '\u200d' or unicodedata.combining(text[end])
+                                       or '\U0001f3fb' <= text[end] <= '\U0001f3ff' or '\U0001f1e6' <= text[end] <= '\U0001f1ff'):
+                end -= 1
+        found.append(text[:end].rstrip())
+        text = text[end:].lstrip()
+    return [*found, text]
+
+
+def _script(letter):
+    return unicodedata.name(letter, '').split(' ')[0].split('-')[0]
+
+
+def named(text, mentioned, members):
+    """Who of `mentioned` ({id: name}) the text really names: "@" and the whole name, and no other member it could be.
+    Earlier apps also give the one whose name only begins like the one in the text."""
+    names = {i: about['name'] for i, about in members.items() if about.get('name') and not about.get('left')}
+    names.update({i: name for i, name in mentioned.items() if i in names})
+    times = {}
+    for at in (i for i, letter in enumerate(text) if letter == '@'):
+        before, rest = text[at-1:at], text[at+1:]
+        if before.isalnum() and before.isascii():
+            continue  # an address
+        here = {i for i, name in names.items() if rest.startswith(name)}
+        if not here:
+            continue
+        name = max((names[i] for i in here), key=len)
+        after, then = rest[len(name):len(name)+1], rest[len(name)+1:len(name)+2]
+        if after.isalnum() and _script(after) == _script(name[-1]) or unicodedata.combining(after or ' ') or after in ('-', '_', '.', '@') and then.isalnum():
+            continue  # a longer word
+        times[name] = times.get(name, 0) + 1
+    found = set()
+    for name, often in times.items():
+        whose = {i for i in mentioned if names.get(i) == name}
+        if len(whose) <= often:  # more of that name than the text has: nobody knows which
+            found |= whose
+    return found
 
 
 def new_key(path):
@@ -454,7 +569,7 @@ class Queue:
         check(PLAIN <= set(item) and item["source"] == self.source and type(item["timestamp_ms"]) is int)
         token(item["reply_id"])
         rich = set(item) != PLAIN
-        if not (item.get("action") == "fetch" and item["thread_id"] == ""):  # a picture may belong to no chat
+        if not (item.get("action") in ("fetch", "needs_you_tap") and item["thread_id"] == ""):  # these may belong to no chat
             slug(item["thread_id"])
         check(rich or SLUG.fullmatch(item["event_id"]) and item["text"])
         check(type(item["text"]) is str and len(item["text"]) <= 3000)
@@ -463,13 +578,13 @@ class Queue:
             state = 'expired'
         # A chat keeps its order. What only reads never waits for what is being sent.
         action = item.get('action', '')
-        lane = self.tag(b'lane', '\0'.join([action if action in ('read', 'fetch', 'resolve') else '', item['thread_id'], item['reply_id']
-                                            if action in ('fetch', 'resolve') else item['event_id'] if action in ('accept', 'decline') else '']))
+        lane = self.tag(b'lane', '\0'.join([action if action in ('read', 'contact', 'fetch', 'resolve', 'load', 'needs_you_tap') else '', item['thread_id'], item['reply_id']
+                                            if action in ('fetch', 'resolve', 'load') else item['event_id'] if action in ('accept', 'decline', 'start') else '']))
         with self.available, self.db:
             self.db.execute("DELETE FROM replies WHERE state='done' AND created<?",(now()-8*DAY,))
             if self.db.execute("SELECT 1 FROM replies WHERE id=?",(tag,)).fetchone():
                 return False
-            if action == 'read':  # the newest says it all
+            if action in ('read', 'contact', 'needs_you_tap'):  # the newest says it all
                 self.db.execute("UPDATE replies SET state='sent' WHERE lane=? AND state='pending' AND lease=0", (lane,))
             self.db.execute("INSERT INTO replies(id,created,frame,state,lease,lane,rich) VALUES(?,?,?,?,0,?,?)",
                 (tag,now(),seal(self.key,item),state,lane,rich))
@@ -507,11 +622,11 @@ class Queue:
                         self.db.execute("UPDATE replies SET lease=1 WHERE state='pending' AND lease>? AND holder IS NOT ?",
                                         (now(), session))
                         self.sessions.add(session)
-                    row = self.db.execute("""SELECT id,frame,lease FROM replies r WHERE state='pending' AND lease<=? AND rich<=?
+                    row = self.db.execute("""SELECT id,frame,lease,holder FROM replies r WHERE state='pending' AND lease<=? AND rich<=?
                         AND NOT EXISTS(SELECT 1 FROM replies o WHERE o.lane=r.lane AND o.state='pending' AND o.rowid<r.rowid
                         AND o.rich<=?) ORDER BY rowid LIMIT 1""",(now(),rich,rich)).fetchone()
                     if row:
-                        tag, data, lease = row
+                        tag, data, lease, holder = row
                         item = self._reply(tag,data)
                         if item["timestamp_ms"] <= now()-REPLY_AGE:
                             self.db.execute("UPDATE replies SET state='expired' WHERE id=?",(tag,))
@@ -519,16 +634,28 @@ class Queue:
                         self.db.execute("UPDATE replies SET lease=?,holder=? WHERE id=?",(now()+REPLY_LEASE,session,tag))
                         for private in ('path', 'was'):
                             item.pop(private, None)
-                        return dict(item, poll_id=poll_id, **({'again': True} if rich and lease else {}))
+                        return dict(item, poll_id=poll_id, **({'again': True} if rich and lease and holder != 'later' else {}))
+                item = rich and self.moment()
+                if item:
+                    return dict(item, poll_id=poll_id)
                 remaining = end-time.monotonic()
                 if remaining <= 0:
                     return None
                 # An answer whose lease ends meanwhile comes back without anything new arriving.
                 self.available.wait(min(remaining, 5))
 
+    def moment(self):
+        """What counts only now and is kept nowhere. Only the hub of run.py has that."""
+
     def _hold(self, reply_id, session):
-        self.db.execute("UPDATE replies SET lease=?,holder=? WHERE id=? AND state='pending' AND lease>0",
+        self.db.execute("UPDATE replies SET lease=?,holder=? WHERE id=? AND state='pending' AND lease>0 AND holder IS NOT 'later'",
                         (now()+REPLY_LEASE, session, self.tag(b'reply',reply_id)))
+
+    def put_off(self, reply_id):
+        """Not done and not begun either: it comes again, not marked `again`."""
+        with self.lock, self.db:
+            check(self.db.execute("UPDATE replies SET lease=?,holder='later' WHERE id=? AND state='pending' AND lease>0",
+                                  (now()+LATER, self.tag(b'reply', reply_id))).rowcount)
 
     def complete(self, reply_id, status):
         check(status in ('submitted','expired','failed','sent','gone'))
@@ -547,6 +674,9 @@ class Queue:
 
     def attachment(self, reply_id, offset):
         check(False)
+
+    def can(self):
+        return []
 
     def results(self):
         with self.lock, self.db:
@@ -588,7 +718,7 @@ class Ingress(BaseHTTPRequestHandler):
     def do_POST(self):
         response = b""
         try:
-            check(self.path in (PATH,"/v1/replies","/v1/results","/v1/members","/v1/pictures","/v1/files","/v1/attachments")
+            check(self.path in (PATH,"/v1/replies","/v1/results","/v1/members","/v1/pictures","/v1/files","/v1/attachments","/v1/devices")
                   and self.headers.get_content_type() == 'application/octet-stream')
             check('Transfer-Encoding' not in self.headers and len(self.headers.get_all('Content-Length', [])) == 1)
             size = int(self.headers['Content-Length'])
@@ -649,8 +779,13 @@ class Ingress(BaseHTTPRequestHandler):
         if self.path == "/v1/results":
             shape(data, {"reply_id","timestamp_ms","status"}, {"message"})
             token(data["reply_id"])
+            if data["status"] == "later":
+                return q.put_off(data["reply_id"])
             q.complete(data["reply_id"], data["status"], **({"message": data["message"]} if "message" in data else {}))
             self.server.ready.set()
+        elif self.path == "/v1/devices":
+            shape(data, {"timestamp_ms"})
+            return seal(q.key, {"can": q.can()})
         elif self.path == "/v1/attachments":
             shape(data, {"reply_id","timestamp_ms","offset"})
             token(data["reply_id"])

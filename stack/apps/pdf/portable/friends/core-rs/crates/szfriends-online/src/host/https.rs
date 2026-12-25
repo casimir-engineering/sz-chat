@@ -149,7 +149,7 @@ impl Stream {
     fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         match self {
             Self::Clear(tcp) => tcp.write_all(bytes),
-            Self::Tls(tls) => tls.write_all(bytes),
+            Self::Tls(tls) => tls.write_all_within(bytes, CONNECT),
         }
     }
 }
@@ -161,11 +161,17 @@ pub struct Http {
     roots: Roots,
     cancel: Cancel,
     stream: Option<Stream>,
+    met: bool,
 }
 
 impl Http {
     pub fn new(origin: Origin, roots: Roots, cancel: Cancel) -> Self {
-        Self { origin, roots, cancel, stream: None }
+        Self { origin, roots, cancel, stream: None, met: false }
+    }
+
+    /// Whether a call got as far as a connection to the host.
+    pub fn met(&self) -> bool {
+        self.met
     }
 
     fn connect(&self) -> std::io::Result<Stream> {
@@ -203,6 +209,7 @@ impl Http {
             }
         }
         let stream = self.connect()?;
+        self.met = true;
         self.exchange(stream, call).map_err(|(error, _)| error)
     }
 

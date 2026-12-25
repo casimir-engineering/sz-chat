@@ -77,20 +77,39 @@ c.serve(handle)
 
 | Call | Use it for |
 |---|---|
-| `thread` | a chat, with or without messages, and every change of its title, `picture`, `can_reply` or `features`. In a chat of two also the other person’s `username` and `phone` |
+| `thread` | a chat, with or without messages, and every change of its title, `picture`, `can_reply` or `features`. In a chat of two also the other person’s `username` and `phone`, and `details=[('Region', 'Lisbon')]`: up to 12 more lines your app shows about them, in its order. Give all three every time: what is missing goes. `reaction_choices=['👍', '❤️']` if one may react only with certain emoji, or `'any'` |
 | `members` | the complete list; whoever is missing has left. Or only changes: `complete=False, left=['ada']`. A `Member` can have `username` and `phone`, to be copied from their profile, and `chat`, the ID of your chat of two with them |
+| `contacts` | the app’s whole contact list, also people without a chat, see below |
 | `publish` | a message. `media=`, `quote='msg-1'`, `mentions=['sam']`, `mentions_me=True` for @all, `notice=True` for a line such as “Ada joined” |
 | `publish(..., from_me=True)` | what the person wrote in the other app |
 | `publish(..., history=True)` | older messages you import: not unread, no notification |
 | `publish(..., card=Card('Title', url='https://…'))` | a link, article, mini app, place or contact that someone shared, see below |
+| `publish(..., coming=Coming('photo'))` | a picture you don’t have yet, see below |
 | `publish(..., update=True)` | new text, or a photo that arrived later. What you leave out stays. `edited=True` when a person changed it |
+| `publish(..., partial=True)` | the beginning of a long text, when you don’t have the rest yet, see below |
+| `remove` | a message that was your mistake, such as one sent twice: it goes without a trace. Apps from before this show “Message taken back” |
 | `recall`, `reactions` | a message taken back, with `history=True` if that was before the import; all reactions to a message, as `{'👍': ['ada']}` |
 | `request` | someone who asks to become a contact, and later what became of it |
 | `icon` | the app’s icon, and `scheme='…'` if you have links that open the app |
 
-`features` is what the person can do in that chat besides text: `photo`, `file`, `voice`, `quote`, `mention`, `react`, `recall`, `edit`, `read`. List only what `handle` does.
+`features` is what the person can do in that chat besides text: `photo`, `file`, `voice`, `quote`, `mention`, `react`, `recall`, `edit`, `read`, `load`, `contact`, `typing`. List only what `handle` does.
 
-**Photos and files.** Publish a small preview and `ref`, your own note of where the original is. The original stays where it is until someone opens it: then you get `fetch` with your `ref`, and `give` a path, bytes or an open file. A path that leads through a link, or out of `root`, is refused. `Media.of(path)` makes the preview with Pillow if it is installed, or on a Mac. A picture that cannot be made small is left out. A preview has up to 12 KB, a chat or member picture 64 KB, the icon 16 KB, a file 2 GB.
+**Photos and files.** Publish a small preview and `ref`, your own note of where the original is. The original stays where it is until someone opens it: then you get `fetch` with your `ref`, and `give` a path, bytes or an open file. A path that leads through a link, or out of `root`, is refused. `Media.of(path)` makes the preview with Pillow if it is installed, or on a Mac. A picture that cannot be made small is left out. A file you don't have yet is announced the same way, with size 0: `Media('video', 'Video.mp4', 0, ref='…', preview=…, duration_ms=…)`. The person sees it loading until you `give` it, for hours if need be. One you will never have, because it is too long or too big for instance: `too_big=True`; learnt only at the `fetch`: publish the message again with it and finish with `'gone'`. Photos and voice messages up to 10 MB are fetched as soon as the chat is open. `on_tap=True` if that must wait until a person asks for this one. A preview has up to 12 KB, a chat or member picture 64 KB (a larger one is made smaller, up to 640 px wide; give the largest you have, as it also fills the screen), the icon 16 KB, a file 2 GB.
+
+**A picture that is still on its way.** `coming=Coming('photo', width=1080, height=1440)`, or `'video'` or `'sticker'`, in place of `media`. People see an empty picture of that kind. Publish the message again with `update=True` and `media` once you have it, or with `coming=Coming('photo', failed=True)` when you give up: then it says “Couldn’t load”. If you stop before you know, you need to do nothing: it stops waiting by itself, and a later `media` still replaces it. `coming=False` with an update: no picture will come, only the text counts. With the feature `load` people can tap “Try again”: you get `load` with `a.message_id`. Publish the update and return `c.finish(a)`. If you just return, it is not available any more; an exception means that they can try again.
+
+**A long text you only have the beginning of.** `partial=True` with what you have, without an “…” of your own. Then publish the message again with `update=True` and the whole text: it is complete in the same place, with no second notification. With the feature `load` you get `load` with `a.message_id` when someone opens the chat: get that text first, publish it and return `c.finish(a)`. A text may have up to 100,000 characters: what one message can't hold goes on in others right below it, which go along with every update, `recall` and `remove`.
+
+**Messages that disappear.** `c.publish(…, expires=86400)`: it goes from every device that many seconds after it was read. Once your app knows the end, because it was read there for instance, publish it again with `update=True`, `expires=` and `expires_at_ms=`. The earliest end counts. Your own side has to delete too: a message that has ended is not taken again, even if you publish it.
+
+- Ask `c.can_expire()` each time before you publish one. It is `True` only when every connected device takes it away at its end. While it is `False`, publish that there is a message and leave out its words: a device that can't do it gets nothing of a message with `expires`.
+- Give the chat the feature `read`. When the person reads it on one device, the others then learn its end, and you get `read`.
+- `c.thread(…, expires=86400)`: what the person writes there carries it too, and its time runs from your `finish(a, 'sent')`. Publish their message with `expires=` like any other. `expires=None` or leaving it out: messages stay.
+- Nothing of such a message stays in the files on this computer once the devices have it. For other messages, `forget=True` does that for the sending profile. The bridge’s own queue keeps them encrypted, for devices you connect later.
+
+**Read in your app.** `c.read(thread_id, message_id)`: everything up to this message counts as read in SZ Chat too, and its notification goes.
+
+**Who is writing.** `c.typing(thread, name='Lena')` while someone writes in your app, `c.typing(thread, 'voice')` while they record, `c.typing(thread, 'none')` when they stop. Say it again every few seconds. With the feature `typing` on a chat you also get it of the person: an action `typing` with `text` `'text'` or `'voice'`, again about every five seconds, and once with `on=False`. There is nothing to finish. You get none if the person doesn't share when they write.
 
 **Stickers and animated pictures.** `Media.of('/pictures/wave.gif', sticker=True)`. They show small and without a bubble, and GIF and animated WebP play. Those up to 2 MB are fetched as soon as they come on screen: `give` the file as the app has it, not converted.
 
@@ -112,11 +131,40 @@ c.publish('room-7', 'msg-3', thread='Support', sender='Ada', group=True,
 - You learn the address or the picture later: publish the same message with `update=True` and the card. What you leave out stays, but for `text` and `resolve`: give those again. A photo you sent before, with words, can become a card this way; nobody is notified.
 - You only know the address by looking for it: `resolve=True`. When the person wants it you get `resolve` with `a.message_id`. Publish the update and return `c.finish(a)`. If you just return, the person is told that the link is not available; an exception means that they can try again. They wait up to two minutes, and a second tap in that time asks you nothing.
 
-**What you get back.** `a.kind` is `message`, `react`, `recall`, `edit`, `read`, `fetch`, `resolve`, `accept` or `decline`. `a.message_id` is the message it is about, for a `message` the one it quotes.
+**Contacts.** SZ Chat’s Contacts page has a tab for each linked app. It shows the people you have a chat of two with, until you give the app’s own list:
 
+```python
+c.contacts([Member('ada', 'Ada', chat='dm-ada'), Member('bo', 'Bo', start=True)])
+```
+
+- Give the whole list after each start and when it changed, up to 5,000 people; only the differences travel. If the app tells you single changes: `complete=False, left=['ada']`.
+- `start=True`: there is no chat yet and the app lets one write to them. When somebody taps “Message” you get `start` with the contact’s ID in `a.message_id`. Publish an empty `thread`, give the contact again with its `chat`, and return. Nobody is told anything before the first message. If it can’t be done, return `c.finish(a, 'gone')`.
+- IDs stay the same while somebody is a contact. Use the ID they have as a member of a group only if it is surely the same person.
+- Pictures are welcome, not required: without one their initials show. Don’t fetch hundreds for this.
+- No chat can have the ID `contacts`.
+
+**When your app needs the person.** Signed out over there, or a confirmation waits on their phone:
+
+```python
+c.needs_you('signin-7', title='Example needs you to sign in again',
+            text='Tap to open Example, then confirm there. Until then no messages come in or go out.',
+            text_desktop='Confirm on your phone. Until then no messages come in or go out.', open='example://')
+...
+c.needs_you_done('signin-7')
+```
+
+They get a notification at once, muted or not, and find it above their chats until it is done. Reminders after 30 minutes and 4 hours come by themselves. `open` is the scheme of the app and nothing more; `chat=` instead of it names a chat of yours that has more, a code to scan for instance. One request at a time: a new ID replaces the last one. After a restart say again what holds now; the same twice sends nothing. Both return `False` while the bridge that runs doesn't know them. For devices that don't either, publish what they need as a message with `for_older=True`.
+
+**Whether messages come in.** `c.link('ok', checked=ms)`, `c.link('starting')`, `c.link('down', since=ms)`: at every change, and with `ok` about once a minute: after five minutes without a word SZ Chat shows that nothing comes in. `checked` is when you last really looked over there. SZ Chat shows it on the app's tab. It is never kept: say it again after a restart. `'link' in connector.FEATURES` tells whether it is there, `'long_text'` whether a text may have `bridge.LONGEST` characters.
+
+**What you get back.** `a.kind` is `message`, `react`, `recall`, `edit`, `read`, `fetch`, `resolve`, `load`, `contact`, `accept`, `decline`, `start`, `typing` or `needs_you_tap`. `a.message_id` is the message it is about, for a `message` the one it quotes.
+
+- `needs_you_tap`: the person wants to do now what `needs_you` asked for; `a.message_id` is its ID. Ask over there once more if the last request has run out.
+- `react`: with `a.on` false `a.emoji` is empty. Take back the reaction the person had given, whichever it was.
 - `read` comes each time the person opens the chat, also when nothing was unread. Handle it as often as it comes.
+- `contact`, with the feature `contact`: the person looks at the page of whom `a.thread_id` is with. If you have a better picture of them now, or know more, publish the chat again. Nobody waits for an answer: until it comes, the page shows what is there. It comes at most every ten minutes per chat, so ask your app less often if that costs something. For a group that has the feature it means that the list of its members is open: give the members again if you know more of them now.
 - Actions of one chat come in order, one at a time. Other chats go on meanwhile.
-- Returning without `finish` means sent, for `fetch` and `resolve` not available. An exception means failed. Use `'submitted'` if the app took the message without confirming it, `'expired'` if the chat is gone, and `c.later(a)` to get the action again within 90 seconds.
+- Returning without `finish` means sent, for `fetch`, `resolve` and `load` not available. An exception means failed. Use `'submitted'` if the app took the message without confirming it, `'expired'` if the chat is gone, and `c.later(a)` when nothing of it was done yet: you get the action again within 90 seconds, for up to 24 hours. While you are signed out over there, answer every message with `later`: it waits with a clock and goes out by itself after the sign-in.
 - Pass the app’s ID of what you sent as `message_id`. When you publish that message later, it does not show twice.
 - Actions wait up to 24 hours for a connector that is not running. If it stopped before `finish`, the action comes again as soon as it is back, with `a.again`: check whether it went out before you send it.
 - Check that you may write to the chat, and never pick a chat by its title.
@@ -148,7 +196,7 @@ Run `python3 -B -m unittest test_bridge test_source_api` from `plugins`. With is
 
 ## Going back to an earlier bridge
 
-An earlier bridge cannot read messages that this one stored with cards, usernames or stickers. Stop `run.py` and your connector, then:
+An earlier bridge cannot read messages that this one stored with cards, usernames, stickers or pictures on their way. Stop `run.py` and your connector, then:
 
 ```sh
 python3 -B go_back.py --base ~/.sz-example

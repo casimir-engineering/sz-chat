@@ -38,13 +38,12 @@ void remove(const QString &, std::function<void(bool)> done) {
 // What the person taps under a voice message.
 void ChatWindow::State::voiceTextAction(const QJsonObject &item, const QString &command) {
 	const auto key = itemKey(item);
-	const auto place = VoicePlace{ id, key, filePath(item), account };
+	const auto place = VoicePlace{ id, key, filePath(item) };
 	if (command == u"voice_hide"_q) return keepVoiceText(place, {}, {});
 	if (command == u"voice_stop"_q) {
 		ChatListener::stopFetching(voiceText.fetching.take(key));
 		return showVoiceStage(key, {});
 	}
-	if (!voiceText.here) return command == u"voice_language"_q ? chooseSpoken(place) : hearOnline(place, {});
 	const auto guard = QPointer<State>(this);
 	ChatListener::languages([=, this](ChatListener::Languages known) {
 		if (!guard || id != place.chat) return;

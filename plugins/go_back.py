@@ -3,8 +3,10 @@
 
     python3 -B go_back.py --base ~/.sz-example
 
-It takes out what that bridge does not know: cards (their words and pictures stay), usernames, phone numbers, stickers
-as such, the app's link scheme, and wishes for a card's address that nobody has answered. A copy of the queue is made
+It takes out what that bridge does not know: cards (their words and pictures stay), usernames, phone numbers and what
+else a contact says, stickers as such, empty pictures for what is still on its way (the word stays), the app's link
+scheme and choice of reactions, what the app needs the person for (say needs_you_done first and wait a minute, or it stays
+on their screens), and wishes for an address, a picture or a chat that nobody has answered. A copy of the queue is made
 beside it first. Then start the earlier run.py. What the devices already have does not change."""
 import argparse
 import os
@@ -14,15 +16,19 @@ import sys
 import base
 import bridge
 
-MEMBER = ('username', 'phone', 'chat')
+MEMBER = ('username', 'phone', 'chat', 'start')
 
 
 def plain(event):
-    for key in ('card', 'person', 'scheme'):
+    for key in ('card', 'coming', 'person', 'reaction_choices', 'scheme', 'removed', 'for_older', 'partial'):
         event.pop(key, None)
+    if 'features' in event:
+        event['features'] = [feature for feature in event['features'] if feature not in ('load', 'contact')]
     media = event.get('media')
     if media:
         media.pop('sticker', None)
+        media.pop('too_big', None)
+        media.pop('on_tap', None)
     for member in event.get('members', []):
         for key in MEMBER:
             member.pop(key, None)
@@ -48,6 +54,10 @@ def main():
     with db:
         for seq, frame in db.execute('SELECT seq,frame FROM log WHERE frame IS NOT NULL').fetchall():
             event = bridge.unseal(key, frame, about['source'], queued=True)
+            if event.get('kind') == 'needs_you':  # that bridge can never say that it is done
+                db.execute('DELETE FROM log WHERE seq=?', (seq,))
+                changed += 1
+                continue
             before = bridge.encode(event)
             if bridge.encode(plain(event)) != before:
                 db.execute('UPDATE log SET frame=? WHERE seq=?', (bridge.seal(key, event), seq))
@@ -59,7 +69,7 @@ def main():
                     member.pop(name, None)
             db.execute('UPDATE people SET frame=? WHERE room=?', (bridge.seal_binary(key, people, rest), room))
         for name, frame in db.execute("SELECT id,frame FROM replies WHERE state='pending'").fetchall():
-            if bridge.unpack(key, frame).get('action') == 'resolve':
+            if bridge.unpack(key, frame).get('action') in ('resolve', 'load', 'contact', 'start', 'needs_you_tap'):
                 db.execute("UPDATE replies SET state='failed' WHERE id=?", (name,))
                 dropped += 1
     db.close()

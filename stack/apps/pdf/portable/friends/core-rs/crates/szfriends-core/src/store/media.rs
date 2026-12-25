@@ -259,7 +259,8 @@ impl Store {
         thumbnail_row(self.connection(), transfer_id, &self.thumbnail_directory()).ok().flatten()
     }
 
-    /// Our picture of a file we offer, while the offer is still pending and has none.
+    /// Our picture of a file we send, when it has none. `qoi` is kept for the friend while the offer is pending; one
+    /// that is on its way or arrived already needs the picture for our own history only.
     pub fn set_outgoing_thumbnail(
         &mut self,
         transfer_id: &str,
@@ -271,16 +272,28 @@ impl Store {
         let directory = self.thumbnail_directory();
         let name = checked_name(&directory, path, width, height)?;
         self.write(|conn| {
-            let transfer = load(conn, transfer_id)?;
-            let pending = transfer
-                .is_some_and(|t| t.outgoing && matches!(t.state, TransferState::Queued | TransferState::Offered));
-            if !pending || thumbnail_row(conn, transfer_id, &directory)?.is_some() {
+            let transfer = load(conn, transfer_id)?.filter(|t| t.outgoing).ok_or(StoreError::Stale)?;
+            let qoi = match transfer.state {
+                TransferState::Queued | TransferState::Offered => Some(qoi),
+                TransferState::Sending | TransferState::Delivered => None,
+                _ => return Err(StoreError::Stale),
+            };
+            if thumbnail_row(conn, transfer_id, &directory)?.is_some() {
                 return Err(StoreError::Stale);
             }
             conn.execute(
                 "INSERT INTO transfer_thumbnails (transfer_id, source, width, height, png_name, qoi, delivered, \
-                 created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
-                params![transfer_id, ThumbnailSource::Local as i64, width, height, name, qoi, unix_now()],
+                 created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    transfer_id,
+                    ThumbnailSource::Local as i64,
+                    width,
+                    height,
+                    name,
+                    qoi,
+                    qoi.is_none(),
+                    unix_now()
+                ],
             )?;
             Ok(())
         })
