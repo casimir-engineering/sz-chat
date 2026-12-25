@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 150652
+# Try 151228
 jobs:
-  held:
+  ring:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -19,13 +19,41 @@ jobs:
         run: |
           gh run download 51743960009 -n helper -D out/helper
           gh run download 51743960009 -n installer -D out/release
-          curl -fsSL -o out/50.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.49/SZChat-windows-x64.exe
-          echo "7139ce9ac5dc10f302aed95250a242aad67159c1f5494a05737486c7d1a8f0dc  out/50.exe" | sha256sum -c
+          python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
+      - name: A sound cable instead of loudspeaker and microphone
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - name: Let programs use the microphone
+        shell: pwsh
+        run: |
+          foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone') {
+            New-Item $k -Force | Out-Null
+            Set-ItemProperty $k Value Allow
+          }
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/ring.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p 4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-ring, path: shots, retention-days: 3 }
+  update:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51733206427 -n helper -D out/helper
+          curl -fsSL -o out/58.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.82/SZChat-windows-x64.exe
+          echo "b709f2c4a100091ce218a7a9d7025bc1b6916f4a1a6273f23e951dad8dd070f6  out/58.exe" | sha256sum -c
           python -m pip install --quiet pywinauto==0.6.9 pillow==11.3.0
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/held.py out/50.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/filenames.py out/58.exe - out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-held, path: shots, retention-days: 3 }
+        with: { name: shots-update, path: shots, retention-days: 3 }
