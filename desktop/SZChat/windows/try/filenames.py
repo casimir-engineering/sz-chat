@@ -11,6 +11,9 @@ newer = pathlib.Path(sys.argv[5]).resolve() if len(sys.argv) > 5 else None
 source = pathlib.Path(__file__).with_name("translate.py").read_text(encoding="utf-8")
 exec(compile(source[:source.index('@step("menu")')], "translate.py", "exec"))
 
+only = os.environ.get("ONLY")
+every = step
+step = lambda what: every(what) if not only or only in what else (lambda run: None)
 downloads = pathlib.Path.home() / "Downloads"
 sent = {}
 
@@ -181,24 +184,31 @@ def _():
 def _():
     if not newer:
         return
-    ann = Peer(newer, work, "Ann", ["groups.files", "groups.members"])
-    ann.ask("set_name", name="Ann Berg")
-    box = ann.sub("list")
-    click("addFriends")
-    click("friendsId")
-    keyboard.send_keys("^a")
-    paste(ann.friends_id())
-    keyboard.send_keys("{ENTER}")
-    ann.ask("accept_request", conversation_id=asking(ann.wait(box, asking, 120))[-1]["conversation_id"])
-    time.sleep(4)
-    click("closeAdd")
+    people = {}
+    for name in ("Ann Berg", "Cy Morgan"):
+        peer = people[name] = Peer(newer, work, name.split()[0], ["groups.files", "groups.members"])
+        peer.ask("set_name", name=name)
+        box = peer.sub("list")
+        click("addFriends")
+        click("friendsId")
+        keyboard.send_keys("^a")
+        paste(peer.friends_id())
+        keyboard.send_keys("{ENTER}")
+        peer.ask("accept_request", conversation_id=asking(peer.wait(box, asking, 120))[-1]["conversation_id"])
+        time.sleep(4)
+        click("closeAdd")
+    ann = people["Ann Berg"]
     click("newGroup")
     click("groupName")
     typed("Harbour")
-    click(text="Ann Berg", kind="ListItem")
-    keyboard.send_keys("{SPACE}")
+    for name in people:
+        click(text=name, kind="ListItem")
+        keyboard.send_keys("{SPACE}")
     click("create_group")
     time.sleep(3)
+    other = people["Cy Morgan"].sub("groups")
+    there_ = lambda d: [g for g in d.get("groups", []) if "Harbour" in str(g)]
+    people["Cy Morgan"].ask("accept_group", group_id=there_(people["Cy Morgan"].wait(other, there_, 60))[-1]["group_id"])
     groups = ann.sub("groups")
     row = lambda d: [g for g in d.get("groups", []) if "Harbour" in str(g)]
     key = row(ann.wait(groups, row, 60))[-1]["group_id"]
