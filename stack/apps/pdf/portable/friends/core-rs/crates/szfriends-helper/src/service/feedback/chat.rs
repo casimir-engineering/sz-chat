@@ -419,8 +419,6 @@ impl State {
                 linked::mark_read(self.store.connection(), &mute_name(&channel), at).map_err(internal)?;
                 self.schedule_sync_capture();
                 self.changed();
-                #[cfg(feature = "online")]
-                self.mutes_changed();
                 Ok(json!({}))
             }),
             "search_messages" => self.channel_search(connection.id(), &channel, req),

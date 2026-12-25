@@ -45,8 +45,6 @@ internal data class ChatIndex(
         val draftRows = JSONArray()
         fun row(draft: Draft) = JSONObject().put("text", draft.text).put("token", draft.token)
             .put("files", JSONArray(draft.files.map { it.absolutePath })).putOpt("quoted", draft.quoted)
-            .putOpt("mentions", draft.mentions.takeIf { it.isNotEmpty() }?.let { all ->
-                JSONArray(all.map { JSONObject().put("id", it.id).put("name", it.name).put("at", it.at) }) })
         for ((id, draft) in drafts) {
             val record = row(draft).put("id", id)
             if (draft.pending.isNotEmpty()) record.put("pending", JSONArray(draft.pending.map(::row)))
@@ -72,8 +70,7 @@ internal data class ChatIndex(
                 val paths = strings(row, "files")
                 val files = paths.map { File(it).canonicalFile }.filter { it.isFile && it.toPath().startsWith(root) }
                 val token = if (files.size == paths.size) row.getString("token") else UUID.randomUUID().toString()
-                return Draft(row.getString("text"), files, token, pending, row.string("quoted").ifEmpty { null },
-                    row.entries("mentions").map { Mention(it.string("id"), it.string("name"), it.optInt("at")) })
+                return Draft(row.getString("text"), files, token, pending, row.string("quoted").ifEmpty { null })
             }
             for (row in json.entries("drafts")) {
                 val pending = row.entries("pending").map { read(it) }.filterNot { it.empty }

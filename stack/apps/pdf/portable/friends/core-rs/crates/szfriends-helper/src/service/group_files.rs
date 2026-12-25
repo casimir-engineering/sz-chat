@@ -223,7 +223,7 @@ impl State {
             if files_only || !szfriends_core::store::groups::valid_text(&text) {
                 return Err(IntentError::field("invalid_field", if files_only { "files" } else { "text" }));
             }
-            let mut sent = self.send_group_message(gid, text, press, &req["mentions"])?;
+            let mut sent = self.send_group_message(gid, text, press)?;
             sent["transfer_ids"] = json!([]);
             return Ok(sent);
         }
@@ -254,7 +254,7 @@ impl State {
                 continue;
             }
             let caption = (index == 0 && !text.is_empty()).then(|| text.clone());
-            let (mid, fid) = self.send_group_file(&gid, file, caption, of, &token, &req["mentions"])?;
+            let (mid, fid) = self.send_group_file(&gid, file, caption, of, &token)?;
             messages.push(mid);
             sent.push(format!("{PREFIX}{fid}"));
         }
@@ -272,7 +272,6 @@ impl State {
         caption: Option<String>,
         album: Option<(String, u8)>,
         token: &str,
-        mentions: &Value,
     ) -> Result<(String, String), IntentError> {
         let path = Path::new(&file.path);
         let name = name_of(file).ok_or_else(|| IntentError::field("not_found", "path"))?;
@@ -295,7 +294,7 @@ impl State {
             width,
             height,
         };
-        let sent = self.store.send_group_file(&self.identity, gid, &media, &copy, token, mentions);
+        let sent = self.store.send_group_file(&self.identity, gid, &media, &copy, token);
         match sent {
             Ok((mid, targets)) => {
                 self.group_changed(targets);

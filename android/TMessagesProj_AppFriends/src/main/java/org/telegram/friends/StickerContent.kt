@@ -4,19 +4,29 @@ import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -25,7 +35,7 @@ internal fun isSticker(item: JSONObject) = item.optBoolean("sticker") && item.st
 
 /** The place for a sticker whose picture isn't here yet, where only its message is. */
 internal fun comingSticker(item: JSONObject): MessagePicture? =
-    coming(item)?.takeIf { it.string("kind") == "sticker" }?.let { MessagePicture("", it.optInt("width"), it.optInt("height")) }
+    item.optJSONObject("coming")?.takeIf { it.string("kind") == "sticker" }?.let { MessagePicture("", it.optInt("width"), it.optInt("height")) }
 
 // Whether its picture is on its way, and not given up.
 private fun onItsWay(item: JSONObject) = item.optJSONObject("progress") != null || item.optJSONObject("coming")?.string("state") == "waiting"
@@ -56,10 +66,21 @@ private fun filled(path: String): Boolean {
 
 private val corners = RoundedCornerShape(12.dp)
 
+/** Keeps the place of a sticker until its picture is here. */
+@Composable
+private fun StickerPlace(moving: Boolean, label: String, modifier: Modifier) {
+    val color = MaterialTheme.colorScheme.onSurface
+    val light = if (moving) rememberInfiniteTransition(label = "Sticker").animateFloat(.05f, .11f,
+        infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "Sticker") else remember { mutableFloatStateOf(.07f) }
+    Box(modifier.drawBehind { drawRect(color, alpha = light.value) }.semantics { contentDescription = "Sticker" }, Alignment.Center) {
+        if (label.isNotBlank()) Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 /** A sticker, moving if it can. It rests while nobody sees it: the view tells the picture. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSize, load: () -> Unit, menu: () -> Unit) {
+internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSize, menu: () -> Unit) {
     val edge = with(LocalDensity.current) { maxOf(size.width, size.height).roundToPx() }
     val sticker by produceState<Sticker?>(null, shown.path, edge) {
         value = if (shown.path.isBlank()) null else withContext(Dispatchers.IO) {
@@ -74,11 +95,8 @@ internal fun StickerContent(item: JSONObject, shown: MessagePicture, size: DpSiz
             }.getOrNull()
         }
     }
-    val again = if (coming(item) == null) null else loadAgain(item)
-    val taps = Modifier.combinedClickable(onClickLabel = again?.string("label") ?: "Message options", onLongClickLabel = "Message options",
-        onLongClick = menu, onClick = if (again == null) menu else load)
-    if (shown.path.isBlank()) return EmptyPlace("Sticker", onItsWay(item), coming(item)?.string("label").orEmpty(), again?.string("label").orEmpty(),
-        Modifier.size(size).clip(corners).then(taps), color = MaterialTheme.colorScheme.onSurface)
+    val taps = Modifier.combinedClickable(onClickLabel = "Message options", onLongClickLabel = "Message options", onLongClick = menu, onClick = menu)
+    if (shown.path.isBlank()) return StickerPlace(onItsWay(item), item.optJSONObject("coming")?.string("label").orEmpty(), Modifier.size(size).clip(corners).then(taps))
     val picture = sticker?.picture
     AndroidView({ ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Sticker" } },
         Modifier.size(size).then(if (sticker?.filled == true) Modifier.clip(corners) else Modifier).then(taps),

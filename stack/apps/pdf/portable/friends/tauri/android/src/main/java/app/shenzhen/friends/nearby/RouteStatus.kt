@@ -38,12 +38,6 @@ object RouteStatus {
         if (activeCaps != null) {
             out.put("validated", activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
             out.put("metered", !activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
-            // Roaming, or data saver on for this app: the person wants nothing fetched unasked.
-            val metered = !activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            val saver = manager.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
-            val roaming = Build.VERSION.SDK_INT >= 28 &&
-                !activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
-            out.put("limited", roaming || (metered && saver))
             // The system's default network is mobile data (none other, or a Wi-Fi it does not use for the Internet).
             out.put("defaultCellular", activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
             out.put("cellular", networks.any { (_, c) ->

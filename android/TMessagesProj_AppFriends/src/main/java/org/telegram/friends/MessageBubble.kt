@@ -75,8 +75,6 @@ private fun FileContent(item: JSONObject, pictured: Boolean, voice: Boolean) {
     for (key in listOf("meta_label", "status_label")) {
         val line = item.string(key)
         if (line.isBlank() || key == "meta_label" && (pictured || name.isNotEmpty()) ||
-            // The button of a voice message shows that it is coming.
-            key == "status_label" && voice && item.string("state") == "receiving" ||
             key == "status_label" && here && (pictured || name.isNotEmpty() || item.string("direction") == "out")) continue
         Text(line, fontSize = 13.sp)
     }
@@ -126,8 +124,6 @@ internal fun MessageBubble(
     extra: List<MenuChoice> = emptyList(),
     // The private chat it is in, for the text of its voice messages.
     chat: String = "",
-    // A tap gets its file without a question.
-    oneTap: Boolean = false,
     // Asks again for a translation that didn't work.
     onTranslate: (() -> Unit)? = null,
     // What else belongs to this message, above its time.
@@ -191,15 +187,13 @@ internal fun MessageBubble(
     val answered = quoted?.string("item_id").orEmpty()
     val pictured = picture != null && isPhotoOrVideo(item)
     val card = remember(item) { sharedCard(item) }
-    // One that is too big to come has nothing to play or load.
-    val voice = remember(item) { isVoice(item) && !item.optBoolean("too_big") }
-    val coming = remember(item) { coming(item) }
+    val voice = remember(item) { isVoice(item) }
     val awaited = remember(item) { comingSticker(item) }
     val still = picture ?: awaited
     val sticker = still != null && isSticker(item)
     val drawn = if (sticker) stickerSize(still!!) else null
     val timeOn = drawn != null && fitsOnSticker(item, drawn.height)
-    val words = if (coming != null) coming.string("caption") else if (file) item.string("caption").ifEmpty { voiceWords(item) } else if (card != null) card.string("caption") else quote?.body ?: item.string("text")
+    val words = if (awaited != null) "" else if (file) item.string("caption").ifEmpty { voiceWords(item) } else if (card != null) card.string("caption") else quote?.body ?: item.string("text")
     val translation = item.optJSONObject("translation")
     val inYours = remember(item) { translated(item) }
     val both = translation?.optBoolean("uncertain") == true
@@ -221,23 +215,14 @@ internal fun MessageBubble(
     // A photo or voice message that a tap gets, without a question.
     val waits = item.optJSONObject("get") != null
     val reactions = item.entries("reactions")
-    val again = loadAgain(item)
-    // What a tap on the empty place or on Play does needs no button.
-    fun byTap(action: JSONObject) = when (action.string("action")) {
-        "load_item" -> coming != null
-        "accept_offer" -> voice && (waits || oneTap)
-        "cancel_transfer" -> voice && !outgoing // Still in its menu.
-        "open", "open_file" -> voice
-        else -> false
-    }
-    val primary = actions.filter { canRunInline(it) && !waits && !byTap(it) &&
-        !(pictured && it.string("action") in setOf("open", "open_file")) }
+    val primary = actions.filter { canRunInline(it) && !waits &&
+        !((pictured || voice) && it.string("action") in setOf("open", "open_file")) }
     // What every sent message can do needs no sign. A long press shows it.
-    val offers = supportedActions(item).count { it.string("action") !in setOf("recall_message", "edit_message") && !byTap(it) } +
+    val offers = supportedActions(item).count { it.string("action") !in setOf("recall_message", "edit_message") } +
         transferOptions(item).size > primary.size && !pictured
     // The time stands on the last line of the words where nothing follows them.
     val ending = read.isNotBlank() && !(both && inYours.isNotEmpty()) && translation == null && !(voice && chat.isNotEmpty()) && card == null &&
-        primary.isEmpty() && reactions.isEmpty() && footer == null && !offers && item.optJSONObject("partial") == null
+        primary.isEmpty() && reactions.isEmpty() && footer == null && !offers
     // Or beside the reactions, where those come last.
     val reacted = reactions.isNotEmpty() && footer == null && !offers
     val large = if (file || card != null || quoted != null || quote != null) null else remember(read) { largeEmoji(read) }
@@ -288,24 +273,23 @@ internal fun MessageBubble(
                         if (quoteInYours.isEmpty() || both || original) quotedWords else quoteInYours, sender = quoted?.string("sender").orEmpty(), outgoing = outgoing,
                         open = if (answered.isEmpty() || onQuote == null) null else ({ onQuote(answered) }))
                     if (drawn != null) Box {
-                        StickerContent(item, still!!, drawn, { again?.let(onAction) }) { menu = hasMenu }
+                        StickerContent(item, still!!, drawn) { menu = hasMenu }
                         if (timeOn) TimeOnSticker(item)
                     }
                     if (file) {
                         if (sticker) Unit
                         else if (picture != null) Box {
                             PictureContent(item, picture, opening?.let { { onAction(it) } } ?: onFile) { menu = hasMenu }
+                            if (waits) SizeToGet(item, Modifier.align(Alignment.Center))
                         } else if (waits && !voice && opening != null) PlaceToGet(item) { onAction(opening) }
-                        if (voice) VoiceContent(item, outgoing, waits || oneTap, opening?.takeIf { it.string("action") == "accept_offer" }?.let { { onAction(it) } })
+                        if (voice) VoiceContent(item, outgoing, opening?.takeIf { it.string("action") == "accept_offer" }?.let { { onAction(it) } })
                         // A sticker comes by itself and quickly, so nothing needs saying meanwhile.
                         if ((!sticker || item.optJSONObject("progress") == null) && !waits) FileContent(item, pictured, voice)
                         if (read.isNotBlank()) said()
                     } else {
-                        if (coming != null && !sticker) ComingPicture(coming, again, { again?.let(onAction) }) { menu = hasMenu }
                         if (read.isNotEmpty()) {
                             if (quoted != null || quote != null) Spacer(Modifier.height(5.dp))
                             said()
-                            RestOfText(item)
                         }
                         if (card != null) SharedCard(item, card, onCard) { menu = hasMenu }
                     }
@@ -351,8 +335,7 @@ internal fun MessageBubble(
                 }
             }
             ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect,
-                if (inYours.isEmpty()) (if (quoteInYours.isEmpty()) extra
-                    else listOf(MenuChoice(if (original) "Show translation" else "Show original", R.drawable.msg_translate) { original = !original }) + extra) else listOf(MenuChoice("Copy translation", R.drawable.msg_copy) { copyPrivateText(context, "Message", plainWords(inYours)) }) + extra, choices)
+                if (inYours.isEmpty()) extra else listOf(MenuChoice("Copy translation", R.drawable.msg_copy) { copyPrivateText(context, "Message", plainWords(inYours)) }) + extra, choices)
         }
         // Over everything, so that no link or picture opens meanwhile.
         if (selected != null) Box(Modifier.matchParentSize().semantics { contentDescription = excerpt }.toggleable(selected) { onSelect?.invoke() })

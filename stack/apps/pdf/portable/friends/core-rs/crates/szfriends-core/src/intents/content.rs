@@ -341,8 +341,7 @@ pub(super) fn parse_group(kind: &str, frame: &Value) -> Result<Intent> {
             .filter(|s| crate::store::groups::valid_text(s))
             .ok_or_else(|| IntentError::field("invalid_field", "text"))?
             .to_owned();
-        let mentions = frame.get("mentions").cloned().unwrap_or_default();
-        return Ok(Intent::SendGroupMessage { group_id, text, mentions, client_token: client_token(frame)? });
+        return Ok(Intent::SendGroupMessage { group_id, text, client_token: client_token(frame)? });
     }
     Ok(Intent::AnswerGroup { group_id, accept: kind == "accept_group" })
 }

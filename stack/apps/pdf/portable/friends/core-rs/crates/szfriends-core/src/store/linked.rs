@@ -47,19 +47,6 @@ pub fn note_captions(conn: &Connection, device: &[u8; 32]) -> super::Result<bool
     mark_read(conn, &captions_name(device), 1)
 }
 
-/// The same for messages of a linked app that disappear by themselves.
-fn ends_name(device: &[u8; 32]) -> String {
-    let digest = szfriends_crypto::blake2b::<20>(None, &[b"ends", device]);
-    format!("{CHANGES}{}", hex::encode(digest))
-}
-pub fn takes_ends(conn: &Connection, device: &[u8; 32]) -> bool {
-    matches!(super::sync_log::state(conn, &ends_name(device)), Ok(Value::Integer(1..)))
-}
-/// Whether that was news.
-pub fn note_ends(conn: &Connection, device: &[u8; 32]) -> super::Result<bool> {
-    mark_read(conn, &ends_name(device), 1)
-}
-
 /// Feedback the person sent carries no name, so their devices tell each other which was theirs, the same way.
 fn feedback_name(item: &str) -> String {
     let digest = szfriends_crypto::blake2b::<20>(None, &[b"feedback", item.as_bytes()]);
@@ -144,7 +131,7 @@ pub(crate) fn mark_time(bytes: &[u8]) -> i64 {
 
 
 const MARKER: &str = "\nSZP2 {";
-const QUIET: [&str; 16] = [
+const QUIET: [&str; 15] = [
     "\"from_me\":true",
     "\"history\":true",
     "\"update\":true",
@@ -160,10 +147,9 @@ const QUIET: [&str; 16] = [
     "\"kind\":\"media\"",
     "\"kind\":\"action\"",
     "\"kind\":\"hello\"",
-    "\"kind\":\"read\"",
 ];
 /// Records about an app and its conversations, never a line of one.
-const RECORDS: [&str; 10] = [
+const RECORDS: [&str; 9] = [
     "\"kind\":\"result\"",
     "\"kind\":\"thread\"",
     "\"kind\":\"members\"",
@@ -173,7 +159,6 @@ const RECORDS: [&str; 10] = [
     "\"kind\":\"media\"",
     "\"kind\":\"action\"",
     "\"kind\":\"hello\"",
-    "\"kind\":\"read\"",
 ];
 
 /// Whether a message never counts as unread and never notifies: imports, the person's own messages from the other

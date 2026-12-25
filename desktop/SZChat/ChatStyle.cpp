@@ -196,7 +196,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 			border-color: $accent; background: $accent; image: url(:/szchat/partly.png);
 		}
 		QListWidget::item { padding: $gap; }
-		QListWidget#mentions::item { padding: $gap $inset; }
+		QListWidget#mentions::item { padding: $gap $inset; border: none; }
 		QListWidget::item:selected { background: $wash; color: $text; }
 		QSplitter::handle { background: $edge; }
 	)"_q;

@@ -320,7 +320,7 @@ internal object MessageNotifications : NotificationPresenter {
                     if (!group) setIcon(IconCompat.createWithBitmap(icon))
                 }.build()
                 val timestamp = runCatching { Instant.parse(item.time).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
-                style.addMessage(previewWords(if (group) ownWords(text) else splitReply(text)?.body ?: text), timestamp, person)
+                style.addMessage(previewWords(splitReply(text)?.body ?: text), timestamp, person)
             }
             builder.setStyle(style)
             if (latest.reply != null || latest.kind == "group") {

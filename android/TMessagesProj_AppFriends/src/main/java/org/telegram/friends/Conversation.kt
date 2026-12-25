@@ -110,7 +110,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val showPerson = LocalShowPerson.current
     val tapCard = rememberCardTaps(id) { error = it }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
-    VoiceStops(id) { data?.entries("items").orEmpty() }
+    VoiceStops(id)
     fun can(feature: String) = feature in features || !linked && feature == "quote"
     val chosen = remember(picked, data) { data?.entries("items").orEmpty().filter { it.string("item_id") in picked } }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
@@ -169,7 +169,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         }
     }
     forward?.let { messages ->
-        ForwardDialog(messages, { forward = null }) { name ->
+        ForwardDialog(id, messages, { forward = null }) { name ->
             forward = null
             picked = emptySet()
             notice = "Forwarded to $name"
@@ -238,7 +238,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE,
                             Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
-                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, { anchor = it }) { item, inAlbum ->
+                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null) { item, inAlbum ->
                             MessageBubble(
                                 item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
@@ -251,7 +251,6 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 place = places[item.string("item_id")] ?: Place.ALONE,
                                 onFile = if (data == null || !hasFile(item)) null else ({ files.open(item, data.entries("items")) }),
                                 chat = if (linked || data == null) "" else id,
-                                oneTap = linked,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onQuote = { anchor = it },
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
@@ -273,21 +272,11 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                     val command = messageCommand(item, action)
                                     when {
                                         action.string("action") == "edit_message" -> editing = item
-                                        action.string("action") == "load_item" -> scope.launch {
-                                            try { FriendsHost.call("load_item", JSONObject().put("conversation_id", id).put("item_id", item.string("item_id"))) }
-                                            catch (cancel: CancellationException) { throw cancel }
-                                            catch (failure: Exception) { error = (failure as? app.shenzhen.friends.plugin.FriendsException)?.message ?: "Couldn’t load this. Try again." }
-                                        }
                                         // Only fetches what the person tapped.
                                         (linked || item.optJSONObject("get") != null) && command?.name == "accept_offer" -> scope.launch {
                                             try { FriendsHost.call(command.name, command.arguments()) }
                                             catch (cancel: CancellationException) { throw cancel }
                                             catch (_: Exception) { error = "Couldn’t download this. Try again." }
-                                        }
-                                        command?.name == "fetch_from_friend" -> scope.launch {
-                                            try { FriendsHost.call(command.name, command.arguments()) }
-                                            catch (cancel: CancellationException) { throw cancel }
-                                            catch (failure: Exception) { error = (failure as? app.shenzhen.friends.plugin.FriendsException)?.message ?: "Couldn’t get this file again. Try again." }
                                         }
                                         command != null && needsConfirmation(action) ->
                                             pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))

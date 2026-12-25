@@ -23,23 +23,15 @@ internal fun folderKey(id: String) = "folder/$id"
 
 /**
  * What can be done with the selected [folders], in the place where chats have it. [keys] is all that is selected:
- * with [chats] among it, only what fits both is there. They are in the folder [from], or in the main list. [done] ends the selection.
+ * with chats among it, only what fits both is there. [done] ends the selection.
  */
 @Composable
-internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List<ChatFolder>, keys: Set<String>,
-                         chats: Set<String>, from: ChatFolder?, done: () -> Unit) {
+internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List<ChatFolder>, keys: Set<String>, done: () -> Unit) {
     val only = folders.singleOrNull()?.takeIf { keys.size == 1 }
     var more by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<ChatFolder?>(null) }
     var pictured by remember { mutableStateOf<ChatFolder?>(null) }
     var deleting by remember { mutableStateOf(emptyList<ChatFolder>()) }
-    var moving by remember { mutableStateOf(false) }
-    if (nestedFolders()) TelegramButton(R.drawable.msg_addfolder, "Move to folder", enabled = !store.busy) { moving = true }
-    if (moving) FolderMover(store, folders, chats, from, { moving = false }) { change ->
-        moving = false
-        store.changed = change
-        done()
-    }
     if (keys.size == folders.size) TelegramButton(R.drawable.msg_delete, if (only != null) "Delete folder" else "Delete folders", enabled = !store.busy) { deleting = folders }
     Box {
         TelegramButton(R.drawable.ic_ab_other, "More options") { more = true }
@@ -59,10 +51,7 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
             }
         }
     }
-    renaming?.let { folder -> NameFolder(store, "Rename folder", folder.name, folder, "Rename", { renaming = null }) { name ->
-        val base = store.state
-        (name == folder.name || base != null && store.apply(base, listOf(folderAction("rename", folder.id, name = name)))).also { if (it) done() }
-    } }
+    renaming?.let { folder -> RenameFolder(store, folder, { renaming = null }, done) }
     pictured?.let { folder ->
         var saved by remember { mutableStateOf(false) }
         PictureSheet(folder.name, folder.picture.isNotBlank(), { pictured = null; if (saved) done() }, {
@@ -73,17 +62,16 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
     if (deleting.isNotEmpty()) DeleteFolders(store, library, deleting, { deleting = emptyList() }, done)
 }
 
-/** Asks for a name that no other folder has than [own]. [save] says whether it worked. */
 @Composable
-internal fun NameFolder(store: FolderStore, title: String, before: String, own: ChatFolder?, button: String, close: () -> Unit, save: suspend (String) -> Boolean) {
+private fun RenameFolder(store: FolderStore, folder: ChatFolder, close: () -> Unit, done: () -> Unit) {
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
-    var name by remember { mutableStateOf(before) }
+    var name by remember { mutableStateOf(folder.name) }
     var tried by remember { mutableStateOf(false) }
     val valid = validGroupTitle(name)
-    val taken = store.state?.items.orEmpty().any { it.id != own?.id && it.name.equals(name.trim(), ignoreCase = true) }
+    val taken = store.state?.items.orEmpty().any { it.id != folder.id && it.name.equals(name.trim(), ignoreCase = true) }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
+    AlertDialog(onDismissRequest = close, title = { Text("Rename folder") }, text = {
         Column {
             OutlinedTextField(name, { name = it.take(160) }, Modifier.fillMaxWidth().focusRequester(focus),
                 label = { Text("Folder name") }, singleLine = true, enabled = !store.busy, isError = taken || name.isNotEmpty() && !valid)
@@ -97,9 +85,12 @@ internal fun NameFolder(store: FolderStore, title: String, before: String, own: 
         }
     }, dismissButton = { TextButton(close) { Text("Cancel") } }, confirmButton = {
         TextButton(enabled = valid && !taken && !store.busy, onClick = {
-            tried = true
-            scope.launch { if (save(name.trim())) close() }
-        }) { Text(button) }
+            val base = store.state
+            if (name.trim() == folder.name || base == null) close() else {
+                tried = true
+                scope.launch { if (store.apply(base, listOf(folderAction("rename", folder.id, name = name)))) { close(); done() } }
+            }
+        }) { Text("Rename") }
     })
 }
 
@@ -114,7 +105,7 @@ private fun DeleteFolders(store: FolderStore, library: ChatLibrary, folders: Lis
         scope.launch {
             val pins = library.state.pins
             val gone = base.items.withIndex().filter { (_, item) -> folders.any { it.id == item.id } }
-                .map { (place, item) -> Gone(item, place, if (nestedFolders()) null else keptPicture(item)) }
+                .map { (place, item) -> Gone(item, place, keptPicture(item)) }
             if (!store.apply(base, gone.map { folderAction("delete", it.folder.id) })) return@launch
             library.update(library.state.batch(gone.mapTo(linkedSetOf()) { folderKey(it.folder.id) }, pin = false))
             store.changed = FolderChange(if (only != null) "Folder “${only.name}” deleted" else "${gone.size} folders deleted") {
@@ -128,8 +119,7 @@ private fun DeleteFolders(store: FolderStore, library: ChatLibrary, folders: Lis
         title = { Text(if (only != null) "Delete folder “${only.name}”?" else "Delete ${folders.size} folders?") },
         text = {
             Column {
-                val filled = folders.any { store.state?.inside(it.id).orEmpty().isNotEmpty() }
-                Text("${if (only != null) "Its" else "Their"} chats ${if (filled) "and the folders inside " else ""}won’t be deleted.")
+                Text(if (only != null) "Its chats won’t be deleted." else "Their chats won’t be deleted.")
                 if (tried) store.failure?.let { Text(it, Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.error) }
             }
         },
@@ -149,15 +139,6 @@ private suspend fun keptPicture(folder: ChatFolder): JSONObject? = if (folder.pi
 /** Makes deleted folders again, with their chats, their places, their pictures and their pins as in [pins]. */
 private suspend fun bringBack(store: FolderStore, library: ChatLibrary, gone: List<Gone>, pins: List<String>): Boolean {
     val base = store.state ?: return false
-    if (nestedFolders()) {
-        // The same folders, with all that was in them.
-        if (!store.apply(base, gone.asReversed().map { folderAction("restore", it.folder.id) })) return false
-        val back = gone.map { folderKey(it.folder.id) }.filter { it in pins }
-        if (back.isNotEmpty()) library.state.let { now ->
-            library.update(now.copy(pins = (now.pins + back).distinct().sortedBy { pins.indexOf(it) }))
-        }
-        return true
-    }
     if (!store.apply(base, gone.map { folderAction("create", name = it.folder.name, chats = it.folder.chats) })) return false
     val made = store.state ?: return false
     val new = gone.associateWith { old -> made.items.find { base.named(it.id) == null && it.name == old.folder.name.trim() } }

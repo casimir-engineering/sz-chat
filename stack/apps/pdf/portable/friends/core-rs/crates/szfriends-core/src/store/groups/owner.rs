@@ -290,24 +290,13 @@ impl Store {
         text: &str,
         token: &str,
     ) -> Result<(String, Vec<String>)> {
-        self.send_group_words(identity, gid, text, token, &Value::Null)
-    }
-    /// `chosen`: whom the person picked after "@", `[{conversation_id, name}]`.
-    pub fn send_group_words(
-        &mut self,
-        identity: &Identity,
-        gid: &str,
-        text: &str,
-        token: &str,
-        chosen: &Value,
-    ) -> Result<(String, Vec<String>)> {
         if !managed(&self.conn, gid)? {
-            return self.send_direct_group_message(gid, text, token, chosen);
+            return self.send_group_message(gid, text, token);
         }
         if !valid_text(text) {
             return Err(INVALID);
         }
-        self.write(|c| say(c, identity, gid, text, token, chosen))
+        self.write(|c| say(c, identity, gid, text, token))
     }
 }
 /// The person writes `text`: the message, and who gets it.
@@ -317,7 +306,6 @@ pub(super) fn say(
     gid: &str,
     text: &str,
     token: &str,
-    chosen: &Value,
 ) -> Result<(String, Vec<String>)> {
     let t = Thread::load(c, gid)?;
     if let Some(id) = c
@@ -332,7 +320,7 @@ pub(super) fn say(
     if t.state(c, gid)? != "active" {
         return Err(StoreError::Stale);
     }
-    let id = mentions::id_for(c, gid, text, chosen)?;
+    let id = new_identifier();
     let signed = written(c, identity, gid, &id, text)?;
     let targets = post(c, &t, &signed, unix_now(), Some(token))?;
     Ok((id, targets))
@@ -427,7 +415,6 @@ pub(super) fn receive(
         ("out" | "ended" | "members", _) if t.creator == *device => {
             members::heard(c, gid, device, from, event.as_array().ok_or(INVALID)?).map(|()| vec![])
         }
-        ("people", 4) if t.creator == *device => mentions::heard(c, gid, &event[3]).map(|()| vec![]),
         ("join" | "decline", 3) if t.owner() => {
             let answer = if op == "join" { 1 } else { -1 };
             if previous == answer {
@@ -449,7 +436,6 @@ pub(super) fn receive(
             let mut targets = own::tell_members(c, gid, Some(device), false)?;
             targets.extend(changes::tell(c, gid, true)?);
             targets.extend(about::tell(c, gid, Some(device))?);
-            targets.extend(mentions::tell(c, gid)?);
             Ok(targets)
         }
         // The person's other device has their answer, or this one's join is on its way.
@@ -644,7 +630,7 @@ pub(super) fn authorize(c: &Connection, entry: &OutboxEntry, event: &Value) -> R
     let gid = if op == "invite" { group_id(&own(c)?, event) } else { event[2].as_str().ok_or(INVALID)?.to_owned() };
     let t = Thread::load(c, &gid)?;
     let key = friend(c, &entry.conversation_id)?;
-    if matches!(op, "add" | "out" | "ended" | "text" | "members" | "people" | "leave") {
+    if matches!(op, "add" | "out" | "ended" | "text" | "members" | "leave") {
         return members::authorize(c, &gid, &key, &t.creator, event);
     }
     let joining = matches!(op, "invite" | "join" | "decline");

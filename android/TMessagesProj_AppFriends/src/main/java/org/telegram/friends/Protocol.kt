@@ -37,8 +37,6 @@ class Draft(
     internal val pending: List<Draft> = emptyList(),
     // The exact message that [reply] answers, where the library asks for it.
     internal val quoted: String? = null,
-    // Whom the person chose after an @, where in the body.
-    internal val mentions: List<Mention> = emptyList(),
 ) {
     // Persist the exact wire text including the quote, so a restored retry never
     // changes either its payload or its idempotency token.
@@ -47,20 +45,18 @@ class Draft(
     val empty get() = body.isBlank() && files.isEmpty()
 
     internal val blank get() = text.isEmpty() && files.isEmpty()
-    fun withBody(value: String) = if (value == body) this else Draft(replyText(reply?.quote, value), files, pending = pending, quoted = quoted,
-        mentions = moved(mentions, body, value))
-    fun replyingTo(value: String?, item: String? = null) = Draft(replyText(value, body), files, pending = pending, quoted = item, mentions = mentions)
-    internal fun mentioning(who: Mention) = Draft(text, files, pending = pending, quoted = quoted, mentions = mentions.filter { it.at != who.at } + who)
-    internal fun withFiles(next: List<File>) = Draft(text, next, pending = pending, quoted = quoted, mentions = mentions)
+    fun withBody(value: String) = if (value == body) this else Draft(replyText(reply?.quote, value), files, pending = pending, quoted = quoted)
+    fun replyingTo(value: String?, item: String? = null) = Draft(replyText(value, body), files, pending = pending, quoted = item)
+    internal fun withFiles(next: List<File>) = Draft(text, next, pending = pending, quoted = quoted)
 
     internal fun submit(): Draft {
         if (empty) return this
-        val message = if (pending.isEmpty()) this else Draft(text, files, token, quoted = quoted, mentions = mentions)
+        val message = if (pending.isEmpty()) this else Draft(text, files, token, quoted = quoted)
         return Draft(pending = pending + message)
     }
 
     internal fun accepted(message: Draft): Draft =
-        if (pending.firstOrNull() !== message) this else Draft(text, files, token, pending.drop(1), quoted, mentions)
+        if (pending.firstOrNull() !== message) this else Draft(text, files, token, pending.drop(1), quoted)
 
     internal fun recover(): Draft = if (blank && pending.size == 1) pending.single() else this
 
@@ -72,8 +68,6 @@ class Draft(
         return JSONObject().put("conversation_id", id).put("client_token", token).apply {
             if (words.isNotBlank()) put("text", words)
             if (reply != null && quoted != null) put("quote_item_id", quoted)
-            val chosen = if (isAppRef(id)) mentions.filter { it.stands(body) }.sortedBy { it.at } else emptyList()
-            if (chosen.isNotEmpty()) put("mentions", JSONArray(chosen.map { JSONObject().put("id", it.id).put("name", it.name) }))
             if (files.isNotEmpty()) put(if (text.isBlank()) "files" else "attachments", JSONArray().apply {
                 files.forEach { put(JSONObject().put("path", it.absolutePath).put("display_name", it.name)
                     .putOpt("preview", previews[it]?.absolutePath)) }

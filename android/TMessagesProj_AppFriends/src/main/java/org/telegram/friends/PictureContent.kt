@@ -126,22 +126,18 @@ private fun ToLoad(size: String) = Surface(shape = RoundedCornerShape(24.dp), co
     }
 }
 
-/** How large a photo or video stands in a message. */
-internal fun pictureSize(shown: MessagePicture): Modifier {
-    val ratio = (shown.width.coerceAtLeast(1).toFloat() / shown.height.coerceAtLeast(1)).coerceIn(.4f, 2.6f)
-    return Modifier.width((if (ratio >= .86f) 270.dp else 312.dp * ratio).coerceAtLeast(120.dp)).aspectRatio(ratio)
-}
-
 /** The picture of a photo or video, in its place and size before it is read, so that nothing moves. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -> Unit)?, menu: () -> Unit) {
+    val ratio = (shown.width.coerceAtLeast(1).toFloat() / shown.height.coerceAtLeast(1)).coerceIn(.4f, 2.6f)
+    val wide = if (ratio >= .86f) 270.dp else 312.dp * ratio
     val picture = rememberPicture(shown.path)
     val video = isVideo(item)
     val progress = item.optJSONObject("progress")
     val waiting = progress == null && !hasFile(item) &&
         (item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") == "accept_offer" })
-    Box(Modifier.padding(top = 2.dp, bottom = 3.dp).then(pictureSize(shown))
+    Box(Modifier.padding(top = 2.dp, bottom = 3.dp).width(wide.coerceAtLeast(120.dp)).aspectRatio(ratio)
         .clip(RoundedCornerShape(10.dp)).background(LocalContentColor.current.copy(alpha = .08f))
         .combinedClickable(onClickLabel = if (open == null) "Message options" else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",
             onLongClickLabel = "Message options", onLongClick = menu, onClick = open ?: menu),

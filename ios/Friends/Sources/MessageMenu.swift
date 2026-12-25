@@ -13,7 +13,7 @@ struct MessageMenu {
     let original: Bool
     let act: (Action) -> Void
 
-    enum Action { case info, reply, forward, copy, copyTranslation(String), translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool), decline, stop }
+    enum Action { case info, reply, forward, copy, copyTranslation(String), translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool) }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -58,11 +58,6 @@ struct MessageMenu {
             rows.append(item.object("done").isEmpty ? button("Mark as done","checkmark.seal",.mark(true)) : button("Mark as open","arrow.uturn.backward",.mark(false)))
         }
         rows.append(button("Select","checkmark.circle",.select))
-        // Where a file has buttons of its own, these are among them.
-        if item.text("direction") != "out" && ["photo","video","voice"].contains(message.media) {
-            if offers("decline_offer") { rows.append(button("Decline","xmark",.decline)) }
-            if offers("cancel_transfer") { rows.append(button("Stop download","xmark",destructive:true,.stop)) }
-        }
         if features.info { rows.append(button("Info","info.circle",.info)) }
         if features.deleteMessage { rows.append(button("Delete","trash",destructive:true,.delete)) }
         if offers("recall_message") {

@@ -132,8 +132,6 @@ pub enum Intent {
     SendGroupMessage {
         group_id: String,
         text: String,
-        /// Whom the person picked after "@": `[{conversation_id, name}]`, or null.
-        mentions: Value,
         client_token: String,
     },
     SendFiles {

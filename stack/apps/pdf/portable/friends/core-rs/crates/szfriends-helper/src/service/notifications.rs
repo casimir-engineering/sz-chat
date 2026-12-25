@@ -291,8 +291,7 @@ impl State {
     fn notify_group_post(&mut self, post: (String, String, String, String, f64, String, i64)) {
         let (id, title, mid, text, sent, sender, seq) = post;
         let thread = format!("group:{id}");
-        // Somebody who mentions the person reaches them in a muted group too.
-        let quiet = self.notify_focused(&thread) || self.group_muted(&id) && !self.store.group_post_mentions(seq);
+        let quiet = self.notify_focused(&thread) || self.group_muted(&id);
         if quiet || !self.notify.may_post() || !self.store.group_post_waits(seq) {
             return;
         }

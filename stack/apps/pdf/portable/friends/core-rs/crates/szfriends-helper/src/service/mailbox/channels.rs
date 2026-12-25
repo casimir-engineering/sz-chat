@@ -12,9 +12,8 @@ impl Mailbox {
         }
         let request = json!({"type":"mailbox_wake_channel","proofs":state.channel_proofs()});
         let told = fs::read_to_string(self.channels_file()).unwrap_or_else(|_| digest(&json!({"proofs":[]})));
-        self.queue.retain(|job| !matches!(job, Job::Request(r) if r["type"] == request["type"]));
         if told != digest(&request) {
-            self.queue.push_front(Job::Request(request));
+            self.queue.push_back(Job::Request(request));
         }
     }
 

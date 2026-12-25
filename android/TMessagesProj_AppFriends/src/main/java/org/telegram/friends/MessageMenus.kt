@@ -163,18 +163,17 @@ internal fun ActionConfirmation(pending: PendingAction, cancel: () -> Unit, conf
 }
 
 @Composable
-internal fun ForwardDialog(messages: List<Forwarded>, close: () -> Unit, success: (String) -> Unit) {
+internal fun ForwardDialog(source: String, messages: List<Forwarded>, close: () -> Unit, success: (String) -> Unit) {
     val files = messages.any { it.file != null }
     val chats = shownChats()
     val groups = LocalGroups.current
     val carriers = LocalCarriers.current
     fun targets(list: JSONObject?, search: String = ""): List<JSONObject> {
-        val taking = groups?.entries("groups").orEmpty().filter { groupTakes(it, messages.mapNotNull(Forwarded::file)) }.map { it.string("group_id") }.toSet()
-        val open = inboxWithGroups(JSONObject(), groups)?.entries("rows").orEmpty().filter {
-            it.string("kind") == "group" && it.string("group_id") in taking && it.string("group_state") == "active" &&
-                found(search, it.string("title"))
+        val open = if (files) emptyList() else inboxWithGroups(JSONObject(), groups)?.entries("rows").orEmpty().filter {
+            it.string("kind") == "group" && it.string("group_state") == "active" &&
+                it.string("conversation_id") != source && found(search, it.string("title"))
         }
-        val direct = forwardRecipients(list, search, files).filter { takesFiles(it.string("conversation_id"), messages.mapNotNull(Forwarded::file)) }
+        val direct = forwardRecipients(list, source, search, files).filter { takesFiles(it.string("conversation_id"), messages.mapNotNull(Forwarded::file)) }
         return newestFirst(open + direct, emptyList())
     }
     val ready by FriendsHost.ready.collectAsState()
@@ -183,8 +182,8 @@ internal fun ForwardDialog(messages: List<Forwarded>, close: () -> Unit, success
     var sending by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val targets = remember(chats, groups, query) { targets(chats, query) }
-    val total = remember(chats, groups) { targets(chats).size }
+    val targets = remember(chats, groups, source, query) { targets(chats, query) }
+    val total = remember(chats, groups, source) { targets(chats).size }
     val destination = targets.firstOrNull { it.string("conversation_id") == selected }
     // One attempt per destination, including retry after a lost acknowledgment.
     val attempts = remember(messages) { mutableMapOf<String, List<Draft>>() }
@@ -199,7 +198,7 @@ internal fun ForwardDialog(messages: List<Forwarded>, close: () -> Unit, success
             Column {
                 if (destination == null) {
                     ListSearch(query, total, Modifier.padding(bottom = 8.dp), "Search chats") { query = it }
-                    if (targets.isEmpty()) if (query.isBlank()) Text("No chat can take this now.") else NothingFound()
+                    if (targets.isEmpty()) if (query.isBlank()) Text("No other chats available.") else NothingFound()
                     LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(targets, key = { it.string("conversation_id") }) { row ->
                             Row(Modifier.fillMaxWidth().clickable(enabled = !sending && ready) {
@@ -239,10 +238,9 @@ internal fun ForwardDialog(messages: List<Forwarded>, close: () -> Unit, success
                         check(current != null && current.string("title") == destination.string("title")) {
                             "This chat changed. Choose it again."
                         }
-                        val group = current.string("kind") == "group"
-                        for (draft in attempts.getOrPut(targetId) { if (group) forwardDrafts(messages, GROUP_BYTES) else forwardDrafts(messages) })
-                            if (group)
-                                sendToGroup(current.string("group_id"), draft)
+                        for (draft in attempts.getOrPut(targetId) { messages.map(Forwarded::draft) })
+                            if (current.string("kind") == "group")
+                                FriendsHost.call("send_group_message", groupMessage(current.string("group_id"), draft))
                             else draft.send(targetId)
                         success(current.string("title"))
                     } catch (e: CancellationException) {

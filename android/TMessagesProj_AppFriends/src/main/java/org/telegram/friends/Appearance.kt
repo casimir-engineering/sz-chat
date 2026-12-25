@@ -206,12 +206,12 @@ internal fun AppearanceLink(open: () -> Unit) {
 private fun ModeChoice(choice: DisplayMode, style: Appearance, modifier: Modifier) {
     val active = choice == style.mode
     val blue = MaterialTheme.colorScheme.primary
-    val day = Tones.chatPage.day
-    val night = Tones.chatPage.night
+    val day = Color(0xFFEDF3F6)
+    val night = Color(0xFF17212B)
     val dusk = Sky.colors(0.50f, true)
     val bg = when (choice) {
-        DisplayMode.DAY -> Brush.verticalGradient(listOf(day, Tones.chatPageEnd.day))
-        DisplayMode.NIGHT -> Brush.verticalGradient(listOf(night, Tones.chatPageEnd.night))
+        DisplayMode.DAY -> Brush.verticalGradient(listOf(day, Color(0xFFCEE9DA)))
+        DisplayMode.NIGHT -> Brush.verticalGradient(listOf(night, Color(0xFF09121D)))
         DisplayMode.SUNSET -> Brush.verticalGradient(listOf(Color(dusk.top), Color(dusk.horizon)))
         DisplayMode.SYSTEM -> Brush.linearGradient(0.49f to day, 0.51f to night)
     }
@@ -221,9 +221,9 @@ private fun ModeChoice(choice: DisplayMode, style: Appearance, modifier: Modifie
         Box(Modifier.fillMaxWidth().height(96.dp).border(2.dp, border, RoundedCornerShape(15.dp))
             .padding(4.dp).clip(RoundedCornerShape(11.dp)).background(bg).padding(7.dp)) {
             Box(Modifier.align(Alignment.TopStart).padding(top = 7.dp).fillMaxWidth(.72f).height(17.dp)
-                .background(if (choice == DisplayMode.NIGHT) Tones.bubbleIn.night else Tones.bubbleIn.day, RoundedCornerShape(7.dp)))
+                .background(if (choice == DisplayMode.NIGHT) Color(0xFF34475A) else Color.White, RoundedCornerShape(7.dp)))
             Box(Modifier.align(Alignment.CenterEnd).fillMaxWidth(.72f).height(17.dp)
-                .background(if (choice == DisplayMode.NIGHT) Tones.bubbleOut.night else Tones.bubbleOut.day, RoundedCornerShape(7.dp)))
+                .background(if (choice == DisplayMode.NIGHT) Color(0xFF357DB5) else Color(0xFF41A3F1), RoundedCornerShape(7.dp)))
             if (active) Icon(painterResource(R.drawable.input_done), null,
                 Modifier.align(Alignment.BottomCenter).size(20.dp).background(blue, CircleShape).padding(3.dp), tint = Color.White)
         }

@@ -132,7 +132,7 @@ bool ourChild(qintptr descriptor, qint64 pid) {
 
 QJsonObject hello(bool calls) {
 	auto caps = QJsonArray{ "drop.files", "list.menu", "nearby.found",
-		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups", "groups.search", "groups.files", "groups.members", "groups.mention", "mesh.relay",
+		"nearby.requests", "files.private", "files.again", "transfers.progress", "groups", "groups.search", "groups.files", "groups.members", "mesh.relay",
 		"feedback.v1", "chats.linked", "chats.channels", "translate.v1", "translate.v2", "needs_you", "link_state" };
 	if (ChatTranslator::offered()) caps.append("translate.device");
 #ifdef Q_OS_WIN

@@ -206,7 +206,7 @@ internal fun TranslateVisible(chat: String, list: LazyListState, items: List<JSO
             try {
                 snapshotFlow {
                     val keys = list.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
-                    current.filter { it.string("item_id") in keys && !unfinished(it) }
+                    current.filter { it.string("item_id") in keys }
                         .map { it.string("item_id") to it.string("text").ifEmpty { copyText(it) } }
                 }.distinctUntilChanged().collectLatest { shown ->
                     delay(200) // Not every message that only scrolls past.
@@ -232,7 +232,7 @@ internal fun languageName(code: String): String = when (code) {
 
 /** For the menu of a message that is too long, in a chat that is translated. */
 internal fun tooLongToTranslate(item: JSONObject, translate: JSONObject?): List<MenuChoice> {
-    if (translate?.optBoolean("on") != true || item.string("direction") != "in" || item.has("translation") || unfinished(item)) return emptyList()
+    if (translate?.optBoolean("on") != true || item.string("direction") != "in" || item.has("translation")) return emptyList()
     val words = item.string(if (item.string("kind") == "transfer") "caption" else "text")
     return if (words.codePointCount(0, words.length) <= 4000) emptyList()
         else listOf(MenuChoice("Too long to translate", R.drawable.msg_translate, null))
@@ -257,7 +257,7 @@ private fun splitTranslation(text: String): QuotedMessage? {
 internal fun translatedQuote(item: JSONObject, page: List<JSONObject>): String {
     val quoted = item.optJSONObject("quote")
     val words = quoted?.string("text").orEmpty().ifBlank { splitReply(item.string("text"))?.quote ?: return "" }
-    return translatedQuote(words, quoted?.string("item_id").orEmpty(), page, item).ifEmpty { item.string("quote_translation") }
+    return translatedQuote(words, quoted?.string("item_id").orEmpty(), page, item)
 }
 
 /**

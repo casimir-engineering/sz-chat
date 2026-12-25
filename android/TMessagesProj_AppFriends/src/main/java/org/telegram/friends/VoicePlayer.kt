@@ -68,8 +68,6 @@ internal object VoicePlayer {
         private set
     var speed by mutableFloatStateOf(1f)
         private set
-    /** The one that a tap asked for before its sound was here. It plays when that comes, unless something else came in between. */
-    var wanted by mutableStateOf<String?>(null)
     private var begin = 0L
     private var end = Long.MAX_VALUE
     private var player: MediaPlayer? = null
@@ -82,11 +80,10 @@ internal object VoicePlayer {
 
     /** Plays or pauses. [from] and [to] are where it begins and ends, in milliseconds. */
     fun toggle(context: Context, next: File, from: Long = 0, to: Long = Long.MAX_VALUE, failed: () -> Unit = {}) {
-        wanted = null
-        if (playing && next == file) return halt()
+        if (playing && next == file) return pause()
         if (inCall) return
         val again = next == file && player != null
-        if (!again) release()
+        if (!again) stop()
         begin = from
         end = to
         audio = context.getSystemService(AudioManager::class.java)
@@ -106,26 +103,21 @@ internal object VoicePlayer {
             made.setAudioAttributes(attributes)
             made.setOnPreparedListener { if (player === made) { ready = true; made.seekTo(position, MediaPlayer.SEEK_CLOSEST); if (playing) start() } }
             made.setOnCompletionListener { if (player === made) ended() }
-            made.setOnErrorListener { _, _, _ -> if (player === made) { release(); failed() }; true }
+            made.setOnErrorListener { _, _, _ -> if (player === made) { stop(); failed() }; true }
             // Only a private file that is already open. A name can never be taken for an address.
             next.inputStream().use { made.setDataSource(it.fd) }
             made.prepareAsync()
-        }.onFailure { release(); failed() }
+        }.onFailure { stop(); failed() }
     }
 
     private fun start() = player?.run { start(); playbackParams = playbackParams.setSpeed(speed) }
 
     private fun ended() {
-        halt()
-        release()
+        pause()
+        stop()
     }
 
     fun pause() {
-        wanted = null
-        halt()
-    }
-
-    private fun halt() {
         if (!playing) return
         playing = false
         if (ready) runCatching { player?.pause() }
@@ -144,12 +136,7 @@ internal object VoicePlayer {
 
     /** Forgets it. */
     fun stop() {
-        wanted = null
-        release()
-    }
-
-    private fun release() {
-        halt()
+        pause()
         player?.release()
         player = null
         ready = false
@@ -161,18 +148,13 @@ internal object VoicePlayer {
     fun follow() {
         if (!playing || !ready) return
         position = runCatching { player!!.currentPosition.toLong() }.getOrDefault(position)
-        if (position >= end) { halt(); seek(begin) }
+        if (position >= end) { pause(); seek(begin) }
     }
 }
 
-/** For a screen with voice messages: they stop with it, and for a call. One of [items] that a tap asked for plays as soon as it is here. */
+/** For a screen with voice messages: they stop with it, and for a call. */
 @Composable
-internal fun VoiceStops(id: String, items: () -> List<JSONObject> = { emptyList() }) {
-    val context = LocalContext.current
-    val wanted = VoicePlayer.wanted
-    val item = if (wanted == null) null else items().firstOrNull { it.string("transfer_id") == wanted }
-    val arrived = remember(item) { item?.takeIf { it.string("state") != "receiving" }?.let(::voiceFile) }
-    LaunchedEffect(wanted, arrived) { if (arrived != null && VoicePlayer.wanted == wanted) VoicePlayer.toggle(context, arrived) }
+internal fun VoiceStops(id: String) {
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { VoicePlayer.pause() }
     LaunchedEffect(inCall) { if (inCall) VoicePlayer.pause() }
     DisposableEffect(id) { onDispose { VoicePlayer.stop() } }
@@ -189,9 +171,9 @@ internal fun voiceFile(item: JSONObject): File? {
     return runCatching { privateFile(path) }.getOrNull()
 }
 
-/** Telegram's voice bubble: play, the waveform to listen from any place, and its length. [plays]: one tap gets it and plays it. */
+/** Telegram's voice bubble: play, the waveform to listen from any place, and its length. */
 @Composable
-internal fun VoiceContent(item: JSONObject, outgoing: Boolean, plays: Boolean, fetch: (() -> Unit)?) {
+internal fun VoiceContent(item: JSONObject, outgoing: Boolean, fetch: (() -> Unit)?) {
     val context = LocalContext.current
     val path = item.optJSONObject("file")?.string("path").orEmpty()
     val state = item.string("state")
@@ -214,16 +196,15 @@ internal fun VoiceContent(item: JSONObject, outgoing: Boolean, plays: Boolean, f
     val appear = remember(file) { Animatable(if (shape == null) 0f else 1f) }
     LaunchedEffect(shape) { if (shape != null) appear.animateTo(1f, tween(600, easing = { CubicBezierInterpolator.EASE_OUT_QUINT.getInterpolation(it) })) }
     Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        val action = if (file != null) ({ VoicePlayer.toggle(context, file) { broken = true } }) else if (fetch == null || !plays) fetch else ({ VoicePlayer.wanted = item.string("transfer_id"); fetch() })
+        val action = if (file != null) ({ VoicePlayer.toggle(context, file) { broken = true } }) else fetch
         Box(Modifier.size(44.dp).clip(CircleShape).background(circle).clickable(enabled = action != null && !broken) { action?.invoke() }
-            .semantics { contentDescription = (if (file == null) if (action == null) "Voice message" else if (plays) "Play" else "Download voice message" else if (playing) "Pause" else "Play") },
+            .semantics { contentDescription = (if (file == null) if (action == null) "Voice message" else "Download voice message" else if (playing) "Pause" else "Play") },
             contentAlignment = Alignment.Center) {
             val progress = item.optJSONObject("progress")
-            val known = progress?.optBoolean("determinate") == true && progress.optDouble("fraction", 0.0) > 0
-            if (file == null && action == null && state != "failed" && !known) CircularProgressIndicator(Modifier.size(38.dp), color = onCircle, strokeWidth = 2.dp)
-            else if (file != null || action != null || state == "failed") Icon(painterResource(if (file == null && !plays && action != null) R.drawable.msg_download else if (playing) R.drawable.ic_pause else R.drawable.ic_play), null, Modifier.size(26.dp), tint = onCircle)
+            if (file == null && action == null) CircularProgressIndicator(Modifier.size(38.dp), color = onCircle, strokeWidth = 2.dp)
+            else Icon(painterResource(if (file == null) R.drawable.msg_download else if (playing) R.drawable.ic_pause else R.drawable.ic_play), null, Modifier.size(26.dp), tint = onCircle)
             // While it is on its way, the ring says how far.
-            if (known) CircularProgressIndicator({ progress!!.optDouble("fraction", 0.0).toFloat().coerceIn(0f, 1f) },
+            if (progress?.optBoolean("determinate") == true) CircularProgressIndicator({ progress.optDouble("fraction", 0.0).toFloat().coerceIn(0f, 1f) },
                 Modifier.size(38.dp), color = onCircle, strokeWidth = 2.dp, trackColor = Color.Transparent)
         }
         Column(Modifier.padding(start = 10.dp)) {

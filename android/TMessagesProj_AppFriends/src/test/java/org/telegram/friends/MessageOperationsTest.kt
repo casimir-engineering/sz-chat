@@ -58,7 +58,7 @@ class MessageOperationsTest {
     @Test fun forwardingOnlyIncludesEligibleFriendsAndText() {
         val targets = list(row("a"), row("b"), row("c").put("blocked", true), row("d").put("kind", "you"),
             row("e").put("drop_label", JSONObject.NULL), row("f").put("title", ""))
-        assertEquals(listOf("a", "b", "d"), forwardRecipients(targets, "NAME").map { it.string("conversation_id") })
+        assertEquals(listOf("b"), forwardRecipients(targets, "a", "NAME").map { it.string("conversation_id") })
         assertNull(forwarded(JSONObject().put("kind", "transfer").put("text", "private path")))
     }
 

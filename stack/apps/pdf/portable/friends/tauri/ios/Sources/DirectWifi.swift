@@ -38,7 +38,7 @@ final class DirectWifi {
     var out: [String: Any] = [
       "wifi": types.contains(.wifi), "cellular": types.contains(.cellular),
       "ethernet": types.contains(.wiredEthernet), "validated": path.status == .satisfied,
-      "metered": path.isExpensive, "limited": path.isConstrained, "lowPower": ProcessInfo.processInfo.isLowPowerModeEnabled,
+      "metered": path.isExpensive, "lowPower": ProcessInfo.processInfo.isLowPowerModeEnabled,
     ]
     let tunnels = own.filter { i in ["utun", "ipsec", "ppp"].contains { i.name.hasPrefix($0) } }
     if !tunnels.isEmpty {

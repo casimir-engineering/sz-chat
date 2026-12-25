@@ -113,7 +113,7 @@ private:
 		QString nonce;
 		QJsonObject quote; // The message this answers.
 		QString editing; // The message whose text this replaces.
-		QJsonArray mentions; // Chosen after an @.
+		QJsonArray mentions; // Chosen after an @ in a linked chat.
 		bool sending = false;
 	};
 	using Handler = std::function<void(bool, QJsonObject)>;

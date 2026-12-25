@@ -97,7 +97,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     fun take(given: GivenPictures) {
         report(null)
         val much = when {
-            !attaches -> state.string("files_note").ifBlank { "Photos can’t be sent in this chat." }
+            group != null || !attaches -> "Photos can’t be sent in this chat."
             draft.files.size + given.uris.size <= most -> null
             most == 1 -> "Send one photo at a time."
             else -> "Attach up to 20 files at once."
@@ -140,14 +140,10 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
     }
-    if (group != null || features != null && "mention" in features) MentionChoices(id, group, draft.body, cursor, editor) { draft = draft.mentioning(it) }
+    if (group != null || features != null && "mention" in features) MentionChoices(id, group, draft.body, cursor, editor)
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
-    val voice = rememberVoiceInput(id, draftState, features == null || "voice" in features, enabled && !picking && reading == 0 && !paused,
+    val voice = rememberVoiceInput(id, draftState, group == null && (features == null || "voice" in features), enabled && !picking && reading == 0 && !paused,
         report, ::submit)
-    // Who can't get them, while there are some to send.
-    if (group != null && draft.files.isNotEmpty() && !voice.holds) state.string("files_note").takeIf { it.isNotBlank() }?.let {
-        Text(it, Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
-    }
     if (draft.files.isNotEmpty() && !voice.holds) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         draft.files.forEach { file ->
             val shown = if (isPicture(file)) rememberPicture(file.path, 256) else null
@@ -164,7 +160,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     }
     VoiceRow(voice) { Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).underVoice(voice), verticalAlignment = Alignment.CenterVertically) {
-        if (!attaches) Spacer(Modifier.width(12.dp)) else TelegramButton(R.drawable.input_attach, "Attach files", colors.onSurfaceVariant,
+        if (group != null || !attaches) Spacer(Modifier.width(12.dp)) else TelegramButton(R.drawable.input_attach, "Attach files", colors.onSurfaceVariant,
             enabled && !picking) {
             if (!picking) {
                 picking = true

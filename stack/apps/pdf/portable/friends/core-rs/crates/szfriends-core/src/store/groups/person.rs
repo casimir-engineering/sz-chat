@@ -3,7 +3,6 @@ use super::*;
 
 #[derive(Debug)]
 pub struct GroupPerson {
-    /// Of a guest who has written nothing: a hash in its place, which is nobody's key.
     pub key: Key,
     pub own: bool,
     /// What the group's view calls a guest who wrote; a friend goes by their own name.
@@ -37,10 +36,7 @@ impl Store {
             .query_map([gid], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let mut found = authors.into_iter().filter(|key| *key != me && guest_name(gid, key, "").1 == who);
-        let (Some(key), None) = (found.next(), found.next()) else {
-            let guest = mentions::guest(c, gid, who)?;
-            return Ok(guest.map(|(key, name)| GroupPerson { key, own: false, guest: Some(name) }));
-        };
+        let (Some(key), None) = (found.next(), found.next()) else { return Ok(None) };
         let alias = "SELECT p.alias FROM group_posts p JOIN group_history h USING(gid,sender,mid)
             WHERE p.gid=?1 AND p.sender=?2 ORDER BY h.seq DESC LIMIT 1";
         let alias: Option<String> = c.query_row(alias, params![gid, key], |r| r.get(0)).optional()?;

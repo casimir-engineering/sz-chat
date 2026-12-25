@@ -191,8 +191,7 @@ void ChatWindow::State::incomingAlert(QJsonObject request) {
 		if (seenAlerts.size() > 512) seenAlerts.removeFirst();
 	}
 	focusAlerts();
-	// What the library itself keeps muted it doesn’t announce, except when somebody mentions the person there.
-	if (kind != "call" && (!notifications.enabled || target == focusThread || (kind != u"missed" && kept.muted.contains(target)))) return;
+	if (kind != "call" && (!notifications.enabled || target == focusThread || (kind != u"missed" && muted(target)))) return;
 	// Like Telegram Desktop's notification tokens, only random identifiers
 	// reach the OS. The destination and call id stay in this session.
 	auto group = token();

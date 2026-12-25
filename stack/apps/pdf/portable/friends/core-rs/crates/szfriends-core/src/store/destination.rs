@@ -16,7 +16,7 @@ use rusqlite::{params, Connection};
 use super::saved::{record_fallback, ReceivedFallback};
 #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
 use super::transfer_files::move_no_replace;
-use super::transfer_files::{ensure_private_directory, unique_destination};
+use super::transfer_files::{ensure_private_directory, name_on_disk, unique_destination};
 use super::{new_identifier, unix_now, Result, Store};
 
 /// The state directory's file naming the folder the person chose.
@@ -247,7 +247,7 @@ impl Places {
         if self.chosen.is_none() {
             if let Some(external) = &self.defaults.external {
                 claim(None)?;
-                if let Ok((location, shown)) = external.publish(staged, name) {
+                if let Ok((location, shown)) = external.publish(staged, &name_on_disk(name)) {
                     claim(Some(&location))?;
                     let _ = fs::remove_file(staged);
                     return Ok(((location, shown), None));

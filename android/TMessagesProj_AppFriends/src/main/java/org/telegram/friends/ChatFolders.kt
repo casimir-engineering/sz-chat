@@ -42,8 +42,7 @@ internal suspend fun changePicture(context: android.content.Context, change: sus
 private fun pictureNotice(context: android.content.Context) =
     android.widget.Toast.makeText(context, "Couldn’t change the picture. Try again.", android.widget.Toast.LENGTH_SHORT).show()
 
-/** [parent] is the folder that a new one is made in. */
-private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val selected: Set<String>, val parent: ChatFolder? = null)
+private data class FolderEdit(val base: Folders, val folder: ChatFolder?, val selected: Set<String>)
 
 @Composable
 internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>, initial: Set<String>?,
@@ -58,7 +57,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
     }
     var query by remember { mutableStateOf("") }
     // With [only], this page is for that one folder.
-    var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it, base.named(store.tab).takeIf { nestedFolders() }) }
+    var edit by remember { mutableStateOf(initial?.let { FolderEdit(base, null, it) }
         ?: base.named(only)?.let { FolderEdit(base, it, it.chats) }) }
     fun cancel() { if (initial != null || only != null) back() else edit = null }
     BackHandler(edit != null) { cancel() }
@@ -84,20 +83,19 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
                 val shown = base.items.filter { found(query, it.name) }
                 if (shown.isEmpty() && base.items.isNotEmpty()) item { NothingFound(Modifier.padding(horizontal = 6.dp)) }
                 items(shown, key = { it.id }) { item ->
-                    val siblings = base.inside(item.parent)
-                    val index = siblings.indexOf(item)
-                    Row(Modifier.fillMaxWidth().animateItem().padding(start = if (query.isBlank()) (20 * base.above(item).size.coerceAtMost(5)).dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val index = base.items.indexOf(item)
+                    Row(Modifier.fillMaxWidth().animateItem(), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
                             FolderRow(R.drawable.msg_folders, item.name, item.chats.count(plugins::shows).toString(), picture = item.picture) {
                                 edit = FolderEdit(base, item, item.chats)
                             }
                         }
-                        fun move(to: Int) { scope.launch { store.apply(base, listOf(if (nestedFolders()) placeFolder(item.id, item.parent, to) else folderAction("move", item.id, index = to))) } }
+                        fun move(to: Int) { scope.launch { store.apply(base, listOf(folderAction("move", item.id, index = to))) } }
                         // Moving one makes no sense while others are hidden.
-                        if (siblings.size > 1 && query.isBlank()) {
+                        if (base.items.size > 1 && query.isBlank()) {
                             TelegramButton(R.drawable.msg_go_up, "Move ${item.name} up", enabled = !store.busy && index > 0) { move(index - 1) }
                             TelegramButton(R.drawable.msg_go_down, "Move ${item.name} down",
-                                enabled = !store.busy && index < siblings.lastIndex) { move(index + 1) }
+                                enabled = !store.busy && index < base.items.lastIndex) { move(index + 1) }
                         }
                     }
                     HorizontalDivider(Modifier.padding(start = 42.dp), thickness = 0.5.dp)
@@ -209,7 +207,7 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
             var done = false
             try {
                 if (changed) {
-                    if (!store.apply(base, editFolder(old, name, chats, edit.parent?.id))) return@launch
+                    if (!store.apply(base, editFolder(old, name, chats))) return@launch
                     kept = store.state?.items?.find { if (old == null) base.named(it.id) == null else it.id == old.id }
                 }
                 // Only a folder that exists can get a picture. If that fails, the page stays with it, for another try.
@@ -225,7 +223,7 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Header(if (edit.folder != null) "Edit folder" else if (edit.parent != null) "New folder in ${edit.parent.name}" else "New folder", "${chats.count(plugins::shows)} selected", back) {
+        Header(if (edit.folder == null) "New folder" else "Edit folder", "${chats.count(plugins::shows)} selected", back) {
             if (edit.folder != null) TelegramButton(R.drawable.msg_delete, "Delete folder", enabled = ready && !stale) { deleting = true }
             TelegramButton(R.drawable.input_done, "Save folder", enabled = (changed || picture != null) && valid && ready && !stale, onClick = ::save)
         }
@@ -254,8 +252,7 @@ private fun EditFolder(store: FolderStore, edit: FolderEdit, directory: Map<Stri
         val unseen = edit.selected.filterNotTo(linkedSetOf(), plugins::shows)
         ChatPicker(directory, chats, Modifier.weight(1f), ready) { chats = it + unseen }
     }
-    if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = { Text(if (store.state?.inside(old.id).orEmpty().isEmpty()) "Its chats stay. They show in the main list again, unless they’re in another folder."
-            else "Its chats and the folders inside stay. The chats show in the main list again, unless they’re in another folder.") },
+    if (deleting && old != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${old.name}?") }, text = { Text("Its chats stay. They show in the main list again, unless they’re in another folder.") },
         dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         confirmButton = { TextButton(enabled = !store.busy, onClick = {
             deleting = false

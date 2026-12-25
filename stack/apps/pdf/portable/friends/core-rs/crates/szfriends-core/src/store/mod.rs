@@ -180,6 +180,8 @@ pub struct Store {
     /// Transfers published into a folder of their own instead of the received folder: copies from a friend's shared
     /// folder (ADR 0029), by transfer id. Kept by the helper, given again at every start.
     pub(crate) publish_folders: std::collections::HashMap<String, PathBuf>,
+    /// What could not be finished as the store opened, for the log.
+    pub left_over: Vec<String>,
 }
 
 impl fmt::Debug for Store {
@@ -248,9 +250,10 @@ impl Store {
             receiving: Default::default(),
             batch: None,
             publish_folders: std::collections::HashMap::new(),
+            left_over: vec![],
             received_defaults,
         };
-        store.recover_transfers()?;
+        store.recover_transfers();
         Ok(store)
     }
 

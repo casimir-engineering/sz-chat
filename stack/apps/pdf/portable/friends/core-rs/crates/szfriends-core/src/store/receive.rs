@@ -12,7 +12,7 @@ use blake2::digest::{Update, VariableOutput};
 use rusqlite::Connection;
 
 use super::destination::{mark_published, part_path};
-use super::transfer_files::{create_staging_file, digest_prefix};
+use super::transfer_files::{can_exist, create_staging_file, digest_prefix};
 use super::transfers::{self, apply_event, set_column, TransferEvent, TransferRecord, TransferState};
 use super::{Result, Store, StoreError};
 
@@ -258,91 +258,126 @@ impl Store {
 
     /// ADR 0003 § Crash recovery for files: finish publishing, truncate staging files to their durable count, and
     /// delete private files no row references.
-    pub(super) fn recover_transfers(&mut self) -> Result<()> {
+    ///
+    /// Never keeps the store from opening: a file that can't be finished now (a full disk, a folder without rights, a
+    /// name the system refuses) stays as it is for the next start, and [`Store::left_over`] says so.
+    pub(super) fn recover_transfers(&mut self) {
         let partial_directory = self.state_dir().join("received").join(".partial");
-        let publishing = transfers::rows(&self.conn, "WHERE publishing = 1", &[])?;
-        for record in publishing {
-            let partial = partial_path(&self.conn, &record.transfer_id)?;
-            let final_path: Option<String> = self.conn.query_row(
-                "SELECT final_path FROM transfers WHERE transfer_id = ?1",
-                [&record.transfer_id],
-                |r| r.get(0),
-            )?;
-            let staged = partial.as_ref().filter(|p| fs::symlink_metadata(p).is_ok());
-            // An external location (a content URI) is not a path: the publisher had finished with it.
-            let external = final_path.as_deref().filter(|p| !Path::new(p).is_absolute());
-            // A copy to another volume that stopped half-way: removed, and made again below.
-            if let Some(final_path) = final_path.as_deref().filter(|p| Path::new(p).is_absolute()) {
-                let part = part_path(Path::new(final_path));
-                if fs::symlink_metadata(&part).is_ok_and(|m| m.is_file()) {
-                    let _ = fs::remove_file(&part);
-                }
-            }
-            if let Some(partial) = staged {
-                let ok = File::open(partial).is_ok_and(|mut f| staged_file_matches(&mut f, partial, &record));
-                if !ok {
-                    let _ = fs::remove_file(partial);
-                    self.write(|conn| fail_mismatched(conn, &record.transfer_id))?;
+        let mut left = HashSet::new();
+        for (which, publishing) in [("publishing = 1", true), ("outgoing = 0 AND state = ?1", false)] {
+            let receiving: &[&dyn rusqlite::ToSql] = &[&(TransferState::Receiving as i64)];
+            let values = if publishing { &[] } else { receiving };
+            let records = match transfers::rows(&self.conn, &format!("WHERE {which}"), values) {
+                Ok(records) => records,
+                Err(error) => {
+                    self.left_over.push(format!("transfers with {which}: {error}"));
                     continue;
                 }
-                if let Some(location) = external {
-                    self.write(|conn| mark_received(conn, &record, location))?;
+            };
+            for record in records {
+                if left.contains(&record.transfer_id) {
+                    continue; // its file is whole, and waits to be published
+                }
+                let done = if publishing {
+                    self.recover_publishing(&record, &partial_directory)
+                } else {
+                    self.recover_receiving(&record, &partial_directory)
+                };
+                if let Err(error) = done {
+                    self.left_over.push(format!("transfer {}: {error}", record.transfer_id));
+                    left.insert(record.transfer_id);
+                }
+            }
+        }
+        if let Err(error) = self.remove_orphans(&partial_directory) {
+            self.left_over.push(format!("files of no transfer: {error}"));
+        }
+    }
+
+    fn recover_publishing(&mut self, record: &TransferRecord, partial_directory: &Path) -> Result<()> {
+        let partial = partial_path(&self.conn, &record.transfer_id)?;
+        let final_path: Option<String> = self.conn.query_row(
+            "SELECT final_path FROM transfers WHERE transfer_id = ?1",
+            [&record.transfer_id],
+            |r| r.get(0),
+        )?;
+        // A name no file can have here was never taken. It would lead to a device on Windows.
+        let final_path = final_path.filter(|p| !Path::new(p).is_absolute() || can_exist(Path::new(p)));
+        let staged = partial.as_ref().filter(|p| fs::symlink_metadata(p).is_ok());
+        // An external location (a content URI) is not a path: the publisher had finished with it.
+        let external = final_path.as_deref().filter(|p| !Path::new(p).is_absolute());
+        // A copy to another volume that stopped half-way: removed, and made again below.
+        if let Some(final_path) = final_path.as_deref().filter(|p| Path::new(p).is_absolute()) {
+            let part = part_path(Path::new(final_path));
+            if fs::symlink_metadata(&part).is_ok_and(|m| m.is_file()) {
+                let _ = fs::remove_file(&part);
+            }
+        }
+        if let Some(partial) = staged {
+            let ok = File::open(partial).is_ok_and(|mut f| staged_file_matches(&mut f, partial, record));
+            if !ok {
+                let _ = fs::remove_file(partial);
+                self.write(|conn| fail_mismatched(conn, &record.transfer_id))?;
+                return Ok(());
+            }
+            if let Some(location) = external {
+                self.write(|conn| mark_received(conn, record, location))?;
+                let _ = fs::remove_file(partial);
+                return Ok(());
+            }
+            let target = final_path.as_ref().map(Path::new).filter(|p| fs::symlink_metadata(p).is_ok());
+            if let Some(target) = target {
+                let whole = File::open(target).is_ok_and(|mut f| staged_file_matches(&mut f, target, record));
+                if whole && record.size > 0 {
+                    // Copied to another volume and renamed before the crash; only the staged file was left.
+                    let text = target.to_string_lossy().into_owned();
+                    self.write(|conn| mark_received(conn, record, &text))?;
                     let _ = fs::remove_file(partial);
-                    continue;
+                    return Ok(());
                 }
-                let target = final_path.as_ref().map(Path::new).filter(|p| fs::symlink_metadata(p).is_ok());
-                if let Some(target) = target {
-                    let whole = File::open(target).is_ok_and(|mut f| staged_file_matches(&mut f, target, &record));
-                    if whole && record.size > 0 {
-                        // Copied to another volume and renamed before the crash; only the staged file was left.
-                        let text = target.to_string_lossy().into_owned();
-                        self.write(|conn| mark_received(conn, &record, &text))?;
-                        let _ = fs::remove_file(partial);
-                        continue;
-                    }
-                    // An empty file at the recorded destination while the staged file is still here is the name the
-                    // interrupted move claimed (or a link to an empty file): ours to remove before publishing again.
-                    if fs::symlink_metadata(target).is_ok_and(|m| m.is_file() && m.len() == 0) {
-                        let _ = fs::remove_file(target);
-                    }
+                // An empty file at the recorded destination while the staged file is still here is the name the
+                // interrupted move claimed (or a link to an empty file): ours to remove before publishing again.
+                if fs::symlink_metadata(target).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                    let _ = fs::remove_file(target);
                 }
-                self.publish(&record, &partial.clone())?;
-            } else if let Some(published) =
-                final_path.filter(|p| !Path::new(p).is_absolute() || fs::symlink_metadata(p).is_ok())
-            {
-                // Moved before the crash, committed after it: the digest was verified before the move.
-                self.write(|conn| mark_received(conn, &record, &published))?;
-            } else {
-                let fresh = create_staging_file(&partial_directory)?.to_string_lossy().into_owned();
-                self.write(|conn| {
-                    set_column(conn, &record.transfer_id, "publishing", &0)?;
-                    set_column(conn, &record.transfer_id, "final_path", &rusqlite::types::Null)?;
-                    set_column(conn, &record.transfer_id, "partial_path", &fresh)?;
-                    set_column(conn, &record.transfer_id, "verified_bytes", &0)
-                })?;
             }
+            self.publish(record, &partial.clone())?;
+        } else if let Some(published) =
+            final_path.filter(|p| !Path::new(p).is_absolute() || fs::symlink_metadata(p).is_ok())
+        {
+            // Moved before the crash, committed after it: the digest was verified before the move.
+            self.write(|conn| mark_received(conn, record, &published))?;
+        } else {
+            let fresh = create_staging_file(partial_directory)?.to_string_lossy().into_owned();
+            self.write(|conn| {
+                set_column(conn, &record.transfer_id, "publishing", &0)?;
+                set_column(conn, &record.transfer_id, "final_path", &rusqlite::types::Null)?;
+                set_column(conn, &record.transfer_id, "partial_path", &fresh)?;
+                set_column(conn, &record.transfer_id, "verified_bytes", &0)
+            })?;
         }
-        let receiving =
-            transfers::rows(&self.conn, "WHERE outgoing = 0 AND state = ?1", &[&(TransferState::Receiving as i64)])?;
-        for record in receiving {
-            self.receiving.forget(&record.transfer_id);
-            let present =
-                partial_path(&self.conn, &record.transfer_id)?.is_some_and(|p| fs::symlink_metadata(p).is_ok());
-            if present && self.has_block_map(&record.transfer_id) {
-                // By blocks (ADR 0018): the map says which blocks beyond the prefix are durable; they are re-read and
-                // checked when the download next opens.
-            } else if present {
-                // Truncates past the durable count and corrects a count the disk no longer backs.
-                self.download(&record)?;
-            } else {
-                let fresh = create_staging_file(&partial_directory)?.to_string_lossy().into_owned();
-                self.write(|conn| {
-                    set_column(conn, &record.transfer_id, "partial_path", &fresh)?;
-                    set_column(conn, &record.transfer_id, "verified_bytes", &0)
-                })?;
-            }
+        Ok(())
+    }
+
+    /// Truncates its staging file to the durable count, or starts a new one.
+    fn recover_receiving(&mut self, record: &TransferRecord, partial_directory: &Path) -> Result<()> {
+        self.receiving.forget(&record.transfer_id);
+        let present =
+            partial_path(&self.conn, &record.transfer_id)?.is_some_and(|p| fs::symlink_metadata(p).is_ok());
+        if present && self.has_block_map(&record.transfer_id) {
+            // By blocks (ADR 0018): the map says which blocks beyond the prefix are durable; they are re-read and
+            // checked when the download next opens.
+        } else if present {
+            // Truncates past the durable count and corrects a count the disk no longer backs.
+            self.download(record)?;
+        } else {
+            let fresh = create_staging_file(partial_directory)?.to_string_lossy().into_owned();
+            self.write(|conn| {
+                set_column(conn, &record.transfer_id, "partial_path", &fresh)?;
+                set_column(conn, &record.transfer_id, "verified_bytes", &0)
+            })?;
         }
-        self.remove_orphans(&partial_directory)
+        Ok(())
     }
 
     fn remove_orphans(&mut self, partial_directory: &Path) -> Result<()> {

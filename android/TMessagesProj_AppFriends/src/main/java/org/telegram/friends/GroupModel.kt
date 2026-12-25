@@ -44,21 +44,17 @@ internal fun groupMessage(id: String, draft: Draft): JSONObject {
 
 internal fun groupUnavailable(data: JSONObject?) = groupNotice(data) != null
 
-/** Why nothing can be sent in the group now, for its members. The library's own words come first. */
-internal fun groupNotice(data: JSONObject?) = data?.string("notice")?.takeIf { it.isNotBlank() } ?: when (data?.string("unavailable_reason")) {
+/** Why nothing can be sent in the group now, for its members. */
+internal fun groupNotice(data: JSONObject?) = when (data?.string("unavailable_reason")) {
     "group_needs_update" -> GROUP_UPDATE_NOTICE
     "group_single_device" -> GROUP_DEVICE_NOTICE
     else -> null
 }
 
-/** The person left, was removed, or the group ended. What was written stays. */
-internal fun groupOver(data: JSONObject?) = data?.string("unavailable_reason") in setOf("left", "removed", "ended")
-
 internal fun distributed(data: JSONObject?) = data?.string("distribution") == "owner"
 
 internal fun groupSummary(data: JSONObject): String {
     val total = data.optInt("member_count")
-    if (groupOver(data)) return if (total == 1) "1 person" else "$total people"
     if (!distributed(data)) return "$total members · ${groupState(data)}"
     return if (data.optBoolean("is_creator") && !data.isNull("joined_count") && data.string("state") != "unavailable")
         "${data.optInt("joined_count")} of $total joined"
@@ -91,9 +87,8 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
         val id = group.string("group_id")
         if (!validGroupId(id)) continue
         val state = group.string("state")
-        // What came before the person left still waits to be read.
-        val unread = if (state == "active" || groupOver(group)) group.optInt("unread_count").coerceAtLeast(0) else 0
-        val preview = if (state == "active") ownWords(group.string("preview")) else ""
+        val unread = if (state == "active") group.optInt("unread_count").coerceAtLeast(0) else 0
+        val preview = if (state == "active") group.string("preview") else ""
         rows.put(JSONObject().put("conversation_id", groupKey(id)).put("kind", "group")
             .put("group_id", id).put("group_state", state).put("title", group.string("title"))
             .put("subtitle", groupNotice(group) ?: preview.ifBlank { groupState(group) })
@@ -117,13 +112,13 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
         val outgoing = row.optBoolean("outgoing")
         val id = row.string("message_id")
         val sender = row.string("sender_conversation_id")
-        val event = row.string("kind") == "event"
-        if (id.isBlank() || sender.isBlank() && !event) return@flatMap emptyList()
+        if (id.isBlank() || sender.isBlank()) return@flatMap emptyList()
         val sentAt = row.optLong("sent_at") * 1000
         val next = chatDay(sentAt)?.takeIf { it != day }?.let {
             day = it
             JSONObject().put("kind", "day").put("item_id", "d_$it").put("label", dayLabel(it))
         }
+        val event = row.string("kind") == "event"
         val status = if (outgoing) when (row.string("state")) {
             "accepted_by_owner" -> "Accepted by creator"
             "delivered" -> "Delivered"
@@ -149,8 +144,6 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
                 if (event) put("label", row.string("label"))
                 // They name the message by its local handle.
                 else if (historyId.isNotBlank()) putOpt("actions", row.optJSONArray("actions"))
-                putOpt("quote", row.optJSONObject("quote"))
-                if (row.string("kind") == "transfer") groupFile(row, this)
             })
     }.distinctBy { it.string("item_id") }.asReversed()
 }
@@ -194,9 +187,10 @@ internal fun firstGroupMembers(data: JSONObject): List<JSONObject> {
 // Only acknowledge the newest history row rendered. A later arrival in the
 // helper between layout and dispatch must remain unread.
 internal fun groupReadTarget(data: JSONObject?, newest: JSONObject?): String? {
-    if (data == null || data.string("state") != "active" && !groupOver(data) || data.optInt("unread_count") <= 0 ||
+    if (data?.string("state") != "active" || data.optInt("unread_count") <= 0 ||
         data.optBoolean("has_later")) return null
     val id = newest?.string("history_id")?.takeIf { it.isNotBlank() } ?: return null
     if (data.string("latest_history_id") != id) return null
-    return id.takeIf { data.entries("messages").lastOrNull { !aboutPeople(it) }?.string("history_id") == it }
+    val messages = data.optJSONArray("messages") ?: return null
+    return id.takeIf { messages.optJSONObject(messages.length() - 1)?.string("history_id") == it }
 }

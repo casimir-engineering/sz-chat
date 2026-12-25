@@ -495,8 +495,7 @@ private fun MessengerScreens() {
             PageChange(shown, { before, after ->
                 val from = before.page
                 val to = after.page
-                if (from == Page.Chats && to == Page.Chats) after.over == null ||
-                    folders.state?.let { now -> now.named(before.over)?.let { inner -> now.above(inner).any { it.id == after.over } } } == true
+                if (from == Page.Chats && to == Page.Chats) after.over == null
                     else to == Page.Chats || from == Page.Cities || to == Page.Contacts && from != Page.Chats ||
                     (to == (from as? Page.Details)?.from) ||
                     (to == (from as? Page.GroupInfo)?.from) ||

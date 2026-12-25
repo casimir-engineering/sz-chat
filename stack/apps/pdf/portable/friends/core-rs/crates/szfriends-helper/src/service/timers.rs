@@ -113,9 +113,6 @@ impl State {
         self.rest_tick();
         self.link_tick();
         self.notes_tick();
-        if self.devices.exchanges.values().any(|exchange| exchange.held()) {
-            self.pump_sync();
-        }
         #[cfg(feature = "online")]
         self.mailbox_step(None);
         #[cfg(feature="online")]

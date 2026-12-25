@@ -19,8 +19,6 @@ struct Change<'a> {
     mid: &'a str,
     at: i64,
     text: &'a str,
-    /// Of an edit: whom its words mention (`mentions`). Empty where that is not known.
-    id: &'a str,
 }
 
 impl<'a> Change<'a> {
@@ -35,7 +33,6 @@ impl<'a> Change<'a> {
             mid: mid.as_str().filter(|id| valid_id(id)).ok_or(INVALID)?,
             at: at.as_i64().filter(|at| *at >= 0).ok_or(INVALID)?,
             text: text.as_str().ok_or(INVALID)?,
-            id: "",
         };
         let fits = match change.what {
             What::React => change.text.chars().count() <= 32,
@@ -45,20 +42,12 @@ impl<'a> Change<'a> {
         // Only a message's author changes its words.
         (fits && (change.what == What::React || change.author == change.sender)).then_some(change).ok_or(INVALID)
     }
-    fn called(self, id: &'a str) -> Self {
-        let id = if self.what == What::Edit && valid_id(id) { id } else { "" };
-        Self { id, ..self }
-    }
     fn fields(&self) -> [Value; 5] {
         [json!(self.what as u8), json!(hex::encode(self.sender)), json!(self.mid), json!(self.at), json!(self.text)]
     }
     /// As the person's other devices are told.
     fn value(&self, gid: &str) -> Value {
-        let mut value = json!({"g": gid, "by": hex::encode(self.author), "v": self.fields()});
-        if !self.id.is_empty() {
-            value["id"] = json!(self.id);
-        }
-        value
+        json!({"g": gid, "by": hex::encode(self.author), "v": self.fields()})
     }
     fn slot(&self) -> &'static str {
         if self.what == What::React {
@@ -69,7 +58,7 @@ impl<'a> Change<'a> {
     }
 }
 
-pub(super) fn install(c: &Connection) -> Result<()> {
+fn install(c: &Connection) -> Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS group_changes(
            gid TEXT NOT NULL REFERENCES group_threads(gid) ON DELETE CASCADE, sender BLOB NOT NULL, mid TEXT NOT NULL,
@@ -79,9 +68,6 @@ pub(super) fn install(c: &Connection) -> Result<()> {
            gid TEXT NOT NULL REFERENCES group_threads(gid) ON DELETE CASCADE, sender BLOB NOT NULL, mid TEXT NOT NULL,
            body TEXT NOT NULL, PRIMARY KEY(gid,sender,mid)) WITHOUT ROWID;",
     )?;
-    if !has_column(c, "group_changes", "id")? {
-        c.execute_batch("ALTER TABLE group_changes ADD COLUMN id TEXT NOT NULL DEFAULT '';")?;
-    }
     Ok(())
 }
 fn installed(c: &Connection) -> bool {
@@ -97,16 +83,15 @@ pub(super) fn all(c: &Connection) -> Result<Vec<(String, Value)>> {
     if !installed(c) {
         return Ok(vec![]);
     }
-    install(c)?;
-    let mut q = c.prepare("SELECT gid,sender,mid,slot,author,at,gone,text,id FROM group_changes ORDER BY at")?;
+    let mut q = c.prepare("SELECT gid,sender,mid,slot,author,at,gone,text FROM group_changes ORDER BY at")?;
     let rows = q.query_map([], |r| {
         let what = match (r.get::<_, String>(3)?.as_str(), r.get(6)?) {
             ("r", _) => What::React,
             (_, true) => What::Recall,
             _ => What::Edit,
         };
-        let (gid, mid, text, id): (String, String, String, String) = (r.get(0)?, r.get(2)?, r.get(7)?, r.get(8)?);
-        let change = Change { author: r.get(4)?, what, sender: r.get(1)?, mid: &mid, at: r.get(5)?, text: &text, id: &id };
+        let (gid, mid, text): (String, String, String) = (r.get(0)?, r.get(2)?, r.get(7)?);
+        let change = Change { author: r.get(4)?, what, sender: r.get(1)?, mid: &mid, at: r.get(5)?, text: &text };
         let value = change.value(&gid);
         Ok((gid, value))
     })?;
@@ -124,7 +109,7 @@ pub(super) fn from_sibling(c: &Connection, gid: &str, value: &Value) -> Result<b
     if fields.len() > 1 {
         fields[1] = json!(hex::encode(own::person(c, &owner::bytes::<32>(&fields[1])?)?));
     }
-    put(c, gid, &Change::read(author, &fields)?.called(value["id"].as_str().unwrap_or("")))
+    put(c, gid, &Change::read(author, &fields)?)
 }
 /// What came under the key of `device` is `root`'s, as is now known.
 pub(super) fn theirs(c: &Connection, root: &Key, device: &Key) -> Result<()> {
@@ -186,8 +171,8 @@ fn put(c: &Connection, gid: &str, change: &Change) -> Result<bool> {
         }
     }
     let news = c.execute(
-        "INSERT INTO group_changes(gid,sender,mid,slot,author,at,gone,text,id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
-         ON CONFLICT DO UPDATE SET at=excluded.at,gone=excluded.gone,text=excluded.text,id=excluded.id
+        "INSERT INTO group_changes(gid,sender,mid,slot,author,at,gone,text) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT DO UPDATE SET at=excluded.at,gone=excluded.gone,text=excluded.text
          WHERE (excluded.gone,excluded.at,excluded.text)>(gone,at,text)",
         params![
             gid,
@@ -197,15 +182,9 @@ fn put(c: &Connection, gid: &str, change: &Change) -> Result<bool> {
             change.author,
             change.at,
             change.what == What::Recall,
-            change.text,
-            change.id
+            change.text
         ],
     )?;
-    if news == 0 && !change.id.is_empty() {
-        // One of the person's devices with an earlier app told of it first.
-        let sql = "UPDATE group_changes SET id=?6 WHERE gid=?1 AND sender=?2 AND mid=?3 AND slot='w' AND at=?4 AND text=?5 AND id=''";
-        c.execute(sql, params![gid, change.sender, change.mid, change.at, change.text, change.id])?;
-    }
     if news > 0 {
         own::changed(c, gid, &change.value(gid))?;
         if change.what != What::React {
@@ -267,14 +246,6 @@ fn words(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<Option<(b
     }
     let sql = "SELECT gone,text FROM group_changes WHERE gid=?1 AND sender=?2 AND mid=?3 AND slot='w'";
     Ok(c.query_row(sql, params![gid, sender, mid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
-}
-/// The ID of the edit whose words count; empty where it is not known.
-pub(super) fn edit_id(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<Option<String>> {
-    if !installed(c) || !has_column(c, "group_changes", "id")? {
-        return Ok(None);
-    }
-    let sql = "SELECT id FROM group_changes WHERE gid=?1 AND sender=?2 AND mid=?3 AND slot='w'";
-    Ok(c.query_row(sql, params![gid, sender, mid], |r| r.get(0)).optional()?)
 }
 /// A copy of a message whose words changed since is the same message.
 pub(super) fn changed(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<bool> {
@@ -355,9 +326,6 @@ pub(super) fn describe(
     mid: &str,
     message: &mut Value,
 ) -> Result<()> {
-    if sender != me && mentions::of_me(c, gid, sender, mid, message["text"].as_str().unwrap_or(""))? {
-        message["mentioned"] = json!(true);
-    }
     if !installed(c) {
         return Ok(());
     }
@@ -472,7 +440,7 @@ pub(super) fn receive_signed(
     let author = own::person(c, &named)?;
     let mut fields = event[5..10].to_vec();
     fields[1] = json!(hex::encode(own::person(c, &owner::bytes::<32>(&fields[1])?)?));
-    let change = Change::read(author, &fields)?.called(event[3].as_str().unwrap_or(""));
+    let change = Change::read(author, &fields)?;
     if !put(c, gid, &change)? {
         again(c, gid, &change)?;
         return Ok(vec![]);
@@ -483,8 +451,8 @@ pub(super) fn receive_signed(
     owner::enqueue(c, gid, &new_identifier(), &json!(event), Some(&author), false)
 }
 /// `[1,"change",group,what,sender,message,time,text]`, from the member who made it.
-pub(super) fn receive_direct(c: &Connection, gid: &str, author: Key, id: &str, event: &[Value]) -> Result<()> {
-    let change = Change::read(author, &event[3..8])?.called(id);
+pub(super) fn receive_direct(c: &Connection, gid: &str, author: Key, event: &[Value]) -> Result<()> {
+    let change = Change::read(author, &event[3..8])?;
     if !put(c, gid, &change)? {
         again(c, gid, &change)?;
     }
@@ -524,8 +492,6 @@ impl Store {
         what: What,
         handle: &str,
         text: &str,
-        // Whom an edit means, as in [`Store::send_group_words`]. None: whom the message meant before, where they are still named.
-        chosen: Option<&Value>,
     ) -> Result<Vec<String>> {
         let seq = history_seq(handle).ok_or(StoreError::NotFound)?;
         self.write(|c| {
@@ -543,18 +509,14 @@ impl Store {
             let held = "SELECT at FROM group_changes WHERE gid=?1 AND sender=?2 AND mid=?3 AND slot=?4 AND author=?5";
             let held: Option<i64> = c.query_row(held, params![gid, sender, mid, slot, me], |r| r.get(0)).optional()?;
             let at = ((unix_now() * 1000.0) as i64).max(held.unwrap_or(0).saturating_add(1));
-            let id = match (what, chosen) {
-                (What::Edit, Some(chosen)) => mentions::id_for(c, gid, text, chosen)?,
-                (What::Edit, None) => mentions::id_for(c, gid, text, &mentions::kept(c, gid, &sender, &mid)?)?,
-                _ => new_identifier(),
-            };
-            let fields = Change { author: me, what, sender, mid: &mid, at, text, id: "" }.fields();
-            let change = Change::read(me, &fields)?.called(&id);
+            let fields = Change { author: me, what, sender, mid: &mid, at, text }.fields();
+            let change = Change::read(me, &fields)?;
             if owner::managed(c, gid)? {
                 owner::require_active(c, gid)?;
                 if !put(c, gid, &change)? {
                     return Ok(vec![]);
                 }
+                let id = new_identifier();
                 let mut event =
                     vec![json!(2), json!("change"), json!(gid), json!(id), json!(hex::encode(own::name(c)?))];
                 let named = "SELECT named FROM group_posts WHERE gid=?1 AND sender=?2 AND mid=?3 AND named IS NOT NULL";
@@ -575,7 +537,7 @@ impl Store {
             }
             let mut event = vec![json!(1), json!("change"), json!(gid)];
             event.extend(fields);
-            g.enqueue(c, &id, &Value::Array(event), unix_now())
+            g.enqueue(c, &new_identifier(), &Value::Array(event), unix_now())
         })
     }
 

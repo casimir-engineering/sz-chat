@@ -146,7 +146,6 @@ const CAPABILITIES: &[&str] = &[
     "groups.mute",
     "groups.files",
     "groups.members",
-    "groups.mention",
     "groups.search",
     "mesh.relay",
     "chat.folders",
@@ -283,6 +282,9 @@ impl Service {
         let (identity, _) = manager.load_or_create(recorded).map_err(|e| StartError::Identity(format!("{e:?}")))?;
         let options = szfriends_core::store::StoreOptions { received: Some(received), ..Default::default() };
         let mut store = Store::open_with(state_dir, options).map_err(|e| StartError::Store(e.to_string()))?;
+        for left in std::mem::take(&mut store.left_over) {
+            log!("left for the next start: {left}");
+        }
         if matches!(recorded, StoreIdentity::NoStore | StoreIdentity::Unrecorded { .. }) {
             if let StoreIdentity::Unrecorded { holds_history } = recorded {
                 log!("store made without an identity record (holds history: {holds_history}): recording this key");

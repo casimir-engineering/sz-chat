@@ -30,20 +30,6 @@ fn linked_chat(body: &str) -> Option<String> {
 }
 
 impl State {
-    /// The person muted or unmuted a chat, and may close the app right after: the host hears it now, not with the next
-    /// round.
-    pub(in crate::service) fn mutes_changed(&mut self) {
-        let mut mail = std::mem::take(&mut self.mailbox);
-        if mail.takes_mail() {
-            mail.quiet_seen = None;
-            mail.tell_quiet(self);
-            #[cfg(feature = "feedback")]
-            mail.tell_channels(self);
-        }
-        self.mailbox = mail;
-        self.mailbox_step(None);
-    }
-
     /// The mark for item `id` to `reader`, or none when it is no news.
     pub(super) fn news_mark(&self, entry: &OutboxEntry, reader: &Key, id: &Value) -> Option<String> {
         let conn = self.store.connection();
@@ -75,9 +61,7 @@ impl State {
                 if event[1] != "text" && event[1] != "post" {
                     return None;
                 }
-                // One that mentions the reader is under a key nobody mutes: it looks like any other to the host.
-                let kind = if self.store.group_entry_mentions(entry) { "mention" } else { "group" };
-                format!("{kind}\0{}", event[2].as_str()?)
+                format!("group\0{}", event[2].as_str()?)
             }
             _ => return None,
         };
@@ -120,26 +104,8 @@ impl Mailbox {
         let told = fs::read_to_string(self.quiet_file()).unwrap_or_default();
         // Never muted anything, on any device. An empty list after that still has to replace the one the host has.
         if request["at"] != 0 && told != digest(&request) {
-            self.queue.retain(|job| !matches!(job, Job::Request(r) if r["type"] == request["type"]));
-            self.queue.push_front(Job::Request(request));
+            self.queue.push_back(Job::Request(request));
         }
-    }
-
-    /// The host refused it, or did not get it.
-    pub(super) fn quiet_failed(&mut self) {
-        self.quiet_seen = None;
-    }
-
-    /// What was muted or unmuted is on its way to the host.
-    pub(super) fn telling_mutes(&self) -> bool {
-        let of_mutes = |r: &Value| matches!(r["type"].as_str(), Some("mailbox_wake_quiet" | "mailbox_wake_channel"));
-        self.window.pending.iter().any(of_mutes)
-            || self.queue.iter().any(|job| matches!(job, Job::Request(r) if of_mutes(r)))
-    }
-
-    /// The host knows the muted chats as they are now.
-    pub(super) fn knows_mutes(&self) -> bool {
-        self.takes_mail() && (self.quiet_seen.is_some() || !self.wake_alert) && !self.telling_mutes()
     }
 
     pub(super) fn quiet_told(&self, request: &Value) {

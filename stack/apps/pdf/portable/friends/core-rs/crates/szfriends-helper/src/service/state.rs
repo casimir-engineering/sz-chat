@@ -35,7 +35,7 @@ impl State {
             // It reaches friends over the Internet: its words say "online" where they would say only "nearby".
             capabilities.push("online".to_owned());
             #[cfg(all(feature = "online", any(target_os = "ios", target_os = "android")))]
-            capabilities.extend(["push.wake.v1".to_owned(), "push.rest.v1".to_owned(), "push.mutes.v1".to_owned()]);
+            capabilities.extend(["push.wake.v1".to_owned(), "push.rest.v1".to_owned()]);
         }
         #[cfg(feature = "translate")]
         let translate = translate::Translate::load(&store);

@@ -5,7 +5,6 @@ pub mod about;
 pub mod changes;
 pub mod files;
 pub mod members;
-pub mod mentions;
 pub(crate) mod own;
 mod owner;
 mod views;
@@ -505,15 +504,6 @@ impl Store {
         })
     }
     pub fn send_group_message(&mut self, gid: &str, text: &str, token: &str) -> Result<(String, Vec<String>)> {
-        self.send_direct_group_message(gid, text, token, &Value::Null)
-    }
-    fn send_direct_group_message(
-        &mut self,
-        gid: &str,
-        text: &str,
-        token: &str,
-        chosen: &Value,
-    ) -> Result<(String, Vec<String>)> {
         if !valid_text(text) {
             return Err(INVALID);
         }
@@ -531,7 +521,7 @@ impl Store {
             if g.state() != "active" {
                 return Err(StoreError::Stale);
             }
-            let (mid, now) = (mentions::id_for(c, gid, text, chosen)?, unix_now());
+            let (mid, now) = (new_identifier(), unix_now());
             remember(c, gid, &g.me().key, &mid, text, now, Some(token), now)?;
             let targets = g.enqueue(c, &mid, &json!([1, "text", gid, text]), now)?;
             Ok((mid, targets))
@@ -660,7 +650,7 @@ impl Store {
                 if g.me().answer != 1 || g.state() == "declined" {
                     return Err(if g.me().answer == 0 { unknown(c) } else { INVALID });
                 }
-                return changes::receive_direct(c, id, sender, &mid, event.as_array().ok_or(INVALID)?).map(|()| vec![]);
+                return changes::receive_direct(c, id, sender, event.as_array().ok_or(INVALID)?).map(|()| vec![]);
             }
             let text = event[3].as_str().filter(|s| valid_text(s)).ok_or(INVALID)?;
             if g.me().answer != 1
