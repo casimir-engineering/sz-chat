@@ -37,7 +37,7 @@ struct MessageMenu: View {
             if !message.body.isEmpty || message.picture != nil { button("Copy","doc.on.doc",.copy) }
             if let words = VoiceText.words(item) { button("Copy text","doc.on.doc",.copyTranslation(words)) }
             if let words = Translation.words(item) { button("Copy translation","character.bubble",.copyTranslation(words)) }
-            if translating && (Translation.onRequest(item) || Translation.missing(item) != nil) { button("Translate","character.bubble",.translate) }
+            if Friends.shared.translatesSingle ? Translation.can(item) : translating && (Translation.onRequest(item) || Translation.missing(item) != nil) { button("Translate","character.bubble",.translate) }
             if SharedCard(item)?.url != nil { button("Copy link","link",.copyLink(item.object("card").text("url"))) }
             if let path = message.path, PrivateMedia.directory(of:path) != nil {
                 if ["photo","video"].contains(message.media) { button("Save to Photos","square.and.arrow.down",.save) }

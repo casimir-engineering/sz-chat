@@ -45,10 +45,12 @@ struct PersonProfile: View {
             }
             if person.member.isEmpty { TranslateChat(id:person.conversation) }
             let username = facts.text("username"), phone = facts.text("phone")
-            if !(username + phone + friendsID).isEmpty {
+            let more = facts.rows("details").filter { !$0.text("label").isEmpty && !$0.text("value").isEmpty }.prefix(12)
+            if !(username + phone + friendsID).isEmpty || !more.isEmpty {
                 Section {
                     if !username.isEmpty { CopyRow(title:"Username",value:username) }
                     if !phone.isEmpty { CopyRow(title:"Phone",value:phone) }
+                    ForEach(Array(more.enumerated()),id:\.offset) { _,line in CopyRow(label:line.text("label"),value:line.text("value")) }
                     if !friendsID.isEmpty { CopyRow(title:"Friends ID",value:"@" + friendsID) }
                 }
             }
@@ -62,8 +64,10 @@ struct PersonProfile: View {
             }
         }
         .screen("Profile of a person",title:ownChat ? "Contact info" : "").navigationBarTitleDisplayMode(.inline)
-        .task(id:core.ready) {
+        // A sharper picture can arrive while the page is open.
+        .task(id:core.ready ? core.list["plugins_revision"] as? Int ?? 0 : -1) {
             guard core.ready else { return }
+            if !facts.isEmpty { do { try await Task.sleep(for:.milliseconds(500)) } catch { return } }
             var fields: JSON = ["conversation_id":person.conversation]
             if !person.member.isEmpty { fields["member_id"] = person.member }
             core.call("person",fields,showResultMessage:false,failure:{ _ in }) { facts = $0 }
@@ -117,12 +121,15 @@ struct PersonPicture: View {
 
 struct CopyRow: View {
     var title: StaticString?
+    /// Or words that came with the value.
+    var label = ""
     let value: String
     @State private var copied = false
 
     var body: some View {
         HStack {
             VStack(alignment:.leading,spacing:3) {
+                if !label.isEmpty { Text(verbatim:label).font(.footnote).foregroundStyle(.secondary) }
                 if let title { Words(title).font(.footnote).foregroundStyle(.secondary) }
                 Text(verbatim:value)
             }.accessibilityElement(children:.combine)

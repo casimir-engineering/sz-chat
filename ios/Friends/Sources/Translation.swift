@@ -18,7 +18,7 @@ final class Translation: ObservableObject {
     private var core: Friends { .shared }
 
     static var onDevice: Bool { if #available(iOS 26, *) { return true } else { return false } }
-    static var capabilities: [String] { ["translate.v1"] + (onDevice ? ["translate.device"] : []) }
+    static var capabilities: [String] { ["translate.v1", "translate.v2", "translate.relay"] + (onDevice ? ["translate.device"] : []) }
 
     func reset() {
         state = [:]
@@ -27,8 +27,19 @@ final class Translation: ObservableObject {
 
     func load(failure: @escaping () -> Void = {}) {
         readKey()
-        core.call("translate_state",[:],showResultMessage:false,failure:{ _ in failure() }) { self.state = $0 }
+        core.call("translate_state",[:],showResultMessage:false,failure:{ _ in failure() }) {
+            self.state = $0
+            self.begin()
+        }
     }
+
+    /// What this device does by itself needs no question, and translates nothing before somebody taps.
+    private func begin() {
+        guard core.translatesSingle, state.text("engine").isEmpty, state.text("to").isEmpty, offers("device") else { return }
+        set(["engine":"device","to":Self.own(state["languages"] as? [String] ?? []),"on":true,"all":false])
+    }
+
+    func offers(_ engine: String) -> Bool { (state["engines"] as? [String] ?? []).contains(engine) }
 
     func set(_ fields: JSON, done: @escaping (Bool) -> Void = { _ in }) {
         core.call("translate_set",fields,showResultMessage:false,failure:{ _ in done(false) }) {
@@ -38,7 +49,30 @@ final class Translation: ObservableObject {
         }
     }
 
+    static let unchanged = "Couldn’t change this. Try again."
+    static let server = "The messages you translate and the chats you turn on, including what others wrote to you, go to our server, encrypted on the way. It translates them for free and doesn’t keep them."
+
+    /// Says so where it doesn’t work.
+    func change(_ fields: JSON) { set(fields) { if !$0 { self.core.notice = Self.unchanged } } }
+    func never(_ language: String) { change(["never":(state["never"] as? [String] ?? []).filter { $0 != language } + [language]]) }
+
+    func turn(_ chat: String, on: Bool, next: Bool = false) { chatSet(chat,["on":on].merging(next ? ["from":"next"] : [:]) { a,_ in a }) }
+    func hideBar(_ chat: String) { chatSet(chat,["hide":true]) }
+    private func chatSet(_ chat: String, _ fields: JSON) {
+        core.call("translate_chat",fields.merging(["conversation_id":GroupChat.rawID(chat) ?? chat]) { a,_ in a },showResultMessage:false,
+                  failure:{ _ in self.core.notice = Self.unchanged }) { _ in }
+    }
+
     // MARK: Work
+
+    /// These very messages, because somebody asked.
+    func message(_ items: [String], in chat: String, answered: @escaping (JSON) -> Void) {
+        core.call("translate_message",["conversation_id":GroupChat.rawID(chat) ?? chat,"item_ids":items],showResultMessage:false,
+                  failure:{ _ in self.core.notice = "Couldn’t translate this. Try again." }) { answer in
+            answered(answer)
+            self.work(answer)
+        }
+    }
 
     func visible(_ items: [String], in chat: String) { ask("translate_visible",["item_ids":items],chat) }
     func retry(_ item: String, in chat: String) { ask("translate_retry",["item_id":item],chat) }
@@ -146,6 +180,18 @@ final class Translation: ObservableObject {
     static func onRequest(_ item: JSON) -> Bool {
         guard item.text("direction") == "in", item.object("translation").isEmpty, item.object("card").isEmpty else { return false }
         return (4001...8000).contains(item.text(item.text("kind") == "transfer" ? "caption" : "text").unicodeScalars.count)
+    }
+
+    /// Whether there is something in a message that the menu can offer to translate.
+    static func can(_ item: JSON) -> Bool {
+        guard !item.text("item_id").isEmpty, !["ready","waiting"].contains(item.object("translation").text("state")) else { return false }
+        let words: String
+        switch item.text("kind") {
+        case "message": words = item.object("card").isEmpty && item.object("sticker").isEmpty ? item.text("text") : ""
+        case "transfer": words = item.text("caption").nonempty ?? VoiceText.words(item) ?? ""
+        default: words = ""
+        }
+        return words.unicodeScalars.count <= 8000 && words.contains(where:\.isLetter)
     }
 
     /// The language this device doesn’t have for a message.
@@ -287,8 +333,10 @@ struct TranslationLine: View {
             case "credit": return ("Your OpenRouter credit is used up","",nil)
             case "day": return ("No more translations today","",nil)
             case "month": return ("No more translations this month","",nil)
-            default: return ("Not translated","Try again",.retry)
+            case "busy": return ("Too many translations right now. Try again in a minute.","",nil)
+            default: return ("Couldn’t translate","Try again",.retry)
             }
+        case "waiting" where translation.flag("asked"): return ("Translating…","",nil)
         default: return nil
         }
     }
@@ -310,15 +358,20 @@ struct TranslationLine: View {
 struct TranslateChat: View {
     let id: String
     @EnvironmentObject private var core: Friends
+    @ObservedObject private var own = Translation.shared
     @State private var wanted: Bool?
     @State private var failed = false
+    @State private var asking = false
 
     var body: some View {
         let translate = core.visibleChat(id).object("translate")
-        if !translate.isEmpty {
+        if !translate.isEmpty && (!core.translatesSingle || own.state.flag("on") && !own.state.text("engine").isEmpty) {
             let on = translate.flag("on")
             Section {
-                Toggle(words:"Translate this chat",isOn:Binding(get:{ wanted ?? on },set:change)).disabled(wanted != nil)
+                Toggle(words:"Translate this chat",isOn:Binding(get:{ wanted ?? on },set:{ next in
+                    if next && core.translatesSingle { asking = true } else { change(next) }
+                })).disabled(wanted != nil)
+                    .asksHow($asking) { change(true,next:$0) }
                     .onChange(of:on) { _,_ in wanted = nil }
             } footer: {
                 VStack(alignment:.leading,spacing:6) {
@@ -327,8 +380,8 @@ struct TranslateChat: View {
                         if on { Words("Messages others write here go to OpenRouter and the company behind the model.") }
                         else { Words("Messages others write here will go to OpenRouter and the company behind the model.") }
                     case "relay":
-                        if on { Words("Messages others write here go through our relay to Microsoft.") }
-                        else { Words("Messages others write here will go through our relay to Microsoft.") }
+                        if on { Words("Messages others write here are sent to our server, which translates them and doesn’t keep them.") }
+                        else { Words("Messages others write here will be sent to our server, which translates them and doesn’t keep them.") }
                     default: EmptyView()
                     }
                     if failed { Words("Couldn’t change this. Try again.").foregroundStyle(.red) }
@@ -337,10 +390,10 @@ struct TranslateChat: View {
         }
     }
 
-    private func change(_ on: Bool) {
+    private func change(_ on: Bool, next: Bool = false) {
         wanted = on
         failed = false
-        core.call("translate_chat",["conversation_id":GroupChat.rawID(id) ?? id,"on":on],showResultMessage:false,failure:{ _ in
+        core.call("translate_chat",["conversation_id":GroupChat.rawID(id) ?? id,"on":on].merging(next ? ["from":"next"] : [:]) { a,_ in a },showResultMessage:false,failure:{ _ in
             wanted = nil
             failed = true
         }) { _ in Translation.shared.load() }
@@ -353,6 +406,7 @@ struct TranslationSettings: View {
         let engine: String
         var model = ""
         var turnsOn = false
+        var all = false
     }
     @EnvironmentObject private var core: Friends
     @ObservedObject private var own = Translation.shared
@@ -365,7 +419,7 @@ struct TranslationSettings: View {
     private var state: JSON { own.state }
     private var on: Bool { state.flag("on") }
     private var engine: String { state.text("engine") }
-    private var engines: [String] { state["engines"] as? [String] ?? [] }
+    private var engines: [String] { ["device","relay","openrouter"].filter(own.offers) }
     private var known: [String] { state["languages"] as? [String] ?? [] }
     private var never: [String] { state["never"] as? [String] ?? [] }
     private var to: String { state.text("to").nonempty ?? Translation.own(known) }
@@ -381,8 +435,19 @@ struct TranslationSettings: View {
                 } else { ProgressView().frame(maxWidth:.infinity) }
             } else {
                 Section {
-                    Toggle(words:"Translate messages",isOn:Binding(get:{ on || question?.turnsOn == true },set:turn))
-                } footer: { Words("Messages in other languages appear in yours. You can always see the original.") }
+                    if core.translatesSingle { Toggle(words:"Translate chats",isOn:Binding(get:{ on || question?.turnsOn == true },set:turn)) }
+                    else { Toggle(words:"Translate messages",isOn:Binding(get:{ on || question?.turnsOn == true },set:turn)) }
+                } footer: {
+                    if core.translatesSingle { Words("A chat in another language gets a bar at the top to translate it. You can always see the original.") }
+                    else { Words("Messages in other languages appear in yours. You can always see the original.") }
+                }
+                if on && core.translatesSingle {
+                    Section {
+                        Toggle(words:"Translate all chats",isOn:Binding(get:{ state.flag("all") || question?.all == true },set:{ all in
+                            if all && engine != "device" { question = Question(engine:engine,model:state.text("model"),all:true) } else { set(["all":all]) }
+                        }))
+                    } footer: { Words("Without a tap in each chat. You can turn a chat off in its info.") }
+                }
                 if on { choices }
                 if #available(iOS 26, *) {
                     Section { NavigationLink(words:"Languages on this device") { LanguagesHere() } } footer: {
@@ -399,13 +464,17 @@ struct TranslationSettings: View {
             if !chosenModel.isEmpty, chosenModel != state.text("model") { question = Question(engine:"openrouter",model:chosenModel) }
             chosenModel = ""
         }
-        .alert(question?.engine == "relay" ? "Send messages to Microsoft?" : "Send messages to OpenRouter?",
+        .alert(question?.all == true ? "Translate all chats?" : question?.engine == "relay" ? "Send messages to our server?" : "Send messages to OpenRouter?",
                isPresented:Binding(get:{ question != nil },set:{ if !$0 { question = nil } }),presenting:question) { asked in
-            Button(asked.engine == "relay" ? "Use Microsoft" : "Use OpenRouter") { agree(asked) }
+            Button(asked.all ? "Translate all" : asked.engine == "relay" ? "Use our server" : "Use OpenRouter") { agree(asked) }
             Button("Cancel",role:.cancel) {}
         } message: { asked in
-            if asked.engine == "relay" {
-                Text("In the chats you turn on, our relay and Microsoft can read the messages they translate, including what others wrote to you. Neither keeps them. Your other chats stay as private as before.")
+            if asked.all && asked.engine == "relay" {
+                Text("What others write to you in all your chats will be sent to our server, which translates it and doesn’t keep it. You can turn a chat off in its info.")
+            } else if asked.all {
+                Text("OpenRouter and the company behind \(modelName(asked.model)) receive what others write to you in all your chats. Your key pays for it. You can turn a chat off in its info.")
+            } else if asked.engine == "relay" {
+                Text(Translation.server)
             } else {
                 Text("In the chats you turn on, OpenRouter and the company behind \(modelName(asked.model)) receive the messages it translates, including what others wrote to you. We ask them not to keep any.")
             }
@@ -436,7 +505,7 @@ struct TranslationSettings: View {
             }
         }
         Section {
-            ForEach(engines.filter { ["device","openrouter","relay"].contains($0) },id:\.self) { each in
+            ForEach(engines,id:\.self) { each in
                 Button { if each != engine { choose(each) } } label: {
                     HStack {
                         VStack(alignment:.leading,spacing:3) {
@@ -449,7 +518,7 @@ struct TranslationSettings: View {
                 }.buttonStyle(.plain).accessibilityAddTraits(each == engine ? .isSelected : [])
             }
         } header: { Words("Translated by") } footer: {
-            if engine != "device" && (state["chats"] as? Int ?? 0) == 0 {
+            if !core.translatesSingle && engine != "device" && (state["chats"] as? Int ?? 0) == 0 {
                 Words("To translate a chat, tap its name at the top and turn on “Translate this chat”.")
             }
         }
@@ -468,7 +537,7 @@ struct TranslationSettings: View {
     @ViewBuilder private func title(_ engine: String) -> some View {
         switch engine {
         case "device": if UIDevice.current.userInterfaceIdiom == .pad { Words("This iPad") } else { Words("This iPhone") }
-        case "relay": Words("Microsoft, through SZ Chat")
+        case "relay": Words("SZ Chat")
         default: Words("OpenRouter")
         }
     }
@@ -476,7 +545,7 @@ struct TranslationSettings: View {
     @ViewBuilder private func note(_ engine: String) -> some View {
         switch engine {
         case "device": Words("Messages stay on your device.")
-        case "relay": Words("Free, with a daily limit. Messages go through our relay to Microsoft.")
+        case "relay": Words("Free. Messages are sent to our server, which translates them and doesn’t keep them.")
         default: Words("You choose the model and pay with your own key. Messages go to OpenRouter and the company behind the model.")
         }
     }
@@ -514,6 +583,7 @@ struct TranslationSettings: View {
     }
 
     private func agree(_ asked: Question) {
+        if asked.all { set(["all":true,"agreed":true]); return }
         var fields: JSON = ["engine":asked.engine,"agreed":true]
         if !asked.model.isEmpty { fields["model"] = asked.model }
         if asked.turnsOn { fields["on"] = true; fields["to"] = to }
@@ -563,7 +633,7 @@ struct RouterKey: View {
     }
 }
 
-private struct LanguageList: View {
+struct LanguageList: View {
     let name: StaticString
     let known: [String]
     var chosen: Set<String>

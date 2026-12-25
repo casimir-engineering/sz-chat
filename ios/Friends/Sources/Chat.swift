@@ -96,6 +96,9 @@ struct Chat: View {
     @State private var translationSettings = false
     @State private var languages: LanguagePair?
     @State private var untranslated = ""
+    @State private var translate: TranslateUse?
+    /// Messages somebody asked to have translated.
+    @State private var askedFor = Set<String>()
     /// In a channel: only what isn’t done yet.
     @State private var onlyOpen = false
     @State private var marking: JSON?
@@ -111,7 +114,10 @@ struct Chat: View {
         .overlay { if ChannelChat.isRef(id) { emptyChannel(data) } }
         .background(Wallpaper(chat: true).ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 0) {
-            if features.mark && picks == nil { ChannelFilter(onlyOpen:Binding(get:{ onlyOpen },set:show)) }
+            VStack(spacing:0) {
+                if TranslateBar.shows(data.object("translate")) && picks == nil { TranslateBar(id:id,translate:data.object("translate")) { translate = $0 } }
+                if features.mark && picks == nil { ChannelFilter(onlyOpen:Binding(get:{ onlyOpen },set:show)) }
+            }
         }
         .safeAreaInset(edge: .bottom) {
             if picks != nil { pickBar(data, features) }
@@ -204,6 +210,7 @@ struct Chat: View {
         .coveredSheet(isPresented:$translationSettings) {
             NavigationStack { TranslationSettings().toolbar { Button(words:"Done") { translationSettings = false } } }
         }
+        .translates($translate,in:id) { focused = false; translationSettings = true }
         .downloadsLanguages($languages) { translation.downloaded(retrying:untranslated,in:id) }
         .onChange(of:languages) { asked,now in
             if #available(iOS 26, *), let asked, now == nil { Task { await LanguagesHere.remember(asked) } }
@@ -341,7 +348,8 @@ struct Chat: View {
         case .copy: MessageClipboard.copy([item])
         case .copyTranslation(let words): MessageClipboard.copy(words)
         case .translate:
-            if let language = Translation.missing(item) {
+            if core.translatesSingle { ask([key]) }
+            else if let language = Translation.missing(item) {
                 untranslated = key
                 languages = LanguagePair(from:language,to:translation.state.text("to"))
             } else { translation.retry(key,in:id) }
@@ -360,6 +368,12 @@ struct Chat: View {
         }
     }
 
+    private func ask(_ keys: [String]) {
+        askedFor.formUnion(keys)
+        originals.subtract(keys)
+        translate = .messages(keys)
+    }
+
     private func pickBar(_ data: JSON, _ features: ChatFeatures) -> some View {
         let items = data.rows("items").filter { picks?.contains($0.text("item_id")) == true }
         return HStack {
@@ -368,6 +382,10 @@ struct Chat: View {
             Text("\(items.count) selected").shown().font(.subheadline).foregroundStyle(.secondary)
             Spacer()
             HStack(spacing:22) {
+                let foreign = core.translatesSingle ? items.filter(Translation.can).map { $0.text("item_id") } : []
+                if (1...40).contains(foreign.count) {
+                    Button { ask(foreign); picks = nil } label: { Label("Translate",systemImage:"character.bubble").shown() }
+                }
                 Button { MessageClipboard.copy(items); picks = nil } label: { Label("Copy",systemImage:"doc.on.doc").shown() }
                 Button { forwarding = ForwardBatch(items); picks = nil } label: { Label("Forward",systemImage:"arrowshape.turn.up.right").shown() }
                     .disabled(ForwardBatch(items) == nil)
@@ -380,7 +398,9 @@ struct Chat: View {
 
     @ViewBuilder private func row(_ item: JSON, _ features: ChatFeatures) -> some View {
         let key = item.text("item_id")
-        let bubble = MessageBubble(item:item,chat:LinkedChat.outside(id) || GroupChat.rawID(id) != nil ? nil : id,
+        let shown = askedFor.contains(key) && item.object("translation").text("state") == "waiting"
+            ? item.merging(["translation":["state":"waiting","asked":true]]) { _,new in new } : item
+        let bubble = MessageBubble(item:shown,chat:LinkedChat.outside(id) || GroupChat.rawID(id) != nil ? nil : id,
                                    react:features.react ? { run("react",key,["emoji":$0]) } : nil,
                                    openQuote:{ show(message:$0) },
                                    openSender:ChannelChat.isRef(id) || item.text("sender_id").isEmpty ? nil : {
@@ -391,8 +411,9 @@ struct Chat: View {
                                    original:originals.contains(key),translation:{ tap in
             switch tap {
             case .switched: originals.formSymmetricDifference([key])
-            case .retry: translation.retry(key,in:id)
+            case .retry: if core.translatesSingle { ask([key]) } else { translation.retry(key,in:id) }
             case .settings: focused = false; translationSettings = true
+            case .download where core.translatesSingle: ask([key])
             case .download(let language):
                 untranslated = key
                 languages = LanguagePair(from:language,to:translation.state.text("to"))
