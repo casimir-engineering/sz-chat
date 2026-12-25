@@ -92,14 +92,14 @@ private fun Question(card: Pause.Card) {
 private fun Question(reading: Pause.Reading) {
     val one = reading.chat != null
     Text(if (one) "May I read the chat “${reading.title}”?" else "May I read your chats?", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-    Text((if (reading.linked) "“All chats” includes your linked apps. " else "") + "Names and messages I read go to OpenRouter and the company that runs the model.",
+    Text((if (reading.linked && !reading.blocked) "“All chats” includes your linked apps. " else "") + "Names and messages I read go to OpenRouter and the company that runs the model.",
         Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp)
     var lasting by remember(reading) { mutableStateOf(false) }
-    HowLong("Only this time", lasting, Modifier.padding(top = 10.dp)) { lasting = it }
+    if (!reading.blocked) HowLong("Only this time", lasting, Modifier.padding(top = 10.dp)) { lasting = it }
     fun answer(reach: Pause.Reading.Reach) { reading.answer.complete(Pause.Reading.Reply(reach, lasting)) }
     FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
         TextButton({ answer(Pause.Reading.Reach.NO) }) { Text("No") }
-        TextButton({ answer(Pause.Reading.Reach.ALL) }) { Text("All chats") }
+        if (!reading.blocked) TextButton({ answer(Pause.Reading.Reach.ALL) }) { Text("All chats") }
         if (one) Button({ answer(Pause.Reading.Reach.CHAT) }) { Text("This chat") }
     }
 }

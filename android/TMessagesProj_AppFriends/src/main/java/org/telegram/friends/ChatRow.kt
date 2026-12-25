@@ -43,18 +43,18 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
     ChatLine(modifier.then(if (checked) Modifier.background(Tones.chatSelected.now) else if (pinned) Modifier.background(Tones.chatPinned.now) else Modifier)
         .then(touch), picture = {
         Box {
-            Box(if (face == null) Modifier else Modifier.clip(CircleShape).combinedClickable(role = Role.Button, onClick = face,
-                onLongClick = peek ?: options, onLongClickLabel = if (peek != null) "Show messages" else if (options == null) null else "Select chat").semantics { contentDescription = faceLabel(row) }) {
-                Box(if (face == null) Modifier else Modifier.clearAndSetSemantics { }) {
-                    if (row.string("kind") == "folder") FolderPicture(row.string("picture"), Sizes.chatPicture)
-                    else ChatAvatar(row, Sizes.chatPicture, badge)
-                }
+            Box(if (face == null) Modifier else Modifier.clearAndSetSemantics { }) {
+                if (row.string("kind") == "folder") FolderPicture(row.string("picture"), Sizes.chatPicture, badge = true)
+                else ChatAvatar(row, Sizes.chatPicture, badge)
             }
+            // Over the picture, not around it: its round edge would cut off the mark at the corner.
+            if (face != null) Box(Modifier.matchParentSize().clip(CircleShape).combinedClickable(role = Role.Button, onClick = face,
+                onLongClick = peek ?: options, onLongClickLabel = if (peek != null) "Show messages" else if (options == null) null else "Select chat").semantics { contentDescription = faceLabel(row) })
             CheckSign(checked, Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp))
         }
     }, title = {
-        if (row.string("kind") == "folder") FolderSign(Texts.chatName.fontSize)
-        Text(row.string("title"), Modifier.weight(1f, fill = false), style = Texts.chatName, color = Tones.chatName.now,
+        val name = Modifier.weight(1f, fill = false)
+        Text(row.string("title"), if (row.string("kind") == "folder") name.folderName(row.string("title")) else name, style = Texts.chatName, color = Tones.chatName.now,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (muted) Icon(painterResource(R.drawable.list_mute), "Muted", Modifier.padding(start = 6.dp).size(12.dp), tint = Tones.chatMute.now)
     }, time = {

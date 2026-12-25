@@ -13,11 +13,10 @@ internal data class Access(
 ) {
     val coversChats get() = all || chats.isNotEmpty() || folders.isNotEmpty()
     val granted get() = coversChats && (titles || excerpts)
-    fun scope(base: Folders, available: Set<String>): Set<String> {
-        if (all) return available
-        val picked = chats.toMutableSet()
-        base.items.filter { it.id in folders }.forEach { picked += it.chats }
-        return picked.intersect(available)
+    /** The chats of [available] that this covers. Never blocked people: they are in no list of the app where the person could see that. */
+    fun scope(base: Folders, available: Map<String, JSONObject>): Set<String> {
+        val inside = if (all) emptySet() else base.items.filter { it.id in folders }.flatMapTo(hashSetOf()) { it.chats }
+        return available.filter { (chat, row) -> !isBlocked(row) && (all || chat in chats || chat in inside) }.keys
     }
     /** What is left of this one-time access next to [lasting]. */
     fun beyond(lasting: Access) = if (lasting.all || !lasting.coversChats) Access()
@@ -63,6 +62,8 @@ internal fun Allowed.reading(agent: Agent): String {
         else -> "Can’t read your chats"
     }
 }
+
+internal fun isBlocked(row: JSONObject) = row.optBoolean("blocked")
 
 /** Every chat the Assistant can act on, also those of linked apps. Feedback channels stay outside it. */
 internal fun assistantChats(directory: Map<String, JSONObject>) = directory.filterValues {

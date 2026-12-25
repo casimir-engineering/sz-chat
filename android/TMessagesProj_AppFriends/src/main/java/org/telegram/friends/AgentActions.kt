@@ -97,7 +97,7 @@ internal class AgentHands(
 
     fun situation(): String {
         val now = LocalDateTime.now()
-        val attached = if (blind) emptySet() else once.scope(base, chats.keys)
+        val attached = if (blind) emptySet() else once.scope(base, chats)
         return "It is ${now.format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm", Locale.ENGLISH))}, time zone ${ZoneId.systemDefault()}." +
             " The phone’s language is ${Locale.getDefault().getDisplayLanguage(Locale.ENGLISH)}." +
             (if (attached.isEmpty() || once.all) "" else " The person attached these chats to this request, and you may read them: " +
@@ -132,7 +132,9 @@ internal class AgentHands(
     // What may be read
 
     private fun covers(access: Access, chat: String) = access.titles && access.excerpts && chat in chats &&
-        (access.all || chat in access.chats || base.items.any { it.id in access.folders && chat in it.chats })
+        (chat in access.chats || !blocked(chat) && (access.all || base.items.any { it.id in access.folders && chat in it.chats }))
+    /** Someone the person has blocked. Only a yes to the question about this one chat opens it, for that task. */
+    fun blocked(chat: String) = chats[chat]?.let(::isBlocked) == true
     /** Whether the lasting access was given with this chat in mind. */
     private fun meant(chat: String) = !isAppRef(chat) || rights.linked == LinkedReach.YES || chat in rights.linkedChats
     val all get() = agent.grant.all
@@ -146,8 +148,8 @@ internal class AgentHands(
         else if (chat == null) everything || own && (rights.linked != LinkedReach.UNASKED || chats.keys.none(::isAppRef))
         else covers(once, chat) && !(without && isAppRef(chat) && chat !in session.using.chats) || always(chat)
     /** Also after this task. */
-    private fun always(chat: String) = rights.reads && meant(chat) && covers(rights.whole(agent.grant), chat)
-    private fun named(chat: String) = reads(chat) || !blind && agent.grant.titles && meant(chat) && chat in chats && chat in agent.grant.scope(base, chats.keys)
+    private fun always(chat: String) = rights.reads && !blocked(chat) && meant(chat) && covers(rights.whole(agent.grant), chat)
+    private fun named(chat: String) = reads(chat) || !blind && agent.grant.titles && meant(chat) && chat in chats && chat in agent.grant.scope(base, chats)
 
     /** This call needs chats of linked apps that an access from before would cover now, and the person wasn't asked about them yet. */
     fun unasked(tool: String, given: Map<String, Any>): Boolean {
@@ -184,14 +186,14 @@ internal class AgentHands(
 
     /** Chats that the agent could read for good once they are in [folder], and can't now. */
     private fun opened(folder: ChatFolder, add: List<String>) =
-        if (rights.reads && !all && folder.id in agent.grant.folders && agent.grant.excerpts) add.filterNot(::always).filter { !isAppRef(it) || rights.linked == LinkedReach.YES } else emptyList()
+        if (rights.reads && !all && folder.id in agent.grant.folders && agent.grant.excerpts) add.filterNot { always(it) || blocked(it) }.filter { !isAppRef(it) || rights.linked == LinkedReach.YES } else emptyList()
 
     /** The chats that a call can only be done with access to. Null: all. */
     fun needs(tool: String, given: Map<String, Any>): List<String?> = when (tool) {
         "read_chat" -> listOf(refs.chatOf(given["chat"] as String))
         "read_last" -> given.chats("chats")!!.let { asked ->
             // Those the person left out are left out here too. Only a single one is asked for.
-            asked.filterNot(::reads).filter { asked.size == 1 || !isAppRef(it) || rights.linked != LinkedReach.NO }.let { if (it.size > 1) listOf(null) else it }
+            asked.filterNot(::reads).filter { asked.size == 1 || !blocked(it) && (!isAppRef(it) || rights.linked != LinkedReach.NO) }.let { if (it.size > 1) listOf(null) else it }
         }
         "search_messages" -> when {
             given["chat"] != null -> listOf(refs.chatOf(given["chat"] as String))
@@ -422,6 +424,8 @@ internal class AgentHands(
     private fun matching(given: Map<String, Any>): List<JSONObject> {
         val index = app.library.state
         val folder = given.text("folder")?.let(::folder)
+        val query = given.text("words")
+        val own = said(query)
         return newestFirst(chats.values.toList(), index.pins).filter { row ->
             val ref = chatRef(row)
             val id = row.string("conversation_id")
@@ -434,7 +438,9 @@ internal class AgentHands(
                 "friends" -> !group(ref) && !isAppRef(ref)
                 "no folder" -> base.items.none { ref in it.chats }
                 else -> true
-            } && (folder == null || ref in folder.chats)
+            } && (folder == null || ref in folder.chats) &&
+                // The person can still speak of someone they blocked by name, such as to unblock them.
+                (!isBlocked(row) || own && found(query!!, row.string("title")))
         }
     }
 
@@ -540,7 +546,7 @@ internal class AgentHands(
         val answer = FriendsHost.call("search_messages", scope.request(query, 0, "groups.search" in FriendsHost.helperCapabilities()))
         val hits = answer.entries("results").filter(scope::accepts).filter { it.string("conversation_id").let { ref -> ref in chats && reads(ref) } }
         revealed = true
-        val closed = chats.keys.count { !reads(it) }
+        val closed = chats.keys.count { !blocked(it) && !reads(it) }
         val looked = if (chat != null) listOf(chat) else newestFirst(chats.values.toList(), app.library.state.pins).map(::chatRef).filter(::reads)
         return JSONObject().put("found", JSONArray(hits.map { hit ->
             val ref = hit.string("conversation_id")
@@ -552,10 +558,10 @@ internal class AgentHands(
     }
 
     private fun folderList() = JSONObject().put("folders", JSONArray(base.items.mapIndexed { place, folder ->
-        val here = folder.chats.filter { it in chats }
+        val here = folder.chats.filter { it in chats && !blocked(it) }
         JSONObject().put("name", folder.name).put("place", (if (nestedFolders()) base.inside(folder.parent).indexOfFirst { it.id == folder.id } else place) + 1)
             .apply { base.named(folder.parent)?.let { put("in", it.name) } }.put("has_picture", folder.picture.isNotEmpty())
-            .put("chats", JSONArray(here.take(60).map(refs::chat))).put("chat_count", folder.chats.size)
+            .put("chats", JSONArray(here.take(60).map(refs::chat))).put("chat_count", folder.chats.count { !blocked(it) })
     }))
 
     private suspend fun webSearch(query: String): JSONObject {

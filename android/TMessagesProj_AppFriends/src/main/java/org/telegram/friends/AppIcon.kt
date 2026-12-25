@@ -40,12 +40,14 @@ internal fun AppIcon(source: String, name: String, size: Dp, modifier: Modifier 
     }
 }
 
-/** A folder's own picture, or the sign for one. */
+/** A folder's own picture, or the sign for one. With [badge], its own picture is marked as that of a folder. */
 @Composable
-internal fun FolderPicture(path: String, size: Dp) {
+internal fun FolderPicture(path: String, size: Dp, badge: Boolean = false) {
     val picture = rememberPicture(path)
-    if (picture != null) Image(picture, null, Modifier.size(size).clip(CircleShape), androidx.compose.ui.layout.ContentScale.Crop)
-    else Box(Modifier.size(size).background(MaterialTheme.colorScheme.primary.copy(alpha = .14f), CircleShape), Alignment.Center) {
+    if (picture != null) Box(Modifier.size(size)) {
+        Image(picture, null, (if (badge) Modifier.folderGap() else Modifier).size(size).clip(CircleShape), androidx.compose.ui.layout.ContentScale.Crop)
+        if (badge) FolderBadge(size)
+    } else Box(Modifier.size(size).background(MaterialTheme.colorScheme.primary.copy(alpha = .14f), CircleShape), Alignment.Center) {
         Icon(painterResource(R.drawable.msg_folders), null, Modifier.size(size * .52f), tint = MaterialTheme.colorScheme.primary)
     }
 }

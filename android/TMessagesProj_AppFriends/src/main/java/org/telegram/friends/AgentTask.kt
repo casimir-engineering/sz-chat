@@ -41,7 +41,9 @@ internal sealed class Pause<T> {
     /** [chat]: the one it is about, or null for the names and messages of all. */
     class Reading(val chat: String?, val title: String,
                   /** "All chats" would also mean those of linked apps. */
-                  val linked: Boolean = false) : Pause<Reading.Reply>() {
+                  val linked: Boolean = false,
+                  /** Someone the person blocked: neither "All chats" nor a lasting access includes them. */
+                  val blocked: Boolean = false) : Pause<Reading.Reply>() {
         enum class Reach { NO, CHAT, ALL }
         /** [lasting]: until the person turns it off. Otherwise until this task is done. */
         class Reply(val reach: Reach, val lasting: Boolean = false)
@@ -345,7 +347,7 @@ internal class AgentTask(
 
     private suspend fun read(chat: String?) {
         if (apart && chat != null && isAppRef(chat)) throw ToolFailure("The person doesn’t want you to read chats with a tab. Go on without them.")
-        val reply = hold(Pause.Reading(chat, chat?.let(hands::title).orEmpty(), !apart && hasLinkedChats()))
+        val reply = hold(Pause.Reading(chat, chat?.let(hands::title).orEmpty(), !apart && hasLinkedChats(), chat != null && hands.blocked(chat)))
         when (reply.reach) {
             Pause.Reading.Reach.NO -> { declined = true; throw ToolFailure("The person doesn’t want you to read this. Go on without it, or say what is missing.") }
             Pause.Reading.Reach.CHAT -> hands.allow(chat, reply.lasting)

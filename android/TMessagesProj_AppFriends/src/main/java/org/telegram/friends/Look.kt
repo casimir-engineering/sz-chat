@@ -72,6 +72,7 @@ internal object Tones {
     val chatPinned = Tone(0x06000000, 0x0BFFFFFF) // chats_pinnedOverlay
     val chatSelected = Tone(0x0F000000, 0x0FFFFFFF) // chats_tabletSelectedOverlay
     val chatArchive = Tone(0xFF53A6F3, 0xFF458AD2) // chats_archiveBackground
+    val folderBadge = Tone(0xFF7F878E, 0xFF55585D) // ours
     val check = Tone(0xFF5EC245, 0xFF5EC245) // checkbox
     val chatOnline = Tone(0xFF29A8E7, 0xFF37A4F9) // chats_onlineCircle
     val pencil = Tone(0xFF4DA0EB, 0xFF229AF0) // featuredStickers_addButton

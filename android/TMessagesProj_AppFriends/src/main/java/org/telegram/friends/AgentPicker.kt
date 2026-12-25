@@ -142,10 +142,10 @@ internal fun ContextPicker(session: AssistantSession, agent: Agent, base: Folder
     // All chats, but not those of linked apps: the person said so, or wasn't asked yet.
     val partly = always.all && rights.linked != LinkedReach.YES && directory.keys.any(::isAppRef)
     val full = already.all && !partly
-    val open = remember(already, directory, base) { already.scope(base, directory.keys).filterTo(mutableSetOf()) {
+    val open = remember(already, directory, base) { already.scope(base, directory).filterTo(mutableSetOf()) {
         !isAppRef(it) || rights.linked == LinkedReach.YES || it in rights.linkedChats
     } }
-    val count = remember(ticked, open, directory, base) { (ticked.copy(all = false).scope(base, directory.keys) - open).size }
+    val count = remember(ticked, open, directory, base) { (ticked.copy(all = false).scope(base, directory) - open).size }
     val tooMany = reach == Reach.CHOSEN && (ticked.chats.size > 2000 || ticked.folders.size > 512 || count > 2000)
     val picked = Access(chats = ticked.chats - open, folders = ticked.folders - already.folders, titles = true, excerpts = true)
     /** [tapped]: on the line itself, not the check mark. */

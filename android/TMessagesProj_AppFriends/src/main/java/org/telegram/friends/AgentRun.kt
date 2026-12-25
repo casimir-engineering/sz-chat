@@ -10,7 +10,7 @@ internal fun AssistantSession.ask(prompt: String, words: String = prompt, files:
     val rights = Allowed(context, account, agent.id)
     // Without reading, nothing goes along with the message.
     if (Ability.READ in rights.off) clearContext()
-    val attached = once.scope(app?.folders?.state ?: Folders(0, emptyList(), false), chats(app?.chats.orEmpty()).keys)
+    val attached = once.scope(app?.folders?.state ?: Folders(0, emptyList(), false), chats(app?.chats.orEmpty()))
     val given = once
     thinking = true
     notice = null
@@ -29,7 +29,7 @@ internal fun AssistantSession.ask(prompt: String, words: String = prompt, files:
             val box = ToolBox.of(context)
             // A folder counts with the chats that are in it now. What the assistant puts into it later doesn't become readable.
             val fixed = if (given.all) given else given.copy(folders = emptySet(),
-                chats = given.scope(app?.folders?.state ?: Folders(0, emptyList(), false), chats(app?.chats.orEmpty()).keys))
+                chats = given.scope(app?.folders?.state ?: Folders(0, emptyList(), false), chats(app?.chats.orEmpty())))
             val hands = AgentHands(this@ask, box, rights, refs, prompt, fixed)
             val task = AgentTask(box, hands, refs, prompt, rights, { pause = it }) { tool, done -> lines += DoneLine(done.line.orEmpty(), turns.size, tool, done.picture, done.undo) }
             // What stands in a picture can be private, and it was written by anyone.

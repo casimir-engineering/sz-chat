@@ -164,12 +164,9 @@ internal fun SheetAction(icon: Int, label: String, enabled: Boolean, action: () 
 /** A folder in such a sheet: its picture, its name and [detail] below it. */
 @Composable
 internal fun RowScope.FolderLine(folder: ChatFolder, detail: String) {
-    FolderPicture(folder.picture, 42.dp)
+    FolderPicture(folder.picture, 42.dp, badge = true)
     Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FolderSign(16.sp)
-            Text(folder.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Text(folder.name, Modifier.folderName(folder.name), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (detail.isNotEmpty()) Text(detail, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

@@ -244,7 +244,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
         dismissButton = { TextButton({ undo = false }) { Text("Cancel") } })
     BackHandler(context != null || busy || session.saving) { if (!busy && !session.saving) closePicker() }
     PageChange(context, { _, to -> to == null }, "Assistant context") { choosing ->
-        if (choosing != null && base != null) ContextPicker(session, profile, base, remember(directory, session.older) { session.chats(directory) }, choosing, ::closePicker)
+        if (choosing != null && base != null) ContextPicker(session, profile, base, remember(directory, session.older) { session.chats(directory).filterValues { !isBlocked(it) } }, choosing, ::closePicker)
         else Column(Modifier.fillMaxSize()) {
             Header(profile.name, status, { if (!busy) back() }) {
                 TelegramButton(R.drawable.msg_bot, "Choose agent", enabled = !thinking && !busy) { agents = true }
