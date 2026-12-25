@@ -300,6 +300,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
         if (!search.visible) channel?.AnswerNote(remember(data, draft.value.quoted) {
             draft.value.quoted?.let { quoted -> data?.entries("items")?.firstOrNull { it.string("item_id") == quoted } }
         }, answer)
+        if (!search.visible) NeedsYouLine(id)
         if (search.visible) SearchControls(search)
         else if (composer?.optBoolean("visible") == true) Composer(id, draft, composer, {
             anchor = null

@@ -94,7 +94,8 @@ internal object MessageNotifications : NotificationPresenter {
                         pending.clear()
                         recent.clear()
                         revisions.clear()
-                        manager.activeNotifications.filter { it.id == CHILD || it.id == IncomingNotifications.MISSED_ID }.forEach { manager.cancel(it.tag, it.id) }
+                        manager.activeNotifications.filter { it.id == CHILD }.forEach { manager.cancel(it.tag, it.id) }
+                        IncomingNotifications.cancelMissed(context)
                         manager.cancel(SUMMARY)
                     }
                     previous = current
@@ -138,6 +139,8 @@ internal object MessageNotifications : NotificationPresenter {
     }
 
     override fun post(context: Context, request: Request): Boolean {
+        // NeedsYouNotices shows these.
+        if (request.kind == "needs_you") return true
         tasks.launch {
             // These come with a push. A channel doesn't.
             if (request.kind in setOf("message", "group", "request") && !request.thread.startsWith("channel:"))
@@ -222,7 +225,7 @@ internal object MessageNotifications : NotificationPresenter {
         pending.remove(tag)
         revisions.retired(tag)
         cancelCard(context, tag)
-        context.notifier().cancel(tag, IncomingNotifications.MISSED_ID)
+        IncomingNotifications.cancelMissed(context, tag)
         updateGroup(context)
     }
 

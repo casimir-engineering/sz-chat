@@ -63,6 +63,9 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
     // While the page of a deleted folder leaves the screen, it still looks as it did.
     val before = remember(over) { arrayOfNulls<ChatFolder>(1) }
     val folder = if (over == null || archive) null else base?.named(over)?.also { before[0] = it } ?: before[0]
+    val needs = remember(data) { NeedsYou.of(data) }
+    val links = remember(data) { LinkState.of(data) }
+    val linkTime = rememberLinkClock(links.isNotEmpty())
     val inbound = remember(data) { data?.entries("rows")?.count(::incomingRequest) ?: 0 }
     val history = rememberHistorySearch(data?.optJSONObject("footer")?.string("friends_id").orEmpty(),
         HistoryScope(), ready, query = { request ->
@@ -289,6 +292,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                                 Row(Modifier.widthIn(max = 200.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     AppIcon(item.source, item.name, 20.dp, icon = item.icon.ifBlank { icons[item.id].orEmpty() })
+                                    LinkDot(links[item.id], needs.any { it.app == item.id }, linkTime)
                                     Text(item.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (item.unread > 0) Text("· ${item.unread}".asLabel())
                                 }
@@ -334,6 +338,10 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary, 
                     val settling = waiting && app == null
                     // Older chats of the apps, which the library has not listed yet.
                     val older = data?.optBoolean("more_linked") == true && !archive && (app != null || search != null)
+                    if (search == null && !archive && folder == null) needs.forEach { item ->
+                        if (app == null || app.id == item.app) NeedsYouCard(item, linkedApps.firstOrNull { it.id == item.app })
+                    }
+                    if (app != null && search == null && !archive && needs.none { it.app == app.id }) links[app.id]?.let { LinkLine(it, linkTime) }
                     if (search == null && !archive && hidden.isNotEmpty() && folder == null && app == null && localIds.isEmpty()) {
                         Row(Modifier.fillMaxWidth().clickable { store.archive = true }.padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically) {

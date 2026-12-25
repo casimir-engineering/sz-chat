@@ -158,6 +158,12 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, message
                 TextButton(message) { Text("Message") }
                 if (feed != null && "rename" in feed.changeable) TextButton({ renaming = true }) { Text("Rename group") }
             }
+            // Only there when the library can mute groups.
+            if (summary?.has("muted") == true && summary.string("state") !in setOf("invited", "declined")) {
+                var failed by remember { mutableStateOf<String?>(null) }
+                ContactSection { MuteSwitch(groupKey(id), summary.optBoolean("muted"), feed != null) { failed = it } }
+                failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
         }
     }
     Column(Modifier.fillMaxSize()) {

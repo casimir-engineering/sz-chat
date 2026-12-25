@@ -14,6 +14,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.SystemClock
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 
@@ -22,6 +23,12 @@ internal object IncomingNotifications {
     private const val RING_ID = 5379
     const val MISSED_ID = 5380
     private const val STOPPED_ID = 5381
+    // From Android 16 on, the second of our notifications outside a group is made silent, whatever it is.
+    // So each kind has a group, with a silent summary.
+    private const val MISSED_GROUP_ID = 5382
+    private const val RING_GROUP_ID = 5383
+    private const val MISSED_GROUP = "szchat.missed"
+    private const val RING_GROUP = "szchat.ring"
     private const val MISSED_CHANNEL = "missed-calls"
     const val INCOMING_CHANNEL = "incoming-calls"
     const val LISTENER_CHANNEL = "direct-listener"
@@ -118,6 +125,14 @@ internal object IncomingNotifications {
         .setAllowSystemGeneratedContextualActions(false)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
 
+    private fun NotificationCompat.Builder.inGroup(name: String) =
+        setGroup(name).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+
+    /** Goes before the first of its group. */
+    private fun summary(context: Context, channel: String, group: String) = base(context, channel)
+        .inGroup(group).setGroupSummary(true).setSilent(true)
+        .setContentTitle("SZ Chat").setContentIntent(openInbox(context)).setAutoCancel(true)
+
     private fun redacted(
         context: Context, channel: String, title: String, intent: PendingIntent, ongoing: Boolean,
     ): NotificationCompat.Builder = base(context, channel)
@@ -157,7 +172,7 @@ internal object IncomingNotifications {
             ))
         } else {
             builder.addAction(R.drawable.msg_endcall, "Decline", decline)
-                .addAction(R.drawable.msg_calls, "Answer", answer)
+                .addAction(R.drawable.msg_calls, "Answer", answer).inGroup(RING_GROUP)
         }
         // Use Android's ringtone, vibration, channel settings and Do Not Disturb policy.
         return builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
@@ -167,7 +182,11 @@ internal object IncomingNotifications {
     fun show(context: Context, token: String, call: DirectCall, fullScreen: Boolean): Boolean {
         ensureChannels(context)
         if (!canNotify(context)) return false
-        return postIncoming(context, token, call, fullScreen) { manager(context).notify(RING_ID, it) }
+        return postIncoming(context, token, call, fullScreen) {
+            if (it.group == RING_GROUP) manager(context).notify(RING_GROUP_ID,
+                summary(context, INCOMING_CHANNEL, RING_GROUP).setTimeoutAfter(30_000).build())
+            manager(context).notify(RING_ID, it)
+        }
     }
 
     internal fun postIncoming(
@@ -187,14 +206,18 @@ internal object IncomingNotifications {
             (fullScreen && attempt(wake = false, callStyle = false))
     }
 
-    fun cancel(context: Context) = manager(context).cancel(RING_ID)
+    fun cancel(context: Context) {
+        manager(context).cancel(RING_ID)
+        manager(context).cancel(RING_GROUP_ID)
+    }
 
     /** Android ended the app in the background, or would not let it start: nothing arrives until it is opened. */
     @SuppressLint("MissingPermission")
     fun stopped(context: Context) {
         ensureChannels(context)
         if (!canNotify(context)) return
-        manager(context).notify(STOPPED_ID, NotificationCompat.Builder(context, MISSED_CHANNEL)
+        manager(context).notify(MISSED_GROUP_ID, summary(context, MISSED_CHANNEL, MISSED_GROUP).build())
+        manager(context).notify(STOPPED_ID, NotificationCompat.Builder(context, MISSED_CHANNEL).inGroup(MISSED_GROUP)
             .setSmallIcon(R.drawable.msg_calls)
             .setContentTitle("You may miss messages")
             .setContentText("SZ Chat stopped. Open it to receive messages and calls again.")
@@ -205,9 +228,27 @@ internal object IncomingNotifications {
             .build())
     }
 
-    fun cancelMissed(context: Context, call: DirectCall) = manager(context).cancel(MessageNotifications.callTag(call), MISSED_ID)
+    fun cancelMissed(context: Context, call: DirectCall) = cancelMissed(context, MessageNotifications.callTag(call))
 
-    fun cancelStopped(context: Context) = manager(context).cancel(STOPPED_ID)
+    /** Without a [tag] all of them. */
+    fun cancelMissed(context: Context, tag: String? = null) {
+        val manager = manager(context)
+        if (tag != null) manager.cancel(tag, MISSED_ID)
+        else manager.activeNotifications.filter { it.id == MISSED_ID }.forEach { manager.cancel(it.tag, it.id) }
+        dropSummary(manager) { it.id == MISSED_ID && (tag == null || it.tag == tag) }
+    }
+
+    fun cancelStopped(context: Context) {
+        manager(context).cancel(STOPPED_ID)
+        dropSummary(manager(context)) { it.id == STOPPED_ID }
+    }
+
+    /** The summary goes with the last one, or it would stay behind alone. Android may still name what is [gone]. */
+    private fun dropSummary(manager: NotificationManager, gone: (StatusBarNotification) -> Boolean) {
+        val shown = manager.activeNotifications
+        if (shown.any { it.id == MISSED_GROUP_ID } && shown.none { (it.id == MISSED_ID || it.id == STOPPED_ID) && !gone(it) })
+            manager.cancel(MISSED_GROUP_ID)
+    }
 
     @SuppressLint("MissingPermission")
     fun updateStatus(context: Context, notification: Notification) {
@@ -280,9 +321,11 @@ internal object IncomingNotifications {
             .setContentText(caller(call))
             .setContentIntent(inbox)
             .setAutoCancel(true)
+            .inGroup(MISSED_GROUP)
             .setPublicVersion(redacted(context, MISSED_CHANNEL, title, inbox, ongoing = false).build())
             .build()
         try {
+            manager(context).notify(MISSED_GROUP_ID, summary(context, MISSED_CHANNEL, MISSED_GROUP).build())
             manager(context).notify(tag, MISSED_ID, notification)
         } catch (_: SecurityException) {
             // Permission may have been revoked as the call ended.

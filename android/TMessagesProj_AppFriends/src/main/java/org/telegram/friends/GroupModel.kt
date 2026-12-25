@@ -95,7 +95,9 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
             .put("latest_history_id", group.string("latest_history_id"))
             .putOpt("avatar", group.optJSONObject("avatar"))
             .put("unread_count", unread).put("unread", state == "invited" || unread > 0)
-            .put("timestamp_ms", group.optLong("updated_at") * 1000).put("time_label", groupTime(group.optLong("updated_at"))))
+            .put("timestamp_ms", group.optLong("updated_at") * 1000).put("time_label", groupTime(group.optLong("updated_at")))
+            // Only there when the library can mute groups.
+            .putOpt("muted", group.opt("muted")))
     }
     inbox.entries("rows").forEach { rows.put(it) }
     return JSONObject().put("rows", rows)

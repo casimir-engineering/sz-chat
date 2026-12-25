@@ -47,6 +47,7 @@ class Messenger : Application() {
         MessageNotifications.install(this)
         PhoneAssistant.install(this)
         MuteTimes.install(this)
+        NeedsYouNotices.install(this)
         FriendsHost.install(this, FriendsConfig("SZ Chat", "szmessenger", listOf("*"),
             qrImage = ::friendsIdQr, supportsIdScanner = true, releaseHints = BuildConfig.UPDATE_ENABLED))
         MeshRelay.install(this)
@@ -373,6 +374,7 @@ private fun MessengerScreens() {
         }
         page = when {
             route == "inbox" -> Page.Chats
+            route == NEEDS_YOU -> { folders.tab = null; folders.archive = false; Page.Chats }
             route == noticeTag(account, "join") -> Page.Devices(Page.Chats)
             plugin != null -> { folders.openApp(plugin.id); Page.Chats }
             direct != null && incomingRequest(direct) -> Page.AddFriends
