@@ -530,8 +530,7 @@ void ChatWindow::State::changePicture(QWidget *over, PictureChange change) {
 	if (!pictureModels) pictureModels = new PictureModels(this);
 	change.models = pictureModels;
 	change.key = [this] {
-		const auto saved = translationKey();
-		return saved.isEmpty() ? assistantKey : saved;
+		return translationKey();
 	};
 	change.askKey = [this](QDialog *popup, std::function<void(QString)> done) { askKey(popup, std::move(done)); };
 	change.chooseModel = [this](QDialog *popup, const QString &now, std::function<void(QString)> done) {
@@ -542,7 +541,25 @@ void ChatWindow::State::changePicture(QWidget *over, PictureChange change) {
 	popup->show();
 }
 
-// The key that translations use as well.
+// For something that isn’t made yet. The picture waits in `next` until it is.
+void ChatWindow::State::pickPicture(QWidget *over, const QString &name, std::shared_ptr<NextPicture> next) {
+	changePicture(over, {
+		.name = name,
+		.own = !next->field.isEmpty(),
+		.face = [=](int size) {
+			const auto result = new Avatar({}, name, size);
+			next->show(result);
+			return result;
+		},
+		.set = [=](const QJsonObject &value, std::function<void(bool)> done) {
+			next->field = str(value, "kind") == u"none" ? QJsonObject() : value;
+			next->changed();
+			done(true);
+		},
+	});
+}
+
+// The key for everything that uses OpenRouter.
 void ChatWindow::State::askKey(QWidget *over, std::function<void(QString)> done) {
 	const auto popup = new QDialog(over);
 	popup->setObjectName(u"keyDialog"_q);
@@ -554,8 +571,8 @@ void ChatWindow::State::askKey(QWidget *over, std::function<void(QString)> done)
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::inset);
 	box->addWidget(label(ChatSecret::kept()
-		? tr("Create a key at openrouter.ai/keys. It is saved on this computer. Translations and pictures you generate use its credit.")
-		: tr("Create a key at openrouter.ai/keys. SZ Chat keeps it until you quit. Translations and pictures you generate use its credit."),
+		? tr("Create a key at openrouter.ai/keys. It is saved on this computer. The assistant, translations and pictures you generate use its credit.")
+		: tr("Create a key at openrouter.ai/keys. SZ Chat keeps it until you quit. The assistant, translations and pictures you generate use its credit."),
 		{}, true));
 	const auto key = new QLineEdit();
 	key->setObjectName(u"pictureKey"_q);

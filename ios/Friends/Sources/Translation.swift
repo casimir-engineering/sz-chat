@@ -180,7 +180,7 @@ final class SeenMessages {
             chat = id
             engine = translate.text("engine")
             self.revision = revision
-            words = Dictionary(data.rows("items").map { ($0.text("item_id"),$0.text("text") + $0.text("caption")) }) { a,_ in a }
+            words = Dictionary(data.rows("items").map { ($0.text("item_id"),$0.text("text") + $0.text("caption") + (VoiceText.words($0) ?? "")) }) { a,_ in a }
         }
     }
 

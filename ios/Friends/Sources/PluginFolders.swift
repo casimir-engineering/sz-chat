@@ -18,9 +18,10 @@ extension Friends {
         pluginsRevision = nil
     }
 
-    /// Folders keep the chats of an unlinked app without showing them.
+    /// Folders keep the chats of an unlinked app and channels that were left without showing them.
     func shows(_ id: String) -> Bool {
-        !LinkedChat.isRef(id) || linkedApps.contains { LinkedChat.inApp(id,$0.id) }
+        if ChannelChat.isRef(id) { return list.isEmpty || list.rows("rows").contains { $0.text("conversation_id") == id } }
+        return !LinkedChat.isRef(id) || linkedApps.contains { LinkedChat.inApp(id,$0.id) }
     }
 
     var openConnections: [AppConnection] {

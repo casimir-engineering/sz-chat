@@ -41,13 +41,14 @@ struct ForwardSheet: View {
     private func accepts(_ row: JSON) -> Bool {
         let id = row.text("conversation_id")
         guard id != source else { return false }
+        if ChannelChat.isRef(id) { return row.flag("can_send") && batch.parts.allSatisfy(ChannelChat.takes) }
         if LinkedChat.isRef(id) { return row.flag("can_send") && (!batch.hasFiles || !row.text("drop_label").isEmpty) }
         if GroupChat.rawID(id) != nil { return row.text("group_state") == "active" && !batch.hasFiles }
         return ChatState.canForward(row,from:source)
     }
 
     private var chats: [JSON] {
-        (core.groupRows + core.personRows + core.linkedRows).filter(accepts).sorted { ($0["timestamp_ms"] as? NSNumber)?.intValue ?? 0 > ($1["timestamp_ms"] as? NSNumber)?.intValue ?? 0 }
+        (core.groupRows + core.chatRows + core.linkedRows).filter(accepts).sorted { ($0["timestamp_ms"] as? NSNumber)?.intValue ?? 0 > ($1["timestamp_ms"] as? NSNumber)?.intValue ?? 0 }
     }
 
     private func confirm(_ recipient: JSON) {

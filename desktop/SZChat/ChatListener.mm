@@ -18,9 +18,9 @@ bool offered() {
 	return [SZListener offered];
 }
 
-void languages(std::function<void(QStringList, QStringList)> done) {
-	[SZListener languages:^(NSArray<NSString*> *installed, NSArray<NSString*> *supported) {
-		done(list(installed), list(supported));
+void languages(std::function<void(Languages)> done) {
+	[SZListener languages:^(NSArray<NSString*> *installed, NSArray<NSString*> *supported, NSArray<NSString*> *removable, BOOL costly) {
+		done({ list(installed), list(supported), list(removable), bool(costly) });
 	}];
 }
 
@@ -33,6 +33,10 @@ void write(const QString &path, const QString &language, std::function<void(Hear
 
 void fetch(const QString &language, std::function<void(bool)> done) {
 	[SZListener fetch:language.toNSString() done:^(BOOL worked) { done(worked); }];
+}
+
+void remove(const QString &language, std::function<void(bool)> done) {
+	[SZListener remove:language.toNSString() done:^(BOOL worked) { done(worked); }];
 }
 
 void stopFetching(const QString &language) {

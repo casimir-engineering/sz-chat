@@ -9,10 +9,13 @@ enum LinkedChat {
 }
 
 extension LinkedChat {
-    /// Rows that can be muted and marked as read: linked chats, and those with a friend.
+    /// Chats that aren’t between friends: those of linked apps, and channels.
+    static func outside(_ id: String) -> Bool { isRef(id) || ChannelChat.isRef(id) }
+
+    /// Rows that can be muted and marked as read: linked chats, channels, and those with a friend.
     static func quiets(_ row: JSON) -> Bool {
         let id = row.text("conversation_id")
-        if isRef(id) { return true }
+        if outside(id) { return true }
         return GroupChat.rawID(id) == nil && id != "you" && !id.hasPrefix("request:") && !row.flag("blocked") &&
             row.text("request_direction").isEmpty && row.object("waiting").text("kind") != "request"
     }
@@ -35,10 +38,13 @@ struct ChatFeatures: Equatable {
     /// The title of a group whose people aren’t listed opens what else there is.
     let group: Bool
     let deleteMessage: Bool
+    /// Items can be marked as done.
+    let mark: Bool
     var attach: Bool { photo || file }
 
     init(_ chat: JSON, id: String) {
-        let linked = LinkedChat.isRef(id)
+        let channel = ChannelChat.isRef(id)
+        let linked = channel || LinkedChat.isRef(id)
         let direct = !linked && GroupChat.rawID(id) == nil
         let offered = Set(chat["features"] as? [String] ?? [])
         photo = linked ? offered.contains("photo") : direct
@@ -51,7 +57,8 @@ struct ChatFeatures: Equatable {
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")
         person = linked && !chat.flag("group")
-        group = linked && chat.flag("group") && chat["features"] != nil
+        group = linked && chat.flag("group") && (channel || chat["features"] != nil)
+        mark = chat.object("channel").flag("can_mark")
         deleteMessage = linked || (contact && chat.object("request").isEmpty)
     }
 }

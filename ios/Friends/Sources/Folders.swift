@@ -510,7 +510,7 @@ private struct FolderChats: View {
     @Binding var selected: Set<String>
     @EnvironmentObject private var core: Friends
     var body: some View {
-        ChatSelectionRows(choices:core.choices + core.linkedChoices,selected:$selected,note:"Chats in a folder no longer show in the main list.")
+        ChatSelectionRows(choices:core.choices + core.channelChoices + core.linkedChoices,selected:$selected,note:"Chats in a folder no longer show in the main list.")
         if core.moreChats { MoreChats() }
     }
 }

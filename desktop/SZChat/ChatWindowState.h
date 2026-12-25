@@ -4,6 +4,7 @@
 #include "ChatWindow.h"
 #include "ChatFind.h"
 #include "ChatItems.h"
+#include "ChatListener.h"
 #include "ChatPictures.h"
 #include "ChatMesh.h"
 #include "FriendsClient.h"
@@ -260,6 +261,7 @@ private:
 	// Without the models that make pictures: those that write.
 	void chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done, ChatUi::PictureModels *pictures = nullptr);
 	void changePicture(QWidget *over, ChatUi::PictureChange change);
+	void pickPicture(QWidget *over, const QString &name, std::shared_ptr<ChatUi::NextPicture> next);
 	void askKey(QWidget *over, std::function<void(QString)> done);
 	bool keepKey(const QString &key);
 	ChatUi::PictureModels *pictureModels = nullptr;
@@ -333,6 +335,7 @@ private:
 		QStringList seen;
 		QSet<QString> original; // Messages that were switched back to what was written.
 		QSet<QString> quiet;
+		QSet<QString> notNow; // Languages the person didn’t want to download.
 		QTimer timer;
 		QNetworkAccessManager *network = nullptr;
 	} translation;
@@ -346,13 +349,17 @@ private:
 		QString chat, key, path;
 	};
 	void voiceTextAction(const QJsonObject &item, const QString &command);
-	void chooseVoiceLanguage(const VoicePlace &place, const QStringList &installed, const QStringList &supported);
+	void chooseVoiceLanguage(const VoicePlace &place, const ChatListener::Languages &known);
+	bool wantsVoiceLanguage(const QString &language, bool costly);
 	void fetchVoiceLanguage(const VoicePlace &place, const QString &language);
 	void writeVoiceText(const VoicePlace &place, const QString &language);
 	void keepVoiceText(const VoicePlace &place, const QString &text, const QString &language);
 	void showVoiceStage(const QString &key, const QString &stage);
 	QPushButton *translateButton = nullptr;
 	QPushButton *translationSettingsButton = nullptr;
+	QPushButton *languagesButton = nullptr;
+	void languagesPage();
+	void showVoiceLanguages(QWidget *list, std::function<void()> fit);
 	[[nodiscard]] QString translationKey();
 	void forgetTranslationKey(const QString &owner);
 	void askQuietly(const QString &command, const QJsonObject &fields, Handler done);
@@ -425,10 +432,39 @@ private:
 	void buildAssistantPage();
 	void assistantSettings();
 	void assistantContext();
+	QJsonObject assistantRequest(const QString &prompt, QString *told);
+	void openTalk();
+	void keepTalk();
+	void leaveTalk();
+	void forgetTalks(const QString &owner);
+	void showTalk();
+	void showAccess();
+	void dropPlan();
+	void stopAsking(const QString &why, const QString &action = {}, std::function<void()> fix = {});
+	void assistantProblem(const QString &text, const QString &action = {}, std::function<void()> fix = {});
+	void tellAssistant(const QString &words);
+	void withRoom(const QString &model, qint64 used, const QList<ChatUi::AssistantTurn> &turns,
+		std::function<void(QList<ChatUi::AssistantTurn>)> done);
+	void sendToModel(const QString &key, const QByteArray &body, std::function<void(QString)> done);
+	void loadModels(std::function<void(bool)> done);
+	void withKey(QWidget *over, std::function<void(QString)> done);
+	[[nodiscard]] QString talkFile() const;
+	// The conversation with one agent.
+	struct {
+		QList<ChatUi::AssistantTurn> turns;
+		QHash<QString, QByteArray> kept; // As last saved, by file.
+		bool ready = false; // What was saved before is here.
+		bool asking = false; // The last turn waits for its answer.
+		bool warned = false;
+		QTimer timer;
+		QLabel *reads = nullptr;
+		QWidget *readsLine = nullptr, *onceLine = nullptr;
+		QPushButton *fixButton = nullptr;
+		std::function<void()> fix;
+	} talk;
 	void loadAssistantAgents(QString select = {});
 	void selectAssistantAgent(const QString &id);
 	void submitAssistantPrompt();
-	void cancelAssistantGeneration();
 	void appendAssistantTurn(const QString &role, const QString &content);
 	void applyAssistantPlan(const QJsonObject &plan);
 	void runAssistantControl(const QJsonObject &control);
@@ -462,7 +498,7 @@ private:
 		std::function<void()> clicked, bool primary = false);
 	bool confirm(QString title, QString body, QString action);
 	// With a third way out. True if that one was chosen.
-	bool confirm(QString title, QString body, QString action, const QString &other, bool *instead);
+	bool confirm(QString title, QString body, QString action, const QString &other, bool *instead, const QString &no = {});
 	bool confirm(QString title, QString body, QString action, const QString &option, bool &also);
 	QScrollArea *scroll(QString name, QVBoxLayout **layout);
 
@@ -504,7 +540,21 @@ private:
 	QLineEdit *search = nullptr;
 	QStackedWidget *sidebar = nullptr;
 	QPushButton *findButton = nullptr;
-	QPushButton *latest = nullptr;
+	QAbstractButton *latest = nullptr;
+	// Where the new messages of the open chat begin.
+	struct {
+		int unread = 0; // When the chat was opened, until the first of them is found.
+		int pages = 0;
+		qsizetype loaded = -1;
+		QString line; // “New messages” stands above this one.
+		QString from; // The first one that is not read yet.
+		QString last;
+		bool placed = false;
+	} fresh;
+	void buildDown();
+	bool findNew();
+	void noteNew(bool atEnd);
+	void showDown();
 	bool groupSearch = false;
 	struct MessageSearch {
 		QLineEdit *field = nullptr;
@@ -571,7 +621,6 @@ private:
 	QByteArray savedDrafts; // As they are on disk.
 	QJsonObject inbox, nearby, groupList, profileData, conversation;
 	QJsonObject folderState;
-	QJsonArray assistantHistory;
 	QJsonArray assistantAgents;
 	QJsonObject assistantAgentData;
 	QJsonObject assistantOnce;
@@ -588,12 +637,10 @@ private:
 	QPointer<QWidget> assistantReviewCard;
 	QJsonArray pendingAssistantActions;
 	QJsonArray pendingAssistantControls;
-	QString assistantKey;
 	QString assistantModel = u"openai/gpt-4.1-mini"_q;
 	QString assistantTicket;
 	QString assistantAgentId;
 	int assistantAgentVersion = 0;
-	bool assistantHistoryOptIn = false;
 	quint64 assistantEpoch = 0;
 	bool assistantWaitingReview = false;
 	bool assistantApplyPending = false;

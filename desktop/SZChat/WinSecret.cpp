@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <wincred.h>
+#include <dpapi.h>
 
 namespace ChatSecret {
 namespace {
@@ -59,6 +60,38 @@ Result write(const QString &owner, const QString &secret) {
 Result forget(const QString &owner) {
 	if (owner.isEmpty() || !usable()) return Result::Closed;
 	return result(CredDeleteW(target(owner).c_str(), CRED_TYPE_GENERIC, 0));
+}
+
+namespace {
+
+Result guard(const QString &owner, const QByteArray &from, QByteArray *to, bool lock) {
+	if (owner.isEmpty() || !usable()) return Result::Closed;
+	if (!lock && from.isEmpty()) return Result::Missing;
+	auto name = owner.toUtf8();
+	auto extra = DATA_BLOB{ DWORD(name.size()), reinterpret_cast<BYTE*>(name.data()) };
+	auto in = DATA_BLOB{ DWORD(from.size()), reinterpret_cast<BYTE*>(const_cast<char*>(from.constData())) };
+	auto out = DATA_BLOB();
+	const auto done = lock ? CryptProtectData(&in, nullptr, &extra, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)
+		: CryptUnprotectData(&in, nullptr, &extra, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out);
+	if (!done) {
+		// Damaged, or from another Windows account: never again. Anything else may pass.
+		const auto why = GetLastError();
+		return !lock && (why == ERROR_INVALID_DATA || why == DWORD(NTE_BAD_KEY_STATE)) ? Result::Missing : Result::Closed;
+	}
+	*to = QByteArray(reinterpret_cast<const char*>(out.pbData), out.cbData);
+	SecureZeroMemory(out.pbData, out.cbData);
+	LocalFree(out.pbData);
+	return Result::Done;
+}
+
+}
+
+Result seal(const QString &owner, const QByteArray &plain, QByteArray *sealed) {
+	return guard(owner, plain, sealed, true);
+}
+
+Result unseal(const QString &owner, const QByteArray &sealed, QByteArray *plain) {
+	return guard(owner, sealed, plain, false);
 }
 
 }

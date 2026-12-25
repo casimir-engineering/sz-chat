@@ -35,7 +35,8 @@ struct Avatar: View {
         let avatar = row.object("avatar")
         let app = row.object("app")
         let color = UInt32(avatar.text("color").dropFirst(), radix: 16) ?? 0x3498db
-        ZStack {
+        if ChannelChat.isRef(row.text("conversation_id")) { ChannelIcon(size:size) }
+        else { ZStack {
             Circle().fill(Color(uiColor: UIColor(rgb: color)).gradient)
             if avatar.text("kind") == "image", let image = ChatPictures.image(avatar.text("path"),side:size > 100 ? 640 : 320) {
                 Image(uiImage:image).resizable().scaledToFill().clipShape(Circle())
@@ -54,6 +55,6 @@ struct Avatar: View {
                     .padding(2).background(Color(uiColor:.systemBackground),in:Circle()).offset(x:3,y:3)
             }
         }
-        .accessibilityHidden(true)
+        .accessibilityHidden(true) }
     }
 }

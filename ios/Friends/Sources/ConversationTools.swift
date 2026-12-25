@@ -98,7 +98,7 @@ struct ChatState: Codable, Equatable {
 
     static func canForward(_ row: [String: Any], from source: String) -> Bool {
         // The Friends helper emits drop_label only for an accepted friend with no pending identity change.
-        guard let id = row["conversation_id"] as? String, !id.isEmpty, id != source, id != "you",
+        guard let id = row["conversation_id"] as? String, !id.isEmpty, id != source, id != "you", !LinkedChat.outside(id),
               row["blocked"] as? Bool == false, let allowed = row["drop_label"] as? String else { return false }
         return !allowed.isEmpty
     }
@@ -174,8 +174,7 @@ struct ChatDestination: Hashable {
     /// One of the person's own folders instead of a chat.
     var folder: String? = nil
     var archive = false
-    var channel: String? = nil
-    /// The page about it instead of the chat, the folder or the channel itself.
+    /// The page about it instead of the chat or the folder itself.
     var info = false
 }
 

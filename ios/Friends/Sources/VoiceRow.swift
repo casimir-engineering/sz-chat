@@ -5,9 +5,10 @@ import UIKit
 /// moves and shrinks under the finger.
 struct VoiceMicButton: View {
     @ObservedObject var voice: VoiceInput
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        Image(systemName:"mic.fill").shown().font(.title2).foregroundStyle(.tint).frame(width:40,height:40)
+        Image(systemName:"mic.fill").shown().font(.title2).foregroundStyle(enabled ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary)).frame(width:40,height:40)
             .opacity(voice.recording ? 0 : 1)
             .accessibilityElement(children:.ignore).accessibilityLabel("Record voice message").accessibilityAddTraits(.isButton)
             .accessibilityAction { voice.pressWithoutHolding() }

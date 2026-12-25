@@ -70,8 +70,8 @@ struct InfoPage: View {
     var body: some View {
         let id = place.conversation
         Group {
-            if let channel = place.channel { ChannelInfo(id:channel,message:message) }
-            else if let folder = place.folder { FolderSettings(id:folder,done:removed) }
+            if let folder = place.folder { FolderSettings(id:folder,done:removed) }
+            else if ChannelChat.isRef(id) { ChannelInfo(id:id,row:row,message:message,done:removed) }
             else if GroupChat.rawID(id) != nil { GroupInfo(id:id,row:row,message:write) }
             else if LinkedChat.isRef(id) {
                 if row.flag("group") || core.visibleChat(id).flag("group") { ChatMembersPage(id:id,row:row,members:members,message:write) }
@@ -88,51 +88,55 @@ struct InfoPage: View {
 
 private struct ChannelInfo: View {
     let id: String
+    let row: JSON
     let message: () -> Void
+    /// The channel is no longer among the chats.
+    let done: () -> Void
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
-    @State private var last: FeedbackChannel?
+    @State private var name = ""
     @State private var leaving = false
 
     var body: some View {
-        let now = core.channels.first { $0.id == id }
-        let channel = now ?? last
+        let chat = core.visibleChat(id)
+        let title = chat.object("header").text("title").nonempty ?? row.text("title")
         List {
             Section {
                 VStack(spacing:10) {
                     ChannelIcon(size:132)
-                    Text(verbatim:channel?.name ?? "").font(.title2.bold()).multilineTextAlignment(.center)
-                    Button(action:message) {
-                        if channel?.canPost == true { Label("Message",systemImage:"bubble.left").shown() }
-                        else { Label("Read",systemImage:"bubble.left").shown() }
-                    }.buttonStyle(.borderless)
+                    Text(verbatim:title.nonempty ?? name).font(.title2.bold()).multilineTextAlignment(.center)
+                    Button(action:message) { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
                 }.frame(maxWidth:.infinity).padding(.vertical,8)
             }
+            TranslateChat(id:id)
+            MuteChat(id:id,before:row.flag("muted"))
             Section { Button(words:"Remove from chats",role:.destructive) { leaving = true } }
         }
         .screen("Channel info").navigationBarTitleDisplayMode(.inline)
-        .modifier(LeaveChannel(id:id,name:channel?.name ?? "",asking:$leaving))
-        .onChange(of:now,initial:true) { before,now in
-            if let now { last = now } else if before != nil { dismiss() }
+        .modifier(LeaveChannel(id:id,name:title.nonempty ?? name,asking:$leaving))
+        .onChange(of:title,initial:true) { _,title in if !title.isEmpty { name = title } }
+        // Also when it was removed on another device.
+        .onChange(of:core.shows(id)) { _,shown in
+            guard !shown && core.appsReady else { return }
+            done()
+            dismiss()
         }
     }
 }
 
-/// Asked in the channel’s own menu and on its page.
+/// Asked in the list and on the channel’s page.
 struct LeaveChannel: ViewModifier {
     let id: String
     let name: String
     @Binding var asking: Bool
-    var done: () -> Void = {}
     @EnvironmentObject private var core: Friends
 
     func body(content: Content) -> some View {
         content.alert("Remove \(name) from your chats?",isPresented:$asking) {
             Button("Remove",role:.destructive) {
-                core.call("channel_remove",["channel_id":id]) { _ in
-                    core.edit { $0.forget(FeedbackChannel.draft(id)) }
-                    ChannelPicture.remove(id)
-                    done()
+                core.call("channel_remove",["channel_id":ChannelChat.raw(id)]) { _ in
+                    core.edit { $0.forget(id) }
+                    PastedPicture.forget(id,account:core.folderAccount)
                 }
             }
             Button("Cancel",role:.cancel) {}

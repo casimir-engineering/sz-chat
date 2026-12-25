@@ -1,0 +1,159 @@
+#include "ChatWindowState.h"
+
+#include <QtGui/QPainter>
+#include <QtWidgets/QAbstractButton>
+#include <QtWidgets/QScrollBar>
+
+using namespace ChatUi;
+
+namespace {
+
+constexpr auto kRound = 44;
+constexpr auto kPages = 5; // Of earlier messages, to find the first new one.
+
+bool incoming(const QJsonObject &item) {
+	return str(item, "direction") == u"in";
+}
+
+// The way down to the newest message, with how many new ones are still below.
+class Down final : public QAbstractButton {
+public:
+	Down(QWidget *parent, const Colors *colors) : QAbstractButton(parent), _colors(colors) {
+		setObjectName(u"latest"_q);
+		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::NoFocus);
+		setFixedSize(kRound + st::unit, kRound + st::inset);
+		parent->installEventFilter(this);
+		hide();
+	}
+	void setCount(int count) {
+		const auto name = !count ? QObject::tr("Go to the newest message")
+			: count == 1 ? QObject::tr("1 new message below") : QObject::tr("%1 new messages below").arg(count);
+		setToolTip(name);
+		setAccessibleName(name);
+		_count = count;
+		update();
+	}
+
+private:
+	bool eventFilter(QObject *object, QEvent *event) override {
+		if (object == parent() && event->type() == QEvent::Resize) place();
+		return QAbstractButton::eventFilter(object, event);
+	}
+	void showEvent(QShowEvent *) override {
+		place();
+		raise();
+	}
+	void place() {
+		const auto within = parentWidget()->size();
+		move(within.width() - width() - st::margin, within.height() - height() - st::gap);
+	}
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		const auto disc = QRectF((width() - kRound) / 2., height() - kRound - 1, kRound, kRound).adjusted(1, 1, -1, -1);
+		p.setPen(QPen(_colors->edge, 1));
+		p.setBrush(underMouse() ? _colors->hover : _colors->surface);
+		p.drawEllipse(disc);
+		p.setPen(QPen(_colors->muted, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setBrush(Qt::NoBrush);
+		const auto c = disc.center();
+		p.drawPolyline(QPolygonF{ { c.x() - 7, c.y() - 3 }, { c.x(), c.y() + 4 }, { c.x() + 7, c.y() - 3 } });
+		if (!_count) return;
+		const auto text = _count > 999 ? u"999+"_q : QString::number(_count);
+		p.setFont(ChatUi::font(st::small, true));
+		const auto high = 20., wide = std::max(high, p.fontMetrics().horizontalAdvance(text) + 12.);
+		const auto badge = QRectF(c.x() - wide / 2, 0, wide, high);
+		p.setPen(Qt::NoPen);
+		p.setBrush(_colors->accent);
+		p.drawRoundedRect(badge, high / 2, high / 2);
+		p.setPen(TelegramUi::contrastText(_colors->accent));
+		p.drawText(badge, Qt::AlignCenter, text);
+	}
+
+	const Colors *_colors;
+	int _count = 0;
+
+};
+
+}
+
+void ChatWindow::State::buildDown() {
+	latest = new Down(wall, &palette);
+	connect(latest, &QAbstractButton::clicked, this, [this] {
+		if (flag(conversation, "has_later")) return jumpToMessage({});
+		const auto bar = history->verticalScrollBar();
+		bar->setValue(bar->maximum());
+	});
+	connect(history->verticalScrollBar(), &QScrollBar::valueChanged, this, &State::showDown);
+}
+
+// Whether the messages can be shown. Not yet if the first new one is further up than what is loaded.
+bool ChatWindow::State::findNew() {
+	const auto items = shownItems();
+	if (fresh.unread <= 0 || !fresh.from.isEmpty() || items.isEmpty()) return true;
+	auto left = fresh.unread;
+	auto first = QString();
+	for (auto i = items.size(); i-- > 0 && left > 0;) {
+		const auto item = grouped ? groupItem(items.at(i).toObject()) : items.at(i).toObject();
+		if (!incoming(item)) continue;
+		first = itemKey(item);
+		--left;
+	}
+	if (left > 0 && flag(conversation, "has_earlier") && fresh.pages < kPages) {
+		if (fresh.loaded == items.size()) return false;
+		fresh.loaded = items.size();
+		++fresh.pages;
+		const auto active = chatToken;
+		send(u"load_earlier"_q, {{ u"subscription"_q, active }}, [=, this](bool ok, QJsonObject) {
+			if (ok || chatToken != active) return;
+			fresh.pages = kPages;
+			refreshThread();
+		});
+		return false;
+	}
+	fresh.unread = 0;
+	fresh.from = fresh.line = first;
+	return true;
+}
+
+// What arrived while the person reads further up.
+void ChatWindow::State::noteNew(bool atEnd) {
+	const auto items = shownItems();
+	const auto last = items.isEmpty() ? QString() : itemKey(items.last().toObject());
+	if (!atEnd && fresh.from.isEmpty() && !fresh.last.isEmpty() && last != fresh.last) {
+		auto after = false;
+		for (const auto value : items) {
+			const auto item = grouped ? groupItem(value.toObject()) : value.toObject();
+			if (after && incoming(item)) {
+				fresh.from = itemKey(item);
+				break;
+			}
+			after |= itemKey(item) == fresh.last;
+		}
+	}
+	fresh.last = last;
+}
+
+void ChatWindow::State::showDown() {
+	if (!latest || id.isEmpty()) return;
+	const auto bar = history->verticalScrollBar();
+	const auto later = flag(conversation, "has_later");
+	const auto away = bar->maximum() - bar->value() > st::row;
+	auto count = 0;
+	if (!later && !away) {
+		fresh.from.clear();
+	} else if (!fresh.from.isEmpty()) {
+		const auto end = bar->value() + history->viewport()->height();
+		auto counting = false;
+		for (auto i = 0; i < messages->count(); ++i) {
+			const auto line = messages->itemAt(i)->widget();
+			const auto key = line ? line->property("item").toString() : QString();
+			if (key.isEmpty()) continue;
+			counting |= key == fresh.from;
+			if (counting && line->y() + line->height() / 2 > end && line->property("incoming").toBool()) ++count;
+		}
+	}
+	static_cast<Down*>(latest)->setCount(count);
+	latest->setVisible(later || away);
+}

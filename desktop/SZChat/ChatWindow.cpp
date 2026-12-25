@@ -1,5 +1,6 @@
 #include "ChatListener.h"
 #include "ChatWindowState.h"
+#include "ChatTranslator.h"
 #include "ChatCallPanel.h"
 #include "MacUpdate.h"
 
@@ -382,11 +383,7 @@ void ChatWindow::State::buildBody(QWidget *body) {
 	messages->setSpacing(st::unit);
 	backdrop->addWidget(history);
 	chat->addWidget(wall, 1);
-	latest = control(u"latest"_q, tr("Return to latest"), [this] {
-		jumpToMessage({});
-	});
-	latest->hide();
-	chat->addWidget(latest, 0, Qt::AlignHCenter);
+	buildDown();
 	buildComposer(chat);
 	showProfile();
 }
@@ -434,7 +431,7 @@ bool ChatWindow::State::confirm(QString title, QString body, QString action) {
 	return confirm(title, body, action, {}, nullptr);
 }
 
-bool ChatWindow::State::confirm(QString title, QString body, QString action, const QString &other, bool *instead) {
+bool ChatWindow::State::confirm(QString title, QString body, QString action, const QString &other, bool *instead, const QString &no) {
 	auto box = QMessageBox(w);
 	box.setOption(QMessageBox::Option::DontUseNativeDialog); // It couldn’t have the feedback button.
 	box.setTextFormat(Qt::PlainText);
@@ -442,7 +439,7 @@ bool ChatWindow::State::confirm(QString title, QString body, QString action, con
 	box.setInformativeText(body);
 	const auto ok = box.addButton(action, QMessageBox::AcceptRole);
 	const auto third = other.isEmpty() ? nullptr : box.addButton(other, QMessageBox::ActionRole);
-	box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+	box.setDefaultButton(no.isEmpty() ? box.addButton(QMessageBox::Cancel) : box.addButton(no, QMessageBox::RejectRole));
 	box.exec();
 	if (instead) *instead = third && box.clickedButton() == third;
 	return box.clickedButton() == ok;
@@ -496,40 +493,17 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	requested.clear();
 	busy.clear();
 	applyMesh({});
-	++assistantEpoch;
-	if (assistantReply) assistantReply->abort();
-	assistantReply.clear();
-	assistantKey.clear();
-	assistantReviewCard.clear();
+	leaveTalk();
 	if (assistantAgentChooser) {
 		const QSignalBlocker block(assistantAgentChooser);
 		assistantAgentChooser->clear();
 		assistantAgentChooser->setEnabled(true);
 	}
-	if (assistantSend) assistantSend->setEnabled(true);
-	if (assistantCancel) assistantCancel->hide();
-	if (assistantContextSummary) {
-		assistantContextSummary->clear();
-		assistantContextSummary->hide();
-	}
-	if (assistantStatus) {
-		assistantStatus->clear();
-		assistantStatus->hide();
-	}
 	assistantModel = u"openai/gpt-4.1-mini"_q;
-	assistantHistory = {};
-	assistantOnce = {};
 	assistantAgents = {};
 	assistantAgentData = {};
 	assistantAgentId.clear();
 	assistantAgentVersion = 0;
-	assistantTicket.clear();
-	assistantHistoryOptIn = false;
-	assistantWaitingReview = false;
-	assistantApplyPending = false;
-	pendingAssistantActions = {};
-	pendingAssistantControls = {};
-	if (assistantMessages) clear(assistantMessages);
 	plugin.refresh.stop();
 	plugin.appsRequest.clear();
 	plugin.connectionsRequest.clear();
@@ -586,6 +560,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	translation.supported = capabilities.contains(u"translate.v1"_q);
 	translationSettingsButton->setVisible(translation.supported);
 	voiceText.supported = capabilities.contains(u"voice.text.v1"_q) && ChatListener::offered();
+	languagesButton->setVisible(voiceText.supported || (translation.supported && ChatTranslator::offered()));
 	online = true;
 	reconnect.stop();
 	connectedFor.start();

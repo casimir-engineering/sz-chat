@@ -1,5 +1,6 @@
 #include "ChatWindowState.h"
 #include "ChatModels.h"
+#include "ChatSecret.h"
 
 #include <QtGui/QClipboard>
 #include <QtWidgets/QApplication>
@@ -101,27 +102,12 @@ void ChatWindow::State::buildAssistantPage() {
 		const auto id = assistantAgentChooser->itemData(index).toString();
 		if (assistantApplyPending) return;
 		if (id == u"__new__"_q) {
-			++assistantEpoch;
-			if (assistantReply) assistantReply->abort();
+			leaveTalk();
 			assistantAgentId.clear();
-			assistantContextSummary->clear();
-			assistantContextSummary->hide();
-			assistantSend->setEnabled(true);
-			assistantCancel->hide();
 			assistantAgentVersion = 0;
 			assistantAgentData = {};
 			assistantModel = u"openai/gpt-4.1-mini"_q;
-			assistantKey.clear();
-			assistantHistory = {};
-			assistantOnce = {};
-			assistantHistoryOptIn = false;
-			assistantTicket.clear();
-			assistantWaitingReview = false;
-			pendingAssistantActions = {};
-			pendingAssistantControls = {};
-			assistantComposer->clear();
-			clear(assistantMessages);
-			appendAssistantTurn(u"assistant"_q, tr("New assistant not saved yet. Set its name, model, and access."));
+			showTalk();
 			assistantSettings();
 		} else if (!id.isEmpty() && id != assistantAgentId) {
 			selectAssistantAgent(id);
@@ -134,8 +120,6 @@ void ChatWindow::State::buildAssistantPage() {
 	connect(pages, &QStackedWidget::currentChanged, this, [this] {
 		assistantButton->setChecked(pages->currentWidget() == assistantPage);
 	});
-	const auto context = control(u"assistantContext"_q, tr("Share context"), [this] { assistantContext(); });
-	top->addWidget(context);
 	const auto settings = control(u"assistantSettings"_q, tr("Agent settings"), [this] { assistantSettings(); });
 	top->addWidget(settings);
 	layout->addWidget(header);
@@ -146,22 +130,46 @@ void ChatWindow::State::buildAssistantPage() {
 	const auto statusLine = new QHBoxLayout();
 	statusLine->setContentsMargins(0, 0, st::gap, 0);
 	statusLine->addWidget(assistantStatus, 1);
-	assistantCancel = control(u"assistantCancelGeneration"_q, tr("Cancel"), [this] { cancelAssistantGeneration(); });
+	talk.fixButton = control(u"assistantFix"_q, {}, [this] {
+		const auto fix = talk.fix;
+		if (fix) fix();
+	});
+	talk.fixButton->hide();
+	statusLine->addWidget(talk.fixButton);
+	assistantCancel = control(u"assistantCancelGeneration"_q, tr("Stop"), [this] { stopAsking({}); });
 	assistantCancel->hide();
 	statusLine->addWidget(assistantCancel);
 	layout->addLayout(statusLine);
-	assistantContextSummary = label(tr("No one-prompt chat access selected"), u"meta"_q, true);
-	assistantContextSummary->setObjectName(u"assistantContextSummary"_q);
-	assistantContextSummary->hide();
-	layout->addWidget(assistantContextSummary);
 	assistantHistoryView = scroll(u"assistantHistory"_q, &assistantMessages);
 	assistantMessages->setContentsMargins(st::margin, st::inset, st::margin, st::inset);
 	assistantMessages->setSpacing(st::unit);
 	assistantMessages->setAlignment(Qt::AlignTop);
 	layout->addWidget(assistantHistoryView, 1);
+	const auto above = [=](QWidget *&line, QLabel *&words, const QString &name) {
+		line = panel(u"assistantLine"_q);
+		const auto across = new QHBoxLayout(line);
+		across->setContentsMargins(st::inset, st::unit, st::inset, st::unit);
+		words = label({}, u"meta"_q, true);
+		words->setObjectName(name);
+		plain(words);
+		across->addWidget(words, 1);
+		layout->addWidget(line);
+		return across;
+	};
+	above(talk.readsLine, talk.reads, u"assistantReads"_q)
+		->addWidget(control(u"assistantChangeAccess"_q, tr("Change…"), [this] { assistantSettings(); }));
+	const auto drop = iconButton(u"assistantDropContext"_q, tr("Leave these chats out"), u"close"_q);
+	above(talk.onceLine, assistantContextSummary, u"assistantContextSummary"_q)->addWidget(drop);
+	connect(drop, &QPushButton::clicked, this, [this] {
+		assistantOnce = {};
+		showAccess();
+	});
 	const auto bar = panel(u"composerBar"_q);
 	const auto inputs = new QHBoxLayout(bar);
 	inputs->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
+	const auto attach = iconButton(u"assistantContext"_q, tr("Attach chats to your next message"), u"attach"_q);
+	connect(attach, &QPushButton::clicked, this, &State::assistantContext);
+	inputs->addWidget(attach);
 	assistantComposer = new Composer();
 	assistantComposer->setObjectName(u"assistantComposer"_q);
 	assistantComposer->setAccessibleName(tr("Message the assistant"));
@@ -174,7 +182,16 @@ void ChatWindow::State::buildAssistantPage() {
 	inputs->addWidget(assistantSend);
 	layout->addWidget(bar);
 	assistantNetwork = new QNetworkAccessManager(this);
-	appendAssistantTurn(u"assistant"_q, tr("Choose a chat or folder to organize."));
+	talk.timer.setSingleShot(true);
+	talk.timer.setInterval(500);
+	connect(&talk.timer, &QTimer::timeout, this, &State::keepTalk);
+	connect(assistantComposer, &QPlainTextEdit::textChanged, this, [this] { talk.timer.start(); });
+	connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [this] {
+		keepTalk();
+		// The store may be open by now.
+		if (translation.passing && !translation.key.isEmpty()) (void)ChatSecret::write(translation.owner, translation.key);
+	});
+	showTalk();
 }
 
 void ChatWindow::State::assistant() {
@@ -242,49 +259,26 @@ void ChatWindow::State::selectAssistantAgent(const QString &id) {
 		if (str(value.toObject(), "id") == id) { next = value.toObject(); break; }
 	}
 	if (next.isEmpty()) return;
-	if (assistantAgentId != id || assistantAgentVersion != next[u"version"_q].toInt()) {
-		++assistantEpoch;
-		if (assistantReply) assistantReply->abort();
-		assistantReply.clear();
-		assistantKey.clear();
-		assistantHistory = {};
-		assistantOnce = {};
-		assistantHistoryOptIn = false;
-		assistantTicket.clear();
-		assistantWaitingReview = false;
-		assistantApplyPending = false;
-		pendingAssistantActions = {};
-		pendingAssistantControls = {};
-		// With no agent selected, the text was kept from before a reconnect.
-		if (!assistantAgentId.isEmpty()) assistantComposer->clear();
-		assistantContextSummary->setText(tr("No one-prompt chat access selected"));
-		assistantContextSummary->hide();
-		assistantCancel->hide();
-		assistantSend->setEnabled(true);
-		if (assistantReviewCard) {
-			assistantMessages->removeWidget(assistantReviewCard);
-			assistantReviewCard->deleteLater();
-			assistantReviewCard.clear();
-		}
-		clear(assistantMessages);
-		appendAssistantTurn(u"assistant"_q, tr("%1 is ready. Choose what to share.").arg(str(next, "name")));
+	const auto other = assistantAgentId != id;
+	if (other && !assistantAgentId.isEmpty()) leaveTalk();
+	// A plan was made with the access of that moment.
+	else if (assistantAgentVersion != next[u"version"_q].toInt()) {
+		if (assistantWaitingReview) dropPlan();
+		stopAsking({});
 	}
 	assistantAgentData = next;
 	assistantAgentId = id;
 	assistantAgentVersion = next[u"version"_q].toInt();
 	assistantModel = str(next, "model");
+	if (other) openTalk();
+	if (other) assistantProblem(talk.ready ? QString() : tr("Your earlier conversation can’t be opened right now. What you write now isn’t saved."));
+	if (!assistantWaitingReview) showTalk();
 	const auto index = assistantAgentChooser->findData(id);
 	if (index >= 0) {
 		assistantAgentChooser->blockSignals(true);
 		assistantAgentChooser->setCurrentIndex(index);
 		assistantAgentChooser->blockSignals(false);
 	}
-	const auto grant = obj(next, "grant");
-	const auto any = flag(grant, "all") || !grant[u"chat_ids"_q].toArray().isEmpty()
-		|| !grant[u"folder_ids"_q].toArray().isEmpty();
-	assistantStatus->setText(any ? tr("Permanent context access is configured for this agent.")
-		: tr("No permanent context access. Choose chats for one prompt or grant access in agent settings."));
-	assistantStatus->show();
 }
 
 void ChatWindow::State::assistantSettings() {
@@ -297,7 +291,7 @@ void ChatWindow::State::assistantSettings() {
 	popup->resize(st::columnWidth + st::sideMin, st::dialogHeight);
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
-	const auto note = label(tr("Grant only the chats or folders this agent may use. The API key stays in memory for this app session."), u"meta"_q, true);
+	const auto note = label(tr("What you allow here goes along with every message to this agent, until you change it."), u"meta"_q, true);
 	plain(note);
 	box->addWidget(note);
 	const auto form = new QFormLayout();
@@ -318,12 +312,35 @@ void ChatWindow::State::assistantSettings() {
 		});
 	}));
 	form->addRow(tr("Model"), models);
-	const auto key = new QLineEdit();
-	key->setObjectName(u"assistantKey"_q);
-	key->setEchoMode(QLineEdit::Password);
-	key->setPlaceholderText(assistantKey.isEmpty() ? tr("OpenRouter API key") : tr("Key saved in memory for this session"));
-	key->setMaxLength(512);
-	form->addRow(tr("API key for this session"), key);
+	const auto keys = new QHBoxLayout();
+	keys->setContentsMargins(0, 0, 0, 0);
+	const auto key = label({});
+	key->setObjectName(u"assistantKeyState"_q);
+	keys->addWidget(key, 1);
+	const auto enter = button({}, u"assistantEnterKey"_q);
+	keys->addWidget(enter);
+	const auto forget = button(tr("Forget key"), u"assistantForgetKey"_q);
+	keys->addWidget(forget);
+	form->addRow(tr("OpenRouter key"), keys);
+	const auto showKey = [=, this] {
+		const auto there = !translationKey().isEmpty();
+		key->setText(there ? translation.passing ? tr("Set until you quit SZ Chat") : tr("Saved")
+			: translation.passing && ChatSecret::kept() ? tr("Can’t be opened right now") : tr("None yet"));
+		enter->setText(there ? tr("Change…") : tr("Enter a key…"));
+		forget->setVisible(there);
+	};
+	showKey();
+	connect(enter, &QPushButton::clicked, popup, [=, this] {
+		askKey(popup, [=, guard = QPointer<QDialog>(popup)](QString) { if (guard) showKey(); });
+	});
+	connect(forget, &QPushButton::clicked, popup, [=, this] {
+		if (!confirm(tr("Forget your OpenRouter key?"), tr("The assistant, translations with OpenRouter and pictures you generate stop working until you enter a key again."), tr("Forget key"))) return;
+		forgetTranslationKey(account);
+		if (talk.asking) stopAsking({});
+		if (!translationKey().isEmpty()) notify(tr("Couldn’t delete your key. Try again."));
+		showKey();
+		if (!assistantWaitingReview) showTalk();
+	});
 	box->addLayout(form);
 	const auto grant = obj(assistantAgentData, "grant");
 	const auto all = new QCheckBox(tr("All eligible chats"));
@@ -387,18 +404,22 @@ void ChatWindow::State::assistantSettings() {
 		shareFolders->setEnabled(true);
 	});
 	const auto bottom = new QHBoxLayout();
-	bottom->addWidget(control(u"assistantForgetKey"_q, tr("Forget key"), [=, this] {
-		assistantKey.clear();
-		++assistantEpoch;
-		key->clear();
-		key->setPlaceholderText(tr("OpenRouter API key"));
-		if (!assistantSend->isEnabled()) cancelAssistantGeneration();
-		assistantStatus->setText(tr("API key cleared."));
-		assistantStatus->show();
-	}));
+	const auto empty = control(u"assistantClearTalk"_q, tr("Clear assistant chat"), [=, this] {
+		if (!confirm(tr("Clear this conversation?"), tr("%1 won’t remember it.").arg(str(assistantAgentData, "name")), tr("Clear"))) return;
+		stopAsking({});
+		dropPlan();
+		talk.turns.clear();
+		talk.ready = true;
+		assistantComposer->clear();
+		keepTalk();
+		showTalk();
+		popup->accept();
+	});
+	empty->setVisible(!assistantAgentId.isEmpty() && !talk.turns.isEmpty());
+	bottom->addWidget(empty);
 	const auto remove = control(u"assistantDeleteAgent"_q, tr("Delete agent"), [=, this] {
 		if (assistantAgentId.isEmpty() || !confirm(tr("Delete this assistant?"),
-			tr("Its access grant and local agent profile will be removed."), tr("Delete assistant"))) return;
+			tr("Your conversation with it is deleted too."), tr("Delete assistant"))) return;
 		popup->setEnabled(false);
 		const QPointer<QDialog> guard(popup);
 		const auto request = host->send(u"assistant_agent_delete"_q, {
@@ -407,19 +428,12 @@ void ChatWindow::State::assistantSettings() {
 		callbacks.insert(request, [=, this](bool ok, QJsonObject result) {
 			if (!guard) return;
 			if (!ok) { guard->setEnabled(true); notify(tr("The agent changed. Refresh and try again.")); return; }
-			++assistantEpoch;
-			if (assistantReply) assistantReply->abort();
-			assistantReply.clear();
-			assistantKey.clear();
-			assistantHistory = {};
-			assistantOnce = {};
-			assistantHistoryOptIn = false;
-			assistantTicket.clear();
-			assistantWaitingReview = false;
-			pendingAssistantActions = {};
-			pendingAssistantControls = {};
-			clear(assistantMessages);
+			stopAsking({});
+			talk.turns.clear();
+			talk.ready = true;
 			assistantComposer->clear();
+			keepTalk();
+			leaveTalk();
 			assistantAgentId.clear();
 			guard->accept();
 			loadAssistantAgents();
@@ -457,29 +471,16 @@ void ChatWindow::State::assistantSettings() {
 			fields.insert(u"agent_id"_q, assistantAgentId);
 			fields.insert(u"agent_version"_q, assistantAgentVersion);
 		}
-		for (const auto c : key->text().trimmed()) {
-			if (c.unicode() < 33 || c.unicode() > 126) {
-				notify(tr("Check your OpenRouter key."));
-				return;
-			}
-		}
 		popup->setEnabled(false);
 		const QPointer<QDialog> guard(popup);
 		const auto request = host->send(u"assistant_agent_save"_q, fields);
-		const auto enteredKey = key->text().trimmed();
 		const auto existingId = assistantAgentId;
-		const auto scopeChanged = !existingId.isEmpty()
-			&& (obj(assistantAgentData, "grant") != grantValue || assistantModel != candidate);
-		const auto previousKey = assistantKey;
 		callbacks.insert(request, [=, this](bool ok, QJsonObject result) {
 			if (!guard) return;
 			if (!ok) { guard->setEnabled(true); notify(tr("The agent changed. Refresh and try again.")); return; }
 			const auto saved = obj(result, "agent");
 			const auto savedId = str(saved, "id");
 			if (savedId.isEmpty() || (!existingId.isEmpty() && existingId != savedId)) return;
-			// Install the exact profile before assigning a credential. Never
-			// leave a key queued for whichever agent happens to load next.
-			const auto draft = assistantComposer->toPlainText();
 			for (auto i = 0; i < assistantAgents.size(); ++i) {
 				if (str(assistantAgents.at(i).toObject(), "id") == savedId) {
 					assistantAgents.removeAt(i);
@@ -488,9 +489,6 @@ void ChatWindow::State::assistantSettings() {
 			}
 			assistantAgents.append(saved);
 			selectAssistantAgent(savedId);
-			if (assistantAgentId != savedId) return;
-			assistantKey = !enteredKey.isEmpty() ? enteredKey : scopeChanged ? QString() : previousKey;
-			if (!scopeChanged && !existingId.isEmpty()) assistantComposer->setPlainText(draft);
 			guard->accept();
 			loadAssistantAgents(str(saved, "id"));
 		});
@@ -507,34 +505,31 @@ void ChatWindow::State::assistantContext() {
 	const auto popup = new QDialog(w);
 	dialog = popup;
 	popup->setAttribute(Qt::WA_DeleteOnClose);
-	popup->setWindowTitle(tr("One-prompt access"));
+	popup->setWindowTitle(tr("Attach chats"));
 	popup->setWindowModality(Qt::WindowModal);
 	popup->resize(st::columnWidth + st::sideMin, st::dialogHeight);
 	const auto box = new QVBoxLayout(popup);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
-	const auto disclosure = label(tr("This grant lasts for the next prompt only. Permanent access is managed per agent. Nothing is shared unless you select it."), u"meta"_q, true);
+	const auto disclosure = label(tr("These go along with your next message only."), u"meta"_q, true);
 	plain(disclosure);
 	box->addWidget(disclosure);
 	const auto all = new QCheckBox(tr("All eligible chats"));
 	all->setObjectName(u"assistantOnceAll"_q);
+	const auto fresh = assistantOnce.isEmpty();
 	all->setChecked(flag(assistantOnce, "all"));
 	box->addWidget(all);
-	const auto titles = new QCheckBox(tr("Share titles"));
+	const auto titles = new QCheckBox(tr("Names of the chats"));
 	titles->setObjectName(u"assistantOnceTitles"_q);
-	titles->setChecked(flag(assistantOnce, "titles"));
+	titles->setChecked(fresh || flag(assistantOnce, "titles"));
 	box->addWidget(titles);
-	const auto excerpts = new QCheckBox(tr("Share latest excerpts"));
+	const auto excerpts = new QCheckBox(tr("The latest message of each chat"));
 	excerpts->setObjectName(u"assistantOnceExcerpts"_q);
-	excerpts->setChecked(flag(assistantOnce, "excerpts"));
+	excerpts->setChecked(fresh || flag(assistantOnce, "excerpts"));
 	box->addWidget(excerpts);
-	const auto shareFolders = new QCheckBox(tr("Share folder names and selected memberships"));
+	const auto shareFolders = new QCheckBox(tr("Names of your folders, and which of these chats are in them"));
 	shareFolders->setObjectName(u"assistantOnceFolders"_q);
 	shareFolders->setChecked(flag(assistantOnce, "share_folders"));
 	box->addWidget(shareFolders);
-	const auto includeHistory = new QCheckBox(tr("Share this agent’s visible conversation history for this prompt"));
-	includeHistory->setObjectName(u"assistantOnceHistory"_q);
-	includeHistory->setChecked(assistantHistoryOptIn);
-	box->addWidget(includeHistory);
 	const auto list = new QListWidget();
 	list->setObjectName(u"assistantOnceScopes"_q);
 	list->setUniformItemSizes(false);
@@ -577,20 +572,17 @@ void ChatWindow::State::assistantContext() {
 	const auto bottom = new QHBoxLayout();
 	bottom->addStretch();
 	bottom->addWidget(control(u"assistantContextCancel"_q, tr("Cancel"), [popup] { popup->reject(); }));
-	bottom->addWidget(control(u"assistantContextSave"_q, tr("Save selection"), [=, this] {
+	bottom->addWidget(control(u"assistantContextSave"_q, tr("Attach"), [=, this] {
 		auto chats = QJsonArray();
 		auto folders = QJsonArray();
-		QStringList summary;
 		for (auto i = 0; i < list->count(); ++i) {
 			const auto item = list->item(i);
 			const auto id = item->data(Qt::UserRole).toString();
 			if (id.isEmpty() || item->checkState() != Qt::Checked) continue;
 			if (id.startsWith(u"folder:"_q)) {
 				folders.append(id.mid(7));
-				summary.push_back(item->text());
 			} else {
 				chats.append(id);
-				summary.push_back(item->text());
 			}
 		}
 		assistantOnce = QJsonObject{{u"all"_q, all->isChecked()},
@@ -598,41 +590,17 @@ void ChatWindow::State::assistantContext() {
 			{u"folder_ids"_q, all->isChecked() ? QJsonArray() : folders},
 			{u"titles"_q, titles->isChecked()}, {u"excerpts"_q, excerpts->isChecked()},
 			{u"share_folders"_q, shareFolders->isChecked()}};
-		assistantHistoryOptIn = includeHistory->isChecked();
-		assistantContextSummary->setText(summary.isEmpty() && !all->isChecked()
-			? tr("No one-prompt chat access selected")
-			: all->isChecked() ? tr("One prompt: all eligible chats")
-			: tr("One prompt: %1").arg(summary.join(u", "_q)));
-		if (shareFolders->isChecked()) assistantContextSummary->setText(assistantContextSummary->text() + tr(" · folder names"));
-		assistantContextSummary->show();
+		// Boxes alone open nothing.
+		if (accessSummary(assistantOnce).isEmpty()) assistantOnce = {};
+		showAccess();
 		popup->accept();
 	}));
 	box->addLayout(bottom);
 	popup->show();
 }
 
-void ChatWindow::State::submitAssistantPrompt() {
-	if (!online || !assistantSend->isEnabled() || assistantApplyPending || assistantWaitingReview || assistantAgentId.isEmpty()) return;
-	const auto prompt = assistantComposer->toPlainText().trimmed();
-	if (prompt.isEmpty() || prompt.toUcs4().size() > 8000) return;
-	if (assistantKey.isEmpty()) {
-		assistantStatus->setText(tr("Add your OpenRouter key in Agent settings."));
-		assistantStatus->show();
-		assistantSettings();
-		return;
-	}
-	if (prompt.contains(assistantKey) || assistantModel.contains(assistantKey)) {
-		assistantStatus->setText(tr("Remove the API key from your message or model name."));
-		return;
-	}
-	assistantComposer->clear();
-	appendAssistantTurn(u"user"_q, prompt);
-	const auto epoch = assistantEpoch;
-	const auto keySnapshot = assistantKey;
-	assistantStatus->setText(tr("Thinking…"));
-	assistantStatus->show();
-	assistantCancel->show();
-	assistantSend->setEnabled(false);
+// What the library makes the request from. `told` gets what was attached to the prompt, for the questions that follow.
+QJsonObject ChatWindow::State::assistantRequest(const QString &prompt, QString *told) {
 	auto controls = QJsonArray();
 	const auto registerControl = [&](QString id, QString description) {
 		controls.append(QJsonObject{{u"id"_q, id}, {u"description"_q, description}});
@@ -692,151 +660,33 @@ void ChatWindow::State::submitAssistantPrompt() {
 		}
 		for (const auto &id : ids) allow(id, flag(grant, "titles"), flag(grant, "excerpts"));
 	};
-	addGrant(permanent);
 	addGrant(once);
-	if (order.size() > 2000) {
-		assistantOnce = {};
-		assistantHistoryOptIn = false;
-		assistantContextSummary->hide();
-		assistantComposer->setPlainText(prompt);
-		assistantSend->setEnabled(true);
-		assistantCancel->hide();
-		assistantStatus->setText(tr("This scope includes more than 2,000 chats. Choose fewer chats or folders."));
-		return;
-	}
-	auto chats = QJsonArray();
+	const auto attached = QSet<QString>(order.cbegin(), order.cend());
+	addGrant(permanent);
+	if (order.size() > 2000) return {};
+	auto chats = QJsonArray(), shown = QJsonArray();
 	for (const auto &id : order) {
 		const auto info = chatInfo.value(id);
 		const auto permission = permissions.value(id);
 		auto item = QJsonObject{{u"id"_q, id}, {u"title"_q, permission.first ? info.first : QString()}};
 		if (permission.second && !info.second.isEmpty()) item.insert(u"excerpt"_q, info.second);
 		chats.append(item);
+		if (!attached.contains(id) || (!permission.first && !item.contains(u"excerpt"_q))) continue;
+		item.remove(u"id"_q);
+		shown.append(item);
+	}
+	if (!shown.isEmpty()) {
+		*told += u"\n\nChats attached to this message:\n"_q
+			+ QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact));
 	}
 	const auto shareFolders = flag(permanent, "share_folders") || flag(once, "share_folders");
-	const auto historyForRequest = assistantHistoryOptIn ? assistantHistory : QJsonArray();
-	const auto request = QJsonObject{
+	return {
 		{u"revision"_q, folderRevision}, {u"agent_id"_q, assistantAgentId},
 		{u"agent_version"_q, assistantAgentVersion}, {u"once"_q, once},
 		{u"prompt"_q, prompt}, {u"model"_q, assistantModel},
-		{u"history"_q, historyForRequest}, {u"chats"_q, chats},
+		{u"history"_q, QJsonArray()}, {u"chats"_q, chats},
 		{u"share_folders"_q, shareFolders}, {u"controls"_q, controls}
 	};
-	assistantOnce = {};
-	assistantHistoryOptIn = false;
-	assistantContextSummary->setText(tr("No one-prompt chat access selected"));
-	assistantContextSummary->hide();
-	const auto requestId = host->send(u"assistant_prepare"_q, request);
-	callbacks.insert(requestId, [=, this](bool ok, QJsonObject result) mutable {
-		if (!online || epoch != assistantEpoch || keySnapshot != assistantKey) return;
-		if (!ok) { assistantSend->setEnabled(true); assistantCancel->hide(); assistantStatus->setText(tr("Couldn’t prepare the assistant request.")); return; }
-		const auto body = obj(result, "body");
-		if (body.isEmpty() || QJsonDocument(body).toJson(QJsonDocument::Compact).contains(keySnapshot.toUtf8())) { assistantSend->setEnabled(true); assistantCancel->hide(); assistantStatus->setText(tr("Assistant request was rejected.")); return; }
-		assistantTicket = str(result, "ticket");
-		if (assistantTicket.isEmpty()) {
-			assistantSend->setEnabled(true);
-			assistantCancel->hide();
-			assistantStatus->setText(tr("Assistant request was rejected."));
-			return;
-		}
-		const auto ticket = assistantTicket;
-		const auto handleResponse = [=, this](QByteArray bytes) {
-			if (epoch != assistantEpoch || keySnapshot != assistantKey) return;
-			assistantSend->setEnabled(true);
-			assistantCancel->hide();
-			assistantReply.clear();
-			QJsonParseError parse;
-			const auto response = QJsonDocument::fromJson(bytes, &parse).object();
-			const auto choices = response[u"choices"_q].toArray();
-			if (parse.error != QJsonParseError::NoError || choices.isEmpty()) {
-				assistantStatus->setText(tr("OpenRouter returned an unreadable response."));
-				return;
-			}
-			const auto choice = choices.first().toObject();
-			const auto content = str(obj(choice, "message"), "content");
-			if (str(choice, "finish_reason") != u"stop" || content.isEmpty()) {
-				assistantStatus->setText(tr("Assistant response was incomplete."));
-				return;
-			}
-			assistantSend->setEnabled(false);
-			auto planRequest = request;
-			planRequest.insert(u"ticket"_q, ticket);
-			planRequest.insert(u"content"_q, content);
-			const auto planId = host->send(u"assistant_plan"_q, planRequest);
-			callbacks.insert(planId, [=, this](bool ok, QJsonObject plan) {
-				if (epoch != assistantEpoch || keySnapshot != assistantKey) return;
-				assistantCancel->hide();
-				assistantSend->setEnabled(true);
-				if (!ok || str(plan, "ticket") != ticket) {
-					assistantStatus->setText(tr("Couldn’t validate the assistant response."));
-					return;
-				}
-				assistantHistory.append(QJsonObject{{u"role"_q, u"user"_q}, {u"content"_q, prompt}});
-				assistantHistory.append(QJsonObject{{u"role"_q, u"assistant"_q}, {u"content"_q, str(plan, "reply")} });
-				while (assistantHistory.size() > 12) assistantHistory.removeFirst();
-				appendAssistantTurn(u"assistant"_q, str(plan, "reply"));
-				applyAssistantPlan(plan);
-			});
-		};
-#ifdef SZCHAT_LOCAL_ONLY
-		w->setProperty("assistantTestBody", QJsonDocument(body).toJson(QJsonDocument::Compact));
-		const auto testResponse = w->property("assistantTestResponse").toByteArray();
-		if (testResponse.isEmpty()) {
-			assistantSend->setEnabled(true);
-			assistantCancel->hide();
-			assistantStatus->setText(tr("No test assistant response is configured."));
-			return;
-		}
-		QTimer::singleShot(0, this, [handleResponse, testResponse] { handleResponse(testResponse); });
-#else
-		auto http = QNetworkRequest(QUrl(u"https://openrouter.ai/api/v1/chat/completions"_q));
-		http.setTransferTimeout(90000);
-		http.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-		http.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-		http.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
-		http.setRawHeader("Authorization", QByteArray("Bearer ") + keySnapshot.toUtf8());
-		http.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-		http.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
-		http.setAttribute(QNetworkRequest::CacheSaveControlAttribute, QNetworkRequest::Manual);
-		const auto reply = assistantNetwork->post(http, QJsonDocument(body).toJson(QJsonDocument::Compact));
-		assistantReply = reply;
-		connect(reply, &QNetworkReply::readyRead, this, [reply] {
-			if (reply->bytesAvailable() > 1024 * 1024) reply->abort();
-		});
-		connect(reply, &QNetworkReply::finished, this, [=, this]() mutable {
-			if (epoch != assistantEpoch || keySnapshot != assistantKey) {
-				reply->abort();
-				reply->deleteLater();
-				return;
-			}
-			assistantSend->setEnabled(true);
-			assistantCancel->hide();
-			assistantReply.clear();
-			if (reply->error() != QNetworkReply::NoError
-				|| reply->bytesAvailable() > 1024 * 1024
-				|| reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-				assistantStatus->setText(tr("OpenRouter request failed. Check the connection and model."));
-				reply->deleteLater();
-				return;
-			}
-			const auto bytes = reply->readAll();
-			reply->deleteLater();
-			handleResponse(bytes);
-		});
-#endif
-	});
-}
-
-void ChatWindow::State::cancelAssistantGeneration() {
-	++assistantEpoch;
-	if (assistantReply) assistantReply->abort();
-	assistantReply.clear();
-	assistantOnce = {};
-	assistantHistoryOptIn = false;
-	assistantTicket.clear();
-	assistantSend->setEnabled(true);
-	assistantCancel->hide();
-	assistantStatus->setText(tr("Request cancelled. One-prompt access was cleared."));
-	assistantStatus->show();
 }
 
 void ChatWindow::State::applyAssistantPlan(const QJsonObject &plan) {
@@ -844,13 +694,11 @@ void ChatWindow::State::applyAssistantPlan(const QJsonObject &plan) {
 	pendingAssistantControls = plan[u"controls"_q].toArray();
 	if (pendingAssistantActions.isEmpty() && pendingAssistantControls.isEmpty()) {
 		assistantTicket.clear();
-		assistantStatus->setText(tr("Ready when you are."));
-		assistantStatus->show();
+		assistantProblem({});
 		return;
 	}
 	assistantWaitingReview = true;
-	assistantStatus->setText(tr("Needs your input · Review changes"));
-	assistantStatus->show();
+	assistantProblem(tr("Look through the changes below, then apply or discard them."));
 	const auto card = panel(u"assistantReviewCard"_q);
 	assistantReviewCard = card;
 	card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
@@ -878,14 +726,10 @@ void ChatWindow::State::applyAssistantPlan(const QJsonObject &plan) {
 	list->setFixedHeight(std::clamp(list->count() * (list->fontMetrics().height() + st::unit), 48, 210));
 	box->addWidget(list);
 	const auto controls = new QHBoxLayout();
-	const auto cancel = control(u"assistantPlanCancel"_q, tr("Discard"), [this, card] {
-		assistantMessages->removeWidget(card);
-		card->deleteLater();
-		assistantWaitingReview = false;
-		pendingAssistantActions = {};
-		pendingAssistantControls = {};
-		assistantTicket.clear();
-		assistantStatus->setText(tr("Ready when you are."));
+	const auto cancel = control(u"assistantPlanCancel"_q, tr("Discard"), [this] {
+		dropPlan();
+		assistantProblem(tr("Nothing was changed."));
+		tellAssistant(u"(The person declined these changes.)"_q);
 	});
 	controls->addStretch();
 	controls->addWidget(cancel);
@@ -917,18 +761,14 @@ void ChatWindow::State::applyAssistantPlan(const QJsonObject &plan) {
 			if (!ok) {
 				cardGuard->setProperty("applying", false);
 				for (const auto button : cardGuard->findChildren<QPushButton*>()) button->setEnabled(true);
-				assistantStatus->setText(tr("State changed while you reviewed. Refresh the plan and review again."));
+				assistantProblem(tr("Your chats or folders changed meanwhile. Discard this and ask again."));
 				return;
 			}
 			folderState = result;
 			folderRevision = result[u"revision"_q].toInt();
-			assistantTicket.clear();
-			assistantMessages->removeWidget(cardGuard);
-			cardGuard->deleteLater();
-			assistantWaitingReview = false;
-			pendingAssistantActions = {};
-			pendingAssistantControls = {};
-			assistantStatus->setText(actionsToApply.isEmpty() ? tr("Ready") : tr("Changes applied. Undo in Folders."));
+			dropPlan();
+			assistantProblem(actionsToApply.isEmpty() ? QString() : tr("Done. You can undo this in Folders."));
+			tellAssistant(u"(The person applied these changes.)"_q);
 			loadFolders();
 			runControls();
 		});

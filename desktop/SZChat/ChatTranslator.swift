@@ -23,6 +23,16 @@ import SwiftUI
         Task { give(await translator.answer(fields)) }
     }
 
+    /// Those of `from` that can be translated without downloading anything.
+    @objc(ready:to:done:) public static func ready(_ from: [String], to: String, done: @escaping ([String]) -> Void) {
+        guard #available(macOS 26.0, *) else { return done([]) }
+        Task {
+            var here = [String]()
+            for language in from where await DeviceTranslator.status(from: language, to: to) == .ready { here.append(language) }
+            done(here)
+        }
+    }
+
     /// The question belongs to a view, so an empty one stands in the window until it is answered.
     @objc(download:to:over:done:)
     public static func download(_ from: String, to: String, over window: NSView, done: @escaping () -> Void) {

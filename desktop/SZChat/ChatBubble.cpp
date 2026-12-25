@@ -535,6 +535,7 @@ void addTranslation(QVBoxLayout *column, const QJsonObject &item, const Bubble &
 		} else {
 			text = reason == u"key" && options.keyless ? QObject::tr("Add your OpenRouter key to translate · Settings")
 				: reason == u"key" ? QObject::tr("OpenRouter doesn’t accept your key · Settings")
+				: reason == u"language" && options.quiet ? QString() // The message’s menu still offers it.
 				: reason == u"language" ? QObject::tr("Not translated · Download %1").arg(from)
 				: QObject::tr("Not translated · Try again");
 			command = u"translate_again"_q;
@@ -771,6 +772,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		if (!said.isEmpty()) add(QObject::tr("Copy text"), u"copy_voice_text"_q);
 		if (!meaning.isEmpty()) add(QObject::tr("Copy translation"), u"copy_translation"_q);
 		else if (image && !path.isEmpty()) add(QObject::tr("Copy picture"), u"copy"_q);
+		if (const auto state = obj(item, "translation"); str(state, "reason") == u"language" && str(state, "state") == u"failed") {
+			add(QObject::tr("Download %1 to translate…").arg(spokenLanguage(str(state, "from"))), u"translate_again"_q);
+		}
 		if (options.forward && (text || !path.isEmpty())) add(QObject::tr("Forward…"), u"forward"_q);
 		if (!path.isEmpty()) {
 			menu->addSeparator();

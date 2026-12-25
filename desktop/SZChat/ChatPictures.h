@@ -22,6 +22,18 @@ struct PictureChange {
 	PictureModels *models = nullptr;
 };
 
+// The picture chosen for a folder or a group that still gets its name.
+struct NextPicture {
+	QJsonObject field; // As the library takes it. Empty: none.
+	std::function<void()> changed;
+	std::function<void(Avatar*)> plain; // What it looks like without one.
+
+	void show(Avatar *view) const {
+		if (plain) plain(view);
+		view->setPicture(QImage::fromData(QByteArray::fromBase64(field[u"data_base64"].toString().toLatin1())));
+	}
+};
+
 // Nothing changes before the person chooses to use what they see.
 class PictureDialog final : public QDialog {
 public:

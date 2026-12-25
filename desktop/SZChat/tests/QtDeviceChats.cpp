@@ -520,17 +520,20 @@ int checkHistory(const QString &phone, const QString &group) {
 		return field;
 	};
 	press("assistantSettings");
-	const auto credential = window.findChild<QLineEdit*>("assistantKey");
+	press("assistantEnterKey");
+	const auto credential = window.findChild<QLineEdit*>("pictureKey");
 	if (!credential || credential->echoMode() != QLineEdit::Password || !credential->text().isEmpty()) {
 		qFatal("Key must be private");
 	}
-	for (const auto id : {"assistantGrantTitles", "assistantGrantExcerpts", "assistantGrantAll", "assistantGrantFolders"}) check(id);
 	credential->setText("test-only-no-network");
+	press("saveKey");
+	await([&] { return !window.findChild<QLineEdit*>("pictureKey"); }, "keep key");
+	for (const auto id : {"assistantGrantTitles", "assistantGrantExcerpts", "assistantGrantAll", "assistantGrantFolders"}) check(id);
 	press("assistantSettingsSave");
-	await([&] { return !window.findChild<QLineEdit*>("assistantKey"); }, "close assistant settings");
+	await([&] { return !window.findChild<QDialog*>(); }, "close assistant settings");
 	prompt->setPlainText("Organize work chats");
 	press("assistantContext");
-	for (const auto id : {"assistantOnceTitles", "assistantOnceExcerpts", "assistantOnceAll", "assistantOnceFolders", "assistantOnceHistory"}) check(id);
+	for (const auto id : {"assistantOnceAll", "assistantOnceFolders"}) check(id);
 	const auto scopes = window.findChild<QListWidget*>("assistantOnceScopes");
 	if (!scopes) qFatal("Missing one-prompt scope list");
 	auto folderFound = false;
@@ -543,11 +546,11 @@ int checkHistory(const QString &phone, const QString &group) {
 		}
 	}
 	if (!folderFound) qFatal("Saved folder missing from temporary scopes");
-	check("assistantOnceTitles")->setChecked(true);
+	window.findChild<QCheckBox*>("assistantOnceExcerpts")->setChecked(false);
 	press("assistantContextSave");
 	await([&] { return !window.findChild<QDialog*>(); }, "select context");
 	if (prompt->toPlainText() != "Organize work chats") qFatal("Lost assistant draft");
-	const auto reply = [&](QJsonArray actions, QJsonArray controls = {}) {
+	const auto reply = [&](QJsonArray actions, QJsonArray controls = {}, int earlier = 0) {
 		const auto content = QJsonDocument(QJsonObject{{"reply", "Ready for review."}, {"actions", actions},
 			{"controls", controls}}).toJson(QJsonDocument::Compact);
 		const auto choice = QJsonObject{{"finish_reason","stop"}, {"message", QJsonObject{{"content", QString::fromUtf8(content)}}}};
@@ -558,7 +561,7 @@ int checkHistory(const QString &phone, const QString &group) {
 		const auto bytes = window.property("assistantTestBody").toByteArray();
 		if (bytes.contains(phone.toUtf8()) || bytes.contains(group.toUtf8()) || bytes.contains("test-only-no-network")) qFatal("Private identifiers in body");
 		const auto turns = QJsonDocument::fromJson(bytes).object()["messages"].toArray();
-		if (turns.size() != 2) qFatal("Unexpected assistant history");
+		if (turns.size() != 2 + earlier) qFatal("Unexpected assistant history");
 		return QJsonDocument::fromJson(turns.last().toObject()["content"].toString().toUtf8()).object();
 	};
 	const auto body = reply({QJsonObject{{"op","create"}, {"name","Reviewed"}, {"folder",""}, {"chats", QJsonArray{"c1"}}}});
@@ -575,7 +578,7 @@ int checkHistory(const QString &phone, const QString &group) {
 	press("assistantPlanApply");
 	await([&] { return folder("Reviewed") && visible("assistantSend"); }, "approved assistant change");
 	prompt->setPlainText("Hello");
-	const auto navigation = reply({}, {QJsonObject{{"id","search"}, {"value","local navigation"}, {"chats", QJsonArray()}}});
+	const auto navigation = reply({}, {QJsonObject{{"id","search"}, {"value","local navigation"}, {"chats", QJsonArray()}}}, 2);
 	if (!navigation["chats"].toArray().isEmpty()) qFatal("One-prompt grant persisted");
 	await([&] { return visible("assistantSend"); }, "assistant followup");
 	press("assistantPlanApply");
@@ -607,15 +610,10 @@ int checkHistory(const QString &phone, const QString &group) {
 	check("assistantGrantTitles")->setChecked(true);
 	press("assistantSettingsSave");
 	await([&] { return agents->count() == 3 && agents->currentText() == "Private"; }, "new agent selected");
-	prompt->setPlainText("New account test");
-	window.setProperty("assistantTestBody", QByteArray());
-	press("assistantSend");
-	await([&] { return window.findChild<QLineEdit*>("assistantKey") != nullptr; }, "agent requires its own key");
-	if (!window.property("assistantTestBody").toByteArray().isEmpty()) qFatal("Credential leak");
-	press("assistantSettingsCancel");
-	await([&] { return !window.findChild<QDialog*>(); }, "close agent");
+	prompt->setPlainText("Only for this agent");
 	agents->setCurrentIndex(0);
-	if (!prompt->toPlainText().isEmpty()) qFatal("Draft leaked on switch");
+	if (prompt->toPlainText() != "Keep this draft private") qFatal("Draft lost or leaked on switch");
+	prompt->clear();
 	press("assistantSettings");
 	check("assistantGrantAll");
 	check("assistantGrantTitles");

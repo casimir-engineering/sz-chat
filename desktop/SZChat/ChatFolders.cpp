@@ -223,6 +223,11 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 	change->setObjectName(u"folderPicture"_q);
 	change->setChange(true, palette);
 	top->addWidget(change);
+	const auto next = std::make_shared<NextPicture>();
+	next->plain = [this](Avatar *view) {
+		view->setPerson({}, {});
+		view->setIcon(u"folder"_q, palette.accent, TelegramUi::contrastText(palette.accent));
+	};
 	const auto name = new QLineEdit();
 	name->setObjectName(u"folderName"_q);
 	name->setMaxLength(80);
@@ -291,6 +296,7 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 				}
 				folderState = result;
 				folderRevision = result[u"revision"_q].toInt();
+				tellAssistant(u"(The person has undone all changes.)"_q);
 				if (guard) guard->accept();
 				loadFolders();
 			});
@@ -364,23 +370,34 @@ void ChatWindow::State::manageFolders(const QString &chat, const QString &only) 
 		callbacks.insert(request, [=, this, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject result) {
 			if (!guard) return;
 			if (!ok) { notify(tr("Your folder changed. Refresh and try again.")); return; }
+			auto made = QString();
+			for (const auto value : result[u"folders"_q].toArray()) {
+				const auto one = str(value.toObject(), "id");
+				if (id.isEmpty() && this->folder(one).isEmpty()) made = one;
+			}
 			folderState = result;
 			folderRevision = result[u"revision"_q].toInt();
 			if (!id.isEmpty() && only.isEmpty()) currentFolder = id;
 			guard->accept();
-			loadFolders();
+			if (made.isEmpty() || next->field.isEmpty()) return loadFolders();
+			askQuietly(u"set_folder_picture"_q, {{ u"folder_id"_q, made }, { u"picture"_q, next->field }}, [=, this](bool ok, QJsonObject) {
+				if (!ok) notify(tr("The folder is ready, but its picture wasn’t saved. Choose it again in the folder’s settings."));
+				loadFolders();
+			});
 		});
 	}, true);
 	footer->addWidget(save);
 	box->addLayout(footer);
 	const auto drawPicture = [=, this] {
 		const auto existing = selectedFolder();
-		change->setVisible(!existing.isEmpty());
+		if (existing.isEmpty()) return next->show(picture);
 		picture->setPerson(obj(existing, "avatar"), str(existing, "name"));
 		picture->setIcon(u"folder"_q, palette.accent, TelegramUi::contrastText(palette.accent));
 	};
+	next->changed = drawPicture;
 	connect(change, &QAbstractButton::clicked, popup, [=, this] {
 		const auto now = selectedFolder();
+		if (now.isEmpty()) return pickPicture(popup, name->text().trimmed(), next);
 		const auto id = str(now, "id");
 		changePicture(popup, {
 			.name = str(now, "name"),

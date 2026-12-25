@@ -5,6 +5,7 @@
 
 #include <QtCore/QJsonDocument>
 #include <QtCore/QLocale>
+#include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
@@ -33,6 +34,14 @@ Result write(const QString &, const QString &) {
 	return Result::Closed;
 }
 
+Result seal(const QString &, const QByteArray &, QByteArray *) {
+	return Result::Closed;
+}
+
+Result unseal(const QString &, const QByteArray &, QByteArray *) {
+	return Result::Closed;
+}
+
 Result forget(const QString &) {
 	return Result::Closed;
 }
@@ -49,6 +58,10 @@ bool offered() {
 
 void answer(const QJsonObject &job, std::function<void(QJsonObject)> done) {
 	done({ { u"job"_q, job[u"job"] }, { u"error"_q, u"failed"_q } });
+}
+
+void ready(const QStringList &, const QString &, std::function<void(QStringList)> done) {
+	done({});
 }
 
 void download(QWidget *, const QString &, const QString &, std::function<void()> done) {
@@ -90,21 +103,8 @@ QString languageName(const QString &code) {
 	return name ? QObject::tr(name) : code;
 }
 
-// The first of the person’s own languages that is on the list.
-QString ownLanguage(const QStringList &known) {
-	for (const auto &language : QLocale::system().uiLanguages()) {
-		if (language.startsWith(u"zh")) {
-			const auto old = language.contains(u"Hant") || language.contains(u"TW") || language.contains(u"HK") || language.contains(u"MO");
-			return old ? u"zh-Hant"_q : u"zh-Hans"_q;
-		}
-		const auto base = language.section(u'-', 0, 0);
-		if (known.contains(base)) return base;
-	}
-	return u"en"_q;
-}
-
 QString engineNote(const QString &engine) {
-	return engine == u"device" ? QObject::tr("Messages stay on your device.")
+	return engine == u"device" ? QObject::tr("Messages stay on your device. You’re asked before a language is downloaded.")
 		: engine == u"openrouter" ? QObject::tr("You choose the model and pay with your own key. Messages go to OpenRouter and the company behind the model.")
 		: engine == u"relay" ? QObject::tr("Free, with a daily limit. Messages go through our relay to Microsoft.")
 		: QString();
@@ -121,6 +121,19 @@ QString spokenLanguage(const QString &code) {
 
 QString fullLanguage(const QString &code) {
 	return languageName(code);
+}
+
+// The first of the person’s own languages that is on the list.
+QString ownLanguage(const QStringList &known) {
+	for (const auto &language : QLocale::system().uiLanguages()) {
+		if (language.startsWith(u"zh")) {
+			const auto old = language.contains(u"Hant") || language.contains(u"TW") || language.contains(u"HK") || language.contains(u"MO");
+			return old ? u"zh-Hant"_q : u"zh-Hans"_q;
+		}
+		const auto base = language.section(u'-', 0, 0);
+		if (known.contains(base)) return base;
+	}
+	return u"en"_q;
 }
 
 }
@@ -297,7 +310,7 @@ void ChatWindow::State::translateOnline(const QJsonObject &job, std::function<vo
 		reply->deleteLater();
 		const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (!status) return give(u"error"_q, u"offline"_q);
-		if (status == 401 || status == 403) return give(u"error"_q, u"key"_q);
+		if (status == 401) return give(u"error"_q, u"key"_q);
 		if (status == 402) return give(u"error"_q, u"credit"_q);
 		if (status == 429) return give(u"error"_q, u"busy"_q, reply->rawHeader("Retry-After").toInt());
 		if (status != 200 || reply->error() != QNetworkReply::NoError) return give(u"error"_q, u"failed"_q);
@@ -318,7 +331,17 @@ void ChatWindow::State::translateAgain(const QJsonObject &item) {
 	askQuietly(u"translate_state"_q, {}, [=, this, guard = QPointer<State>(this)](bool ok, QJsonObject now) {
 		if (!ok || from.isEmpty()) return again();
 		// It helps every message in that language, not only this one.
-		ChatTranslator::download(w, from, str(now, "to"), [=, this] { if (guard) saveTranslation({}); });
+		const auto to = str(now, "to");
+		ChatTranslator::download(w, from, to, [=, this] {
+			ChatTranslator::ready({ from }, to, [=, this](QStringList here) {
+				if (!guard) return;
+				if (here.isEmpty()) translation.notNow.insert(from);
+				else translation.notNow.remove(from);
+				QSettings().setValue(u"translate/notNow"_q, QStringList(translation.notNow.values()));
+				saveTranslation({});
+				refreshThread();
+			});
+		});
 	});
 }
 

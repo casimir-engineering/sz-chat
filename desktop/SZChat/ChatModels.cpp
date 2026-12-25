@@ -97,7 +97,8 @@ bool ChatUi::modelName(const QString &text) {
 }
 
 QString ChatUi::Model::detail() const {
-	auto parts = QStringList{ maker, cost };
+	const auto when = created > 0 ? QLocale(QLocale::English).toString(QDateTime::fromSecsSinceEpoch(created).date(), u"MMM yyyy"_q) : QString();
+	auto parts = QStringList{ maker, when, cost };
 	parts.removeAll(QString());
 	return parts.join(u" · "_q);
 }
@@ -107,7 +108,8 @@ QList<Model> ChatUi::readModels(const QJsonArray &entries, const std::function<Q
 	auto makers = QHash<QString, QString>();
 	for (const auto &value : entries) {
 		const auto entry = value.toObject();
-		auto model = Model{ .id = str(entry, "id"), .name = str(entry, "name").simplified(), .cost = cost(entry) };
+		auto model = Model{ .id = str(entry, "id"), .name = str(entry, "name").simplified(), .cost = cost(entry),
+			.created = entry[u"created"].toInteger() };
 		if (!modelName(model.id)) continue;
 		const auto gap = model.name.indexOf(u": "_q);
 		if (gap > 0) {
@@ -122,10 +124,7 @@ QList<Model> ChatUi::readModels(const QJsonArray &entries, const std::function<Q
 		if (model.maker.isEmpty()) model.maker = makers.value(model.id.section(u'/', 0, 0));
 	}
 	std::sort(result.begin(), result.end(), [](const Model &a, const Model &b) {
-		const auto maker = QString::localeAwareCompare(a.maker, b.maker);
-		// Those without a maker come last.
-		if (a.maker.isEmpty() != b.maker.isEmpty()) return b.maker.isEmpty();
-		return maker ? maker < 0 : QString::localeAwareCompare(a.name, b.name) < 0;
+		return a.created != b.created ? a.created > b.created : QString::localeAwareCompare(a.name, b.name) < 0;
 	});
 	return result;
 }
@@ -142,7 +141,25 @@ QNetworkRequest ChatUi::plainRequest(const QString &address) {
 	return http;
 }
 
-// Loaded only when someone opens it, without the key and with nothing about the person.
+// Without the key and with nothing about the person.
+void ChatWindow::State::loadModels(std::function<void(bool)> done) {
+	if (!assistantModels.isEmpty()) return done(true);
+	const auto reply = assistantNetwork->get(plainRequest(QString::fromLatin1(kModels)));
+	connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+		if (reply->bytesAvailable() > kLargest) reply->abort();
+	});
+	connect(reply, &QNetworkReply::finished, this, [=, this] {
+		reply->deleteLater();
+		const auto fine = reply->error() == QNetworkReply::NoError
+			&& reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
+		const auto data = fine ? QJsonDocument::fromJson(reply->readAll()).object()[u"data"_q].toArray() : QJsonArray();
+		if (read(data).isEmpty()) return done(false);
+		assistantModels = data;
+		done(true);
+	});
+}
+
+// The list is loaded only when someone opens it.
 void ChatWindow::State::chooseModel(QWidget *over, const QString &now, std::function<void(QString)> done, PictureModels *pictures) {
 	const auto popup = new QDialog(over);
 	popup->setObjectName(u"modelDialog"_q);
@@ -198,24 +215,11 @@ void ChatWindow::State::chooseModel(QWidget *over, const QString &now, std::func
 		if (!assistantModels.isEmpty()) return fill();
 		again->hide();
 		state->setText(tr("Loading…"));
-		const auto reply = assistantNetwork->get(plainRequest(QString::fromLatin1(kModels)));
-		connect(popup, &QObject::destroyed, reply, &QNetworkReply::abort);
-		connect(reply, &QNetworkReply::readyRead, reply, [reply] {
-			if (reply->bytesAvailable() > kLargest) reply->abort();
-		});
-		connect(reply, &QNetworkReply::finished, this, [=, this, guard = QPointer<QDialog>(popup)] {
-			reply->deleteLater();
+		loadModels([=, guard = QPointer<QDialog>(popup)](bool ok) {
 			if (!guard) return;
-			const auto fine = reply->error() == QNetworkReply::NoError
-				&& reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
-			const auto data = fine ? QJsonDocument::fromJson(reply->readAll()).object()[u"data"_q].toArray() : QJsonArray();
-			if (read(data).isEmpty()) {
-				state->setText(tr("Couldn’t load the models. You can still type a name."));
-				again->show();
-				return;
-			}
-			assistantModels = data;
-			fill();
+			if (ok) return fill();
+			state->setText(tr("Couldn’t load the models. You can still type a name."));
+			again->show();
 		});
 	};
 	connect(again, &QPushButton::clicked, popup, load);

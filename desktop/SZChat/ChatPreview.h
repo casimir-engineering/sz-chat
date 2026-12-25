@@ -3,6 +3,7 @@
 #include <QImage>
 #include <QPixmap>
 #include <QString>
+#include <QStringList>
 
 class QMovie;
 class QObject;
@@ -11,7 +12,8 @@ class QWidget;
 namespace ChatPreview {
 
 // Without a title it carries the file’s name. With one it is a picture, whatever its file is called.
-bool show(QWidget *parent, const QString &path, const QString &title = {});
+// `all` are the pictures it is one of, in their order. The person can go through them.
+bool show(QWidget *parent, const QString &path, const QString &title = {}, const QStringList &all = {});
 // A kind of picture that SZ Chat shows itself.
 bool isPicture(const QString &extension);
 QImage picture(const QString &path);
