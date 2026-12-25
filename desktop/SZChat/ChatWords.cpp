@@ -329,10 +329,12 @@ QString withheld(const QString &raw) {
 	auto at = 0;
 	for (const auto &one : words.marks) {
 		if (one.mark != Mark::Hidden) continue;
-		result += QStringView(words.text).mid(at, one.start - at) + u"[hidden words]"_s;
+		result += QStringView(words.text).mid(at, one.start - at);
+		result += u"[hidden words]"_s;
 		at = one.end;
 	}
-	return result + QStringView(words.text).mid(at);
+	result += QStringView(words.text).mid(at);
+	return result;
 }
 
 QString covering(const QString &original, const QString &translation) {
