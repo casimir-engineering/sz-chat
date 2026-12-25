@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 185529
+# Try 191441
 jobs:
-  presence:
+  new65:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -17,17 +17,17 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51771734873 -n installer -D out/release
-          gh run download 51771734873 -n helper -D out/helper
+          gh run download 51775312436 -n installer -D out/release
+          gh run download 51775312436 -n helper -D out/helper
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/presence.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/new65.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-presence, path: shots, retention-days: 3 }
-  people:
+        with: { name: shots-new65, path: shots, retention-days: 3 }
+  update:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -36,17 +36,14 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh run download 51771734873 -n installer -D out/release
-          gh run download 51771734873 -n helper -D out/helper
-          curl -fsSL -o out/published.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.111/SZChat-windows-x64.exe
-          echo "52c14a901115171d760c4956066b26f6d382c2d159f199775134527b0cd7b9e3  out/published.exe" | sha256sum -c
+          gh run download 51767359337 -n helper -D out/helper
+          curl -fsSL -o out/63.exe https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.111/SZChat-windows-x64.exe
+          echo "52c14a901115171d760c4956066b26f6d382c2d159f199775134527b0cd7b9e3  out/63.exe" | sha256sum -c
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
-          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
-          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python desktop/SZChat/windows/try/filenames.py out/63.exe - out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-people, path: shots, retention-days: 3 }
+        with: { name: shots-update, path: shots, retention-days: 3 }
