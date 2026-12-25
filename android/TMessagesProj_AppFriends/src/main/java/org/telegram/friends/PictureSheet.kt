@@ -41,9 +41,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** The key that the Assistant has until the app closes. */
-internal val LocalAssistantKey = compositionLocalOf<() -> String> { { "" } }
-
 private class Maker(name: String, private val scope: CoroutineScope) {
     var words by mutableStateOf(name.takeCodePoints(80))
     var made by mutableStateOf<MadePicture?>(null)
@@ -168,14 +165,11 @@ private fun SheetRow(icon: Int, label: String, enabled: Boolean, act: () -> Unit
 @Composable
 private fun GenerateStep(maker: Maker, saving: Boolean, back: () -> Unit, notSaved: @Composable () -> Unit, use: (MadePicture) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
-    val assistant = LocalAssistantKey.current
-    val key = Translation.secret.ifEmpty { assistant() }
+    val key = Translation.secret
     var picking by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf(false) }
-    var keeping by remember { mutableStateOf(false) }
     var choice by remember { mutableIntStateOf(0) }
     val list = PictureModels.list
     val model = remember(list, choice) { PictureModels.chosen(context) }
@@ -242,16 +236,5 @@ private fun GenerateStep(maker: Maker, saving: Boolean, back: () -> Unit, notSav
         choice++
         picking = false
     }
-    if (asking) KeyDialog(keeping, { asking = false }) { next ->
-        keeping = true
-        scope.launch {
-            try {
-                Translation.keep(next)
-                asking = false
-                if (next.isNotEmpty()) maker.start(next, model)
-            } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { android.widget.Toast.makeText(context, "Couldn’t save the key. Try again.", android.widget.Toast.LENGTH_SHORT).show() }
-            finally { keeping = false }
-        }
-    }
+    if (asking) AskKey({ asking = false }) { maker.start(Translation.secret, model) }
 }

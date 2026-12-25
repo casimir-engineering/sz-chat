@@ -240,8 +240,9 @@ fn lacking(state: &State, arrived: &Arrived, held: &[(&Key, Option<szfriends_cor
 /// The person read it on this device, has its chat in front of them, or muted it.
 fn read_here(state: &State, arrived: &Arrived) -> bool {
     let conn = state.store.connection();
-    if arrived.conversation.starts_with(GROUP) {
-        return !state.store.group_post_waits(arrived.seq) || state.notify_focused(&arrived.conversation);
+    if let Some(gid) = arrived.conversation.strip_prefix(GROUP) {
+        let quiet = state.notify_focused(&arrived.conversation) || state.group_muted(gid);
+        return quiet || !state.store.group_post_waits(arrived.seq);
     }
     if let Some(settled) = crate::service::plugins::chats::is_settled(state, arrived.seq) {
         return settled;

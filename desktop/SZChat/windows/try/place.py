@@ -71,17 +71,26 @@ def step(what):
 print("installed", subprocess.run([str(old), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode, flush=True)
 start()
 time.sleep(10)
-bo = Peer(helper, work, "bo")
-bo.ask("set_name", name="Bo Lindgren")
-box = bo.sub("list")
-click("addFriends")
-click("friendsId")
-paste(bo.friends_id())
-keyboard.send_keys("{ENTER}")
 asking = lambda d: [r for r in d.get("rows", []) + d.get("requests", []) for a in r.get("actions", []) if a.get("action") == "accept_request"]
-chat = asking(bo.wait(box, asking, 120))[0]["conversation_id"]
-bo.ask("accept_request", conversation_id=chat)
-time.sleep(4)
+click("addFriends")
+
+
+def friend(name):
+    peer = Peer(helper, work, name.lower())
+    peer.ask("set_name", name=name + " Lindgren")
+    box = peer.sub("list")
+    click("friendsId")
+    keyboard.send_keys("^a")
+    paste(peer.friends_id())
+    keyboard.send_keys("{ENTER}")
+    place = asking(peer.wait(box, asking, 120))[0]["conversation_id"]
+    peer.ask("accept_request", conversation_id=place)
+    time.sleep(4)
+    return peer, place
+
+
+cy, _ = friend("Cy")
+bo, chat = friend("Bo")
 click("closeAdd")
 write = lambda text: bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text=text)
 write("Read before the update")
@@ -152,8 +161,9 @@ def _():
     click("newGroup")
     click("groupName")
     typed("Harbour")
-    click(text="Bo Lindgren", kind="ListItem")
-    keyboard.send_keys("{SPACE}")
+    for name in ("Bo Lindgren", "Cy Lindgren"):
+        click(text=name, kind="ListItem")
+        keyboard.send_keys("{SPACE}")
     click("newGroupPicture")
     time.sleep(1)
     icons = [w for w in parts(control_type="RadioButton") if "icon-" in w.element_info.automation_id]
@@ -220,4 +230,5 @@ def _():
 
 
 bo.stop()
+cy.stop()
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")

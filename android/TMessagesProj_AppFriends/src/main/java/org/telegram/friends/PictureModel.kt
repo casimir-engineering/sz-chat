@@ -139,7 +139,7 @@ internal suspend fun makePicture(key: String, model: String, words: String): Mad
         connection.outputStream.use { it.write(bytes) }
         when (connection.responseCode) {
             200 -> Unit
-            401 -> throw ModelFailure("OpenRouter doesn’t accept your key.", 401)
+            401 -> { Translation.answered(key, false); throw ModelFailure(KEY_REFUSED, 401) }
             402 -> throw ModelFailure("Your OpenRouter credit is used up.", 402)
             400, 403, 422 -> throw ModelFailure("This model refused. Change the description or choose another model.")
             404 -> throw ModelFailure("This model isn’t available now. Choose another one.")

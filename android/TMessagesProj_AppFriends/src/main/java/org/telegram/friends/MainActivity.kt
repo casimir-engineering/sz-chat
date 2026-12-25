@@ -196,12 +196,16 @@ private fun MessengerScreens() {
     val groupList = groups(ready, account)
     val folders = remember(account) { FolderStore(account) }
     val plugins = remember(account) { PluginStore() }
-    val assistant = remember(account) { AssistantSession(account) }
+    // While the library starts again there is no account for a moment. The Assistant's conversation goes on.
+    var assistantOwner by remember { mutableStateOf(account) }
+    if (account.isNotBlank() && account != assistantOwner) assistantOwner = account
+    val assistant = remember(assistantOwner) { AssistantSession(assistantOwner, context) }
     val channels = remember(account) { ChannelStore() }
     // Only there when the library can take feedback.
     val feedback = ready && list?.opt("feedback_revision") != null
     FollowFeedback(channels, feedback)
-    DisposableEffect(assistant) { onDispose { assistant.reset() } }
+    DisposableEffect(assistant) { onDispose { assistant.close() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { assistant.keep() }
     val supportsPlugins = ready && account.isNotBlank() && "chat.plugins" in FriendsHost.helperCapabilities()
     LaunchedEffect(plugins, supportsPlugins) {
         // The library counts every change to linked apps. Without a count, or after a failure, look at each new list.
@@ -451,7 +455,7 @@ private fun MessengerScreens() {
     val translating = androidx.compose.ui.platform.LocalContext.current.applicationContext
     LaunchedEffect(account) { Translation.open(translating, account) }
     CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
-        LocalAssistantKey provides { assistant.secret }, LocalCarriers provides carriers, LocalGroups provides groupList?.data,
+        LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         Box(Modifier.safeDrawingPadding().imePadding()) {
             // A folder and the archive are pages over Chats.
@@ -494,7 +498,7 @@ private fun MessengerScreens() {
                         }
                     }
                     is Page.Folders -> if (current.account == account) key(account) { ChatFolders(folders, directory, current.initial, home, back, plugins, shared = folderChanges != null, only = current.only) }
-                    is Page.Assistant -> key(account) {
+                    is Page.Assistant -> key(assistantOwner) {
                         AssistantChat(assistant, folders, library, remember(directory) { accessibleChats(directory) }, groupList != null, back) {
                             dismissInput()
                             navigate(it)

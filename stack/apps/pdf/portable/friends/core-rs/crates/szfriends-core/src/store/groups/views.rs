@@ -108,7 +108,23 @@ impl Store {
         Ok(data)
     }
 
-    fn group_slice(&self, gid: &str, limit: usize, offset: usize) -> Result<Value> {
+    /// Where a message stands in its group's order, before its `seq`.
+    pub fn group_message_position(&self, gid: &str, seq: i64) -> Result<f64> {
+        let sql = "SELECT coalesce(pos, 0) FROM group_history WHERE gid=?1 AND seq=?2";
+        Ok(self.conn.query_row(sql, params![gid, seq], |r| r.get(0)).optional()?.unwrap_or(0.0))
+    }
+
+    /// How many messages come before those older than this place, counted from the newest.
+    pub fn group_messages_since(&self, gid: &str, place: (f64, i64)) -> Result<usize> {
+        if !installed(&self.conn)? {
+            return Ok(0);
+        }
+        let sql = "SELECT count(*) FROM group_history WHERE gid=?1 AND body!='' AND (pos,seq)>=(?2,?3)";
+        let count: i64 = self.conn.query_row(sql, params![gid, place.0, place.1], |r| r.get(0))?;
+        Ok(count as usize)
+    }
+
+    pub fn group_slice(&self, gid: &str, limit: usize, offset: usize) -> Result<Value> {
         let c = &self.conn;
         if owner::managed(c, gid)? {
             let mut data = owner::view(c, gid, limit, offset)?;

@@ -169,13 +169,17 @@ impl State {
         Some(match subscription.view {
             ViewKind::Groups => {
                 let mut groups = self.store.groups_view().ok()?;
-                groups["groups"].as_array_mut()?.iter_mut().for_each(|group| builder.finish_group(group));
+                for group in groups["groups"].as_array_mut()? {
+                    self.describe_mute(group);
+                    builder.finish_group(group);
+                }
                 groups
             }
             ViewKind::GroupConversation => {
                 let gid = subscription.conversation_id.as_deref()?;
                 let mut group = self.store.group_window(gid, subscription.limit, subscription.highlight.as_deref())
                     .or_else(|_| self.store.group_view(gid, PAGE)).ok()?;
+                self.describe_mute(&mut group);
                 builder.finish_group(&mut group);
                 group
             },
@@ -252,7 +256,7 @@ impl State {
                 self.voice_shown(chat, &mut data);
             }
             if client.audience.has(super::translate::CAPABILITY) {
-                self.translate_shown(chat, &mut data);
+                self.translate_shown(chat, client.audience.has(super::translate::SECOND), &mut data);
             }
         }
         if self.devices.missing_seen.take() {

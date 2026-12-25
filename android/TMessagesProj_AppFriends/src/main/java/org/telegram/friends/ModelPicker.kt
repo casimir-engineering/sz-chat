@@ -30,8 +30,12 @@ import java.math.RoundingMode
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
-internal data class ModelOption(val id: String, val name: String, val maker: String, val price: String) {
-    val detail get() = listOf(maker, price).filter(String::isNotEmpty).joinToString(" · ")
+internal data class ModelOption(val id: String, val name: String, val maker: String, val price: String,
+                                /** When OpenRouter first had it, in seconds. */
+                                val released: Long = 0, /** How much it can take in, in tokens. */ val context: Int = 0) {
+    private val month get() = if (released <= 0) "" else
+        java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date(released * 1000))
+    val detail get() = listOf(maker, month, price).filter(String::isNotEmpty).joinToString(" · ")
 }
 
 /** Some of OpenRouter's public list of models. Kept until the app closes. */
@@ -78,8 +82,9 @@ internal abstract class ModelList {
             val id = row.string("id")
             val name = row.string("name").trim()
             ModelOption(id, name.substringAfter(": ").trim().ifEmpty { id },
-                maker(row).ifEmpty { makers[id.substringBefore('/')].orEmpty() }, price(row))
-        }.distinctBy { it.id }.sortedWith(compareBy({ plain(it.maker.ifEmpty { it.name }) }, { plain(it.name) }))
+                maker(row).ifEmpty { makers[id.substringBefore('/')].orEmpty() }, price(row),
+                row.optLong("created"), row.optInt("context_length"))
+        }.distinctBy { it.id }.sortedWith(compareByDescending<ModelOption> { it.released }.thenBy { plain(it.name) })
     }
 }
 

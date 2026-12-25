@@ -1,13 +1,14 @@
 //! A linked app's conversations and friend requests behind the ordinary calls and views (PROTOCOL.md § Linked chats
 //! are ordinary chats). Their IDs are `app:<app_id>:<thread_id>` and `request:<app_id>:<request_id>`.
 use super::media::Look;
+use super::shelf::{self, Shelf};
 use super::*;
 use crate::service::facts::{item_row_at, PAGE};
 use crate::service::views::{Subscription, ViewKind};
 use std::collections::HashSet;
 use std::path::Path;
 use szfriends_core::presentation::{
-    ItemKind, LinkedApp, LinkedChat, LinkedItem, LinkedRequest, OutboxState, SnapshotBuilder, NOTICE,
+    ItemFacts, ItemKind, LinkedApp, LinkedChat, LinkedItem, LinkedRequest, OutboxState, SnapshotBuilder, NOTICE,
 };
 use szfriends_core::intents::Intent;
 use szfriends_core::store::changes::What;
@@ -440,6 +441,50 @@ fn page(state: &State, app: &str, thread: &str, limit: usize, highlight: Option<
     rows.truncate(size);
     rows.reverse();
     Ok((rows, earlier, offset > 0))
+}
+
+/// What a linked chat holds of one kind (`shelf.rs`).
+pub(super) fn shelf(state: &State, builder: &SnapshotBuilder, id: &str, shelf: &mut Shelf) -> Result<Option<Vec<Value>>> {
+    let c = state.store.connection();
+    sync(c)?;
+    let Ok((app, thread)) = find(state, id) else { return Ok(None) };
+    let Some((chat, _)) = Reader::new(c)?.chat(state, &app, &thread)? else { return Ok(None) };
+    let mut q = c
+        .prepare(&format!(
+            "{ROW} WHERE i.app=?1 AND i.thread=?2 AND i.kind=i.outgoing AND (instr(i.body,'.')>0
+            OR instr(i.extra,'\"media\":{{')>0 OR instr(i.extra,'\"card\":{{')>0)
+            AND (?3 IS NULL OR (i.ts,i.seq)<(?3,?4)) ORDER BY i.ts DESC,i.seq DESC"
+        ))
+        .map_err(internal)?;
+    let (ts, seq) = shelf.before.map(|(ts, seq)| (ts as i64, seq)).unzip();
+    let mut items = vec![];
+    for row in q.query_map(params![app.facts.id, thread, ts, seq], row).map_err(internal)? {
+        let row = row.map_err(internal)?;
+        let media = &row.extra["media"];
+        if row.extra["recalled"] == true || row.extra["notice"] == true || media["sticker"] == true {
+            continue;
+        }
+        let mut kinds = match media["kind"].as_str() {
+            _ if !media.is_object() => 0,
+            Some("photo" | "video" | "gif") => shelf::MEDIA,
+            Some("voice") => shelf::VOICE,
+            _ => shelf::FILE,
+        };
+        if row.extra["card"]["url"].is_string() || media["caption"] != false && builder.has_web_link(&row.body) {
+            kinds |= shelf::LINK;
+        }
+        let place = (row.ts as f64, row.seq);
+        if kinds != 0 && shelf.takes(kinds, place) {
+            // As before the app was linked: a missing preview is asked for, never the file itself.
+            items.extend(item(state, builder, &app, &thread, &chat, row, Look::Old));
+        }
+        if shelf.is_full() {
+            break;
+        }
+    }
+    let facts: Vec<ItemFacts> = items.iter().map(|item| item.facts.clone()).collect();
+    let data = builder.linked_conversation(&chat, &items, false, false, None, 0, unix_now());
+    Ok(Some(super::shelf::timed(data, &facts)))
 }
 
 /// The open view of a linked chat or request; `None` once it is gone.
@@ -938,6 +983,10 @@ pub(in crate::service) fn intent(state: &mut State, client: u64, kind: &str, req
         "accept_offer" | "cancel_transfer" => req["transfer_id"].as_str(),
         _ => None,
     };
+    if kind == shelf::INTENT {
+        let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
+        return Some(if shown { shelf::answer(state, client, &id.to_owned(), req) } else { Err(IntentError::new("not_allowed")) });
+    }
     let new = ["conversation_members", "react", "recall_message", "edit_message", "delete_message_here", "set_muted", "mark_read", "resolve_card"];
     if kind == "person" && !is_linked(id) {
         let shown = state.clients.get(&client).is_some_and(|c| c.is_chat_app()) && !state.removed_computer();
@@ -974,6 +1023,9 @@ fn on_person(state: &mut State, kind: &str, id: &str, req: &Value) -> Answer {
         if exists(state.store.connection(), "SELECT 1 FROM group_threads WHERE gid=?1", [group]).unwrap_or(false) {
             return state.change_group(group, kind, req);
         }
+    }
+    if let Some(gid) = id.strip_prefix("group:").filter(|_| kind == "set_muted") {
+        return state.mute_group(gid, req);
     }
     let person = state.store.person_with_conversation(id).map_err(internal)?.ok_or_else(unknown)?;
     let c = state.store.connection();
@@ -1624,8 +1676,8 @@ pub(in crate::service) fn answer(state: &mut State, id: &str, text: &str) -> Ans
     Ok(json!({"message_id":message,"transfer_ids":[]}))
 }
 
-/// The muted chats: with friends (the conversation, nothing) and in linked apps (its sender's conversation, the app's
-/// and the chat's own name).
+/// The muted chats: with friends (the conversation, nothing), groups (whoever passes on their messages, the group) and in
+/// linked apps (its sender's conversation, the app's and the chat's own name).
 pub(in crate::service) fn muted_chats(state: &State) -> Vec<(String, String)> {
     let c = state.store.connection();
     let marks = szfriends_core::store::sync_log::states_with_prefix(c, linked::MUTE).unwrap_or_default();
@@ -1635,6 +1687,7 @@ pub(in crate::service) fn muted_chats(state: &State) -> Vec<(String, String)> {
     let people = state.store.people_by_latest_interaction().unwrap_or_default();
     let mut muted: Vec<_> =
         people.iter().filter(|p| person_muted(state, p)).map(|p| (p.conversation_id.clone(), String::new())).collect();
+    muted.extend(state.muted_groups());
     for app in linked_apps(state, None).unwrap_or_default() {
         let threads: Vec<String> = c
             .prepare("SELECT DISTINCT thread FROM szp_items WHERE app=?1")

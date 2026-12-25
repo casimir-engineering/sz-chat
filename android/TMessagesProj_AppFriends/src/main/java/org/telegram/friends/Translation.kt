@@ -27,9 +27,16 @@ internal val LocalTranslationSettings = staticCompositionLocalOf<() -> Unit> { {
 internal object Translation {
     var state by mutableStateOf<JSONObject?>(null)
         private set
-    /** The OpenRouter key, which leaves this phone only in requests to OpenRouter. */
+    /** The person's one OpenRouter key, for everything that uses OpenRouter. It leaves this phone only in requests to it. */
     var secret by mutableStateOf("")
         private set
+    /** Whether a key is saved is not known yet, or it couldn't be opened. No reason to ask for one again. */
+    var closed by mutableStateOf(true)
+        private set
+    /** OpenRouter doesn't accept [secret]. */
+    var refused by mutableStateOf(false)
+        private set
+    private var owner = ""
     private var file: SealedFile? = null
     private val opening = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -37,21 +44,49 @@ internal object Translation {
     val offered get() = "translate.v1" in FriendsHost.helperCapabilities()
 
     suspend fun open(context: Context, account: String) = opening.withLock {
-        state = null
-        secret = ""
-        file = null
+        // While the library starts again there is no account for a moment.
         if (account.isBlank()) return@withLock
-        val own = SealedFile(context, "szchat.translate.1", "TranslateKey", "szchat.translate.1/$account")
-        file = own
-        secret = withContext(Dispatchers.IO) { runCatching { own.read()?.let { String(it, Charsets.UTF_8) } }.getOrNull() }
-            .orEmpty().takeIf(::validSecret).orEmpty()
+        if (account != owner) {
+            state = null
+            secret = ""
+            closed = true
+            refused = false
+            owner = account
+            file = SealedFile(context, "szchat.translate.1", "TranslateKey", "szchat.translate.1/$account")
+        }
+        if (closed) read()
     }
 
+    /** Tries again to open the saved key. False: it is still closed. */
+    suspend fun reopen() = opening.withLock {
+        if (closed) read()
+        !closed
+    }
+
+    private suspend fun read() {
+        val own = file ?: return
+        for (pause in listOf(0L, 200, 1000)) {
+            delay(pause)
+            val found = withContext(Dispatchers.IO) { runCatching { own.read()?.let { String(it, Charsets.UTF_8) }.orEmpty() } }
+            if (found.isSuccess) {
+                secret = found.getOrThrow().takeIf(::validSecret).orEmpty()
+                closed = false
+                return
+            }
+        }
+    }
+
+    /** Saves the key for all that uses it. An empty one forgets it for all. */
     suspend fun keep(key: String) = opening.withLock {
         val own = checkNotNull(file)
         withContext(Dispatchers.IO) { if (key.isEmpty()) own.delete() else own.write(key.toByteArray()) }
         secret = key
+        closed = false
+        refused = false
     }
+
+    /** What OpenRouter said about [key]. */
+    fun answered(key: String, accepted: Boolean) { if (key == secret) refused = !accepted }
 
     suspend fun load() { state = FriendsHost.call("translate_state", JSONObject()) }
 
@@ -80,14 +115,15 @@ internal object Translation {
 
     private suspend fun work(job: JSONObject): JSONObject {
         val answer = JSONObject().put("job", job.getLong("job"))
-        val key = opening.withLock { secret }
+        val open = reopen()
+        val key = secret
         return try {
-            check(job.string("engine") == "openrouter")
+            check(job.string("engine") == "openrouter" && open)
             if (key.isEmpty()) answer.put("error", "key")
             else answer.put("content", openRouter(key, job.getJSONObject("body")))
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: ModelFailure) {
-            answer.put("error", when (failure.code) { 401, 403 -> "key"; 402 -> "credit"; 429 -> "busy"; else -> "failed" })
+            answer.put("error", when (failure.code) { 401 -> "key"; 402 -> "credit"; 429 -> "busy"; else -> "failed" })
                 .putOpt("retry_after", failure.wait)
         } catch (_: IOException) { answer.put("error", "offline") }
         catch (_: Exception) { answer.put("error", "failed") }

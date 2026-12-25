@@ -129,12 +129,14 @@ const CAPABILITIES: &[&str] = &[
     "nearby.network",
     "messages.status",
     "conversation.preview",
+    plugins::shelf::CAPABILITY,
     "calls.direct",
     "calls.group",
     "calls.group.media",
     "groups",
     "groups.owner",
     "groups.change",
+    "groups.mute",
     "groups.search",
     "mesh.relay",
     "chat.folders",
@@ -386,7 +388,8 @@ impl Presentation for Service {
         let strings = Strings::new(audience(client, &self.capabilities));
         if !mesh::chat_app(&client.app_id) {
             // Another app this phone's Friends serves never hears of these.
-            let own = ["feedback.v1", "chats.channels", "translate.v1", "voice.text.v1"];
+            let own =
+                [plugins::shelf::CAPABILITY, "feedback.v1", "chats.channels", "translate.v1", "translate.v2", "voice.text.v1"];
             let others: Vec<&String> = self.capabilities.iter().filter(|c| !own.contains(&c.as_str())).collect();
             return json!({"capabilities": others, "strings": strings.static_strings()});
         }

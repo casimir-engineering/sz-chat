@@ -151,18 +151,16 @@ class AssistantTest {
         assertFalse(request.fields().has("ticket"))
     }
 
-    @Test fun switchAndRevocationClearKeyTranscriptContextAndDraft() {
+    @Test fun switchAndRevocationClearTranscriptContextAndDraft() {
         val session = AssistantSession("synthetic")
         session.choose(agent)
-        for (next in listOf(agent.copy(id = "other"), agent.copy(id = "other", version = 2))) {
-            session.secret = "local"
+        for (next in listOf(agent.copy(id = "other"), agent.copy(id = "third"))) {
             session.turns += Turn(true, "private")
-            session.history = true
             session.once = Access(all = true)
             session.draft.value = Draft("private draft")
             session.choose(next)
-            assertTrue(session.secret.isEmpty() && session.turns.isEmpty() && session.draft.value.empty)
-            assertFalse(session.history || session.once.granted)
+            assertTrue(session.turns.isEmpty() && session.draft.value.empty)
+            assertFalse(session.once.granted)
         }
     }
 

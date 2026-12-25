@@ -311,6 +311,8 @@ void ChatWindow::State::refreshThread(bool jumping) {
 		QTimer::singleShot(48, this, [=, this] {
 			if (chatToken != active) return;
 			bar->setValue(begin ? begin->y() - st::row : bar->maximum());
+			// Before the messages had their height, this looked like the end.
+			if (begin) fresh.from = fresh.line;
 			showDown();
 		});
 	}
