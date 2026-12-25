@@ -24,7 +24,7 @@ def speak(asked):
         return use(("list_folders", {}))
     if done == 1:
         found = json.loads(results[-1])["folders"][0]
-        ref = found.get("folder") or found.get("id") or found.get("ref")
+        ref = next((v for k, v in found.items() if isinstance(v, str) and k != "name"), found["name"])
         return use(("folder_picture", {"folder": ref, "website": "wikipedia.org"} if "website" in question else {"folder": ref, "icon": "Camera", "color": "Orange"}))
     return {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "That is done."}}]}
 
@@ -174,6 +174,7 @@ def _():
     ask("Please give it an icon")
     say("icon:", [n for n in names() if "picture" in n.lower() or "Undo" in n], spoken[-1])
     shot("assistant-icon")
+    say("folders:", [r for q, d, r in spoken if d == 1][-1:])
     ask("Please take the logo of the website", 5)
     say("asks first:", [w.element_info.name for w in there("assistantQuestion")], [b.element_info.name for b in parts(control_type="Button") if (b.element_info.automation_id or "").split(".")[-1] in ("assistantNo", "assistantYes", "assistantAlways")])
     shot("assistant-website")
@@ -236,10 +237,11 @@ def _():
         [w for w in toast.descendants(control_type="Button") if w.element_info.name == "Send"][0].click_input()
         time.sleep(20 if ended else 4)
         try:
-            bo.next(time.monotonic() + 1)
+            bo.wait(view, lambda d: word + " please" in json.dumps(d), 12)
+            has = True
         except TimeoutError:
-            pass
-        say("ended hard:" if ended else "running:", "Bo has it:", word + " please" in json.dumps(bo.views.get(view, {})), "on the screen:", [n for n in names() if "reply" in n.lower() or "please" in n] if screen.windows() else "no window")
+            has = False
+        say("ended hard:" if ended else "running:", "Bo has it:", has, "on the screen:", [n for n in names() if "reply" in n.lower() or "please" in n] if screen.windows() else "no window")
         shot("reply-sent")
 
 
