@@ -218,7 +218,8 @@ struct AssistantChat: View {
 
     @ViewBuilder private func destination(_ action: AssistantInstruction) -> some View {
         switch action.control {
-        case .settings,.profile: Profile()
+        case .settings: Profile()
+        case .profile: OwnProfile()
         case .appearance: AppearancePane()
         case .updates: AppUpdateSettings()
         case .notifications: NotificationsSettings()

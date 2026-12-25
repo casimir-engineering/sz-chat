@@ -71,6 +71,7 @@ struct ConversationDetails: View {
                             Button { DirectCalls.shared.start(id) } label: {
                                 Label("Call", systemImage: "phone").shown()
                             }
+                            Button { DirectCalls.shared.startVideo(id) } label: { Label("Video", systemImage: "video").shown() }
                         }
                     }
                     .buttonStyle(.borderless)

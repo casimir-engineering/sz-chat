@@ -248,31 +248,3 @@ struct ChatMembersPage: View {
         .screen("Group info").navigationBarTitleDisplayMode(.inline)
     }
 }
-
-struct MuteChat: View {
-    let id: String
-    /// What the list says, until the chat itself is there.
-    var before = false
-    @EnvironmentObject private var core: Friends
-    @State private var wanted: Bool?
-    @State private var failed = false
-
-    var body: some View {
-        let muted = core.chat.isEmpty ? before : core.chat.flag("muted")
-        Section {
-            Toggle(words:"Mute notifications",isOn:Binding(get:{ wanted ?? muted },set:change)).disabled(wanted != nil)
-                .onChange(of:muted) { _,_ in wanted = nil }
-        } footer: {
-            if failed { Words("Couldn’t change this. Try again.").foregroundStyle(.red) }
-        }
-    }
-
-    private func change(_ value: Bool) {
-        wanted = value
-        failed = false
-        core.mute(id,value,showResultMessage:false,failure:{ _ in
-            wanted = nil
-            failed = true
-        }) { _ in if core.chat.flag("muted") == value { wanted = nil } }
-    }
-}

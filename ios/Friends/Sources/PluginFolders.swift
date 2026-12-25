@@ -252,7 +252,7 @@ struct UnreadBadge: View {
                 .font(.caption.bold().monospacedDigit()).fixedSize()
                 .foregroundStyle(.white).padding(.horizontal,6)
                 .frame(minWidth:21,minHeight:21)
-                .background(quiet ? AnyShapeStyle(Color.gray) : AnyShapeStyle(.tint),in:Capsule())
+                .background(quiet ? AnyShapeStyle(Color(uiColor:UIColor { UIColor(rgb:$0.userInterfaceStyle == .dark ? 0x666666 : 0xB6B6BB) })) : AnyShapeStyle(.tint),in:Capsule())
                 .accessibilityLabel("\(count) unread")
         }
     }

@@ -226,6 +226,8 @@ struct MessageBubble: View {
     var body: some View {
         if item.text("kind") == "day" {
             Text(item.text("label")).shown().font(.caption.bold()).padding(7).background(.regularMaterial, in: Capsule())
+        } else if item.text("event") == "call" && !item.object("call").isEmpty {
+            CallLine(item:item,chat:chat)
         } else if item.text("kind") == "event" {
             Text(verbatim:item.text("text").nonempty ?? item.text("label")).font(.caption).multilineTextAlignment(.center)
                 .padding(.horizontal,10).padding(.vertical,6).background(.regularMaterial, in: Capsule())

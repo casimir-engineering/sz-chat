@@ -90,7 +90,7 @@ object FriendsHost : SZFriends.Listener {
      */
     private fun capabilities(): List<String> {
         val guest = runCatching { SZFriends.role() == "guest" }.getOrDefault(false)
-        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1", "translate.v2", "needs_you", "link_state", "groups.files", "groups.members", "files.auto", "storage.chats", "calls.history", "voice.text.v1", "chats.channels")
+        if (FriendsHome.isolated(app)) return (CAPABILITIES - "files.share") + listOf("files.private", "calls.direct", "calls.group", "calls.group.media", "groups", "chats.linked", "push.wake.v1", "feedback.v1", "translate.v1", "translate.v2", "needs_you", "link_state", "chats.presence", "chats.seen", "groups.files", "groups.members", "files.auto", "storage.chats", "calls.history", "voice.text.v1", "chats.channels")
         val locate = runCatching { com.shenzhen.friends.FriendsPlugin.showsFiles(app) }.getOrDefault(false)
         return CAPABILITIES.filter { !(guest && it == "background.reachable") } +
             listOfNotNull("files.locate".takeIf { locate }, "friends.guest".takeIf { guest })
@@ -587,6 +587,9 @@ object FriendsHost : SZFriends.Listener {
         val a = welcome?.optJSONArray("capabilities") ?: return emptySet()
         (0 until a.length()).map { a.optString(it) }.toSet()
     }
+
+    /** Whether this app said it has the feature and the core here has it too: for what goes out by itself, without a switch being looked at. */
+    fun agreed(capability: String) = capability in helperCapabilities() && capability in capabilities()
 
     private fun announce() = deliverAll(JSONObject().put("kind", "status").put("status", status()))
 

@@ -39,6 +39,10 @@ struct ChatState: Codable, Equatable {
     var drafts: [String: Draft] = [:]
     var pinned: Set<String> = []
     var archived: Set<String> = []
+    /// The pins from top to bottom. Also some that are gone, so that they come back to their place.
+    var pinOrder: [String]?
+    /// Marked as unread by hand.
+    var unread: Set<String>?
     var assistantUndo: AssistantUndo?
 
     mutating func update(_ draft: Draft, in id: String) {
@@ -62,6 +66,8 @@ struct ChatState: Codable, Equatable {
         drafts.merge(fresh.drafts) { _, new in new }
         pinned = pinned.subtracting(fresh.archived).union(fresh.pinned)
         archived = archived.subtracting(fresh.pinned).union(fresh.archived)
+        if let first = fresh.pinOrder { pinOrder = first + (pinOrder ?? []).filter { !first.contains($0) } }
+        if let marked = fresh.unread { unread = (unread ?? []).union(marked) }
         assistantUndo = fresh.assistantUndo ?? assistantUndo
     }
 
@@ -79,14 +85,12 @@ struct ChatState: Codable, Equatable {
 
     mutating func forget(_ id: String) {
         drafts.removeValue(forKey: id)
-        pinned.remove(id)
+        pin(id,false)
         archived.remove(id)
+        markUnread(id,false)
     }
 
-    mutating func togglePin(_ id: String) {
-        archived.remove(id)
-        if !pinned.insert(id).inserted { pinned.remove(id) }
-    }
+    mutating func togglePin(_ id: String) { pin(id,!pinned.contains(id)) }
 
     mutating func toggleArchive(_ id: String) {
         pinned.remove(id)
@@ -95,7 +99,7 @@ struct ChatState: Codable, Equatable {
 
     func ordered(_ ids: [String], archive: Bool) -> [String] {
         let rows = ids.filter { archived.contains($0) == archive }
-        return rows.filter(pinned.contains) + rows.filter { !pinned.contains($0) }
+        return arranged(rows.filter(pinned.contains)) + rows.filter { !pinned.contains($0) }
     }
 
     static func canForward(_ row: [String: Any], from source: String) -> Bool {
@@ -176,8 +180,8 @@ struct ChatDestination: Hashable {
     /// One of the person's own folders instead of a chat.
     var folder: String? = nil
     var archive = false
-    /// The people to write to.
-    var contacts = false
+    /// The list of calls.
+    var calls = false
     /// The page about it instead of the chat or the folder itself.
     var info = false
 }

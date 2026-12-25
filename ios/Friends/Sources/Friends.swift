@@ -18,6 +18,8 @@ final class Friends: ObservableObject {
     @Published var supportsFolders = false
     /// A folder can be in another one.
     private(set) var nestsFolders = false
+    /// The person can choose the tab a folder is in.
+    private(set) var placesFolders = false
     @Published var folderBook: FolderBook?
     @Published var editingFolders = false
     @Published var foldersFailed = false
@@ -254,6 +256,7 @@ final class Friends: ObservableObject {
         try? FileManager.default.removeItem(at:SmallPicture.folder)
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.openVault() }
+        DispatchQueue.main.async { MuteTimes.shared.watch() }
         friends_start()
     }
 
@@ -278,6 +281,7 @@ final class Friends: ObservableObject {
     /// A push can start the app while the phone is locked, when neither the key nor the file is readable.
     /// Unlocking or returning to the app tries again.
     private func openVault() {
+        CallHistory.shared.open()
         let next = device
         guard vault == nil, !next.isEmpty, openingVault != next,
               UIApplication.shared.isProtectedDataAvailable else { return }
@@ -381,7 +385,7 @@ final class Friends: ObservableObject {
                                 "app_version": "0.5.0", "toolkit": "ios", "reveal_in": "Files",
                                 "pid": ProcessInfo.processInfo.processIdentifier, "url_scheme": "szmessenger"]
             write(["type": "hello", "id": "1", "protocol": ["major": 1, "minor": 0, "min_major": 1],
-                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
+                   "client": client, "embedded_helper": NSNull(), "capabilities": ["attach.items", "drop.files", "files.private", "needs_you", "link_state", "send.files", "groups", "groups.files", "groups.members", "groups.mention", "groups.search", "chat.folders", "chats.captions", "chats.presence", "chat.plugins", "chat.plugins2", "chats.linked", "chats.channels", "feedback.v1", "files.auto", "mesh.relay", "calls.direct", "calls.history", "calls.group", "calls.group.media", "notifications.focus", "notifications.ask", "szchat.notifications", "nearby.requests", "nearby.found", "push.wake.v1"] + (ReadTo.on ? ["chats.seen"] : []) + Translation.capabilities + VoiceText.capabilities,
                    "open_formats": PrivateMedia.formats, "locale": "en"])
         case "welcome":
             frameLimit = frame.object("limits")["max_frame_bytes"] as? Int ?? 8 * 1024 * 1024
@@ -389,6 +393,7 @@ final class Friends: ObservableObject {
             supportsLinkedChats = supportsPlugins && (frame["capabilities"] as? [String] ?? []).contains("chat.plugins2")
             supportsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders")
             nestsFolders = (frame["capabilities"] as? [String] ?? []).contains("chat.folders.nested")
+            placesFolders = nestsFolders && (frame["capabilities"] as? [String] ?? []).contains("chat.folders.tabs")
             supportsFeedback = (frame["capabilities"] as? [String] ?? []).contains("feedback.v1")
             deletesChats = (frame["capabilities"] as? [String] ?? []).contains("chats.delete")
             tellsSeen = ReadTo.on && (frame["capabilities"] as? [String] ?? []).contains("chats.seen")
@@ -488,6 +493,8 @@ final class Friends: ObservableObject {
                     pluginsRevision = revision
                     if connections.contains(where:\.pending) { refreshConnections() }
                     refreshApps()
+                    // A folder is in Chats while its app isn’t linked.
+                    if placesFolders { refreshFolders() }
                 }
                 let folders = data["folders_revision"] as? Int
                 if folders != foldersRevision {
@@ -495,10 +502,12 @@ final class Friends: ObservableObject {
                     if folders != nil { refreshFolders() }
                 }
                 warmRows(data.rows("rows"))
+                MuteTimes.shared.notice()
                 PrivateNotifications.shared.deliver()
                 PushWake.shared.sync()
             case "groups" where supportsGroups:
                 groupRows = data.rows("groups").compactMap(GroupChat.row)
+                MuteTimes.shared.notice()
                 PrivateNotifications.shared.deliver()
             case "group_conversation" where supportsGroups:
                 guard let data = GroupChat.snapshot(data), selected == data.text("conversation_id") else { return }
@@ -507,6 +516,7 @@ final class Friends: ObservableObject {
             case "conversation_preview":
                 let id = data.text("conversation_id")
                 if warm[id] != nil { previews[id] = data }
+                CallHistory.shared.learn(data)
                 if !reading && selected == id && GroupChat.rawID(id) == nil { chat = data }
             case "join": join = data
             case "settings":
@@ -517,6 +527,7 @@ final class Friends: ObservableObject {
             case "nearby" where nearbySession != nil: nearby = data
             case "conversation" where data.text("conversation_id") == selected:
                 chat = data
+                CallHistory.shared.learn(data)
                 conversation = frame.text("subscription")
             default: break
             }
@@ -609,7 +620,7 @@ final class Friends: ObservableObject {
             waiting = (screen, { [weak self] in self?.open(id, at: message, by: screen, since: path, reading: reading, open: onlyOpen) })
             return
         }
-        if reading { PrivateNotifications.shared.clear(id) }
+        if reading { PrivateNotifications.shared.clear(id); unmark(id) }
         if selected == id {
             // Keep the previous page on screen while the helper locates a hit.
             if ready, let conversation { forget(conversation) }

@@ -32,7 +32,7 @@ final class CallSystem: NSObject, CXProviderDelegate {
         config.maximumCallGroups = 1
         config.includesCallsInRecents = false
         config.supportedHandleTypes = [.generic]
-        config.supportsVideo = false
+        config.supportsVideo = true
         provider = CXProvider(configuration:config)
         super.init()
         provider.setDelegate(self,queue:.main)
@@ -41,7 +41,9 @@ final class CallSystem: NSObject, CXProviderDelegate {
     private func update(provisional: Bool = false) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type:.generic,value:"SZ Chat")
-        update.localizedCallerName = !provisional && phone?.current.conference == true ? "Group call" : "Voice call"
+        update.localizedCallerName = !provisional && phone?.current.conference == true ? "Group call"
+            : phone?.withCamera == true ? "Video call" : "Voice call"
+        update.hasVideo = !provisional && phone?.withCamera == true
         update.supportsDTMF = false
         update.supportsHolding = false
         update.supportsGrouping = false
@@ -133,6 +135,7 @@ final class CallSystem: NSObject, CXProviderDelegate {
             }
         } else {
             let action = CXStartCallAction(call:id,handle:CXHandle(type:.generic,value:"SZ Chat"))
+            action.isVideo = phone?.withCamera == true
             request(action) { [weak self] in self?.reset() }
         }
     }
@@ -178,7 +181,7 @@ final class CallSystem: NSObject, CXProviderDelegate {
         activated = false
     }
 
-    func finish(local: Bool, unanswered: Bool) {
+    func finish(local: Bool, reason: CXCallEndedReason) {
         guard let id = binding.uuid else { return }
         reset()
         if local {
@@ -190,7 +193,7 @@ final class CallSystem: NSObject, CXProviderDelegate {
                 }
             }
         } else {
-            provider.reportCall(with:id,endedAt:nil,reason:unanswered ? .unanswered : .remoteEnded)
+            provider.reportCall(with:id,endedAt:nil,reason:reason)
         }
     }
 
@@ -247,7 +250,7 @@ final class CallSystem: NSObject, CXProviderDelegate {
         }
         guard let phone, binding.matches(action.callUUID,phone.current) else { action.fail(); return }
         reset()
-        phone.end()
+        phone.hangUp()
         action.fulfill()
     }
 

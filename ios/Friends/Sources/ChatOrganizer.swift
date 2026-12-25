@@ -10,6 +10,8 @@ struct ChatFolder: Identifiable, Equatable {
     var parent: String?
     /// Its chats, and those of all folders in it.
     let all: Set<String>
+    /// Where the person put it: "chats" or the ID of a linked app. Nil: they never said, or it is in another folder.
+    var tab: String?
 
     static func title(_ input: String) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,8 +27,10 @@ struct FolderBook: Equatable {
     let canUndo: Bool
     /// A folder can be in another one.
     let nested: Bool
+    /// It can be put into the tab of an app.
+    let placed: Bool
 
-    init?(_ data: JSON, nested: Bool) {
+    init?(_ data: JSON, nested: Bool, placed: Bool = false) {
         guard let revision = data["revision"] as? Int, revision >= 0, let rows = data["folders"] as? [JSON],
               let undo = data["can_undo"] as? Bool else { return nil }
         var seen = Set<String>()
@@ -38,12 +42,14 @@ struct FolderBook: Equatable {
             list.append(ChatFolder(id: id, name: row.text("name"), ids: Set(chats),
                                    picture: row.object("avatar").text("kind") == "image" ? row.object("avatar").text("path") : "",
                                    parent: nested ? row.text("parent_id").nonempty : nil,
-                                   all: Set(nested ? row["all_chat_ids"] as? [String] ?? chats : chats)))
+                                   all: Set(nested ? row["all_chat_ids"] as? [String] ?? chats : chats),
+                                   tab: placed ? row.text("tab").nonempty : nil))
         }
         self.revision = revision
         folders = list
         canUndo = undo
         self.nested = nested
+        self.placed = placed
     }
 
     func folder(_ id: String?) -> ChatFolder? { folders.first { $0.id == id } }
@@ -53,11 +59,11 @@ struct FolderBook: Equatable {
         return folders.contains { $0.id != own && $0.name.lowercased() == cleaned.lowercased() }
     }
 
-    static func edits(_ original: ChatFolder?, name: String, ids: Set<String>, parent: String? = nil) -> [JSON] {
+    static func edits(_ original: ChatFolder?, name: String, ids: Set<String>, parent: String? = nil, tab: String? = nil) -> [JSON] {
         guard let title = ChatFolder.title(name) else { return [] }
         guard let original else {
             var action: JSON = ["op":"create", "name":title, "chat_ids":ids.sorted()]
-            if let parent { action["parent_id"] = parent }
+            if let parent { action["parent_id"] = parent } else if let tab { action["tab"] = tab }
             return [action]
         }
         var actions: [JSON] = []

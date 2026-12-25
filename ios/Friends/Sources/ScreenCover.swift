@@ -111,7 +111,7 @@ enum ScreenCover {
         "Add friends", "Add to folder", "Assistant settings", "Chat access", "Chat folders", "Choose picture", "Choose video…", "Clear chat", "Contacts", "Copy", "Copy link", "Copy text", "Copy translation", "Edit folder",
         "Files", "Forward", "Info", "Manage agents", "Mark as done", "Mark as open", "Mark as read", "Mute", "New group", "Photo", "Photo or video", "Pin video", "Pin video…",
         "React", "Remove from chats", "Rename group", "Remove from folder", "Reply", "Save to Photos", "Select", "Select chats", "Search folders", "Share",
-        "Translate", "Undo all assistant changes", "Unmute", "Use our server", "Translate all", "All messages", "From the next message on", "Use OpenRouter", "Use the app’s own picture"]
+        "Translate", "Undo all assistant changes", "Unmute", "Mark as unread", "Pin", "Unpin", "Archive", "Unarchive", "Rename", "Move to folder", "Discard draft", "Delete chat", "For 1 hour", "For 8 hours", "Always", "Use our server", "Translate all", "All messages", "From the next message on", "Use OpenRouter", "Use the app’s own picture"]
 
     static let fixed: Set<String> = [
         "Accept", "Accepted", "Cancel", "Cancelled", "Cancel request", "Decline", "Declined", "Delivered", "Download here",

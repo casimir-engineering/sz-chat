@@ -14,6 +14,14 @@ final class DirectCalls: ObservableObject {
     @Published private(set) var covered = true
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
+    @Published private(set) var outputs: [SoundOutput] = []
+    @Published private(set) var output: SoundOutput?
+    /// Placed as a video call. The camera starts once they have answered.
+    private(set) var withCamera = false
+    private var cameraDue = false
+    private var loudDue = false
+    /// How the call that is ending was settled on another of the person’s devices.
+    private var settled = ""
     private var callChanged = false
     @Published private(set) var busy = false {
         didSet { if busy != oldValue { core.reconcileRelay() } }
@@ -178,7 +186,7 @@ final class DirectCalls: ObservableObject {
             guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
             audioActivation(type == AVAudioSession.InterruptionType.ended.rawValue)
         case AVAudioSession.routeChangeNotification:
-            speaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+            soundChanged()
             guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let change = AVAudioSession.RouteChangeReason(rawValue:reason),
                   change == .oldDeviceUnavailable || change == .newDeviceAvailable else { return }
@@ -235,7 +243,12 @@ final class DirectCalls: ObservableObject {
             audioCheck = now + 2.5
             audioRetries = 0
             finishTask()
-            speaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+            soundChanged()
+            if loudDue {
+                loudDue = false
+                // In a video call the phone is held in front of the face.
+                if output?.kind == .phone, let loud = outputs.last { choose(loud) }
+            }
         } catch {
             stream.stop()
             audioRetries += 1
@@ -336,6 +349,13 @@ final class DirectCalls: ObservableObject {
             if self.current.state == .active && self.current.allowed && self.audio != nil && self.canShowVideo {
                 self.video.receive(result,callID:self.current.id,sending:self.current.canPublish,
                                    receiving:self.current.canReceive)
+                // Later than this it would come as a surprise. The button for it is there.
+                if self.cameraDue && Date().timeIntervalSince(self.since) > 10 { self.cameraDue = false }
+                if self.cameraDue && self.video.canShare && !self.video.asking {
+                    self.cameraDue = false
+                    self.video.startCamera()
+                }
+                if self.video.local != .off || self.video.remote != .off { CallHistory.shared.pictures(self.current.id) }
             } else if self.video.entireScreen {
                 self.video.broadcastFeedback(result,callID:self.current.id)
             }
@@ -359,12 +379,18 @@ final class DirectCalls: ObservableObject {
             let unreachable = current.connecting
             let outdated = current.state == .outgoing && reason == "needs_update"
             let name = current.name.nonempty ?? "This person"
+            if current.state == .incoming, ["answered_elsewhere","declined_elsewhere"].contains(reason) {
+                settled = reason
+                CallHistory.shared.elsewhere(current.id,taken:reason == "answered_elsewhere")
+            }
             if current.state != .idle || authorized != nil { clear() }
             if outdated { core.notice = "\(name) needs a newer version of SZ Chat to take this call." }
             else if unreachable { core.notice = "Couldn’t connect. Ask your friend to open SZ Chat, then try again." }
             return
         }
         if next.state == .incoming && system.wasDeclined(next.id) {
+            CallHistory.shared.began(next)
+            CallHistory.shared.declined(next.id)
             finishPushCall(next.id)
             release(next.id)
             clear()
@@ -403,8 +429,11 @@ final class DirectCalls: ObservableObject {
             clear()
             return
         }
-        if next.state == .active && current.state != .active { since = Date() }
+        let answered = next.state == .active && current.state != .active
+        if answered { since = Date() }
         if current != next { current = next }
+        if first { CallHistory.shared.began(next,video:withCamera) }
+        if answered { CallHistory.shared.answered(next) }
         if first {
             updateReachability()
             if next.state == .incoming { beginRingingTask() }
@@ -431,16 +460,22 @@ final class DirectCalls: ObservableObject {
         if !next.reconnecting { audio?.receive(frames) }
     }
 
-    func start(_ conversation: String) {
-        guard current.state == .idle,
+    func start(_ conversation: String, video: Bool = false) {
+        guard enabled, !busy, current.state == .idle,
               core.list.rows("rows").contains(where: { $0.text("conversation_id") == conversation && ChatState.canForward($0, from:"") })
         else { return }
+        withCamera = video
+        cameraDue = video
+        loudDue = video
         permission { [weak self] in self?.send("call_start", ["conversation_id":conversation]) }
     }
 
     func startGroup(_ id: String) {
         guard current.state == .idle, core.supportsGroupCalls, GroupChat.canHost(core.chat,id:id),
               let group = GroupChat.rawID(id) else { return }
+        withCamera = false
+        cameraDue = false
+        loudDue = false
         permission { [weak self] in
             guard let self else { return }
             guard self.core.supportsGroupCalls && GroupChat.canHost(self.core.chat,id:id) else { self.end(); return }
@@ -532,20 +567,44 @@ final class DirectCalls: ObservableObject {
         } catch { problem = "The selected audio output is unavailable." }
     }
 
-    private func release(_ id: String) {
-        if core.ready && !id.isEmpty { core.call("call_end", ["call_id":id], failure:{ _ in }, done:nil) }
+    func choose(_ next: SoundOutput) {
+        do { try next.use() } catch { problem = "The selected audio output is unavailable." }
+        soundChanged()
     }
 
-    func end() {
+    private func soundChanged() {
+        outputs = SoundOutput.all()
+        output = SoundOutput.current()
+        speaker = output?.kind == .speaker
+    }
+
+    /// - Parameter unanswered: it rang, and ends here without the person having done anything. An older library calls that declined.
+    private func release(_ id: String, unanswered: Bool = false) {
+        guard core.ready && !id.isEmpty else { return }
+        core.call("call_end", unanswered ? ["call_id":id,"unanswered":true] : ["call_id":id], failure:{ _ in }, done:nil)
+    }
+
+    /// The person ends or declines it.
+    func hangUp() {
+        if current.state == .incoming { CallHistory.shared.declined(current.id) }
+        end(byPerson:true)
+    }
+
+    func end(byPerson: Bool = false) {
         invalidate()
         let id = current.id
+        // Whoever tapped Answer has seen the call.
+        let unanswered = !byPerson && current.state == .incoming && !busy && authorized?.id != id
         clear(local:true)
-        release(id)
+        release(id,unanswered:unanswered)
         schedule(0.8)
     }
 
     private func clear(local: Bool = false) {
-        system.finish(local:local,unanswered:current.state == .incoming)
+        system.finish(local:local,reason:settled == "answered_elsewhere" ? .answeredElsewhere : settled == "declined_elsewhere" ? .declinedElsewhere
+                      : current.state == .incoming ? .unanswered : .remoteEnded)
+        settled = ""
+        if current.state != .idle { CallHistory.shared.ended(current,since:since,answering:busy || authorized?.id == current.id) }
         finishTask()
         video.clear()
         stopAudio()
@@ -563,6 +622,11 @@ final class DirectCalls: ObservableObject {
         updateReachability()
         muted = false
         speaker = false
+        outputs = []
+        output = nil
+        withCamera = false
+        cameraDue = false
+        loudDue = false
         busy = false
         problem = nil
     }
@@ -661,7 +725,7 @@ private struct CallPanel: View {
                             : " mixes voices. Only the host can share video."))
                             .font(.footnote).fixedSize(horizontal:false,vertical:true)
                     }
-                } else if !stage { Label("Voice call", systemImage:"lock.fill").shown().font(.subheadline) }
+                } else if !stage { Label(phone.withCamera ? "Video call" : "Voice call", systemImage:"lock.fill").shown().font(.subheadline) }
                 if !stage && !call.transport.isEmpty {
                     Text(call.transport + " · Opus" + (call.bitrate > 0 ? " · \(call.bitrate / 1000) kbps" : "")).shown()
                         .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
@@ -674,12 +738,11 @@ private struct CallPanel: View {
                         control(phone.muted ? "Unmute" : "Mute", symbol:phone.muted ? "mic.slash.fill" : "mic.fill",
                                 color:phone.muted ? .blue : .white.opacity(0.2), action:phone.mute)
                     }
-                    control(call.state == .incoming ? "Decline" : call.conference && (call.conferenceMedia || !call.host) ? "Leave" : "End", symbol:"phone.down.fill", color:.red, action:phone.end)
+                    control(call.state == .incoming ? "Decline" : call.conference && (call.conferenceMedia || !call.host) ? "Leave" : "End", symbol:"phone.down.fill", color:.red, action:phone.hangUp)
                     if call.state == .incoming {
                         control("Answer", symbol:"phone.fill", color:.green, action:phone.accept).disabled(phone.busy)
                     } else if call.state == .active {
-                        control("Speaker", symbol:phone.speaker ? "speaker.wave.3.fill" : "speaker.fill",
-                                color:phone.speaker ? .blue : .white.opacity(0.2), action:phone.toggleSpeaker)
+                        SoundButton(phone:phone)
                     }
                 }
                 .padding(.bottom,stage ? 4 : 26)

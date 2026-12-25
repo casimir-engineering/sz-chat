@@ -142,9 +142,8 @@ struct Chat: View {
         .scanButton()
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if features.contact && core.supportsCalls &&
-                    core.list.rows("rows").contains(where: { $0.text("conversation_id") == id && ChatState.canForward($0, from:"") }) {
-                    Button { DirectCalls.shared.start(id) } label: { Label("Voice call", systemImage:"phone").shown() }
+                if features.contact && core.callable(id) {
+                    Menu { CallChoices(id:id) } label: { Label("Call", systemImage:"phone").shown() }
                 }
                 if group != nil {
                     if core.supportsGroupCalls && GroupChat.canHost(core.chat,id:id) {

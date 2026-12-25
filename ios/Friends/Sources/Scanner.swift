@@ -4,11 +4,13 @@ import SwiftUI
 import VisionKit
 
 extension View {
-    func scanButton() -> some View {
+    func scanButton(_ here: Bool = true) -> some View {
         toolbar {
-            ToolbarItem(placement:.topBarTrailing) {
-                Button { Friends.shared.scanning = true } label: {
-                    Label("Scan QR code",systemImage:"qrcode.viewfinder").shown()
+            if here {
+                ToolbarItem(placement:.topBarTrailing) {
+                    Button { Friends.shared.scanning = true } label: {
+                        Label("Scan QR code",systemImage:"qrcode.viewfinder").shown()
+                    }
                 }
             }
         }

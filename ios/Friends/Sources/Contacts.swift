@@ -74,8 +74,9 @@ struct ContactLetter: Identifiable, Equatable {
         for app in apps {
             var found = [String:ContactPerson](), read = 0
             while true {
-                guard let page = await call("plugin_threads",["app_id":app,"offset":read]) else { failed.insert(app); break }
+                let answer = await call("plugin_threads",["app_id":app,"offset":read])
                 guard !Task.isCancelled else { return }
+                guard let page = answer else { failed.insert(app); break }
                 let rows = page.rows("threads")
                 read += rows.count
                 for row in rows where !row.flag("group") && !row.text("ref").isEmpty {
@@ -92,16 +93,29 @@ struct ContactLetter: Identifiable, Equatable {
         }
     }
 
+    /// For another profile.
+    func clear() {
+        people = [:]
+        failed = []
+        pictures = [:]
+        asked = []
+    }
+
     /// Only for somebody on screen whose chat isn’t in the list.
     func picture(_ id: String) async {
         guard asked.insert(id).inserted else { return }
-        if let facts = await call("person",["conversation_id":id]) {
+        let account = Friends.shared.folderAccount
+        let answer = await call("person",["conversation_id":id])
+        guard account == Friends.shared.folderAccount else { return }
+        if let facts = answer {
             if !facts.object("avatar").isEmpty { pictures[id] = facts.object("avatar") }
         } else { asked.remove(id) }
     }
 }
 
 struct Contacts: View {
+    /// The page stays while another main page is on screen. It asks for nothing then.
+    var shown = true
     let go: (ChatDestination) -> Void
     @EnvironmentObject private var core: Friends
     @StateObject private var book = ContactBook()
@@ -130,7 +144,7 @@ struct Contacts: View {
         }.buttonStyle(.plain).listRowInsets(EdgeInsets(top:6,leading:16,bottom:6,trailing:16)).listRowSeparator(.hidden)
     }
 
-    private struct Wanted: Equatable { let apps: [String]; let revision: Int?; let ready: Bool }
+    private struct Wanted: Equatable { let apps: [String]; let revision: Int?; let ready: Bool; let shown: Bool; let account: String }
 
     private var rows: [String:JSON] {
         Dictionary(core.list.rows("rows").map { ($0.text("conversation_id"),$0) }) { a,_ in a }
@@ -152,14 +166,14 @@ struct Contacts: View {
         .screen("Contacts").navigationBarTitleDisplayMode(.inline)
         .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:Text(ScreenCover.own("Search contacts")))
         .coveredSheet(isPresented:$creating) { NewGroup { go(ChatDestination(conversation:$0)) } }
-        .task(id:Wanted(apps:apps.map(\.id),revision:core.list["plugins_revision"] as? Int,ready:core.ready)) {
-            guard core.ready else { return }
+        .task(id:Wanted(apps:apps.map(\.id),revision:core.list["plugins_revision"] as? Int,ready:core.ready,shown:shown,account:core.folderAccount)) {
+            guard core.ready, shown else { return }
             repeat {
                 await book.load(apps.map(\.id))
                 do { try await Task.sleep(for:.seconds(2)) } catch { return }
             } while !book.failed.isDisjoint(with:apps.map(\.id))
         }
-        .onChange(of:core.folderAccount) { _,_ in query = ""; app = nil }
+        .onChange(of:core.folderAccount) { _,_ in query = ""; app = nil; book.clear() }
     }
 
     private func tabs(_ apps: [LinkedApp], _ friends: Int) -> some View {

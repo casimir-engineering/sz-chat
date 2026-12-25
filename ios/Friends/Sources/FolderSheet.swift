@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// What was just done with folders, with the way back.
+/// What was just done with folders or chats, with the way back.
 struct FolderChange: Equatable {
     let id = UUID()
     let words: String
     /// Undoes it. A folder made by it goes by its name, as its number comes from the library.
-    let back: [JSON]
+    var back: [JSON] = []
     var made: String?
+    /// Undoes what this device keeps itself, instead of folders.
+    var local: ((inout ChatState) -> Void)?
     static func == (a: FolderChange, b: FolderChange) -> Bool { a.id == b.id }
 
     static func words(_ added: [String], _ removed: [String]) -> String {
@@ -25,6 +27,8 @@ struct FolderSheet: View {
     let chats: Set<String>
     /// The chat’s name, or how many.
     let title: String
+    /// Where a new folder goes.
+    var tab: String?
     let done: (FolderChange?) -> Void
     /// Opens the page for a new folder with these chats.
     let create: () -> Void
@@ -52,7 +56,7 @@ struct FolderSheet: View {
             back.append(["op":tick ? "remove" : "add","folder_id":folder.id,"chat_ids":ids])
             if tick { added.append(folder.name) } else { removed.append(folder.name) }
         }
-        if let new { actions.append(["op":"create","name":new,"chat_ids":chats.sorted()]); added.append(new) }
+        if let new { actions += FolderBook.edits(nil,name:new,ids:chats,tab:tab); added.append(new) }
         guard !actions.isEmpty else { done(nil); after(); return }
         problem = nil
         core.updateFolders(book,actions:actions) { error in
@@ -110,16 +114,29 @@ struct FolderSheet: View {
     }
 }
 
+/// Said by whichever list is on screen.
+final class ListNotes: ObservableObject {
+    static let shared = ListNotes()
+    @Published var change: FolderChange? {
+        didSet {
+            guard let change, change != oldValue else { return }
+            UIAccessibility.post(notification:.announcement,argument:change.words)
+            DispatchQueue.main.asyncAfter(deadline:.now() + 5) { [weak self] in if self?.change == change { self?.change = nil } }
+        }
+    }
+}
+
 /// For five seconds at the bottom of the list.
 struct FolderNote: ViewModifier {
-    @Binding var change: FolderChange?
+    @ObservedObject private var notes = ListNotes.shared
     @EnvironmentObject private var core: Friends
 
     private func undo(_ change: FolderChange) {
-        self.change = nil
+        notes.change = nil
+        if let local = change.local { core.edit(local); return }
         guard let book = core.folderBook else { return }
         let made = change.made.flatMap { name in book.folders.first { $0.name == name } }
-        let known = change.back.filter { book.folder($0.text("folder_id")) != nil }.map { action in
+        let known = change.back.filter { $0.text("op") == "restore" || book.folder($0.text("folder_id")) != nil }.map { action in
             // The folder it was in can be gone since.
             guard action["parent_id"] != nil, book.folder(action.text("parent_id")) == nil else { return action }
             return FolderBook.place(action.text("folder_id"),nil)
@@ -131,7 +148,7 @@ struct FolderNote: ViewModifier {
 
     func body(content: Content) -> some View {
         content.overlay(alignment:.bottom) {
-            if let change {
+            if let change = notes.change {
                 HStack {
                     Text(verbatim:change.words).lineLimit(2)
                     Spacer()
@@ -141,12 +158,7 @@ struct FolderNote: ViewModifier {
                 .background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).shadow(color:.black.opacity(0.15),radius:6,y:2)
                 .padding(.leading,16).padding(.trailing,72).padding(.bottom,16)
                 .transition(.move(edge:.bottom).combined(with:.opacity))
-                .task(id:change.id) {
-                    UIAccessibility.post(notification:.announcement,argument:change.words)
-                    guard (try? await Task.sleep(for:.seconds(5))) != nil else { return }
-                    self.change = nil
-                }
             }
-        }.animation(.snappy(duration:0.25),value:change)
+        }.animation(.snappy(duration:0.25),value:notes.change)
     }
 }

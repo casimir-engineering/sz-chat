@@ -197,7 +197,7 @@ struct ScreenBar: View {
             Button { phone.mute() } label: {
                 Image(systemName:phone.muted ? "mic.slash.fill" : "mic.fill").shown().frame(width:36,height:40)
             }.accessibilityLabel(phone.muted ? "Unmute" : "Mute")
-            Button { phone.end() } label: {
+            Button { phone.hangUp() } label: {
                 Image(systemName:"phone.down.fill").shown().frame(width:36,height:40)
             }.accessibilityLabel(phone.current.conference ? "Leave call" : "End call")
         }
