@@ -15,6 +15,17 @@ def field():
     return value("composer")
 
 
+def go(name):
+    """The tab of that name, at the top."""
+    top = screen.window().element_info.rectangle.top
+    found = [w for w in parts() if (w.element_info.name or "").split(",")[0].startswith(name) and w.is_visible()
+             and w.element_info.rectangle.width() < 260 and w.element_info.rectangle.top - top < 260
+             and w.element_info.control_type in ("Button", "TabItem", "RadioButton", "CheckBox")]
+    say("tab", name, [(w.element_info.control_type, w.element_info.name) for w in found][:3])
+    found[0].click_input()
+    time.sleep(1)
+
+
 def fresh(text, left, right):
     """The text in the field, with what lies between two places chosen."""
     click("composer")
@@ -86,8 +97,7 @@ def _():
     time.sleep(3)
     for turn in range(3):
         if turn:
-            click(text="Example Chat", kind="Button")
-            time.sleep(1)
+            go("Example Chat")
         screen.chat("Weekend")
         time.sleep(1)
         paste(f"Plain **here** {turn}")
@@ -96,8 +106,7 @@ def _():
             shot("linked")
         say(turn, "linked:", repr(field()))
         keyboard.send_keys("^a{DEL}")
-        [b for b in parts(control_type="Button") if b.is_visible() and (b.element_info.name or "").split(",")[0] == "Chats"][0].click_input()
-        time.sleep(1)
+        go("Chats")
         screen.chat("Bo Lindgren")
         time.sleep(1)
         say(turn, "back:", repr(field()), "still open:", bool(screen.windows()))
