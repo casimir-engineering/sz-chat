@@ -33,17 +33,10 @@ def _():
     keyboard.send_keys("{ENTER}")
     time.sleep(3)
     shot("own")
-    row = box.top
     from pywinauto import mouse
-    for y in range(box.bottom - 10, box.top, -18):
-        for x in range(box.left + 12, box.right - 6, 40):
-            mouse.click("left", (x, y))
-            time.sleep(0.25)
-            if any("a boat in the harbour" in n for n in names()):
-                break
-        else:
-            continue
-        break
+    box = [w for w in parts() if (w.element_info.name or "").startswith("Dinner") and w.is_visible() and w.element_info.rectangle.left > screen.window().element_info.rectangle.left + 330][-1].element_info.rectangle
+    say("the message now:", str(box))
+    mouse.click("left", (box.left + 105, box.bottom - 10))  # on the first covered words, in the second line
     time.sleep(0.6)
     shot("clicked")
     open_words("after the click:")
