@@ -24,6 +24,9 @@ failed = []
 
 
 def step(name):
+    if sys.argv[3:] == ["compare"]:
+        from toast import probe
+        probe("before " + name)
     def run(check):
         try:
             print(name + ":", check(), flush=True)
@@ -325,33 +328,26 @@ def _():
 
 
 def compared():
-    """The same field in SZ Chat's and in another program's notification, right here; and without SZ Chat once one fails."""
-    from toast import answer, another, press
-    for turn in range(1, 5):
-        if screen.windows():
-            screen.window().close()
-        time.sleep(9 if turn == 1 else 2)
-        bo.ask("send_message", conversation_id=chat, client_token=token(), text=f"Tea or coffee {turn}?")
-        toast, own = answer("ours", f"Tea or coffee {turn}?", f"Tea{turn}")
-        press(toast, "Send" if own else "Move this notification")
-        time.sleep(3)
-        another()
-        toast, other = answer("another", "Milk or sugar?", "Milk")
-        press(toast, "Send" if other else "Move this notification")
-        time.sleep(3)
-        print(f"RESULT {turn}: ours took it at click {own or 'none'}; another program's took it at click {other or 'none'}", flush=True)
-        if not own or not other:
-            break
-    else:
-        return
-    subprocess.run([app, "--quit"], timeout=20)
+    """SZ Chat's own notification, and another program's: with SZ Chat, without it, and with Windows' part started anew."""
+    from _ctypes import COMError
+    from toast import answer, press, probe
+    fine = probe("SZ Chat runs, at the end")
+    screen.window().close()
     time.sleep(3)
-    for _ in range(2):
-        another()
-        toast, other = answer("another", "Milk or sugar?", "Milk")
-        press(toast, "Send" if other else "Move this notification")
-        time.sleep(3)
-        print(f"RESULT SZ Chat has quit: another program's took it at click {other or 'none'}", flush=True)
+    bo.ask("send_message", conversation_id=chat, client_token=token(), text="Tea or coffee?")
+    try:
+        toast, own = answer("ours", "Tea or coffee?", "Tea")
+        press(toast, "Send" if own else "Move this notification")
+        print("RESULT ours took it:", bool(own), flush=True)
+    except COMError:
+        print("RESULT ours took it: False", flush=True)
+    time.sleep(3)
+    subprocess.run([app, "--quit"], timeout=20)
+    time.sleep(4)
+    if not probe("SZ Chat has quit") or not fine:
+        subprocess.run(["taskkill", "/F", "/IM", "ShellExperienceHost.exe"], capture_output=True)
+        time.sleep(5)
+        probe("Windows' notifications started anew")
 
 
 if sys.argv[3:] == ["compare"]:

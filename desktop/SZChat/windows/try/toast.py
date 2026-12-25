@@ -69,6 +69,30 @@ def press(toast, name):
     next(b for b in toast.descendants(control_type="Button") if (b.element_info.name or "").startswith(name)).click_input()
 
 
+def probe(when):
+    """Whether another program's notification takes what is typed."""
+    from _ctypes import COMError
+    took = 0
+    try:
+        another()
+        toast = screen.toast("Milk or sugar?")
+        field = toast.descendants(control_type="Edit")[0]
+        for attempt in (1, 2):
+            field.click_input()
+            time.sleep(1)
+            screen.typed("Milk")
+            time.sleep(0.6)
+            if "Milk" in (field.get_value() or ""):
+                took = attempt
+                break
+        press(toast, "Send" if took else "Move this notification")
+        time.sleep(2)
+        print(f"RESULT {when}: another program's notification took it: {bool(took)}", flush=True)
+    except (COMError, TimeoutError, StopIteration, IndexError) as error:
+        print(f"RESULT {when}: another program's notification: {type(error).__name__}", flush=True)
+    return bool(took)
+
+
 def main():
     new, helper, work = (pathlib.Path(a).resolve() for a in sys.argv[1:4])
     print("installed", subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode, flush=True)
@@ -118,4 +142,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    probe(sys.argv[2]) if sys.argv[1] == "probe" else main()

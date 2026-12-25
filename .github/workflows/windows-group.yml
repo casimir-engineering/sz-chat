@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: { machine: [1, 2, 3, 4, 5, 6] }
+      matrix: { machine: [1, 2, 3, 4, 5, 6, 7, 8] }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
@@ -42,9 +42,13 @@ jobs:
           $env:PYTHONIOENCODING = 'utf-8'
           Invoke-WebRequest https://github.com/casimir-engineering/sz-chat/releases/download/v0.5.0-preview.29/SZChat-windows-x64.exe -OutFile out/published.exe
           if ((Get-FileHash out/published.exe).Hash -ne 'a6bfa419494a568d0803ccdb5493e10a5da9f84a84414be5f0441a8398850354') { Write-Error 'Not the published 46' }
+          python desktop/SZChat/windows/try/toast.py probe 'SZ Chat not installed yet'
           python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python desktop/SZChat/windows/try/toast.py probe 'after the update'
           python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python desktop/SZChat/windows/try/toast.py probe 'after the first start'
           python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python desktop/SZChat/windows/try/toast.py probe 'after the chats'
           python desktop/SZChat/windows/try/more.py out/helper/szchat-helper.exe out/people compare
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
