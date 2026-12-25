@@ -26,8 +26,12 @@ struct AssistantChat: View {
     @State private var groupChat: String?
     @FocusState private var focused: Bool
 
-    init(session: AssistantSession, selected: Set<String> = []) {
+    /// Opened to write something at once.
+    private let writing: Bool
+
+    init(session: AssistantSession, selected: Set<String> = [], writing: Bool = false) {
         self.session = session
+        self.writing = writing
         _context = State(initialValue:AssistantContext(selected:selected))
     }
 
@@ -114,7 +118,10 @@ struct AssistantChat: View {
                     if kept { session.resetPlan() } else { session.problem = "Couldn’t save the key. Try again." }
                 }.disabled(!Translation.valid(nextKey.trimmingCharacters(in:.whitespacesAndNewlines)))
             } message: { Text("The assistant, translations and pictures you generate use its credit.") }
-            .onAppear { if session.key.isEmpty { router.readKey() } }
+            .onAppear {
+                if session.key.isEmpty { router.readKey() }
+                if writing && !session.key.isEmpty { focused = true }
+            }
             .onChange(of:"\(session.active?.id ?? "") \(core.vault == nil)",initial:true) { _,_ in session.restore(core:core) }
             .onChange(of:core.folderAccount) { _,_ in dismiss() }
     }

@@ -171,12 +171,27 @@ final class Translation: ObservableObject {
     // MARK: Words
 
     /// The translation of a message, without the quote above it.
-    static func words(_ item: JSON) -> String? {
+    static func words(_ item: JSON) -> String? { parts(item)?.words.nonempty }
+
+    /// The translation of the quote that came with a message.
+    static func quote(_ item: JSON) -> String? { parts(item)?.quote.nonempty }
+
+    private static func parts(_ item: JSON) -> (quote: String, words: String)? {
         let ready = item.object("translation")
         guard ready.text("state") == "ready" else { return nil }
         let text = ready.text("text")
-        return (Draft.parse(text).body.nonempty ?? text).nonempty
+        guard !Draft.parse(item.text("text")).quote.isEmpty else { return ("",text) }
+        // Whoever translates may lose the space after the sign, and the quote can get longer.
+        let lines = text.components(separatedBy:"\n")
+        let quoted = lines.prefix { $0.hasPrefix(">") || $0.hasPrefix("＞") }
+        let words = lines.dropFirst(quoted.count).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !quoted.isEmpty, !words.isEmpty else { return ("",text) }
+        return (quoted.map { $0.dropFirst().trimmingCharacters(in:.whitespaces) }.joined(separator:"\n"),words)
     }
+
+    /// Another number when a message starts to say that its translation takes long, which makes it higher.
+    @Published private(set) var slow = 0
+    func isSlow() { slow += 1 }
 
     /// Long messages are translated only when the person asks.
     static func onRequest(_ item: JSON) -> Bool {
@@ -186,7 +201,7 @@ final class Translation: ObservableObject {
 
     /// Whether there is something in a message that the menu can offer to translate.
     static func can(_ item: JSON) -> Bool {
-        guard !item.text("item_id").isEmpty, !["ready","waiting"].contains(item.object("translation").text("state")) else { return false }
+        guard !item.text("item_id").isEmpty, ComingPicture.kind(item) == nil || !MessageContent(item).body.isEmpty, !["ready","waiting"].contains(item.object("translation").text("state")) else { return false }
         let words: String
         switch item.text("kind") {
         case "message": words = item.object("card").isEmpty && item.object("sticker").isEmpty ? item.text("text") : ""
@@ -311,18 +326,22 @@ struct TranslationLine: View {
     enum Tap { case switched, retry, settings, download(String) }
     let translation: JSON
     let original: Bool
+    /// Only what went wrong or takes long.
+    let quiet: Bool
     let tap: (Tap) -> Void
     @ObservedObject private var own = Translation.shared
 
-    init(translation: JSON, original: Bool, tap: @escaping (Tap) -> Void) {
+    init(translation: JSON, original: Bool, quiet: Bool = false, tap: @escaping (Tap) -> Void) {
         self.translation = translation
         self.original = original
+        self.quiet = quiet
         self.tap = tap
     }
 
     private var line: (text: String, action: String, tap: Tap?)? {
         let language = Translation.spoken(translation.text("from"))
         switch translation.text("state") {
+        case "ready" where quiet: return nil
         case "ready":
             let from = "Translated automatically from \(language)"
             if translation.flag("uncertain") { return (from,"",nil) }

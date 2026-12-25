@@ -2,14 +2,18 @@ import Photos
 import SwiftUI
 
 /// What one can do with a message. Every conversation has the same menu, without what it can’t do.
-struct MessageMenu: View {
+struct MessageMenu {
     let item: JSON
     let features: ChatFeatures
     let canWrite: Bool
     let translating: Bool
+    /// The quote in it is shown in the reader's language.
+    let quoteTranslated: Bool
+    /// The message was switched back from its translation.
+    let original: Bool
     let act: (Action) -> Void
 
-    enum Action { case info, reply, forward, copy, copyTranslation(String), translate, copyLink(String), select, save, react(String), edit, recall, delete, mark(Bool) }
+    enum Action { case info, reply, forward, copy, copyTranslation(String), translate, switched, copyLink(String), select, save, share(String), react(String), edit, recall, delete, mark(Bool) }
 
     private func offers(_ action: String) -> Bool { item.rows("actions").contains { $0.text("action") == action } }
 
@@ -17,46 +21,65 @@ struct MessageMenu: View {
     /// What to ask before a message is taken back.
     static func recall(_ item: JSON) -> JSON { recallAction(item).object("confirm") }
 
-    private func button(_ title: StaticString, _ image: String, role: ButtonRole? = nil, _ action: Action) -> some View {
-        Button(role:role) { act(action) } label: { Label("\(title)",systemImage:image).shown() }
+    private func button(_ title: String, _ image: String, destructive: Bool = false, _ action: Action) -> UIAction {
+        UIAction(title:title,image:UIImage(systemName:image),attributes:destructive ? .destructive : []) { _ in act(action) }
     }
 
-    var body: some View {
-        let kind = item.text("kind")
-        if ["message", "transfer"].contains(kind) {
-            let message = MessageContent(item)
-            if features.react && !item.text("item_id").isEmpty {
-                Menu {
-                    ForEach(["👍","❤️","😂","😮","😢","🙏"],id:\.self) { emoji in
-                        Button(emoji) { act(.react(emoji)) }
-                    }
-                } label: { Label("React",systemImage:"face.smiling").shown() }
-            }
-            if canWrite && features.quote && !message.title.isEmpty && (!features.mark || ChannelChat.sent(item)) { button("Reply","arrowshape.turn.up.left",.reply) }
-            if ForwardBatch([item]) != nil { button("Forward","arrowshape.turn.up.right",.forward) }
-            if !message.body.isEmpty || message.picture != nil { button("Copy","doc.on.doc",.copy) }
-            if let words = VoiceText.words(item) { button("Copy text","doc.on.doc",.copyTranslation(words)) }
-            if let words = Translation.words(item) { button("Copy translation","character.bubble",.copyTranslation(words)) }
-            if Friends.shared.translatesSingle ? Translation.can(item) : translating && (Translation.onRequest(item) || Translation.missing(item) != nil) { button("Translate","character.bubble",.translate) }
-            if SharedCard(item)?.url != nil { button("Copy link","link",.copyLink(item.object("card").text("url"))) }
-            if let path = message.path, PrivateMedia.directory(of:path) != nil {
-                if ["photo","video"].contains(message.media) { button("Save to Photos","square.and.arrow.down",.save) }
-                ShareLink(item:URL(fileURLWithPath:path)) { Label("Share",systemImage:"square.and.arrow.up").shown() }
-            }
-            if offers("edit_message") { button("Edit","pencil",.edit) }
-            if features.mark && ChannelChat.markable(item) {
-                if item.object("done").isEmpty { button("Mark as done","checkmark.seal",.mark(true)) }
-                else { button("Mark as open","arrow.uturn.backward",.mark(false)) }
-            }
-            button("Select","checkmark.circle",.select)
-            if features.info { button("Info","info.circle",.info) }
-            if features.deleteMessage { button("Delete","trash",role:.destructive,.delete) }
-            if offers("recall_message") {
-                Button(role:.destructive) { act(.recall) } label: {
-                    Label(Self.recallAction(item).text("label").nonempty ?? "Delete for everyone",systemImage:"trash").shown()
-                }
-            }
+    /// Nil where there is nothing to do.
+    var menu: UIMenu? {
+        guard ["message", "transfer"].contains(item.text("kind")) else { return nil }
+        let message = MessageContent(item)
+        var rows = [UIMenuElement]()
+        if features.react && !item.text("item_id").isEmpty {
+            rows.append(UIMenu(title:"React",image:UIImage(systemName:"face.smiling"),children:["👍","❤️","😂","😮","😢","🙏"].map { emoji in
+                UIAction(title:emoji) { _ in act(.react(emoji)) }
+            }))
         }
+        if canWrite && features.quote && !message.title.isEmpty && (!features.mark || ChannelChat.sent(item)) { rows.append(button("Reply","arrowshape.turn.up.left",.reply)) }
+        if ForwardBatch([item]) != nil { rows.append(button("Forward","arrowshape.turn.up.right",.forward)) }
+        if !message.body.isEmpty || message.picture != nil { rows.append(button("Copy","doc.on.doc",.copy)) }
+        if let words = VoiceText.words(item) { rows.append(button("Copy text","doc.on.doc",.copyTranslation(words))) }
+        let translated = Translation.words(item)
+        if let translated { rows.append(button("Copy translation","character.bubble",.copyTranslation(translated))) }
+        // Under a message translated on its own there is a line for it.
+        if translated != nil ? translating && !item.object("translation").flag("uncertain") : quoteTranslated {
+            rows.append(original ? button("Show translation","character.bubble",.switched) : button("Show original","text.bubble",.switched))
+        }
+        if Friends.shared.translatesSingle ? Translation.can(item) : translating && (Translation.onRequest(item) || Translation.missing(item) != nil) {
+            rows.append(button("Translate","character.bubble",.translate))
+        }
+        if SharedCard(item)?.url != nil { rows.append(button("Copy link","link",.copyLink(item.object("card").text("url")))) }
+        if let path = message.path, PrivateMedia.directory(of:path) != nil {
+            if ["photo","video"].contains(message.media) { rows.append(button("Save to Photos","square.and.arrow.down",.save)) }
+            rows.append(button("Share","square.and.arrow.up",.share(path)))
+        }
+        if offers("edit_message") { rows.append(button("Edit","pencil",.edit)) }
+        if features.mark && ChannelChat.markable(item) {
+            rows.append(item.object("done").isEmpty ? button("Mark as done","checkmark.seal",.mark(true)) : button("Mark as open","arrow.uturn.backward",.mark(false)))
+        }
+        rows.append(button("Select","checkmark.circle",.select))
+        if features.info { rows.append(button("Info","info.circle",.info)) }
+        if features.deleteMessage { rows.append(button("Delete","trash",destructive:true,.delete)) }
+        if offers("recall_message") {
+            rows.append(button(Self.recallAction(item).text("label").nonempty ?? "Delete for everyone","trash",destructive:true,.recall))
+        }
+        return UIMenu(children:rows)
+    }
+}
+
+/// The system's Share for the file of a message.
+enum MessageShare {
+    static func open(_ path: String) {
+        guard PrivateMedia.directory(of:path) != nil,
+              let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+              var page = window.rootViewController else { return }
+        while let next = page.presentedViewController, !next.isBeingDismissed { page = next }
+        let share = UIActivityViewController(activityItems:[URL(fileURLWithPath:path)],applicationActivities:nil)
+        // An iPad shows it at a place of the page.
+        share.popoverPresentationController?.sourceView = page.view
+        share.popoverPresentationController?.sourceRect = CGRect(x:page.view.bounds.midX,y:page.view.bounds.midY,width:1,height:1)
+        share.popoverPresentationController?.permittedArrowDirections = []
+        page.present(share,animated:true)
     }
 }
 

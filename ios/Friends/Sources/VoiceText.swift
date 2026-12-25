@@ -72,6 +72,7 @@ struct VoiceWords: View {
     let chat: String
     let path: String?
     let original: Bool
+    let translated: Bool
     let translation: ((TranslationLine.Tap) -> Void)?
     @ObservedObject private var own = VoiceText.shared
     @EnvironmentObject private var core: Friends
@@ -87,14 +88,7 @@ struct VoiceWords: View {
         if #available(iOS 26, *), core.supportsVoiceText, let path {
             VStack(alignment:.leading,spacing:4) {
                 if let said = VoiceText.words(item) {
-                    let translated = Translation.words(item)
-                    let both = item.object("translation").flag("uncertain")
-                    if translated == nil || original || both { Text(MessageLinks.text(said)) }
-                    if let translated, both || !original {
-                        if both { Divider() }
-                        Text(MessageLinks.text(translated))
-                    }
-                    TranslationLine(translation:item.object("translation"),original:original) { translation?($0) }
+                    TranslatedText(item:item,text:said,original:original,whole:translated) { translation?($0) }
                 }
                 line(path)
             }

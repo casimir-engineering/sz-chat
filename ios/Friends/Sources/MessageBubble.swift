@@ -127,20 +127,22 @@ struct MessageContent {
         path = isFile ? offered ?? file["path"] as? String : nil
         name = file.text("name")
         ext = (path.map { URL(fileURLWithPath:$0).pathExtension } ?? URL(fileURLWithPath:file.text("name")).pathExtension).lowercased()
-        media = isFile && VoiceTake.isVoice(name) ? "voice" : item.text("media").nonempty ?? (!isFile ? "" : PrivateMedia.photos.contains(ext) ? "photo" : PrivateMedia.videos.contains(ext) ? "video" : "file")
-        sticker = isFile && item.flag("sticker")
+        let coming = ComingPicture.kind(item)
+        media = coming ?? (isFile && VoiceTake.isVoice(name) ? "voice" : item.text("media").nonempty ?? (!isFile ? "" : PrivateMedia.photos.contains(ext) ? "photo" : PrivateMedia.videos.contains(ext) ? "video" : "file"))
+        sticker = isFile && item.flag("sticker") || coming == "sticker"
         let original = item.object("quote")
         if original.isEmpty && !isFile {
             let parsed = Draft.parse(item.text("text"))
             quoted = ""
             quote = parsed.quote
-            body = parsed.body.isEmpty ? item.text("label") : parsed.body
+            // The word that stands for a picture is for apps that can't show its place.
+            body = coming != nil ? item.object("coming").text("caption") : parsed.body.isEmpty ? item.text("label") : parsed.body
         } else {
             quoted = original.text("sender")
             quote = Self.plain(original.text("text"))
             // The text can also carry the quote for apps that know no other form.
             let caption = item.text("caption")
-            body = isFile ? (Self.words[caption] == nil ? caption : "") : quote.isEmpty ? item.text("text") : Draft.parse(item.text("text")).body
+            body = coming != nil ? item.object("coming").text("caption") : isFile ? (Self.words[caption] == nil ? caption : "") : quote.isEmpty ? item.text("text") : Draft.parse(item.text("text")).body
         }
     }
 
@@ -193,8 +195,14 @@ struct MessageBubble: View {
     var openSender: (() -> Void)?
     /// Asks for the address of something shared.
     var resolveCard: (() -> Void)?
+    /// Asks for a picture that didn't come.
+    var load: (() -> Void)?
     /// The person switched this message back to how it was written.
     var original = false
+    /// The whole chat is being translated.
+    var translated = false
+    /// What the quote says in the reader's language.
+    var quoteWords: String?
     var translation: ((TranslationLine.Tap) -> Void)?
     /// Writes to somebody who sent feedback.
     var answer: ((FeedbackSender) -> Void)?
@@ -240,19 +248,15 @@ struct MessageBubble: View {
                         else { quote(message) }
                     }
                     if message.isFile { attachment(message) }
-                    if message.isVoice, message.body.isEmpty, let chat { VoiceWords(item:item,chat:chat,path:message.path,original:original,translation:translation) }
+                    else if ComingPicture.kind(item) != nil {
+                        ComingPicture(coming:item.object("coming"),again:item.rows("actions").contains { $0.text("action") == "load_item" } ? load : nil)
+                    }
+                    if message.isVoice, message.body.isEmpty, let chat { VoiceWords(item:item,chat:chat,path:message.path,original:original,translated:translated,translation:translation) }
                     if let card = SharedCard(item) {
                         if !card.caption.isEmpty { Text(MessageLinks.text(card.caption)) }
                         MessageCard(card:card,resolve:resolveCard)
                     } else if !message.body.isEmpty {
-                        let translated = Translation.words(item)
-                        let both = item.object("translation").flag("uncertain")
-                        if translated == nil || original || both { Text(MessageLinks.text(message.body)) }
-                        if let translated, both || !original {
-                            if both { Divider() }
-                            Text(MessageLinks.text(translated))
-                        }
-                        TranslationLine(translation:item.object("translation"),original:original) { translation?($0) }
+                        TranslatedText(item:item,text:message.body,original:original,whole:translated) { translation?($0) }
                     }
                     if !item.rows("actions").isEmpty {
                         Actions(item: item, key: message.isFile ? "transfer_id" : "item_id")
@@ -285,10 +289,11 @@ struct MessageBubble: View {
 
     @ViewBuilder private func quote(_ message: MessageContent) -> some View {
         let id = item.object("quote").text("item_id")
+        let words = quoteWords ?? message.quote
         if let openQuote, !id.isEmpty {
-            Button { openQuote(id) } label: { QuotedText(sender:message.quoted,text:message.quote) }
+            Button { openQuote(id) } label: { QuotedText(sender:message.quoted,text:words) }
                 .buttonStyle(.plain).accessibilityHint("Shows the message")
-        } else { QuotedText(sender:message.quoted,text:message.quote) }
+        } else { QuotedText(sender:message.quoted,text:words) }
     }
 
     private func state(_ message: MessageContent) -> String {
