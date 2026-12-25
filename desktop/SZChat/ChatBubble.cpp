@@ -1010,8 +1010,9 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 		for (const auto value : offers) {
 			const auto offer = value.toObject();
 			const auto command = str(offer, "action");
-			if (command != u"recall_message" && command != u"edit_message") continue;
-			menu->addAction(command == u"edit_message" ? QObject::tr("Edit") : QObject::tr("Delete for everyone…"), card,
+			const auto declines = placed && command == u"decline_offer";
+			if (command != u"recall_message" && command != u"edit_message" && !declines) continue;
+			menu->addAction(declines ? str(offer, "label") : command == u"edit_message" ? QObject::tr("Edit") : QObject::tr("Delete for everyone…"), card,
 				[=] { action(command, offer); })->setObjectName(command + u"Action"_q);
 		}
 		if (options.remove) add(QObject::tr("Delete…"), u"delete_item"_q);
@@ -1043,10 +1044,10 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	for (const auto value : offers) {
 		const auto offer = value.toObject();
 		const auto command = str(offer, "action");
-		if (placed && command != u"decline_offer") continue;
+		if (placed) continue;
 		if (command != u"accept_offer" && command != u"decline_offer"
 			&& command != u"retry_item" && command != u"cancel_transfer"
-			&& command != u"cancel_message" && command != u"fetch_from_device") continue;
+			&& command != u"cancel_message" && command != u"fetch_from_device" && command != u"fetch_from_friend") continue;
 		const auto control = button(str(offer, "label"), command);
 		QObject::connect(control, &QPushButton::clicked, card,
 			[=] { action(command, offer); });

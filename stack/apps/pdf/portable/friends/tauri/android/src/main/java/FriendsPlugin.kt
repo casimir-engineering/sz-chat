@@ -241,6 +241,7 @@ class NotifyPostArgs {
   var open: NotifyOpenArgs = NotifyOpenArgs()
   var silent: Boolean = false
   var history_id: String? = null
+  var sender_id: String? = null
 }
 
 @InvokeArg
@@ -896,7 +897,7 @@ class FriendsPlugin(private val activity: Activity) : NearbyPlugin(activity) {
   private fun noticeRequest(args: NotifyPostArgs): Request {
     val reply = args.reply?.let { ReplyLabels(it.label, it.placeholder, it.send) }
     return Request(args.key, args.kind, args.channel, args.thread, args.title, args.body, args.time,
-      args.open.url, reply, args.silent, args.history_id)
+      args.open.url, reply, args.silent, args.history_id, args.sender_id)
   }
 
   @Command

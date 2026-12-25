@@ -83,7 +83,16 @@ fn renderer(queue: Queue, input: std::sync::mpsc::Sender<Input>) {
             }
         };
         let made = render(&job);
-        if input.send(Input::Deferred(Box::new(move |state: &mut State| state.thumbnail_drawn(job, made)))).is_err() {
+        let done = move |state: &mut State| {
+            let sent = job.outgoing.then(|| job.transfer_id.clone());
+            state.thumbnail_drawn(job, made);
+            // Its offer went before the picture was drawn, which follows now.
+            let record = sent.and_then(|id| state.store.transfer(&id).ok().flatten());
+            if let Some(record) = record {
+                state.deliver_to(&record.conversation_id);
+            }
+        };
+        if input.send(Input::Deferred(Box::new(done))).is_err() {
             return; // the service stopped
         }
     }
@@ -130,6 +139,7 @@ impl State {
         self.draw_thumbnail(Job { transfer_id: transfer_id.to_owned(), path, uniform_type, outgoing: true });
     }
 
+    /// Keeps the picture. Sends nothing: a phone's is here before the words and the album are on the file.
     fn thumbnail_drawn(&mut self, job: Job, made: Option<Thumbnail>) {
         let directory = self.store.thumbnail_directory();
         let written = made.as_ref().and_then(|t| match thumbnail::write_file(&t.png, &directory) {
@@ -146,10 +156,6 @@ impl State {
             if kept.is_err() {
                 let _ = std::fs::remove_file(&path);
                 return;
-            }
-            if let Some(conversation) = self.store.transfer(&job.transfer_id).ok().flatten().map(|t| t.conversation_id)
-            {
-                self.deliver_to(&conversation);
             }
         } else {
             // No picture of the real file means none at all: the sender's picture is not proof of what arrived.

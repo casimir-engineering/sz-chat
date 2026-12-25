@@ -24,7 +24,9 @@ struct Place {
 	QJsonObject offer; // What a click asks for.
 };
 
-// `inPlace`: a chat where nothing has to be accepted first.
+// A friend’s photo, video or voice message: one click gets it, without accepting it first.
+[[nodiscard]] bool comesOnClick(const QJsonObject &item);
+// `inPlace`: nothing has to be accepted first.
 [[nodiscard]] Place placeOf(const QJsonObject &item, bool inPlace);
 // The action after a click, once. From then on it is being loaded.
 [[nodiscard]] QJsonObject takeOffer(Place &place);

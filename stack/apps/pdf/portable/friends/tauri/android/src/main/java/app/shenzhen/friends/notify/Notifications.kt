@@ -50,6 +50,8 @@ class Request(
   val silent: Boolean = false,
   /** Opaque local group row acknowledged by the displayed notification. */
   val historyId: String? = null,
+  /** In a linked app's group: who wrote the newest message, as `id` in `conversation_members`. */
+  val senderId: String? = null,
 )
 
 class ReplyLabels(val label: String, val placeholder: String, val send: String)

@@ -542,6 +542,7 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	requested.clear();
 	busy.clear();
 	applyMesh({});
+	applyFiles({});
 	leaveTalk();
 	if (assistantAgentChooser) {
 		const QSignalBlocker block(assistantAgentChooser);
@@ -599,6 +600,7 @@ void ChatWindow::State::onReady(const QJsonObject &welcome) {
 	const auto capabilities = welcome[u"capabilities"].toArray();
 	supportsFocus = capabilities.contains(u"notifications"_q);
 	supportsMesh = capabilities.contains(u"mesh.relay"_q);
+	storage = capabilities.contains(u"storage.chats"_q);
 	groups = capabilities.contains(u"groups"_q);
 	plugin.enabled = capabilities.contains(u"chat.plugins"_q);
 	feedback.supported = capabilities.contains(u"feedback.v1"_q);
@@ -760,6 +762,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		refreshList();
 	} else if (key == settingsToken && view == u"settings") {
 		applyMesh(obj(data, "mesh"));
+		applyFiles(obj(data, "auto_files"));
 		applyNotifications(obj(data, "notifications"));
 		applyPrivacy(obj(data, "privacy"));
 		linking.offer = obj(obj(data, "join"), "action").isEmpty() ? QJsonObject() : obj(data, "join");

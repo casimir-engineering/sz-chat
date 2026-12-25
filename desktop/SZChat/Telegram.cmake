@@ -37,6 +37,9 @@ szchat_resource("${_td_resources}/art/background.tgv" wallpaper.svgz)
 # poll_select_check in white, for the style sheet.
 szchat_resource("${CMAKE_CURRENT_LIST_DIR}/checked.png" checked.png)
 szchat_resource("${CMAKE_CURRENT_LIST_DIR}/partly.png" partly.png)
+if(WIN32)
+    szchat_resource("${CMAKE_CURRENT_LIST_DIR}/windows/down.png" down.png)
+endif()
 foreach(pair
     send:chat/input_send attach:chat/input_attach search:title_search back:title_back
     menu:dialogs/dialogs_menu scan:menu/qr_code feedback:menu/chat_discuss new:menu/edit addFriends:menu/invite group:menu/groups me:menu/personal devices:menu/devices night:menu/night_mode nearby:chat/filled_location

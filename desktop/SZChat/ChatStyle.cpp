@@ -205,6 +205,9 @@ void applyTheme(QWidget *window, const Colors &c) {
 #ifdef Q_OS_WIN
 	// Room at the sides moves the check box over the text there.
 	css.replace(u"QListWidget::item { padding: $gap; }"_q, u"QListWidget::item { padding: $gap 0; }"_q);
+	// Otherwise the arrow gets the raised edge of old Windows versions.
+	css += u"QComboBox#assistantAgentChooser::drop-down { border: none; width: 24px; }"
+		"QComboBox#assistantAgentChooser::down-arrow { image: url(:/szchat/down.png); width: 12px; height: 12px; }"_q;
 #endif
 	const auto edge = c.dark ? QColor(0x2B3947) : QColor(0xE4E8EC);
 	css.replace(u"$chip"_q, c.dark ? u"rgba(255,255,255,30)"_q : u"rgba(0,0,0,18)"_q)

@@ -388,7 +388,22 @@ void ChatWindow::State::renameFolder(const QString &key) {
 	name->setAccessibleName(tr("Folder name"));
 	name->setMaxLength(80);
 	name->selectAll();
-	box->addWidget(name);
+	const auto top = new QHBoxLayout();
+	top->setSpacing(st::inset);
+	const auto picture = folderPicture(key, st::avatar);
+	const auto change = new PictureButton(picture, tr("Change picture"));
+	change->setObjectName(u"renamePicture"_q);
+	change->setChange(true, palette);
+	connect(change, &QAbstractButton::clicked, popup, [=, this] {
+		changeFolderPicture(key, popup, [=, this, guard = QPointer<QDialog>(popup)] {
+			if (!guard) return;
+			picture->setPerson(obj(folder(key), "avatar"), str(folder(key), "name"));
+			picture->setIcon(u"folder"_q, palette.accent, TelegramUi::contrastText(palette.accent));
+		});
+	});
+	top->addWidget(change);
+	top->addWidget(name, 1);
+	box->addLayout(top);
 	const auto taken = label({}, u"warning"_q, true);
 	taken->setObjectName(u"nameTaken"_q);
 	taken->hide();
@@ -417,6 +432,7 @@ void ChatWindow::State::renameFolder(const QString &key) {
 			applyFolders({ QJsonObject{ { u"op"_q, u"rename"_q }, { u"folder_id"_q, key }, { u"name"_q, text } } });
 		}
 	});
+	name->setFocus();
 	popup->show();
 }
 

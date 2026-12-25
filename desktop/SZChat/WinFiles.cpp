@@ -187,7 +187,7 @@ QByteArray readPrivate(const QString &given, int limit) {
 		const auto own = folders[0] == u"received"_qs || folders[0] == u"thumbnails"_qs;
 		const auto files = (folders.size() == 1
 				&& (own || folders[0] == u"Downloads"_qs || folders[0] == u"avatars"_qs || folders[0] == u"pictures"_qs))
-			|| (own && folders.size() <= 3 && (folders[1] == u"linked"_qs || folders[1] == u"groups"_qs));
+			|| (own && folders.size() <= 3 && (folders[1] == u"linked"_qs || folders[1] == u"groups"_qs || folders[1] == u"friends"_qs));
 		const auto feedback = folders.size() == 3 && folders[0] == u"feedback"_qs && folders[1] == u"in"_qs;
 		if (!files && !feedback) return {};
 	}

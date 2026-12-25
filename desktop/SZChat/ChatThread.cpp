@@ -293,7 +293,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.translate = translation.single && !handle.isEmpty();
 			options.quiet = translation.notNow.contains(str(obj(item, "translation"), "from"));
 			options.picked = picked.keys.contains(handle);
-			options.inPlace = grouped || linkedChat();
+			options.inPlace = grouped || linkedChat() || comesOnClick(item);
 			options.hears = voiceText.supported && !grouped && !linkedChat();
 			options.hearing = voiceText.stages.value(handle);
 			options.action = [=, this](QString command, QJsonObject offer) {
@@ -429,8 +429,9 @@ void ChatWindow::State::onMessageAction(
 	const auto body = confirmData.isEmpty() ? str(obj(item, "file"), "name")
 		: str(confirmData, "body");
 	// Getting a picture or file that was sent to you needs no second question in a linked chat,
-	// and one that is on another of your own devices needs none anywhere.
-	const auto direct = confirmData.isEmpty() && (grouped || linkedChat() || command == u"fetch_from_device");
+	// and one that is on another of your own devices, or that you had before, needs none anywhere. Nor does a click on a friend’s photo.
+	const auto direct = confirmData.isEmpty() && (grouped || linkedChat() || command == u"fetch_from_device" || command == u"fetch_from_friend"
+		|| (command == u"accept_offer" && comesOnClick(item)));
 	if (!direct && (!confirm(title, body, action) || active != chatToken)) return;
 	const auto available = [&] {
 		for (const auto value : shownItems()) {
@@ -456,7 +457,7 @@ void ChatWindow::State::onMessageAction(
 		listenTo = handle;
 		listenSince.start();
 	}
-	const auto fetches = command == u"accept_offer" || command == u"fetch_from_device";
+	const auto fetches = command == u"accept_offer" || command == u"fetch_from_device" || command == u"fetch_from_friend";
 	if (command == u"cancel_transfer") getting.remove(handle);
 	if (fetches) {
 		getting[handle].start();
@@ -479,7 +480,7 @@ QJsonObject ChatWindow::State::asGetting(QJsonObject item, const QString &key) {
 	auto offered = false;
 	for (const auto value : item[u"actions"].toArray()) {
 		const auto command = value[u"action"].toString();
-		if (command == u"accept_offer" || command == u"fetch_from_device") offered = true;
+		if (command == u"accept_offer" || command == u"fetch_from_device" || command == u"fetch_from_friend") offered = true;
 		else if (command != u"decline_offer") rest.append(value);
 	}
 	if (since->hasExpired(kGetting) || !filePath(item).isEmpty()) {
