@@ -6,6 +6,7 @@
 //! feature only, which SZ Chat's builds turn on. Nothing of a text or a chat is ever logged.
 mod arrive;
 mod ask;
+mod given;
 mod relay;
 mod search;
 mod text;
@@ -101,6 +102,8 @@ struct Settings {
     /// Whether every chat not turned off is translated. `None`: nobody was asked, as before there was this choice; then
     /// the device's own engine does, and one the text leaves for doesn't.
     all: Option<bool>,
+    /// The app asks who is to translate where nobody was chosen yet: only then a chat offers it there.
+    first: bool,
 }
 
 /// One message to translate.
@@ -270,7 +273,34 @@ fn install(store: &Store) -> rusqlite::Result<()> {
     for (_, sql) in LATER.iter().filter(|(table, _)| exists(store, table)) {
         store.connection().execute_batch(sql)?;
     }
-    Ok(())
+    lost_signs(store)
+}
+
+/// Once: a translation from before that lost signs around hidden words counts as doubtful, as a new one does, so that a
+/// line with room for one text says the original.
+fn lost_signs(store: &Store) -> rusqlite::Result<()> {
+    let c = store.connection();
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM translate_meta WHERE key='signs')", [], |r| r.get(0))? {
+        return Ok(());
+    }
+    // From the few texts with signs to their translations, not the other way: a message is not found quickly by its ID alone.
+    let places = [
+        ("messages", "messages m", "d.item=m.item_id", "m.body"),
+        ("szp_items", "szp_items i CROSS JOIN messages m ON m.seq=i.seq", "d.item=m.item_id", "i.body"),
+        ("group_history", "group_history h", "d.item='h'||h.seq AND d.chat=h.gid", "h.body"),
+        ("feedback_items", "feedback_items f", "d.item=f.id AND d.chat='channel:'||f.channel", "f.text"),
+    ];
+    for (_, from, same, said) in places.iter().filter(|(table, ..)| exists(store, table)) {
+        let signs = |text: &str| format!("length({text})-length(replace({text},'||',''))");
+        let sql = format!(
+            "UPDATE translate_done SET doubtful=1 WHERE doubtful=0 AND n IN(SELECT d.n FROM {from}
+            CROSS JOIN translate_done d ON {same} WHERE instr({said},'||')>0 AND {}>{})",
+            signs(said),
+            signs("d.text")
+        );
+        c.execute(&sql, [])?;
+    }
+    c.execute("INSERT INTO translate_meta(key,value) VALUES('signs','1')", []).map(|_| ())
 }
 
 /// Whether a message of `chat` was written or came at `since` or later: an app may hand over older ones any time.
@@ -332,6 +362,7 @@ impl Settings {
                 "never" => settings.never = value.split(' ').filter(|l| !l.is_empty()).map(str::to_owned).collect(),
                 "model" => settings.model = value,
                 "all" => settings.all = Some(value == "1"),
+                "first" => settings.first = value == "1",
                 _ => {}
             }
         }
@@ -345,6 +376,7 @@ impl Settings {
             ("to", self.to.clone()),
             ("never", self.never.join(" ")),
             ("model", self.model.clone()),
+            ("first", if self.first { "1" } else { "0" }.to_owned()),
         ];
         let all = self.all.map(|all| ("all", if all { "1" } else { "0" }.to_owned()));
         for (key, value) in rows.into_iter().chain(all) {
@@ -389,7 +421,8 @@ impl Settings {
     /// The language most of the newest messages others wrote are in, if it is one the reader wants translated. Found
     /// here on the device; no text goes anywhere for it.
     fn foreign(&self, rows: &[Value]) -> Option<&'static str> {
-        if !self.on || self.to.is_empty() {
+        // Turned off, nothing is offered; where nobody was ever asked, it is.
+        if self.to.is_empty() || !(self.on && self.engine.is_some() || self.first && self.engine.is_none()) {
             return None;
         }
         let mut read = 0;
@@ -427,13 +460,14 @@ impl Translate {
 
     fn forget_work(&mut self) {
         self.queue.clear();
+        self.arrivals.later.clear();
         self.out = None;
         self.failed.clear();
         self.pause = None;
     }
 
     fn waits(&self, key: &Key) -> bool {
-        self.queue.iter().chain(self.out.iter().flat_map(|out| &out.pieces)).any(|p| p.key == *key)
+        self.arrivals.later.iter().any(|(_, later)| later == key) || self.queue.iter().chain(self.out.iter().flat_map(|out| &out.pieces)).any(|p| p.key == *key)
     }
 }
 
@@ -570,7 +604,7 @@ impl State {
                 asked.extend(q.query_map([chat], |r| r.get(0)).into_iter().flatten().flatten());
             }
         }
-        if !covered.is_on() && asked.is_empty() {
+        if !covered.is_on() && asked.is_empty() && !(second && chats::is_linked(chat)) {
             return;
         }
         let sql =
@@ -583,14 +617,19 @@ impl State {
             for row in data[name].as_array_mut().into_iter().flatten() {
                 let Some((quote, _)) = quote(row) else { continue };
                 let found = done.query_row(params![chat, digest(&quote), settings.to], |r| r.get::<_, String>(0));
-                if let Ok(text) = found {
+                if let Some(text) = found.ok().or_else(|| self.translate_given_quote(&covered, chat, row)) {
                     row["quote_translation"] = json!(text);
                 }
             }
         }
+        let mut given = false;
         for row in data[name].as_array_mut().into_iter().flatten() {
             let Some((item, text)) = words(row, second) else { continue };
             if !asked.contains(item) && !(words(row, false).is_some() && covered.has(&self.store, chat, item)) {
+                if let Some(shown) = self.translate_given_shown(&covered, chat, row, false).filter(|_| second) {
+                    row["translation"] = shown;
+                    given = true;
+                }
                 continue;
             }
             let (key, source) = ((chat.to_owned(), item.to_owned()), digest(text));
@@ -615,9 +654,14 @@ impl State {
                     false => json!({"state":"waiting"}),
                 })
             };
-            if let Some(shown) = ready.or_else(waiting).or_else(failed) {
+            let of_app = || self.translate_given_shown(&covered, chat, row, asked.contains(item));
+            if let Some(shown) = ready.or_else(of_app).or_else(waiting).or_else(failed) {
                 row["translation"] = shown;
             }
+        }
+        if given {
+            // Though the chat isn't on: "Show original messages" turns it off.
+            data["translate"]["given"] = json!(true);
         }
     }
 
@@ -681,6 +725,9 @@ impl State {
             "languages":text::LANGUAGES.map(|(code, _)| code)});
         if second {
             state["all"] = json!(settings.everywhere());
+            // Who moves to our server keeps the chats that are on: an app offers it without more words then.
+            state["keeps"] = json!(true);
+            state["first"] = json!(settings.first);
             let sql = "SELECT app FROM translate_apps WHERE engine=?1 ORDER BY app";
             let apps = self
                 .store
@@ -698,6 +745,7 @@ impl State {
         if let Some(to) = req.get("to") {
             settings.to = to.as_str().and_then(text::known).ok_or_else(|| field("to"))?.to_owned();
         }
+        settings.first |= second && req["first"] == true;
         if let Some(never) = req.get("never") {
             let listed = never.as_array().filter(|l| l.len() <= text::LANGUAGES.len()).ok_or_else(|| field("never"))?;
             let read =
@@ -741,13 +789,21 @@ impl State {
                 || (settings.engine == Some(Engine::OpenRouter) && settings.model != before.model));
         // Nor does a yes for some chats count for all of them.
         let more = settings.engine != Some(Engine::Device) && settings.all == Some(true);
-        if asks && more && req["all"] != true {
+        // From the paid service to our own server, which fewer read, the person keeps every chat as it is.
+        let freed = settings.engine == Some(Engine::Relay) && before.engine == Some(Engine::OpenRouter);
+        if asks && more && !freed && req["all"] != true {
             settings.all = Some(false);
         }
         if (asks || more && before.all != Some(true)) && req["agreed"] != true {
             return Err(IntentError::new("not_allowed"));
         }
         settings.save(&self.store)?;
+        if freed {
+            let sql = "INSERT INTO translate_chats(chat,engine,mode) SELECT chat,'relay',mode FROM translate_chats
+                WHERE engine='openrouter' ON CONFLICT(chat,engine) DO UPDATE SET mode=excluded.mode;
+                INSERT OR IGNORE INTO translate_apps(app,engine) SELECT app,'relay' FROM translate_apps WHERE engine='openrouter'";
+            self.store.connection().execute_batch(sql).map_err(internal)?;
+        }
         if !settings.on {
             self.store.connection().execute("DELETE FROM translate_done", []).map_err(internal)?;
         }
@@ -770,10 +826,19 @@ impl State {
         }
         let on = req["on"].as_bool().ok_or_else(|| field("on"))?;
         let next = second && on && req["from"] == "next";
-        let settings = self.translate.settings.as_ref().filter(|s| s.on);
-        let engine = settings.and_then(|s| s.engine).ok_or_else(|| IntentError::new("not_allowed"))?;
-        let sql = "INSERT OR REPLACE INTO translate_chats(chat,engine,mode) VALUES(?1,?2,?3)";
-        self.store.connection().execute(sql, params![chat, engine.name(), on]).map_err(internal)?;
+        let settings = self.translate.settings.clone().unwrap_or_default();
+        // Where nobody was chosen yet, a linked app's own translations are shown, and can be turned off.
+        let own = |settings: &Settings| chats::gives(self, chat, |language| text::reads(language, &settings.to));
+        let nobody = settings.first && settings.engine.is_none() && (!on || own(&settings));
+        let engine = settings.engine.filter(|_| settings.on).map(Engine::name).or(nobody.then_some(""));
+        let engine = engine.ok_or_else(|| IntentError::new("not_allowed"))?;
+        if !on || !engine.is_empty() {
+            let sql = "INSERT OR REPLACE INTO translate_chats(chat,engine,mode) VALUES(?1,?2,?3)";
+            self.store.connection().execute(sql, params![chat, engine, on]).map_err(internal)?;
+        }
+        if on {
+            self.store.connection().execute("DELETE FROM translate_chats WHERE chat=?1 AND engine=''", [chat]).map_err(internal)?;
+        }
         let sql = "DELETE FROM translate_since WHERE chat=?1";
         self.store.connection().execute(sql, [chat]).map_err(internal)?;
         if next {
@@ -939,7 +1004,10 @@ impl State {
                     .then(|| self.translate_piece(&settings, (chat.to_owned(), item.to_owned()), said, group, true));
                 match piece.flatten().filter(|p| !text::same(&p.from, &settings.to)) {
                     Some(piece) => {
-                        pieces.push((Piece { asked: true, ..piece }, row["translation"]["state"] == "ready"))
+                        // The app's own is shown for it: nobody else is asked.
+                        let given = || self.translate_given(&Covered::None, chat, item, true).is_some();
+                        let ready = row["translation"]["state"] == "ready" || given();
+                        pieces.push((Piece { asked: true, ..piece }, ready))
                     }
                     None => nothing.push(item.to_owned()),
                 }

@@ -270,11 +270,22 @@ impl State {
     /// ends as well: `true`. Anything else is left alone: another of our devices may be the one that sends it, or this
     /// one is older than the offer, back from a backup.
     pub(super) fn not_sent(&mut self, id: u64, transfer: &str, conversation: &str) -> bool {
-        use szfriends_core::store::TransferState::{Offered, Queued, Sending};
+        use szfriends_core::store::TransferState::{Cancelled, Delivered, Failed, Offered, Queued, Sending};
         let record = self.store.transfer(transfer).ok().flatten();
         let ours = record.filter(|r| r.outgoing && r.staged_path.is_some() && r.conversation_id == conversation);
+        // Whether somebody cancelled it: they are told so.
+        let reason = ours.as_ref().and_then(|r| match r.state {
+            Delivered | Failed => Some(super::transfers::LOST),
+            Cancelled => Some(super::transfers::CANCELLED),
+            _ => None,
+        });
         let wire = ours.filter(|r| !matches!(r.state, Queued | Offered | Sending)).and_then(|_| unhex(transfer));
-        wire.is_some_and(|wire| self.send_on(id, &super::transfers::id_frame(FrameType::Cancel, &wire)))
+        let Some(wire) = wire else { return false };
+        let mut frame = super::transfers::id_frame(FrameType::Cancel, &wire);
+        if let Some(reason) = reason {
+            frame = frame.with(tag::REASON, [reason]);
+        }
+        self.send_on(id, &frame)
     }
 
     /// As [`Self::not_sent`]. If their download did not end with it, this session does, so that they may ask another

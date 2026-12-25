@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use szfriends_core::presentation::failure;
 use szfriends_core::session::{monotonic_now, ChunkReceiver, ChunkSender};
 use szfriends_core::store::disk::OutgoingFile;
 use szfriends_core::store::{new_identifier, unix_now, OutboxEntry, OutboxKind, OutboxState, TransferRecord};
@@ -21,6 +22,11 @@ const FLUSH_DELAY: Duration = Duration::from_millis(500);
 /// A new session confirms again the files that arrived from that friend this lately, at most this many.
 const CONFIRM_WINDOW: Duration = Duration::from_secs(30 * 24 * 3600);
 const CONFIRM_MAX: i64 = 64;
+/// With a CANCEL (tag REASON, which older apps skip): nobody cancelled the file, but the sender's device calls it delivered,
+/// or lost its copy.
+pub(super) const LOST: u8 = 1;
+/// The person cancelled it.
+pub(super) const CANCELLED: u8 = 2;
 
 pub struct Outgoing {
     pub sender: ChunkSender,
@@ -136,7 +142,7 @@ impl State {
         let transfer = payload["transfer_id"].as_str()?.to_owned();
         let wire = unhex(&transfer)?;
         let frame = match payload["frame"].as_str()? {
-            "cancel" => id_frame(FrameType::Cancel, &wire),
+            "cancel" => id_frame(FrameType::Cancel, &wire).with(tag::REASON, [CANCELLED]),
             "offer_reply" if payload["accept"] == true => {
                 let record = self.store.transfer(&transfer).ok().flatten()?;
                 // Receiving on this session, the one with the device that offered it: the chunks that follow have
@@ -361,6 +367,13 @@ impl State {
     pub fn done(&mut self, id: u64, frame: &Frame, conversation: &str, offer: String) {
         let Some(session) = self.sessions.map.get_mut(&id) else { return };
         let Some(digest) = session.receivers.get(&offer).and_then(|r| r.accept_done(frame).ok()) else {
+            // Said twice, once on each side of a takeover: the file is here, and they may not know.
+            let here = |r: &TransferRecord| {
+                !r.outgoing && r.conversation_id == conversation && r.state == szfriends_core::store::TransferState::Received
+            };
+            if self.store.transfer(&offer).ok().flatten().is_some_and(|r| here(&r)) {
+                return self.send_file_ack(id, frame.get(tag::ID).unwrap_or_default());
+            }
             return self.close(id, CloseReason::ProtocolError);
         };
         session.receivers.remove(&offer);
@@ -372,8 +385,13 @@ impl State {
         self.changed();
     }
 
-    pub fn cancelled(&mut self, conversation: &str, offer: &str) {
-        if self.store.peer_cancelled_transfer(offer, conversation).is_ok() {
+    pub fn cancelled(&mut self, conversation: &str, offer: &str, reason: Option<u8>) {
+        let failure = match reason {
+            Some(CANCELLED) => None,
+            Some(LOST) => Some(failure::NOT_WHOLE),
+            _ => Some(failure::NOT_ARRIVED),
+        };
+        if self.store.peer_cancelled_transfer(offer, conversation, failure).is_ok() {
             self.sessions.stored_there.remove(offer);
             self.sessions.preview_acks.remove(offer);
             self.sessions.offer_acks.remove(offer);

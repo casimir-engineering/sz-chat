@@ -393,7 +393,13 @@ pub(super) fn preview(c: &Connection, gid: &str) -> Result<(String, Option<Key>)
         Some((body, sender, _)) if body == GONE => (String::new(), Some(sender)),
         Some((body, sender, mid)) => {
             let body = files::row_words(c, gid, &sender, &mid, &body)?.unwrap_or(body);
-            (crate::store::quotes::own_words(&body).chars().take(140).collect(), None)
+            let own = crate::store::quotes::own_words(&body);
+            let mut line: String = own.chars().take(140).collect();
+            // So the apps know that the end of something hidden can be missing.
+            if own.chars().nth(140).is_some() {
+                line.push('…');
+            }
+            (line, None)
         }
         None => (String::new(), None),
     })

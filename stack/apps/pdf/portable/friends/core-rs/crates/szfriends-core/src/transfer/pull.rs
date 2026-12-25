@@ -18,7 +18,8 @@
 //! when it would finish it sooner. Every part written to the copy is reported too ([`Pull::part_arrived`]): it keeps a
 //! slow source from looking silent, and measures it within a second. The scheduler's request for a Bluetooth lane
 //! reaches the driver ([`PullAction::OpenLane`]), which may dial one to a holder; the lane then joins the pull as a
-//! source of its own. Nothing here is on the wire: WANT BLOCKS, WANT, HAVE and PART are the ADR's.
+//! source of its own. A source that sends rubbish is found out ([`Pull::failed`]) and dropped by the driver. Nothing
+//! here is on the wire: WANT BLOCKS, WANT, HAVE and PART are the ADR's.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -36,6 +37,11 @@ use crate::session::lanes::{LaneEvent, LaneRequest};
 pub type SourceId = u64;
 
 const KEY: u64 = 0;
+
+/// How long a block that failed its check stays with one source.
+const SINGLE_FOR: Duration = Duration::from_secs(10);
+/// A block that failed this often, each time with parts of several devices, costs one of them its place.
+const MIXED_FAILURES: u32 = 3;
 
 /// What to tell a source.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +87,16 @@ pub struct Pull {
     trimmed: Vec<(SourceId, u32)>,
     /// When each source last completed a slice: a slice asked meanwhile waited behind it there.
     done_at: BTreeMap<SourceId, Duration>,
+    /// Who sent parts of each block not complete yet.
+    from: BTreeMap<u32, BTreeSet<SourceId>>,
+    /// Blocks that failed their check, and how often. Once one did, every source is given whole blocks and its parts
+    /// count only in what it is asked for ([`Pull::takes`]), so the next failure has one sender.
+    failures: BTreeMap<u32, u32>,
+    /// Good blocks each source completed.
+    good: BTreeMap<SourceId, u32>,
+    /// Blocks that failed while a source asked for whole ones was still asked for them: it hears to stop sending one
+    /// before it may be asked again, or it would go on with its remaining parts only.
+    spoilt: Vec<(SourceId, u32)>,
 }
 
 fn ranges(units: &BTreeSet<u32>) -> Vec<(u32, u32)> {
@@ -122,6 +138,10 @@ impl Pull {
             not_wanted: Vec::new(),
             trimmed: Vec::new(),
             done_at: BTreeMap::new(),
+            from: BTreeMap::new(),
+            failures: BTreeMap::new(),
+            good: BTreeMap::new(),
+            spoilt: Vec::new(),
         }
     }
 
@@ -133,6 +153,10 @@ impl Pull {
     fn slices_of(&self, block: u32) -> Range<u32> {
         let per = 1u32 << (self.geometry.shift - self.units.shift);
         (block * per).min(self.units.blocks)..((block + 1) * per).min(self.units.blocks)
+    }
+
+    fn slices_per_block(&self) -> u32 {
+        1 << (self.geometry.shift - self.units.shift)
     }
 
     fn block_of(&self, slice: u32) -> u32 {
@@ -190,9 +214,9 @@ impl Pull {
         let index = self.next_index;
         self.next_index = self.next_index.saturating_add(1);
         let slices = asked.map_or(0..0, |(block, _)| self.slices_of(block));
-        if !piece_asks {
+        if !piece_asks || !self.failures.is_empty() {
             // Asked for whole blocks, it takes every slice of one together.
-            self.scheduler.set_lane_group(source, 1 << (self.geometry.shift - self.units.shift));
+            self.scheduler.set_lane_group(source, self.slices_per_block());
         }
         match self.pending.take() {
             Some(missing) => {
@@ -252,6 +276,7 @@ impl Pull {
         self.piece_asks.remove(&source);
         self.asked_at.retain(|(_, asked_of), _| *asked_of != source);
         self.done_at.remove(&source);
+        self.good.remove(&source);
     }
 
     /// Something arrived from a source (any part, any frame): it is alive.
@@ -270,6 +295,24 @@ impl Pull {
     pub fn bytes_from(&mut self, source: SourceId, now: Duration) -> bool {
         self.now = now;
         self.scheduler.moving(source, now)
+    }
+
+    /// Whether a PART from `source` belongs in the copy, asked before it is written there. It always does until a block
+    /// failed its check; from then on only where the source is asked for something the part brings, or one source could
+    /// spoil the blocks asked of the others and never be found out.
+    pub fn takes(&mut self, source: SourceId, offset: u64, bytes: u64) -> bool {
+        let end = offset.saturating_add(bytes);
+        if bytes == 0 || end > self.geometry.size {
+            return true; // the copy refuses it
+        }
+        let slices = self.units.block_of(offset)..=self.units.block_of(end - 1);
+        if !self.failures.is_empty()
+            && !self.asked.get(&source).is_some_and(|asked| asked.range(slices).next().is_some())
+        {
+            return false;
+        }
+        self.from.entry(self.geometry.block_of(offset)).or_default().insert(source);
+        true
     }
 
     /// `bytes` of a PART from `source` were written to the copy (the receiver's write completion), or arrived for a
@@ -307,6 +350,8 @@ impl Pull {
             return;
         }
         self.now = now;
+        self.from.remove(&block);
+        *self.good.entry(source).or_default() += 1;
         for slice in self.slices_of(block) {
             self.credit(source, slice, now);
         }
@@ -356,23 +401,42 @@ impl Pull {
         }
     }
 
-    /// A block failed its leaf: asked for again, whole.
-    pub fn failed(&mut self, block: u32, now: Duration) {
+    /// A block failed its leaf: asked for again whole, of one source. Answers with the device to drop, when it is
+    /// known who sent rubbish (`device_of` names a source's device, as one may serve on several lanes). Where all of
+    /// the block came from one device, it is that one. Where several sent parts of it nobody can tell yet; a block that
+    /// fails so again and again costs the one of them its place that completed the fewest good blocks.
+    pub fn failed(&mut self, block: u32, device_of: impl Fn(SourceId) -> u64, now: Duration) -> Option<u64> {
         if block >= self.geometry.blocks {
-            return;
+            return None;
         }
         let slices = self.slices_of(block);
+        let mut good: BTreeMap<u64, u32> = BTreeMap::new();
+        for source in self.from.remove(&block).unwrap_or_default() {
+            *good.entry(device_of(source)).or_default() += self.good.get(&source).copied().unwrap_or(0);
+        }
+        if self.failures.is_empty() {
+            let units = self.slices_per_block();
+            self.asked.keys().for_each(|source| self.scheduler.set_lane_group(*source, units));
+        }
+        let failures = self.failures.entry(block).or_insert(0);
+        *failures += 1;
+        let known = good.len() == 1 || *failures >= MIXED_FAILURES;
+        let rubbish = good.into_iter().rev().min_by_key(|(_, good)| *good).map(|(device, _)| device).filter(|_| known);
+        self.scheduler.keep_single(KEY, slices.clone(), now + SINGLE_FOR);
         for asked in self.asked.values_mut() {
             asked.retain(|s| !slices.contains(s));
         }
-        for whole in self.whole.values_mut() {
-            whole.remove(&block);
+        for (source, whole) in &mut self.whole {
+            if whole.remove(&block) {
+                self.spoilt.push((*source, block));
+            }
         }
         for slice in slices.clone() {
             self.arrived.remove(&slice);
             self.forget_asked(slice);
         }
         let _ = self.scheduler.want(KEY, &[(slices.start, slices.end - slices.start)], now);
+        rubbish
     }
 
     pub fn tick(&mut self, now: Duration) {
@@ -477,6 +541,11 @@ impl Pull {
             }
         }
         let mut out = Vec::new();
+        for (source, block) in std::mem::take(&mut self.spoilt) {
+            if self.asked.contains_key(&source) {
+                out.push(PullAction::Have { source, ranges: vec![(block, 1)], pieces: Vec::new() });
+            }
+        }
         let sources: BTreeSet<SourceId> = want_blocks.keys().chain(want_slices.keys()).copied().collect();
         for source in sources {
             let ranges = want_blocks.get(&source).map(ranges).unwrap_or_default();

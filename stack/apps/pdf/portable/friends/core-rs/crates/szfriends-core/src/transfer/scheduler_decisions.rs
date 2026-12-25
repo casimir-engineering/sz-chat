@@ -325,6 +325,9 @@ impl Scheduler {
             let mut best: Option<(f64, usize, u32, LaneId)> = None;
             for (at, t) in self.transfers.iter().enumerate() {
                 for (&block, placements) in &t.open {
+                    if self.single.get(&(t.key, block)).is_some_and(|until| now < *until) {
+                        continue;
+                    }
                     let live: Vec<&Placement> =
                         placements.iter().filter(|p| self.lanes.get(&p.lane).is_some_and(|l| l.working())).collect();
                     if live.len() != 1 {

@@ -543,13 +543,21 @@ impl Store {
         Ok(())
     }
 
-    pub fn peer_cancelled_transfer(&mut self, transfer_id: &str, conversation_id: &str) -> Result<()> {
+    /// `failure`: nobody cancelled it, or nothing says that somebody did. A file on its way here counts as failed then.
+    pub fn peer_cancelled_transfer(
+        &mut self,
+        transfer_id: &str,
+        conversation_id: &str,
+        failure: Option<&str>,
+    ) -> Result<()> {
         self.write(|conn| {
             let record = load(conn, transfer_id)?.ok_or(StoreError::NotFound)?;
             if conversation_id.is_empty() || record.conversation_id != conversation_id {
                 return Err(StoreError::Invalid("not this friend's transfer"));
             }
-            apply_event(conn, transfer_id, TransferEvent::Cancelled, None).map(|_| ())
+            let failure = failure.filter(|_| !record.outgoing && record.state == TransferState::Receiving);
+            let event = if failure.is_some() { TransferEvent::Failed } else { TransferEvent::Cancelled };
+            apply_event(conn, transfer_id, event, failure).map(|_| ())
         })?;
         self.receiving.forget(transfer_id);
         Ok(())

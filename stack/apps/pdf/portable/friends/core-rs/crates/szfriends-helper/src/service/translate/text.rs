@@ -1,6 +1,8 @@
 //! What the library does with the words themselves: which language they are in, what no engine may touch, and whether a
 //! translation can be trusted by itself.
 
+use szfriends_core::presentation::text::hidden;
+
 /// The languages offered, with the names the models know them by.
 pub(super) const LANGUAGES: [(&str, &str); 16] = [
     ("en", "English"),
@@ -33,6 +35,17 @@ pub(super) fn name(language: &str) -> &'static str {
 pub(super) fn same(a: &str, b: &str) -> bool {
     let base = |l: &str| l.split('-').next().unwrap_or("").to_owned();
     base(a) == base(b)
+}
+
+/// Whether somebody who reads `to` reads this too: `en-US` for `en`, `zh-CN` for `zh-Hans`, but no other script.
+pub(super) fn reads(language: &str, to: &str) -> bool {
+    let (language, to) = (language.to_ascii_lowercase(), to.to_ascii_lowercase());
+    let traditional = |l: &str| l.split('-').skip(1).find_map(|part| match part {
+        "hant" => Some(true),
+        "hans" => Some(false),
+        _ => None,
+    }).unwrap_or_else(|| l.split('-').any(|part| matches!(part, "tw" | "hk" | "mo")));
+    same(&language, &to) && (!to.starts_with("zh") || traditional(&language) == traditional(&to))
 }
 
 /// Common short words of each language in Latin letters, in the order of a tie.
@@ -144,6 +157,20 @@ pub(super) fn take_out(text: &str) -> (String, Vec<String>) {
     (out, parts)
 }
 
+/// `text`, in which `parts` stand as they are, with their marks instead: a translation nobody here asked for.
+pub(super) fn marked(text: &str, parts: &[String]) -> String {
+    let mut text = text.to_owned();
+    if parts.iter().any(|part| part.starts_with(OPEN)) {
+        return text; // it can't be told from a mark
+    }
+    let mut longest: Vec<usize> = (0..parts.len()).collect();
+    longest.sort_by_key(|n| std::cmp::Reverse(parts[*n].len()));
+    for n in longest {
+        text = text.replacen(&parts[n], &mark(n + 1), 1);
+    }
+    text
+}
+
 /// How many characters at the start of `rest` no engine may touch.
 fn length(rest: &[char], begins: bool) -> usize {
     let until = |from: usize, end: &str| {
@@ -207,6 +234,12 @@ fn address_length(rest: &[char]) -> usize {
     }
 }
 
+/// Whether `translated` lost signs around words that `said` hides until they are tapped. A line that has room for one text
+/// says the original then, which still has them.
+pub(super) fn uncovers(said: &str, translated: &str) -> bool {
+    hidden(translated).len() < hidden(said).len()
+}
+
 /// The translation with everything back in its place, and whether the reader should see the original with it: a number
 /// or something taken out is missing. `None` when it is no translation at all.
 pub(super) fn put_back(source: &str, parts: &[String], translated: &str) -> Option<(String, bool)> {
@@ -225,6 +258,7 @@ pub(super) fn put_back(source: &str, parts: &[String], translated: &str) -> Opti
             }
             None => false,
         });
+    doubtful |= uncovers(source, &text);
     // From the last: what was taken out may look like a mark itself.
     for (n, part) in parts.iter().enumerate().rev() {
         let mark = mark(n + 1);

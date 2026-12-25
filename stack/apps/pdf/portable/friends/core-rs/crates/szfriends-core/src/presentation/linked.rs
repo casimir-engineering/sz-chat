@@ -63,6 +63,15 @@ pub struct LinkedChat {
     pub at: i64,
 }
 
+impl LinkedChat {
+    /// Whether words between `||` stay covered there: always, unless its connector names styles and not hidden words. One
+    /// from before, or an earlier bridge between, names neither.
+    pub(super) fn covers(&self) -> bool {
+        let has = |feature: &str| self.features.iter().any(|f| f == feature);
+        has("hide") || !has("format")
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LinkedItem {
     pub facts: ItemFacts,
@@ -345,7 +354,7 @@ impl SnapshotBuilder {
                     "sender_label": sender,
                     "time_label": s.time_label(facts.sent_at, now),
                     "timestamp_ms": hit.at,
-                    "excerpt": self.excerpt(&facts),
+                    "excerpt": self.excerpt(&facts, hit.chat.covers()),
                 }), &hit.chat.app))
             })
             .collect();
