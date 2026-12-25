@@ -260,7 +260,7 @@ private class Spot(val start: Int, val end: Int, val run: () -> Unit)
 
 /** The words of a message. Only a link, a phone number and hidden words take a tap. Everything else is the bubble's. */
 @Composable
-internal fun MessageWords(raw: String, item: String, size: Int, outgoing: Boolean, last: LastLine? = null, menu: () -> Unit) {
+internal fun MessageWords(raw: String, item: String, size: Int, outgoing: Boolean, last: LastLine? = null, found: Found? = null, menu: () -> Unit) {
     val parts = remember(raw) { messageParts(raw) }
     var asking by remember { mutableStateOf<Pair<String, String>?>(null) }
     val context = LocalContext.current
@@ -268,8 +268,8 @@ internal fun MessageWords(raw: String, item: String, size: Int, outgoing: Boolea
         val server = doubtful(address)
         if (server == null) openLink(context, address) else asking = address to server
     } }
-    parts.singleOrNull()?.takeIf { !it.block }?.let { PlainPart(it, item, size, outgoing, open, last, menu) } ?: Column {
-        for (part in parts) if (part.block) CodeBlock(part.text, size) else PlainPart(part, item, size, outgoing, open, null, menu)
+    parts.singleOrNull()?.takeIf { !it.block }?.let { PlainPart(it, item, size, outgoing, open, last, found, menu) } ?: Column {
+        for (part in parts) if (part.block) CodeBlock(part.text, size) else PlainPart(part, item, size, outgoing, open, null, found, menu)
     }
     asking?.let { (address, server) -> DoubtfulLink(address, server) { asking = null } }
 }
@@ -287,7 +287,7 @@ internal fun DoubtfulLink(address: String, server: String, close: () -> Unit) {
         confirmButton = { TextButton({ close(); openLink(context, address) }) { Text("Open") } })
 }
 
-private fun styled(part: WordsPart, color: Color, ink: Color, size: Int, covered: Boolean): AnnotatedString = buildAnnotatedString {
+private fun styled(part: WordsPart, color: Color, ink: Color, size: Int, covered: Boolean, found: List<IntRange>, mark: Color): AnnotatedString = buildAnnotatedString {
     append(part.text)
     for (one in part.marks) when (one.mark) {
         Mark.BOLD -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), one.start, one.end)
@@ -301,18 +301,22 @@ private fun styled(part: WordsPart, color: Color, ink: Color, size: Int, covered
         addStyle(SpanStyle(color, textDecoration = if (struck) TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
             else TextDecoration.Underline), link.start, link.end)
     }
+    // What is covered doesn't tell that it has the words.
+    for (one in found) if (!covered || part.hidden.none { it.start <= one.last && one.first < it.end }) addStyle(SpanStyle(background = mark), one.first, one.last + 1)
     if (covered) for (one in part.hidden) addStyle(SpanStyle(Color.Transparent, background = Color.Transparent, textDecoration = TextDecoration.None), one.start, one.end)
 }
 
 @Composable
-private fun PlainPart(part: WordsPart, item: String, size: Int, outgoing: Boolean, open: (String) -> Unit, last: LastLine?, menu: () -> Unit) {
+private fun PlainPart(part: WordsPart, item: String, size: Int, outgoing: Boolean, open: (String) -> Unit, last: LastLine?, found: Found?, menu: () -> Unit) {
     val line = (size + 5).sp
-    if (part.links.isEmpty() && part.marks.isEmpty()) return Text(remember(part) { AnnotatedString(part.text) }, fontSize = size.sp, lineHeight = line, onTextLayout = { last?.of(it) })
+    val places = remember(part, found) { found?.places(part.text).orEmpty() }
+    if (part.links.isEmpty() && part.marks.isEmpty() && places.isEmpty()) return Text(remember(part) { AnnotatedString(part.text) }, fontSize = size.sp, lineHeight = line, onTextLayout = { last?.of(it) })
     val haptic = LocalHapticFeedback.current
     val ink = LocalContentColor.current
     val color = if (outgoing) Tones.linkOut.now else Tones.linkIn.now
     val covered = part.hidden.isNotEmpty() && item !in unhidden
-    val words = remember(part, color, ink, size, covered) { styled(part, color, ink, size, covered) }
+    val mark = MaterialTheme.colorScheme.primary.copy(alpha = .35f)
+    val words = remember(part, color, ink, size, covered, places, mark) { styled(part, color, ink, size, covered, places, mark) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val showMenu by rememberUpdatedState(menu)
     val spots = remember(part, covered, open) {

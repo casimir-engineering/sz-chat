@@ -69,7 +69,9 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
             Text("Draft: ", style = Texts.chatMessage, color = Tones.chatDraft.now)
             Text(draft.body.ifBlank { draft.files.firstOrNull()?.let(::fileLabel) ?: if (draft.pending.isNotEmpty()) "Pending message" else "Reply" },
                 style = Texts.chatMessage, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Tones.chatMessage.now)
-        } else Text(remember(row) { previewWords(row.string("subtitle")) }, style = Texts.chatMessage, color = Tones.chatMessage.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else Text(MaterialTheme.colorScheme.primary.let { blue -> remember(row, blue) {
+            withFound(previewWords(row.string("subtitle")), row.string("found"), row.optInt("found_after"), blue)
+        } }, style = Texts.chatMessage, color = Tones.chatMessage.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }) {
         connection(row.optJSONObject("route"), row.optJSONObject("found"))?.let { RouteIndicator(it) }
         val quiet = muted || row.optBoolean("quiet")

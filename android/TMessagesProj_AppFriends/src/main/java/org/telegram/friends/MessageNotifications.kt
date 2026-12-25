@@ -297,7 +297,7 @@ internal object MessageNotifications : NotificationPresenter {
     // Telegram NotificationsController.createNotificationShortcut: the system, and phones that draw notifications in
     // their own way, take a conversation's picture from its shortcut first.
     private fun shortcut(context: Context, tag: String, name: String, icon: IconCompat, person: Person?) =
-        ShortcutInfoCompat.Builder(context, tag).setShortLabel(name).setLongLabel(name).setIcon(icon)
+        ShortcutInfoCompat.Builder(context, tag).setShortLabel(name.legible()).setLongLabel(name.legible()).setIcon(icon)
             .setIntent(openIntent(context, tag)).setLongLived(true).setLocusId(LocusIdCompat(tag))
             .apply { person?.let(::setPerson) }.build()
 
@@ -368,7 +368,7 @@ internal object MessageNotifications : NotificationPresenter {
         // After a restart the older messages on the card are no longer known here, and it stays as it is.
         if (again || old == null || before != null) shown[tag] = Shown(
             (before?.requests.takeIf { old != null }.orEmpty() + batch).takeLast(10), faces)
-        val builder = base(context).setContentTitle(latest.title).setContentText(previewWords(latest.body))
+        val builder = base(context).setContentTitle(latest.title.legible()).setContentText(previewWords(latest.body))
             .setLargeIcon(picture).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)
             .setContentIntent(openChat(context, tag)).setDeleteIntent(action(context, DISMISS, tag, revision))
             // Only the pictures are new after a redraw. A silent card would take away the banner that may still be on the screen.
@@ -388,7 +388,7 @@ internal object MessageNotifications : NotificationPresenter {
         if (messages) {
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
                 .setGroupConversation(group)
-            if (group) style.setConversationTitle(latest.title)
+            if (group) style.setConversationTitle(latest.title.legible())
             old?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
                 ?.messages?.takeLast((10 - batch.size).coerceAtLeast(0))?.forEach {
                     val person = it.person
@@ -401,7 +401,7 @@ internal object MessageNotifications : NotificationPresenter {
                 val sender = writer?.name ?: if (group) latest.title else item.title
                 val text = if (group) item.body.substringAfter(": ") else item.body
                 // Two people with the same name are not one: the key keeps their messages apart.
-                val person = Person.Builder().setName(sender.ifBlank { latest.title }).setKey(writer?.id)
+                val person = Person.Builder().setName(sender.ifBlank { latest.title }.legible()).setKey(writer?.id)
                     .setIcon(writer?.let(faces::of)?.let(IconCompat::createWithBitmap) ?: icon).build()
                 val timestamp = runCatching { Instant.parse(item.time).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
                 // The system keeps the picture of a message it takes for the same one, and goes by its time.

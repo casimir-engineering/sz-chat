@@ -95,8 +95,12 @@ internal fun PersonFacts(facts: JSONObject?) {
     val hidden = facts?.optBoolean("self") == true && !idReady(list?.optJSONObject("footer"))
     val rows = listOf("Friends ID" to "friends_id", "Username" to "username", "Phone" to "phone")
         .map { (label, field) -> label to facts?.string(field).orEmpty() }.filter { (label, value) -> value.isNotBlank() && !(hidden && label == "Friends ID") }
-    if (rows.isNotEmpty()) ContactSection {
+    // What a linked app says beyond that, in its own order: a region, a signature.
+    val more = facts?.entries("details").orEmpty().map { it.string("label").trim() to it.string("value").trim() }
+        .filter { (label, value) -> label.isNotEmpty() && value.isNotEmpty() }.take(12)
+    if (rows.isNotEmpty() || more.isNotEmpty()) ContactSection {
         for ((label, value) in rows) ContactRow(value, label, trailing = "Copy", clickLabel = "Copy", leftToRight = true) { copyPrivateText(context, label, value) }
+        for ((label, value) in more) ContactRow(value, label, trailing = "Copy", clickLabel = "Copy") { copyPrivateText(context, label, value) }
     }
 }
 

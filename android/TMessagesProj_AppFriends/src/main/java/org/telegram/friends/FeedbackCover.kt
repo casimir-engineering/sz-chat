@@ -83,7 +83,7 @@ internal fun Text(
     letterSpacing: TextUnit = TextUnit.Unspecified, textDecoration: TextDecoration? = null, textAlign: TextAlign? = null, lineHeight: TextUnit = TextUnit.Unspecified,
     overflow: TextOverflow = TextOverflow.Clip, softWrap: Boolean = true, maxLines: Int = Int.MAX_VALUE, minLines: Int = 1,
     style: TextStyle = LocalTextStyle.current, shown: Boolean = true, autoSize: androidx.compose.foundation.text.TextAutoSize? = null,
-) = androidx.compose.material3.Text(text, modifier.coverText(color, style) { shown && isLabel(text) }, color, fontSize = fontSize,
+) = androidx.compose.material3.Text(remember(text) { text.legible() }, modifier.coverText(color, style) { shown && isLabel(text) }, color, fontSize = fontSize,
     fontStyle = fontStyle, fontWeight = weight(fontWeight), fontFamily = fontFamily, letterSpacing = letterSpacing, textDecoration = textDecoration,
     textAlign = textAlign, lineHeight = lineHeight, overflow = overflow, softWrap = softWrap, maxLines = maxLines,
     minLines = minLines, style = style, autoSize = autoSize)
@@ -148,5 +148,5 @@ internal fun <T : View> AndroidView(factory: (android.content.Context) -> T, mod
 @Composable
 internal fun FriendsAvatar(avatar: JSONObject?, size: Dp) = Box(Modifier.cover(shape = CircleShape), Alignment.Center) {
     val animal = remember(avatar?.toString()) { AnimalPictures.of(avatar) }
-    if (animal != null) AnimalPicture(animal, size) else app.shenzhen.friends.plugin.FriendsAvatar(avatar, size)
+    if (animal != null) AnimalPicture(animal, size) else app.shenzhen.friends.plugin.FriendsAvatar(remember(avatar) { legibleFace(avatar) }, size)
 }

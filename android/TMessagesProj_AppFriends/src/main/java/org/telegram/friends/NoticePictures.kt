@@ -157,7 +157,7 @@ internal object NoticePictures {
             paint.textSize = size * 0.39f
             paint.textAlign = Paint.Align.CENTER
             paint.color = Color.WHITE
-            drawText(own.string("initials"), size / 2f, size / 2f - (paint.ascent() + paint.descent()) / 2, paint)
+            drawText(own.string("initials").legible(), size / 2f, size / 2f - (paint.ascent() + paint.descent()) / 2, paint)
         }
     }
 

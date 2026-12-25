@@ -39,6 +39,7 @@ internal class FeedbackWindow(private val activity: Activity, private val button
     private val height = (48 * density).roundToInt()
     private var handle: FeedbackHandle? = null
     private var below = emptyList<View>()
+    private var heard = emptyList<View>()
     private var closed = false
     private var screen = ""
     private var area = Rect.Zero
@@ -68,7 +69,8 @@ internal class FeedbackWindow(private val activity: Activity, private val button
 
     fun close() {
         closed = true
-        below.forEach(::forget)
+        heard.forEach(::forget)
+        heard = emptyList()
         below = emptyList()
         handle?.let(::remove)
         handle = null
@@ -92,11 +94,14 @@ internal class FeedbackWindow(private val activity: Activity, private val button
         if (closed || activity.isFinishing || activity.isDestroyed) return
         val windows = shownWindows(activity)
         val opened = windows.filter { it !in below }
-        below.filter { it !in windows }.forEach(::forget)
-        opened.forEach {
+        // While the phone is locked no window shows, and the screen's own is the one that tells when it is back.
+        val hear = (windows + activity.window.decorView).distinct()
+        heard.filter { it !in hear }.forEach(::forget)
+        hear.filter { it !in heard }.forEach {
             it.viewTreeObserver.addOnWindowFocusChangeListener(this)
             it.viewTreeObserver.addOnGlobalLayoutListener(this)
         }
+        heard = hear
         below = windows
         val top = spot(windows)
         val old = handle

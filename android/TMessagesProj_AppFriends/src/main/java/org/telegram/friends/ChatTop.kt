@@ -98,7 +98,7 @@ internal fun ChatHeader(title: String, subtitle: String = "", back: () -> Unit, 
             .padding(start = if (face == null) 14.dp else 2.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             face?.invoke()
             Column(Modifier.weight(1f).padding(start = if (face == null) 0.dp else Sizes.headerTextStart - Sizes.headerPicture)) {
-                Text(title, color = Tones.barTitle.now, style = Texts.headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                Text(title.legible(), color = Tones.barTitle.now, style = Texts.headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     autoSize = smallerIfLong(Texts.headerTitle.fontSize))
                 if (subtitle.isNotBlank() || route != null) Row(
                     Modifier.offset(y = (-1).dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {

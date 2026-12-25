@@ -176,7 +176,7 @@ private fun IconFace(icon: PictureIcon, color: Color, size: Dp, modifier: Modifi
 }
 
 @Composable
-private fun SheetRow(icon: Int, label: String, enabled: Boolean, act: () -> Unit) {
+internal fun SheetRow(icon: Int, label: String, enabled: Boolean, act: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClick = act).heightIn(min = 50.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)

@@ -40,6 +40,7 @@ internal fun groupMessage(id: String, draft: Draft): JSONObject {
     require(validGroupId(id) && !draft.empty && draft.files.isEmpty() && draft.token.length in 16..64)
     require(draft.text.toByteArray().size <= GROUP_BYTES && '\u0000' !in draft.text)
     return JSONObject().put("group_id", id).put("text", draft.text).put("client_token", draft.token)
+        .putOpt("mentions", draft.chosen("conversation_id"))
 }
 
 internal fun groupUnavailable(data: JSONObject?) = groupNotice(data) != null
@@ -53,6 +54,10 @@ internal fun groupNotice(data: JSONObject?) = data?.string("notice")?.takeIf { i
 
 /** The person left, was removed, or the group ended. What was written stays. */
 internal fun groupOver(data: JSONObject?) = data?.string("unavailable_reason") in setOf("left", "removed", "ended")
+
+/** Members can be mentioned: everybody sees who is in the group, and those mentioned are told. */
+internal fun groupMentions(data: JSONObject?) = "groups.mention" in app.shenzhen.friends.plugin.FriendsHost.helperCapabilities() &&
+    data?.takeIf { it.has("features") }?.strings("features").orEmpty().contains("mention")
 
 internal fun distributed(data: JSONObject?) = data?.string("distribution") == "owner"
 
@@ -103,7 +108,7 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
             .put("unread_count", unread).put("unread", state == "invited" || unread > 0)
             .put("timestamp_ms", group.optLong("updated_at") * 1000).put("time_label", groupTime(group.optLong("updated_at")))
             // Only there when the library can mute groups.
-            .putOpt("muted", group.opt("muted")))
+            .putOpt("muted", group.opt("muted")).putOpt("mentioned", group.opt("mentioned")))
     }
     inbox.entries("rows").forEach { rows.put(it) }
     return JSONObject().put("rows", rows)
@@ -159,7 +164,7 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
 // A freshly invited member can arrive before their contact avatar. Avoid a
 // blank circle, including when a name starts with a supplementary character.
 internal fun initialsAvatar(name: String): JSONObject {
-    val words = name.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
+    val words = name.legible().trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
     val initials = when (words.size) {
         0 -> "?"
         1 -> words.first().substring(0, words.first().offsetByCodePoints(0, 1))

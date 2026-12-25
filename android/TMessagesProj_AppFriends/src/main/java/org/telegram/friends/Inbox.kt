@@ -75,6 +75,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     val needs = remember(data) { NeedsYou.of(data) }
     val links = remember(data) { LinkState.of(data) }
     val linkTime = rememberLinkClock(links.isNotEmpty())
+    val slowLinks = rememberSlowLinks(links)
     var aboutLink by remember { mutableStateOf<String?>(null) }
     val inbound = remember(data) { data?.entries("rows")?.count(::incomingRequest) ?: 0 }
     val history = rememberHistorySearch(data?.optJSONObject("footer")?.string("friends_id").orEmpty(),
@@ -378,7 +379,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                         linkedApps.forEach { item ->
                             val link = links[item.id].takeIf { needs.none { need -> need.app == item.id } }
                             // From another tab the green dot has nothing to explain, so there it is a part of the tab.
-                            val about = if (link == null || app?.id != item.id && link.shown(linkTime) == LinkState.Shown.OK) null else ({
+                            val about = if (link == null || app?.id != item.id && link.shown == LinkState.Shown.OK) null else ({
                                 if (app?.id != item.id) store.openApp(item.id)
                                 aboutLink = item.id
                             })
@@ -389,7 +390,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                 Row(Modifier.widthIn(max = 200.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     AppIcon(item.source, item.name, 20.dp, icon = item.icon.ifBlank { icons[item.id].orEmpty() })
-                                    LinkDot(links[item.id], needs.any { it.app == item.id }, linkTime, about)
+                                    LinkDot(links[item.id], needs.any { it.app == item.id }, about)
                                     Text(item.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val waits = item.unread + (guestsUnread[item.id] ?: 0)
                                     if (waits > 0) Text("· $waits".asLabel())
@@ -445,7 +446,8 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                     if (search == null && !archive && folder == null) needs.forEach { item ->
                         if (app == null || app.id == item.app) NeedsYouCard(item, linkedApps.firstOrNull { it.id == item.app })
                     }
-                    if (app != null && search == null && !archive && needs.none { it.app == app.id }) links[app.id]?.let { LinkLine(it, linkTime) { aboutLink = app.id } }
+                    if (app != null && search == null && !archive && needs.none { it.app == app.id }) links[app.id]?.takeIf { it.shown != LinkState.Shown.STARTING || app.id in slowLinks }
+                        ?.let { LinkLine(it) { aboutLink = app.id } }
                     if (search == null && !archive && hidden.isNotEmpty() && folder == null && app == null && localIds.isEmpty()) {
                         ArchiveRow(hidden.joinToString(limit = 4) { it.string("title") }) { store.archive = true }
                     }
@@ -546,6 +548,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                             val excerpt = hit.entries("excerpt").joinToString("") { it.string("text") }
                             val row = JSONObject().put("title", hit.string("conversation_title"))
                                 .put("subtitle", if (sender == null) excerpt else "$sender · $excerpt")
+                                .put("found", history.input.orEmpty()).put("found_after", if (sender == null) 0 else sender.length + 3)
                                 .put("time_label", hit.string("time_label")).put("avatar", hit.optJSONObject("avatar"))
                             if (app == null) combined?.entries("rows")
                                 ?.firstOrNull { isAppRef(it.string("conversation_id")) && it.string("conversation_id") == hit.string("conversation_id") }

@@ -114,7 +114,7 @@ internal object NeedsYouNotices {
             } else if (!AppLock.check()) shown.firstOrNull { it.tag == item.app }?.let { old ->
                 // Other words for the same request. Dismissed, it stays away until the connector asks again.
                 val was = old.notification.extras
-                if (was.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString() != item.title ||
+                if (was.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString() != item.title.legible() ||
                     was.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString() != item.text) post(item, sound = false)
             }
         }
@@ -133,7 +133,7 @@ internal object NeedsYouNotices {
             .setContentIntent(MessageNotifications.openChat(app, NEEDS_YOU)).build())
         if (AppLock.check()) manager().notify(item.app, NOTICE, hidden(app).setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setContentIntent(tap).setSilent(!sound).setOnlyAlertOnce(!sound).build())
-        else manager().notify(item.app, NOTICE, base(app).setContentTitle(item.title).setContentText(item.text)
+        else manager().notify(item.app, NOTICE, base(app).setContentTitle(item.title.legible()).setContentText(item.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(item.text)).setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setContentIntent(tap).setSilent(!sound).setOnlyAlertOnce(!sound)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -240,7 +240,7 @@ internal fun NeedsYouCard(item: NeedsYou, app: PluginApp?) {
         .padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         AppIcon(app?.source.orEmpty(), item.name.ifBlank { app?.name.orEmpty() }, 40.dp, icon = app?.icon.orEmpty())
         Column(Modifier.weight(1f)) {
-            Text(item.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(item.title.legible(), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             val text = if (elsewhere) item.elsewhere else item.text
             if (text.isNotEmpty()) Text(text, Modifier.padding(top = 2.dp), fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -259,7 +259,7 @@ internal fun NeedsYouLine(chat: String) {
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary.copy(alpha = .12f))
         .then(if (item.canTap) Modifier.clickable(role = Role.Button) { NeedsYouNotices.tap(context, item) } else Modifier)
         .heightIn(min = 44.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Text(if (item.key in NeedsYouNotices.elsewhere) item.elsewhere else item.title, Modifier.weight(1f), fontSize = 15.sp,
+        Text(if (item.key in NeedsYouNotices.elsewhere) item.elsewhere else item.title.legible(), Modifier.weight(1f), fontSize = 15.sp,
             fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = nearbyInk())
         if (item.canTap) Icon(painterResource(R.drawable.msg_arrow_back), null, Modifier.size(18.dp).rotate(180f), tint = nearbyInk())
     }

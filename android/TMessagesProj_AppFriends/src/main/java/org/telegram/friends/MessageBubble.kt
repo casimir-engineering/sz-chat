@@ -3,6 +3,7 @@ package org.telegram.friends
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -141,6 +142,8 @@ internal fun MessageBubble(
     onFile: (() -> Unit)? = null,
     // What it quotes, in the reader's language.
     quoteInYours: String = "",
+    // What the chat is searched for.
+    found: Found? = null,
     // The whole chat is translated: the bar at the top says so, not every message.
     chatTranslated: Boolean = false,
 ) {
@@ -155,7 +158,10 @@ internal fun MessageBubble(
     }
     val messageSize = LocalAppearance.current.textSize
     val picture = remember(item) { messagePicture(item) }
-    val highlight = if (item.optBoolean("highlighted") || selected == true) Modifier.background(colors.primary.copy(alpha = .15f)) else Modifier
+    val marked = item.optBoolean("highlighted")
+    // The mark after a jump fades away.
+    val mark by animateFloatAsState(if (marked) 1f else 0f, if (marked) snap() else tween(400), label = "Found")
+    val highlight = if (mark > 0f || selected == true) Modifier.background(colors.primary.copy(alpha = if (selected == true) .15f else .15f * mark)) else Modifier
     val quote = remember(item) { splitReply(item.string("text")) }
     val excerpt = remember(item) { replyExcerpt(item) }
     val forward = forwarded(item).takeIf { live }
@@ -204,10 +210,18 @@ internal fun MessageBubble(
     val translation = item.optJSONObject("translation")
     val inYours = remember(item) { translated(item) }
     val both = translation?.optBoolean("uncertain") == true
-    var original by remember(item.string("item_id")) { mutableStateOf(false) }
+    var chosen by remember(item.string("item_id")) { mutableStateOf(false) }
+    // The match shows the text that has the words. Afterwards the message is as it was.
+    var searching by remember(item.string("item_id"), found?.terms) { mutableStateOf<Boolean?>(null) }
+    val here = found?.item == item.string("item_id")
+    val other = remember(item, words, chosen, found) {
+        here && !both && inYours.isNotEmpty() && !found!!.within(if (chosen) words else inYours) && found.within(if (chosen) inYours else words)
+    }
+    val original = (if (found == null) null else searching) ?: (chosen != other)
+    fun flip() { if (found == null) chosen = !original else searching = !original }
     val read = if (inYours.isEmpty() || both || original) words else inYours
     // It has just come, and its translation is on the way: for a moment there are lines where the words will be.
-    val arriving = translation?.string("state") == "waiting" && translation.optBoolean("new")
+    val arriving = translation?.string("state") == "waiting" && translation.optBoolean("new") && !(here && found!!.within(words))
     val quiet = arriving || chatTranslated && !both && translation?.string("state") == "ready"
     val quotedWords = quoted?.string("text").orEmpty().ifBlank { quote?.quote.orEmpty() }
     val key = item.string("item_id")
@@ -280,7 +294,7 @@ internal fun MessageBubble(
                     val timed = (ending || reacted) && !bare
                     val said = @Composable { Box(Modifier.arriving(arriving, messageSize)) {
                         if (large != null) Text(read.trim(), fontSize = large.sp)
-                        else MessageWords(read, key, messageSize, outgoing, if (ending) last else null) { menu = hasMenu }
+                        else MessageWords(read, key, messageSize, outgoing, if (ending) last else null, found?.takeIf { it.within(read) }) { menu = hasMenu }
                     } }
                     WithTime(if (timed) last else null, { MessageEnd(item, outgoing) }) {
                     item.string("sender").takeIf { it.isNotBlank() && place.first }?.let { name ->
@@ -315,9 +329,9 @@ internal fun MessageBubble(
                     }
                     if (both && inYours.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 6.dp), thickness = .5.dp, color = LocalContentColor.current.copy(alpha = .3f))
-                        MessageWords(inYours, key, messageSize, outgoing) { menu = hasMenu }
+                        MessageWords(inYours, key, messageSize, outgoing, found = found?.takeIf { it.within(inYours) }) { menu = hasMenu }
                     }
-                    if (translation != null && !quiet) TranslationLine(translation, original, { original = !original }) { onTranslate?.invoke() }
+                    if (translation != null && !quiet) TranslationLine(translation, original, ::flip) { onTranslate?.invoke() }
                     if (voice && chat.isNotEmpty()) VoiceLine(chat, item)
                     // Keep the main task visible. Destructive choices stay in
                     // the menu and go through the same confirmation logic.
@@ -354,7 +368,7 @@ internal fun MessageBubble(
                     }
                 }
             }
-            val turn = MenuChoice(if (original) "Show translation" else "Show original", R.drawable.msg_translate) { original = !original }
+            val turn = MenuChoice(if (original) "Show translation" else "Show original", R.drawable.msg_translate, ::flip)
             ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect,
                 if (inYours.isEmpty()) listOfNotNull(turn.takeIf { chatTranslated && translation == null && quoteInYours.isNotEmpty() }) + extra else listOfNotNull(MenuChoice("Copy translation", R.drawable.msg_copy) { copyPrivateText(context, "Message", plainWords(inYours)) },
                     if (quiet) turn else null) + extra, choices)

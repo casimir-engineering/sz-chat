@@ -129,7 +129,7 @@ internal object IncomingNotifications {
 
     private fun caller(call: DirectCall): String =
         sequenceOf(call.name, call.hostName).map { it.filterNot(Char::isISOControl).trim() }
-            .firstOrNull { it.isNotEmpty() } ?: if (call.key.conference) "Group call" else "Unknown caller"
+            .firstOrNull { it.isNotEmpty() }?.legible() ?: if (call.key.conference) "Group call" else "Unknown caller"
 
     private fun base(context: Context, channel: String) = NotificationCompat.Builder(context, channel)
         .setSmallIcon(R.drawable.msg_calls)
@@ -341,8 +341,8 @@ internal object IncomingNotifications {
         val inbox = MessageNotifications.openChat(context, tag)
         val notification = base(context, MISSED_CHANNEL)
             .setCategory(Notification.CATEGORY_MISSED_CALL)
-            .setContentTitle(title)
-            .setContentText(if (AppLock.check()) null else who)
+            .setContentTitle(title.legible())
+            .setContentText(if (AppLock.check()) null else who.legible())
             .setContentIntent(inbox)
             .setAutoCancel(true)
             .inGroup(MISSED_GROUP)

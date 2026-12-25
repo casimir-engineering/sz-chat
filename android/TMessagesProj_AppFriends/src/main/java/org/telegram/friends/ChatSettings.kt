@@ -1,7 +1,5 @@
 package org.telegram.friends
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
@@ -15,7 +13,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -130,27 +127,11 @@ internal fun ChatSettings(back: (() -> Unit)?, profile: () -> Unit, appearance: 
             if (BuildConfig.UPDATE_ENABLED) UpdateLink(updates)
         }
     }
-    val bitmap by key(id) { produceState<android.graphics.Bitmap?>(null, id, given) {
-        if (given) value = withContext(Dispatchers.Default) { runCatching { friendsIdBitmap(id) }.getOrNull() }
-    } }
     LaunchedEffect(given) { if (!given) qr = false }
-    if (qr && given) ProfileCode(id, bitmap) { qr = false }
+    if (qr && given) MyCode { qr = false }
 }
 
 internal fun idReady(footer: JSONObject?) = footer?.optBoolean("id_ready", true) != false
-
-@Composable
-private fun ProfileCode(id: String, bitmap: android.graphics.Bitmap?, close: () -> Unit) {
-    val context = LocalContext.current
-    AlertDialog(onDismissRequest = close, title = { Text("@$id", style = LocalTextStyle.current.leftToRight()) }, text = {
-        bitmap?.let { Image(it.asImageBitmap(), "My QR code", Modifier.fillMaxWidth().aspectRatio(1f)) }
-    }, confirmButton = {
-        TextButton(onClick = {
-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Username", id))
-            close()
-        }) { Text("Copy username") }
-    }, dismissButton = { TextButton(onClick = close) { Text("Close") } })
-}
 
 @Composable
 private fun SettingsLink(icon: Int, title: String, open: () -> Unit, destructive: Boolean = false) =

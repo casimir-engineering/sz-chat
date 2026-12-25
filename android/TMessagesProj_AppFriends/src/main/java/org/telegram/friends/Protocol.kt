@@ -64,6 +64,10 @@ class Draft(
 
     internal fun recover(): Draft = if (blank && pending.size == 1) pending.single() else this
 
+    /** Whom the person chose and still names, with their ID as [key]. Null if nobody. */
+    internal fun chosen(key: String): JSONArray? = mentions.filter { it.id.isNotBlank() && it.stands(body) }.sortedBy { it.at }
+        .takeIf { it.isNotEmpty() }?.let { all -> JSONArray(all.map { JSONObject().put(key, it.id).put("name", it.name) }) }
+
     /** [previews]: small pictures of the photos among the files, for the other side to see before a photo arrives. */
     fun fields(id: String, previews: Map<File, File> = emptyMap(), files: List<File> = this.files): JSONObject {
         require(id.isNotBlank() && !empty)
@@ -72,8 +76,8 @@ class Draft(
         return JSONObject().put("conversation_id", id).put("client_token", token).apply {
             if (words.isNotBlank()) put("text", words)
             if (reply != null && quoted != null) put("quote_item_id", quoted)
-            val chosen = if (isAppRef(id)) mentions.filter { it.stands(body) }.sortedBy { it.at } else emptyList()
-            if (chosen.isNotEmpty()) put("mentions", JSONArray(chosen.map { JSONObject().put("id", it.id).put("name", it.name) }))
+            if (isAppRef(id)) putOpt("mentions", chosen("id"))
+            else if (id.startsWith("group:")) putOpt("mentions", chosen("conversation_id"))
             if (files.isNotEmpty()) put(if (text.isBlank()) "files" else "attachments", JSONArray().apply {
                 files.forEach { put(JSONObject().put("path", it.absolutePath).put("display_name", it.name)
                     .putOpt("preview", previews[it]?.absolutePath)) }

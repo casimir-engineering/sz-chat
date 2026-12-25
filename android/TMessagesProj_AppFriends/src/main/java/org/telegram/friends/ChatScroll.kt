@@ -276,6 +276,34 @@ internal fun LoadLater(list: LazyListState, rows: List<JSONObject>, more: Boolea
     LaunchedEffect(near, more, newest) { if (near && more && newest != null) show(newest) }
 }
 
+/** Marks the message somebody was taken to for a moment. If the mark stayed, the message would look selected. */
+internal class JumpMark {
+    /** The message whose mark is over. */
+    var over by mutableStateOf<String?>(null)
+        private set
+    private var turn by mutableIntStateOf(0)
+    private var done = 0
+
+    /** To the message where the chat already is: there is nothing to load, only to show again. */
+    fun again() { turn++ }
+
+    @Composable
+    fun Follow(list: LazyListState, rows: List<JSONObject>, target: String) {
+        LaunchedEffect(target, turn) {
+            if (target.isEmpty()) return@LaunchedEffect
+            over = null
+            delay(2000)
+            over = target
+        }
+        LaunchedEffect(turn) {
+            if (turn == done) return@LaunchedEffect
+            done = turn
+            val at = rowOf(rows, target)
+            if (at >= 0) list.animateScrollToItem(at)
+        }
+    }
+}
+
 /** Without the mark of a message that was found, for the one [LoadLater] asked for. */
 internal fun unmarked(items: List<JSONObject>, quiet: String?) = if (quiet == null) items else
     items.map { if (it.string("item_id") == quiet && it.optBoolean("highlighted")) JSONObject(it.toString()).put("highlighted", false) else it }

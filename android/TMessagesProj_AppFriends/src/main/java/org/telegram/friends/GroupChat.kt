@@ -68,8 +68,13 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val list = rememberLazyListState()
     var sent by remember(id) { mutableIntStateOf(0) }
     var quiet by remember(id) { mutableStateOf<String?>(null) }
+    val mark = remember(id) { JumpMark() }
+    val jump: (String) -> Unit = remember(id, feed) { { item ->
+        if (item == quiet) quiet = null
+        if (item == feed?.data?.string("highlight_item_id")) mark.again() else feed?.seek(item)
+    } }
     val messages = remember(data) { data?.let(::groupBubbles).orEmpty() }
-    val items = remember(messages, quiet) { withAlbums(unmarked(messages, quiet)) }
+    val items = remember(messages, quiet, mark.over) { withAlbums(unmarked(unmarked(messages, quiet), mark.over)) }
     // Unread until the newest message was on screen. Who comes back from the group's own pages finds their place again.
     var came by androidx.compose.runtime.saveable.rememberSaveable(id) { mutableStateOf(false) }
     val unread = remember(id, summary == null) {
@@ -121,9 +126,11 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     }
     val available = feed?.searchable == true && data?.string("state") in setOf("active", "unavailable")
     val search = rememberHistorySearch((feed as? GroupFeed)?.account.orEmpty(), HistoryScope(group = id),
-        available, extended = available, query = { checkNotNull(feed).search(it) }) { feed?.seek(it) }
+        available, extended = available, query = { checkNotNull(feed).search(it) }, jump = jump)
+    val found = rememberFound(search)
     val pins = rememberPins((feed as? GroupFeed)?.account.orEmpty(), "group:$id")
     pins.Follow(list, history, data?.string("highlight_item_id").orEmpty())
+    mark.Follow(list, history, data?.string("highlight_item_id").orEmpty())
     val places = remember(history) { placesOf(history) }
     var away by remember(id) { mutableStateOf(false) }
     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
@@ -177,7 +184,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
             }
         }
         if (ended == null) groupNotice(summary)?.let { ChatNote(it) }
-        PinnedLine(pins, messages.takeIf { data != null }) { if (data?.string("highlight_item_id") != it) feed?.seek(it) }
+        PinnedLine(pins, messages.takeIf { data != null }, jump)
         TranslateBar(id, data?.optJSONObject("translate"))
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -201,10 +208,11 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                         items(history, key = { it.string("item_id") }) { row ->
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE, Modifier.animateItem(null, tween(160), null),
-                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, { feed.seek(it) }) { item, inAlbum ->
+                                { showPerson(PersonRef("group:$id", it.string("sender_id"), it.string("sender"), null)) }, jump) { item, inAlbum ->
                             MessageBubble(item, info, true, send, inAlbum = inAlbum,
                                 onFile = if (hasFile(item)) ({ files.open(item, messages.asReversed()) }) else null,
-                                onQuote = { feed.seek(it) },
+                                onQuote = jump,
+                                found = found,
                                 onInfo = messageInfoAction(HistoryScope(group = id), item),
                                 onReply = { draft.value = draft.value.replyingTo(it) },
                                 onSender = item.string("sender_id").takeIf { it.isNotBlank() }?.let { member ->

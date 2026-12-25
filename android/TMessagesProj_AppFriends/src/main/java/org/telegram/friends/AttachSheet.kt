@@ -122,7 +122,7 @@ private fun length(seconds: Long) = if (seconds >= 3600) "%d:%02d:%02d".format(s
     else "%d:%02d".format(seconds / 60, seconds % 60)
 
 /** A place that the phone's camera app may write one photo or video to. */
-private fun cameraFile(context: Context, name: String): File {
+internal fun cameraFile(context: Context, name: String): File {
     val root = File(context.cacheDir, "szfriends-share")
     // What an interrupted visit to the camera left behind.
     root.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600 * 1000L) it.deleteRecursively() }
@@ -130,7 +130,7 @@ private fun cameraFile(context: Context, name: String): File {
 }
 
 private fun shareAuthority(context: Context) = "${context.packageName}.szfriends.share"
-private fun shared(context: Context, file: File) = FileProvider.getUriForFile(context, shareAuthority(context), file)
+internal fun shared(context: Context, file: File) = FileProvider.getUriForFile(context, shareAuthority(context), file)
 
 /** Once a photo from the camera has been copied for sending, the camera's own one goes. */
 internal fun forgetShot(context: Context, uri: Uri) {

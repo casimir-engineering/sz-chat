@@ -215,7 +215,7 @@ private fun ColumnScope.PeekMessages(row: JSONObject, ready: Boolean, account: S
             val note = when {
                 data == null -> if (found.failed) "Couldn’t load the messages" else ""
                 group != null && data.string("state") !in setOf("active", "unavailable") -> groupState(data)
-                else -> data.optJSONObject("request")?.string("title").orEmpty().ifBlank { "No messages yet" }
+                else -> data.optJSONObject("request")?.string("title").orEmpty().ifBlank { if (linked) "No messages here yet" else "No messages yet" }
             }
             if (note.isNotEmpty()) ServiceLine(note, Modifier.align(Alignment.Center))
             return@Box

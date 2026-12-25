@@ -77,7 +77,7 @@ internal class GroupFeed(val account: String, val id: String? = null, private va
 
     override suspend fun members(offset: Int): JSONObject {
         check(id != null && current() && supportsOwner && offset >= 0 &&
-            distributed(data) && data?.optBoolean("is_creator") == true)
+            distributed(data) && (data?.optBoolean("is_creator") == true || groupMentions(data)))
         val page = FriendsHost.call("group_members", JSONObject().put("group_id", id).put("offset", offset))
         check(current() && (page.isNull("group_id") || page.string("group_id") == id))
         return page

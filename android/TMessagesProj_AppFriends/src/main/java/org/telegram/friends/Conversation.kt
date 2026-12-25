@@ -10,7 +10,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -26,7 +29,13 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val ownerId = inbox?.optJSONObject("footer")?.string("friends_id").orEmpty()
     var anchor by remember(id, ownerId, highlight) { mutableStateOf(highlight) }
     var quiet by remember(id, ownerId) { mutableStateOf<String?>(null) }
-    val search = rememberHistorySearch(ownerId, HistoryScope(direct = id), ready) { anchor = it }
+    val mark = remember(id, ownerId) { JumpMark() }
+    val jump: (String) -> Unit = remember(id, ownerId, highlight) { { item ->
+        if (item == quiet) quiet = null
+        if (item == anchor) mark.again() else anchor = item
+    } }
+    val search = rememberHistorySearch(ownerId, HistoryScope(direct = id), ready, jump = jump)
+    val found = rememberFound(search)
     val pins = rememberPins(ownerId, id)
     val firstRow = remember(id, inbox) {
         inbox?.entries("rows")?.firstOrNull { it.string("conversation_id") == id }
@@ -210,7 +219,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     if (ready) directCall(firstRow) else null) { search.edit("") }
             }
         }
-        PinnedLine(pins, remember(data) { data?.entries("items") }) { anchor = it }
+        PinnedLine(pins, remember(data) { data?.entries("items") }, jump)
         TranslateBar(id, data?.optJSONObject("translate"))
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -219,7 +228,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     Text(request.string("title").ifBlank { "Review friend request" })
                 }
                 display != null -> {
-                    val items = remember(display, quiet) { withAlbums(unmarked(display.entries("items").asReversed(), quiet)) }
+                    val items = remember(display, quiet, mark.over) { withAlbums(unmarked(unmarked(display.entries("items").asReversed(), quiet), mark.over)) }
                     val more = data?.optBoolean("has_earlier") == true
                     val later = display.optBoolean("has_later")
                     val history = remember(items, place, place.ready, sent > 0) { place.rows(items, more || data == null, sent == 0) }
@@ -234,6 +243,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
                     place.Follow(list, history, later, depth)
                     pins.Follow(list, history, target)
+                    mark.Follow(list, history, target)
                     if (data != null && !linked && channel == null) TellSeen(id, list, history, search.list || forward != null)
                     var away by remember { mutableStateOf(false) }
                     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -244,7 +254,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                             if (isNewLine(row)) { NewMessagesLine(); return@items }
                             AlbumOr(row, places[row.string("item_id")] ?: Place.ALONE,
                             Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
-                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, { anchor = it }) { item, inAlbum ->
+                            if (isAppRef(id)) ({ showPerson(PersonRef(id, it.string("sender_id"), it.string("sender"), it.optJSONObject("sender_avatar"))) }) else null, jump) { item, inAlbum ->
                             MessageBubble(
                                 item, { advancedItem = item.string("item_id") }, data != null, composer?.optBoolean("enabled") == true && can("quote"),
                                 modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(160), fadeOutSpec = null),
@@ -259,7 +269,8 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 chat = if (linked || data == null) "" else id,
                                 oneTap = linked,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
-                                onQuote = { anchor = it },
+                                onQuote = jump,
+                                found = found,
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
                                 chatTranslated = display?.optJSONObject("translate")?.optBoolean("on") == true,
                                 onSender = item.string("sender_id").takeIf { isAppRef(id) && it.isNotBlank() }?.let { member ->
@@ -310,6 +321,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                     }
                     DayAtTop(list, history)
                     channel?.run { EmptyState(display) }
+                    if (linked && channel == null && data != null && !later && history.isEmpty()) NothingHereYet(data?.optJSONObject("app")?.string("name").orEmpty())
                     if (away || later) NewestMessages(place.count) {
                         if (later) anchor = null
                         scope.launch { list.animateScrollToItem(0) }
@@ -334,6 +346,20 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 sent++
             }, features = features.takeIf { linked }, page = data?.entries("items").orEmpty()) { error = it }
             if (search.visible) SearchControls(search)
+        }
+    }
+}
+
+/** In a chat of the linked app [name] that has brought no message so far. */
+@Composable
+private fun BoxScope.NothingHereYet(name: String) {
+    Surface(Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = 320.dp), shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = .94f)) {
+        Column(Modifier.padding(18.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+            Text("No messages here yet", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(if (name.isBlank()) "New messages appear here. Older ones may not be here yet."
+                else "New messages appear here. Older ones may not be here yet: look for them in $name.",
+                fontSize = 14.sp, lineHeight = 19.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -88,6 +88,7 @@ internal fun ActionMenu(
                 "cancel_message", "cancel_transfer", "decline_offer" -> R.drawable.msg_cancel
                 "recall_message" -> R.drawable.msg_delete
                 "edit_message" -> R.drawable.msg_edit
+                "open", "open_file" -> R.drawable.msg_view_file
                 else -> R.drawable.msg_download
             }
             MenuEntry(actionLabel(method, entry.string("label")), icon, destructive = icon == R.drawable.msg_cancel || method == "recall_message") {

@@ -23,7 +23,7 @@ internal class LinkWords(val state: String, val text: String, val more: List<Str
     companion object {
         private const val DAY = 24 * 60 * 60_000L
 
-        fun of(link: LinkState, now: Long, name: String): LinkWords = when (val shown = link.shown(now)) {
+        fun of(link: LinkState, now: Long, name: String): LinkWords = when (val shown = link.shown) {
             LinkState.Shown.OK -> LinkWords(stateWords(shown), "New messages arrive right away.",
                 listOfNotNull(link.checked.takeIf { it > 0 }?.let { "Last checked at ${clockLabel(it)}." }))
             LinkState.Shown.STARTING -> LinkWords(stateWords(shown), "Messages can come a little late. You don’t need to do anything.",
@@ -63,7 +63,7 @@ internal fun LinkSheet(app: PluginApp, icon: String, link: LinkState, now: Long,
                     Text(app.name, Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                     Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LinkMark(link.shown(now))
+                        LinkMark(link.shown)
                         Text(words.state, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 15.sp, color = quiet)
                     }
                 }

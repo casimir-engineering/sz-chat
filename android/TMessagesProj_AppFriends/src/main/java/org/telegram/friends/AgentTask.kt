@@ -111,7 +111,7 @@ internal class Refs {
     fun messageOf(ref: String) = messages[ref.trim().trim('[', ']')] ?: throw ToolFailure("There is no message $ref. Use read_chat.")
     /** Puts names in place of references, for the person's eyes only. */
     fun shown(text: String, title: (String) -> String) = Regex("\\[(c[0-9]+)]|\\b(c[0-9]+)\\b(?=[^A-Za-z0-9]|$)").replace(text) { match ->
-        chats[match.groupValues[1].ifEmpty { match.groupValues[2] }]?.let(title) ?: match.value
+        chats[match.groupValues[1].ifEmpty { match.groupValues[2] }]?.let(title)?.legible() ?: match.value
     }
     /** Private text went into the conversation these belong to. */
     var private = false

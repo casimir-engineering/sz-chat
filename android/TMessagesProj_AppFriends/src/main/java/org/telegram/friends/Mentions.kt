@@ -59,23 +59,28 @@ private class Mentionable(private val id: String, private val group: GroupSessio
                 complete = !members.failed
             } else {
                 val data = group.data ?: return
-                var rows = firstGroupMembers(data)
-                show(rows)
-                val creator = data.optBoolean("is_creator")
-                // In some groups only the creator sees everybody. The others know those who wrote something.
-                if (distributed(data) && !creator) {
+                val told = groupMentions(data)
+                fun there(rows: List<JSONObject>) = show(if (!told) rows else rows.filter { it.optBoolean("joined") }.map {
+                    // What somebody who is no friend calls themselves.
+                    JSONObject(it.toString()).put("id", it.string("conversation_id")).put("called", it.string("alias"))
+                })
+                var rows = if (told) data.entries("members") else firstGroupMembers(data)
+                there(rows)
+                val everybody = told || data.optBoolean("is_creator")
+                // In some groups only the creator is told who is there. The others know those who wrote something.
+                if (distributed(data) && !everybody) {
                     val names = rows.mapTo(HashSet()) { it.string("name") }
                     rows = rows + data.entries("messages").filter { !it.optBoolean("outgoing") && names.add(it.string("sender")) }
                         .map { JSONObject().put("name", it.string("sender")) }
-                    show(rows)
+                    there(rows)
                 }
-                var more = distributed(data) && creator && data.optBoolean("has_more_members")
+                var more = distributed(data) && everybody && data.optBoolean("has_more_members")
                 while (more) {
                     val page = group.members(rows.size)
                     groupPageOffset(page, rows.size)
                     val next = page.entries("members")
                     rows = rows + next
-                    show(rows)
+                    there(rows)
                     more = page.optBoolean("has_more_members") && next.isNotEmpty()
                 }
                 complete = true
@@ -85,29 +90,33 @@ private class Mentionable(private val id: String, private val group: GroupSessio
     }
 }
 
+/** What stands after the @ for them. */
+private fun written(person: JSONObject) = person.string("called").ifBlank { person.string("name") }
+
 /** Those whose name has what is written after the @ at the [cursor]. A tap puts the name there. */
 @Composable
 internal fun MentionChoices(id: String, group: GroupSession?, body: String, cursor: Int, editor: EditText?, chosen: (Mention) -> Unit) {
-    val members = remember(id, group) { Mentionable(id, group) }
+    val members = remember(id, group, group?.data?.let { listOf(it.opt("member_count"), it.opt("joined_count"), groupMentions(it)) }) { Mentionable(id, group) }
     val at = if (cursor in 1..body.length) mention.find(body.substring(0, cursor)) else null
     LaunchedEffect(members, at != null) { if (at != null) members.load() }
     val typed = at?.groupValues?.get(1) ?: return
     val matches = remember(members.people, typed) {
         val start = " " + plain(typed)
         // First those with a name that begins like it.
-        members.people.filter { found(typed, it.string("name")) }.sortedBy { start !in " " + plain(it.string("name")) }
+        members.people.filter { found(typed, written(it)) }.sortedBy { start !in " " + plain(written(it)) }
     }
     if (typed.isEmpty() && members.complete && members.people.isEmpty())
         Text("No members found", Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (matches.isNotEmpty()) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
         items(matches) { person ->
-            val name = person.string("name")
+            val name = written(person)
+            val shown = if (person.string("called").isBlank() || members.people.count { written(it) == name } == 1) name else person.string("name")
             Row(Modifier.fillMaxWidth().clickable {
                 if (editor?.putMention(name, at.range.first, cursor) == true) chosen(Mention(person.string("id"), name, at.range.first))
             }
                 .padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 FriendsAvatar(person.optJSONObject("avatar") ?: remember(name) { initialsAvatar(name) }, 32.dp)
-                Text(name, Modifier.padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(shown, Modifier.padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

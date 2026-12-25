@@ -128,7 +128,7 @@ internal class FileActions(private val context: Context, private val scope: Coro
         val gallery = item.string("media") in setOf("photo", "video") || type.startsWith("image/") || type.startsWith("video/")
         val inApp = name.substringAfterLast('.', "").lowercase() in privateFormats + videoForms
         return listOfNotNull(
-            MenuChoice("Open", if (inApp) R.drawable.msg_view_file else R.drawable.msg_openin) { open(item) }.takeIf { !isVoice(item) && !isSticker(item) },
+            MenuChoice("Open", if (inApp || item.string("media") in setOf("photo", "video")) R.drawable.msg_view_file else R.drawable.msg_openin) { open(item) }.takeIf { !isVoice(item) && !isSticker(item) },
             MenuChoice("Open in another app", R.drawable.msg_openin) { find(item)?.let(::elsewhere) }
                 .takeIf { inApp && !isVoice(item) && !isSticker(item) },
             MenuChoice(if (gallery) "Save to photos" else "Save to Downloads", R.drawable.msg_download) { save(item) },

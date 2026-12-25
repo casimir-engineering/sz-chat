@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -39,7 +40,7 @@ internal fun ProfileTop(name: String, line: String = "", buttons: (@Composable R
                         about: @Composable ColumnScope.() -> Unit = {}, picture: @Composable () -> Unit) =
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         picture()
-        Text(name, Modifier.padding(start = Sizes.dialogSide, end = Sizes.dialogSide, top = 10.dp).semantics { heading() },
+        Text(name.legible(), Modifier.padding(start = Sizes.dialogSide, end = Sizes.dialogSide, top = 10.dp).semantics { heading() },
             style = Texts.profileName, color = Tones.text.now, textAlign = TextAlign.Center)
         Column(Modifier.padding(horizontal = Sizes.dialogSide), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
             if (line.isNotBlank()) ProfileLine(line)
@@ -62,14 +63,15 @@ internal enum class ProfileSign(val day: Int, val night: Int) {
     CALL(R.drawable.outline_profile_call_24, R.drawable.filled_profile_call_24),
     ADD(R.drawable.outline_profile_member_24, R.drawable.filled_profile_member_24),
     PHOTO(R.drawable.outline_profile_photo, R.drawable.filled_profile_photo),
-    ANIMAL(R.drawable.msg_emoji_cat, R.drawable.msg_emoji_cat),
+    CODE(R.drawable.msg_qrcode, R.drawable.msg_qrcode),
     EDIT(R.drawable.outline_profile_edit_24, R.drawable.filled_profile_edit_24),
 }
 
+/** [first]: the one that the page is most often opened for. */
 @Composable
-internal fun RowScope.ProfileButton(sign: ProfileSign, word: String, enabled: Boolean = true, press: () -> Unit) {
-    val color = Tones.profileButton.now
-    Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = Sizes.profileButton).clip(RoundedCornerShape(Sizes.cardCorner)).background(Tones.card.now)
+internal fun RowScope.ProfileButton(sign: ProfileSign, word: String, enabled: Boolean = true, first: Boolean = false, press: () -> Unit) {
+    val color = if (first) MaterialTheme.colorScheme.onPrimary else Tones.profileButton.now
+    Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = Sizes.profileButton).clip(RoundedCornerShape(Sizes.cardCorner)).background(if (first) MaterialTheme.colorScheme.primary else Tones.card.now)
         .clickable(enabled, role = Role.Button, onClick = press).alpha(if (enabled) 1f else .5f).padding(horizontal = 1.dp, vertical = 7.dp),
         Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Icon(painterResource(if (LocalAppearance.current.dark) sign.night else sign.day), null, Modifier.size(24.dp), tint = color)

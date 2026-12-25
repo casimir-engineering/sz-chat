@@ -24,23 +24,21 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** Whether messages of a linked app come in, as the library last heard. */
-internal class LinkState(private val state: String, val since: Long, val checked: Long, private val heard: Long,
+internal class LinkState(private val state: String, val since: Long, val checked: Long,
                          /** Why, where the library knows: looking, computer or app. */
                          val cause: String) {
     enum class Shown { OK, STARTING, DOWN }
 
-    /** [ok] only while the last sign of life is recent by this phone's own clock. After a long sleep an old one is no news. */
-    fun shown(now: Long) = when (state) {
-        "ok" -> if (now - heard in -FRESH..FRESH) Shown.OK else Shown.STARTING
+    // Only the library knows what it has heard, and for how long nothing. An app that comes back has no news yet.
+    val shown = when (state) {
+        "ok" -> Shown.OK
         "down", "needs_you" -> Shown.DOWN
         else -> Shown.STARTING
     }
 
     companion object {
-        private const val FRESH = 2 * 60_000L
-
         fun of(list: JSONObject?): Map<String, LinkState> = list?.entries("link_state").orEmpty().associate { row ->
-            row.string("app_id") to LinkState(row.string("state"), row.optLong("since_ms"), row.optLong("checked_ms"), row.optLong("heard_ms"), row.string("cause"))
+            row.string("app_id") to LinkState(row.string("state"), row.optLong("since_ms"), row.optLong("checked_ms"), row.string("cause"))
         }
     }
 }
@@ -56,6 +54,15 @@ internal fun rememberLinkClock(running: Boolean): Long {
         }
     }
     return now
+}
+
+/** The apps whose connection is being checked for longer than a moment. A line that comes and goes would move the chats. */
+@Composable
+internal fun rememberSlowLinks(links: Map<String, LinkState>): Set<String> {
+    val starting = links.filterValues { it.shown == LinkState.Shown.STARTING }.keys.toSet()
+    var slow by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(starting) { slow = slow intersect starting; delay(1500); slow = starting }
+    return slow
 }
 
 private val green = Color(0xFF2EA043)
@@ -90,21 +97,21 @@ internal fun LinkMark(shown: LinkState.Shown) {
 
 /** On the app's tab. [open], where a tap on it says more than the tab itself does. */
 @Composable
-internal fun LinkDot(link: LinkState?, needs: Boolean, now: Long, open: (() -> Unit)?) {
+internal fun LinkDot(link: LinkState?, needs: Boolean, open: (() -> Unit)?) {
     if (link == null && !needs) return
-    val shown = if (needs) LinkState.Shown.DOWN else link!!.shown(now)
+    val shown = if (needs) LinkState.Shown.DOWN else link!!.shown
     Box(Modifier.size(14.dp), Alignment.Center) {
         Box(Modifier.semantics { contentDescription = if (needs) "Needs you" else LinkWords.stateWords(shown) }) { LinkMark(shown) }
         open?.let { TapAround(it) }
     }
 }
 
-/** At the top of the app's tab, where the card is when something is to be done. */
+/** At the top of the app's tab, where the card is when something is to be done. Nothing while all is well. */
 @Composable
-internal fun LinkLine(link: LinkState, now: Long, open: () -> Unit) {
-    val shown = link.shown(now)
+internal fun LinkLine(link: LinkState, open: () -> Unit) {
+    val shown = link.shown
     val text = when (shown) {
-        LinkState.Shown.OK -> if (link.checked > 0) "Connected · checked ${clockLabel(link.checked)}" else "Connected"
+        LinkState.Shown.OK -> return
         LinkState.Shown.STARTING -> "Checking the connection. Messages can come a little late."
         LinkState.Shown.DOWN -> LinkWords.downWords(link)
     }

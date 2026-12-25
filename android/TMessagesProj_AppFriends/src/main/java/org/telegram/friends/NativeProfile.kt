@@ -54,6 +54,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NativeProfile(data: JSONObject?, back: (() -> Unit)?, devices: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -67,7 +68,9 @@ internal fun NativeProfile(data: JSONObject?, back: (() -> Unit)?, devices: () -
     val url = friend?.string("url").orEmpty()
     val downloads = links?.entries("downloads").orEmpty()
     var editing by remember { mutableStateOf<String?>(null) }
+    var changing by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf(false) }
     var resetting by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -97,7 +100,7 @@ internal fun NativeProfile(data: JSONObject?, back: (() -> Unit)?, devices: () -
         choosing = false
     }
     var query by remember { mutableStateOf("") }
-    val pickPhoto = rememberPicturePicker { image ->
+    val photos = rememberPictureSources { image ->
         check(id.isNotBlank() && id == FriendsHost.list.value?.optJSONObject("footer")?.string("friends_id"))
         FriendsHost.call("set_picture", JSONObject().put("picture", image))
     }
@@ -108,15 +111,15 @@ internal fun NativeProfile(data: JSONObject?, back: (() -> Unit)?, devices: () -
         LazyColumn(Modifier.fillMaxWidth(), scroll, PaddingValues(bottom = 20.dp + barSpace)) {
             item {
                 ProfileTop(name.ifBlank { "Your profile" }, buttons = {
-                    ProfileButton(ProfileSign.PHOTO, "Set photo", !busy, pickPhoto)
-                    ProfileButton(ProfileSign.ANIMAL, "Choose animal", !busy && picture != null) { choosing = true }
+                    ProfileButton(ProfileSign.PHOTO, "Change picture", !busy) { changing = true }
+                    ProfileButton(ProfileSign.CODE, "Show QR code", first = true) { code = true }
                     ProfileButton(ProfileSign.EDIT, if (name.isBlank()) "Set name" else "Edit name", !busy) { editing = name }
                 }) {
                     val face = picture?.optJSONObject("avatar") ?: initialsAvatar(name.ifBlank { id })
                     val photo = photoPath(face)
-                    if (photo.isNotEmpty()) GrowingPicture(photo, name.ifBlank { "Your picture" }, pickPhoto,
-                        sign = { ChangeSign(32.dp, "Choose photo", !busy, pickPhoto) }) { FriendsAvatar(face, Sizes.profilePicture) }
-                    else PictureButton(!busy, pickPhoto, 32.dp) { FriendsAvatar(face, Sizes.profilePicture) }
+                    if (photo.isNotEmpty()) GrowingPicture(photo, name.ifBlank { "Your picture" }, { changing = true },
+                        sign = { ChangeSign(32.dp, "Change picture", !busy) { changing = true } }) { FriendsAvatar(face, Sizes.profilePicture) }
+                    else PictureButton(!busy, { changing = true }, 32.dp) { FriendsAvatar(face, Sizes.profilePicture) }
                 }
                 Spacer(Modifier.height(Sizes.cardGap))
                 SettingsCard { SettingsRow("Devices", R.drawable.msg2_devices, enabled = !busy, open = devices) }
@@ -178,6 +181,17 @@ internal fun NativeProfile(data: JSONObject?, back: (() -> Unit)?, devices: () -
             },
             confirmButton = { TextButton(onClick = ::save, enabled = valid) { Text("Save") } },
             dismissButton = { TextButton(onClick = { editing = null }, enabled = !busy) { Text("Cancel") } })
+    }
+    if (code) MyCode { code = false }
+    if (changing) ModalBottomSheet({ changing = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surface) {
+        fun go(act: () -> Unit) { changing = false; act() }
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 20.dp)) {
+            Text("Change picture", Modifier.padding(start = 6.dp, bottom = 8.dp).semantics { heading() }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            SheetRow(R.drawable.msg_camera, "Take a photo", !busy) { go(photos.take) }
+            SheetRow(R.drawable.msg_gallery, "Choose a photo", !busy) { go(photos.choose) }
+            if (picture != null) SheetRow(R.drawable.msg_emoji_cat, "Choose an animal", !busy) { go { choosing = true } }
+        }
     }
     if (choosing && picture != null) {
         val set = picture.optInt("animal_set", 1)

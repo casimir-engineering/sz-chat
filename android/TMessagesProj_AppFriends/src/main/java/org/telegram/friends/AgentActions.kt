@@ -462,6 +462,7 @@ internal class AgentHands(
                 if (id in index.archived) put("archived", true)
                 if (row.optBoolean("muted")) put("muted", true)
                 if (row.optBoolean("blocked")) put("blocked", true)
+                if (bare(ref)) put("no_messages_here", true)
                 row.optLong("timestamp_ms").takeIf { it > 0 }?.let { put("last_message", Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().toString()) }
                 base.items.filter { ref in it.chats }.map { it.name }.takeIf { it.isNotEmpty() }?.let { put("folders", JSONArray(it)) }
             }
@@ -488,6 +489,17 @@ internal class AgentHands(
         }
     }
 
+    /** A chat of a linked app that has brought no message so far. */
+    private fun bare(chat: String) = isAppRef(chat) && chats[chat]?.optLong("timestamp_ms") == 0L
+
+    /** Told with what was read of [asked]: linked apps don't always hand over what was written before. */
+    private fun JSONObject.gaps(asked: Collection<String>) = apply {
+        val bare = asked.filter(::bare)
+        if (bare.isNotEmpty()) put("no_messages_here", JSONArray(bare.take(60).map(refs::chat))).put("no_messages_here_count", bare.size)
+        val apps = asked.filter(::isAppRef).mapNotNull { chats[it]?.let(::tabOf) }.filter { it.isNotBlank() }.distinct()
+        if (apps.isNotEmpty()) put("older_messages", "Older messages of chats from ${apps.joinToString()} may not be in SZ Chat yet. The person can look for them in that app.")
+    }
+
     private fun commands(item: JSONObject) = item.entries("actions").filter { it.string("action") != "edit_message" && messageCommand(item, it) != null }
 
     private suspend fun messages(chat: String, count: Int): JSONObject {
@@ -500,7 +512,7 @@ internal class AgentHands(
             if (kind == "message" || kind == "transfer") describe(chat, item, day, clock) else null
         }
         revealed = true
-        return JSONObject().put("name", title(chat)).put("messages_oldest_first", JSONArray(rows.takeLast(count)))
+        return JSONObject().put("name", title(chat)).put("messages_oldest_first", JSONArray(rows.takeLast(count))).apply { if (rows.size < count) gaps(listOf(chat)) }
     }
 
     /** A few messages of many chats at once, short. */
@@ -517,6 +529,7 @@ internal class AgentHands(
         })).apply { 
             if (open.size > now.size) put("not_read", JSONArray(open.drop(25).map(refs::chat))).put("note", "Read those of not_read with another call.")
             if (asked.size > open.size) put("not_allowed", JSONArray((asked - open.toSet()).map(refs::chat)))
+            if (now.any(::bare)) gaps(now)
         }
     }
 
@@ -528,12 +541,14 @@ internal class AgentHands(
         val hits = answer.entries("results").filter(scope::accepts).filter { it.string("conversation_id").let { ref -> ref in chats && reads(ref) } }
         revealed = true
         val closed = chats.keys.count { !reads(it) }
+        val looked = if (chat != null) listOf(chat) else newestFirst(chats.values.toList(), app.library.state.pins).map(::chatRef).filter(::reads)
         return JSONObject().put("found", JSONArray(hits.map { hit ->
             val ref = hit.string("conversation_id")
             JSONObject().put("chat", refs.chat(ref)).put("name", title(ref)).put("message", refs.message(ref, hit.string("message_id")))
                 .put("from", hit.string("sender_label")).put("time", hit.string("time_label"))
                 .put("text", hit.entries("excerpt").joinToString("") { it.string("text") })
-        })).apply { if (chat == null && closed > 0) put("not_searched", "$closed chats you may not read. Use ask_access if the task needs them.") }
+        })).put("searched", JSONArray(looked.filterNot(::bare).take(30).map(refs::chat))).put("searched_count", looked.count { !bare(it) }).gaps(looked)
+            .apply { if (chat == null && closed > 0) put("not_searched", "$closed chats you may not read. Use ask_access if the task needs them.") }
     }
 
     private fun folderList() = JSONObject().put("folders", JSONArray(base.items.mapIndexed { place, folder ->
