@@ -8,23 +8,32 @@ final class MacUpdateStage {
     let next: Int
     private var preserve = false
 
-    init(app: URL, current: Int, release: MacRelease, archive: URL) throws {
+    /// Puts the new app, not yet checked, into the place it is given.
+    typealias Unpack = (URL) throws -> Void
+
+    convenience init(app: URL, current: Int, release: MacRelease, archive: URL) throws {
+        try release.checkFile(archive)
+        try self.init(app: app, current: current, next: release.build) { candidate in
+            let extract = Process()
+            extract.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            extract.arguments = ["-x", "-k", archive.path, candidate.deletingLastPathComponent().path]
+            try extract.run()
+            extract.waitUntilExit()
+            guard extract.terminationStatus == 0 else { throw UpdateFailure.invalid }
+        }
+    }
+
+    init(app: URL, current: Int, next: Int, unpack: Unpack) throws {
         let files = FileManager.default
         self.app = app
         self.current = current
-        self.next = release.build
+        self.next = next
         guard next > current, Self.build(app) == current else { throw UpdateFailure.invalid }
-        try release.checkFile(archive)
         let directory = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                       appropriateFor: app, create: true).resolvingSymlinksInPath()
         candidate = directory.appendingPathComponent("SZ Chat.app")
         do {
-            let extract = Process()
-            extract.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-            extract.arguments = ["-x", "-k", archive.path, directory.path]
-            try extract.run()
-            extract.waitUntilExit()
-            guard extract.terminationStatus == 0 else { throw UpdateFailure.invalid }
+            try unpack(candidate)
             try validate()
         } catch {
             try? files.removeItem(at: directory)

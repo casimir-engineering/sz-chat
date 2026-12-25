@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The package while it is being fetched: at its full size from the start, with a list of how much of each piece has
@@ -82,6 +83,20 @@ private actor UpdateFile {
     }
 }
 
+/// A file to fetch: the whole package, or what changed since an earlier build.
+struct UpdatePackage {
+    let name: String
+    let size: Int
+    let sha256: String
+
+    func check(_ file: URL) throws {
+        let bytes = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard bytes.count == size,
+              SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == sha256
+        else { throw UpdateFailure.invalid }
+    }
+}
+
 /// Fetches the package of an update from GitHub and both mirrors at once. Whoever has finished a piece gets the next one,
 /// so a slow source holds up nobody. Android and Windows follow the same rules.
 /// Nothing here is trusted: the whole file is checked against the signed manifest at the end.
@@ -112,25 +127,25 @@ struct UpdatePieces {
     }
 
     let feed: MacUpdateFeed
-    let release: MacRelease
+    let package: UpdatePackage
     let places: [(url: URL, mirror: Bool)]
     let directory: URL
 
     func fetch(progress: @Sendable (Int) async -> Void) async throws -> Result {
         let files = FileManager.default
-        let archive = directory.appendingPathComponent(release.sha256 + ".pieces")
-        let list = directory.appendingPathComponent(release.sha256 + ".list")
+        let archive = directory.appendingPathComponent(package.sha256 + ".pieces")
+        let list = directory.appendingPathComponent(package.sha256 + ".list")
         try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         for item in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             where ["part", "pieces", "list"].contains(item.pathExtension)
-                && item.deletingPathExtension().lastPathComponent != release.sha256 {
+                && item.deletingPathExtension().lastPathComponent != package.sha256 {
             try? files.removeItem(at: item)
         }
-        let file = try UpdateFile(archive, list, size: release.size)
+        let file = try UpdateFile(archive, list, size: package.size)
         guard try await gather(file, progress) else { return .unusable }
         try await file.close()
         do {
-            try release.checkFile(archive)
+            try package.check(archive)
             return .whole(archive)
         } catch UpdateFailure.invalid {
             try? files.removeItem(at: archive)
@@ -141,7 +156,7 @@ struct UpdatePieces {
 
     /// True once every piece is there, false when no source gives parts of the file.
     private func gather(_ file: UpdateFile, _ progress: @Sendable (Int) async -> Void) async throws -> Bool {
-        let size = release.size, length = UpdateFile.length
+        let name = package.name, size = package.size, length = UpdateFile.length
         let before = await file.arrived.reduce(0, +)
         var sources = places.map { Source(place: $0.url, mirror: $0.mirror) }
         var requests: [Int: Request] = [:]
@@ -199,7 +214,7 @@ struct UpdatePieces {
                         let start = piece * length + arrived[piece], end = min((piece + 1) * length, size)
                         await file.began(id)
                         let work = Task {
-                            try await feed.part(start ..< end, of: size, from: source.place, mirror: source.mirror,
+                            try await feed.part(start ..< end, of: size, named: name, from: source.place, mirror: source.mirror,
                                                 found: source.found) { try await file.take($0, at: $1, request: id) }
                         }
                         number += 1
@@ -260,19 +275,19 @@ extension MacUpdateFeed {
     /// Gives the bytes of one piece to `take` as they come, until it has enough. Throws `invalid` for an answer that is not
     /// exactly what was asked for, `unavailable` for a source without this file, and anything else for a connection that
     /// broke or stood still. Returns where GitHub's redirects ended, for the next piece.
-    fileprivate func part(_ wanted: Range<Int>, of size: Int, from place: URL, mirror: Bool, found: URL?,
+    fileprivate func part(_ wanted: Range<Int>, of size: Int, named name: String, from place: URL, mirror: Bool, found: URL?,
                           take: (ArraySlice<UInt8>, Int) async throws -> Bool) async throws -> URL {
         if let found, found != place {
             // GitHub's own address of the file is only good for a while.
             do {
-                return try await part(wanted, of: size, from: found, mirror: true, take: take)
+                return try await part(wanted, of: size, named: name, from: found, mirror: true, take: take)
             } catch UpdateFailure.invalid {
             } catch UpdateFailure.unavailable {}
         }
-        return try await part(wanted, of: size, from: place, mirror: mirror, take: take)
+        return try await part(wanted, of: size, named: name, from: place, mirror: mirror, take: take)
     }
 
-    private func part(_ wanted: Range<Int>, of size: Int, from place: URL, mirror: Bool,
+    private func part(_ wanted: Range<Int>, of size: Int, named name: String, from place: URL, mirror: Bool,
                       take: (ArraySlice<UInt8>, Int) async throws -> Bool) async throws -> URL {
         let last = wanted.upperBound - 1
         var url = place
@@ -283,7 +298,7 @@ extension MacUpdateFeed {
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
-            if !mirror, let next = try redirect(response, from: url, filename: Self.asset + ".zip", hop: hop, pin: &pin) {
+            if !mirror, let next = try redirect(response, from: url, filename: name, hop: hop, pin: &pin) {
                 url = next
                 continue
             }

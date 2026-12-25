@@ -19,6 +19,41 @@ struct MacRelease: Decodable {
     let sha256: String
     let file: String
     let notes: String
+    /// What changed since earlier builds, and what that leads to: the unpacked app. Apps before this one don't know them.
+    private(set) var differences: [Difference] = []
+    private(set) var target: Target?
+
+    struct Difference: Decodable {
+        let format: String
+        let from: Int
+        let from_sha256: String
+        let size: Int
+        let sha256: String
+    }
+
+    struct Target: Decodable {
+        let size: Int
+        let sha256: String
+    }
+
+    private struct Extras: Decodable {
+        let deltas: [Difference]
+        let target: Target
+    }
+
+    private enum CodingKeys: CodingKey {
+        case schema, platform, build, version, size, sha256, file, notes
+    }
+
+    func difference(from build: Int) -> Difference? {
+        differences.first {
+            $0.from == build && $0.format == "zstd-patch-1" && (1..<size).contains($0.size) && Self.isDigest($0.sha256)
+        }
+    }
+
+    private static func isDigest(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
 
     static let maxManifest = 16 * 1024
     static let maxPackage = 256 * 1024 * 1024
@@ -30,7 +65,7 @@ struct MacRelease: Decodable {
               let verifier = try? P256.Signing.PublicKey(derRepresentation: key),
               let signature = try? P256.Signing.ECDSASignature(derRepresentation: envelope.signature),
               verifier.isValidSignature(signature, for: envelope.payload),
-              let release = try? decoder.decode(Self.self, from: envelope.payload),
+              var release = try? decoder.decode(Self.self, from: envelope.payload),
               release.schema == 1, release.platform == "macos-arm64",
               (1...Int(Int32.max)).contains(release.build),
               release.file == "\(release.build).zip",
@@ -41,14 +76,16 @@ struct MacRelease: Decodable {
               !release.version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               release.version.rangeOfCharacter(from: .controlCharacters) == nil
         else { throw UpdateFailure.invalid }
+        // Only a shortcut: whatever is wrong with it, the whole package is still there.
+        if let extras = try? decoder.decode(Extras.self, from: envelope.payload) {
+            release.differences = extras.deltas
+            release.target = extras.target
+        }
         return release
     }
 
     func checkFile(_ archive: URL) throws {
-        let bytes = try Data(contentsOf: archive, options: .mappedIfSafe)
-        guard bytes.count == size,
-              SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == sha256
-        else { throw UpdateFailure.invalid }
+        try UpdatePackage(name: file, size: size, sha256: sha256).check(archive)
     }
 }
 
@@ -140,8 +177,30 @@ struct MacUpdateFeed: Sendable {
         return next
     }
 
-    private func mirrorArchive(_ root: URL, _ build: Int) -> URL {
-        root.appendingPathComponent("builds/\(build)/\(Self.asset).zip")
+    private func mirrorArchive(_ root: URL, _ build: Int, _ name: String = Self.asset + ".zip") -> URL {
+        root.appendingPathComponent("builds/\(build)/\(name)")
+    }
+
+    /// Whether some of the whole package is here already: then the rest of it follows.
+    func hasBegun(_ release: MacRelease, in directory: URL) -> Bool {
+        let part = directory.appendingPathComponent(release.sha256 + ".part")
+        let list = directory.appendingPathComponent(release.sha256 + ".list")
+        return (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int) ?? 0 > 0
+            || ((try? Data(contentsOf: list)) ?? Data()).contains { $0 != 0 }
+    }
+
+    /// The file with what changed, from the places where the whole package is.
+    func fetch(_ difference: MacRelease.Difference, of release: MacRelease, from source: URL, to directory: URL,
+               progress: @Sendable (Int) async -> Void) async throws -> URL {
+        let name = "\(Self.asset)-from-\(difference.from).zst"
+        let mirrors = relays.map { mirrorArchive($0, release.build, name) }
+        // The manifest came from one of the mirrors, or from GitHub with the address of its release.
+        let github = relays.contains { mirrorArchive($0, release.build) == source } ? base : source.deletingLastPathComponent()
+        let package = UpdatePackage(name: name, size: difference.size, sha256: difference.sha256)
+        let places = [(github.appendingPathComponent(name), false)] + mirrors.map { ($0, true) }
+        guard case .whole(let file) = try await UpdatePieces(feed: self, package: package, places: places, directory: directory)
+            .fetch(progress: progress) else { throw UpdateFailure.invalid }
+        return file
     }
 
     func latest(minimum: Int = 0) async throws -> (MacRelease, URL) {
@@ -222,7 +281,8 @@ struct MacUpdateFeed: Sendable {
         let sources = mirrors.contains(source) ? places + [base.appendingPathComponent(name)] : places
         let begun = directory.appendingPathComponent(release.sha256 + ".part")
         if (try? FileManager.default.attributesOfItem(atPath: begun.path)[.size] as? Int) ?? 0 == 0 {
-            let pieces = UpdatePieces(feed: self, release: release, places: sources.map { ($0, mirrors.contains($0)) }, directory: directory)
+            let package = UpdatePackage(name: name, size: release.size, sha256: release.sha256)
+            let pieces = UpdatePieces(feed: self, package: package, places: sources.map { ($0, mirrors.contains($0)) }, directory: directory)
             if case .whole(let archive) = try await pieces.fetch(progress: progress) { return archive }
         }
         // One source after the other: a wrong one cannot spoil what another gives, and none needs to give parts. Once

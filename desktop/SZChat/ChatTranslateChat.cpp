@@ -208,7 +208,7 @@ void ChatWindow::State::askTranslation(const QJsonObject &app, const QString &ch
 	const auto now = str(translation.state, "engine");
 	const auto engine = !now.isEmpty() ? now : engines.contains(u"device"_q) ? u"device"_q : engines.contains(u"relay"_q) ? u"relay"_q : QString();
 	if (engine.isEmpty()) return translationSettings();
-	const auto popup = new QDialog(dialog ? static_cast<QWidget*>(dialog) : below());
+	const auto popup = new QDialog(dialog && dialog->isVisible() ? static_cast<QWidget*>(dialog) : below());
 	translation.question = popup;
 	popup->setAttribute(Qt::WA_DeleteOnClose);
 	popup->setObjectName(u"translateQuestion"_q);
