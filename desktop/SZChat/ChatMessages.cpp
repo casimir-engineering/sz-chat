@@ -1,6 +1,7 @@
 #include "ChatWindowState.h"
 #include "ChatRows.h"
 #include "ChatPreview.h"
+#include "ChatWords.h"
 
 #include <QtCore/QFileInfo>
 #include <QtCore/QRegularExpression>
@@ -74,9 +75,9 @@ void ChatWindow::State::copyItems(const QStringList &keys) {
 			const auto mine = str(item, "direction") == u"out";
 			auto who = mine ? tr("You") : str(item, "sender");
 			if (who.isEmpty()) who = title->text();
-			lines.append(who + u": "_q + plainText(item));
+			lines.append(who + u": "_q + ChatWords::plain(plainText(item)));
 		} else if (!text.isEmpty()) {
-			lines.append(text);
+			lines.append(ChatWords::plain(text));
 		} else if (const auto image = ChatPreview::picture(filePath(item)); !image.isNull()) {
 			QApplication::clipboard()->setImage(image);
 			return;

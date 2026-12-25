@@ -1,5 +1,6 @@
 #include "ChatAgent.h"
 #include "ChatCallEngine.h"
+#include "ChatWords.h"
 
 #include <algorithm>
 
@@ -285,8 +286,8 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readChat(Run run, QString
 		auto row = QJsonObject{ { u"message"_q, refs.message(chat, itemId(item)) },
 			{ u"from"_q, str(item, "direction") == u"out" ? u"the person"_q : this->sender(chat, sender) } };
 		const auto text = quote.body.isEmpty() ? str(item, "caption") : quote.body;
-		if (!text.isEmpty()) row.insert(u"text"_q, text.left(4000));
-		if (!quote.text.isEmpty()) row.insert(u"answers"_q, shortened(quote.text, 200));
+		if (!text.isEmpty()) row.insert(u"text"_q, ChatWords::withheld(text).left(4000));
+		if (!quote.text.isEmpty()) row.insert(u"answers"_q, shortened(ChatWords::withheld(quote.text), 200));
 		if (const auto file = str(obj(item, "file"), "name"); !file.isEmpty()) row.insert(u"file"_q, file);
 		if (const auto media = str(item, "media"); !media.isEmpty()) row.insert(u"kind"_q, media);
 		if (const auto spoken = voiceWords(item); !spoken.isEmpty()) row.insert(u"spoken"_q, spoken.left(4000));
@@ -326,7 +327,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readLast(Run run, QString
 				const auto sender = str(item, "sender");
 				const auto from = str(item, "direction") == u"out" ? u"the person"_q : this->sender(chat, sender);
 				const auto spoken = voiceWords(item);
-				lines.append(from + u": "_q + shortened(spoken.isEmpty() ? plainText(item) : spoken, 240));
+				lines.append(from + u": "_q + shortened(spoken.isEmpty() ? ChatWords::withheld(plainText(item)) : spoken, 240));
 			}
 			while (lines.size() > count) lines.removeFirst();
 			row.insert(u"messages_oldest_first"_q, lines);
@@ -358,7 +359,9 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::search(Run run, QString q
 		const auto ref = str(hit, "conversation_id");
 		if (!chats.contains(ref) || !reads(ref) || (!chat.isEmpty() && ref != chat)) continue;
 		auto text = QString();
-		for (const auto part : hit[u"excerpt"].toArray()) text += part[u"text"].toString();
+		auto pieces = QList<ChatWords::Piece>();
+		for (const auto part : hit[u"excerpt"].toArray()) pieces.append({ part[u"text"].toString() });
+		for (const auto &part : ChatWords::excerpt(pieces)) text += part.text;
 		co_await learnBlocked(run, ref, { str(hit, "sender_label") });
 		hits.append(QJsonObject{ { u"chat"_q, refs.chat(ref) }, { u"name"_q, title(ref) }, { u"message"_q, refs.message(ref, str(hit, "message_id")) },
 			{ u"from"_q, sender(ref, str(hit, "sender_label")) }, { u"time"_q, str(hit, "time_label") }, { u"text"_q, text } });

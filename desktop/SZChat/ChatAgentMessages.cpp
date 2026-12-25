@@ -1,4 +1,5 @@
 #include "ChatAgent.h"
+#include "ChatWords.h"
 
 #include <QtCore/QRegularExpression>
 
@@ -128,7 +129,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::writeMessage(Run run, QVaria
 			// Ordinary chats carry what is answered in front of the text.
 			body = u"> "_q + QString(excerpt).replace(u'\n', u"\n> "_q) + u"\n\n"_q + text;
 		}
-		detail = tr("Answers “%1”").arg(shortened(excerpt, 80)) + u"\n\n"_q + text;
+		detail = tr("Answers “%1”").arg(shortened(ChatWords::dotted(excerpt), 80)) + u"\n\n"_q + text;
 	}
 	const auto most = obj(view, "composer")[u"max_text_bytes"].toInt(kBytes);
 	sendable(body, isGroup(chat) ? kGroupBytes : most);
@@ -148,7 +149,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::writeMessage(Run run, QVaria
 Outcome ChatWindow::State::Agent::delivered(const QString &sign, const QString &sent, const QString &chat, const QString &text) const {
 	const auto failed = sign == u"failed";
 	const auto line = (failed ? tr("Not sent to %1: %2") : sign == u"waiting" ? tr("Written to %1, goes out as soon as possible: %2") : sent)
-		.arg(whom(chat), shortened(text, 60));
+		.arg(whom(chat), shortened(ChatWords::dotted(text), 60));
 	if (failed) return { { { u"error"_q, u"The message is in the chat but couldn’t be sent. Tell the person, and don’t send it again by yourself."_q } }, line, nullptr, nullptr };
 	return { { { u"done"_q, true }, { u"already_out"_q, sign != u"waiting" } }, line, nullptr, nullptr };
 }
@@ -208,7 +209,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::forwardMessage(Run run, QVar
 	sendable(text, isGroup(chat) ? kGroupBytes : obj(view, "composer")[u"max_text_bytes"].toInt(kBytes));
 	auto result = Prepared();
 	result.title = tr("Forward to %1?").arg(whom(chat));
-	result.detail = text;
+	result.detail = ChatWords::dotted(text);
 	result.button = tr("Forward");
 	result.always = !isLinked(chat);
 	result.to = { chat };
@@ -230,7 +231,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::reactTo(Run run, QVariantMap
 	if (!emoji.isEmpty() && !choices.isEmpty() && !choices.contains(emoji)) {
 		throw Refusal{ u"In this chat only these are there: %1."_q.arg(choices.join(u' ')) };
 	}
-	const auto about = shortened(plainText(to.item), 60);
+	const auto about = shortened(ChatWords::dotted(plainText(to.item)), 60);
 	auto result = Prepared();
 	result.title = emoji.isEmpty() ? tr("Take back your reaction?") : tr("React with %1?").arg(emoji);
 	// This computer may have no picture for it.
@@ -253,16 +254,19 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::editMessage(Run run, QVarian
 	const auto old = co_await live(run, given[u"message"_q].toString());
 	const auto text = given[u"text"_q].toString();
 	if (!offers(old.item, u"edit_message"_q)) throw Refusal{ u"This message can’t be changed, or not any more."_q };
+	if (ChatWords::withheld(plainText(old.item)) != plainText(old.item)) {
+		throw Refusal{ u"This message has hidden words that you don’t see, so you can’t change it. Offer to open the chat."_q };
+	}
 	sendable(text, isGroup(old.chat) ? kGroupBytes : obj(old.view, "composer")[u"max_text_bytes"].toInt(kBytes));
 	auto result = Prepared();
 	result.title = tr("Change your message in %1?").arg(whom(old.chat));
-	result.detail = tr("Now: %1").arg(shortened(plainText(old.item), 300)) + u"\n\n"_q + tr("New: %1").arg(text);
+	result.detail = tr("Now: %1").arg(shortened(ChatWords::dotted(plainText(old.item)), 300)) + u"\n\n"_q + tr("New: %1").arg(text);
 	result.button = tr("Change");
 	result.always = !isLinked(old.chat);
 	result.to = { old.chat };
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
 		(void)co_await call(run, u"edit_message"_q, { { u"conversation_id"_q, old.chat }, { u"item_id"_q, keyOf(old.item) }, { u"text"_q, text } });
-		co_return made(tr("Changed your message in %1: %2").arg(whom(old.chat), shortened(text, 60)));
+		co_return made(tr("Changed your message in %1: %2").arg(whom(old.chat), shortened(ChatWords::dotted(text), 60)));
 	};
 	co_return result;
 }
@@ -275,7 +279,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::deleteMessage(Run run, QVari
 	}
 	auto result = Prepared();
 	result.title = tr("Delete this message?");
-	result.detail = whom(old.chat) + u": "_q + shortened(plainText(old.item), 300) + u"\n\n"_q + tr("Only from SZ Chat. The others in this chat still have it.");
+	result.detail = whom(old.chat) + u": "_q + shortened(ChatWords::dotted(plainText(old.item)), 300) + u"\n\n"_q + tr("Only from SZ Chat. The others in this chat still have it.");
 	result.button = tr("Delete");
 	result.always = false;
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
@@ -304,7 +308,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::messageAction(Run run, QVari
 	const auto label = everybody ? tr("Delete for everyone") : stops ? tr("Stop") : str(offer, "label");
 	// A file is known by its name, also where its bubble says Photo.
 	const auto file = fieldOf(old.item, offer) == u"transfer_id" ? str(obj(old.item, "file"), "name") : QString();
-	const auto about = shortened(file.isEmpty() ? plainText(old.item) : file, 300);
+	const auto about = shortened(file.isEmpty() ? ChatWords::dotted(plainText(old.item)) : file, 300);
 	auto result = Prepared();
 	result.title = !ask.isEmpty() ? str(ask, "title") : command == u"cancel_message" ? tr("Stop sending this message?")
 		: stops ? tr("Stop this transfer?") : label + u'?';
@@ -345,7 +349,7 @@ ChatAgent::Task<Outcome> ChatWindow::State::Agent::writeDraft(Run run, QString c
 		s->refreshList();
 	};
 	put(text);
-	co_return made(tr("Wrote a draft to %1: %2").arg(whom(chat), shortened(text, 60)), [=, this](Run) -> ChatAgent::Task<> {
+	co_return made(tr("Wrote a draft to %1: %2").arg(whom(chat), shortened(ChatWords::dotted(text), 60)), [=, this](Run) -> ChatAgent::Task<> {
 		const auto now = s->drafts.value(key);
 		// The person has gone on with it, or sent it.
 		if (now.text != text || !now.paths.isEmpty() || !now.quote.isEmpty() || now.sending) throw Refusal{ u"The draft has changed since."_q };

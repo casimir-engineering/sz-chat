@@ -13,6 +13,7 @@
 #include <functional>
 
 class QCheckBox;
+class QTextLayout;
 class QVBoxLayout;
 
 namespace ChatUi {
@@ -33,6 +34,11 @@ void refreshIcons(QWidget *root, const Colors &c);
 void setIcon(QPushButton *button, QString name, const Colors &c);
 QWidget *panel(QString name = {});
 QFont font(int pixels, bool bold = false);
+
+// One line of words, left in the box. What is hidden in it (see ChatWords) shows as bars.
+void drawLine(QPainter &p, const QRect &box, const QString &text);
+// The bars alone, over words that were drawn without color.
+void drawCovered(QPainter &p, const QTextLayout &area, QColor ink);
 QString str(const QJsonObject &data, const char *key);
 QJsonObject obj(const QJsonObject &data, const char *key);
 bool flag(const QJsonObject &data, const char *key);

@@ -2,6 +2,7 @@
 #include "ChatRows.h"
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
+#include "ChatWords.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QDir>
@@ -235,15 +236,16 @@ void ChatWindow::State::refreshExtras() {
 	extraBar->setEnabled(!draft.sending);
 	if (editing) {
 		extraTitle->setText(tr("Edit message"));
-		extraText->setText(plainText(itemWith(draft.editing)));
+		extraText->setText(ChatWords::preview(plainText(itemWith(draft.editing))));
 	} else {
 		const auto sender = str(draft.quote, "sender");
 		extraTitle->setText(sender.isEmpty() ? tr("Reply") : tr("Reply to %1").arg(legible(sender)));
 		// What is sent stays as it was written.
 		const auto words = str(draft.quote, "text");
 		const auto meaning = answered({ sender, words, str(draft.quote, "item_id"), {} });
-		extraText->setText(meaning.isEmpty() ? words : meaning);
+		extraText->setText(ChatWords::preview(meaning.isEmpty() ? words : ChatWords::covering(words, meaning)));
 	}
+	extraText->setAccessibleName(ChatWords::spoken(extraText->text()));
 	extraText->setVisible(!extraText->text().isEmpty());
 	// Who sent feedback is not in the channel and never sees an answer there.
 	const auto outside = !editing && flag(draft.quote, "feedback");

@@ -3,6 +3,7 @@
 #include "ChatCallEngine.h"
 #include "ChatCallPanel.h"
 #include "ChatPreview.h"
+#include "ChatWords.h"
 
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMessageBox>
@@ -111,7 +112,7 @@ QString ChatWindow::State::alertText(const QJsonObject &request) const {
 	if (kind == u"call") return names ? str(request, "body").simplified().left(512) : tr("Incoming call");
 	if (kind == u"missed") return names && !str(request, "body").isEmpty() ? str(request, "body").simplified().left(512) : tr("Missed call");
 	if (kind == u"join" && names) return tr("Approve it only if you’re setting it up now.");
-	if (names && notifications.preview) return str(request, "body").simplified().left(512);
+	if (names && notifications.preview) return ChatWords::dotted(str(request, "body")).simplified().left(512);
 	if (kind == u"needs_you") return tr("A linked app needs you.");
 	if (kind == u"file") return tr("New file");
 	if (kind == u"message" || kind == u"group") return tr("New message");
@@ -368,7 +369,7 @@ void ChatWindow::State::foundInAlert(const QString &token, const QJsonObject &ch
 		// Only what the photo doesn't say: who sent it to a group, and the words below it.
 		const auto sender = legible(str(photo, "sender").simplified());
 		if (alert->lines.size() == 1 && !others && (!group || !sender.isEmpty())) {
-			const auto words = legible(quoted(photo).body.simplified()).left(512);
+			const auto words = legible(ChatWords::dotted(quoted(photo).body).simplified()).left(512);
 			alert->content[u"photo_body"_q] = sender.isEmpty() || words.isEmpty() ? sender + words
 				: tr("%1: %2").arg(sender, words);
 		}

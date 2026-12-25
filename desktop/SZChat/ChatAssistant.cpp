@@ -1,5 +1,6 @@
 #include "ChatAgent.h"
 #include "ChatSecret.h"
+#include "ChatWords.h"
 
 #include <QtGui/QClipboard>
 #include <QtWidgets/QApplication>
@@ -189,7 +190,7 @@ void ChatWindow::State::appendAssistantTurn(const QString &role, const QString &
 	auto options = Bubble();
 	options.limit = width;
 	options.action = [=](QString command, QJsonObject) {
-		if (command == u"copy") QApplication::clipboard()->setText(content);
+		if (command == u"copy") QApplication::clipboard()->setText(ChatWords::plain(content));
 	};
 	const auto row = bubble(messageItem(role, content), options);
 	row->setObjectName(role == u"user"_q ? u"assistantUserBubble"_q : u"assistantReplyBubble"_q);

@@ -1,5 +1,6 @@
 #include "ChatWindowState.h"
 #include "ChatRows.h"
+#include "ChatWords.h"
 #include "TelegramUi.h"
 
 #include <QtCore/QFileInfo>
@@ -222,6 +223,7 @@ void ChatWindow::State::renderChats() {
 		if (!draft.text.isEmpty()) detail = tr("Draft · %1").arg(draft.text);
 		else if (!draft.paths.isEmpty()) detail = tr("Draft · %1").arg(voiceName(QFileInfo(draft.paths.first()).fileName())
 			? tr("Voice message") : QFileInfo(draft.paths.first()).fileName());
+		detail = ChatWords::preview(detail);
 		auto view = ChatRow{
 			(isGroup ? u"group-"_q : u"chat-"_q) + key,
 			str(summary, "title"), detail, str(summary, "time_label"),
