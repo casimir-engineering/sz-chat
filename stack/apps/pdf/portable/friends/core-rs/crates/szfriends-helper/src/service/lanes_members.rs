@@ -44,6 +44,9 @@ impl State {
         for send in new.block_senders.values_mut() {
             send.lanes.remove(&id);
         }
+        for outgoing in new.senders.values_mut() {
+            outgoing.done_in_doubt = outgoing.done_sent;
+        }
         self.sessions.groups.head_of.remove(&head);
         // This group's lanes only: `head_of` holds every group's.
         for first in self.sessions.groups.head_of.values_mut().filter(|first| **first == id) {

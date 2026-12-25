@@ -8,6 +8,10 @@ impl State {
     /// A session ended: what it had in flight goes back to Queued; failures count against the person's backoff.
     pub(crate) fn closed(&mut self, id: u64, error: Option<SessionError>) {
         let _ = self.store.flush_progress();
+        if let (Some(SessionError::PeerClosed(_)), Some(session)) = (&error, self.sessions.map.get_mut(&id)) {
+            // What was asked for on it is forgotten there: whatever goes on instead asks again (`promote_lane`).
+            session.meta.peer_left = true;
+        }
         self.lane_closed(id);
         self.nearby.admission.lock().unwrap_or_else(|e| e.into_inner()).release(id);
         self.nearby.policy.lock().unwrap_or_else(|e| e.into_inner()).strangers.remove(&id);

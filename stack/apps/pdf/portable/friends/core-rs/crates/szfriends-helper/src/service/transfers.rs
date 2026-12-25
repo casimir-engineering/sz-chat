@@ -26,6 +26,8 @@ pub struct Outgoing {
     pub sender: ChunkSender,
     pub record: TransferRecord,
     pub done_sent: bool,
+    /// The session its DONE went on ended, and this one goes on in its place: the DONE may never have arrived.
+    pub done_in_doubt: bool,
     /// The snapshot, opened at the first chunk and read at offsets into one buffer.
     file: Option<OutgoingFile>,
     buffer: Vec<u8>,
@@ -268,7 +270,7 @@ impl State {
                 let session = self.sessions.map.get_mut(&id).expect("live");
                 session.senders.insert(
                     offer.to_owned(),
-                    Outgoing { sender, record, done_sent: false, file: None, buffer: Vec::new() },
+                    Outgoing { sender, record, done_sent: false, done_in_doubt: false, file: None, buffer: Vec::new() },
                 );
                 true
             }
@@ -308,6 +310,9 @@ impl State {
         if let Some(outgoing) = session.senders.get_mut(&offer) {
             if outgoing.sender.handle_progress(frame).is_err() {
                 self.close(id, CloseReason::ProtocolError);
+            } else if outgoing.done_in_doubt && outgoing.sender.acknowledged() {
+                // They have every byte and still say so: without another DONE both sides would wait.
+                (outgoing.done_sent, outgoing.done_in_doubt) = (false, false);
             }
             self.changed();
             return;

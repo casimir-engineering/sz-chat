@@ -15,7 +15,8 @@ impl Lane {
 
     /// A block of `bytes` it held is no longer its to send.
     pub(super) fn drop_bytes(&mut self, bytes: u64) {
-        self.in_flight -= bytes;
+        self.miscounted |= bytes > self.in_flight;
+        self.in_flight = self.in_flight.saturating_sub(bytes);
         self.arriving = self.arriving.min(self.in_flight);
     }
 
@@ -221,13 +222,13 @@ impl Scheduler {
                 break;
             };
             self.assign(at, block, lane, now);
-            unassigned -= bytes;
+            unassigned = unassigned.saturating_sub(bytes);
             // A lane that takes whole groups takes the rest of this one with it (no other lane holds any of it).
             if let Some(&units) = self.groups.get(&lane) {
                 let start = block / units * units;
                 for other in (start..start + units).filter(|&u| u != block) {
                     if self.transfers[at].unassigned.contains(&other) {
-                        unassigned -= self.transfers[at].bytes(other);
+                        unassigned = unassigned.saturating_sub(self.transfers[at].bytes(other));
                         self.assign(at, other, lane, now);
                     }
                 }
