@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
-# Try 223145
+# Try 223745
 jobs:
-  reply0:
+  files68:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -19,15 +19,35 @@ jobs:
         run: |
           gh run download 51797364720 -n installer -D out/release
           gh run download 51797364720 -n helper -D out/helper
+          python -m pip install --quiet python-docx openpyxl python-pptx reportlab pypdf
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/reply.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          python desktop/SZChat/windows/try/new68.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-reply0, path: shots, retention-days: 3 }
-  reply1:
+        with: { name: shots-files68, path: shots, retention-days: 3 }
+  update:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v0.5.0-preview.150 -p SZChat-windows-x64.exe -O out/67.exe --clobber
+          gh run download 51797364720 -n helper -D out/helper
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          python desktop/SZChat/windows/try/filenames.py out/67.exe - out/helper/szchat-helper.exe out/p
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-update, path: shots, retention-days: 3 }
+  probe0:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -38,11 +58,427 @@ jobs:
         run: |
           gh run download 51797364720 -n installer -D out/release
           gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
           python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
       - shell: pwsh
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
-          python desktop/SZChat/windows/try/reply.py out/release/SZChat-windows-x64.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/p
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: shots-reply1, path: shots, retention-days: 3 }
+        with: { name: shots-probe0, path: shots, retention-days: 3 }
+  probe1:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe1, path: shots, retention-days: 3 }
+  probe2:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe2, path: shots, retention-days: 3 }
+  probe3:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe3, path: shots, retention-days: 3 }
+  probe4:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe4, path: shots, retention-days: 3 }
+  probe5:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe5, path: shots, retention-days: 3 }
+  probe6:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe6, path: shots, retention-days: 3 }
+  probe7:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe7, path: shots, retention-days: 3 }
+  probe8:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe8, path: shots, retention-days: 3 }
+  probe9:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe9, path: shots, retention-days: 3 }
+  probe10:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe10, path: shots, retention-days: 3 }
+  probe11:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe11, path: shots, retention-days: 3 }
+  probe12:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe12, path: shots, retention-days: 3 }
+  probe13:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe13, path: shots, retention-days: 3 }
+  probe14:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51797364720 -n installer -D out/release
+          gh run download 51797364720 -n helper -D out/helper
+          gh release download v0.5.0-preview.65 -p SZChat-windows-x64.exe -O out/published.exe
+          python -m pip install --quiet imageio-ffmpeg==0.6.0 pywinauto==0.6.9 pillow==11.3.0 qrcode==8.2 cryptography==46.0.5
+      - shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONPATH = "$PWD/desktop/SZChat/windows/try/"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          python -c "import toast; toast.probe('at first')"
+          python desktop/SZChat/windows/try/over.py out/published.exe out/release/SZChat-windows-x64.exe out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('after over')"
+          python desktop/SZChat/windows/try/first.py out/release/SZChat-windows-x64.exe
+          python -c "import toast; toast.probe('after first')"
+          $env:PROBE = '1'
+          python desktop/SZChat/windows/try/people.py out/helper/szchat-helper.exe out/people
+          python -c "import toast; toast.probe('at the end')"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: shots-probe14, path: shots, retention-days: 3 }

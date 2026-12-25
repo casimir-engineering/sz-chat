@@ -23,6 +23,9 @@ began = time.monotonic()
 
 def say(*words):
     print(f"[{time.monotonic() - began:6.1f}]", *words, flush=True)
+    if os.environ.get("PROBE"):  # When Windows' notifications stop to take what is typed.
+        from toast import probe
+        probe(str(words[0]))
 
 
 def rows(data):
