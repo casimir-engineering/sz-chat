@@ -74,7 +74,8 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
         } }, style = Texts.chatMessage, color = Tones.chatMessage.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }) {
         connection(row.optJSONObject("route"), row.optJSONObject("found"))?.let { RouteIndicator(it) }
-        val quiet = muted || row.optBoolean("quiet")
+        // The number of a folder is only grey when none of its unread chats notifies.
+        val quiet = if (row.has("quiet")) row.optBoolean("quiet") else muted
         if (unread > 0 && row.optBoolean("mentioned")) Badge("@", false)
         if (unread > 0) Badge(unread.toString(), quiet, Modifier.semantics {
             contentDescription = if (unread == 1) "1 unread message" else "$unread unread messages"

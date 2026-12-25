@@ -66,7 +66,6 @@
         </receiver>
         <receiver android:name=".MessageActionReceiver" android:exported="false" />
         <receiver android:name=".ConnectionCheckReceiver" android:exported="false" />
-        <receiver android:name=".MuteEndReceiver" android:exported="false" />
         <!-- Opens the app that needs the person, from a notification. Without a screen of its own. -->
         <activity android:name=".NeedsYouActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay"
             android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true" />

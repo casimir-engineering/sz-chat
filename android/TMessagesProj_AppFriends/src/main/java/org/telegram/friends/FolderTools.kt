@@ -1,5 +1,6 @@
 package org.telegram.friends
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,7 +12,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,13 +33,14 @@ internal fun folderKey(id: String) = "folder/$id"
  */
 @Composable
 internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List<ChatFolder>, keys: Set<String>,
-                         chats: Set<String>, from: ChatFolder?, plugins: PluginStore, done: () -> Unit) {
+                         chats: Set<String>, from: ChatFolder?, plugins: PluginStore, inbox: JSONObject?, done: () -> Unit) {
     val only = folders.singleOrNull()?.takeIf { keys.size == 1 }
     var more by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<ChatFolder?>(null) }
     var pictured by remember { mutableStateOf<ChatFolder?>(null) }
     var deleting by remember { mutableStateOf(emptyList<ChatFolder>()) }
     var moving by remember { mutableStateOf(false) }
+    val mute = rememberFolderMute(store, inbox, done)
     if (nestedFolders()) TelegramButton(R.drawable.msg_addfolder, "Move to folder", enabled = !store.busy) { moving = true }
     if (moving) FolderMover(store, folders, chats, from, plugins, { moving = false }) { change ->
         moving = false
@@ -55,6 +60,7 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
                 }
             }
             if (only != null) {
+                if (folderMutes()) mute.Item(only) { more = false }
                 MenuAction(R.drawable.msg_edit, "Rename") { more = false; renaming = only }
                 if (FriendsHost.list.collectAsState().value?.opt("folders_revision") != null)
                     MenuAction(R.drawable.msg_gallery, "Change picture") { more = false; pictured = only }
@@ -73,6 +79,87 @@ internal fun FolderTools(store: FolderStore, library: ChatLibrary, folders: List
         }) { FolderPicture(folder.picture, it) }
     }
     if (deleting.isNotEmpty()) DeleteFolders(store, library, deleting, { deleting = emptyList() }, done)
+}
+
+/** Muting a folder from a menu, with what it asks. [done]: something was changed. */
+internal class FolderMute(private val store: FolderStore, private val inbox: () -> JSONObject?, private val done: () -> Unit) {
+    private var muting by mutableStateOf<ChatFolder?>(null)
+    /** A folder that is only quiet with the one around it, and that one. */
+    private var within by mutableStateOf<Pair<ChatFolder, ChatFolder>?>(null)
+
+    @Composable
+    fun Item(folder: ChatFolder, close: () -> Unit) {
+        val change = changing()
+        val around = store.state?.named(folder.mutedIn)
+        when {
+            around != null -> MenuAction(R.drawable.msg_mute, "Muted with “${around.name}”") { close(); within = folder to around }
+            folder.muted -> MenuAction(R.drawable.msg_notifications, "Unmute") { close(); change(folder, false, null) }
+            else -> MenuAction(R.drawable.msg_mute, "Mute") { close(); muting = folder }
+        }
+    }
+
+    @Composable
+    private fun changing(): (ChatFolder, Boolean, Long?) -> Unit {
+        val scope = LocalLifecycleOwner.current.lifecycleScope
+        val context = LocalContext.current
+        return { folder, muted, until ->
+            scope.launch {
+                try {
+                    store.mute(folder.id, muted, until)
+                    done()
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) {
+                    Toast.makeText(context, "Couldn’t ${if (muted) "mute" else "unmute"} this folder. Try again.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun Asks() {
+        val change = changing()
+        muting?.let { folder ->
+            val base = store.state
+            val heard = remember(folder, base) { base?.heardIn(folder, inbox()?.entries("rows").orEmpty()) ?: 0 }
+            MuteChoices({ muting = null }, "Mute “${folder.name}”", listOfNotNull(
+                "This includes the folders inside it.".takeIf { base?.inside(folder.id).orEmpty().isNotEmpty() }, "Chats you add later are muted too.",
+                when (heard) {
+                    0 -> null
+                    1 -> "1 of its chats will still notify you, because it is also in a folder that isn’t muted or is set to always notify."
+                    else -> "$heard of its chats will still notify you, because they are also in a folder that isn’t muted or are set to always notify."
+                }).joinToString(" ")) { until ->
+                muting = null
+                change(folder, true, until)
+            }
+        }
+        within?.let { (folder, around) ->
+            AlertDialog(onDismissRequest = { within = null }, title = { Text("Unmute “${around.name}”?") },
+                text = { Text("“${folder.name}” is in it and is muted with it.") },
+                dismissButton = { TextButton({ within = null }) { Text("Cancel") } },
+                confirmButton = { TextButton({ within = null; change(around, false, null) }) { Text("Unmute") } })
+        }
+    }
+}
+
+@Composable
+internal fun rememberFolderMute(store: FolderStore, inbox: JSONObject?, done: () -> Unit): FolderMute {
+    val now by rememberUpdatedState(done)
+    val chats by rememberUpdatedState(inbox)
+    return remember(store) { FolderMute(store, { chats }) { now() } }.also { it.Asks() }
+}
+
+/** The menu on the page of a folder. */
+@Composable
+internal fun FolderMenu(store: FolderStore, base: Folders, folder: ChatFolder, inbox: JSONObject?, edit: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val mute = rememberFolderMute(store, inbox) { }
+    Box {
+        TelegramButton(R.drawable.ic_ab_other, "More options") { open = true }
+        DropdownMenu(open, { open = false }, shape = MaterialTheme.shapes.large, containerColor = MaterialTheme.colorScheme.surface) {
+            mute.Item(base.named(folder.id) ?: folder) { open = false }
+            MenuAction(R.drawable.msg_edit, "Edit folders") { open = false; edit() }
+        }
+    }
 }
 
 /** Asks for a name that no other folder has than [own], and for a picture. [save] says whether it worked, and throws if the picture didn't. */

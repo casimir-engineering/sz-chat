@@ -219,10 +219,10 @@ internal fun ConversationDetails(
     val nameEnd = with(LocalDensity.current) { (Sizes.profilePicture + 36.dp).roundToPx() }
     ProfilePage(title, remember(nameEnd) { derivedStateOf { scroll.value > nameEnd } }.value, back) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)) {
-            val muted = row?.optBoolean("muted") == true
+            val hush = remember(row) { Hush(row) }
             ProfileTop(title, "", {
                 ProfileButton(ProfileSign.MESSAGE, "Message", press = message)
-                if (row?.has("muted") == true && request == null) MuteButton(id, muted, ready && !busy) { error = it }
+                if (row?.has("muted") == true && request == null) MuteButton(id, hush, ready && !busy) { error = it }
                 if (ready) ProfileCall(row)
             }, {
                 lastSeen(row)?.let { ProfileLine(it) }
@@ -232,7 +232,7 @@ internal fun ConversationDetails(
                         RouteIndicator(it)
                     }
                 }
-                mutedUntil(id, muted).takeIf { it.isNotBlank() }?.let { ProfileLine(it) }
+                muteLine(hush).takeIf { it.isNotBlank() }?.let { ProfileLine(it) }
             }) { PersonPicture(data?.optJSONObject("avatar") ?: row?.optJSONObject("avatar"), title, Sizes.profilePicture) }
 
             Column(Modifier.fillMaxWidth().padding(vertical = Sizes.cardGap),

@@ -69,7 +69,6 @@ class MainActivity : ComponentActivity() {
         Updates.foreground()
         if (BuildConfig.UPDATE_TEST) return
         MessageNotifications.launcherVisible = true
-        MuteTimes.opened()
         BackgroundCalls.setForeground(this, true)
         updateCallService()
         if (Build.VERSION.SDK_INT >= 33 && Notifications.wantedOnceAlone(this)) {
@@ -518,7 +517,7 @@ private fun MessengerScreens() {
     val settingsData = if (accountPages) nativeView("settings") else null
     LaunchedEffect(account) { Translation.open(account) }
     CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
-        LocalCarriers provides carriers, LocalGroups provides groupList?.data,
+        LocalFolderName provides { id -> folders.state?.named(id)?.name }, LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowShared provides { chat, title, kind -> dismissInput(); page = Page.Shared(account, chat, title, kind, page) },
         LocalShowPerson provides { person -> dismissInput(); page = Page.Person(account, page, person) }) { Surface(Modifier.fillMaxSize()) {
         TranslationNotices()

@@ -37,10 +37,14 @@ internal fun newestFirst(rows: List<JSONObject>, pins: List<String>): List<JSONO
 
 /**
  * [chats] are those directly in it, [all] also those of the folders in it. [parent] is the folder it is in.
+ * [muted]: this folder itself, until [mutedUntil] if that ends. [mutedIn]: the muted folder around it that keeps it quiet.
  * [tab] is where the person put one that is in no folder: [IN_CHATS] or a linked app's ID. Null: they never said.
  */
 internal data class ChatFolder(val id: String, val name: String, val chats: Set<String>, val picture: String = "",
-                               val parent: String? = null, val all: Set<String> = chats, val tab: String? = null)
+                               val parent: String? = null, val all: Set<String> = chats, val tab: String? = null,
+                               val muted: Boolean = false, val mutedUntil: Long? = null, val mutedIn: String? = null) {
+    val quiet get() = muted || mutedIn != null
+}
 
 internal const val IN_CHATS = "chats"
 
@@ -78,6 +82,21 @@ internal data class Folders(val revision: Long, val items: List<ChatFolder>, val
         val below = folder?.let { within(it.id) - it.id }
         return items.filter { found(query, it.name) && (below == null || it.id in below) && (app == null || tabOf(it, apps) == app) }
     }
+    /** What to say of [folder]: "Muted", until when, or with which folder. */
+    fun muteLine(folder: ChatFolder) = named(folder.mutedIn)?.let { "Muted with “${it.name}”" } ?: when {
+        !folder.muted -> null
+        folder.mutedUntil != null -> mutedUntil(folder.mutedUntil)
+        else -> "Muted"
+    }
+    /** How many of [rows] go on notifying once [folder] is muted. */
+    fun heardIn(folder: ChatFolder, rows: Collection<JSONObject>): Int {
+        val muted = within(folder.id)
+        return rows.count { row ->
+            val chat = runCatching { chatRef(row) }.getOrNull()
+            chat in folder.all && !row.optBoolean("muted") && !incomingRequest(row) &&
+                (row.optBoolean("always_notify") || items.any { it.id !in muted && !it.quiet && chat in it.chats })
+        }
+    }
     fun path(folder: ChatFolder) = above(folder).joinToString(" › ") { it.name }
     /** This folder and all that are in it. Every folder is listed before what it holds. */
     fun within(id: String): Set<String> = items.fold(setOf(id)) { found, item -> if (item.parent in found) found + item.id else found }
@@ -90,7 +109,7 @@ internal data class Folders(val revision: Long, val items: List<ChatFolder>, val
                 ChatFolder(it.getString("id"), it.getString("name"), it.strings("chat_ids").toSet(),
                     it.optJSONObject("avatar")?.takeIf { face -> face.string("kind") == "image" }?.string("path").orEmpty(),
                     it.string("parent_id").ifEmpty { null }, if (it.has("all_chat_ids")) it.strings("all_chat_ids").toSet() else it.strings("chat_ids").toSet(),
-                    it.string("tab").ifEmpty { null })
+                    it.string("tab").ifEmpty { null }, it.optBoolean("muted"), it.optLong("muted_until_ms").takeIf { end -> end > 0 }, it.string("muted_in").ifEmpty { null })
             }
             return Folders(data.getLong("revision"), items, data.getBoolean("can_undo"))
         }
@@ -225,6 +244,12 @@ internal class FolderStore(val account: String, private val dispatch: suspend (S
     /** Null [picture] takes it away. */
     suspend fun setPicture(folder: String, picture: JSONObject?) {
         dispatch("set_folder_picture", JSONObject().put("folder_id", folder).put("picture", picture ?: JSONObject().put("kind", "none")))
+        while (busy) kotlinx.coroutines.delay(100)
+        load()
+    }
+    /** [until] null: for good. */
+    suspend fun mute(folder: String, muted: Boolean, until: Long? = null) {
+        dispatch("set_folder_muted", JSONObject().put("folder_id", folder).put("muted", muted).apply { until?.let { put("until_ms", it) } })
         while (busy) kotlinx.coroutines.delay(100)
         load()
     }

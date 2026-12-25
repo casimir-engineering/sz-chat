@@ -107,7 +107,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     var selected by remember { mutableStateOf<String?>(null) }
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
-    LaunchedEffect(combined) { MuteTimes.notice(combined?.entries("rows").orEmpty()) }
     val guestsUnread = remember(guests, combined, index) {
         if (guests.values.all { it.isEmpty() }) return@remember emptyMap<String, Int>()
         val chats = index.rows(combined, null, false).filter { !incomingRequest(it) && it.optInt("unread_count") > 0 && !isAppRef(it.string("conversation_id")) }
@@ -227,11 +226,14 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
         }
     }
     muting?.let { id ->
-        MuteChoices({ muting = null }) { until ->
+        val hush = Hush(rows.firstOrNull { it.string("conversation_id") == id })
+        fun chosen(change: suspend () -> Unit) {
             muting = null
             picked = emptySet()
-            mute { MuteTimes.mute(id, until) }
+            mute(change)
         }
+        MuteChoices({ muting = null }, folder = base?.named(hush.folder)?.name.takeIf { hush.always },
+            withFolder = { chosen { MuteTimes.unmute(id, withFolder = true) } }) { until -> chosen { MuteTimes.mute(id, until) } }
     }
     LaunchedEffect(swiped) {
         if (swiped != null) {
@@ -271,7 +273,11 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                         if (selectedRow.optBoolean("muted")) ChatOption(R.drawable.msg_notifications, "Unmute") {
                             selected = null
                             picked = emptySet()
-                            mute { MuteTimes.unmute(id) }
+                            val around = base?.named(Hush(selectedRow).folder)?.name
+                            mute {
+                                MuteTimes.unmute(id)
+                                unmutedNotice(context, around)
+                            }
                         } else ChatOption(R.drawable.msg_mute, "Mute") {
                             selected = null
                             muting = id
@@ -323,7 +329,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                 val allArchived = localIds.all { it in index.archived }
                 fun batch(next: ChatIndex) { library.update(next); picked = emptySet() }
                 if (selectedFolders.isNotEmpty()) Header(localIds.size.toString(), back = { picked = emptySet() }) {
-                    FolderTools(store, library, selectedFolders, localIds, refs, folder, plugins) { picked = emptySet() }
+                    FolderTools(store, library, selectedFolders, localIds, refs, folder, plugins, combined) { picked = emptySet() }
                 } else Header(localIds.size.toString(), back = { picked = emptySet() }) {
                     if (base != null) TelegramButton(R.drawable.msg_addfolder, "Add to folder") {
                         filing = refs to (selectedRows.singleOrNull()?.string("title") ?: "${refs.size} chats")
@@ -350,10 +356,11 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                     }
                 }
             } else SearchHeader(history, (app?.name ?: folder?.name)?.let { "Search $it" }) {
-                if (folder != null) Header(folder.name, base?.path(folder).orEmpty(), back = { store.leave(folder) }) {
+                if (folder != null) Header(folder.name, listOfNotNull(base?.path(folder)?.ifEmpty { null }, base?.muteLine(folder)).joinToString(" · "), back = { store.leave(folder) }) {
                     OrderButton()
                     TelegramButton(R.drawable.msg_search, "Search chats") { history.edit("") }
-                    TelegramButton(R.drawable.msg_edit, "Edit folders") { folders(null) }
+                    if (base != null && folderMutes()) FolderMenu(store, base, folder, combined) { folders(null) }
+                    else TelegramButton(R.drawable.msg_edit, "Edit folders") { folders(null) }
                 } else Header(if (archive) "Archived Chats" else "SZ Chat", back = if (archive) ({ store.archive = false }) else null, shrinks = true) {
                     OrderButton()
                     TelegramButton(R.drawable.msg_search, "Search chats") { history.edit("") }
@@ -697,7 +704,8 @@ private fun folderRow(folder: ChatFolder, chats: List<JSONObject>, index: ChatIn
         } ?: if (partly) "" else "No chats")
         .put("timestamp_ms", newest?.optLong("timestamp_ms") ?: 0L).put("time_label", newest?.string("time_label").orEmpty())
         .put("unread_count", unread.sumOf { it.optInt("unread_count").coerceAtLeast(1) })
-        // Grey, without a bell: the chats are muted, not the folder.
+        // The bell is for the folder. The number goes by its chats: one of them may notify all the same.
+        .put("muted", folder.quiet)
         .put("quiet", unread.isNotEmpty() && unread.all { it.optBoolean("muted") })
 }
 

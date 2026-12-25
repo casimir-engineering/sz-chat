@@ -108,11 +108,13 @@ internal fun inboxWithGroups(inbox: JSONObject?, groups: JSONObject?): JSONObjec
             .put("unread_count", unread).put("unread", state == "invited" || unread > 0)
             .put("timestamp_ms", group.optLong("updated_at") * 1000).put("time_label", groupTime(group.optLong("updated_at")))
             // Only there when the library can mute groups.
-            .putOpt("muted", group.opt("muted")).putOpt("mentioned", group.opt("mentioned")))
+            .putOpt("mentioned", group.opt("mentioned")).apply { muteFacts.forEach { putOpt(it, group.opt(it)) } })
     }
     inbox.entries("rows").forEach { rows.put(it) }
     return JSONObject().put("rows", rows)
 }
+
+private val muteFacts = listOf("muted", "muted_until_ms", "muted_itself", "muted_itself_until_ms", "folder_muted", "always_notify")
 
 internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
     if (snapshot.string("state") !in setOf("active", "unavailable")) return emptyList()

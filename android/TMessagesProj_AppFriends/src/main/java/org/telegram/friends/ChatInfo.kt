@@ -154,11 +154,11 @@ internal fun ChatInfo(id: String, row: JSONObject?, ready: Boolean, back: () -> 
             item {
                 val face = JSONObject().put("group", group).put("app", facts.optJSONObject("app"))
                     .put("avatar", header?.optJSONObject("avatar") ?: row?.optJSONObject("avatar") ?: initialsAvatar(title))
-                val muted = facts.optBoolean("muted")
+                val hush = remember(facts) { Hush(facts) }
                 ProfileTop(title, if (group && count > 0) peopleLabel(count).asLabel() else "", {
                     ProfileButton(ProfileSign.MESSAGE, if (channel) "Open" else "Message", press = message)
-                    MuteButton(id, muted, ready && !busy) { error = it }
-                }, { mutedUntil(id, muted).takeIf { it.isNotBlank() }?.let { ProfileLine(it) } }) {
+                    MuteButton(id, hush, ready && !busy) { error = it }
+                }, { muteLine(hush).takeIf { it.isNotBlank() }?.let { ProfileLine(it) } }) {
                     // In a chat of two it is that person's profile.
                     if (channel) ChannelAvatar(Sizes.profilePicture)
                     else if (group) GrowingPicture(photoPath(face.optJSONObject("avatar")), title, sign = { AppBadge(face, Sizes.profilePicture) }) {

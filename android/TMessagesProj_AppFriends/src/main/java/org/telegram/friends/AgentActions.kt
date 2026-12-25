@@ -809,21 +809,21 @@ internal class AgentHands(
         if (hours != null || given["muted"] != null) {
             val on = hours != null || given["muted"] == true
             val until = hours?.let { System.currentTimeMillis() + it * 3_600_000L }
-            val changed = mutableListOf<Triple<String, Boolean, Long?>>()
+            val changed = mutableListOf<Pair<String, Hush>>()
             for (chat in chats) {
                 val row = row(chat)
                 // The older chats of linked apps come without it.
-                val was = if (!row.has("muted") && isAppRef(chat)) looked(chat).optBoolean("muted") else row.optBoolean("muted")
+                val was = Hush(if (!row.has("muted") && isAppRef(chat)) looked(chat) else row)
                 if (!row.has("muted") && !isAppRef(chat)) skipped += "${refs.chat(chat)} is a group, and groups can’t be muted here yet"
-                else if (was != on || on && MuteTimes.until(chat) != until) {
-                    changed += Triple(chat, was, MuteTimes.until(chat))
+                else if (was.muted != on || on && (!was.itself || was.itselfUntil != until)) {
+                    changed += chat to was
                     if (on) MuteTimes.mute(chat, until) else MuteTimes.unmute(chat)
                 }
             }
             if (changed.isNotEmpty()) {
                 lines += if (!on) "Notifications on for ${several(changed.map { it.first })}"
                     else "Muted ${several(changed.map { it.first })}" + when (hours) { null -> ""; 1 -> " for 1 hour"; else -> " for $hours hours" }
-                back += { changed.forEach { (chat, was, end) -> if (was) MuteTimes.mute(chat, end) else MuteTimes.unmute(chat) } }
+                back += { changed.forEach { (chat, was) -> MuteTimes.restore(chat, was) } }
             }
         }
         switch("translated", "Stopped translating %", "Translating %", { chat ->

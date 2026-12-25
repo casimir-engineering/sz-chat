@@ -183,12 +183,12 @@ internal fun GroupInfo(id: String, groups: GroupFeed?, back: () -> Unit, deleted
         Column(Modifier.fillMaxWidth().padding(bottom = Sizes.cardGap), Arrangement.spacedBy(Sizes.cardGap)) {
             // Only there when the library can mute groups.
             val mutes = summary?.has("muted") == true && summary.string("state") !in setOf("invited", "declined") && !over
-            val muted = summary?.optBoolean("muted") == true
+            val hush = remember(summary) { Hush(summary) }
             ProfileTop(title, summary?.let(::groupSummary).orEmpty(), {
                 ProfileButton(ProfileSign.MESSAGE, "Message", press = message)
-                if (mutes) MuteButton(groupKey(id), muted, feed != null) { failed = it }
+                if (mutes) MuteButton(groupKey(id), hush, feed != null) { failed = it }
                 ProfileGroupCall(id, feed)
-            }, { if (mutes) mutedUntil(groupKey(id), muted).takeIf { it.isNotBlank() }?.let { ProfileLine(it) } }) {
+            }, { if (mutes) muteLine(hush).takeIf { it.isNotBlank() }?.let { ProfileLine(it) } }) {
                 if (photo.isEmpty() && changeable) PictureButton(true, { changing = true }, 32.dp) { picture(Sizes.profilePicture) }
                 else GrowingPlace(large, photo, sign = { if (changeable) ChangeSign(32.dp, "Change picture") { changing = true } }) { picture(Sizes.profilePicture) }
             }
