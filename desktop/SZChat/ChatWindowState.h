@@ -153,6 +153,7 @@ private:
 	bool renderRequests(const QString &query, bool own);
 	QPixmap contactFace(const QString &ref);
 	void askFaces();
+	void openContact(const QString &ref);
 	void forgetContacts();
 	struct {
 		QWidget *page = nullptr, *actions = nullptr;
@@ -165,6 +166,8 @@ private:
 		QString tab; // The linked app, or empty for one’s own friends.
 		QHash<QString, QList<ChatUi::Contact>> people; // A linked app that has not answered yet is missing.
 		QSet<QString> failed;
+		QSet<QString> whole; // Apps that gave their own contacts. The others show whom one has a chat with.
+		bool listed = false; // The library knows of such lists.
 		QHash<QString, QJsonObject> avatars;
 		QHash<QString, qint64> asked;
 		QHash<QString, std::pair<QJsonObject, QPixmap>> pictures;

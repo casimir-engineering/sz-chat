@@ -136,10 +136,11 @@ QString filePath(const QJsonObject &item);
 // The words of a message as a person would copy them.
 QString plainText(const QJsonObject &item);
 
-// Somebody to write to. Those of a linked app have its key.
+// Somebody to write to. Those of a linked app have its key, and an id where the app’s own list is known.
 struct Contact {
-	QString ref, name, app;
+	QString ref, name, app; // Without a chat the ref is only the place in the list.
 	QString spoken, letter;
+	QString id;
 };
 
 struct Bubble {
