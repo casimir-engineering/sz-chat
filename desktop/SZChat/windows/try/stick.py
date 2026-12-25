@@ -134,6 +134,36 @@ def _():
         say("told:", [n for n in names() if "your stickers" in n])
 
 
+@step("many of them")
+def _():
+    for number in range(int(os.environ.get("MANY", 0))):
+        file = work / f"many-{number}.gif"
+        frames(("teal", "purple", "gold", "brown", "gray", "pink")[number % 6], number % 7 + 1)[-1].convert("RGB").save(file)
+        app.publish("room", f"m{number}", thread="Weekend 周末", sender="Mei", sender_id="mei", group=True, can_reply=True, media=media(file),
+                    message_timestamp_ms=int(time.time() * 1000))
+        time.sleep(2)
+        left, top, right, bottom = shapes()[-1]
+        mouse.click("right", (left + 40, (top + bottom) // 2))
+        time.sleep(0.7)
+        click(text="Add to my stickers", kind="MenuItem")
+        time.sleep(0.5)
+
+
+def on_disk(when):
+    """Where the pictures are, and where the messages say they are."""
+    import shutil
+    import sqlite3
+    base = pathlib.Path(os.environ["LOCALAPPDATA"]) / "SZChat" / "Friends"
+    say(when, "files:", [(str(f.relative_to(base)), os.stat(f).st_nlink) for f in sorted((base / "stickers").rglob("*")) if f.is_file()][:12], "folder sent:", (base / "stickers" / "sent").exists())
+    for file in base.glob("*.sqlite*"):
+        shutil.copy(file, work / file.name)
+    for file in work.glob("*.sqlite"):
+        try:
+            say(when, "messages:", sqlite3.connect(file).execute("SELECT DISTINCT source_path FROM transfers WHERE outgoing=1").fetchall())
+        except sqlite3.Error as error:
+            say(when, "messages:", error, file.name)
+
+
 @step("the panel")
 def _():
     click("stickers")
@@ -177,14 +207,27 @@ def _():
         return
     home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat" / "SZ Chat.exe"
 
-    def again():
+    def again(look=False):
         subprocess.run([str(home), "--quit"], timeout=30)
         time.sleep(4)
+        started = time.monotonic()
         subprocess.Popen([str(home)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         screen.window(60)
-        time.sleep(5)
+        opened = time.monotonic() - started
+        while "Example Chat" not in " ".join(names()):
+            time.sleep(0.1)
         click(text="Example Chat")
-        time.sleep(1)
+        while "Weekend 周末" not in " ".join(names()):
+            time.sleep(0.1)
+        say(f"window after {opened:.1f} s, the chat in the list after {time.monotonic() - started:.1f} s")
+        if look:
+            from PIL import ImageGrab
+            click("stickers") if [w for w in parts() if (w.element_info.automation_id or "").endswith("stickers") and w.is_visible()] else (screen.chat("Weekend 周末"), click("stickers"))
+            began_ = time.monotonic()
+            for number in range(30):
+                ImageGrab.grab().save(pathlib.Path("shots") / f"panel-first-{number:02}-{time.monotonic() - began_:.1f}.png")
+                time.sleep(0.1)
+            keyboard.send_keys("{ESC}")
         screen.chat("Weekend 周末")
         time.sleep(4)
 
@@ -193,14 +236,20 @@ def _():
     time.sleep(4)
     print("installed", subprocess.run([str(pathlib.Path(given[4]).resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=300).returncode, flush=True)
     time.sleep(3)
-    again()
+    on_disk("before the first start")
+    again(True)
+    on_disk("after the first start")
     shot("updated")
     say("moving after the update:", [(q, moves(q)) for q in shapes()])
     click("stickers")
     time.sleep(3)
     shot("panel-after-restart")
-    for _ in range(3):
+    for _ in range(3 + int(os.environ.get("MANY", 0))):
         kept = there("sticker-")
+        if not kept:
+            click("stickers")
+            time.sleep(2)
+            kept = there("sticker-")
         if not kept:
             break
         kept[-1].click_input(button="right")
@@ -212,6 +261,8 @@ def _():
     again()
     again()
     shot("after-two-starts")
+    on_disk("at the end")
+    say("moving at the end:", [(q, moves(q)) for q in shapes()])
     say("in the chat:", [(w.element_info.name, str(w.element_info.rectangle)) for w in cards()])
 
 

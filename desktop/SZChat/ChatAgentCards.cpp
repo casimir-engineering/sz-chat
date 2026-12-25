@@ -114,6 +114,7 @@ void ChatWindow::State::Agent::showPause() {
 	switch (question->kind) {
 	case Pause::Kind::Card: {
 		const auto note = question->again ? tr("I ask because I read text by other people in this conversation.")
+			: question->unsure ? tr("You allowed this, but I’m not sure who you meant.")
 			: question->searching ? tr("“Always search without asking” lets me send any words to DuckDuckGo or Bing, also from chats I read. You can take it back in Agent settings.")
 			: !question->always.isEmpty() ? tr("“Always allow this” lets me %1 without asking. You can take it back in Agent settings.").arg(question->always)
 			: QString();

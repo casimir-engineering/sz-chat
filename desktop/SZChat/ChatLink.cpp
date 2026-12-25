@@ -80,11 +80,8 @@ QString ChatWindow::State::linkWords(const QString &state) const {
 QJsonObject ChatWindow::State::linkOf(const QString &app) const {
 	if (!online) return {};
 	for (const auto value : inbox[u"link_state"_q].toArray()) {
-		auto row = value.toObject();
-		if (str(row, "app_id") != app) continue;
-		const auto heard = momentOf(row, "heard_ms");
-		if (str(row, "state") == u"ok" && heard && QDateTime::currentMSecsSinceEpoch() - heard > 120000) row[u"state"] = u"starting"_q;
-		return row;
+		const auto row = value.toObject();
+		if (str(row, "app_id") == app) return row;
 	}
 	return {};
 }

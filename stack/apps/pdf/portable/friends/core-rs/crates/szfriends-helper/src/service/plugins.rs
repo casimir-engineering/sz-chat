@@ -640,7 +640,6 @@ fn apps(state: &State) -> Answer {
     let mut q = state.store.connection()
         .prepare(&format!(
             "SELECT a.app,a.peer,a.source,a.name,a.linked,
-        (SELECT count(*) FROM szp_items WHERE app=a.app AND seen=0),
         (SELECT count(*) FROM (SELECT thread FROM szp_items WHERE app=a.app AND kind=0 AND outgoing=0
           UNION SELECT thread FROM szp_threads WHERE app=a.app AND outgoing=0)),
         a.icon,a.icon_ts
@@ -649,17 +648,19 @@ fn apps(state: &State) -> Answer {
         ))
         .map_err(internal)?;
     let mut rows = q.query([]).map_err(internal)?;
+    let heard = chats::heard_unread(state)?;
     let mut apps = vec![];
     while let Some(r) = rows.next().map_err(internal)? {
         let app: String = r.get(0).map_err(internal)?;
+        let unread = heard.get(&app).copied().unwrap_or(0);
         let own = super::folders::carry::app_picture(state.store.connection(), &app);
         let own_icon = own.is_some();
-        let icon = own.or(chats::icon(state, &app, r.get(7).map_err(internal)?, r.get(8).map_err(internal)?));
+        let icon = own.or(chats::icon(state, &app, r.get(6).map_err(internal)?, r.get(7).map_err(internal)?));
         apps.push(
             json!({"icon":icon,"own_icon":own_icon,"app_id":app,"peer_id":r.get::<_,String>(1).map_err(internal)?,
          "source":r.get::<_,String>(2).map_err(internal)?,"name":r.get::<_,String>(3).map_err(internal)?,
-         "linked":r.get::<_,bool>(4).map_err(internal)?,"unread":r.get::<_,i64>(5).map_err(internal)?,
-         "thread_count":r.get::<_,i64>(6).map_err(internal)?}),
+         "linked":r.get::<_,bool>(4).map_err(internal)?,"unread":unread,
+         "thread_count":r.get::<_,i64>(5).map_err(internal)?}),
         );
     }
     Ok(json!({"apps":apps}))

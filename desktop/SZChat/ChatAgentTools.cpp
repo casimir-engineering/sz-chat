@@ -50,6 +50,25 @@ QString plain(const QString &text) {
 	return result.toLower();
 }
 
+// Where `part` is in `text` as something of its own, not inside a longer word or name. Both come from plain().
+qsizetype placeOf(const QString &text, const QString &part, qsizetype from) {
+	// Chinese, Japanese, Thai and its neighbours have no spaces between words.
+	const auto joined = [](QChar one) {
+		const auto code = one.unicode();
+		return one.isLetterOrNumber() && code < 0x2E80 && !(code >= 0x0E00 && code <= 0x0EFF) && !(code >= 0x1000 && code <= 0x109F) && !(code >= 0x1780 && code <= 0x17FF);
+	};
+	const auto at = [&](qsizetype place) { return place >= 0 && place < text.size() ? text.at(place) : QChar(); };
+	const auto runsOn = [&](QChar edge, QChar next, QChar beyond) {
+		return joined(edge) && (joined(next) || (u"-_@\u2010\u2011"_q.contains(next) && joined(beyond)));
+	};
+	if (part.isEmpty()) return -1;
+	for (auto place = text.indexOf(part, from); place >= 0; place = text.indexOf(part, place + 1)) {
+		const auto end = place + part.size();
+		if (!runsOn(part.front(), at(place - 1), at(place - 2)) && !runsOn(part.back(), at(end), at(end + 1))) return place;
+	}
+	return -1;
+}
+
 bool found(const QString &words, const QString &name) {
 	const auto whole = plain(name);
 	const auto parts = plain(words).split(QRegularExpression(u"\\s+"_q), Qt::SkipEmptyParts);
@@ -184,7 +203,7 @@ QList<Ability> abilities() {
 	return {
 		{ u"read"_q, QObject::tr("Read chats you choose"), QObject::tr("None until you choose them."), u"reading chats"_q },
 		{ u"write"_q, QObject::tr("Write and change messages"), QObject::tr("Also delete messages and chats, call, and block or remove friends. "
-			"It asks you first, unless you allowed it for good."), u"writing, changing and deleting messages, calls, and blocking or removing friends"_q },
+			"It asks you first, unless you allowed it for good."), u"writing, changing and deleting messages, calls, groups, adding, blocking or removing friends, and the person’s name"_q },
 		{ u"sort"_q, QObject::tr("Folders and pictures"), QObject::tr("Also pin, mute, archive and mark chats as read."),
 			u"changing folders and pictures, and pinning, muting, archiving chats or marking them as read"_q },
 		{ u"web"_q, QObject::tr("Look things up on the web"), QObject::tr("What it searches for goes to DuckDuckGo or Bing."), u"the web"_q },

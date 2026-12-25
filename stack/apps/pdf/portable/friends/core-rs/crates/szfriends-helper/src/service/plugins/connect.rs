@@ -77,6 +77,8 @@ pub(crate) struct Connects {
     pub(in crate::service) quoting: Option<String>,
     /// When a view changes by itself: a request that nobody answered in time.
     pub(super) due: std::cell::RefCell<Option<i64>>,
+    /// The numbers on the apps' tabs, and the store and the folders as they were counted.
+    pub(super) heard: Option<((u64, i64), std::collections::HashMap<String, i64>)>,
     pub(super) links: super::link::Links,
     pub(super) notes: super::notes::Notes,
     /// The store as `ends.rs` last looked at it, and when the next message has its end.
@@ -377,6 +379,7 @@ pub(in crate::service) fn pass(state: &mut State) {
         let _ = super::chats::greet(state);
     }
     super::media::pass(state);
+    let _ = count_tabs(state);
     if state.connects.read == Some(state.store.version()) {
         return;
     }
@@ -389,6 +392,21 @@ pub(in crate::service) fn pass(state: &mut State) {
             state.changed();
         }
     }
+}
+
+/// Muting is no change to a linked app, but it changes the number on its tab: then the apps ask again too.
+fn count_tabs(state: &mut State) -> Result<()> {
+    let at = (state.store.version(), state.carry.revision);
+    if state.connects.heard.as_ref().is_some_and(|(counted, _)| *counted == at) {
+        return Ok(());
+    }
+    let now = super::chats::heard_unread(state)?;
+    let news = state.connects.heard.as_ref().is_some_and(|(_, before)| *before != now);
+    state.connects.heard = Some((at, now));
+    if news {
+        state.store.connection().execute(CHANGED, []).map_err(internal)?;
+    }
+    Ok(())
 }
 
 /// Moves the waiting connection on.

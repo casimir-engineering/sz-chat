@@ -36,6 +36,8 @@ pub(super) struct Stickers {
     /// Moves on with every change; the list says it, so that an app asks again.
     revision: i64,
     begun: bool,
+    /// What earlier versions stored so that some apps can't open it.
+    right: Option<stickers::PutRight>,
     seen: Option<u64>,
     looked: Option<Instant>,
     /// What the records said then.
@@ -139,7 +141,7 @@ pub(super) fn pass(state: &mut State) {
     let version = state.store.version();
     let came = state.devices.engine.sticker_copies.came;
     let area = &mut state.stickers;
-    if area.seen == Some(version) && !came && !area.untold || area.looked.is_some_and(|at| at.elapsed() < AGAIN) {
+    if area.seen == Some(version) && !came && !area.untold && area.right.is_none() || area.looked.is_some_and(|at| at.elapsed() < AGAIN) {
         return;
     }
     area.looked = Some(Instant::now());
@@ -147,11 +149,19 @@ pub(super) fn pass(state: &mut State) {
     if !std::mem::replace(&mut area.begun, true) {
         stickers::clean(&state.store);
         area.untold = true;
+        area.right = stickers::PutRight::new(&state.store);
     }
     if came {
         area.untold = true;
         area.revision += 1;
         state.devices.engine.sticker_copies.came = false;
+        state.changed();
+    }
+    if let Some(right) = &mut state.stickers.right {
+        if right.go_on(&state.store) {
+            state.stickers.right = None;
+        }
+        state.stickers.revision += 1;
         state.changed();
     }
     let area = &state.stickers;

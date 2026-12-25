@@ -35,12 +35,18 @@ QString itemId(const QJsonObject &item) {
 }
 
 std::optional<Tool> ChatWindow::State::Agent::fit(const Tool &tool) const {
-	if (!rights().can(tool.ability) || (tool.name == u"call" && !flag(s->engine->state(), "available"))) return std::nullopt;
+	const auto missing = tool.name == u"call" ? !flag(s->engine->state(), "available")
+		: tool.name == u"group_create" ? !s->groups || !s->ownerGroups
+		: tool.name == u"group_facts" || tool.name == u"group_answer" ? !s->groups
+		: tool.name == u"group_rename" ? !s->changesGroups
+		: tool.name == u"check_update" ? !updateButton()
+		: tool.name == u"write_feedback" && !s->feedback.supported;
+	if (!rights().can(tool.ability) || missing) return std::nullopt;
 	return rights().can(u"web"_q) ? tool : tool.offline();
 }
 
 QString ChatWindow::State::Agent::title(const QString &chat) const {
-	const auto name = chats.value(chat).title.trimmed();
+	const auto name = (chats.contains(chat) ? chats.value(chat).title : fresh.value(chat)).trimmed();
 	return name.isEmpty() ? tr("Unnamed chat") : name;
 }
 
@@ -68,6 +74,38 @@ QStringList ChatWindow::State::Agent::refsOf(const QVariantMap &given, const QSt
 bool ChatWindow::State::Agent::said(const QString &query) const {
 	const auto part = plain(query).trimmed();
 	return part.size() > 1 && plain(words).contains(part);
+}
+
+// Whether the person named exactly these chats and no other: of “Write to Ben that Anna is ill” either could be meant.
+bool ChatWindow::State::Agent::clearly(const QStringList &some) const {
+	const auto flat = [](const QString &text) { return plain(text).simplified(); };
+	const auto own = flat(words);
+	auto names = QStringList();
+	for (const auto &chat : some) names.append(flat(title(chat)));
+	// “Ben” is in “Ben Miller” too.
+	std::ranges::sort(names, std::ranges::greater(), &QString::size);
+	auto rest = own;
+	for (const auto &name : std::as_const(names)) {
+		if (name.size() < 2 || placeOf(rest, name) < 0) return false;
+		for (auto at = placeOf(rest, name); at >= 0; at = placeOf(rest, name, at + 1)) {
+			// “Tell Ben’s sister” is for somebody else.
+			const auto end = at + name.size();
+			if (end + 1 < rest.size() && u"'\u2019"_q.contains(rest.at(end)) && rest.at(end + 1).isLetter()) return false;
+			rest.replace(at, name.size(), u'\n');
+		}
+	}
+	for (auto i = chats.cbegin(); i != chats.cend(); ++i) {
+		if (some.contains(i.key())) continue;
+		const auto other = flat(i->title);
+		if (names.contains(other) || placeOf(rest, other) >= 0) return false;
+		if (placeOf(own, other) >= 0 && std::ranges::any_of(names, [&](const QString &name) { return placeOf(other, name) >= 0; })) return false;
+	}
+	return true;
+}
+
+// Who wrote a message. The model gets no name of somebody blocked.
+QString ChatWindow::State::Agent::sender(const QString &chat, const QString &name) const {
+	return name.isEmpty() ? title(chat) : chat.startsWith(u"group:"_q) && ofBlocked(chat, name) ? u"Member"_q : name;
 }
 
 // The chats that a call of find_chats is about, whatever their names.
@@ -223,8 +261,19 @@ ChatAgent::Task<QJsonArray> ChatWindow::State::Agent::items(Run run, QString cha
 	co_return itemsOf(chat, view);
 }
 
+namespace {
+
+QStringList sendersOf(const QJsonArray &items) {
+	auto result = QStringList();
+	for (const auto value : items) if (const auto name = str(value.toObject(), "sender"); !name.isEmpty() && !result.contains(name)) result.append(name);
+	return result;
+}
+
+}
+
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readChat(Run run, QString chat, int count) {
 	const auto all = co_await items(run, chat);
+	co_await learnBlocked(run, chat, sendersOf(all));
 	auto rows = QJsonArray();
 	auto day = QString();
 	for (const auto value : all) {
@@ -234,7 +283,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readChat(Run run, QString
 		const auto quote = quoted(item);
 		const auto sender = str(item, "sender");
 		auto row = QJsonObject{ { u"message"_q, refs.message(chat, itemId(item)) },
-			{ u"from"_q, str(item, "direction") == u"out" ? u"the person"_q : sender.isEmpty() ? title(chat) : sender } };
+			{ u"from"_q, str(item, "direction") == u"out" ? u"the person"_q : this->sender(chat, sender) } };
 		const auto text = quote.body.isEmpty() ? str(item, "caption") : quote.body;
 		if (!text.isEmpty()) row.insert(u"text"_q, text.left(4000));
 		if (!quote.text.isEmpty()) row.insert(u"answers"_q, shortened(quote.text, 200));
@@ -269,12 +318,13 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readLast(Run run, QString
 		// One that can’t be opened doesn’t spoil the others.
 		try {
 			const auto all = co_await items(run, chat);
+			co_await learnBlocked(run, chat, sendersOf(all));
 			auto lines = QJsonArray();
 			for (const auto value : all) {
 				const auto item = value.toObject();
 				if (!isMessage(item)) continue;
 				const auto sender = str(item, "sender");
-				const auto from = str(item, "direction") == u"out" ? u"the person"_q : sender.isEmpty() ? title(chat) : sender;
+				const auto from = str(item, "direction") == u"out" ? u"the person"_q : this->sender(chat, sender);
 				const auto spoken = voiceWords(item);
 				lines.append(from + u": "_q + shortened(spoken.isEmpty() ? plainText(item) : spoken, 240));
 			}
@@ -309,8 +359,9 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::search(Run run, QString q
 		if (!chats.contains(ref) || !reads(ref) || (!chat.isEmpty() && ref != chat)) continue;
 		auto text = QString();
 		for (const auto part : hit[u"excerpt"].toArray()) text += part[u"text"].toString();
+		co_await learnBlocked(run, ref, { str(hit, "sender_label") });
 		hits.append(QJsonObject{ { u"chat"_q, refs.chat(ref) }, { u"name"_q, title(ref) }, { u"message"_q, refs.message(ref, str(hit, "message_id")) },
-			{ u"from"_q, str(hit, "sender_label") }, { u"time"_q, str(hit, "time_label") }, { u"text"_q, text } });
+			{ u"from"_q, sender(ref, str(hit, "sender_label")) }, { u"time"_q, str(hit, "time_label") }, { u"text"_q, text } });
 	}
 	refs.personal = true;
 	auto result = QJsonObject{ { u"found"_q, hits } };
@@ -342,6 +393,40 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::prepare(Run run, QString too
 			const auto told = co_await facts(run, refOf(given));
 			co_return Outcome{ told, {}, nullptr, nullptr };
 		};
+	} else if (tool == u"group_facts") {
+		result.run = [=, this]() -> ChatAgent::Task<Outcome> {
+			const auto told = co_await groupFacts(run, refOf(given));
+			co_return Outcome{ told, {}, nullptr, nullptr };
+		};
+	} else if (tool == u"check_update") {
+		result.run = [=, this]() -> ChatAgent::Task<Outcome> {
+			const auto told = co_await checkUpdate(run);
+			co_return Outcome{ told, {}, nullptr, nullptr };
+		};
+	} else if (tool == u"friend_requests") {
+		look([=, this] { return listRequests(); });
+	} else if (tool == u"friend_add") {
+		result = addFriend(run, given[u"id"_q].toString());
+	} else if (tool == u"friend_answer") {
+		result = answerFriend(run, refs.chatOf(given[u"chat"_q].toString()), given[u"accept"_q].toBool());
+	} else if (tool == u"group_create") {
+		result = createGroup(run, given[u"name"_q].toString(), refsOf(given, u"chats"_q));
+	} else if (tool == u"group_rename") {
+		result = co_await renameGroup(run, refOf(given), given[u"name"_q].toString());
+	} else if (tool == u"group_answer") {
+		result = co_await answerGroup(run, refOf(given), given[u"join"_q].toBool());
+	} else if (tool == u"visible_nearby") {
+		const auto on = given[u"on"_q].toBool();
+		result.title = tr("Let people nearby find you for 5 minutes?");
+		result.button = tr("Allow");
+		result.opens = on;
+		result.run = [=, this] { return showNearby(run, on); };
+	} else if (tool == u"my_name") {
+		result = changeName(run, given[u"name"_q].toString());
+	} else if (tool == u"device_name") {
+		result.run = [=, this] { return renameDevice(run, given[u"name"_q].toString()); };
+	} else if (tool == u"write_feedback") {
+		result.run = [=, this]() -> ChatAgent::Task<Outcome> { co_return writeFeedback(given[u"text"_q].toString()); };
 	} else if (tool == u"web_search" || tool == u"web_page") {
 		result.run = [=, this]() -> ChatAgent::Task<Outcome> {
 			auto told = QJsonObject();

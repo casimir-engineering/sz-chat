@@ -2,6 +2,7 @@
 #include "ChatRows.h"
 
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QSettings>
 
 #include <algorithm>
@@ -247,6 +248,44 @@ bool ChatWindow::State::Agent::blocked(const QString &chat) const {
 	return one != chats.cend() && one->blocked;
 }
 
+// The library shows a blocked person in a group like somebody unknown: by the name they gave themselves, and a number that
+// is theirs in this group.
+namespace {
+
+QString numberOf(const QString &name) {
+	static const auto number = QRegularExpression(u" \\x{b7} ([0-9a-f]{8})$"_q);
+	return number.match(name).captured(1);
+}
+
+}
+
+// They may have another name by now, so the library is asked about the number.
+ChatAgent::Task<> ChatWindow::State::Agent::learnBlocked(Run run, QString chat, QStringList names) {
+	if (!chat.startsWith(u"group:"_q) || std::ranges::none_of(chats, &ChatAgent::Chat::blocked)) co_return;
+	for (const auto &name : names) {
+		const auto number = numberOf(name);
+		const auto key = chat + u'/' + number;
+		if (number.isEmpty() || barred.contains(key)) continue;
+		// Without an answer the name stays out.
+		auto closed = true;
+		try {
+			const auto person = co_await call(run, u"person"_q, { { u"conversation_id"_q, chat }, { u"member_id"_q, u"member-"_q + number } });
+			closed = flag(person, "blocked");
+		} catch (const Refusal &) {
+		} catch (const Refused &) {
+		}
+		barred.insert(key, closed);
+	}
+}
+
+// Of somebody who hasn’t written yet the library knows only the name.
+bool ChatWindow::State::Agent::ofBlocked(const QString &chat, const QString &name) const {
+	const auto number = numberOf(name);
+	if (!number.isEmpty() && barred.value(chat + u'/' + number)) return true;
+	const auto bare = plain(number.isEmpty() ? name : name.chopped(number.size() + 3)).simplified();
+	return !bare.isEmpty() && std::ranges::any_of(chats, [&](const auto &one) { return one.blocked && plain(one.title).simplified() == bare; });
+}
+
 bool ChatWindow::State::Agent::inside(const Access &access, const QString &chat) const {
 	if (!chats.contains(chat)) return false;
 	if (access.chats.contains(chat)) return true;
@@ -354,6 +393,8 @@ QStringList ChatWindow::State::Agent::needs(const QString &tool, const QVariantM
 		if (given.contains(u"chat"_q)) return { refOf(given) };
 		return std::ranges::none_of(order, [this](const QString &chat) { return reads(chat); }) ? QStringList{ QString() } : QStringList();
 	}
+	// It shows names. Those of linked apps aren’t among them.
+	if (tool == u"friend_requests") return own() ? QStringList() : QStringList{ QString() };
 	return {};
 }
 

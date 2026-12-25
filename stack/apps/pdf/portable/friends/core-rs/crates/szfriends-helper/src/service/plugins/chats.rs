@@ -6,7 +6,7 @@ use super::*;
 use crate::service::facts::{item_row_at, PAGE};
 use crate::service::folders::mute::Hush;
 use crate::service::views::{Subscription, ViewKind};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use szfriends_core::presentation::{
     ItemFacts, ItemKind, LinkedApp, LinkedChat, LinkedItem, LinkedRequest, OutboxState, SnapshotBuilder, NOTICE,
@@ -834,9 +834,43 @@ pub(in crate::service) fn mute_wish(req: &Value) -> std::result::Result<(bool, O
 }
 /// A conversation's name between the person's own devices, which only they can make.
 fn shared_name(state: &State, app: &App, thread: &str) -> Option<String> {
-    let key = state.store.person_with_conversation(&app.peer).ok().flatten()?.identity_key?;
-    let digest = Sha256::digest(format!("{}\0{}\0{thread}", hex(&key), app.facts.source).as_bytes());
-    Some(hex(&digest)[..40].to_owned())
+    Some(name_between(&carrier_key(state, &app.peer)?, &app.facts.source, thread))
+}
+fn carrier_key(state: &State, peer: &str) -> Option<[u8; 32]> {
+    state.store.person_with_conversation(peer).ok().flatten()?.identity_key
+}
+fn name_between(key: &[u8; 32], source: &str, thread: &str) -> String {
+    let digest = Sha256::digest(format!("{}\0{source}\0{thread}", hex(key)).as_bytes());
+    hex(&digest)[..40].to_owned()
+}
+
+/// What is unread in each app, for the number on its tab: without its muted chats, as the number on Chats.
+pub(super) fn heard_unread(state: &State) -> Result<HashMap<String, i64>> {
+    let c = state.store.connection();
+    let mut q = c
+        .prepare(
+            "SELECT i.app,i.thread,count(*),a.peer,a.source FROM szp_items i JOIN szp_apps a ON a.app=i.app
+            WHERE i.seen=0 GROUP BY i.app,i.thread",
+        )
+        .map_err(internal)?;
+    let mut rows = q.query([]).map_err(internal)?;
+    let nothing_muted = szfriends_core::store::sync_log::states_with_prefix(c, linked::MUTE).is_ok_and(|m| m.is_empty());
+    let (mut unread, mut keys) = (HashMap::new(), HashMap::new());
+    while let Some(r) = rows.next().map_err(internal)? {
+        let (app, thread): (String, String) = (r.get(0).map_err(internal)?, r.get(1).map_err(internal)?);
+        let (peer, source): (String, String) = (r.get(3).map_err(internal)?, r.get(4).map_err(internal)?);
+        let quiet = !nothing_muted && {
+            let key = keys.entry(app.clone()).or_insert_with(|| carrier_key(state, &peer));
+            key.is_some_and(|key| {
+                let name = format!("{}{}", linked::MUTE, name_between(&key, &source, &thread));
+                state.hush(&format!("{REF}{app}:{thread}"), &name).muted
+            })
+        };
+        if !quiet {
+            *unread.entry(app).or_default() += r.get::<_, i64>(2).map_err(internal)?;
+        }
+    }
+    Ok(unread)
 }
 
 /// What was read on another device, or arrived in the chat on screen, is read here. After every change of the store.
