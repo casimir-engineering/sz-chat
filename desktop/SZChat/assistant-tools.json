@@ -33,6 +33,7 @@
 		},
 		{
 			"name": "read_chat",
+			"switch": "read",
 			"group": "",
 			"kind": "look",
 			"about": "Reads the latest messages of a chat. Marks nothing as read. Asks the person for access if needed.",
@@ -43,6 +44,7 @@
 		},
 		{
 			"name": "read_last",
+			"switch": "read",
 			"group": "",
 			"kind": "look",
 			"about": "Shows the last few messages of up to 25 chats at once, shortened, to see what they are about.",
@@ -63,6 +65,7 @@
 		},
 		{
 			"name": "search_messages",
+			"switch": "read",
 			"group": "",
 			"kind": "look",
 			"about": "Searches the messages of the chats you may read.",
@@ -73,6 +76,7 @@
 		},
 		{
 			"name": "ask_access",
+			"switch": "read",
 			"group": "",
 			"kind": "look",
 			"about": "Asks the person to let you read names and messages: of one chat, or of all chats when chat is left out. Use it only if the task needs it.",
@@ -101,6 +105,7 @@
 		},
 		{
 			"name": "list_settings",
+			"switch": "settings",
 			"group": "",
 			"kind": "look",
 			"about": "Lists all settings with their present values and the values they can take.",
@@ -108,6 +113,7 @@
 		},
 		{
 			"name": "change_setting",
+			"switch": "settings",
 			"group": "",
 			"kind": "undo",
 			"about": "Changes one setting, such as theme or notifications. See list_settings for all.",
@@ -118,6 +124,7 @@
 		},
 		{
 			"name": "folder_create",
+			"switch": "sort",
 			"group": "",
 			"kind": "undo",
 			"about": "Creates a folder.",
@@ -129,6 +136,7 @@
 		},
 		{
 			"name": "folder_plan",
+			"switch": "sort",
 			"group": "",
 			"kind": "ask",
 			"about": "Creates and arranges many folders and puts many chats into them in one go. The person sees the whole plan on one card and can undo it as a whole. Use it whenever more than one folder is concerned. Folders that are there already are used by their name; new ones are made. Every name can be there only once.",
@@ -139,6 +147,7 @@
 		},
 		{
 			"name": "folder_chats",
+			"switch": "sort",
 			"group": "",
 			"kind": "undo",
 			"about": "Puts chats into a folder or takes them out. Get the chats from find_chats.",
@@ -150,6 +159,7 @@
 		},
 		{
 			"name": "chat_change",
+			"switch": "sort",
 			"group": "",
 			"kind": "undo",
 			"about": "Mutes, pins or archives chats, or marks them as read. Give only what should change. Give read in a call of its own.",
@@ -163,6 +173,7 @@
 		},
 		{
 			"name": "folder_rename",
+			"switch": "sort",
 			"group": "folders",
 			"kind": "undo",
 			"about": "Renames a folder.",
@@ -173,6 +184,7 @@
 		},
 		{
 			"name": "folder_move",
+			"switch": "sort",
 			"group": "folders",
 			"kind": "undo",
 			"about": "Moves a folder into another folder, back to the top level, or to another place among the folders beside it.",
@@ -185,6 +197,7 @@
 		},
 		{
 			"name": "folder_delete",
+			"switch": "sort",
 			"group": "folders",
 			"kind": "undo",
 			"about": "Deletes a folder. Its chats and the folders in it stay.",
@@ -203,6 +216,7 @@
 		},
 		{
 			"name": "call",
+			"switch": "write",
 			"group": "chats",
 			"kind": "open",
 			"about": "Gets a call to a friend ready. The person starts it with one click in the window that opens.",
@@ -212,6 +226,7 @@
 		},
 		{
 			"name": "chat_action",
+			"switch": "write",
 			"group": "chats",
 			"kind": "ask",
 			"about": "Does one of the further actions that chat_facts lists for a chat.",
@@ -222,6 +237,7 @@
 		},
 		{
 			"name": "write_message",
+			"switch": "write",
 			"always": "send messages",
 			"group": "",
 			"kind": "ask",
@@ -234,6 +250,7 @@
 		},
 		{
 			"name": "write_draft",
+			"switch": "write",
 			"group": "",
 			"kind": "undo",
 			"about": "Puts text into the writing field of a chat without sending it.",
@@ -244,6 +261,8 @@
 		},
 		{
 			"name": "web_search",
+			"switch": "web",
+			"always": "search the web",
 			"group": "",
 			"kind": "look",
 			"about": "Searches the web. Returns titles, addresses and short texts.",
@@ -253,6 +272,7 @@
 		},
 		{
 			"name": "web_page",
+			"switch": "web",
 			"group": "",
 			"kind": "look",
 			"about": "Reads a web page: its text, links and pictures.",
@@ -262,6 +282,7 @@
 		},
 		{
 			"name": "message_react",
+			"switch": "write",
 			"always": "react to messages",
 			"group": "messages",
 			"kind": "ask",
@@ -273,6 +294,7 @@
 		},
 		{
 			"name": "message_edit",
+			"switch": "write",
 			"always": "change messages you sent",
 			"group": "messages",
 			"kind": "ask",
@@ -284,6 +306,7 @@
 		},
 		{
 			"name": "message_forward",
+			"switch": "write",
 			"always": "forward messages",
 			"group": "messages",
 			"kind": "ask",
@@ -295,6 +318,7 @@
 		},
 		{
 			"name": "message_delete",
+			"switch": "write",
 			"group": "messages",
 			"kind": "ask",
 			"about": "Deletes a message of a chat with a tab from this app only. Elsewhere a message can only be taken back for everyone, with message_action where read_chat lists it.",
@@ -304,6 +328,7 @@
 		},
 		{
 			"name": "message_action",
+			"switch": "write",
 			"always": "cancel and retry messages and answer file offers",
 			"group": "messages",
 			"kind": "ask",
@@ -315,6 +340,8 @@
 		},
 		{
 			"name": "folder_picture",
+			"switch": "sort",
+			"about_offline": "Changes the image of a folder, or removes it. Give an icon with a color, or describe for a generated picture.",
 			"group": "",
 			"kind": "undo",
 			"about": "Changes the image of a folder (picture, logo, icon), or removes it. For a logo from a website give folder and website, nothing else: one call does everything. Other sources: search, address, icon with color, describe.",
@@ -331,6 +358,8 @@
 		},
 		{
 			"name": "group_picture",
+			"switch": "sort",
+			"about_offline": "Changes the image of a group without a tab for everybody in it. Give an icon with a color, or describe for a generated picture.",
 			"group": "groups",
 			"kind": "ask",
 			"about": "Changes the image of a group without a tab (picture, logo, icon) for everybody in it. For a logo from a website give chat and website. Other sources: search, address, icon with color, describe.",
@@ -346,6 +375,8 @@
 		},
 		{
 			"name": "my_picture",
+			"switch": "sort",
+			"about_offline": "Changes the person's own picture, which friends see. Give an icon with a color, or describe for a generated picture.",
 			"group": "me",
 			"kind": "ask",
 			"about": "Changes the person's own picture, which friends see. For a logo from a website give website. Other sources: search, address, icon with color, describe.",

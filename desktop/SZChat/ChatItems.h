@@ -123,6 +123,7 @@ QString spokenLanguage(const QString &code);
 struct AssistantTurn {
 	bool user = false;
 	QString text, told;
+	bool apart = false; // An answer from while the agent couldn’t read chats.
 };
 // Tells simplified from traditional Chinese.
 QString fullLanguage(const QString &code);

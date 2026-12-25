@@ -34,8 +34,9 @@ QString itemId(const QJsonObject &item) {
 
 }
 
-bool ChatWindow::State::Agent::usable(const Tool &tool) const {
-	return tool.name != u"call" || flag(s->engine->state(), "available");
+std::optional<Tool> ChatWindow::State::Agent::fit(const Tool &tool) const {
+	if (!rights().can(tool.ability) || (tool.name == u"call" && !flag(s->engine->state(), "available"))) return std::nullopt;
+	return rights().can(u"web"_q) ? tool : tool.offline();
 }
 
 QString ChatWindow::State::Agent::title(const QString &chat) const {
@@ -127,8 +128,11 @@ QJsonObject ChatWindow::State::Agent::findChats(const QVariantMap &given) {
 	auto result = QJsonObject{ { u"chats"_q, list }, { u"total"_q, hits.size() } };
 	if (!shown.isEmpty()) refs.personal = true;
 	if (hits.size() > from + shown.size()) result.insert(u"more_from"_q, from + shown.size());
-	if (unnamed) result.insert(u"note"_q, u"You may not read the names of %1 of these. Act on them without names, or use ask_access if the task needs names."_q.arg(unnamed));
-	if (hidden) result.insert(u"not_searched"_q, u"%1 chats whose names you may not read. Search with the person’s own words, or use ask_access."_q.arg(hidden));
+	const auto may = rights().can(u"read"_q);
+	if (unnamed) result.insert(u"note"_q, (may ? u"You may not read the names of %1 of these. Act on them without names, or use ask_access if the task needs names."_q
+		: u"You may not read the names of %1 of these. Act on them without names."_q).arg(unnamed));
+	if (hidden) result.insert(u"not_searched"_q, (may ? u"%1 chats whose names you may not read. Search with the person’s own words, or use ask_access."_q
+		: u"%1 chats whose names you may not read. Search with the person’s own words."_q).arg(hidden));
 	return result;
 }
 
@@ -367,7 +371,9 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::prepare(Run run, QString too
 			result.must = true;
 			result.title = tr("Put %1 into “%2”?").arg(several(more), folder.name);
 			const auto one = more.size() == 1;
-			result.detail = !rights().reads() ? (one ? tr("I can see the names of the chats in this folder, so I could see this one too.")
+			result.detail = !rights().can(u"read"_q) ? (one ? tr("If you let me read chats again, I could read it too.")
+					: tr("If you let me read chats again, I could read these too."))
+				: !rights().reads() ? (one ? tr("I can see the names of the chats in this folder, so I could see this one too.")
 					: tr("I can see the names of the chats in this folder, so I could see these too."))
 				: one ? tr("I may read the chats in this folder, so I could read it too.")
 				: tr("I may read the chats in this folder, so I could read them too.");
@@ -694,7 +700,8 @@ Prepared ChatWindow::State::Agent::plan(const QVariantMap &given) {
 		if (const auto folder = base.with(step.folder)) for (const auto &chat : opened(*folder, step.add)) widened.append(title(chat));
 	}
 	widened.removeDuplicates();
-	if (!widened.isEmpty()) details.append((rights().reads() ? tr("I may read some of these folders, so I could then also read: %1.")
+	if (!widened.isEmpty()) details.append((!rights().can(u"read"_q) ? tr("If you let me read chats again, I could then also read: %1.")
+		: rights().reads() ? tr("I may read some of these folders, so I could then also read: %1.")
 		: tr("I can see the names of the chats in some of these folders, so I could then also see: %1.")).arg(widened.join(u", "_q)));
 	auto result = Prepared();
 	result.title = sorted.isEmpty() ? tr("Arrange your folders like this?")

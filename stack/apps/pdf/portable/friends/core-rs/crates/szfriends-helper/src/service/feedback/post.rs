@@ -10,7 +10,7 @@ use rusqlite::{Connection as Db, Row};
 use szfriends_core::identity::chain::DeviceState;
 use szfriends_core::store::{devices, linked, Relation};
 use szfriends_online::host::attestation::{Attestation, Verdict};
-use szfriends_online::host::https::{Answer as Http11, Call};
+use szfriends_online::host::https::Call;
 use szfriends_online::host::list::HostList;
 
 const NAME_MAX: usize = 40;
@@ -19,8 +19,6 @@ const SENDING: i64 = 0;
 const SENT: i64 = 1;
 /// The relay will never take it.
 pub(super) const FAILED: i64 = 2;
-/// While a phone app rests, a try wakes a phone that is otherwise silent.
-const REST_PAUSE: Duration = Duration::from_secs(600);
 
 /// What a channel's own posts are waiting for.
 #[derive(Default)]
@@ -33,10 +31,7 @@ pub(super) struct Sending {
     pub run: Option<Running>,
     /// The post it carries.
     current: String,
-    fails: u32,
-    at: Option<Instant>,
-    /// The relay answered, so `at` stands: a new network does not change that.
-    held: bool,
+    pub pace: Pace,
 }
 
 impl Sending {
@@ -49,11 +44,6 @@ impl Sending {
     /// How many are not at the relay yet.
     pub fn held_back(&self) -> usize {
         self.waiting + self.sealing
-    }
-    pub fn woke(&mut self) {
-        if !self.held {
-            (self.fails, self.at) = (0, None);
-        }
     }
 }
 
@@ -136,6 +126,10 @@ pub(super) fn answer(reply: Reply) -> Then {
 
 /// A row of `feedback_posts` as `channel_entry` reads it.
 const POST_ROW: &str = "id,made,text,info,image,place,done,coalesce(since,made),coalesce(root,id),1,state";
+
+pub(super) fn strings(db: &Db, sql: &str, args: impl rusqlite::Params) -> rusqlite::Result<Vec<String>> {
+    db.prepare(sql)?.query_map(args, |r| r.get(0))?.collect()
+}
 
 pub(super) fn ids_in(db: &Db, channel: &str) -> rusqlite::Result<HashSet<String>> {
     let mut read = db.prepare("SELECT id FROM feedback_posts WHERE channel=?1")?;
@@ -498,13 +492,11 @@ impl State {
             let (done, about) = content.mark.map(|m| (m.done, m.about)).unzip();
             let keep = || -> rusqlite::Result<bool> {
                 let tx = self.store.connection().unchecked_transaction()?;
-                let sql = "INSERT INTO feedback_posts(channel,id,made,text,info,image,done,about)
-                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8)";
-                tx.execute(
-                    sql,
-                    params![channel, id, made, content.text, content.info.to_string(), content.image, done, about],
-                )?;
+                let sql = "INSERT INTO feedback_posts(channel,id,made,text,info,image,done,about,signed)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
                 let signed = content.writer.is_some();
+                let info = content.info.to_string();
+                tx.execute(sql, params![channel, id, made, content.text, info, content.image, done, about, signed])?;
                 if !edit.as_ref().map_or(Ok(true), |edit| edit.keep(&tx, channel, &id, signed))? {
                     return Ok(false); // taken back or edited meanwhile
                 }
@@ -548,7 +540,7 @@ impl State {
         }
         for at in 0..self.feedback.channels.len() {
             let posts = &self.feedback.channels[at].posts;
-            if posts.waiting > 0 && posts.run.is_none() && posts.at.is_none_or(|at| at <= Instant::now()) {
+            if posts.waiting > 0 && posts.run.is_none() && posts.pace.is_due() {
                 self.post_send(at);
             }
         }
@@ -558,12 +550,13 @@ impl State {
         let serial = self.feedback.next_serial();
         let channel = &mut self.feedback.channels[at];
         let db = self.store.connection();
-        let sql = "UPDATE feedback_posts SET tried=1 WHERE channel=?1 AND id=(SELECT id FROM feedback_posts
-            WHERE channel=?1 AND state=0 ORDER BY made LIMIT 1) RETURNING id";
-        let Ok(id) = db.query_row(sql, [&channel.id], |r| r.get::<_, String>(0)) else {
+        let waiting = "SELECT id FROM feedback_posts WHERE channel=?1 AND state=0 ORDER BY made";
+        let Ok(Some(id)) = strings(db, waiting, [&channel.id]).map(|ids| channel.posts.pace.next(ids)) else {
             channel.posts.waiting = 0;
             return;
         };
+        let sql = "UPDATE feedback_posts SET tried=1 WHERE channel=?1 AND id=?2 RETURNING signed";
+        let Ok(signed) = db.query_row(sql, [&channel.id, &id], |r| r.get::<_, bool>(0)) else { return };
         let Some((mut http, cancel)) = client(&channel.host) else { return };
         channel.posts.run = Some(Running::new(serial, cancel, 300));
         channel.posts.current = id.clone();
@@ -578,15 +571,19 @@ impl State {
                     path: "/v1/feedback",
                     authorization: Some(&proof),
                     body: Some(&item),
-                    wait: Duration::from_secs(30),
+                    wait: answer_wait(item.len()),
                     max: 4096,
                 })
             });
+            let tried = tried(&http, answer);
             let back = move |state: &mut State| {
                 let carried =
                     |c: &reader::Channel| c.id == channel && c.posts.run.as_ref().is_some_and(|r| r.serial == serial);
                 if let Some(at) = state.feedback.channels.iter().position(carried) {
-                    state.post_answered(at, &id, answer);
+                    if tried.0 == 200 && !signed {
+                        let _ = set_meta(&state.store, "last_sent", now_ms());
+                    }
+                    state.post_answered(at, &id, tried);
                 }
             };
             let _ = input.send(Input::Deferred(Box::new(back)));
@@ -594,29 +591,25 @@ impl State {
         std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
     }
 
-    fn post_answered(&mut self, at: usize, id: &str, answer: std::io::Result<Http11>) {
+    fn post_answered(&mut self, at: usize, id: &str, tried: Tried) {
         let gone = !path(&self.store, id).is_file();
-        let rest = if self.at_rest() { REST_PAUSE } else { Duration::ZERO };
+        let rests = self.at_rest();
         let channel = &mut self.feedback.channels[at];
         let posts = &mut channel.posts;
         posts.run = None;
-        posts.held = false;
-        let (status, wait) = answer.map_or((0, None), |a| (a.status, a.retry_after));
+        let status = tried.0;
         let state = match status {
             200 => SENT,
             // The relay will never take it.
             400 | 413 => FAILED,
             _ if gone => FAILED,
             _ => {
-                posts.fails += 1;
-                let asked = told_to_wait(status, wait, posts.fails);
-                posts.held = asked.is_some();
-                posts.at = Some(Instant::now() + asked.unwrap_or_default().max(pause(posts.fails)).max(rest));
+                posts.pace.failed(id, tried, rests);
                 crate::log!("feedback: a post is not sent yet (answer {status}), {} waiting", posts.waiting);
                 return;
             }
         };
-        (posts.fails, posts.at) = (0, None);
+        posts.pace.went(id);
         // The list may have named it already: then its row is gone.
         let sql = "UPDATE feedback_posts SET state=?3,sent=?4 WHERE channel=?1 AND id=?2 AND state<>3";
         let saved = self.store.connection().execute(sql, params![channel.id, id, state, now_ms()]);
@@ -657,7 +650,7 @@ impl State {
             let channel = &mut self.feedback.channels[at];
             self.store.connection().execute(sql, [&channel.id, &id]).map_err(internal)?;
             // The person asked, whatever the relay said before.
-            (channel.posts.fails, channel.posts.at, channel.posts.held) = (0, None, false);
+            channel.posts.pace = Pace::default();
             self.posts_counted(at);
             self.feedback_changed();
             self.posts_pump();

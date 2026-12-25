@@ -19,13 +19,13 @@ use super::{hex, intents::Answer, Input, State};
 use crate::server::{Connection, Reply};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use szfriends_core::intents::IntentError;
 use szfriends_core::store::{unix_now, Store};
 use szfriends_online::b64;
-use szfriends_online::host::https::{Cancel, Http, Origin, Roots};
+use szfriends_online::host::https::{Answer as Http11, Cancel, Http, Origin, Roots};
 
 pub(super) const CAPABILITY: &str = "feedback.v1";
 pub(super) use chat::{channel_of, CHATS};
@@ -117,15 +117,93 @@ impl Drop for Running {
 
 /// How long to wait after `fails` failures in a row.
 fn pause(fails: u32) -> Duration {
-    Duration::from_secs([5, 30, 120, 600, 3600][(fails.max(1) as usize - 1).min(4)])
+    Duration::from_secs([5, 10, 20, 40, 60][(fails.max(1) as usize - 1).min(4)])
 }
 
-/// How long the relay's answer asks to wait, whatever the network does meanwhile: what it said, or, from a relay that
-/// does not know these calls (404), a quarter of an hour, then an hour, then six.
-fn told_to_wait(status: u16, retry_after: Option<u64>, fails: u32) -> Option<Duration> {
-    let slow = [900, 3600, 21_600][(fails.max(1) as usize - 1).min(2)];
-    let seconds = retry_after.map(|s| s.min(86_400)).or((status == 404).then_some(slow))?;
+/// The longest wait that a relay's answer brings about: what a person wrote does not lie here for hours.
+const TOLD_MAX: u64 = 900;
+/// How soon after an answer that asked to wait the app's opening or a new network tries again.
+const ASKED_AGAIN: Duration = Duration::from_secs(60);
+
+/// How long the relay's answer asks to wait: what it said, or the longest for one that does not know these calls (404).
+fn told_to_wait(status: u16, retry_after: Option<u64>) -> Option<Duration> {
+    let seconds = retry_after.map(|s| s.min(TOLD_MAX)).or((status == 404).then_some(TOLD_MAX))?;
     Some(Duration::from_secs(seconds))
+}
+
+/// How long until the next try after `fails` failures in a row, the last with an answer that asked to wait `told`.
+/// While a phone app rests, a try wakes a phone that is otherwise silent.
+fn until_next(fails: u32, told: Option<Duration>, rests: bool) -> Duration {
+    let least = match (rests, told) {
+        (false, _) => pause(fails),
+        (true, Some(_)) => Duration::from_secs(600),
+        (true, None) => Duration::from_secs([600, 1200, 2400][(fails.max(1) as usize - 1).min(2)]),
+    };
+    told.unwrap_or_default().max(least)
+}
+
+/// How long the relay may take to answer once `size` bytes were handed to the network, which on a slow line are still
+/// on their way.
+fn answer_wait(size: usize) -> Duration {
+    Duration::from_secs(20 + size as u64 / 32_768)
+}
+
+/// When what waits for the relay is tried again, and which of it.
+#[derive(Default)]
+struct Pace {
+    fails: u32,
+    at: Option<Instant>,
+    /// The relay asked to wait until `at`.
+    held: bool,
+    failed: Option<Instant>,
+    /// There was a reason to try again while a try was under way.
+    again: bool,
+    /// How often one of them got through to the relay, which did not take it.
+    lost: HashMap<String, u32>,
+}
+
+/// What became of a try: the answer's status (0 for none), how long it asks to wait, whether the relay was reached.
+type Tried = (u16, Option<u64>, bool);
+
+fn tried(http: &Http, answer: std::io::Result<Http11>) -> Tried {
+    answer.map_or((0, None, http.met()), |a| (a.status, a.retry_after, true))
+}
+
+impl Pace {
+    fn is_due(&self) -> bool {
+        self.at.is_none_or(|at| at <= Instant::now())
+    }
+    /// The app came to the front, or there is a network again.
+    fn hurry(&mut self, under_way: bool) {
+        self.again = under_way;
+        if self.held {
+            let soon = self.failed.map(|at| at + ASKED_AGAIN);
+            self.at = self.at.map(|at| soon.map_or(at, |soon| soon.min(at)));
+        } else {
+            (self.fails, self.at) = (0, None);
+        }
+    }
+    fn failed(&mut self, id: &str, (status, wait, reached): Tried, rests: bool) {
+        self.fails += 1;
+        if reached && (status == 0 || status >= 500) {
+            *self.lost.entry(id.to_owned()).or_default() += 1;
+        }
+        let told = told_to_wait(status, wait);
+        self.held = told.is_some();
+        self.failed = Some(Instant::now());
+        self.at = Some(Instant::now() + until_next(self.fails, told, rests));
+        if std::mem::take(&mut self.again) {
+            self.hurry(false);
+        }
+    }
+    fn went(&mut self, id: &str) {
+        self.lost.remove(id);
+        *self = Self { lost: std::mem::take(&mut self.lost), ..Self::default() };
+    }
+    /// The oldest, but one that the relay did not take three times lets the others go first.
+    fn next(&self, oldest_first: Vec<String>) -> Option<String> {
+        oldest_first.into_iter().min_by_key(|id| self.lost.get(id).map_or(0, |lost| lost / 3))
+    }
 }
 
 #[derive(Default)]
@@ -335,7 +413,7 @@ impl State {
                 return None;
             }
             "feedback_state" => {
-                Ok(json!({"waiting":self.feedback.queue.waiting,"last_sent_ms":meta(&self.store, "last_sent")}))
+                Ok(json!({"waiting":self.feedback_waiting(),"last_sent_ms":meta(&self.store, "last_sent")}))
             }
             "channels_watch" => self.channels_watch(connection.id(), req),
             "channel_add" => self.channel_add(req),
@@ -377,11 +455,16 @@ impl State {
         }
     }
 
-    /// What waits to go out tries now, unless the relay asked to wait.
-    fn feedback_hurry(&mut self) {
-        self.feedback.queue.woke();
+    /// What waits to go out tries now; after an answer that asked to wait, at most once a minute.
+    pub(super) fn feedback_hurry(&mut self) {
+        if !self.feedback.is_on() {
+            return;
+        }
+        let queue = &mut self.feedback.queue;
+        queue.pace.hurry(queue.run.is_some());
         for channel in &mut self.feedback.channels {
-            channel.posts.woke();
+            let posts = &mut channel.posts;
+            posts.pace.hurry(posts.run.is_some());
         }
         self.feedback_pump();
         self.posts_pump();

@@ -52,6 +52,10 @@ public:
 	[[nodiscard]] QStringList allowed() const;
 	void allow(const QString &tool);
 	void askAgain();
+	// What the person turned off for it. Nothing is noted for what is on, so an agent from before can do all it could.
+	[[nodiscard]] QStringList off() const;
+	void setOff(const QStringList &abilities);
+	[[nodiscard]] bool can(const QString &ability) const;
 
 private:
 	QString _key;
@@ -131,6 +135,7 @@ struct Pause {
 	Kind kind = Kind::Card;
 	QString title, detail, action;
 	QString always; // What “Always allow this” would allow, if it can be offered.
+	bool searching = false; // The words of a search are about to go out.
 	bool again = false; // It was allowed, but this work read what others wrote.
 	QList<PlanRow> rows; // With names in place of references.
 	QImage picture;
@@ -240,7 +245,8 @@ private:
 	Task<> askLinked(Run run);
 	void addLine(const QString &tool, const QString &text, ChatAgent::Back back = nullptr, const QImage &picture = {});
 	[[nodiscard]] QString situation();
-	[[nodiscard]] bool usable(const ChatAgent::Tool &tool) const;
+	// The tool as this agent has it, if it has it.
+	[[nodiscard]] std::optional<ChatAgent::Tool> fit(const ChatAgent::Tool &tool) const;
 
 	// The library.
 	Task<QJsonObject> call(Run run, QString command, QJsonObject fields);
@@ -324,6 +330,7 @@ private:
 	Task<QJsonObject> readPage(Run run, QString address);
 
 	void know(const QString &address);
+	bool unseen = false; // The words of this search went out only because the person allowed that for good.
 
 	// Pictures.
 	Task<QImage> loadPicture(Run run, QString address);

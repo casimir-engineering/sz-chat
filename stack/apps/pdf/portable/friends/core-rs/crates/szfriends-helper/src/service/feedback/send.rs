@@ -2,7 +2,7 @@
 //! bytes go out until the relay has them.
 use super::*;
 use std::io::Write;
-use szfriends_online::host::https::{Answer as Http11, Call};
+use szfriends_online::host::https::Call;
 
 pub(super) const WAITING_MAX: usize = 50;
 const TEXT_MAX: usize = 8000;
@@ -13,10 +13,7 @@ pub(super) struct Queue {
     /// Being sealed: they count, but are not on disk yet.
     sealing: usize,
     pub run: Option<Running>,
-    fails: u32,
-    at: Option<Instant>,
-    /// The relay answered, so `at` stands: a new network does not change that.
-    held: bool,
+    pub pace: Pace,
 }
 
 impl Queue {
@@ -38,11 +35,6 @@ impl Queue {
             there
         });
         Some(Self { waiting: ids.len(), ..Self::default() })
-    }
-    pub fn woke(&mut self) {
-        if !self.held {
-            (self.fails, self.at) = (0, None);
-        }
     }
 }
 
@@ -140,6 +132,15 @@ impl State {
             Ok(read) => read,
             Err(e) => return refuse(reply, e),
         };
+        if let Some(at) = self.feedback_channel() {
+            // They read the channel: it stands there from now on, as waiting until the relay has it.
+            let draft = post::Draft { content, picture, ours: true, signed: false, edit: None };
+            let then = |state: &mut Self, kept: Result<String>| match kept {
+                Ok(_) => reply.ok(json!({"waiting":state.feedback_waiting()})),
+                Err(e) => reply.error(e.code, None, Value::Object(e.details)),
+            };
+            return self.channel_write(at, draft, Box::new(then));
+        }
         let queue = &mut self.feedback.queue;
         if queue.waiting + queue.sealing >= WAITING_MAX {
             return refuse(reply, error("busy"));
@@ -176,27 +177,50 @@ impl State {
                 }
                 self.feedback.queue.waiting += 1;
                 self.feedback_changed();
-                reply.ok(json!({"waiting":self.feedback.queue.waiting}));
+                reply.ok(json!({"waiting":self.feedback_waiting()}));
                 self.feedback_pump();
             }
             Err(e) => reply.error(e.code, None, Value::Object(e.details)),
         }
     }
 
-    pub(super) fn feedback_pump(&mut self) {
-        let queue = &self.feedback.queue;
-        if queue.waiting == 0
-            || queue.run.is_some()
-            || queue.at.is_some_and(|at| at > Instant::now())
-            || self.mobile_data_off()
-        {
+    /// The channel that feedback from here goes to, for one who reads it.
+    fn feedback_channel(&self) -> Option<usize> {
+        let config = self.feedback.config.as_ref()?;
+        let same = |c: &reader::Channel| c.host == config.host && c.reader.channel() == config.key;
+        self.feedback.channels.iter().position(same)
+    }
+
+    /// The person leaves the channel: feedback that still waits there goes out all the same, as anyone's does.
+    pub(super) fn feedback_goes_on(&mut self, channel: &str) {
+        let db = self.store.connection();
+        if self.feedback_channel().is_none_or(|at| self.feedback.channels[at].id != channel) {
             return;
         }
-        let next = self.store.connection().query_row("SELECT id FROM feedback_out ORDER BY seq LIMIT 1", [], |r| {
-            r.get::<_, String>(0)
-        });
+        let sql = "SELECT id FROM feedback_posts WHERE channel=?1 AND state=0 AND signed=0 ORDER BY made";
+        for id in post::strings(db, sql, [channel]).unwrap_or_default() {
+            let kept = std::fs::copy(post::path(&self.store, &id), path(&self.store, &id)).is_ok();
+            if kept && db.execute("INSERT OR IGNORE INTO feedback_out(id) VALUES(?1)", [&id]) == Ok(1) {
+                self.feedback.queue.waiting += 1;
+            }
+        }
+    }
+
+    /// How much feedback has not arrived, wherever it waits.
+    pub(super) fn feedback_waiting(&self) -> usize {
+        let sql = "SELECT count(*) FROM feedback_posts WHERE state=0 AND signed=0";
+        self.feedback.queue.waiting + reader::count(self.store.connection(), sql, []).unwrap_or(0) as usize
+    }
+
+    pub(super) fn feedback_pump(&mut self) {
+        let queue = &self.feedback.queue;
+        if queue.waiting == 0 || queue.run.is_some() || !queue.pace.is_due() || self.mobile_data_off() {
+            return;
+        }
+        let next = post::strings(self.store.connection(), "SELECT id FROM feedback_out ORDER BY seq", []);
+        let next = next.map(|ids| queue.pace.next(ids));
         let Some((mut http, cancel)) = self.feedback.config.as_ref().and_then(|c| client(&c.host)) else { return };
-        let Ok(id) = next else {
+        let Ok(Some(id)) = next else {
             self.feedback.queue.waiting = 0;
             return;
         };
@@ -210,33 +234,31 @@ impl State {
                     path: "/v1/feedback",
                     authorization: None,
                     body: Some(&item),
-                    wait: Duration::from_secs(30),
+                    wait: answer_wait(item.len()),
                     max: 4096,
                 })
             });
-            let _ = input.send(Input::Deferred(Box::new(move |state| state.feedback_posted(&id, answer))));
+            let tried = tried(&http, answer);
+            let _ = input.send(Input::Deferred(Box::new(move |state| state.feedback_posted(&id, tried))));
         };
         std::thread::Builder::new().name("szfriends-feedback".into()).spawn(work).ok();
     }
 
-    fn feedback_posted(&mut self, id: &str, answer: std::io::Result<Http11>) {
+    fn feedback_posted(&mut self, id: &str, tried: Tried) {
         let file = path(&self.store, id);
         let gone = !file.is_file();
+        let rests = self.at_rest();
         let queue = &mut self.feedback.queue;
         queue.run = None;
-        queue.held = false;
-        let (status, wait) = answer.map_or((0, None), |a| (a.status, a.retry_after));
+        let status = tried.0;
         // 400 and 413: the relay will never take it.
         let done = matches!(status, 200 | 400 | 413) || gone;
         if !done {
-            queue.fails += 1;
-            let asked = told_to_wait(status, wait, queue.fails);
-            queue.held = asked.is_some();
-            queue.at = Some(Instant::now() + asked.unwrap_or_default().max(pause(queue.fails)));
+            queue.pace.failed(id, tried, rests);
             crate::log!("feedback: not sent yet (answer {status}), {} waiting", queue.waiting);
             return;
         }
-        (queue.fails, queue.at) = (0, None);
+        queue.pace.went(id);
         queue.waiting = queue.waiting.saturating_sub(1);
         if self.store.connection().execute("DELETE FROM feedback_out WHERE id=?1", [id]).is_ok() {
             remove(&file);

@@ -67,7 +67,7 @@ void ChatWindow::State::openTalk() {
 	auto before = QList<AssistantTurn>();
 	for (const auto value : saved[u"turns"].toArray()) {
 		const auto turn = value.toObject();
-		before.append({ flag(turn, "user"), str(turn, "text"), turn.contains(u"told"_q) ? str(turn, "told") : str(turn, "text") });
+		before.append({ flag(turn, "user"), str(turn, "text"), turn.contains(u"told"_q) ? str(turn, "told") : str(turn, "text"), flag(turn, "apart") });
 	}
 	const auto old = agent->refs;
 	agent->refs.load(obj(saved, "refs"));
@@ -97,6 +97,7 @@ void ChatWindow::State::keepTalk() {
 	for (const auto &turn : newest(talk.turns, kKept)) {
 		auto row = QJsonObject{ { u"user"_q, turn.user }, { u"text"_q, turn.text } };
 		if (turn.told != turn.text) row.insert(u"told"_q, turn.told);
+		if (turn.apart) row.insert(u"apart"_q, true);
 		rows.append(row);
 	}
 	const auto plain = QJsonDocument(QJsonObject{ { u"turns"_q, rows }, { u"draft"_q, draft }, { u"refs"_q, agent->refs.save() } }).toJson(QJsonDocument::Compact);
@@ -171,17 +172,26 @@ void ChatWindow::State::showTalk() {
 	const auto box = new QVBoxLayout(card);
 	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
 	box->setSpacing(st::gap);
-	box->addWidget(label(tr("Tell me what to do in SZ Chat: sort chats into folders, find a chat or a message, write to somebody, look something up on the web, give a folder a picture. "
-		"You see here what I did. I ask you before I send a message, unless you allowed it for good, and always before I delete a chat or a message. You can undo most other things."), {}, true));
+	const auto can = [rights = agent->rights()](const QString &ability) { return rights.can(ability); };
+	auto tasks = QStringList();
+	if (can(u"sort"_q)) tasks.append(tr("sort chats into folders"));
+	tasks.append(can(u"read"_q) ? tr("find a chat or a message") : tr("find a chat"));
+	if (can(u"write"_q)) tasks.append(tr("write to somebody"));
+	if (can(u"web"_q)) tasks.append(tr("look something up on the web"));
+	if (can(u"sort"_q)) tasks.append(tr("give a folder a picture"));
+	auto about = QStringList{ tr("Tell me what to do in SZ Chat: %1.").arg(tasks.join(u", "_q)), tr("You see here what I did.") };
+	if (can(u"write"_q)) about.append(tr("I ask you before I send a message, unless you allowed it for good, and always before I delete a chat or a message."));
+	if (can(u"sort"_q) || can(u"settings"_q)) about.append(can(u"write"_q) ? tr("You can undo most other things.") : tr("You can undo most of it."));
+	box->addWidget(label(about.join(u' '), {}, true));
 	if (!QSettings().value(u"assistant/toldAll"_q).toBool()) {
 		box->addWidget(label(tr("What you write here goes to OpenRouter and the company that runs the model, together with this conversation, "
-			"the names of your folders and the chats you let me read. We ask them not to keep it. "
-			"What I look up on the web goes to DuckDuckGo or Bing and to the pages I open."), u"meta"_q, true));
+			"the names of your folders and the chats you let me read. We ask them not to keep it.")
+			+ (can(u"web"_q) ? u' ' + tr("What I look up on the web goes to DuckDuckGo or Bing and to the pages I open.") : QString()), u"meta"_q, true));
 	}
 	if (translationKey().isEmpty() && !translation.passing) {
 		box->addWidget(control(u"assistantSetKey"_q, tr("Enter your OpenRouter key"), [this] { askKey(w, [this](QString) { showTalk(); }); }), 0, Qt::AlignLeft);
 	}
-	if (agent->reading().isEmpty()) {
+	if (can(u"read"_q) && agent->reading().isEmpty()) {
 		box->addWidget(control(u"assistantChooseAccess"_q, tr("Choose chats I can read"), [this] { agent->access(true); }), 0, Qt::AlignLeft);
 	}
 	const auto line = new QWidget();
@@ -196,7 +206,7 @@ void ChatWindow::State::showTalk() {
 // The lines above the field: what goes along every time, and what only with the next message.
 void ChatWindow::State::showAccess() {
 	if (!agent) return;
-	const auto can = agent->reading();
+	const auto can = agent->rights().can(u"read"_q) ? agent->reading() : QString();
 	talk.reads->setText(can.isEmpty() ? tr("Can’t read your chats") : can);
 	const auto once = agent->readingOnce();
 	talk.readsLine->setVisible(!assistantAgentId.isEmpty() && (!can.isEmpty() || once.isEmpty()));

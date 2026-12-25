@@ -150,9 +150,16 @@ impl State {
         if reply.is_none() && self.mailbox.generation.is_none() {
             return;
         }
+        #[cfg(feature = "feedback")]
+        let back = reply.as_ref().is_some_and(|r| r["op"] == "ready");
         let mut mail = std::mem::take(&mut self.mailbox);
         mail.step(self, reply);
         self.mailbox = mail;
+        // The host answers again: what else waits for it goes too.
+        #[cfg(feature = "feedback")]
+        if back {
+            self.feedback_hurry();
+        }
     }
 }
 

@@ -137,7 +137,7 @@ impl Channel {
     }
     fn failed(&mut self, status: u16, retry_after: Option<u64>) {
         self.fails += 1;
-        let told = told_to_wait(status, retry_after, self.fails);
+        let told = told_to_wait(status, retry_after);
         self.held = told.is_some();
         self.at = Some(Instant::now() + told.unwrap_or_default().max(pause(self.fails)));
         self.once = false;
@@ -364,6 +364,7 @@ impl State {
         let at = self.channel_at(req)?;
         let id = self.feedback.channels[at].id.clone();
         let sealed = post::ids(&self.store, &id);
+        self.feedback_goes_on(&id);
         self.store.connection().execute("DELETE FROM feedback_channels WHERE id=?1", [&id]).map_err(internal)?;
         sealed.iter().for_each(|post| remove(&post::path(&self.store, post)));
         let channel = self.feedback.channels.remove(at);
