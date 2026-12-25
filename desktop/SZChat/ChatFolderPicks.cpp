@@ -1,6 +1,7 @@
 #include "ChatFind.h"
 #include "ChatWindowState.h"
 
+#include <QtCore/QScopeGuard>
 #include <QtGui/QShortcut>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListWidget>
@@ -253,15 +254,22 @@ void ChatWindow::State::folderOptions(const QString &key, QPoint position) {
 		refreshList();
 	});
 	folderMuteMenu(menu, key, position);
-	menu->addAction(tr("Rename…"), this, [=, this] { renameFolder(key); });
-	menu->addAction(tr("Change picture…"), this, [=, this] { changeFolderPicture(key); });
+	if (folderDialog) {
+		const auto edit = new QAction(tr("Edit folder…"), menu);
+		edit->setObjectName(u"editFolder"_q);
+		connect(edit, &QAction::triggered, this, [=, this] { manageFolders({}, key); });
+		menu->insertAction(menu->actions().value(0), edit);
+	} else {
+		menu->addAction(tr("Rename…"), this, [=, this] { renameFolder(key); });
+		menu->addAction(tr("Change picture…"), this, [=, this] { changeFolderPicture(key); });
+	}
 	if (nestedFolders) {
 		menu->addSeparator();
 		menu->addAction(tr("New folder inside…"), this, [=, this] { manageFolders({}, {}, key); });
 		menu->addAction(tr("Move to folder…"), this, [=, this] { moveFolder(key); });
 	}
 	menu->addSeparator();
-	menu->addAction(tr("Select"), this, [=, this] { choose(ref); });
+	if (!folderDialog) menu->addAction(tr("Select"), this, [=, this] { choose(ref); });
 	menu->addAction(tr("Delete…"), this, [=, this] { deleteFolder(key); });
 	menu->popup(position);
 }
@@ -271,9 +279,9 @@ void ChatWindow::State::moveFolder(const QString &key) {
 	const auto from = parentOf(key);
 	// It can’t go into itself, and it is already where it is.
 	auto fits = [=, this](const QString &other) { return other != from && !inside(other, key); };
-	if (!online || dialog || name.isEmpty()) return;
-	const auto popup = new QDialog(w);
-	dialog = popup;
+	if (!online || dialogOpen() || name.isEmpty()) return;
+	const auto popup = new QDialog(below());
+	opened(popup);
 	popup->setAttribute(Qt::WA_DeleteOnClose);
 	popup->setObjectName(u"moveFolder"_q);
 	popup->setWindowTitle(tr("Move “%1” to").arg(name));
@@ -358,9 +366,9 @@ void ChatWindow::State::moveFolder(const QString &key) {
 }
 
 void ChatWindow::State::renameFolder(const QString &key) {
-	if (!online || dialog) return;
-	const auto popup = new QDialog(w);
-	dialog = popup;
+	if (!online || dialogOpen()) return;
+	const auto popup = new QDialog(below());
+	opened(popup);
 	popup->setAttribute(Qt::WA_DeleteOnClose);
 	popup->setObjectName(u"renameFolder"_q);
 	popup->setWindowTitle(tr("Rename folder"));
@@ -473,6 +481,7 @@ void ChatWindow::State::takeFolders(QJsonObject state) {
 		state.insert(u"folders"_q, left);
 	}
 	folderState = state;
+	const auto shown = qScopeGuard([this] { showFolderPage(); });
 	if (currentFolder.isEmpty() || inArchive() || !sourceApp().isEmpty() || !folder(currentFolder).isEmpty()) return;
 	// The open folder is gone, but not the tab it was in.
 	currentFolder = tab.isEmpty() ? QString() : u"app:"_q + tab;

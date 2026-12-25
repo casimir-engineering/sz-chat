@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ChatFolderTree.h"
 #include "ChatVoiceViews.h"
 #include "ChatWindow.h"
 #include "ChatFind.h"
@@ -604,7 +605,20 @@ private:
 	void loadFolders(std::function<void()> then = {});
 	// With a folder: its own settings, without the others.
 	// `outer` is the folder a new one goes into.
-	void manageFolders(const QStringList &chats = {}, const QString &only = {}, QString outer = {});
+	void manageFolders(const QStringList &chats = {}, const QString &only = {}, QString outer = {}, bool making = false);
+	// All folders as one list, to sort and nest them.
+	void folderPage();
+	void showFolderPage(); // What changed, if it is open.
+	void dropFolder(const QString &folder, const ChatUi::TreePlace &to);
+	std::pair<QJsonObject, QJsonObject> shiftFolder(const QString &folder, const ChatUi::TreePlace &to);
+	bool canPlace(const QString &folder, const ChatUi::TreePlace &to) const;
+	void sendPlace(const QString &folder, const ChatUi::TreePlace &to, bool again);
+	void linkedApps();
+	void undoAssistantFolders(std::function<void()> then);
+	// The page with all folders stays open below one that is opened from it.
+	bool dialogOpen() const { return dialog && dialog != folderDialog; }
+	QWidget *below() const { return folderDialog ? static_cast<QWidget*>(folderDialog) : w; }
+	void opened(QDialog *popup);
 	void foldersFailed(const QJsonObject &error, const QString &otherwise);
 	[[nodiscard]] QString deletedNote(const QString &key) const;
 	void listFolders(QListWidget *list, const std::function<bool(const QString&)> &fits);
@@ -738,6 +752,7 @@ private:
 	ChatUi::Elided *selfId = nullptr;
 	QWidget *mainMenu = nullptr;
 	QAbstractButton *menuSettings = nullptr;
+	QAbstractButton *menuApps = nullptr;
 	QAbstractButton *nightLine = nullptr;
 	std::function<void()> openMenu, closeMenu;
 	QPushButton *menuButton = nullptr;
@@ -884,6 +899,13 @@ private:
 	QString offlineReason;
 	int retries = 0;
 	QPointer<QDialog> dialog;
+	QPointer<QDialog> folderDialog; // All folders. `dialog` can be one above it.
+	ChatUi::FolderTree *folderTree = nullptr; // In there.
+	std::function<void()> noticeShown;
+	std::function<void()> folderPageChanged;
+	std::function<void()> folderBack; // Undoes the last move.
+	bool placing = false; // A move is on its way,
+	QList<std::pair<QString, ChatUi::TreePlace>> nextPlaces; // and these wait for it. They show already.
 	QHash<QString, Handler> callbacks;
 	QHash<QString, Draft> drafts;
 	QSet<QString> requested;

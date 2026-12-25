@@ -212,6 +212,7 @@ void ChatWindow::State::buildMenu(QWidget *over) {
 	createButton = line(u"newGroup"_q, tr("New group"), u"group"_q, [this] { newGroup(); });
 	line(u"menuContacts"_q, tr("Contacts"), u"user"_q, [this] { contacts(); });
 	line(u"menuDevices"_q, tr("Devices"), u"devices"_q, [this] { devicesPage(); });
+	menuApps = line(u"menuApps"_q, tr("Linked apps"), u"scan"_q, [this] { linkedApps(); });
 	menuSettings = line(u"menuSettings"_q, tr("Settings"), u"settings"_q, [this] { meshSettings(); });
 	nightLine = new MenuLine(u"night"_q, tr("Night mode"), u"night"_q, &palette);
 	nightLine->setCheckable(true);
