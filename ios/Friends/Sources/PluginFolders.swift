@@ -246,6 +246,7 @@ struct ConnectionRows: View {
 struct UnreadBadge: View {
     let count: Int
     var quiet = false
+    var words: String?
     var body: some View {
         if count > 0 {
             Text(count > 999 ? "999+" : String(count)).shown()
@@ -253,7 +254,7 @@ struct UnreadBadge: View {
                 .foregroundStyle(.white).padding(.horizontal,6)
                 .frame(minWidth:21,minHeight:21)
                 .background(quiet ? AnyShapeStyle(Color(uiColor:UIColor { UIColor(rgb:$0.userInterfaceStyle == .dark ? 0x666666 : 0xB6B6BB) })) : AnyShapeStyle(.tint),in:Capsule())
-                .accessibilityLabel("\(count) unread")
+                .accessibilityLabel(words ?? "\(count) unread")
         }
     }
 }

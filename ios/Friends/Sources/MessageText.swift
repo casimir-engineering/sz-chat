@@ -138,6 +138,8 @@ enum LargeEmoji {
             guard letter.unicodeScalars.count == 1, counts(letter), letter.unicodeScalars.first?.properties.isEmojiPresentation == false else { return String(letter) }
             return String(letter) + "\u{fe0f}"
         }.joined()
+            // Several line breaks in a row count as one, or the message would grow many screens high.
+            .replacingOccurrences(of:"\\s*\\R\\s*",with:"\n",options:.regularExpression)
     }
 }
 

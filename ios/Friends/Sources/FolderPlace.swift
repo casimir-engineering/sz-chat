@@ -82,15 +82,6 @@ extension Friends {
     /// What to call the tab of a folder that is made or moved: "chats" or the app. Nil where there is nothing to choose from.
     func tabName(_ app: String?) -> String? { placesFolders && !linkedApps.isEmpty ? app ?? "chats" : nil }
 
-    /// The person’s own chats in the folders of an app’s tab. They show nowhere else, so what is new in them counts there, unless they are muted.
-    func ownUnread(_ app: String) -> Int {
-        guard placesFolders else { return 0 }
-        let ids = topFolders(app).reduce(into:Set<String>()) { $0.formUnion($1.all) }.filter { !LinkedChat.isRef($0) }
-        guard !ids.isEmpty else { return 0 }
-        return (groupRows + chatRows).filter { ids.contains($0.text("conversation_id")) && !$0.flag("muted") && !local.archived.contains($0.text("conversation_id")) }
-            .reduce(0) { $0 + max(0,$1["unread_count"] as? Int ?? 0) }
-    }
-
     /// In which lists these chats show while they are in no folder of `app`’s tab, or of Chats.
     func lists(_ ids: Set<String>, _ app: LinkedApp?) -> String? {
         let own = ids.contains { !LinkedChat.isRef($0) }

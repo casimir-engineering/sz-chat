@@ -86,7 +86,7 @@ struct AppTabs: View {
     }
     private func tab(_ app: LinkedApp?) -> some View {
         let active = appID == app?.id
-        let unread = app.map { $0.unread + core.ownUnread($0.id) } ?? 0
+        let unread = app.map(core.unread) ?? UnreadCounts()
         let link = app.flatMap { core.link($0.id) }
         let state = link.map { ", " + $0.title.lowercased() } ?? ""
         return Button {
@@ -98,7 +98,7 @@ struct AppTabs: View {
                         .overlay(alignment:.bottomTrailing) { if let link { LinkDot(state:link).offset(x:5,y:4) } }
                         .padding(.trailing,link == nil ? 0 : 3)
                     Text(verbatim:app.name)
-                    UnreadBadge(count:unread)
+                    UnreadBadges(counts:unread)
                 } else { Words("Chats") }
             }
                 .font(.subheadline.weight(.semibold))
@@ -109,7 +109,7 @@ struct AppTabs: View {
                         Capsule().fill(.tint).frame(height:3).matchedGeometryEffect(id:"active", in:underline)
                     }
                 }
-        }.accessibilityLabel(app.map { unread > 0 ? "\($0.name), \(unread) unread" + state : $0.name + state } ?? "Chats")
+        }.accessibilityLabel(app.map { ([$0.name] + unread.words).joined(separator:", ") + state } ?? "Chats")
             .accessibilityAddTraits(active ? .isSelected : [])
             // Around the dot. On another tab a green one just belongs to the tab.
             .overlay(alignment:.leading) {
@@ -148,9 +148,6 @@ struct FolderRow: View {
         }
         return Text(verbatim:title).foregroundStyle(.primary) + Text(verbatim:": " + said).foregroundStyle(.secondary)
     }
-    private static func unread(_ chats: [JSON]) -> Int {
-        chats.reduce(0) { $0 + (($1["unread_count"] as? Int).flatMap { $0 > 0 ? $0 : nil } ?? ($1.flag("unread") ? 1 : 0)) }
-    }
 
     var body: some View {
         if let info {
@@ -160,7 +157,6 @@ struct FolderRow: View {
 
     private var line: some View {
         let newest = Self.newest(chats)
-        let unread = Self.unread(chats.filter { !$0.flag("muted") })
         return ChatLine(time:newest?.text("time_label") ?? "",pinned:pinned) {
             RowPicture(open:info) { FolderIcon(folder:folder,size:60,marked:true) }
         } title: {
@@ -177,7 +173,7 @@ struct FolderRow: View {
             if chats.contains(where:{ $0.flag("mentioned") }) {
                 Image(systemName:"at").shown().font(.subheadline.bold()).foregroundStyle(.tint).accessibilityLabel("You were mentioned")
             }
-            UnreadBadge(count:unread > 0 ? unread : Self.unread(chats),quiet:unread == 0)
+            UnreadBadges(counts:UnreadCounts(chats,marks:true))
         }
     }
 }
