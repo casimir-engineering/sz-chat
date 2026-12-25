@@ -1,6 +1,8 @@
 //! Whether the person's computer that runs a linked app's connector can be heard from here (plugins/PROTOCOL.md, **Is the
 //! link working?**). Looked at only while an app that shows it is in front. Never an old "ok": who stood still, or
 //! changed the network, asks again first. A message that just came in from the app says by itself that all of it works.
+//! Looking for it is no news for the first minute: a phone lets go of its connections at rest, so every return to the app
+//! begins with that, and mostly it takes a few seconds.
 use super::chats::App;
 use super::*;
 use std::time::{Duration, Instant};
@@ -10,6 +12,8 @@ use szfriends_core::wire::{Frame, FrameType};
 pub(in crate::service) const CAPABILITY: &str = "link_state";
 /// Silent for so long, it is down.
 pub(super) const SILENT: i64 = 120_000;
+/// Until then nobody is told that something is looked for, or that the app over there starts.
+pub(super) const PATIENT: i64 = 60_000;
 /// How often a quiet link is asked, and how long the answer may take.
 const ASK_EVERY: Duration = Duration::from_secs(20);
 const ANSWER: Duration = Duration::from_secs(8);
@@ -48,16 +52,19 @@ pub(in crate::service) struct Links {
 }
 
 impl Link {
-    /// `ok`, `starting`, `down`, or nothing to say.
-    fn state(&self, now: i64, offline: bool) -> &'static str {
+    /// `ok`, `starting`, `down`, or nothing to say. With it since when: the last sign of life, or since it is looked for.
+    fn state(&self, now: i64, offline: bool) -> (&'static str, i64) {
+        let since = self.heard.max(self.looking);
         if self.session.is_some() && self.sure && now - self.heard <= SILENT {
-            "ok"
+            ("ok", self.heard)
         } else if self.heard == 0 || self.session.is_none() && offline {
-            "" // no Internet here, or never talked to it itself: another device of the person's does
-        } else if now - self.heard.max(self.looking) <= SILENT {
-            "starting"
+            ("", self.heard) // no Internet here, or never talked to it itself: another device of the person's does
+        } else if self.told.0 == "down" || now - since > SILENT {
+            ("down", self.heard) // until it is heard again
+        } else if now - since > PATIENT {
+            ("starting", since)
         } else {
-            "down"
+            ("ok", since)
         }
     }
 }
@@ -125,7 +132,11 @@ impl State {
         let news = self.fresh_look(now)?;
         let mut links = std::mem::take(&mut self.connects.links);
         let generation = self.routes.generation();
-        let anew = links.at == 0 || !(0..=SLEPT).contains(&(now - links.at)) || generation != links.generation;
+        let slept = links.at == 0 || !(0..=SLEPT).contains(&(now - links.at));
+        let anew = slept || generation != links.generation;
+        if slept {
+            self.connects.notes.away();
+        }
         (links.at, links.generation) = (now, generation);
         links.no_host = if self.lacks_host() { links.no_host.or(Some(now)) } else { None };
         let offline = links.no_host.is_some_and(|at| now - at >= NO_INTERNET);
@@ -138,10 +149,19 @@ impl State {
                 let heard = self.store.connection().query_row(heard, [&peer], |r| r.get(0)).unwrap_or(0);
                 Link { heard, looking: now, ..Link::default() }
             });
+            if slept {
+                link.told.0 = ""; // what was shown before says nothing about now
+            }
+            if slept || anew && link.sure {
+                link.looking = now;
+            }
             if anew {
-                (link.sure, link.asked, link.looking) = (false, None, now);
+                (link.sure, link.asked) = (false, None);
             }
             let session = self.sessions.live_for(&peer);
+            if offline && session.is_none() {
+                link.looking = now; // the minute runs once there is Internet
+            }
             if session != link.session {
                 if session.is_some() {
                     (link.sure, link.heard) = (true, now); // it answered just now
@@ -165,10 +185,10 @@ impl State {
                 }
             }
             let state = link.state(now, offline);
-            if state != link.told.0 || link.heard - link.told.1 >= TOLD_EVERY {
+            if state.0 != link.told.0 || link.heard - link.told.1 >= TOLD_EVERY {
                 let keep = "INSERT INTO szp_links(peer,heard) VALUES(?1,?2) ON CONFLICT DO UPDATE SET heard=excluded.heard";
                 let _ = self.store.connection().execute(keep, params![peer, link.heard]);
-                link.told = (state, link.heard);
+                link.told = state;
                 changed = true;
             }
         }
@@ -181,6 +201,11 @@ impl State {
         }
         Ok(())
     }
+}
+
+/// Whether that computer has answered this device just now.
+pub(super) fn sure(state: &State, peer: &str) -> bool {
+    state.connects.links.of.get(peer).is_some_and(|link| link.session.is_some() && link.sure)
 }
 
 /// Whether that computer has been silent for a while.
@@ -202,7 +227,7 @@ pub(super) fn describe(state: &State, builder: &SnapshotBuilder, list: &mut Valu
         }
         match link.told.0 {
             "down" => (row["since_ms"], row["cause"]) = (json!(link.told.1), json!("computer")),
-            "starting" => (row["since_ms"], row["cause"]) = (json!(link.told.1.max(link.looking)), json!("looking")),
+            "starting" => (row["since_ms"], row["cause"]) = (json!(link.told.1), json!("looking")),
             _ => {}
         }
         let came = state.connects.links.fresh.get(&facts.id).copied();

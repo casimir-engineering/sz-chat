@@ -507,6 +507,7 @@ impl State {
             }
         }
         let people = self.store.people_by_latest_interaction().unwrap_or_default();
+        self.doubled_over();
         let mut wanted: Vec<[u8; 32]> = Vec::new();
         let groups = self.groups_to_tell();
         let waiting = people
@@ -541,6 +542,8 @@ impl State {
         }
         // Our other devices with no session better than a direct Internet connection (nearby/own.rs).
         wanted.extend(self.own_devices_to_reach_online());
+        // Connected over the relay, and the last search ended there too (nearby/doubled.rs).
+        wanted.retain(|device| !self.doubled(device));
         // Mobile data alone with Use mobile data off: nobody is reached over the Internet or the relay (cellular.rs).
         if self.mobile_data_off() {
             wanted.clear();
@@ -782,6 +785,7 @@ impl State {
             }
             OnlineEvent::AttemptEnded { friend, entry } => {
                 self.trace_online_attempt(&friend, &entry);
+                self.note_doubled(&friend, &entry);
                 // One that never carried a stream, unless a nearby session took its place.
                 let failed = entry.seconds_to_first_stream < 0.0 && entry.end_reason != EndReason::Superseded;
                 let person = self.store.person_with_identity_key(&friend).ok().flatten().filter(|p| failed && !self.only_greeted(p, &friend));

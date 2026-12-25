@@ -83,6 +83,11 @@ impl State {
         }
         let relayed = plan.carried == [RouteMethod::Relay];
         for &route in &plan.try_now {
+            // Connected over the relay, and the last search ended there too (nearby/doubled.rs): no try, no failure.
+            #[cfg(feature = "online")]
+            if route == RouteMethod::Internet && context.device.is_some_and(|device| self.doubled(&device)) {
+                continue;
+            }
             if let Some(pair) = self.routes.pairs.get_mut(key) {
                 let track = pair.tracks.entry(route as u8).or_default();
                 track.pending_until = Some(now + PENDING);

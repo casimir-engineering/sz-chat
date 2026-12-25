@@ -129,6 +129,8 @@ impl State {
     /// The app is in front again: every wait starts over.
     pub(crate) fn last_known_again(&mut self) {
         self.nearby.last_known.tried.clear();
+        #[cfg(feature = "online")]
+        self.nearby.doubled.clear();
         self.last_known_soon();
         self.known_again();
     }

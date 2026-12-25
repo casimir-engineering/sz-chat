@@ -87,6 +87,10 @@ impl Calls {
     pub(super) fn dialing_person(&self, conversation: &str) -> bool {
         self.dial.as_ref().is_some_and(|d| d.conversation == conversation)
     }
+    /// This person is being called, whether a device of theirs is still looked for or rings already.
+    pub(crate) fn calling(&self, conversation: &str) -> bool {
+        self.dialing(conversation) || self.dialing_person(conversation)
+    }
     pub(crate) fn dialing_device(&self, conversation: &str, device: &[u8; 32]) -> bool {
         self.dialing(conversation) && self.dial.as_ref().is_some_and(|d| d.waiting.contains(device))
     }

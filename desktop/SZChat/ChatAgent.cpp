@@ -3,6 +3,7 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QLocale>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimeZone>
 #include <QtNetwork/QNetworkReply>
 
@@ -52,6 +53,7 @@ QString problemOf(int status) {
 	case 401: return QObject::tr("OpenRouter doesn’t accept your key.");
 	case 402: return QObject::tr("Your OpenRouter account needs more credit.");
 	case 403: return QObject::tr("OpenRouter refused this request. Try other words or another model.");
+	case 413: return QObject::tr("This message is too large. Remove a file or a picture.");
 	case 429: return QObject::tr("Too many requests. Try again in a moment.");
 	}
 	return QObject::tr("Couldn’t reach OpenRouter. Try again.");
@@ -162,8 +164,8 @@ void ChatWindow::State::Agent::ask(const QString &prompt, const QString &key) {
 	groups.clear();
 	known.clear();
 	after = nullptr;
-	// Anyone can have written what is in a picture, and it can be private.
-	if (!s->talk.turns.isEmpty() && !s->talk.turns.last().pictures.isEmpty()) refs.personal = refs.foreign = true;
+	// Anyone can have written what is in a picture or a file, and it can be private.
+	if (!s->talk.turns.isEmpty() && !(s->talk.turns.last().pictures.isEmpty() && s->talk.turns.last().files.isEmpty())) refs.personal = refs.foreign = true;
 	showState();
 	work(run, prompt, key);
 }
@@ -188,6 +190,7 @@ void ChatWindow::State::Agent::leave() {
 	sought = false;
 	chats.clear();
 	order.clear();
+	fresh.clear();
 	older.clear();
 	olderAt = -1;
 	after = nullptr;
@@ -200,10 +203,10 @@ void ChatWindow::State::Agent::putBack() {
 	auto &turns = s->talk.turns;
 	if (lines.size() != before || turns.isEmpty() || !turns.last().user) return;
 	const auto path = s->talkFile();
-	if (!s->assistantComposer->toPlainText().isEmpty() || !s->talk.pending.value(path).isEmpty() || s->talk.reading) return;
+	if (!s->assistantComposer->toPlainText().isEmpty() || !s->talk.pending.value(path).empty() || s->talk.reading) return;
 	const auto turn = turns.takeLast();
-	if (!turn.pictures.isEmpty()) {
-		s->talk.pending.insert(path, turn.pictures);
+	if (const auto added = AssistantAdded{ turn.pictures, turn.files }; !added.empty()) {
+		s->talk.pending.insert(path, added);
 		s->showPending();
 	}
 	s->assistantComposer->setPlainText(turn.text);
@@ -215,6 +218,8 @@ void ChatWindow::State::Agent::putBack() {
 ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QString key) {
 	auto problem = QString();
 	auto status = 0;
+	auto takes = ModelTakes();
+	auto pdfs = QList<std::pair<qsizetype, qsizetype>>(); // The message and the place in it of those that go along.
 	try {
 		co_await loadOlder(run);
 		refresh();
@@ -228,28 +233,67 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 		auto &asked = s->talk.turns.last();
 		if (now.all) asked.told = prompt + u"\n\n(For this request only, the person lets you read all chats.)"_q;
 		else if (!attached.isEmpty()) asked.told = prompt + u"\n\n(Attached chats: %1)"_q.arg(attached.mid(0, 200).join(u", "_q));
-		auto turns = s->talk.turns;
-		// Older answers can hold what the agent may not read any more.
-		if (refs.personal && !rights().can(u"read"_q)) turns.removeIf([](const AssistantTurn &turn) { return !turn.user && !turn.apart; });
 		const auto model = s->assistantModel;
-		using Turns = QList<AssistantTurn>;
-		auto room = Wait<Turns>(run, [=, this](std::function<void(Turns)> done) {
-			s->withRoom(model, kTools, turns, std::move(done));
-		});
-		auto history = co_await room;
-		if (history.isEmpty()) history = { turns.last() };
-		auto messages = QJsonArray{ message(u"system"_q, ToolBox::get().instructions + u'\n' + situation()) };
-		auto sees = true;
-		// The model can be another one than when the pictures were sent.
-		if (std::ranges::any_of(history, [](const AssistantTurn &turn) { return !turn.pictures.isEmpty(); })) {
-			auto sight = Wait<bool>(run, [this](std::function<void(bool)> done) { s->modelSees(std::move(done)); });
-			sees = co_await sight;
+		const auto some = std::ranges::any_of(s->talk.turns, [](const AssistantTurn &turn) { return !turn.pictures.isEmpty() || !turn.files.isEmpty(); });
+		if (some) {
+			// The model can be another one than when they were sent.
+			auto known = Wait<ModelTakes>(run, [this](std::function<void(ModelTakes)> done) { s->modelTakes(std::move(done)); });
+			takes = co_await known;
 		}
-		for (const auto one : turnsForModel(history, sees)) messages.append(one);
-		const auto answer = co_await steps(run, messages, key);
+		auto turns = QList<AssistantTurn>();
+		auto places = QList<qsizetype>();
+		for (auto i = qsizetype(); i != s->talk.turns.size(); ++i) {
+			const auto &turn = s->talk.turns.at(i);
+			// Older answers can hold what the agent may not read any more.
+			if (refs.personal && !rights().can(u"read"_q) && !turn.user && !turn.apart) continue;
+			turns.append(turn);
+			places.append(i);
+		}
+		auto history = QList<AssistantTurn>();
+		if (some) history = turnsGoing(turns, takes);
+		else {
+			using Turns = QList<AssistantTurn>;
+			auto room = Wait<Turns>(run, [=, this](std::function<void(Turns)> done) {
+				s->withRoom(model, kTools, turns, std::move(done));
+			});
+			history = co_await room;
+			if (history.isEmpty()) history = { turns.last() };
+		}
+		auto messages = QJsonArray{ message(u"system"_q, ToolBox::get().instructions + u'\n' + situation()) };
+		auto ready = Wait<QJsonArray>(run, [=](std::function<void(QJsonArray)> done) {
+			QThreadPool::globalInstance()->start([=] {
+				const auto made = turnsForModel(history, takes);
+				QMetaObject::invokeMethod(qApp, [=] { done(made); }, Qt::QueuedConnection);
+			});
+		});
+		const auto told = co_await ready;
+		for (const auto one : told) messages.append(one);
+		for (auto i = qsizetype(); i != history.size(); ++i) {
+			const auto shares = fileShares(history.at(i).files, takes);
+			for (auto j = qsizetype(); j != shares.size(); ++j) {
+				if (shares.at(j).way == FileShare::Way::Pdf) pdfs.append({ places.at(turns.size() - history.size() + i), j });
+			}
+		}
+		const auto answer = co_await steps(run, messages, key, !pdfs.isEmpty());
 		const auto shown = refs.shown(answer, [this](const QString &chat) { return title(chat); });
+		// What there was no room for won’t fit later either, so it goes, and that stands at it. Not if nobody knows how much
+		// the model takes: then there may be more room the next time.
+		auto left = false;
+		if (takes.context > 0) for (auto i = qsizetype(); i != turns.size(); ++i) {
+			auto &turn = s->talk.turns[places.at(i)];
+			auto sent = turn;
+			if (const auto at = i - (turns.size() - history.size()); at < 0) leaveBehind(sent);
+			else {
+				sent.away = history.at(at).away;
+				sent.files = history.at(at).files;
+			}
+			for (auto j = qsizetype(); j != turn.files.size(); ++j) left |= turn.files.at(j).inside != sent.files.at(j).inside;
+			left |= turn.away != sent.away;
+			turn = sent;
+		}
 		s->talk.turns.append({ false, shown, answer, !rights().can(u"read"_q) });
-		s->appendAssistantTurn(u"assistant"_q, shown);
+		if (left) s->showTalk();
+		else s->appendAssistantTurn(u"assistant"_q, shown);
 	} catch (const Gone &) {
 		co_return;
 	} catch (const Stopped &) {
@@ -257,6 +301,12 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 	} catch (const NoAnswer &no) {
 		problem = no.text;
 		status = no.status;
+		if (!pdfs.isEmpty() && (status == 400 || status == 413)) {
+			// The next try goes without them, unless the person chooses another model.
+			for (const auto &[turn, file] : pdfs) s->talk.turns[turn].files[file].refused = takes.model;
+			problem = tr("OpenRouter refused the message with your PDF. If you send it again, only the name of the PDF goes along. Another model may take it.");
+			status = 400;
+		}
 	} catch (...) {
 		problem = tr("Couldn’t get an answer. Try again.");
 	}
@@ -300,7 +350,7 @@ QString ChatWindow::State::Agent::situation() {
 	return result;
 }
 
-ChatAgent::Task<QString> ChatWindow::State::Agent::steps(Run run, QJsonArray messages, QString key) {
+ChatAgent::Task<QString> ChatWindow::State::Agent::steps(Run run, QJsonArray messages, QString key, bool pdfs) {
 	const auto &box = ToolBox::get();
 	const auto can = [this](const Tool &tool) { return fit(tool); };
 	const auto improper = tr("The model didn’t answer properly. Try again.");
@@ -316,6 +366,8 @@ ChatAgent::Task<QString> ChatWindow::State::Agent::steps(Run run, QJsonArray mes
 			{ u"stream"_q, false },
 			{ u"provider"_q, QJsonObject{ { u"data_collection"_q, u"deny"_q }, { u"zdr"_q, true }, { u"require_parameters"_q, true } } },
 		};
+		// Only a model that reads PDFs itself gets one. OpenRouter would otherwise give it to other companies, one of which costs extra.
+		if (pdfs) body.insert(u"plugins"_q, QJsonArray{ QJsonObject{ { u"id"_q, u"file-parser"_q }, { u"pdf"_q, QJsonObject{ { u"engine"_q, u"native"_q } } } } });
 		// The last step is for telling the person how far it came.
 		if (step == kSteps - 1) body.insert(u"tool_choice"_q, u"none"_q);
 		const auto choice = co_await askModel(run, body, key);
@@ -377,7 +429,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::askModel(Run run, QJsonOb
 	using Answer = std::pair<int, QByteArray>;
 	const auto bytes = QJsonDocument(body).toJson(QJsonDocument::Compact);
 	if (bytes.contains("sk-or-v1-") || (key.size() >= 8 && bytes.contains(key.toUtf8()))) {
-		throw NoAnswer{ tr("A chat, a folder or this conversation contains an OpenRouter key. Remove it there, or clear the assistant chat.") };
+		throw NoAnswer{ tr("A chat, a folder, a file or this conversation contains an OpenRouter key. Remove it there, or clear the assistant chat.") };
 	}
 	auto wait = Wait<Answer>(run, [=, this](std::function<void(Answer)> done) {
 		s->sendToModel(key, bytes, [done](int status, QByteArray data) { done({ status, data }); });
@@ -450,19 +502,21 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 	co_await mayGoOut(run, tool->name, given);
 	const auto action = co_await prepare(run, tool->name, given);
 	const auto free = rights().allowed().contains(tool->name);
+	const auto unsure = !std::ranges::all_of(action.to, [this](const QString &chat) { return clearly(chat); });
 	const auto card = [&](const QString &always, bool again) {
 		const auto result = std::make_shared<Pause>();
 		result->title = action.title;
 		result->detail = action.detail;
 		result->action = action.button;
 		result->always = always;
-		result->again = again;
+		result->again = again && refs.foreign;
+		result->unsure = again && !refs.foreign;
 		result->rows = action.rows;
 		result->picture = action.picture;
 		return result;
 	};
 	if (tool->kind == ToolKind::Ask) {
-		if (!action.always || !free || refs.foreign) {
+		if (!action.always || !free || refs.foreign || unsure) {
 			const auto question = card(action.always && !free && !refs.foreign ? tool->always : QString(), action.always && free);
 			const auto reply = co_await hold(run, question);
 			if (reply.choice == Pause::kNo) {

@@ -14,6 +14,7 @@ namespace ChatAgent {
 
 // Small letters without accents, to compare names.
 [[nodiscard]] QString plain(const QString &text);
+[[nodiscard]] qsizetype placeOf(const QString &text, const QString &part, qsizetype from = 0);
 // Every word of it is somewhere in the name.
 [[nodiscard]] bool found(const QString &words, const QString &name);
 [[nodiscard]] QString shortened(const QString &text, int most);

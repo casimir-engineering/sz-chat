@@ -271,6 +271,7 @@ impl State {
             return;
         }
         self.calls.told = ringing;
+        self.routes.call_changed();
         let listener = self.calls.listener.filter(|_| ringing && self.calls.events);
         if let Some(client) = listener.and_then(|id| self.clients.get(&id)) {
             client.connection.send(&json!({"type":"call_changed"}));

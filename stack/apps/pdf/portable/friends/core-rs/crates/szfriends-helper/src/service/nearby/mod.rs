@@ -24,6 +24,8 @@
 mod by_id;
 mod chain;
 mod dial;
+#[cfg(feature = "online")]
+mod doubled;
 mod facts;
 mod friend_devices;
 mod inbound;
@@ -108,6 +110,9 @@ pub struct Nearby {
     /// By device key: their dials that lost to, or doubled, a live session with them, and when the last came
     /// (monotonic seconds; repeated.rs).
     pub repeated_dials: HashMap<[u8; 32], (u32, f64)>,
+    /// Searches for a direct way that only doubled a relay link (doubled.rs).
+    #[cfg(feature = "online")]
+    pub doubled: doubled::Doubled,
     /// What the log said lately and the transfers it follows (trace.rs).
     pub trace: trace::Trace,
     pub by_id_senders: HashMap<[u8; 32], f64>,
@@ -165,6 +170,8 @@ impl Nearby {
             cannot_try: HashMap::new(),
             kept_elsewhere: HashMap::new(),
             repeated_dials: HashMap::new(),
+            #[cfg(feature = "online")]
+            doubled: HashMap::new(),
             trace: trace::Trace::default(),
             by_id_senders: HashMap::new(),
             callback_broadcasts: HashMap::new(),

@@ -372,17 +372,24 @@ protected:
 			drawRoutes(p, _row.routes, right, st::rowDetail + st::margin / 2, muted, _c.dark);
 			right -= st::gap;
 		}
-		// A sign that is left out would move the words away from their places.
-		if (!_row.found.isEmpty() && legible(_row.detail) == _row.detail) {
+		if (!_row.found.isEmpty()) {
+			// Signs that are left out move the words to other places.
+			const auto detail = legible(_row.detail);
+			auto places = QList<qsizetype>{ 0 };
+			for (const auto letter : _row.detail) {
+				const auto at = places.last();
+				places.append(at < detail.size() && detail.at(at) == letter ? at + 1 : at);
+			}
+			const auto place = [&](qsizetype at) { return places.at(std::clamp<qsizetype>(at, 0, places.size() - 1)); };
 			// The color they have in an open chat.
 			const auto metrics = QFontMetrics(ChatUi::font(st::text));
 			const auto limit = qMax(0, right - left);
-			const auto shown = metrics.elidedText(_row.detail, Qt::ElideRight, limit);
-			const auto whole = shown == _row.detail ? shown.size() : qMax(qsizetype(0), shown.size() - 1);
+			const auto shown = metrics.elidedText(detail, Qt::ElideRight, limit);
+			const auto whole = shown == detail ? shown.size() : qMax(qsizetype(0), shown.size() - 1);
 			auto wash = _row.selected ? QColor(Qt::white) : _c.dark ? QColor(0x6AB3F3) : QColor(0x156BA4);
 			wash.setAlpha(90);
-			for (const auto &[from, length] : _row.found) {
-				const auto end = qMin(qsizetype(from + length), whole);
+			for (const auto &[first, length] : _row.found) {
+				const auto from = place(first), end = qMin(place(first + length), whole);
 				if (from >= end) continue;
 				const auto start = metrics.horizontalAdvance(shown.left(from));
 				p.fillRect(QRect(left + start, st::rowDetail + (st::margin - metrics.height()) / 2,

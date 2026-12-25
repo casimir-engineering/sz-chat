@@ -4,6 +4,7 @@
 #include <QtGui/QClipboard>
 #include <QtWidgets/QApplication>
 
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QScrollBar>
 
@@ -122,17 +123,25 @@ void ChatWindow::State::buildAssistantPage() {
 		agent->once = {};
 		showAccess();
 	});
-	talk.picturesLine = panel(u"assistantLine"_q);
-	talk.pictures = new QHBoxLayout(talk.picturesLine);
-	talk.pictures->setContentsMargins(st::inset, st::gap, st::inset, st::unit);
-	talk.pictures->setSpacing(st::unit);
-	talk.picturesLine->hide();
-	layout->addWidget(talk.picturesLine);
+	talk.addedLine = panel(u"assistantLine"_q);
+	talk.added = new QVBoxLayout(talk.addedLine);
+	talk.added->setContentsMargins(st::inset, st::gap, st::inset, st::unit);
+	talk.added->setSpacing(st::unit);
+	talk.addedLine->hide();
+	layout->addWidget(talk.addedLine);
 	const auto bar = panel(u"composerBar"_q);
 	const auto inputs = new QHBoxLayout(bar);
 	inputs->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
-	const auto attach = iconButton(u"assistantContext"_q, tr("Let it read chats for your next message"), u"attach"_q);
-	connect(attach, &QPushButton::clicked, this, &State::assistantContext);
+	const auto attach = iconButton(u"assistantContext"_q, tr("Attach files or chats"), u"attach"_q);
+	connect(attach, &QPushButton::clicked, this, [=, this] {
+		if (assistantAgentId.isEmpty()) return;
+		const auto menu = new QMenu(w);
+		menu->setObjectName(u"assistantAttach"_q);
+		menu->setAttribute(Qt::WA_DeleteOnClose);
+		menu->addAction(tr("Choose files…"), this, &State::attachToTalk);
+		menu->addAction(tr("Let it read chats for your next message…"), this, &State::assistantContext);
+		menu->popup(attach->mapToGlobal(QPoint(0, -menu->sizeHint().height())));
+	});
 	inputs->addWidget(attach);
 	assistantComposer = new Composer();
 	assistantComposer->setObjectName(u"assistantComposer"_q);
@@ -140,7 +149,7 @@ void ChatWindow::State::buildAssistantPage() {
 	assistantComposer->setPlaceholderText(tr("Ask the assistant"));
 	assistantComposer->setMaximumHeight(st::composerHeight * 2);
 	assistantComposer->submit = [this] { submitAssistantPrompt(); };
-	assistantComposer->files = [this](const QMimeData *data, bool commit) { return takePictures(data, commit); };
+	assistantComposer->files = [this](const QMimeData *data, bool commit) { return takeAdded(data, commit); };
 	assistantHistoryView->setAcceptDrops(true);
 	assistantHistoryView->installEventFilter(this);
 	inputs->addWidget(assistantComposer, 1);
@@ -235,7 +244,8 @@ void ChatWindow::State::selectAssistantAgent(const QString &id) {
 	assistantModel = str(next, "model");
 	if (other) openTalk();
 	if (other) assistantProblem(talk.ready ? QString() : tr("Your earlier conversation can’t be opened right now. What you write now isn’t saved."));
-	if (other) showTalk();
+	// Another model can take other files.
+	if (other || !talk.albums.value(talkFile()).isEmpty() || !talk.pending.value(talkFile()).empty()) showTalk();
 	else showAccess();
 	const auto index = assistantAgentChooser->findData(id);
 	if (index >= 0) {
