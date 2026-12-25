@@ -107,11 +107,17 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
     var selected by remember { mutableStateOf<String?>(null) }
     var newChat by remember { mutableStateOf(false) }
     val combined = remember(data, groups?.data) { inboxWithGroups(data, groups?.data) }
-    val guestsUnread = remember(guests, combined, index) {
-        if (guests.values.all { it.isEmpty() }) return@remember emptyMap<String, Int>()
-        // As the library counts the app's own chats: without muted ones.
-        val chats = index.rows(combined, null, false).filter { !incomingRequest(it) && !it.optBoolean("muted") && it.optInt("unread_count") > 0 && !isAppRef(it.string("conversation_id")) }
-        guests.mapValues { (_, refs) -> chats.filter { chatRef(it) in refs }.sumOf { it.optInt("unread_count") } }
+    // What is unread in each app's tab: in chats that notify, and in muted ones. Both from the list, so that they change together.
+    val tabsUnread = remember(linkedApps, guests, combined, index) {
+        val chats = index.rows(combined, null, false).filter { !incomingRequest(it) && it.optInt("unread_count") > 0 }
+        linkedApps.associate { item ->
+            val (own, others) = chats.partition { it.string("conversation_id").startsWith("${appTab(item.id)}:") }
+            val (ownQuiet, ownHeard) = own.partition { it.optBoolean("muted") }
+            val (quiet, heard) = others.filter { !isAppRef(it.string("conversation_id")) && chatRef(it) in guests[item.id].orEmpty() }
+                .partition { it.optBoolean("muted") }
+            fun count(chats: List<JSONObject>) = chats.sumOf { it.optInt("unread_count") }
+            item.id to (count(ownHeard) + count(heard) to count(ownQuiet) + count(quiet))
+        }
     }
     // The folders come a moment after the chats. Until then the list doesn't show chats that are about to leave it.
     val unread = remember(combined, index, base) {
@@ -400,8 +406,7 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                                     AppIcon(item.source, item.name, 20.dp, icon = item.icon.ifBlank { icons[item.id].orEmpty() })
                                     LinkDot(links[item.id], needs.any { it.app == item.id }, about)
                                     Text(item.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val waits = item.unread + (guestsUnread[item.id] ?: 0)
-                                    if (waits > 0) Text("· $waits".asLabel())
+                                    tabsUnread[item.id]?.let { (heard, quiet) -> UnreadBadges(heard, quiet) }
                                 }
                             })
                         }
@@ -695,6 +700,8 @@ internal fun faceLabel(row: JSONObject) = "${row.string("title")}, " + when {
 private fun folderRow(folder: ChatFolder, chats: List<JSONObject>, index: ChatIndex, partly: Boolean): JSONObject {
     val inside = chats.filter { !incomingRequest(it) && runCatching { chatRef(it) in folder.all }.getOrDefault(false) }
     val unread = inside.filter { it.optInt("unread_count") > 0 || it.optBoolean("unread") || it.string("conversation_id") in index.reminders }
+    val (quiet, heard) = unread.partition { it.optBoolean("muted") }
+    fun count(chats: List<JSONObject>) = chats.sumOf { it.optInt("unread_count").coerceAtLeast(1) }
     val newest = inside.maxByOrNull { it.optLong("timestamp_ms") }
     return JSONObject().put("kind", "folder").put("folder_id", folder.id).put("title", folder.name).put("picture", folder.picture)
         .put("subtitle", newest?.let { chat ->
@@ -704,10 +711,8 @@ private fun folderRow(folder: ChatFolder, chats: List<JSONObject>, index: ChatIn
             if (words.isBlank()) who else if (words.startsWith("$who: ")) words else "$who: $words"
         } ?: if (partly) "" else "No chats")
         .put("timestamp_ms", newest?.optLong("timestamp_ms") ?: 0L).put("time_label", newest?.string("time_label").orEmpty())
-        .put("unread_count", unread.sumOf { it.optInt("unread_count").coerceAtLeast(1) })
-        // The bell is for the folder. The number goes by its chats: one of them may notify all the same.
-        .put("muted", folder.quiet)
-        .put("quiet", unread.isNotEmpty() && unread.all { it.optBoolean("muted") })
+        // The bell is for the folder. The numbers go by its chats: one of them may notify all the same.
+        .put("unread_count", count(heard)).put("quiet_count", count(quiet)).put("muted", folder.quiet)
 }
 
 @Composable

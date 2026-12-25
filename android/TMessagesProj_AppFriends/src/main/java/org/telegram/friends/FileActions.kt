@@ -227,6 +227,6 @@ internal suspend fun shareFile(context: Context, file: File, name: String) {
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     send.clipData = ClipData.newRawUri(null, uri)
     // To a chat it goes with Forward.
-    val own = arrayOf(ComponentName(context.packageName, "com.shenzhen.friends.ShareActivity"))
+    val own = arrayOf(ComponentName(context, MainActivity::class.java))
     context.startActivity(Intent.createChooser(send, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, own).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

@@ -169,15 +169,7 @@ internal fun ForwardDialog(messages: List<Forwarded>, close: () -> Unit, success
     val chats = shownChats()
     val groups = LocalGroups.current
     val carriers = LocalCarriers.current
-    fun targets(list: JSONObject?, search: String = ""): List<JSONObject> {
-        val taking = groups?.entries("groups").orEmpty().filter { groupTakes(it, messages.mapNotNull(Forwarded::file)) }.map { it.string("group_id") }.toSet()
-        val open = inboxWithGroups(JSONObject(), groups)?.entries("rows").orEmpty().filter {
-            it.string("kind") == "group" && it.string("group_id") in taking && it.string("group_state") == "active" &&
-                found(search, it.string("title"))
-        }
-        val direct = forwardRecipients(list, search, files).filter { takesFiles(it.string("conversation_id"), messages.mapNotNull(Forwarded::file)) }
-        return newestFirst(open + direct, emptyList())
-    }
+    fun targets(list: JSONObject?, search: String = "") = takers(list, groups, messages.mapNotNull(Forwarded::file), search)
     val ready by FriendsHost.ready.collectAsState()
     var selected by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }

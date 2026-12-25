@@ -23,20 +23,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.shenzhen.friends.embed.SZFriends
 import app.shenzhen.friends.plugin.FriendsHost
 import app.shenzhen.friends.plugin.FriendsException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 private val contactIntents = setOf(
     "accept_request", "decline_request", "cancel_request", "mark_verified",
@@ -404,96 +399,6 @@ private fun ContactNotes(before: String, code: String, after: String) {
                 fontFamily = if (index == 1) FontFamily.Monospace else FontFamily.Default,
                 fontSize = if (index == 1) 22.sp else 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = if (index == 1) LocalTextStyle.current.leftToRight() else LocalTextStyle.current)
-        }
-    }
-}
-
-@Composable
-internal fun SharedFilesScreen(
-    inbox: JSONObject?,
-    back: () -> Unit,
-    open: (String) -> Unit,
-) {
-    var draft by remember { mutableStateOf<Draft?>(null) }
-    var selected by remember { mutableStateOf<JSONObject?>(null) }
-    var sending by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val attempts = remember { mutableMapOf<String, Draft>() }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        val folder = FriendsHost.newOutgoingFolder()
-        try {
-            val answer = suspendCancellableCoroutine<String?> { continuation ->
-                SZFriends.command("sharedFiles", JSONObject().put("folder", folder.absolutePath)) { result, failure ->
-                    if (failure == null) continuation.resume(result)
-                    else continuation.resumeWithException(IllegalStateException(failure))
-                }
-            }
-            draft = withContext(Dispatchers.IO) {
-                val files = stagedFiles(folder, answer).take(100)
-                if (files.isEmpty()) folder.deleteRecursively()
-                Draft(files = files)
-            }
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            error = failure.message ?: "Couldn’t read the shared files."
-        }
-    }
-    var query by remember { mutableStateOf("") }
-    selected?.let { recipient ->
-        AlertDialog(onDismissRequest = { if (!sending) selected = null },
-            title = { Text("Send to ${recipient.string("title")}?") },
-            text = { Text(draft?.files.orEmpty().joinToString("\n") { it.name }) },
-            dismissButton = { TextButton(enabled = !sending, onClick = { selected = null }) { Text("Cancel") } },
-            confirmButton = {
-                TextButton(enabled = !sending && draft?.empty == false, onClick = {
-                    val shared = draft ?: return@TextButton
-                    val id = recipient.string("conversation_id")
-                    val transfer = attempts.getOrPut(id) { Draft(files = shared.files) }
-                    sending = true
-                    error = null
-                    scope.launch {
-                        try {
-                            transfer.send(id)
-                            open(id)
-                        } catch (failure: CancellationException) {
-                            throw failure
-                        } catch (failure: Exception) {
-                            error = failure.message ?: "Couldn’t send the files."
-                            selected = null
-                        } finally {
-                            sending = false
-                        }
-                    }
-                }) { Text("Send") }
-            })
-    }
-    Column(Modifier.fillMaxSize()) {
-        Header("Send files", back = back)
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            val files = draft?.files
-            when {
-                files == null || inbox == null -> if (error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                files.isEmpty() -> Text("No shared files are available.")
-                else -> {
-                    Text(files.joinToString("\n") { it.name }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val recipients = dialogs(inbox, null).filter {
-                        it.string("drop_label").isNotBlank() && !it.optBoolean("blocked") && takesFiles(it.string("conversation_id"), files)
-                    }
-                    if (recipients.isEmpty()) Text("No conversations can receive these files.")
-                    else ListSearch(query, recipients.size, hint = "Search chats") { query = it }
-                    val shown = recipients.filter { found(query, it.string("title")) }
-                    if (shown.isEmpty() && recipients.isNotEmpty()) NothingFound()
-                    else if (shown.isNotEmpty()) ContactSection {
-                        shown.forEach { row ->
-                            ContactRow(row.string("title"), enabled = !sending, onClick = { selected = row })
-                        }
-                    }
-                }
-            }
         }
     }
 }

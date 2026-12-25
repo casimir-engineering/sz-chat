@@ -48,6 +48,8 @@
         <meta-data android:name="app.shenzhen.friends.ISOLATED" android:value="true" />
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
         <receiver android:name="app.shenzhen.friends.notify.ReplyReceiver" tools:node="remove" />
+        <!-- MainActivity takes what other apps share. -->
+        <activity android:name="com.shenzhen.friends.ShareActivity" tools:node="remove" />
         <!-- SZ Chat can start its embedded helper without opening a window.
              Only our receiver knows whether that background restore succeeded. -->
         <receiver android:name="app.shenzhen.friends.notify.BootReceiver" tools:node="remove" />
@@ -117,6 +119,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="szchat" android:host="connect" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
     </application>

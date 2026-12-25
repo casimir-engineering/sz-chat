@@ -74,12 +74,12 @@ internal fun DialogRow(row: JSONObject, modifier: Modifier = Modifier, pinned: B
         } }, style = Texts.chatMessage, color = Tones.chatMessage.now, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }) {
         connection(row.optJSONObject("route"), row.optJSONObject("found"))?.let { RouteIndicator(it) }
-        // The number of a folder is only grey when none of its unread chats notifies.
-        val quiet = if (row.has("quiet")) row.optBoolean("quiet") else muted
+        val quiet = row.optInt("quiet_count")
         if (unread > 0 && row.optBoolean("mentioned")) Badge("@", false)
-        if (unread > 0) Badge(unread.toString(), quiet, Modifier.semantics {
+        if (row.string("kind") == "folder" && unread + quiet > 0) UnreadBadges(unread, quiet)
+        else if (unread > 0) Badge(unread.toString(), muted, Modifier.semantics {
             contentDescription = if (unread == 1) "1 unread message" else "$unread unread messages"
-        }) else if (marked || row.optBoolean("unread")) Badge("", quiet, Modifier.semantics { contentDescription = "Unread" })
+        }) else if (marked || row.optBoolean("unread")) Badge("", muted, Modifier.semantics { contentDescription = "Unread" })
         else if (pinned) Icon(painterResource(R.drawable.list_pin), "Pinned", Modifier.size(23.dp), tint = Tones.chatPin.now)
     }
 }
@@ -114,6 +114,18 @@ private fun ChatLine(modifier: Modifier, picture: @Composable () -> Unit, title:
         }
     }
     HorizontalDivider(Modifier.padding(start = Sizes.chatTextStart), Dp.Hairline, Tones.divider.now)
+}
+
+/** What is new in a folder or a linked app: [heard] in chats that notify, and in grey after it [quiet] in muted ones. */
+@Composable
+internal fun UnreadBadges(heard: Int, quiet: Int) {
+    fun short(count: Int) = if (count > 999) "999+" else count.toString()
+    if (heard > 0) Badge(short(heard), false, Modifier.semantics {
+        contentDescription = if (heard == 1) "1 unread message" else "$heard unread messages"
+    })
+    if (quiet > 0) Badge(short(quiet), true, Modifier.semantics {
+        contentDescription = if (quiet == 1) "1 unread message in a muted chat" else "$quiet unread messages in muted chats"
+    })
 }
 
 @Composable

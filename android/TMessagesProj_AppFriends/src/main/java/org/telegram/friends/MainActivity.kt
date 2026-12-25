@@ -112,8 +112,9 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             MessageNotifications.open(intent)
             ScanLinks.open(intent)
+            SharedIn.open(this, intent)
         }
-        addOnNewIntentListener { MessageNotifications.open(it); ScanLinks.open(it) }
+        addOnNewIntentListener { MessageNotifications.open(it); ScanLinks.open(it); SharedIn.open(this, it) }
         enableEdgeToEdge()
         setContent {
             TelegramTheme {
@@ -167,7 +168,7 @@ private sealed interface Page {
     data class GroupInfo(val account: String, val id: String, val from: Page) : Page
     data class Person(val account: String, val from: Page, val person: PersonRef) : Page
     data class Shared(val account: String, val chat: String, val title: String, val kind: SharedKind, val from: Page) : Page
-    data class SharedFiles(val arrival: FriendsHost.OpenRequest) : Page
+    data class ShareTo(val given: SharedIn) : Page
 
     /** For a feedback: which screen it is, never whose. */
     val label get() = when (this) {
@@ -197,7 +198,7 @@ private sealed interface Page {
         is Details -> if (isChannelRef(chat.id)) "Channel info" else "Contact info"
         is Person -> "Contact info"
         is Shared -> "Shared media"
-        is SharedFiles -> "Send files"
+        is ShareTo -> "Send to"
         is GroupInfo -> "Group info"
     }
 }
@@ -212,6 +213,9 @@ private fun MessengerScreens() {
         val stop = FriendsHome.watchNotice { notice = it }
         onDispose { stop() }
     }
+    // Kept as long as its page, also while the library starts again and there is no account for a moment.
+    val toShare = (page as? Page.ShareTo)?.given
+    DisposableEffect(toShare) { onDispose { toShare?.drop() } }
     if (notice != null) {
         Surface(Modifier.fillMaxSize()) { notice?.let { AccountNotice(it) } }
         return
@@ -452,7 +456,6 @@ private fun MessengerScreens() {
     LaunchedEffect(pending) {
         pending?.let {
             page = when {
-                it.shared -> Page.SharedFiles(it)
                 it.conversationId in linkedPluginPeers -> {
                     plugins.apps.firstOrNull { app -> app.linked && app.peerId == it.conversationId }
                         ?.let { app -> folders.openApp(app.id) }
@@ -480,6 +483,16 @@ private fun MessengerScreens() {
     val home = {
         dismissInput()
         page = Page.Chats
+    }
+    val shared by SharedIn.arrived.collectAsState()
+    LaunchedEffect(shared, account) {
+        val given = shared ?: return@LaunchedEffect
+        if (account.isBlank() || !SharedIn.arrived.compareAndSet(given, null)) return@LaunchedEffect
+        dismissInput()
+        scanning = false
+        scanned = null
+        preview = null
+        page = Page.ShareTo(given)
     }
     // Add friends and New group are also opened from Contacts, and lead back there.
     var fromContacts by remember { mutableStateOf(false) }
@@ -616,8 +629,11 @@ private fun MessengerScreens() {
                     Page.Updates -> UpdateScreen(back)
                     Page.Appearance -> AppearanceScreen(back) { page = Page.Cities }
                     Page.Cities -> CityScreen(back)
-                    is Page.SharedFiles -> key(account, current.arrival) {
-                        SharedFilesScreen(shownChats(), home) { page = Page.Chat(it) }
+                    is Page.ShareTo -> key(current.given) {
+                        ShareTo(current.given, library, home) {
+                            dismissInput()
+                            page = if (it.string("kind") == "group") Page.Group(account, it.string("group_id")) else Page.Chat(it.string("conversation_id"))
+                        }
                     }
                     is Page.Details -> if (current.account == account) {
                         key(account, current.chat.id) {
