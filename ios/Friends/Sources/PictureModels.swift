@@ -91,11 +91,11 @@ import SwiftUI
         return highest > 0 ? cost(highest) + " per picture" : ""
     }
 
-    private nonisolated static func decimal(_ value: Any?) -> Decimal? {
+    nonisolated static func decimal(_ value: Any?) -> Decimal? {
         (value as? NSNumber).flatMap { Decimal(string:$0.stringValue) } ?? (value as? String).flatMap { Decimal(string:$0) }
     }
 
-    private nonisolated static func cost(_ value: Decimal) -> String {
+    nonisolated static func cost(_ value: Decimal) -> String {
         guard value >= Decimal(string:"0.001")! else { return "less than $0.001" }
         return "$" + value.formatted(.number.precision(.fractionLength(2...3)).rounded(rule:.toNearestOrAwayFromZero).locale(Locale(identifier:"en_US")))
     }
@@ -106,6 +106,7 @@ import SwiftUI
         let photo: ProfilePhoto
         /// Empty when the answer doesn't say.
         let cost: String
+        let at = ContinuousClock.now
     }
 
     struct Failure: Error {

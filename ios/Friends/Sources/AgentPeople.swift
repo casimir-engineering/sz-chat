@@ -157,10 +157,8 @@ extension AgentHands {
     // Friends
 
     private func friendAdd(_ raw: String) throws -> Prepared {
-        let id = FriendsID.typed(raw)
         // Only an ID the person wrote. One from a chat could be anybody's.
-        let said = words.lowercased().split { $0.isWhitespace || "@,;:!?()“”\"".contains($0) }.map { $0.trimmingCharacters(in:.punctuationCharacters) }
-        guard !id.isEmpty, id.utf8.count <= 128, said.contains(id) else { throw ToolFailure("The person has to write this ID themselves.") }
+        guard let id = OwnWords.friendsID(raw,in:words) else { throw ToolFailure("The person has to write this ID themselves.") }
         if id == FriendsID.typed(core.profile.object("id").text("friends_id")) { throw ToolFailure("This is the person’s own ID.") }
         return Prepared(title:"Send a friend request to \(id)?",detail:"They see your name and picture.",button:"Send request") {
             _ = try await self.core.ask("add_by_id",["friends_id":id])

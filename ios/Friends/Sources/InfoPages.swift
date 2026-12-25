@@ -110,10 +110,10 @@ private struct ChannelInfo: View {
         List {
             Section {
                 VStack(spacing:10) {
-                    ChannelIcon(size:132)
-                    Text(name:title.nonempty ?? name).font(.title2.bold()).multilineTextAlignment(.center)
-                    Button(action:message) { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
-                }.frame(maxWidth:.infinity).padding(.vertical,8)
+                    ChannelIcon(size:100)
+                    Text(name:title.nonempty ?? name).font(.title.weight(.medium)).multilineTextAlignment(.center)
+                    Button(action:message) { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(InfoButton()).padding(.top,6)
+                }.infoHeader()
             }
             TranslateChat(id:id)
             MuteChat(id:id,before:row)

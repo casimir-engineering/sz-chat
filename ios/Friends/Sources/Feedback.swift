@@ -9,6 +9,8 @@ struct FeedbackDraft: Identifiable {
     let hidden: UIImage
     /// Asked for during a call, so the form lies over it. A call that comes later shows over the form.
     let overCall: Bool
+    /// Already written, by the Assistant.
+    var words = ""
 }
 
 /// Takes the picture of the screen, with or without what people wrote, and holds the button's window.
@@ -48,7 +50,7 @@ final class Feedback: ObservableObject {
         }.sorted { $0.windowLevel < $1.windowLevel }
     }
 
-    func take() {
+    func take(_ words: String = "") {
         let windows = windows
         guard !busy, draft == nil, let window, !windows.isEmpty else { return }
         busy = true
@@ -67,7 +69,7 @@ final class Feedback: ObservableObject {
             let hidden = Self.draw(windows,covers:reading.covers)
             hiding = false
             takeKeyboard()
-            draft = FeedbackDraft(screen:reading.screen,open:open,hidden:hidden,overCall:windows.contains { $0 is CallWindow })
+            draft = FeedbackDraft(screen:reading.screen,open:open,hidden:hidden,overCall:windows.contains { $0 is CallWindow },words:words)
             try? await Task.sleep(for:.milliseconds(120))
             still.forEach { $0.removeFromSuperview() }
             busy = false
@@ -225,6 +227,11 @@ private struct FeedbackSheet: View {
     @State private var picking = false
     @State private var picked: PhotosPickerItem?
     @State private var unreadable = false
+
+    init(draft: FeedbackDraft) {
+        self.draft = draft
+        _text = State(initialValue:String(draft.words.prefix(8000)))
+    }
 
     private var hidden: Bool { hide && own == nil }
     private var image: UIImage? { picture ? own ?? (hide ? draft.hidden : draft.open) : nil }

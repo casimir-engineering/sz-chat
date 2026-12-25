@@ -339,6 +339,8 @@ extension Friends {
         case "list_folders": return look { self.folderList() }
         case "web_search","web_page","folder_picture","group_picture","my_picture": return try await prepareWeb(tool,given)
         case "list_settings": return look { self.settings() }
+        case "check_update": return look { await self.newest() }
+        case "write_feedback": return try feedback(text("text"))
         case "change_setting": return Prepared { try await self.setting(text("name"),text("value")) }
         case "folder_plan": return try plan(given)
         case "folder_create":
@@ -347,6 +349,7 @@ extension Friends {
         case "folder_rename":
             let folder = try folder(text("folder"))
             return Prepared { try await self.rename(folder,text("name")) }
+        case "folder_mute": return try muteFolder(folder(text("folder")),given["muted"] as? Bool == true,hours:given["hours"] as? Int)
         case "folder_chats":
             let folder = try folder(text("folder")), add = try list(given,"add"), remove = try list(given,"remove")
             let more = opened(folder,add.filter { !folder.ids.contains($0) })
@@ -394,7 +397,7 @@ extension Friends {
     /// What the person wrote may be looked for everywhere: it is no secret from the model.
     private func said(_ query: String?) -> Bool {
         guard let query = query.map({ PickMatch.fold($0).trimmingCharacters(in:.whitespaces) }) else { return false }
-        return query.count > 1 && PickMatch.fold(words).contains(query)
+        return query.count > 1 && OwnWords.stand(query,in:PickMatch.fold(words))
     }
 
     /// The chats that a call of find_chats is about, whatever their names.
@@ -523,6 +526,7 @@ extension Friends {
             var told: JSON = ["name":folder.name,"place":(beside.firstIndex(of:folder) ?? 0) + 1,"has_picture":!folder.picture.isEmpty,
                               "chats":order.filter { folder.ids.contains($0) && !blocked.contains($0) }.prefix(60).map(refs.chat),"chat_count":folder.ids.subtracting(blocked).count]
             if let parent = core.folderBook?.folder(folder.parent) { told["in"] = parent.name }
+            if folder.quiet { told["muted"] = true }
             return told
         }]
     }

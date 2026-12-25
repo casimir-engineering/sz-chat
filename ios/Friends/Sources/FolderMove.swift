@@ -63,14 +63,15 @@ struct FolderMover: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var naming = false
-    @State private var name = ""
     @State private var problem: String?
+    /// The folders as they were when a new one was made here, so that this page doesn’t change while it waits to close.
+    @State private var before: FolderBook?
 
     /// The tabs can be places too. A chat can’t be put into another tab, so not when chats go along.
     private var offersTabs: Bool { what.chats.isEmpty && core.tabName(nil) != nil }
 
     /// Into `target`, or to the top: of `tab`, or of the tab it is in.
-    private func move(_ target: ChatFolder?, to tab: LinkedApp?? = nil, made: Bool = false) {
+    private func move(_ target: ChatFolder?, to tab: LinkedApp?? = nil, made: Bool = false, failed: ((String) -> Void)? = nil) {
         guard let book = core.folderBook else { dismiss(); return }
         let moved = moved(book)
         guard let first = moved.first else { dismiss(); return }
@@ -95,7 +96,7 @@ struct FolderMover: View {
         }
         problem = nil
         core.updateFolders(book,actions:actions) { error in
-            if let error { problem = error; return }
+            if let error { if let failed { failed(error) } else { problem = error }; return }
             done(FolderChange(words:words,back:back,made:made ? target?.name : nil))
             dismiss()
         }
@@ -103,21 +104,33 @@ struct FolderMover: View {
 
     private func moved(_ book: FolderBook) -> [ChatFolder] { book.folders.filter { one in what.folders.contains { $0.id == one.id } } }
 
-    /// A new folder where they are now, and they into it.
-    private func move(new name: String) {
-        guard let book = core.folderBook, let now = moved(book).first, let title = ChatFolder.title(name) else { return }
-        problem = nil
+    /// A new folder where they are now, and they into it. `failed` hears what went wrong, in place of this page.
+    private func move(new name: String, photo: ProfilePhoto? = nil, failed: ((String?) -> Void)? = nil) {
+        let said = { (words: String) in before = nil; if let failed { failed(words) } else { problem = words } }
+        guard let book = core.folderBook, let now = moved(book).first, let title = ChatFolder.title(name) else { said("Folders changed. Reopen to review."); return }
+        problem = nil; before = book
         core.updateFolders(book,actions:FolderBook.edits(nil,name:title,ids:[],parent:now.parent,tab:core.tabName(core.tab(of:now)?.id))) { error in
-            if let error { problem = error; return }
-            guard let made = core.folderBook?.folders.first(where:{ $0.name == title }) else { return }
-            move(made,made:true)
+            if let error { said(error); return }
+            guard let made = core.folderBook?.folders.first(where:{ $0.name == title }) else { said("Folders changed. Reopen to review."); return }
+            /// As if nothing had been done, for another try with the same name and picture.
+            func undo(_ words: String) {
+                guard let book = core.folderBook, book.folder(made.id) != nil else { said(words); return }
+                core.updateFolders(book,actions:[["op":"delete","folder_id":made.id]]) { _ in said(words) }
+            }
+            guard let photo else { move(made,made:true,failed:undo); return }
+            core.setPicture(photo,of:["folder_id":made.id]) { good in
+                // With its picture, the folders are newer than what is known here.
+                core.refreshFolders {
+                    if good { move(made,made:true,failed:undo) } else { undo("Couldn’t save the picture. Try again.") }
+                }
+            }
         }
     }
 
     var body: some View {
         NavigationStack {
             List {
-                if let book = core.folderBook, let now = moved(book).first {
+                if let book = before ?? core.folderBook, let now = moved(book).first {
                     let closed = moved(book).reduce(into:Set([now.parent].compactMap { $0 })) { $0.formUnion(book.within($1.id)) }
                     let shown = book.folders.filter { !closed.contains($0.id) && PickMatch.matches(query,$0.name) }
                     let here = now.parent == nil ? core.tab(of:now)?.id ?? "chats" : nil
@@ -127,7 +140,7 @@ struct FolderMover: View {
                     Section {
                         if let problem { Text(problem).foregroundStyle(.red) }
                         Button {
-                            if let typed { move(new:typed) } else { name = ""; naming = true }
+                            if let typed { move(new:typed) } else { naming = true }
                         } label: {
                             if let typed { Label("New folder “\(typed)”",systemImage:"folder.badge.plus") }
                             else { Label("New folder",systemImage:"folder.badge.plus").shown() }
@@ -169,19 +182,11 @@ struct FolderMover: View {
                     }
                 }
             }
-            .disabled(core.editingFolders)
+            .disabled(core.editingFolders || before != nil)
             .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:ScreenCover.own("Search folders"))
             .screen("Move to folder").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() }.disabled(core.editingFolders) } }
-            .alert("New folder",isPresented:$naming) {
-                TextField("Folder name",text:$name)
-                Button("Cancel",role:.cancel) {}
-                Button("Move here") {
-                    if core.folderBook?.has(name) == true { problem = "You already have a folder with this name." }
-                    else if ChatFolder.title(name) == nil { problem = "Use 1–80 characters." }
-                    else { move(new:name) }
-                }
-            }
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button(words:"Cancel") { dismiss() }.disabled(core.editingFolders || before != nil) } }
+            .coveredSheet(isPresented:$naming) { NewFolderHere { move(new:$0,photo:$1,failed:$2) } }
         }
         .onChange(of:core.folderAccount) { _,_ in dismiss() }
     }

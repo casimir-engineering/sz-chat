@@ -49,7 +49,7 @@ struct FolderActions: ViewModifier {
             } message: { _ in if !problem.isEmpty { Text(verbatim:problem) } }
             .modifier(MuteFolderQuestion(folder:muting,asking:$asking) { core.muteFolder($0.id,true,until:$1,done:done) })
             .coveredSheet(item:$painting) { folder in
-                PictureSheet(name:folder.name,own:!folder.picture.isEmpty,
+                PictureSheet(place:.folder(folder.name),own:!folder.picture.isEmpty,
                              picture:{ FolderIcon(folder:core.folderBook?.folder(folder.id) ?? folder,size:$0) }) { photo,saved in
                     core.setPicture(photo,of:["folder_id":folder.id]) { good in
                         saved(good)

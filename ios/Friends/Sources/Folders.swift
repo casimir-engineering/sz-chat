@@ -497,7 +497,7 @@ private struct FolderPicture<Picture: View>: View {
     var body: some View {
         RoundPicture(path:path,name:name,size:96,change:{ changing = true }) { picture(96) }
             .frame(maxWidth:.infinity).listRowBackground(Color.clear)
-            .coveredSheet(isPresented:$changing) { PictureSheet(name:name,own:own,picture:picture,save:save) }
+            .coveredSheet(isPresented:$changing) { PictureSheet(place:.folder(name),own:own,picture:picture,save:save) }
     }
 }
 

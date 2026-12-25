@@ -29,7 +29,8 @@ final class MuteTimes {
             let id = row.text("conversation_id")
             guard let end = old[id], row["muted"] is Bool, (waits[id] ?? .distantPast) <= Date() else { continue }
             // Unmuted by hand since, or the library knows an end.
-            guard row.flag("muted"), Self.end(row) == nil else { forget(id); continue }
+            // Muted only by its folder counts as unmuted by hand.
+            guard row.flag(core.mutesFolders ? "muted_itself" : "muted"), Self.end(row) == nil else { forget(id); continue }
             hold(id)
             let own = account
             let later = end > Date()
@@ -124,9 +125,11 @@ struct MuteChat: View {
     /// Said once after unmuting.
     @State private var told: String?
 
+    /// The chat that is open can be another one.
+    private var chat: JSON { before.isEmpty || core.chat.text("conversation_id") == id ? core.chat : before }
+
     var body: some View {
-        // The chat that is open can be another one.
-        let chat = before.isEmpty || core.chat.text("conversation_id") == id ? core.chat : before
+        let chat = chat
         let muted = chat.flag("muted")
         Section {
             Toggle(isOn:Binding(get:{ wanted ?? muted },set:{ if $0 { asking = true } else { change(false) } })) {
@@ -153,12 +156,11 @@ struct MuteChat: View {
     }
 
     private func change(_ value: Bool, until: Date? = nil, follow: Bool = false) {
-        let chat = core.chat.isEmpty ? before : core.chat
         let words = value ? nil : FolderMute.words([core.mutingFolder(chat)].compactMap { $0 },chats:1)
         wanted = value
         failed = false
         let refused = { wanted = nil; failed = true }
-        let done = { if core.chat.flag("muted") == value { wanted = nil }; told = words }
+        let done = { if chat.flag("muted") == value { wanted = nil }; told = words }
         if follow { MuteTimes.shared.follow(id,failure:refused,done:done) }
         else if value { MuteTimes.shared.mute(id,until:until,failure:refused,done:done) } else { MuteTimes.shared.unmute(id,failure:refused,done:done) }
     }

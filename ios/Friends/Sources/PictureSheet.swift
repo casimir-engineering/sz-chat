@@ -105,10 +105,14 @@ struct ChangeablePicture<Picture: View>: View {
         busy = false
         stopped = true
     }
+
+    /// The other way is tried now.
+    func quiet() { problem = nil; stopped = false }
 }
 
 /// Where a folder or a group gets another picture. Nothing changes before the person chooses to use what they see.
 struct PictureSheet<Picture: View>: View {
+    let place: PictureUse
     /// There is one to remove.
     let own: Bool
     let picture: (CGFloat) -> Picture
@@ -128,6 +132,7 @@ struct PictureSheet<Picture: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @StateObject private var maker: PictureMaker
+    @StateObject private var finder: PictureFinder
     @State private var generating = false
     @State private var choice: Choice?
     @State private var color = IconColor.all[0]
@@ -135,11 +140,13 @@ struct PictureSheet<Picture: View>: View {
     @State private var saving = false
     @State private var problem: String?
 
-    init(name: String, own: Bool, picture: @escaping (CGFloat) -> Picture, save: @escaping (ProfilePhoto?, @escaping (Bool) -> Void) -> Void) {
+    init(place: PictureUse, own: Bool, picture: @escaping (CGFloat) -> Picture, save: @escaping (ProfilePhoto?, @escaping (Bool) -> Void) -> Void) {
+        self.place = place
         self.own = own
         self.picture = picture
         self.save = save
-        _maker = StateObject(wrappedValue:PictureMaker(name))
+        _maker = StateObject(wrappedValue:PictureMaker(place.name))
+        _finder = StateObject(wrappedValue:PictureFinder(place))
     }
 
     private func use(_ photo: ProfilePhoto?) {
@@ -179,7 +186,7 @@ struct PictureSheet<Picture: View>: View {
                     PhotosPicker(selection:$picked,matching:.images) { Label("Choose photo",systemImage:"photo").shown() }
                     Button { problem = nil; generating = true } label: {
                         HStack {
-                            Label("Generate a picture",systemImage:"wand.and.stars").shown()
+                            Label("Find or generate a picture",systemImage:"wand.and.stars").shown()
                             Spacer()
                             Image(systemName:"chevron.right").shown().font(.caption.bold()).foregroundStyle(.tertiary)
                         }
@@ -222,110 +229,169 @@ struct PictureSheet<Picture: View>: View {
                 picked = nil
                 if let photo { choice = .photo(photo); problem = nil } else { problem = "Couldn’t open that picture. Choose another one." }
             }
-            .navigationDestination(isPresented:$generating) { GeneratePicture(maker:maker,saving:saving,notSaved:problem) { use($0) } }
+            .navigationDestination(isPresented:$generating) { FindOrGenerate(place:place,maker:maker,finder:finder,saving:saving,notSaved:problem) { use($0) } }
         }
         // What is being made, or was just paid for, isn’t lost by a careless swipe.
-        .interactiveDismissDisabled(saving || (generating && (maker.busy || maker.made != nil)))
+        .interactiveDismissDisabled(saving || (generating && (maker.busy || maker.made != nil || finder.busy || finder.shown != nil)))
+        .onDisappear { finder.stop() }
         .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
     }
 }
 
-private struct GeneratePicture: View {
+private struct FindOrGenerate: View {
+    let place: PictureUse
     @ObservedObject var maker: PictureMaker
+    @ObservedObject var finder: PictureFinder
     let saving: Bool
     let notSaved: String?
     let use: (ProfilePhoto) -> Void
     @EnvironmentObject private var core: Friends
     @ObservedObject private var list = PictureModels.all
+    @ObservedObject private var models = RouterModels.shared
     @ObservedObject private var translation = Translation.shared
+    @Environment(\.colorScheme) private var scheme
     /// For pictures only.
     @AppStorage("pictureModel") private var last = ""
     @State private var asking = false
+    /// What goes on once there is a key.
+    @State private var finding = false
     @State private var typed = ""
     @State private var keyProblem = false
     @FocusState private var writing: Bool
 
     private var model: String { list.chosen(last) }
     private var key: String { translation.key }
+    private var working: Bool { maker.busy || finder.busy }
+
+    private func find() {
+        writing = false
+        maker.quiet()
+        if key.isEmpty { finding = true; asking = true } else { finder.start(maker.words,key:key,dark:scheme == .dark,core:core) }
+    }
 
     private func make() {
         writing = false
-        if key.isEmpty { asking = true } else { maker.start(model,key:key) }
+        finder.quiet()
+        if key.isEmpty { finding = false; asking = true } else { maker.start(model,key:key) }
     }
 
     private func keep() {
         let next = typed.trimmingCharacters(in:.whitespacesAndNewlines)
         typed = ""
-        if translation.keep(next) { maker.start(model,key:next) } else { keyProblem = true }
+        guard translation.keep(next) else { keyProblem = true; return }
+        if finding { find() } else { make() }
+    }
+
+    /// Who gets what.
+    private var note: String {
+        let eyes = finder.eyes, one = models.models?.first { $0.id == eyes }
+        let name = one?.name ?? String(eyes.drop { $0 != "/" }.dropFirst())
+        let price = one?.look.map(PictureModels.cost).map { $0.hasPrefix("less") ? ", usually for \($0) each time" : ", usually for about \($0) each time" } ?? ""
+        return "“Find” has \(name) choose a picture from the internet\(price). OpenRouter and the company behind \(name) get your description"
+            + (place.name.isEmpty ? ". " : " and the name of the \(place.what). ")
+            + "Bing and Openverse get only a few search words. The pictures are loaded from the websites they are on.\n\n"
+            + "“Generate” makes a new picture. OpenRouter and the company behind the model above get your description.\n\n"
+            + "We ask OpenRouter and these companies not to keep any of it."
+    }
+
+    @ViewBuilder private func preview(_ image: UIImage?, _ label: String) -> some View {
+        HStack(spacing:24) {
+            ZStack {
+                Circle().fill(Color(uiColor:.tertiarySystemFill))
+                if let image {
+                    Image(uiImage:image).resizable().scaledToFill().clipShape(Circle()).opacity(working ? 0.35 : 1).accessibilityLabel(label)
+                }
+                if working { ProgressView().controlSize(.large) }
+            }.frame(width:180,height:180)
+            // As it will look in the list.
+            if let image {
+                Image(uiImage:image).resizable().scaledToFill().frame(width:42,height:42).clipShape(Circle()).opacity(working ? 0.35 : 1).accessibilityHidden(true)
+            }
+        }
     }
 
     var body: some View {
         let option = list.models?.first { $0.id == model }
-        let ready = !maker.words.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !saving
-        List {
-            if maker.made != nil || maker.busy {
-                Section {
-                    VStack(spacing:10) {
-                        ZStack {
-                            Circle().fill(Color(uiColor:.tertiarySystemFill))
-                            if let image = maker.made?.photo.image {
-                                Image(uiImage:image).resizable().scaledToFill().clipShape(Circle()).opacity(maker.busy ? 0.35 : 1)
-                                    .accessibilityLabel("The generated picture")
-                            }
-                            if maker.busy { ProgressView().controlSize(.large) }
-                        }.frame(width:180,height:180)
-                        if maker.busy { Words("This can take a minute or two.").font(.subheadline).foregroundStyle(.secondary) }
-                        else if let cost = maker.made?.cost, !cost.isEmpty {
-                            Text(verbatim:"This picture cost \(cost).").shown().font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }.frame(maxWidth:.infinity).listRowBackground(Color.clear)
+        let described = !maker.words.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        // One picture at a time: the last one that was found or made.
+        let made = maker.made.flatMap { one in maker.busy || !finder.busy && finder.shown.map { one.at > $0.at } ?? true ? one : nil }
+        let found = made == nil && !maker.busy ? finder.shown : nil
+        let image = (made?.photo ?? found?.photo)?.image
+        let problems = working ? [] : [finder.problem,maker.problem].compactMap { $0 }
+        ScrollViewReader { page in
+            List {
+                if image != nil || working {
+                    Section {
+                        VStack(spacing:10) {
+                            preview(image,made != nil ? "The generated picture" : "The picture that was found")
+                            Group {
+                                if maker.busy { Words("This can take a minute or two.") }
+                                else if finder.busy { Words("Looking for a picture that fits…") }
+                                else if let made { if !made.cost.isEmpty { Text(verbatim:"This picture cost \(made.cost).").shown() } }
+                                else if let found {
+                                    Text(verbatim:"From \(found.site)")
+                                    if !finder.cost.isEmpty { Text(verbatim:"This search cost \(finder.cost).").shown() }
+                                }
+                            }.font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }.frame(maxWidth:.infinity).listRowBackground(Color.clear)
+                    }.id("picture")
                 }
-            }
-            Section {
-                TextField("Describe the picture",text:$maker.words,axis:.vertical).lineLimit(1...5).focused($writing)
-                    .onChange(of:maker.words) { _,text in if text.unicodeScalars.count > 400 { maker.words = text.cut(400) } }
-            } header: { Words("Describe the picture") } footer: { Words("OpenRouter and the company behind the model get this description. We ask them not to keep it.") }
-                .disabled(maker.busy || saving)
-            Section {
-                NavigationLink {
-                    ModelPicker(model:Binding(get:{ model },set:{ last = $0 }),list:list)
-                } label: {
-                    HStack {
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(verbatim:option?.name ?? model).shown()
-                            Text(verbatim:option?.detail.nonempty ?? "Model").shown().font(.footnote).foregroundStyle(.secondary)
+                Section {
+                    TextField("Describe the picture",text:$maker.words,axis:.vertical).lineLimit(1...5).focused($writing)
+                        .onChange(of:maker.words) { _,text in if text.unicodeScalars.count > 400 { maker.words = text.cut(400) } }
+                } header: { Words("Describe the picture") }
+                    .disabled(working || saving)
+                Section {
+                    if working { Button(words:"Stop",role:.destructive) { if maker.busy { maker.stop() } else { finder.stop() } } }
+                    else {
+                        if let photo = made?.photo ?? found?.photo {
+                            if saving { ProgressView().frame(maxWidth:.infinity) } else { Button(words:"Use") { use(photo) }.bold() }
                         }
-                        Spacer()
-                        Words("Change").foregroundStyle(.tint)
+                        Button(words:found != nil && finder.same(maker.words) ? "Another one" : "Find",action:find).disabled(saving || !described && place.name.isEmpty)
+                        Button(words:made != nil ? "Try again" : "Generate",action:make).disabled(saving || !described)
+                    }
+                } footer: {
+                    VStack(alignment:.leading,spacing:6) {
+                        if let notSaved { Text(verbatim:notSaved).shown().foregroundStyle(.red) }
+                        ForEach(problems,id:\.words) { Text(verbatim:$0.words).foregroundStyle(.red) }
+                        if let problem = problems.first(where:\.key) {
+                            Button(words:"Enter another key") { finding = problem.words == finder.problem?.words; asking = true }.font(.footnote)
+                        }
+                        if found == nil, finder.problem != nil, !working, !finder.cost.isEmpty { Text(verbatim:"This search cost \(finder.cost).").shown() }
+                        if (maker.stopped || finder.stopped) && !working { Words("Stopped. OpenRouter may still charge for it.") }
                     }
                 }
-            }.disabled(maker.busy || saving)
-            Section {
-                if maker.busy { Button(words:"Stop",role:.destructive) { maker.stop() } }
-                else if let made = maker.made {
-                    if saving { ProgressView().frame(maxWidth:.infinity) } else { Button(words:"Use") { use(made.photo) }.bold() }
-                    Button(words:"Try again",action:make).disabled(!ready)
-                } else { Button(words:"Generate",action:make).bold().disabled(!ready) }
-            } footer: {
-                VStack(alignment:.leading,spacing:6) {
-                    if let problem = notSaved ?? maker.problem?.words { Text(problem).shown().foregroundStyle(.red) }
-                    if maker.stopped { Words("Stopped. OpenRouter may still charge for it.") }
-                    if maker.problem?.key == true { Button(words:"Enter another key") { asking = true }.font(.footnote) }
-                }
+                Section {
+                    NavigationLink {
+                        ModelPicker(model:Binding(get:{ model },set:{ last = $0 }),list:list)
+                    } label: {
+                        HStack {
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(verbatim:option?.name ?? model).shown()
+                                Text(verbatim:option?.detail.nonempty ?? "Model").shown().font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Words("Change").foregroundStyle(.tint)
+                        }
+                    }.disabled(working || saving)
+                } footer: { Text(verbatim:note).shown() }
             }
+            .onChange(of:working) { _,now in if now { withAnimation { page.scrollTo("picture",anchor:.top) } } }
         }
-        .screen("Generate a picture").navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(maker.busy || saving)
+        .onChange(of:problems.map(\.words)) { _,now in if let first = now.first { AccessibilityNotification.Announcement(first).post() } }
+        .screen("Find or generate a picture").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(working || saving)
         .scrollDismissesKeyboard(.interactively)
         .task {
             if translation.key.isEmpty { translation.readKey() }
             await list.load()
         }
+        .task { await finder.prepare(core) }
         .alert("OpenRouter key",isPresented:$asking) {
             SecureField("OpenRouter key",text:$typed).textContentType(.oneTimeCode)
             Button("Cancel",role:.cancel) { typed = "" }
             Button("Save",action:keep).disabled(!Translation.valid(typed.trimmingCharacters(in:.whitespacesAndNewlines)))
-        } message: { Text("Create a key at openrouter.ai/keys. It’s saved only on this device. The assistant, translations and pictures you generate use its credit.") }
+        } message: { Text("Create a key at openrouter.ai/keys. It’s saved only on this device. The assistant, translations and pictures you find or generate use its credit.") }
         .alert("Couldn’t save the key. Try again.",isPresented:$keyProblem) { Button("OK") {} }
     }
 }

@@ -283,6 +283,7 @@ private struct AgentPageView: View {
         case "notifications": NotificationsSettings()
         case "mesh relay": RelaySettings()
         case "translation": TranslationSettings()
+        case "storage": DataAndStorage()
         case "updates": AppUpdateSettings()
         case "add friends": AddFriend()
         case "new group":

@@ -57,7 +57,7 @@ struct ConversationDetails: View {
                 let route = details.object("route").isEmpty ? row.object("route") : details.object("route")
                 VStack(spacing: 10) {
                     PersonPicture(avatar: avatar, name: title)
-                    Text(name:title).font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(name:title).font(.title.weight(.medium)).multilineTextAlignment(.center)
                     // Its place stays when there is nothing to say yet, so the buttons don’t move.
                     HStack(spacing: 5) {
                         RouteBadge(route)
@@ -65,7 +65,7 @@ struct ConversationDetails: View {
                     }
                     .font(.subheadline)
                     .accessibilityHidden(route.text("label").isEmpty)
-                    HStack(spacing: 20) {
+                    HStack(spacing: 8) {
                         Button(action: message) { Label("Message", systemImage: "bubble.left").shown() }
                         if core.supportsCalls && ChatState.canForward(row, from: "") {
                             Button { DirectCalls.shared.start(id) } label: {
@@ -74,9 +74,9 @@ struct ConversationDetails: View {
                             Button { DirectCalls.shared.startVideo(id) } label: { Label("Video", systemImage: "video").shown() }
                         }
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(InfoButton()).padding(.top, 6)
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 8)
+                .infoHeader()
             }
 
             if let error {

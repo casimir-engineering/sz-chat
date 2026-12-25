@@ -3,10 +3,14 @@ import UIKit
 /// The logo of a website, or a picture found for some words, ready to be a round picture. What comes back from the web is only
 /// read for addresses here.
 enum SiteLogo {
-    struct Found { let photo: ProfilePhoto, site: String }
+    /// `address`: where the picture came from.
+    struct Found: Sendable { let photo: ProfilePhoto, site: String, address: String }
     private struct Candidate { let address: String, rank: Int }
 
-    static func find(_ site: String) async throws -> Found {
+    static func find(_ site: String) async throws -> Found { try await all(site,limit:1)[0] }
+
+    /// The best first. Never empty.
+    static func all(_ site: String, limit: Int) async throws -> [Found] {
         guard let address = WebFetch.address(site) else { throw WebFetch.Failure("This isn’t the address of a public website.") }
         let host = WebFetch.host(address)
         var all = [Candidate]()
@@ -18,27 +22,28 @@ enum SiteLogo {
             // Some let nobody but browsers read their pages, and still give away their icon.
             guard let name = URL(string:address)?.host(), let data = try? await WebFetch.image("https://\(name)/apple-touch-icon.png"),
                   let photo = whole(data) else { throw failure }
-            return Found(photo:photo,site:host)
+            return [Found(photo:photo,site:host,address:address)]
         }
         if ["x.com","twitter.com"].contains(where:{ host == $0 || host.hasSuffix("." + $0) }), !all.contains(where:{ $0.address.contains("/profile_images/") }) {
             throw WebFetch.Failure("X shows profile pictures only to people who are signed in there. Use the website instead.")
         }
         var seen = Set<String>()
         let best = all.sorted { $0.rank < $1.rank }.filter { seen.insert($0.address).inserted }.prefix(8)
-        let loaded = await withTaskGroup(of:(Int,Data)?.self) { group in
-            for one in best { group.addTask { (try? await WebFetch.image(one.address)).map { (one.rank,$0) } } }
-            var result = [(rank: Int, data: Data)]()
+        let loaded = await withTaskGroup(of:(Candidate,Data)?.self) { group in
+            for one in best { group.addTask { (try? await WebFetch.image(one.address)).map { (one,$0) } } }
+            var result = [(one: Candidate, data: Data)]()
             for await one in group { if let one { result.append((one.0,one.1)) } }
             return result
         }
         try Task.checkCancellation()
         // Too small to be sharp comes last, whatever it is.
-        let ranked = loaded.compactMap { one -> (Int,Data)? in
-            let side = side(one.data)
-            return side < 32 ? nil : (one.rank + (side < 120 ? 100 : 0),one.data)
+        let ranked = loaded.compactMap { one, data -> (Int,String,Data)? in
+            let side = side(data)
+            return side < 32 ? nil : (one.rank + (side < 120 ? 100 : 0),one.address,data)
         }.sorted { $0.0 < $1.0 }
-        for (_,data) in ranked { if let photo = whole(data) { return Found(photo:photo,site:host) } }
-        throw WebFetch.Failure("\(host) has no logo that can be used.")
+        let found = Array(ranked.lazy.compactMap { _,address,data in whole(data).map { Found(photo:$0,site:host,address:address) } }.prefix(limit))
+        if found.isEmpty { throw WebFetch.Failure("\(host) has no logo that can be used.") }
+        return found
     }
 
     private static func rated(_ picture: WebFetch.Picture) -> Candidate? {
@@ -64,19 +69,16 @@ enum SiteLogo {
 
     /// The first good one of an ordinary picture search.
     static func searched(_ words: String) async throws -> Found {
-        // The search site gets a few words only.
-        let short = String(words.split(whereSeparator:\.isWhitespace).prefix(8).joined(separator:" ").prefix(60))
-        guard let html = try? await WebFetch.source("https://www.bing.com/images/async?q=\(WebFetch.coded(short))&first=0&count=24&mmasync=1&adlt=strict",within:"bing.com") else {
+        let rows: [FoundPicture]
+        do { rows = try await PictureSearch.bing(words) } catch {
             try Task.checkCancellation()
             throw WebFetch.Failure("The picture search can’t be reached.")
         }
-        let rows = html.matches(of:#/ m="(\{[^"]*\})"/#).compactMap { hit in (try? JSONSerialization.jsonObject(with:Data(WebReader.plain(String(hit.output.1)).utf8))) as? JSON }
-        if rows.isEmpty && WebFetch.asksWho(html) { throw WebFetch.Failure("The picture search can’t be reached.") }
         for row in rows.prefix(8) {
             try Task.checkCancellation()
-            for address in [row.text("murl"),row.text("turl")] where !address.isEmpty {
+            for address in [row.full,row.small] {
                 guard let data = try? await WebFetch.image(address), side(data) >= 48, let photo = whole(data) else { continue }
-                return Found(photo:photo,site:WebFetch.host(WebFetch.address(row.text("purl")) ?? address))
+                return Found(photo:photo,site:row.site,address:address)
             }
         }
         throw WebFetch.Failure("No picture was found for this. Try other words, or give the website.")
@@ -90,14 +92,19 @@ enum SiteLogo {
         }.max() ?? 0
     }
 
-    /// A logo is shown whole in the circle, on a ground that it stands out from. A photo is cut to a square as elsewhere.
-    static func whole(_ data: Data) -> ProfilePhoto? {
+    /// Not larger than asked for.
+    static func image(_ data: Data, largest: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
         // An icon file holds several sizes.
         let sizes = (0..<CGImageSourceGetCount(source)).map { ((CGImageSourceCopyPropertiesAtIndex(source,$0,nil) as? [CFString:Any])?[kCGImagePropertyPixelWidth] as? Int ?? 0,$0) }
-        guard let place = sizes.max(by:{ $0.0 < $1.0 })?.1,
-              let image = CGImageSourceCreateThumbnailAtIndex(source,place,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
-                                                                            kCGImageSourceThumbnailMaxPixelSize:1024] as CFDictionary) else { return nil }
+        guard let place = sizes.max(by:{ $0.0 < $1.0 })?.1 else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source,place,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+                                                                 kCGImageSourceThumbnailMaxPixelSize:largest] as CFDictionary)
+    }
+
+    /// A logo is shown whole in the circle, on a ground that it stands out from. A photo is cut to a square as elsewhere.
+    static func whole(_ data: Data) -> ProfilePhoto? {
+        guard let image = image(data,largest:1024) else { return nil }
         var points = [UInt8](repeating:0,count:32 * 32 * 4)
         points.withUnsafeMutableBytes { bytes in
             CGContext(data:bytes.baseAddress,width:32,height:32,bitsPerComponent:8,bytesPerRow:128,space:CGColorSpace(name:CGColorSpace.sRGB)!,

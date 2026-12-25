@@ -643,8 +643,8 @@ struct RouterKey: View {
         } footer: {
             if own.key.isEmpty && own.keyClosed { EmptyView() }
             else if own.key.isEmpty {
-                Words("Create a key at openrouter.ai/keys. It’s saved only on this device. The assistant, translations and pictures you generate use its credit.")
-            } else { Words("Your key is saved only on this device. The assistant, translations and pictures you generate use its credit.") }
+                Words("Create a key at openrouter.ai/keys. It’s saved only on this device. The assistant, translations and pictures you find or generate use its credit.")
+            } else { Words("Your key is saved only on this device. The assistant, translations and pictures you find or generate use its credit.") }
         }
         .onAppear { if own.key.isEmpty { own.readKey() } }
     }

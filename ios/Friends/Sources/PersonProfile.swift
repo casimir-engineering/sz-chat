@@ -36,21 +36,21 @@ struct PersonProfile: View {
             Section {
                 VStack(spacing:10) {
                     PersonPicture(avatar:avatar,name:name)
-                    Text(name:name).font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(name:name).font(.title.weight(.medium)).multilineTextAlignment(.center)
                     if !here.isEmpty && here != name {
                         Text("In this group: \(here)").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                     if !chat.isEmpty && other {
-                        Button { message(chat) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
+                        Button { message(chat) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(InfoButton()).padding(.top,6)
                     } else if starting || facts.flag("starting") {
-                        Words("Opening the chat…").foregroundStyle(.secondary)
+                        Words("Opening the chat…").foregroundStyle(.secondary).frame(minHeight:58).padding(.top,6)
                     } else if facts.flag("can_start") && other {
-                        Button(action:start) { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless).disabled(!core.ready)
+                        Button(action:start) { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(InfoButton()).padding(.top,6).disabled(!core.ready)
                     }
                     if let problem = problem ?? facts.text("error").nonempty {
                         Text(verbatim:problem).foregroundStyle(.red).multilineTextAlignment(.center)
                     }
-                }.frame(maxWidth:.infinity).padding(.vertical,8)
+                }.infoHeader()
             }
             if person.member.isEmpty {
                 SharedMediaRow(chat:person.conversation,title:name)
@@ -123,7 +123,7 @@ struct PersonPicture: View {
     let name: String
 
     var body: some View {
-        RoundPicture(path:avatar.text("kind") == "image" ? avatar.text("path") : "",name:name,size:132) { Avatar(row:["avatar":avatar],size:132) }
+        RoundPicture(path:avatar.text("kind") == "image" ? avatar.text("path") : "",name:name,size:100) { Avatar(row:["avatar":avatar],size:100) }
     }
 }
 

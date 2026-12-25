@@ -36,7 +36,8 @@ enum AssistantNetwork {
     }
 
     /// `task`: a step of a longer one with tools. Else the answer has a given form.
-    static func request(body: JSON, key: String, task: Bool = false) throws -> URLRequest {
+    /// `pictures`: some go with it.
+    static func request(body: JSON, key: String, task: Bool = false, pictures: Bool = false) throws -> URLRequest {
         guard (1...512).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw Failure.invalidKey
         }
@@ -45,9 +46,9 @@ enum AssistantNetwork {
               task ? !body.rows("tools").isEmpty : body.object("response_format").text("type") == "json_schema", body["stream"] as? Bool == false,
               !body.rows("messages").isEmpty, !body.text("model").isEmpty,
               let encoded = try? JSONSerialization.data(withJSONObject:body,options:.withoutEscapingSlashes),
-              encoded.count <= (task ? 24_000_000 : 262_144) else { throw Failure.refused }
+              encoded.count <= (task || pictures ? 24_000_000 : 262_144) else { throw Failure.refused }
         var request = URLRequest(url:URL(string:"https://openrouter.ai/api/v1/chat/completions")!,
-                                 cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:task ? 180 : 60)
+                                 cachePolicy:.reloadIgnoringLocalCacheData, timeoutInterval:task || pictures ? 180 : 60)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField:"Content-Type")
         request.setValue("Bearer " + key, forHTTPHeaderField:"Authorization")
@@ -67,6 +68,9 @@ enum AssistantNetwork {
     static func send(body: JSON, key: String) async throws -> String {
         try parse(try await fetch(try request(body:body,key:key)))
     }
+
+    /// The answer to a question about pictures, with what it cost.
+    static func look(_ body: JSON, key: String) async throws -> Data { try await fetch(try request(body:body,key:key,pictures:true),seconds:180) }
 
     /// The whole answer to one step of a task.
     static func step(_ body: JSON, key: String) async throws -> JSON {

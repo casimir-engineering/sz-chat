@@ -10,6 +10,8 @@ struct RouterModel: Identifiable, Equatable {
     var context: Int?
     /// It can look at pictures.
     var sees = false
+    /// About how many dollars it costs to choose one of a dozen pictures. Nil if it can’t see them or has no price.
+    var look: Decimal?
     private var month: String {
         created == 0 ? "" : Date(timeIntervalSince1970:TimeInterval(created))
             .formatted(.dateTime.month(.abbreviated).year().locale(Locale(identifier:"en")))
@@ -40,10 +42,11 @@ struct RouterModel: Identifiable, Equatable {
             let id = row.text("id")
             guard seen.insert(id).inserted else { return nil }
             let parts = split(row.text("name"))
+            let sees = (row.object("architecture")["input_modalities"] as? [String] ?? []).contains("image")
             return RouterModel(id:id,name:parts.name,maker:parts.maker.isEmpty ? makers[family(id)] ?? "" : parts.maker,
                                price:price(row),created:(row["created"] as? NSNumber)?.intValue ?? 0,
                                context:(row["context_length"] as? NSNumber)?.intValue,
-                               sees:(row.object("architecture")["input_modalities"] as? [String] ?? []).contains("image"))
+                               sees:sees,look:sees ? look(row.object("pricing")) : nil)
         }.sorted {
             if $0.created != $1.created { return $0.created > $1.created }
             let order = $0.maker.localizedStandardCompare($1.maker)
@@ -56,6 +59,11 @@ struct RouterModel: Identifiable, Equatable {
     private static func split(_ full: String) -> (maker: String, name: String) {
         guard let mark = full.range(of:": ") else { return ("",full) }
         return (String(full[..<mark.lowerBound]),String(full[mark.upperBound...]))
+    }
+
+    private static func look(_ row: JSON) -> Decimal? {
+        guard let read = Decimal(string:row.text("prompt")), let write = Decimal(string:row.text("completion")), read > 0, write > 0 else { return nil }
+        return read * 6000 + write * 900
     }
 
     /// The list has the price of one token, as text.
