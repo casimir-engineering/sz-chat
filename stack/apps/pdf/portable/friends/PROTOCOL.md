@@ -1811,6 +1811,11 @@ client capability.
 - **Nothing to choose.** There is no setting for routes, connections or compression. A file that fails a check is
   fetched again block by block by the helpers; the person sees `failed` only when the file cannot be completed at all
   (the sender no longer has it, or it changed), with today's words and Try again.
+- **An incoming file that didn’t arrive** (library 77). `state` is `failed` when the sender no longer sends it: with "This
+  file didn’t arrive completely. Ask Ana to send it again." when the sender’s helper says that the file was lost, and "This
+  file didn’t arrive." when it gives no reason (libraries up to 76). It is `cancelled` only when somebody cancelled it.
+  Both sentences come ready in the item and its `accessibility_label`; a host shows them as they are and offers no action.
+  Between helpers, CANCEL carries the optional tag REASON for this (1: lost, 2: cancelled), which earlier ones read past.
 - **Getting a file again and copies from the person's own computers** (§ Getting a file again, § Devices) resume from
   the blocks they already have in the same way: "Copying from Mei Lin · 90%" carries on at 90 %.
 - **Lanes for pulls** ([ADR 0025](docs/adr/0025-lanes-for-pulls.md); helpers only, nothing for views). When Download

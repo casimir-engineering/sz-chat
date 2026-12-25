@@ -14,6 +14,27 @@ pub fn from_utf16(units: &[u16]) -> String {
     String::from_utf16_lossy(units)
 }
 
+/// The parts between two `||`, which stay covered until they are tapped, each with its signs, in bytes. By the rule of the
+/// apps: nothing but a letter stands next to the signs inside.
+pub fn hidden(text: &str) -> Vec<std::ops::Range<usize>> {
+    let (mut parts, mut from) = (vec![], 0);
+    while let Some(at) = text[from..].find("||") {
+        let start = from + at;
+        from = start + 2;
+        let rest = &text[from..];
+        if rest.chars().next().is_none_or(char::is_whitespace) {
+            continue;
+        }
+        let ends = |(end, _): &(usize, &str)| {
+            rest[..*end].chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '|')
+        };
+        let Some((end, _)) = rest.match_indices("||").find(ends) else { break };
+        from += end + 2;
+        parts.push(start..from);
+    }
+    parts
+}
+
 /// `NSString.length`.
 pub fn length16(text: &str) -> usize {
     text.encode_utf16().count()

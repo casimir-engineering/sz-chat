@@ -340,7 +340,7 @@ impl SnapshotBuilder {
                     "message_id": hit.item_id, "conversation_title": title,
                     "sender_label": if hit.outgoing { self.strings.text("search.sender.you") } else {sender},
                     "time_label": self.strings.time_label(hit.sent_at, now),
-                    "excerpt": self.excerpt(&hit)
+                    "excerpt": self.excerpt(&hit, true)
                 }));
             } else {
                 let mut direct = self.search_result(&[facts], people, false, now);

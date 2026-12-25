@@ -265,6 +265,18 @@ pub(super) fn sync(c: &Connection) -> Result<()> {
         tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
             .map_err(internal)?;
     }
+    if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.styles'", [])? {
+        tx.execute("INSERT INTO meta(key,value) VALUES('szp.styles','1')", []).map_err(internal)?;
+        let again = linked::carries(more::STYLES);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
+    if !exists(&tx, "SELECT 1 FROM meta WHERE key='szp.translated'", [])? {
+        tx.execute("INSERT INTO meta(key,value) VALUES('szp.translated','1')", []).map_err(internal)?;
+        let again = linked::carries(more::TRANSLATED);
+        tx.execute(&format!("INSERT OR IGNORE INTO szp_pending SELECT seq FROM messages WHERE cancelled=0 AND {again}"), [])
+            .map_err(internal)?;
+    }
     needs::again(&tx)?;
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM szp_pending)", [], |r| r.get::<_, bool>(0)).map_err(internal)? {
         return tx.commit().map_err(internal);
@@ -571,16 +583,21 @@ impl<'a> Item<'a> {
         // Taken back before it was read: nothing is left to read.
         let gone = serde_json::from_str::<Value>(&self.extra).is_ok_and(|extra| extra["recalled"] == true);
         let mut extra = self.extra.clone();
-        if !self.settles {
-            let before: Option<String> = c
-                .query_row(
-                    "SELECT extra FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=?3 AND event=?4",
-                    params![app, self.thread, outgoing, self.event],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(internal)?;
-            extra = before.and_then(|before| coming::kept(&extra, &before)).unwrap_or(extra);
+        let before: Option<(String, String)> = c
+            .query_row(
+                "SELECT extra,body FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=?3 AND event=?4",
+                params![app, self.thread, outgoing, self.event],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(internal)?;
+        if let Some((before, body)) = before {
+            if !self.settles {
+                extra = coming::kept(&extra, &before).unwrap_or(extra);
+            }
+            if body == self.body {
+                extra = more::still_translated(&extra, &before).unwrap_or(extra);
+            }
         }
         let changed = c
             .execute(

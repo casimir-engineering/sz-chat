@@ -244,6 +244,8 @@ pub struct Scheduler {
     verdicts: Vec<Verdict>,
     /// Lanes that take units only in aligned groups of this many (a pull's holder asked for whole blocks of slices).
     groups: BTreeMap<LaneId, u32>,
+    /// Units the endgame copies to no second lane before this time ([`Scheduler::keep_single`]).
+    single: BTreeMap<(TransferKey, u32), Duration>,
 }
 
 impl Scheduler {
@@ -259,6 +261,7 @@ impl Scheduler {
             group: health::GroupHealth::default(),
             verdicts: Vec::new(),
             groups: BTreeMap::new(),
+            single: BTreeMap::new(),
         }
     }
 
@@ -375,6 +378,15 @@ impl Scheduler {
             self.groups.insert(lane, units);
         } else {
             self.groups.remove(&lane);
+        }
+    }
+
+    /// The endgame gives no second lane a copy of these units before `until` (a pull's block that failed its check:
+    /// sent by one source, it shows who sends rubbish). After that they are units like any others, so a source that
+    /// only trickles does not hold the end back.
+    pub fn keep_single(&mut self, key: TransferKey, units: std::ops::Range<u32>, until: Duration) {
+        for unit in units {
+            self.single.insert((key, unit), until);
         }
     }
 

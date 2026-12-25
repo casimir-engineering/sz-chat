@@ -31,6 +31,8 @@ pub(super) struct Arrivals {
     took: [Option<Duration>; 2],
     /// Goes up with work for the app.
     pub work: u64,
+    /// Messages of a linked app that may still say itself what they mean, and until when.
+    pub later: Vec<(Instant, Key)>,
 }
 
 /// When a message came, and when an engine got it.
@@ -46,6 +48,10 @@ impl Came {
 }
 
 impl Arrivals {
+    pub fn holds(&mut self, key: &Key) {
+        self.at.entry(key.clone()).or_insert(Came { at: Instant::now(), began: None });
+    }
+
     pub fn began(&mut self, pieces: &[Piece]) {
         for piece in pieces {
             if let Some(came) = self.at.get_mut(&piece.key) {
@@ -83,6 +89,14 @@ impl State {
         let before = self.translate.arrivals.at.len();
         self.translate.arrivals.at.retain(|_, came| came.holds());
         if before != self.translate.arrivals.at.len() {
+            self.changed();
+        }
+        let waited = self.translate_waited();
+        if !waited.is_empty() {
+            self.translate_queue(waited.clone());
+            // What nobody is asked for now is shown as it is, without waiting any longer.
+            let idle: Vec<Key> = waited.into_iter().filter(|key| !self.translate.waits(key)).collect();
+            idle.iter().for_each(|key| drop(self.translate.arrivals.at.remove(key)));
             self.changed();
         }
         if self.translate.settings.is_none() || self.translate.arrivals.version == Some(self.store.version()) {
@@ -132,6 +146,24 @@ impl State {
     /// Queues what of `new` is in chats that are translated.
     pub(in crate::service) fn translate_came(&mut self, new: Vec<Key>) {
         let Some(settings) = self.translate.settings.clone().filter(|s| s.on) else { return };
+        let new = if self.translate_there(&settings) { self.translate_waits_for_app(&settings, new) } else { new };
+        self.translate_queue(new);
+    }
+
+    /// Whether an engine can be asked now, as far as is known.
+    fn translate_there(&self, settings: &Settings) -> bool {
+        let there = match settings.engine {
+            Some(Engine::Relay) => self.translate.relay.is_some() && !self.mobile_data_off(),
+            engine => self
+                .clients
+                .values()
+                .any(|c| c.audience.has(CAPABILITY) && (engine != Some(Engine::Device) || c.audience.has(DEVICE))),
+        };
+        there && self.translate.pause.is_none_or(|at| at <= Instant::now())
+    }
+
+    fn translate_queue(&mut self, new: Vec<Key>) {
+        let Some(settings) = self.translate.settings.clone().filter(|s| s.on) else { return };
         let mut chats: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (chat, item) in new {
             let items = chats.entry(chat).or_default();
@@ -145,12 +177,7 @@ impl State {
         }
         let relay = settings.engine == Some(Engine::Relay);
         let together = if settings.engine == Some(Engine::OpenRouter) { TOGETHER.0 } else { 1 };
-        let there = match relay {
-            true => self.translate.relay.is_some() && !self.mobile_data_off(),
-            false => self.clients.values().any(|c| {
-                c.audience.has(CAPABILITY) && (settings.engine != Some(Engine::Device) || c.audience.has(DEVICE))
-            }),
-        };
+        let there = self.translate_there(&settings);
         if self.translate.pause.is_some_and(|at| at <= Instant::now()) {
             self.translate.pause = None;
             self.translate.failed.clear();
@@ -160,7 +187,7 @@ impl State {
             self.translate.arrivals.audience = Some(audience);
         }
         let Some(audience) = self.translate.arrivals.audience.clone() else { return };
-        if !there || self.translate.pause.is_some() || install(&self.store).is_err() {
+        if !there || install(&self.store).is_err() {
             return;
         }
         let world = self.world();
@@ -184,7 +211,7 @@ impl State {
                 let before = (at + usize::from(self.translate.out.is_some())) / together;
                 // Else the original is shown at once, and the translation when it is there.
                 if self.translate.arrivals.in_time(before) {
-                    self.translate.arrivals.at.insert(piece.key.clone(), Came { at: Instant::now(), began: None });
+                    self.translate.arrivals.holds(&piece.key);
                 }
                 queue.insert(at, Piece { arrived: true, ..piece });
                 queued = true;
@@ -215,7 +242,7 @@ impl State {
 
     /// Whether an engine is at work, which ends if the app stops.
     pub(in crate::service) fn translate_moves(&self) -> bool {
-        self.translate.out.as_ref().is_some_and(|out| out.until > Instant::now())
+        !self.translate.arrivals.later.is_empty() || self.translate.out.as_ref().is_some_and(|out| out.until > Instant::now())
     }
 
     /// What a line in the list or a notification says for a message somebody else wrote.
@@ -229,6 +256,10 @@ impl State {
     /// The words of a message in the reader's language, without what it quotes. Not where a number may be wrong: the chat
     /// shows both texts then, and one line has room for the original only.
     pub(in crate::service) fn translate_ready(&self, chat: &str, item: &str) -> Option<String> {
+        self.translate_kept(chat, item).or_else(|| self.translate_given_line(chat, item))
+    }
+
+    pub(super) fn translate_kept(&self, chat: &str, item: &str) -> Option<String> {
         let settings = self.translate.settings.as_ref().filter(|s| s.engine.is_some())?;
         let c = self.store.connection();
         let sql = "SELECT text,EXISTS(SELECT 1 FROM translate_asked a WHERE a.chat=d.chat AND a.item=d.item)

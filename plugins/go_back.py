@@ -20,10 +20,10 @@ MEMBER = ('username', 'phone', 'chat', 'start')
 
 
 def plain(event):
-    for key in ('card', 'coming', 'person', 'reaction_choices', 'scheme', 'removed', 'for_older', 'partial'):
+    for key in ('translation', 'card', 'coming', 'person', 'reaction_choices', 'scheme', 'removed', 'for_older', 'partial'):
         event.pop(key, None)
     if 'features' in event:
-        event['features'] = [feature for feature in event['features'] if feature not in ('load', 'contact')]
+        event['features'] = [feature for feature in event['features'] if feature not in ('load', 'contact', 'typing', 'format', 'hide')]
     media = event.get('media')
     if media:
         media.pop('sticker', None)

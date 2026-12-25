@@ -25,7 +25,15 @@ pub(super) const NEWEST: &[&str] = &["\"username\":", "\"phone\":", "\"chat\":",
 pub(super) const CARDS: &[&str] = &["\"card\":{", "\"scheme\":"];
 /// And the one after that.
 pub(super) const COMING: &[&str] = &["\"coming\":{", "\"details\":[", "\"reaction_choices\":", "\"load\"", "\"contact\"", "\"partial\":true"];
-const FEATURES: [&str; 13] = ["typing", "sticker", "photo", "file", "voice", "quote", "mention", "react", "recall", "edit", "read", "load", "contact"];
+/// And the one after that: chats with styles and hidden words of their own.
+pub(super) const STYLES: &[&str] = &["\"format\"", "\"hide\""];
+/// And the one after that: a message with its app's own translation.
+pub(super) const TRANSLATED: &[&str] = &["\"translation\":{"];
+/// Longer than the message itself: a thousand Chinese characters are several thousand letters.
+const TRANSLATION: usize = 16_000;
+const FEATURES: [&str; 15] = [
+    "typing", "sticker", "photo", "file", "voice", "quote", "mention", "react", "recall", "edit", "read", "load", "contact", "format", "hide",
+];
 /// Base64 of 12 KiB, and of 16 KiB.
 pub(super) const PREVIEW: usize = 16_400;
 const ICON: usize = 21_900;
@@ -83,6 +91,24 @@ fn media(v: &Value) -> Option<Value> {
         out["sticker"] = json!(true);
     }
     Some(out)
+}
+
+/// The message in another language, as its app has it.
+fn translation(v: &Value) -> Option<Value> {
+    let language = v["language"].as_str().filter(|l| (2..=35).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))?;
+    let text = field(v, "text", TRANSLATION).ok()?.trim();
+    Some(json!({"language":language,"text":text}))
+}
+
+/// `extra` of an update that says nothing of a translation, with the one from `before`: the words are the same.
+pub(super) fn still_translated(extra: &str, before: &str) -> Option<String> {
+    let before: Value = serde_json::from_str(before).ok()?;
+    let mut extra: Value = if extra.is_empty() { json!({}) } else { serde_json::from_str(extra).ok()? };
+    if !before["translation"].is_object() || extra["translation"].is_object() || extra["recalled"] == true {
+        return None;
+    }
+    extra["translation"] = before["translation"].clone();
+    Some(extra.to_string())
 }
 
 /// The checked fields of an event, a reply or a conversation record, as JSON; empty when there are none.
@@ -157,6 +183,9 @@ pub(super) fn extra(v: &Value, kind: i32) -> String {
         }
         if v["partial"] == true && kind == EVENT && v["recalled"] != true && out["coming"].is_null() {
             out["partial"] = json!(true);
+        }
+        if let Some(said) = translation(&v["translation"]).filter(|_| kind == EVENT && v["recalled"] != true && v["from_me"] != true) {
+            out["translation"] = said;
         }
         if v["quote"].is_object() {
             let quote = &v["quote"];

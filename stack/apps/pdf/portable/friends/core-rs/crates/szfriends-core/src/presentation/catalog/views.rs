@@ -46,6 +46,8 @@ pub(super) const TRANSFERS_AND_CONVERSATIONS: &[(&str, &str)] = &[
     ("transfer.status.failed.out.sender_removed", "{first} may not have this file. Send it again to be sure."),
     ("transfer.status.failed.out.digest_mismatch", "Arrived damaged for {first}, so it wasn’t saved"),
     ("transfer.status.failed.in.digest_mismatch", "Arrived damaged, so it wasn’t saved"),
+    ("transfer.status.failed.in.not_arrived", "This file didn’t arrive."),
+    ("transfer.status.failed.in.not_whole", "This file didn’t arrive completely. Ask {first} to send it again."),
     ("transfer.progress.sending", "Sending, {percent} percent"),
     ("transfer.progress.receiving", "Receiving, {percent} percent"),
     // Every block arrived; the whole file is checked before it is saved (PROTOCOL.md § Fast transfers).
@@ -129,6 +131,10 @@ pub(super) const TRANSFERS_AND_CONVERSATIONS: &[(&str, &str)] = &[
     (
         "transfer.spoken.in.failed.digest_mismatch",
         "{sender} sent {file}, {kind}, {size}. It arrived damaged, so it wasn’t saved",
+    ),
+    (
+        "transfer.spoken.in.failed.not_whole",
+        "{sender} sent {file}, {kind}, {size}. It didn’t arrive completely. Ask {first} to send it again",
     ),
     // States an incoming file never has; worded plainly in case the store reports one.
     ("transfer.spoken.in.queued", "{sender} offered {file}, {kind}, {size}"),

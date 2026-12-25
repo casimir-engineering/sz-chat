@@ -30,6 +30,7 @@ VERSION = b"SZP1"
 BINARY = b"SZB1"          # a frame with bytes: a piece of a file, a picture, a long list
 HOST, PORT, PATH = '127.0.0.1', 38473, '/v1/events'
 LIMIT = 524288
+TRANSLATED = 16000       # a translation of one message, which often is longer than the message
 TEXT, LONGEST = 3000, 100000     # one message in SZ Chat; what a source may give, which run.py passes on as several
 CHUNK = 1048576          # of a file
 FILE_MAX = 2 * 1024**3
@@ -37,9 +38,10 @@ PREVIEW_MAX, PICTURE_MAX, ICON_MAX = 12288, 65536, 16384
 DAY = 86400000
 STAY = 31536000          # seconds: the longest time a message that disappears may have
 SLUG = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
+LANGUAGE = re.compile(r'[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}')
 FIELDS = {'source','event_id','thread_id','thread','sender','text','timestamp_ms'}
 FLAGS = ('can_reply','from_me','history','group','update','mentions_me','notice','edited','recalled','removed','for_older','partial')
-RICH = {'origin','sender_id','media','coming','card','quote','mentions','expires','forget'}
+RICH = {'origin','sender_id','media','coming','card','quote','mentions','expires','forget','translation'}
 RECORD = {'kind','source','event_id','timestamp_ms'}
 KINDS = {  # besides RECORD: required, optional
     'thread': ({'thread_id','thread'}, {'app_name','group','can_reply','features','picture','member_count','person','reaction_choices','expires_s'}),
@@ -55,7 +57,7 @@ KINDS = {  # besides RECORD: required, optional
     'typing': ({'thread_id','what'}, {'name'}),  # somebody writes there now. Kept by nobody
     'request': ({'app_name','name','text','state','rev'}, {'picture','can_decline','thread_id'})}
 # What the person can do in a chat, besides text.
-FEATURES = ('photo','file','voice','quote','mention','react','recall','edit','read','load','contact','typing')
+FEATURES = ('photo','file','voice','quote','mention','react','recall','edit','read','load','contact','typing','format','hide')
 MEDIA = {'photo': 'Photo', 'video': 'Video', 'voice': 'Voice message', 'file': 'File'}
 COMING = ('photo','video','sticker')
 SMALL = 'card'             # the `ref` of a card's picture that is only here: the source is never asked for it
@@ -267,6 +269,11 @@ def validate_rich(event):
         number(event['expires']['after_s'], 1, STAY)
         number(event['expires'].get('at_ms', 1), 1, now() + STAY * 1000 + 300000)
     check(event.get('forget', True) is True)
+    if 'translation' in event:
+        shape(event['translation'], {'language', 'text'})
+        check(type(event['translation']['language']) is str and LANGUAGE.fullmatch(event['translation']['language']))
+        line(event['translation']['text'], TRANSLATED, several=True)
+        check(not event.get('recalled'))
     check(not (event.get('edited') or event.get('recalled')) or event.get('update'))
     check(not event.get('removed') or event.get('recalled'))
     check(not event.get('partial') or not event.get('recalled') and 'coming' not in event)
@@ -436,15 +443,102 @@ def unseal(key, frame, source, *, queued=False, longest=TEXT):
     return validate(unpack(key,frame),source,queued=queued,longest=longest)
 
 
-def pieces(text):
-    """A long text as several, cut at a line or a space where there is one, and never inside an emoji."""
-    found = []
+SIGN = re.compile(r'`|\*\*|__|~~|\|\|')
+SIGNS = ('```', '`', '**', '__', '~~', '||')     # as the apps look for them
+
+
+def styled(text, features):
+    """Where styles and hidden words lie in a text: [(start, end, begin, end sign)] with the signs, the outer before the inner. The apps' rules, PROTOCOL.md."""
+    found, hides = [], 'hide' in features or 'format' not in features      # neither: nobody said, and `||` is covered
+
+    def word(sign):
+        return sign.isascii() and sign.isalnum()
+
+    def opens(sign, at, start, to, inside):
+        if start >= to or sign == '```' and inside:
+            return False
+        before = text[at-1:at]
+        return sign[0] == '`' or not (text[start].isspace() or sign == '__' and (word(before) or before == '_') or sign == '**' and before.isdigit() and text[start].isdigit())
+
+    def closes(sign, start, to):
+        at = text.find(sign, start, to)
+        if sign[0] == '`':
+            return at if at > start and (text[start:at].strip() if sign == '```' else '\n' not in text[start:at]) else -1
+        while at >= 0:
+            while at + 2 < to and text[at+2] == sign[0]:
+                at += 1
+            if at > start and not text[at-1].isspace() and not (sign == '__' and word(text[at+2:at+3])) and text[start:at].strip(sign[0]):
+                return at
+            at = text.find(sign, at + 2, to)
+        return -1
+
+    def walk(at, to, inside):
+        endless = set()                         # none after it has an end either
+        while at < to:
+            begin = SIGN.search(text, at, to)
+            if not begin:
+                return
+            at = begin.start()
+            sign = next((s for s in SIGNS if s not in inside and s not in endless and text.startswith(s, at) and opens(s, at, at + len(s), to, inside)), None)
+            end = closes(sign, at + len(sign), to) if sign else -1
+            if end < 0:
+                endless.add(sign)
+                at += not sign
+                continue
+            if hides if sign == '||' else 'format' in features:
+                found.append((at, end + len(sign), *(('```\n', '\n```') if sign == '```' else (sign, sign))))
+            if sign[0] != '`':
+                walk(at + 2, end, inside + (sign,))
+            at = end + len(sign)
+    walk(0, len(text), ())
+    return found
+
+
+def pieces(text, features=()):
+    """A long text as several, cut at a line or a space where there is one, and never inside an emoji. A style or hidden words that go on in the next one
+    end in this one and begin again there: else the signs would show, and the words be open."""
     text = text.strip()
-    while len(text) > TEXT:
-        end = max(text.rfind('\n', TEXT // 2, TEXT), 0) or max(text.rfind(' ', TEXT // 2, TEXT), 0)
+    runs = styled(text, features)
+    if not runs:
+        return _pieces(text)
+    found, at, most, begin = [], 0, TEXT - 30, ''      # room for the signs of all styles, twice
+
+    def add(at, end, over):
+        words = text[at:end].rstrip()
+        piece = begin + words + ''.join(run[3] for run in reversed(over))
+        covered, off = [run[:2] for run in styled(piece, ('hide',))], len(begin) - at
+        for start, stop, sign, _ in runs:
+            start, stop = max(start, at) + off, min(stop, at + len(words)) + off
+            if sign == '||' and start < stop and not any(a <= start and stop <= b for a, b in covered):
+                piece = '||' + piece.replace('|', '¦').replace('`', '´') + '||'   # odd signs beside it would open it: all of it is covered then
+                break
+        found.append(piece)
+
+    while len(text) - at > most:
+        end = max(text.rfind('\n', at + most // 2, at + most), 0) or max(text.rfind(' ', at + most // 2, at + most), 0) or at + len(_pieces(text[at:at+most+1], most)[0])
+        for start, stop, first, last in reversed(runs):     # not in a sign or right beside it
+            if start < end < start + len(first.strip()) + 1:
+                end = start if start > at else end
+            elif stop - len(last.strip()) - 1 <= end < stop:
+                end = stop
+        over = [run for run in runs if run[0] < end < run[1]]
+        add(at, end, over)
+        begin = ''.join(run[2] for run in over)
+        at = end
+        while at < len(text) and (text[at] == '\n' if begin.endswith('\n') else text[at].isspace()):
+            at += 1
+    if at < len(text):
+        add(at, len(text), [])
+    return found
+
+
+def _pieces(text, most=TEXT):
+    found = []
+    while len(text) > most:
+        end = max(text.rfind('\n', most // 2, most), 0) or max(text.rfind(' ', most // 2, most), 0)
         if not end:
-            end = TEXT
-            while end > TEXT - 40 and (text[end] in '\u200d\ufe0f' or text[end-1] == '\u200d' or unicodedata.combining(text[end])
+            end = most
+            while end > most - 40 and (text[end] in '\u200d\ufe0f' or text[end-1] == '\u200d' or unicodedata.combining(text[end])
                                        or '\U0001f3fb' <= text[end] <= '\U0001f3ff' or '\U0001f1e6' <= text[end] <= '\U0001f1ff'):
                 end -= 1
         found.append(text[:end].rstrip())

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde_json::{json, Value};
 
 use super::facts::{PersonFacts, ProfileFacts, Relation, SearchHitFacts};
-use super::text::{composed_range16, from_utf16, non_empty_trimmed, utf16};
+use super::text::{composed_range16, from_utf16, hidden, non_empty_trimmed, utf16};
 use super::SnapshotBuilder;
 use crate::store::{PhoneFolder, ReceivedFallback, ReceivedFile};
 
@@ -224,7 +224,8 @@ impl SnapshotBuilder {
         json!({ "files": files })
     }
 
-    pub(super) fn excerpt(&self, hit: &SearchHitFacts) -> Vec<Value> {
+    /// `covers`: the chat has hidden words. Where it has none, `||` is only what somebody typed.
+    pub(super) fn excerpt(&self, hit: &SearchHitFacts, covers: bool) -> Vec<Value> {
         let text = &hit.text;
         let units = utf16(text);
         let length = units.len();
@@ -237,11 +238,29 @@ impl SnapshotBuilder {
             end = length.min(first.0 + first.1 + 2 * EXCERPT_CONTEXT);
             (start, end) = composed_range16(text, start, end);
         }
+        // Cut within hidden words, the piece gets the sign that is missing. It stands outside the "…": next to a space it
+        // would hide nothing.
+        let (mut opened, mut closed) = (false, false);
+        if let Some(first) = ranges.first().filter(|_| covers && (start > 0 || end < length)) {
+            let at = |byte: usize| text[..byte].encode_utf16().count();
+            for part in hidden(text) {
+                let (open, close) = (at(part.start), at(part.end));
+                if open < start && start < close {
+                    // Never half a sign.
+                    start = if start + 2 >= close { close } else { start.max(open + 2) }.min(first.0);
+                    opened = start < close;
+                }
+                if open < end && end < close {
+                    end = if end <= open + 2 { open } else { end.min(close - 2) }.max(first.0 + first.1);
+                    closed = open < end;
+                }
+            }
+        }
         let piece = |from: usize, to: usize| from_utf16(&units[from..to]);
         let mut segments = Vec::new();
         let mut cursor = start;
         if start > 0 {
-            segments.push(json!({"text": "…"}));
+            segments.push(json!({"text": if opened { "||…" } else { "…" }}));
         }
         for (from, len) in ranges {
             if from < cursor || from + len > end {
@@ -257,7 +276,7 @@ impl SnapshotBuilder {
             segments.push(json!({"text": piece(cursor, end)}));
         }
         if end < length {
-            segments.push(json!({"text": "…"}));
+            segments.push(json!({"text": if closed { "…||" } else { "…" }}));
         }
         if segments.is_empty() {
             segments.push(json!({"text": text}));
@@ -289,7 +308,7 @@ impl SnapshotBuilder {
                 "avatar": self.avatar_for_person(person),
                 "sender_label": if hit.outgoing { s.text("search.sender.you") } else { title.clone() },
                 "time_label": s.time_label(hit.sent_at, now),
-                "excerpt": self.excerpt(&hit),
+                "excerpt": self.excerpt(&hit, true),
             }));
         }
         let empty = results.is_empty().then(|| s.text("search.empty"));

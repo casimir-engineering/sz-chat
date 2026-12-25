@@ -29,6 +29,9 @@ impl PullArea {
         for holder in current.holders.values_mut().filter(|h| h.head == old) {
             holder.head = new;
         }
+        if current.dropped.remove(&old) {
+            current.dropped.insert(new);
+        }
     }
 }
 
@@ -95,6 +98,10 @@ impl State {
                     }
                 } else {
                     holder.out = true; // another tree: not this file
+                    if current.holders.values().all(|h| h.out) {
+                        self.pull_gives_up(false);
+                        return true;
+                    }
                 }
             }
         }
@@ -124,11 +131,10 @@ impl State {
             FrameType::Hashes => {
                 let (index, hashes) = (frame.integer(tag::INDEX).unwrap_or(0) as u32, frame.get(tag::HASHES));
                 match current.copy.hashes(index, hashes.unwrap_or_default()) {
+                    // Not the tree it named (or one that came mixed with another holder's): only this lane leaves.
                     None => {
-                        current.holders.get_mut(&id).expect("checked").out = true;
-                        if let Some(pull) = current.pull.as_mut() {
-                            pull.source_down(id, now);
-                        }
+                        self.pull_drops(|lane, _| lane == id);
+                        return true;
                     }
                     // Done now, or known already: a resumed copy's map holds its leaves, so its HASHES add nothing
                     // and answer "not done", and without this its pull never got a planner and asked one block at a
@@ -162,6 +168,13 @@ impl State {
             FrameType::Part => {
                 let (offset, data) =
                     (frame.integer(tag::OFFSET).unwrap_or(0), frame.get(tag::DATA).unwrap_or_default());
+                if let Some(pull) = current.pull.as_mut().filter(|_| !data.is_empty()) {
+                    if !pull.takes(id, offset, data.len() as u64) {
+                        pull.part_arrived(id, data.len() as u64, true, now);
+                        self.pull_progressed();
+                        return true;
+                    }
+                }
                 let part = current.copy.part(offset, data);
                 // The slices whose pieces are all here now are credited to this holder.
                 let pieces = current.copy.take_arrived_pieces();
@@ -207,8 +220,19 @@ impl State {
                         }
                     }
                     CopyPart::Corrupt(block) => {
-                        if let Some(pull) = current.pull.as_mut() {
-                            pull.failed(block, now);
+                        let holders = &current.holders;
+                        let device_of = |source| holders.get(&source).map_or(source, |h| h.head);
+                        let rubbish = current.pull.as_mut().and_then(|pull| pull.failed(block, device_of, now));
+                        crate::log!(
+                            "pull {}: block {block} failed its check; {}",
+                            &transfer[..transfer.len().min(8)],
+                            rubbish
+                                .map_or("asked of one holder".to_owned(), |device| format!("#{device} sent rubbish"))
+                        );
+                        if let Some(device) = rubbish {
+                            current.dropped.insert(device);
+                            self.pull_drops(|lane, head| lane == device || head == device);
+                            return true;
                         }
                     }
                     CopyPart::Complete => {
@@ -223,6 +247,39 @@ impl State {
         }
         self.pull_progressed();
         true
+    }
+
+    /// The holders `which` names (by their lane and their device's session) sent what is not the file: they hear to
+    /// stop and are asked nothing more in this pull; their blocks go to the others. With none left the pull ends, and
+    /// is tried again only after a good while.
+    fn pull_drops(&mut self, which: impl Fn(u64, u64) -> bool) {
+        let Some(current) = self.pulls.current.as_mut() else { return };
+        let (transfer, now) = (current.transfer_id.clone(), monotonic_now());
+        let blocks = Geometry::new(current.copy_size(), current.copy.shift()).map_or(1, |g| g.blocks);
+        let mut stop = Vec::new();
+        for (id, holder) in current.holders.iter_mut().filter(|(id, h)| which(**id, h.head) && !h.out) {
+            if holder.serves_stop(*id) {
+                stop.push(*id);
+            }
+            holder.out = true;
+            if let Some(pull) = current.pull.as_mut() {
+                pull.source_down(*id, now);
+            }
+        }
+        let left = current.holders.values().filter(|h| !h.out).count();
+        crate::log!("pull {}: {} lanes dropped, {left} left", &transfer[..transfer.len().min(8)], stop.len());
+        let wire = super::super::unhex(&transfer).unwrap_or_default();
+        for id in stop {
+            for frame in frames::have(&wire, &[(0, blocks)], &[]) {
+                self.send_on(id, &frame);
+            }
+        }
+        if left == 0 {
+            self.pull_gives_up(false);
+            self.pulls.not_before.insert(transfer, std::time::Instant::now() + RUBBISH_LATER);
+            return;
+        }
+        self.pull_progressed();
     }
 
     pub(super) fn pull_progressed(&mut self) {

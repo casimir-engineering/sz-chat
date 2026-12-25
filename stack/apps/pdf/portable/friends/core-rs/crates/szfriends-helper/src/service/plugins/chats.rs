@@ -120,6 +120,8 @@ impl<'c> Reader<'c> {
             features.push("send".to_owned());
             features.extend(WORKING.into_iter().filter(|f| has(f)).map(str::to_owned));
         }
+        // For what is read there too: `||` is shown as typed where a chat has the first and not the second.
+        features.extend(["format", "hide"].into_iter().filter(|f| has(f)).map(str::to_owned));
         if people {
             features.push("members".into());
         }
@@ -1929,6 +1931,58 @@ pub(in crate::service) fn app_of(chat: &str) -> Option<&str> {
 #[cfg(feature = "translate")]
 pub(in crate::service) fn is_app(state: &State, app: &str) -> bool {
     exists(state.store.connection(), "SELECT 1 FROM szp_apps WHERE app=?1 AND linked=1", [app]).unwrap_or(false)
+}
+
+/// What somebody wrote in a linked app, and the app's own translation of it: its language and the words.
+#[cfg(feature = "translate")]
+pub(in crate::service) fn given(state: &State, item: &str) -> Option<(String, String, String)> {
+    let sql = "SELECT i.body,i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE m.item_id=?1 AND i.outgoing=0
+        AND i.kind=0 AND instr(i.extra,'\"translation\":{')>0";
+    let mut found = state.store.connection().prepare(sql).ok()?;
+    let (body, extra): (String, String) = found.query_row([item], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    let extra: Value = serde_json::from_str(&extra).ok()?;
+    let said = |key: &str| extra["translation"][key].as_str().map(str::to_owned);
+    Some((card::unmarked(&body), said("language")?, said("text")?))
+}
+
+/// What somebody wrote in a linked app.
+#[cfg(feature = "translate")]
+pub(in crate::service) fn said(state: &State, item: &str) -> Option<String> {
+    let sql = "SELECT i.body FROM szp_items i JOIN messages m ON m.seq=i.seq WHERE m.item_id=?1 AND i.outgoing=0 AND i.kind=0";
+    state.store.connection().query_row(sql, [item], |r| r.get(0)).ok()
+}
+
+/// Whether the app itself translates messages of this chat to a language that `reads` says yes to, as far as its newest
+/// ones say.
+#[cfg(feature = "translate")]
+pub(in crate::service) fn gives(state: &State, chat: &str, reads: impl Fn(&str) -> bool) -> bool {
+    let Some((app, thread)) = chat.strip_prefix(REF).and_then(|rest| rest.split_once(':')) else { return false };
+    let sql = "SELECT extra FROM szp_items WHERE app=?1 AND thread=?2 AND kind=0 AND outgoing=0 ORDER BY ts DESC LIMIT 100";
+    let Ok(mut q) = state.store.connection().prepare(sql) else { return false };
+    let Ok(rows) = q.query_map([app, thread], |r| r.get::<_, String>(0)) else { return false };
+    let said = rows.flatten().filter(|extra| extra.contains("\"translation\":{")).any(|extra| {
+        let extra: Value = serde_json::from_str(&extra).unwrap_or_default();
+        extra["translation"]["language"].as_str().is_some_and(&reads)
+    });
+    said
+}
+
+/// The messages of linked apps, or of the chat `only`, whose app's own translation `holds` says yes to.
+#[cfg(feature = "translate")]
+pub(in crate::service) fn given_with(state: &State, only: Option<&str>, holds: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    let sql = "SELECT i.app,i.thread,m.item_id,i.extra FROM szp_items i JOIN messages m ON m.seq=i.seq
+        JOIN szp_apps a ON a.app=i.app AND a.linked=1
+        WHERE i.kind=0 AND i.outgoing=0 AND instr(i.extra,'\"translation\":{')>0";
+    let Ok(mut q) = state.store.connection().prepare(sql) else { return vec![] };
+    let rows = q.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+    });
+    let found = rows.into_iter().flatten().flatten().filter_map(|(app, thread, item, extra)| {
+        let chat = format!("{REF}{app}:{thread}");
+        let extra: Value = serde_json::from_str(&extra).ok().filter(|_| only.is_none_or(|only| only == chat))?;
+        holds(extra["translation"]["text"].as_str()?).then_some((chat, item))
+    });
+    found.collect()
 }
 
 /// The chat and item of what somebody wrote in a linked app, new or in other words now, that came as `body` at `seq`

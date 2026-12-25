@@ -200,9 +200,9 @@ class Connector(AppSource):
         try:
             bridge.post(self._port, self._key, frame)
         except ValueError:  # a bridge from before these, still running
-            older = {k: v for k, v in frame.items() if k not in ('person', 'card', 'scheme', 'removed', 'coming', 'reaction_choices', 'for_older', 'partial', 'forget', 'expires_s')}
-            if {'load', 'contact', 'typing'} & set(frame.get('features', ())):
-                older['features'] = [feature for feature in frame['features'] if feature not in ('load', 'contact', 'typing')]
+            older = {k: v for k, v in frame.items() if k not in ('translation', 'person', 'card', 'scheme', 'removed', 'coming', 'reaction_choices', 'for_older', 'partial', 'forget', 'expires_s')}
+            if {'load', 'contact', 'typing', 'format', 'hide'} & set(frame.get('features', ())):
+                older['features'] = [feature for feature in frame['features'] if feature not in ('load', 'contact', 'typing', 'format', 'hide')]
             if 'sticker' in frame.get('media', {}):
                 older['media'] = {k: v for k, v in frame['media'].items() if k != 'sticker'}
             if older == frame:
@@ -212,9 +212,11 @@ class Connector(AppSource):
     def publish(self, thread_id, message_id, *, thread, sender, text='', sender_id=None, media=None, card=None, older=None, quote=None,
                 mentions=(), mentions_me=False, notice=None, from_me=False, group=False, can_reply=False,
                 history=False, update=False, edited=False, reply_id=None, message_timestamp_ms=None, coming=None, for_older=False, partial=False,
-                expires=None, expires_at_ms=None, forget=False):
+                expires=None, expires_at_ms=None, forget=False, translation=None):
         """older: with a card and no text, what apps that know no cards show in place of its title ("🧧 Red packet").
         media with a card: a photo that is the card's picture, if you have more than Card.picture.
+        translation: {'language': 'en', 'text': '…'}, if your app has one by itself; text is always the original. The language is that of
+        the translation. Later: the same message again with update=True. New words without one end it.
         notice: about the chat, not by a person. False with an update: it was one by mistake, and is a message of `sender`.
         partial: text is only the beginning. Publish the message again with update=True and the whole text once you have it.
         for_older: only for devices that know nothing of needs_you().
@@ -255,7 +257,7 @@ class Connector(AppSource):
             thread=thread, sender=sender, text=text, sender_id=sender_id and _wire(sender_id), media=described, card=about, quote=quote,
             mentions=[{'id': _wire(i)} for i in mentions] or None, mentions_me=mentions_me, notice=notice, from_me=from_me,
             group=group, can_reply=can_reply, history=history, update=update or edited, edited=edited, reply_id=reply_id,
-            rev=self._tick() if update or edited else None, message_timestamp_ms=message_timestamp_ms, for_older=for_older, partial=partial, forget=forget,
+            rev=self._tick() if update or edited else None, message_timestamp_ms=message_timestamp_ms, for_older=for_older, partial=partial, forget=forget, translation=translation,
             expires=None if expires is None else {'after_s': expires, **({'at_ms': expires_at_ms} if expires_at_ms else {})},
             **({} if coming is None else {'coming': coming and dict(self._coming(coming), **({'caption': False} if worded else {}))}))
         return self.event_id(thread_id, message_id)
@@ -324,8 +326,9 @@ class Connector(AppSource):
 
     def link(self, state, since=None, checked=None):
         """Whether messages come in from the app: `ok`, `starting` (also while it tries again) or `down`. Say it at every
-        change, and with `ok` about once a minute: after five minutes without a word it counts as down. since: with `down`, when the last look worked. checked: with `ok`, when
-        you last really looked over there; leave it out if you didn't. Both in ms. Waiting for the person is needs_you().
+        change, and `ok` and `starting` again about once a minute: `ok` counts as down after five minutes without a word,
+        `starting` after two minutes in which nothing else came from you either. since: with `down`, when the last look
+        worked. checked: with `ok`, when you last really looked over there; leave it out if you didn't. Both in ms. Waiting for the person is needs_you().
         False: the bridge that runs now doesn't know this yet."""
         try:
             self._frame(kind='link', event_id='link', state=state, since_ms=since, checked_ms=checked)

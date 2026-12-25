@@ -196,6 +196,10 @@ pub mod failure {
     pub const GONE: &str = "gone";
     pub const TOO_BIG: &str = "too_big";
     pub const DIGEST_MISMATCH: &str = "digest_mismatch";
+    /// Their device calls it delivered, or lost its copy, and this one has not got all of it.
+    pub const NOT_WHOLE: &str = "not_whole";
+    /// They stopped sending it, and their app is too old to say why.
+    pub const NOT_ARRIVED: &str = "not_arrived";
     /// The person's device that was sending it was removed before the file had gone.
     pub const SENDER_REMOVED: &str = "sender_removed";
 }

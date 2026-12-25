@@ -309,7 +309,7 @@ New calls, for linked chats:
   and only to a device whose STATUS has the bit `shows` 4. Nothing of it is kept, sent later, put in the mailbox or able to wake a device; the newest counts. An older library reads a plain PING.
   - `{"source": "...", "link": {"state": "ok" | "starting" | "down", "since_ago_ms"?, "checked_ago_ms"?}}`: whether messages come in from the app. Times say how long ago, so that two clocks need not agree.
   - The device joins it with what it knows itself, and the worse of the two counts. `checked_ago_ms` older than five minutes is not shown. When the session is gone for 20 seconds, only what the device knows itself counts.
-  - The source says it with `plugin_note {peer_id, source, link: {state, since_ms?, checked_ms?}}`, times by its own clock. The bridge does that for a connector's `link()`; one that said `ok` and then nothing for five minutes counts as `down`.
+  - The source says it with `plugin_note {peer_id, source, link: {state, since_ms?, checked_ms?}}`, times by its own clock. The bridge does that for a connector's `link()`; one that said `ok` and then nothing for five minutes counts as `down`, and so does one that said `starting` and then gave no sign of life for two minutes: neither a word nor a message, picture or file.
   - Typing (`chat.typing`): `{"source": "...", "typing": {"thread", "what": "text" | "voice" | "none", "name"?}}`, the same both ways, and never over the relay. The source says it with `plugin_note {peer_id, source, typing}` and reads the
     person's with `plugin_requests`: `typing: [{thread_id, what}]`, the chats they write in now. It counts for 12 seconds, or until the next message from there. Only for a `thread` with the feature `typing`, and only if the person shares when they type.
 - **Typing in a linked chat** (`chats.presence`): call `set_typing` there as in any chat. The conversation and its row in the list have `presence` with only `typing`, `label` and `short`; in a group the label says who: "Lena is typing…". Nothing else to do.
@@ -547,8 +547,10 @@ path or null. The newest 300 chats are listed, and older ones that are unread or
 
 **Conversation view**: the ordinary fields (`conversation_id`, `header`, `items`, `composer`, `has_earlier`, `has_later`,
 `highlight_item_id`, `request: null`), and `group`, `member_count`, `muted`, `app` as on the row, and `features`: any of
-`send`, `photo`, `file`, `voice` (each can be sent), `quote`, `members`, `mention`, `react`, `recall`, `edit`. Show the ordinary control for
+`send`, `photo`, `file`, `voice` (each can be sent), `quote`, `members`, `mention`, `react`, `recall`, `edit`, `format`, `hide`. Show the ordinary control for
 a feature in the list, and nothing for one that is not. In SZ Chat's own private chats, `features` only ever holds `react`, `recall` and `edit`; its groups the same, while every member takes them.
+`format`: offer Bold, Italic, Strikethrough and Code while writing, as in SZ Chat's own chats, which have it without the word; `text` then holds SZ Chat's signs, see **Text styles** below.
+`hide`: `||words||` are covered until tapped. Only where a linked chat has `format` and not `hide` is `||` ordinary text, shown as typed in its messages, in the list, in quotes and in notifications. With neither, `||words||` are covered too: something older on the way may have left `hide` out.
 `composer.visible` is false where one can't write.
 
 **Items**: the ordinary `day`, `event`, `message` and `transfer`. "Mei added Leo" and a recalled message are `event`. In addition:
@@ -612,6 +614,10 @@ between the devices of one account, chat by chat. Pins, drafts and folders are k
 **Dropped by clients**: `plugin_threads`, `plugin_rows`, `plugin_history`, `plugin_read`, `plugin_reply` and the screens on them. **Kept**: `plugin_apps`
 (its rows gain `icon`), `plugin_link`, `plugin_connect`, `plugin_connections`, `plugins_revision`.
 
+`unread` of a `plugin_apps` row is the number for the app's tab: its unread messages without those in chats that are quiet now (`muted` on
+their rows: muted themselves or by their folders). `plugins_revision` rises when muting changes it. Whoever adds a folder's other chats
+to it leaves the muted ones out too. The rows of the chats go on counting all of theirs.
+
 ## Connector: what may travel
 
 All in `SZP2 {json}` as above, a whole message up to 32 KiB. New **fields** may go to every app. New **kinds** go only where `plugin_requests`
@@ -622,7 +628,7 @@ Source → app, fields:
 
 | Field | On | Meaning |
 |---|---|---|
-| `features: [string]` | thread | What the person can do there: `photo`, `file`, `voice`, `quote`, `mention`, `react`, `recall`, `edit`, `read`, `sticker`. `can_reply` decides text. Absent: text only |
+| `features: [string]` | thread | What the person can do there: `photo`, `file`, `voice`, `quote`, `mention`, `react`, `recall`, `edit`, `read`, `sticker`, `format`, `hide`. `can_reply` decides text. Absent: text only |
 | `picture` | thread | The chat's picture. Another picture has another id |
 | `member_count` | thread | |
 | `person {username?, phone?}` | thread | In a chat of two: the other person's. Same limits as for a member |
@@ -639,6 +645,7 @@ Source → app, fields:
 | `expires {after_s, at_ms?}` | event, reply | It disappears `after_s` seconds (up to a year) after it was read. `at_ms`: its end, once that is known. The earliest end counts; an `update` never moves it back. A reply has no `at_ms`: it runs from the `result` `sent` or `submitted`. Only to devices whose `hello` has `expires` in `can` |
 | `expires_s` | thread | What a message written there carries as `after_s`. Absent: it stays |
 | `mentions: [{id, name}]`, `mentions_me: true` | event | `text` holds `@name` |
+| `translation {language, text}` | event | The translation the app itself already has. The event's `text` is always the original. `language`: what it is translated into, `en`, `zh-Hans`; `text`: only the words of this message, up to 16,000 characters. It may come later, as an `update` with the same `text`: no notification, nothing unread, no `edited`. An `update` with the same `text` and without it keeps it, one with other words ends it; the bridge sends what counts now each time. Never with a `text` of more than 3000 characters, which goes on in other messages, nor in a `quote`. A library that doesn't know the field ignores it. If the whole message would be over 32 KiB, `preview`, `mentions` and the words of the quote go first, then this |
 | `notice: true` | event | About the chat, not by a person: "Mei added Leo". Never unread |
 | `edited: true` | event with `update` and `rev` | A person changed it |
 | `recalled: true` | event with `update` and `rev` | A person took it back. `text` says so for older apps, which then lose the old text too. With `history: true` it was taken back before the import |
@@ -657,6 +664,7 @@ Source → app, kinds:
   may then publish the chat again, with a better picture or more `details`. No answer is waited for. **It goes only to the person's own computer that runs the source.** The source must not do anything with it that
   the other one could notice, such as a visit to their profile that the app over there tells them about; if it can't look without that, it doesn't offer the feature.
 - Feature `typing` on a `thread`: the app can show that somebody writes here, so it is told. What it shows of others comes without the feature, see Notes of the moment.
+- Feature `format` on a `thread`: the app has bold, italic, struck through and code. Feature `hide`: it has hidden words. See **Text styles**.
 - Feature `load` on a `thread`, and from the app `action: "load"` with `event_id`: somebody wants that picture or the rest of that text now. Results: `sent` once the update is published, `failed`: they may try
   again, `gone`: nothing is offered any more.
 - `reactions {source, thread_id, event_id, rev, reactions: [{emoji, count, by?: [{id, name}], me?}]}`: all of that message's reactions, highest `rev` wins.
@@ -672,6 +680,22 @@ Source → app, kinds:
 
 App → source: `reply` as today with `media`, `quote {event_id}`, `mentions`; `action`; `hello {source, level, can, timestamp_ms}`, where `can` lists what this library takes beyond its level: `expires`, `read`. The person's devices give each other all they get, so a device lists only what each of them takes, and sends `hello` again when that changes. They know it of each other from `shows` in STATUS (bit 3, always set). To a device of the person that hasn't said it within 10 s, a message with `expires` goes as one that is gone already. The library writes and
 reads them, the source sees them as rows.
+
+**Text styles** (feature `format` on a `thread`). `text` stays plain text with the signs that SZ Chat's apps read everywhere: `**bold**`, `__italic__`, `~~struck~~`, `` `code` `` and ```` ```code over several lines``` ````.
+- App → source: with the feature a person can style words in a message, in a change (`edit`) and in the words with a file. The source turns the signs into the app's own form, however that looks: `*bold*`, or a list of places. It reads them
+  as SZ Chat's apps do, so that the others see what the person saw: `snake__case__name` and `2 ** 3` have no style. A style that the app can't show at that place goes and its words stay. SZ Chat's signs never reach the other side as signs.
+- Source → app: the styles of a message come as the same signs, with spaces outside them, one inside the other and never across, and only where SZ Chat reads them. A style without a sign here, such as underlined, goes and its words stay.
+  Signs that somebody over there typed stay as they are: there is none to say that they mean nothing.
+- `quote.text`, names, titles, `notice` lines and what stands on a `card` have no signs of styles: they are shown in one line.
+- Without the feature nothing is offered, and `text` goes both ways as it was typed; styles from over there come as words only.
+- **Hidden words**, feature `hide`, which doesn't depend on `format`: this app has hidden words of its own. In such a chat `||words||` are covered until tapped, coming in and going out, and the source turns them into the app's own hidden
+  words and back. The source names it in every chat of such an app, also where one can't write. Where a chat has `format` and not `hide`, `||` is ordinary text: it is shown as typed in every message, in the chat list, in quotes and in notifications, the person's own included, so that nobody believes something was hidden.
+  A source whose app has hidden words always sends them with `||`, also in a quote, and turns `||` into them on the way out, whether the bridge knows `hide` or not.
+  **Neither of the two means that nobody said**, not that there are no hidden words: `||words||` are covered then, as in every other chat. An older bridge or library leaves out both words, and what is hidden must not become open by that. So whatever knows one of them must
+  know the other, and a source that names `format` for an app with hidden words must name `hide` with it.
+- The bridge cuts a text of more than 3000 characters into several. A style or hidden words that go on in the next one end in the one and begin again in the other.
+- The source names each only if it finds the word in `connector.FEATURES`: an older bridge refuses the whole `thread` with a word it doesn't know. A library that doesn't know it leaves it out, and the apps offer nothing.
+- For connectors in Python `signs.py` (sz-connectors, `common/receiver`) does both ways.
 
 **Cards on the wire**
 

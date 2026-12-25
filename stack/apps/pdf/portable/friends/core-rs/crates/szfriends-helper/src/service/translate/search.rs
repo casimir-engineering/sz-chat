@@ -1,4 +1,5 @@
 //! What a search finds in translations: only those that are here already and that the chat shows.
+use super::text::uncovers;
 use super::{channel, chats, digest, is_group, own_words, quoted_again, stored, voice, Covered, Key, Source, State, CAPABILITY, SECOND};
 use std::collections::HashMap;
 use szfriends_core::presentation::search::{fold_item, search_terms};
@@ -130,12 +131,25 @@ impl State {
             let Some(said) = said.translated_as(source) else { return false };
             let again = quoted_again(said, std::mem::take(text));
             *text = own_words(&again).to_owned();
+            // Kept from before such a translation counted as doubtful. The original is still found by its own words.
+            if uncovers(own_words(said), text) {
+                return false;
+            }
             if *group {
                 chat.insert_str(0, "group:");
             }
             holds(text)
         });
-        found.into_iter().map(|(chat, item, text, _)| SaidAgain { chat, item, text }).collect()
+        let mut found: Vec<SaidAgain> = found.into_iter().map(|(chat, item, text, _)| SaidAgain { chat, item, text }).collect();
+        if apps && second {
+            for (chat, item) in chats::given_with(self, chat, &holds) {
+                let there = found.iter().any(|one| one.item == item) || self.translate_kept(&chat, &item).is_some();
+                if let Some(text) = self.translate_given_line(&chat, &item).filter(|text| !there && holds(text)) {
+                    found.push(SaidAgain { chat, item, text });
+                }
+            }
+        }
+        found
     }
 
     /// The same for the chats with friends and the groups, folded as their search does it.

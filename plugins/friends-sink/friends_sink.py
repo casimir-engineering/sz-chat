@@ -20,7 +20,7 @@ APP_ID = "app.shenzhen.szchat"
 MAX_LINE = 65536
 FLAGS = ("can_reply", "from_me", "history", "group", "update")
 RICH = ("origin", "sender_id", "media", "coming", "card", "quote", "mentions", "mentions_me", "notice", "edited", "recalled", "removed",
-        "features", "picture", "member_count", "person", "reaction_choices", "partial", "expires", "expires_s", "forget")
+        "features", "picture", "member_count", "person", "reaction_choices", "partial", "expires", "expires_s", "forget", "translation")
 MAX_MESSAGE = 32768
 RECHECK_SECONDS = 60
 START_SECONDS = 45
@@ -352,7 +352,8 @@ def full_event(event: dict[str, Any]) -> dict[str, Any]:
     clean = {**validate_event(plain(event)), **{key: event[key] for key in RICH if key in event and key != "origin"}}
     shown = "media" if "media" in clean else "card"
     shorter = [lambda: clean[shown].pop("preview", None) and clean[shown].update(has_preview=True),
-               lambda: clean.pop("mentions", None), lambda: clean.get("quote", {}).pop("text", None)]
+               lambda: clean.pop("mentions", None), lambda: clean.get("quote", {}).pop("text", None),
+               lambda: clean.pop("translation", None)]
     if shown in clean:
         clean[shown] = dict(clean[shown])
     else:

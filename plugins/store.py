@@ -2,6 +2,7 @@
 import base64
 import collections
 import hashlib
+import json
 import os
 import secrets
 import shutil
@@ -21,6 +22,8 @@ PRIVATE = {'origin', 'ref', 'for_older'}
 LOST = 90 * bridge.DAY      # so long the name of a message that has ended is kept, and it stays away
 REMINDERS = (30 * 60000, 4 * 3600000)  # after so long the person is reminded of what the app needs them for
 SILENT = 300               # seconds without a word from a source that says once a minute that all is well
+STOPPED = 120              # and without any sign of life from one that says once a minute that it starts
+RESTARTED = 60             # seconds after our own start in which what it said before still counts: it may not have noticed
 WRITES, WRITES_AGAIN = 12, 4.5  # seconds: that the person writes counts so long, and is said again
 ASKS = {'load', 'contact'}  # features whose actions an earlier helper of ours drops without a word
 PART = ('source', 'app_name', 'thread_id', 'thread', 'sender', 'sender_id', 'origin', 'can_reply', 'from_me', 'group', 'history', 'notice', 'edited', 'for_older', 'expires', 'forget')
@@ -34,7 +37,8 @@ class Store(bridge.Queue):
         self.people, self.last, self.files = {}, 0, threading.Lock()
         self.types = False  # until our helper says that it passes on who writes
         self.typed, self.writes = collections.deque(maxlen=64), {}  # who writes over there, and where the person does here
-        self.link, self.link_said = None, 0  # what the app last said of its own link, and when
+        self.link, self.link_said = None, (0, 0)  # what the app last said of its own link, and when
+        self.gave = self.began = time.monotonic(), now()  # when it last gave us anything (old messages, too), and our start
         self.starts = True  # until our own helper says that it can't pass on `start`
         self.asks = False  # until it says that it passes on what ASKS stands for
         self.sending = folder / 'sending'
@@ -51,6 +55,8 @@ class Store(bridge.Queue):
                 'own(id BLOB PRIMARY KEY, message BLOB, frame BLOB)',
                 'people(room BLOB PRIMARY KEY, frame BLOB)',
                 'told(what TEXT PRIMARY KEY)',
+                # What the app last said of its own link, for our next start.
+                'said(one INTEGER PRIMARY KEY CHECK (one=1), link TEXT NOT NULL, at INTEGER NOT NULL)',
                 # When a message disappears. `at` 0: nobody read it yet.
                 'ends(message BLOB PRIMARY KEY, room BLOB, at INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0)',
                 'images(id BLOB PRIMARY KEY, picture INTEGER, size INTEGER, used INTEGER, frame BLOB)'):
@@ -83,6 +89,7 @@ class Store(bridge.Queue):
                     event = self._open(frame)
                     self.db.execute('UPDATE log SET message=? WHERE seq=?', (self._about(event), seq))
             self.db.execute('PRAGMA user_version = 2')
+            self.before = self.db.execute('SELECT link,at FROM said').fetchone()
 
     # Names on disk
 
@@ -109,11 +116,28 @@ class Store(bridge.Queue):
             kind.encode(), thread if kind == 'members' else thread + '\0' + event['event_id'])
 
     def link_now(self):
-        """Whether messages come in. A source that says no more that all is well has stopped."""
-        said = self.link
-        if said and said['state'] == 'ok' and time.monotonic() - self.link_said > SILENT:
-            return dict(state='down', since_ms=now() - int((time.monotonic() - self.link_said) * 1000))
+        """Whether messages come in. A source that says no more that all is well, or that it starts, has stopped."""
+        said, (clock, when), longest = self.link, self.link_said, SILENT
+        if not said:
+            return self._link_before()
+        if said['state'] == 'starting':
+            (clock, when), longest = max(self.link_said, self.gave), STOPPED
+        if said['state'] != 'down' and time.monotonic() - clock > longest:
+            return dict(state='down', since_ms=when)
         return said
+
+    def _link_before(self):
+        """We have just started and the source has said nothing yet. None: it never did."""
+        if not self.before:
+            return None
+        said, at, clock = json.loads(self.before[0]), self.before[1], time.monotonic()
+        if said['state'] == 'down':
+            return said
+        if clock - self.gave[0] > STOPPED:
+            return dict(state='down', since_ms=at if self.gave == self.began else self.gave[1])
+        if said['state'] == 'ok' and clock - self.began[0] <= RESTARTED and now() - at <= SILENT * 1000:
+            return said
+        return dict(state='starting', since_ms=said.get('since_ms', at) if said['state'] == 'starting' else at)
 
     def writes_here(self, device, found):
         """The chats this device's person writes in now: [{thread_id, what}]."""
@@ -149,11 +173,14 @@ class Store(bridge.Queue):
     def push(self, frame):
         event = bridge.unseal(self.key, frame, self.source, longest=bridge.LONGEST)
         check(event.get('kind') != 'members' and not event.get('recalled'))
+        self.gave = time.monotonic(), now()
         if event.get('kind') == 'needs_you':
             return self._need(event)
         if event.get('kind') == 'link':
+            self.link_said = time.monotonic(), now()  # first: link_now() reads both without the lock
             self.link = {key: event[key] for key in ('state', 'since_ms', 'checked_ms') if key in event}
-            self.link_said = time.monotonic()
+            with self.lock, self.db:
+                self.db.execute('INSERT OR REPLACE INTO said VALUES (1,?,?)', (json.dumps(self.link), self.link_said[1]))
             return False  # nothing to give out later
         if event.get('kind') == 'typing':
             about = dict(thread=event['thread_id'], what=event['what'], **({'name': event['name']} if 'name' in event else {}))
@@ -206,8 +233,10 @@ class Store(bridge.Queue):
         """A text too long for one message goes on in others right below it, which belong to it."""
         if event.get('kind', 'recall') != 'recall':
             return self._take(event, eid)
+        if len(event.get('text', '')) > bridge.TEXT:
+            event.pop('translation', None)  # nobody could say which part of it belongs to which message
         text = event.get('text', '')
-        first, *more = bridge.pieces(text) if len(text) > bridge.TEXT else [text]
+        first, *more = bridge.pieces(text, self._features(event['thread_id'])) if len(text) > bridge.TEXT else [text]
         partial = more and event.pop('partial', False)
         if not self._take(dict(event, text=first) if more else event, eid):
             return False
@@ -254,7 +283,7 @@ class Store(bridge.Queue):
             old = self._latest(event['thread_id'], event['event_id'])
             if not old or old.get('removed') or old.get('recalled') and not event.get('removed'):
                 return False
-            for gone in ('media', 'coming', 'card', 'quote', 'mentions', 'mentions_me', 'edited', 'history', 'partial'):
+            for gone in ('translation', 'media', 'coming', 'card', 'quote', 'mentions', 'mentions_me', 'edited', 'history', 'partial'):
                 old.pop(gone, None)
             old.setdefault('message_timestamp_ms', old['timestamp_ms'])
             event = dict(old, text='Message taken back', update=True, recalled=True, rev=event['rev'],
@@ -300,6 +329,13 @@ class Store(bridge.Queue):
                 if old.get('recalled') or old.get('rev', 0) > event['rev']:
                     return False
                 shown = [key for key in ('media', 'coming', 'card') if key in event]
+                if event['text'] == old['text']:
+                    if 'translation' in event and not shown:  # only that came: what else is known about the words stays
+                        for key in ('edited', 'mentions', 'mentions_me'):
+                            if key in old:
+                                event.setdefault(key, old[key])
+                    elif 'translation' in old:
+                        event.setdefault('translation', old['translation'])
                 for key in CARRIED:
                     if key in old and not (shown and key in ('media', 'coming', 'card')):
                         event.setdefault(key, old[key])
@@ -373,6 +409,7 @@ class Store(bridge.Queue):
 
     def take_binary(self, path, fields, data):
         fields.pop('timestamp_ms')
+        self.gave = time.monotonic(), now()
         if path == '/v1/files':
             return self._piece(data, **fields)
         if path == '/v1/pictures':

@@ -10,7 +10,7 @@
 //! negotiated fast transfers, and only while copies go by blocks (`State::copies_by_blocks`); otherwise the
 //! requesters of `again.rs` and the sync exchange copy as before, from one holder.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use szfriends_core::session::monotonic_now;
@@ -49,7 +49,7 @@ struct Holder {
     bytes: u64,
     /// Its BLOCKS FOLLOW named the copy's tree: it serves.
     up: bool,
-    /// It answered NONE, or its tree is not the copy's: not asked again in this pull.
+    /// It answered NONE, its tree is not the copy's, or it sent rubbish: not asked again in this pull.
     out: bool,
     /// Blocks it completed.
     delivered: u32,
@@ -80,6 +80,8 @@ pub struct PullCopy {
     pull: Option<Pull>,
     root: Option<([u8; 32], u8)>,
     holders: BTreeMap<u64, Holder>,
+    /// The sessions of devices that sent rubbish: a lane opened to one later does not join either.
+    dropped: BTreeSet<u64>,
     /// Blocks asked of a holder before the planner knew the tree, one each, so every holder sends its tree.
     probes: u32,
     /// When the pull started, for the log's rate.
@@ -169,6 +171,8 @@ fn decide(running: Option<Running>, again_waiting: bool, own: Option<bool>) -> D
 /// A file no holder could give is tried again after this long.
 const NOT_NOW: Duration = Duration::from_secs(5);
 const STICKER_LATER: Duration = Duration::from_secs(300);
+/// ... and after this long when what the last holder sent was rubbish.
+const RUBBISH_LATER: Duration = Duration::from_secs(300);
 /// A copy from the person's own devices asks the friend who sent the file too from this size: every file, now that
 /// both helpers free a friend's one-file-at-a-time slot as soon as a copy by blocks is acknowledged (WP4).
 const FRIEND_HELPS_FROM: u64 = 0;
@@ -326,6 +330,7 @@ impl State {
             pull: None,
             root: None,
             holders: BTreeMap::new(),
+            dropped: BTreeSet::new(),
             probes: 0,
             started: std::time::Instant::now(),
             wants: 0,
@@ -378,7 +383,7 @@ impl State {
         }
         for (id, via, head) in found {
             let Some(current) = self.pulls.current.as_mut() else { return };
-            if current.holders.contains_key(&id) {
+            if current.holders.contains_key(&id) || current.dropped.contains(&head) {
                 continue;
             }
             let route = self.sessions.map.get(&id).map_or(RouteMethod::Lan, |s| s.meta.race_route(&s.channel));

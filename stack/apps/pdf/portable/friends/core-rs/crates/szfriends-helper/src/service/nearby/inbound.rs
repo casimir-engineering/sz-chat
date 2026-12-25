@@ -127,7 +127,10 @@ impl State {
         let Some(wire) = wire else { return };
         match frame.frame_type {
             FrameType::Accept | FrameType::Decline => self.received_answer(id, &frame, person, &wire),
-            FrameType::Cancel => self.received_cancel(id, person, &wire),
+            FrameType::Cancel => {
+                let reason = frame.get(tag::REASON).map(|reason| reason[0]);
+                self.received_cancel(id, person, &wire, reason)
+            }
             FrameType::Message if person.relation == Relation::Friend => {
                 if carrier == id || self.carrier_conversation(carrier) == Some(&conversation) {
                     self.message(carrier, &frame, &conversation, wire)
@@ -425,11 +428,11 @@ impl State {
         self.changed();
     }
 
-    fn received_cancel(&mut self, id: u64, mut person: Person, wire: &str) {
+    fn received_cancel(&mut self, id: u64, mut person: Person, wire: &str, reason: Option<u8>) {
         let conversation = person.conversation_id.clone();
         let transfer = self.store.transfer(wire).ok().flatten().filter(|t| t.conversation_id == conversation);
         if transfer.is_some() {
-            self.cancelled(&conversation, wire);
+            self.cancelled(&conversation, wire, reason);
         } else if person.relation == Relation::IncomingRequest {
             // They withdrew their request; either side may ask again later. Acknowledged before their session ends.
             person.relation = Relation::Removed;
