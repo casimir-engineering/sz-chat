@@ -7,9 +7,6 @@
 // What the chat list and the page Add friends share.
 namespace ChatUi {
 
-// Groups show the files that come. Sending them starts once the library asks for "groups.files" first.
-inline constexpr auto kGroupFiles = false;
-
 inline bool incoming(const QJsonObject &row) {
 	return !flag(row, "blocked") && (str(row, "request_direction") == u"incoming"
 		|| str(obj(row, "waiting"), "kind") == u"request");

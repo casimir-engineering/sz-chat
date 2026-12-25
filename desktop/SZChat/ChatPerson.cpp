@@ -21,7 +21,7 @@ QString ChatWindow::State::senderKey(const QJsonObject &item) const {
 	return key == u"you" ? QString() : key;
 }
 
-void ChatWindow::State::showPerson(const QString &member, const QString &from) {
+void ChatWindow::State::showPerson(const QString &member, const QString &from, const QJsonObject &place) {
 	const auto chat = from.isEmpty() ? openRef() : from;
 	if (!online || chat.isEmpty() || (dialog && dialog->findChild<QDialog*>(u"personDialog"_q))) return;
 	const auto page = pages->currentWidget();
@@ -131,6 +131,11 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from) {
 					leave([=, this] { addFriends(friendsId); });
 				}, true));
 			}
+		}
+		if (flag(place, "can_remove")) {
+			choices->insertWidget(0, control(u"removePerson"_q, tr("Remove from group…"), [=, this] {
+				leave([=, this] { removeMember(chat.section(u':', 1), place); });
+			}));
 		}
 		choices->addWidget(control(u"closePerson"_q, tr("Close"), [=] { popup->close(); }));
 		box->addLayout(choices);

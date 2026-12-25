@@ -4,12 +4,14 @@
 #include "ChatWindowState.h"
 
 #include <QtWidgets/QListWidget>
+#include <QtWidgets/QMenu>
 
 using namespace ChatUi;
 
 namespace {
 
 constexpr auto kPicture = 132;
+constexpr auto kMember = Qt::UserRole + 40; // What the library says about them. Clear of the roles of ListSearch.
 
 QHBoxLayout *centered(QVBoxLayout *box) {
 	const auto row = new QHBoxLayout();
@@ -153,9 +155,9 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 	const auto heading = ChatHide::personal(line(box, {}, u"heading"_q));
 	const auto summary = line(box, {}, u"meta"_q);
 	const auto choices = centered(box);
-	choices->addWidget(control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true));
+	const auto message = control(u"infoMessage"_q, tr("Message"), [=, this] { openChat(ref); }, true);
+	choices->addWidget(message);
 	addMute(choices);
-	addDelete(choices);
 
 	const auto apply = [=, this](const QString &field, const QJsonValue &value, std::function<void(bool)> done) {
 		askQuietly(u"change_group"_q, {{ u"group_id"_q, key }, { field, value }}, [=](bool ok, QJsonObject) { done(ok); });
@@ -217,8 +219,20 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 		field->setFocus();
 	});
 	choices->addWidget(rename);
+	const auto going = centered(box);
+	const auto leave = control(u"leaveGroup"_q, {}, [this] { leaveGroup(info.data); });
+	leave->hide();
+	going->addWidget(leave);
+	addDelete(going);
 	box->addWidget(editing);
 	addTranslate(box, ref);
+	// Why something isn’t offered here.
+	const auto reasons = line(box, {}, u"meta"_q);
+	reasons->setObjectName(u"groupNotes"_q);
+	reasons->hide();
+	const auto add = control(u"addPeople"_q, tr("Add people…"), [this] { addPeople(info.data); });
+	add->hide();
+	box->addWidget(add, 0, Qt::AlignCenter);
 
 	const auto fill = linked ? std::function<void(QJsonObject)>() : groupMembers(box, key);
 	info.update = [=, this](const QJsonObject &data) {
@@ -229,11 +243,28 @@ void ChatWindow::State::groupInfo(QVBoxLayout *box, const QString &ref) {
 		picture->setApp(str(from, "source"), str(from, "name"));
 		heading->setText(title);
 		if (!linked) summary->setText(groupHeadline(data));
-		const auto offered = changesGroups && !linked ? data[u"features"].toArray() : QJsonArray();
+		const auto features = linked ? QJsonArray() : data[u"features"].toArray();
+		const auto offered = changesGroups ? features : QJsonArray();
 		change->setAccessibleName(photo().isEmpty() ? tr("Change picture") : tr("Show picture"));
 		change->setChange(offered.contains(u"picture"_q), palette, !photo().isEmpty());
 		rename->setVisible(offered.contains(u"rename"_q));
 		if (rename->isHidden()) editing->hide();
+		const auto why = str(data, "unavailable_reason");
+		const auto over = !linked && (why == u"left" || why == u"removed" || why == u"ended");
+		if (info.mute) info.mute->setVisible(!over);
+		message->setText(over ? tr("Open chat") : tr("Message")); // Nobody can write there any more.
+		message->setAccessibleName(message->text());
+		const auto last = features.contains(u"leave"_q) ? obj(data, "leave") : QJsonObject();
+		leave->setText(str(last, "label"));
+		leave->setAccessibleName(leave->text());
+		leave->setVisible(!leave->text().isEmpty());
+		add->setVisible(features.contains(u"add"_q));
+		auto notes = QStringList();
+		if (!linked) for (const auto key : { "notice", "members_note", "files_note" }) {
+			if (const auto text = str(data, key); !text.isEmpty() && !notes.contains(text)) notes.push_back(text);
+		}
+		reasons->setText(notes.join(u'\n'));
+		reasons->setVisible(!notes.isEmpty());
 		if (fill && data.contains(u"members"_q)) fill(data);
 		if (!linked && info.translate) info.translate(obj(data, "translate"));
 	};
@@ -260,16 +291,31 @@ std::function<void(QJsonObject)> ChatWindow::State::groupMembers(QVBoxLayout *bo
 	box->addWidget(roster, 1);
 	const auto profile = [=, this](QListWidgetItem *item) {
 		const auto member = item->data(Qt::UserRole).toString();
-		if (!member.isEmpty()) showPerson(member, u"group:"_q + key);
+		if (!member.isEmpty()) showPerson(member, u"group:"_q + key, item->data(kMember).toJsonObject());
 	};
+	roster->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(roster, &QWidget::customContextMenuRequested, roster, [=, this](QPoint position) {
+		const auto item = roster->itemAt(position);
+		const auto member = item ? item->data(kMember).toJsonObject() : QJsonObject();
+		if (!flag(member, "can_remove")) return;
+		const auto menu = new QMenu(roster);
+		menu->setObjectName(u"memberMenu"_q);
+		menu->setAttribute(Qt::WA_DeleteOnClose);
+		menu->addAction(tr("Remove from group…"), this, [=, this] { removeMember(key, member); });
+		menu->popup(roster->viewport()->mapToGlobal(position));
+	});
 	connect(roster, &QListWidget::itemClicked, roster, profile);
 	connect(roster, &QListWidget::itemActivated, roster, profile);
 	const auto more = button(tr("Load more"), u"group_members"_q);
 	more->hide();
 	box->addWidget(more);
+	// Those who left are counted, but not shown.
+	const auto had = std::make_shared<int>(0);
 	const auto append = [=](const QJsonObject &page, bool guest) {
 		for (const auto value : page[u"members"].toArray()) {
 			const auto member = value.toObject();
+			++*had;
+			if (flag(member, "left")) continue;
 			if (guest && !flag(member, "creator") && !flag(member, "self")) continue;
 			const auto role = flag(member, "creator") ? tr("Creator")
 				: flag(member, "declined") ? tr("Declined")
@@ -277,6 +323,7 @@ std::function<void(QJsonObject)> ChatWindow::State::groupMembers(QVBoxLayout *bo
 				: flag(member, "needs_update") ? tr("Needs to update SZ Chat first") : tr("Invited");
 			const auto item = new QListWidgetItem(str(member, "name") + u" · "_q + role, roster);
 			if (!flag(member, "self")) item->setData(Qt::UserRole, str(member, "conversation_id"));
+			item->setData(kMember, member);
 		}
 		more->setVisible(!guest && flag(page, "has_more_members"));
 	};
@@ -285,13 +332,13 @@ std::function<void(QJsonObject)> ChatWindow::State::groupMembers(QVBoxLayout *bo
 		if (!more->isHidden() && more->isEnabled()) more->click();
 	};
 	connect(more, &QPushButton::clicked, roster, [=, this] {
-		const auto offset = roster->count();
+		const auto offset = *had;
 		more->setEnabled(false);
 		send(u"group_members"_q, {{ u"group_id"_q, key }, { u"offset"_q, offset }},
 			[=, guard = QPointer<QListWidget>(roster)](bool ok, QJsonObject page) {
 				if (!guard) return;
 				more->setEnabled(true);
-				if (!ok || page[u"member_offset"].toInt(-1) != roster->count()) return;
+				if (!ok || page[u"member_offset"].toInt(-1) != *had) return;
 				append(page, false);
 				search->refresh();
 			});
@@ -301,8 +348,9 @@ std::function<void(QJsonObject)> ChatWindow::State::groupMembers(QVBoxLayout *bo
 		if (*shown == people) return;
 		*shown = people;
 		const auto guest = str(data, "distribution") == u"owner" && !flag(data, "is_creator");
-		note->setVisible(guest);
+		note->setVisible(guest && str(data, "notice").isEmpty());
 		roster->clear();
+		*had = 0;
 		append(data, guest);
 		if (!guest) search->expect(data[u"member_count"].toInt());
 		search->refresh();

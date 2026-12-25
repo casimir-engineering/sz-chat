@@ -215,6 +215,7 @@ void ChatWindow::State::loadDrafts() {
 		draft.text = str(data, "text");
 		draft.nonce = str(data, "token");
 		draft.quote = obj(data, "quote");
+		draft.mentions = data[u"mentions"].toArray();
 		for (const auto path : data[u"files"].toArray()) draft.paths.append(keptPath(path.toString(), false));
 		// Up to version 44 a channel had a place of its own.
 		const auto old = it.key().startsWith(u"c/"_q);
@@ -233,7 +234,7 @@ void ChatWindow::State::saveDrafts() {
 		auto files = QJsonArray();
 		for (const auto &path : draft.paths) files.append(keptPath(path, true));
 		all.insert(it.key(), QJsonObject{ { u"text"_q, draft.text }, { u"token"_q, draft.nonce },
-			{ u"quote"_q, draft.quote }, { u"files"_q, files } });
+			{ u"quote"_q, draft.quote }, { u"files"_q, files }, { u"mentions"_q, draft.mentions } });
 	}
 	const auto bytes = all.isEmpty() ? QByteArray() : QJsonDocument(all).toJson(QJsonDocument::Compact);
 	if (bytes == savedDrafts) return;

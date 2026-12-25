@@ -273,6 +273,96 @@ void ChatWindow::State::newGroup() {
 	popup->show();
 }
 
+void ChatWindow::State::addPeople(const QJsonObject &group) {
+	if (!online || dialog) return;
+	const auto key = str(group, "group_id");
+	const auto popup = new QDialog(w);
+	dialog = popup;
+	popup->setObjectName(u"addPeopleDialog"_q);
+	popup->setAttribute(Qt::WA_DeleteOnClose);
+	popup->setWindowTitle(tr("Add people"));
+	popup->setWindowModality(Qt::WindowModal);
+	popup->resize(st::columnWidth, st::dialogHeight);
+	const auto box = new QVBoxLayout(popup);
+	box->setContentsMargins(st::margin, st::margin, st::margin, st::margin);
+	box->setSpacing(st::gap);
+	auto taken = QSet<QString>();
+	for (const auto value : group[u"cannot_add"].toArray()) taken.insert(value.toString());
+	for (const auto value : group[u"members"].toArray()) {
+		if (!flag(value.toObject(), "left")) taken.insert(str(value.toObject(), "conversation_id"));
+	}
+	const auto friends = new QListWidget();
+	friends->setObjectName(u"addPeopleList"_q);
+	friends->setUniformItemSizes(true);
+	friends->setSelectionMode(QAbstractItemView::NoSelection);
+	for (const auto value : inbox[u"rows"].toArray()) {
+		const auto person = value.toObject();
+		if (!eligible(person) || taken.contains(str(person, "conversation_id"))) continue;
+		const auto item = new QListWidgetItem(str(person, "title"), friends);
+		item->setData(Qt::UserRole, str(person, "conversation_id"));
+		item->setCheckState(Qt::Unchecked);
+	}
+	const auto nobody = !friends->count();
+	const auto why = str(group, "cannot_add_note");
+	if (!nobody) box->addWidget(label(tr("They get an invitation, and see only what is written after they join."), u"meta"_q, true));
+	if (!why.isEmpty()) box->addWidget(label(why, u"meta"_q, true));
+	else if (nobody) box->addWidget(label(tr("All your friends are in this group or invited already."), u"meta"_q, true));
+	box->addWidget(friends, 1);
+	if (nobody) {
+		friends->hide();
+		box->addStretch();
+	}
+	ListSearch::above(friends, box, tr("Search friends"));
+	const auto bottom = new QHBoxLayout();
+	bottom->addStretch();
+	const auto cancel = button(tr("Cancel"), u"cancelAdd"_q);
+	connect(cancel, &QPushButton::clicked, popup, &QDialog::reject);
+	bottom->addWidget(cancel);
+	const auto go = button(tr("Send invitation"), u"sendInvitations"_q, u"primary"_q);
+	go->setEnabled(false);
+	go->setVisible(!nobody);
+	bottom->addWidget(go);
+	box->addLayout(bottom);
+	const auto chosen = [=] {
+		auto ids = QJsonArray();
+		for (auto i = 0; i < friends->count(); ++i) {
+			if (friends->item(i)->checkState() == Qt::Checked) ids.append(friends->item(i)->data(Qt::UserRole).toString());
+		}
+		return ids;
+	};
+	connect(friends, &QListWidget::itemChanged, popup, [=] {
+		const auto count = chosen().size();
+		go->setEnabled(count > 0);
+		go->setText(count < 2 ? tr("Send invitation") : tr("Send %1 invitations").arg(count));
+	});
+	connect(go, &QPushButton::clicked, popup, [=, this] {
+		if (!online || dialog != popup) return;
+		popup->setEnabled(false);
+		// Where nobody could be added, the library says who was in the way, and the choice stays.
+		send(u"change_members"_q, {{ u"group_id"_q, key }, { u"add"_q, chosen() }}, [guard = QPointer<QDialog>(popup)](bool ok, QJsonObject) {
+			if (!guard) return;
+			guard->setEnabled(true);
+			if (ok) guard->accept();
+		});
+	});
+	popup->show();
+}
+
+void ChatWindow::State::removeMember(const QString &group, const QJsonObject &member) {
+	const auto question = obj(member, "remove_confirm");
+	const auto person = str(member, "conversation_id");
+	if (!online || person.isEmpty() || question.isEmpty()) return;
+	if (!confirm(str(question, "title"), str(question, "body"), str(question, "confirm_label"), {}, nullptr, str(question, "cancel_label"))) return;
+	send(u"change_members"_q, {{ u"group_id"_q, group }, { u"remove"_q, QJsonArray{ person } }});
+}
+
+void ChatWindow::State::leaveGroup(const QJsonObject &group) {
+	const auto question = obj(obj(group, "leave"), "confirm");
+	if (!online || question.isEmpty()) return;
+	if (!confirm(str(question, "title"), str(question, "body"), str(question, "confirm_label"), {}, nullptr, str(question, "cancel_label"))) return;
+	send(u"leave_group"_q, {{ u"group_id"_q, str(group, "group_id") }});
+}
+
 QString ChatWindow::State::groupHeadline(const QJsonObject &group) {
 	const auto count = group[u"member_count"].toInt();
 	return flag(group, "is_creator") && str(group, "distribution") == u"owner"
@@ -286,6 +376,7 @@ void ChatWindow::State::renderGroup(QVBoxLayout *inside) {
 	const auto direct = str(conversation, "distribution") != u"owner";
 	subtitle->setText(groupHeadline(conversation));
 	if (state == u"active" && !conversation[u"messages"].toArray().isEmpty()) return;
+	if (state == u"unavailable" && !str(conversation, "notice").isEmpty()) return;
 	const auto card = panel(u"card"_q);
 	card->setMaximumWidth(st::columnWidth);
 	const auto summary = new QVBoxLayout(card);
