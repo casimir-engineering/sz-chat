@@ -254,7 +254,7 @@ private:
 	// The library.
 	Task<QJsonObject> call(Run run, QString command, QJsonObject fields);
 	Task<QJsonObject> look(Run run, QString view, QJsonObject params); // Changes nothing, not even what is unread.
-	Task<ChatAgent::Folders> apply(Run run, std::function<QJsonArray(const ChatAgent::Folders&)> make);
+	Task<ChatAgent::Folders> apply(Run run, std::function<QJsonArray(const ChatAgent::Folders&)> make, std::optional<QSet<QString>> known = {});
 	Task<> loadOlder(Run run);
 	[[nodiscard]] QSet<QString> singles(); // Of linked apps, chosen one by one, and still there.
 	[[nodiscard]] static QString allBut(qsizetype chosen);

@@ -764,15 +764,18 @@ const Folders &ChatWindow::State::Agent::folders() const {
 	return sorted;
 }
 
-ChatAgent::Task<Folders> ChatWindow::State::Agent::apply(Run run, std::function<QJsonArray(const Folders&)> make) {
+// `known`: the folders there were before the plan that this belongs to.
+ChatAgent::Task<Folders> ChatWindow::State::Agent::apply(Run run, std::function<QJsonArray(const Folders&)> make, std::optional<QSet<QString>> known) {
 	for (auto tries = 0; tries != 2; ++tries) {
 		if (!s->foldersKnown) throw Refusal{ u"Folders aren’t available right now."_q };
 		const auto base = folders();
 		const auto actions = make(base);
 		if (actions.isEmpty()) break;
+		auto fresh = QSet<QString>();
+		if (known) for (const auto &one : base.items) if (!known->contains(one.id)) fresh.insert(one.id);
 		auto code = QString();
 		try {
-			const auto fields = QJsonObject{ { u"revision"_q, s->folderRevision }, { u"agent"_q, false }, { u"actions"_q, actions } };
+			const auto fields = QJsonObject{ { u"revision"_q, s->folderRevision }, { u"agent"_q, false }, { u"actions"_q, s->staying(actions, fresh) } };
 			const auto state = co_await call(run, u"chat_folders_apply"_q, fields);
 			s->takeFolders(state);
 			// The one that is open may be gone.

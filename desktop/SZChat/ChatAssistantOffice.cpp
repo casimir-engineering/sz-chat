@@ -225,7 +225,7 @@ void words(const Archive &archive, const QString &name, Collected &out) {
 std::map<QString, QString> links(const Archive &archive, const QString &name) {
 	const auto folder = name.section(u'/', 0, -2);
 	auto result = std::map<QString, QString>();
-	each(archive, folder + u"/_rels/" + name.section(u'/', -1) + u".rels", [&](Xml &xml) {
+	each(archive, folder + u"/_rels/"_q + name.section(u'/', -1) + u".rels"_q, [&](Xml &xml) {
 		if (!xml.isStartElement() || xml.name() != u"Relationship" || attribute(xml, u"TargetMode") == u"External") return;
 		const auto target = attribute(xml, u"Target");
 		auto path = QStringList();

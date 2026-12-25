@@ -204,6 +204,7 @@ private:
 	[[nodiscard]] QString parentOf(const QString &folder) const;
 	[[nodiscard]] bool inside(QString folder, const QString &outer) const; // Also true for the folder itself.
 	[[nodiscard]] QString chatsFrom(const QString &folder) const;
+	[[nodiscard]] QJsonArray staying(const QJsonArray &actions, const QSet<QString> &fresh = {}) const;
 	[[nodiscard]] QString tabOf(QString folder) const;
 	[[nodiscard]] QString tabApp() const;
 	[[nodiscard]] QString tabHere() const;

@@ -61,7 +61,7 @@ QString ChatWindow::State::folderNamed(const QString &name) const {
 void ChatWindow::State::applyFolders(const QJsonArray &actions, std::function<void()> then) {
 	if (!online || actions.isEmpty()) return;
 	const auto request = host->send(u"chat_folders_apply"_q,
-		{ { u"revision"_q, folderRevision }, { u"agent"_q, false }, { u"actions"_q, actions } });
+		{ { u"revision"_q, folderRevision }, { u"agent"_q, false }, { u"actions"_q, staying(actions) } });
 	callbacks.insert(request, [=, this](bool ok, QJsonObject result) {
 		if (!ok) {
 			foldersFailed(result, tr("Couldn’t change the folder. Try again."));
