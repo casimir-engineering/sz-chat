@@ -13,11 +13,18 @@ source = source[:source.index('def speak(asked)')].replace('"translate.py", "exe
 exec(compile(source, str(here.with_name("agent.py")), "exec"))
 
 
+looked = []
+
+
 def speak(asked):
     """What the model would say to the person."""
     talk = asked["messages"]
     since = next(n for n in range(len(talk) - 1, -1, -1) if talk[n]["role"] == "user")
-    question, done = str(talk[since]["content"]), sum(m["role"] == "assistant" for m in talk[since + 1:])
+    said = talk[since]["content"]
+    pictures = [p for p in said if p.get("type") == "image_url"] if isinstance(said, list) else []
+    said = " ".join(p.get("text", "") for p in said if p.get("type") == "text") if isinstance(said, list) else str(said)
+    looked.append([len(p["image_url"]["url"]) for p in pictures])
+    question, done = said, sum(m["role"] == "assistant" for m in talk[since + 1:])
     results = [str(m["content"]) for m in talk[since + 1:] if m["role"] == "tool"]
     spoken.append((question[-50:], done, results[-1][:600] if results else "", sorted(t["function"]["name"] for t in asked.get("tools", []))))
     if "Search" in question and done == 0:
@@ -54,6 +61,11 @@ def ask(text, seconds=20):
         time.sleep(0.3)
     time.sleep(1)
 
+
+
+def right():
+    edge = screen.window().element_info.rectangle.left
+    return [w.element_info.name for w in parts() if w.is_visible() and w.element_info.name and w.element_info.rectangle.left > edge + 345 and w.element_info.rectangle.top > 110]
 
 
 def write(text):
@@ -109,6 +121,44 @@ def _():
     time.sleep(1)
 
 
+def field():
+    return [w for w in parts() if w.element_info.name == "Message the assistant" and w.is_visible()]
+
+
+def paste_picture():
+    file = work / "clip.png"
+    screen.photo("red", "navy", 420).save(file)
+    subprocess.run(["powershell", "-STA", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+                    "[Windows.Forms.Clipboard]::SetImage([Drawing.Image]::FromFile($env:CLIP))"], env=dict(os.environ, CLIP=str(file)), check=True)
+
+
+@step("a picture for the Assistant")
+def _():
+    if not field():
+        click("assistant")
+        time.sleep(1)
+    paste_picture()
+    field()[0].click_input()
+    keyboard.send_keys("^v")
+    time.sleep(2)
+    say("waiting to be sent:", len(there("assistantPending")), len(there("assistantDropPicture")))
+    shot("picture-pasted")
+    click("assistantDropPicture")
+    time.sleep(1)
+    say("removed:", len(there("assistantPending")))
+    field()[0].click_input()
+    keyboard.send_keys("^v")
+    time.sleep(2)
+    ask("What is on this picture?")
+    say("the model got pictures of the size:", looked[-1], "in the talk:", len(there("assistantSentPicture")))
+    shot("picture-sent")
+    click("assistantSentPicture")
+    time.sleep(1)
+    shot("picture-large")
+    click("assistantLookClose")
+    time.sleep(1)
+
+
 @step("searching without asking")
 def _():
     if not [w for w in parts() if w.element_info.name == "Message the assistant" and w.is_visible()]:
@@ -159,6 +209,20 @@ def _():
     start()
     time.sleep(3)
     shot("dark")
+
+
+@step("an album")
+def _():
+    files = []
+    for number, (dot, ground) in enumerate((("red", "navy"), ("white", "darkgreen"), ("black", "orange"))):
+        file = work / f"album-{number}.jpg"
+        screen.photo(dot, ground, 420).save(file, quality=90)
+        files.append({"path": str(file), "display_name": f"IMG_{number}.jpg"})
+    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Three from the harbour", attachments=files)
+    screen.chat("Bo Lindgren")
+    time.sleep(12)
+    say("in the chat:", right())
+    shot("album")
 
 
 @step("names with signs a font does not have")
