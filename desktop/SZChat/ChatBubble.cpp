@@ -959,7 +959,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	}
 	const auto sender = str(item, "sender");
 	if (!mine && !tile && !sender.isEmpty() && !options.joined) {
-		const auto who = ChatHide::personal(bare ? notice(sender, limit) : label(sender, u"section"_q, true));
+		const auto who = ChatHide::personal(bare ? notice(legible(sender), limit) : label(legible(sender), u"section"_q, true));
 		if (options.person) {
 			who->setObjectName(u"sender"_q);
 			who->setFocusPolicy(Qt::TabFocus);
