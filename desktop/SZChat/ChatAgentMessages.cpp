@@ -137,6 +137,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::writeMessage(Run run, QVaria
 	result.detail = detail;
 	result.button = tr("Send");
 	result.always = !isLinked(chat);
+	result.to = { chat };
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
 		const auto sign = co_await deliver(run, chat, body, quote);
 		co_return delivered(sign, tr("Sent to %1: %2"), chat, text);
@@ -210,6 +211,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::forwardMessage(Run run, QVar
 	result.detail = text;
 	result.button = tr("Forward");
 	result.always = !isLinked(chat);
+	result.to = { chat };
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
 		const auto sign = co_await deliver(run, chat, text, {});
 		co_return delivered(sign, tr("Forwarded to %1: %2"), chat, text);
@@ -237,6 +239,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::reactTo(Run run, QVariantMap
 	result.detail = whom(to.chat) + u": "_q + about;
 	result.button = emoji.isEmpty() ? tr("Take back") : tr("React");
 	result.always = !isLinked(to.chat);
+	result.to = { to.chat };
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
 		(void)co_await call(run, u"react"_q, { { u"conversation_id"_q, to.chat }, { u"item_id"_q, keyOf(to.item) }, { u"emoji"_q, emoji } });
 		co_return made(emoji.isEmpty() ? tr("Took back your reaction to “%1” from %2").arg(about, whom(to.chat))
@@ -256,6 +259,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::editMessage(Run run, QVarian
 	result.detail = tr("Now: %1").arg(shortened(plainText(old.item), 300)) + u"\n\n"_q + tr("New: %1").arg(text);
 	result.button = tr("Change");
 	result.always = !isLinked(old.chat);
+	result.to = { old.chat };
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
 		(void)co_await call(run, u"edit_message"_q, { { u"conversation_id"_q, old.chat }, { u"item_id"_q, keyOf(old.item) }, { u"text"_q, text } });
 		co_return made(tr("Changed your message in %1: %2").arg(whom(old.chat), shortened(text, 60)));
@@ -308,6 +312,7 @@ ChatAgent::Task<Prepared> ChatWindow::State::Agent::messageAction(Run run, QVari
 	result.detail = whom(old.chat) + u": "_q + about + (more.isEmpty() ? QString() : u"\n\n"_q + more);
 	result.button = ask.isEmpty() ? (everybody ? tr("Delete") : label) : str(ask, "confirm_label");
 	result.always = !everybody && ask.isEmpty() && !isLinked(old.chat);
+	result.to = { old.chat };
 	result.run = [=, this]() -> ChatAgent::Task<Outcome> {
 		// The card may have stood there for a while.
 		const auto now = co_await live(run, ref);

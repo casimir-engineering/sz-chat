@@ -190,6 +190,7 @@ void ChatWindow::State::Agent::leave() {
 	sought = false;
 	chats.clear();
 	order.clear();
+	fresh.clear();
 	older.clear();
 	olderAt = -1;
 	after = nullptr;
@@ -501,19 +502,21 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 	co_await mayGoOut(run, tool->name, given);
 	const auto action = co_await prepare(run, tool->name, given);
 	const auto free = rights().allowed().contains(tool->name);
+	const auto unsure = !std::ranges::all_of(action.to, [this](const QString &chat) { return clearly(chat); });
 	const auto card = [&](const QString &always, bool again) {
 		const auto result = std::make_shared<Pause>();
 		result->title = action.title;
 		result->detail = action.detail;
 		result->action = action.button;
 		result->always = always;
-		result->again = again;
+		result->again = again && refs.foreign;
+		result->unsure = again && !refs.foreign;
 		result->rows = action.rows;
 		result->picture = action.picture;
 		return result;
 	};
 	if (tool->kind == ToolKind::Ask) {
-		if (!action.always || !free || refs.foreign) {
+		if (!action.always || !free || refs.foreign || unsure) {
 			const auto question = card(action.always && !free && !refs.foreign ? tool->always : QString(), action.always && free);
 			const auto reply = co_await hold(run, question);
 			if (reply.choice == Pause::kNo) {

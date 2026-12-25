@@ -169,7 +169,7 @@ QPushButton *ChatWindow::State::feedbackButton() {
 	result->setFixedSize(st::button, st::button);
 	result->setIconSize({ st::icon, st::icon });
 	setIcon(result, u"feedback"_q, palette);
-	connect(result, &QPushButton::clicked, this, &State::giveFeedback);
+	connect(result, &QPushButton::clicked, this, [this] { giveFeedback(); });
 	feedback.buttons.append(result);
 	showFeedbackButtons();
 	return result;
@@ -289,7 +289,7 @@ QString ChatWindow::State::screenName() const {
 	return result;
 }
 
-void ChatWindow::State::giveFeedback() {
+void ChatWindow::State::giveFeedback(const QString &words) {
 	if (feedback.sheet) {
 		// A call put the form aside. It comes back with its text.
 		if (std::exchange(feedback.held, false)) feedback.sheet->show();
@@ -315,7 +315,7 @@ void ChatWindow::State::giveFeedback() {
 	view->setAlignment(Qt::AlignCenter);
 	view->setAccessibleName(tr("Screenshot"));
 	box->addWidget(view);
-	const auto text = new QPlainTextEdit();
+	const auto text = new QPlainTextEdit(words);
 	text->setObjectName(u"feedbackText"_q);
 	text->setAccessibleName(tr("What went wrong, or what would you like?"));
 	text->setPlaceholderText(tr("What went wrong, or what would you like?"));

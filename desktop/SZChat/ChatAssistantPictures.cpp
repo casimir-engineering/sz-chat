@@ -350,7 +350,9 @@ void ChatWindow::State::appendAdded(const AssistantTurn &turn) {
 		const auto across = new QHBoxLayout(line);
 		across->setContentsMargins(0, 0, 0, 0);
 		across->addStretch(1);
-		const auto card = fileCard(file.name, takes || !file.inside ? shares.at(i).note : QString(), st::sideMin, true);
+		// These don’t depend on the model.
+		const auto known = takes || !file.inside || file.inside->kind == FileInside::Kind::Closed;
+		const auto card = fileCard(file.name, known ? shares.at(i).note : QString(), st::sideMin, true);
 		card->setObjectName(u"assistantSentFile"_q);
 		across->addWidget(card);
 		assistantMessages->addWidget(line);

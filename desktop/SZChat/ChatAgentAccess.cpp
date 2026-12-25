@@ -2,6 +2,7 @@
 #include "ChatRows.h"
 
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QSettings>
 
 #include <algorithm>
@@ -247,6 +248,14 @@ bool ChatWindow::State::Agent::blocked(const QString &chat) const {
 	return one != chats.cend() && one->blocked;
 }
 
+// The library shows a blocked person in a group like somebody unknown: by the name they gave themselves, with a number
+// where it isn’t clear.
+bool ChatWindow::State::Agent::ofBlocked(const QString &name) const {
+	static const auto number = QRegularExpression(u" \\x{b7} [0-9a-f]{8}$"_q);
+	const auto bare = plain(name).simplified().remove(number);
+	return !bare.isEmpty() && std::ranges::any_of(chats, [&](const auto &chat) { return chat.blocked && plain(chat.title).simplified() == bare; });
+}
+
 bool ChatWindow::State::Agent::inside(const Access &access, const QString &chat) const {
 	if (!chats.contains(chat)) return false;
 	if (access.chats.contains(chat)) return true;
@@ -354,6 +363,8 @@ QStringList ChatWindow::State::Agent::needs(const QString &tool, const QVariantM
 		if (given.contains(u"chat"_q)) return { refOf(given) };
 		return std::ranges::none_of(order, [this](const QString &chat) { return reads(chat); }) ? QStringList{ QString() } : QStringList();
 	}
+	// It shows names. Those of linked apps aren’t among them.
+	if (tool == u"friend_requests") return own() ? QStringList() : QStringList{ QString() };
 	return {};
 }
 

@@ -115,7 +115,11 @@ void ChatWindow::State::openTalk() {
 			one.gone = std::max(count - int(one.pictures.size()), 0);
 		}
 		one.files = still.files;
-		if (one.files.isEmpty()) for (const auto name : turn[u"files"_q].toArray()) one.files.append({ name.toString() });
+		if (one.files.isEmpty()) for (const auto value : turn[u"files"_q].toArray()) {
+			const auto file = value.toObject();
+			if (file.isEmpty()) one.files.append({ value.toString() });
+			else one.files.append({ str(file, "name"), std::make_shared<const FileInside>(FileInside{ .text = str(file, "why") }) });
+		}
 		before.append(one);
 	}
 	const auto old = agent->refs;
@@ -152,7 +156,11 @@ void ChatWindow::State::keepTalk() {
 		if (turn.told != turn.text) row.insert(u"told"_q, turn.told);
 		if (const auto count = int(turn.pictures.size()) + turn.gone) row.insert(u"pictures"_q, count);
 		auto files = QJsonArray();
-		for (const auto &file : turn.files) files.append(file.name);
+		for (const auto &file : turn.files) {
+			// Attaching this one again wouldn’t help, so why it can’t be read stays with it.
+			if (file.inside && file.inside->kind == FileInside::Kind::Closed) files.append(QJsonObject{ { u"name"_q, file.name }, { u"why"_q, file.inside->text } });
+			else files.append(file.name);
+		}
 		if (!files.isEmpty()) row.insert(u"files"_q, files);
 		if (!turn.album.isEmpty()) row.insert(u"album"_q, turn.album);
 		if (turn.apart) row.insert(u"apart"_q, true);

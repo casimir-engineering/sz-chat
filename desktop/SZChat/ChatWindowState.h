@@ -396,7 +396,7 @@ private:
 	void askKey(QWidget *over, std::function<void(QString)> done);
 	bool keepKey(const QString &key);
 	ChatUi::PictureModels *pictureModels = nullptr;
-	void giveFeedback();
+	void giveFeedback(const QString &words = {});
 	void feedbackSettings(QVBoxLayout *box, QDialog *popup);
 	QString screenName() const;
 	struct {
