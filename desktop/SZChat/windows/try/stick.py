@@ -180,6 +180,7 @@ def _():
     time.sleep(3)
     again()
     shot("updated")
+    say("moving after the update:", [(q, moves(q)) for q in shapes()])
     click("stickers")
     time.sleep(2)
     for _ in range(3):
