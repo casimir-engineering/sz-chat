@@ -2,6 +2,7 @@
 
 #include "ChatAssistantFiles.h"
 #include "ChatStyle.h"
+#include "ChatWords.h"
 
 #include <QtGui/QPainter>
 #include "ChatRoutes.h"
@@ -52,11 +53,21 @@ public:
 	std::function<void()> submit;
 	// Takes pasted or dropped files and pictures. Without the last step it only says whether it would.
 	std::function<bool(const QMimeData*, bool)> files;
+	// Offers bold and the like for marked words, and shows how they will look.
+	void useStyles(bool on);
 
 protected:
 	void keyPressEvent(QKeyEvent *event) override;
 	bool canInsertFromMimeData(const QMimeData *data) const override;
 	void insertFromMimeData(const QMimeData *data) override;
+	void contextMenuEvent(QContextMenuEvent *event) override;
+	void changeEvent(QEvent *event) override;
+
+private:
+	void toggle(ChatWords::Mark mark);
+
+	class Styles;
+	Styles *_styles = nullptr;
 
 };
 

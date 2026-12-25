@@ -2,6 +2,7 @@
 
 #include "Chat.style"
 #include "ChatHide.h"
+#include "ChatWords.h"
 #include "DesktopPch.h"
 #include <QtCore/QJsonObject>
 #include <QtGui/QIcon>
@@ -13,6 +14,7 @@
 #include <functional>
 
 class QCheckBox;
+class QTextCharFormat;
 class QTextLayout;
 class QVBoxLayout;
 
@@ -37,6 +39,8 @@ QFont font(int pixels, bool bold = false);
 
 // One line of words, left in the box. What is hidden in it (see ChatWords) shows as bars.
 void drawLine(QPainter &p, const QRect &box, const QString &text);
+// How the words of a message look that have this mark. Its colors are up to the place.
+[[nodiscard]] QTextCharFormat wordsFormat(ChatWords::Mark mark);
 // The bars alone, over words that were drawn without color.
 void drawCovered(QPainter &p, const QTextLayout &area, QColor ink);
 QString str(const QJsonObject &data, const char *key);

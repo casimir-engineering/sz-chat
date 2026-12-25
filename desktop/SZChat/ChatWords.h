@@ -3,6 +3,7 @@
 #include <QtCore/QList>
 #include <QtCore/QString>
 #include <QtCore/QUrl>
+#include <optional>
 
 // The signs people write in a message, read as on the phones: **bold**, __italic__, ~~struck~~, ||hidden||, `code` and
 // ```a block of code```. A message may mean harm, so nothing else changes how it looks, and a link shows where it leads.
@@ -22,6 +23,13 @@ struct Link {
 	QUrl address;
 };
 
+// Where one is written: from its first sign, and what lies between them.
+struct Span {
+	Mark mark = Mark::Bold;
+	int from = 0, start = 0, end = 0, to = 0;
+	bool operator==(const Span&) const = default;
+};
+
 struct Words {
 	QString text; // Without the signs.
 	QList<Marked> marks;
@@ -37,6 +45,17 @@ struct Words {
 
 // Stands for each hidden letter. Where the app draws by itself, bars stand in its place (ChatUi::drawLine).
 constexpr auto kCovered = QChar(0x2592);
+
+[[nodiscard]] QList<Span> spans(const QString &raw);
+
+struct Edited {
+	QString text;
+	int from = 0, to = 0; // The same words as before.
+	bool on = false; // Whether they have it now.
+};
+// Gives the words between two places in the text a look, or takes it away where all of them have it.
+// Nothing if the text would then not be read like that.
+[[nodiscard]] std::optional<Edited> toggled(const QString &raw, int from, int to, Mark mark);
 
 // To be copied.
 [[nodiscard]] QString plain(const QString &raw);

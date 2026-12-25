@@ -292,6 +292,25 @@ QPushButton *iconButton(QString name, QString text, QString icon) {
 	return result;
 }
 
+QTextCharFormat wordsFormat(ChatWords::Mark mark) {
+	auto result = QTextCharFormat();
+	switch (mark) {
+	case ChatWords::Mark::Bold: result.setFontWeight(font(st::text, true).weight()); break;
+	case ChatWords::Mark::Italic: result.setFontItalic(true); break;
+	case ChatWords::Mark::Strike: result.setFontStrikeOut(true); break;
+	case ChatWords::Mark::Code:
+	case ChatWords::Mark::Block:
+#ifdef Q_OS_MACOS
+		result.setFontFamilies(QStringList{ u"Menlo"_q } + font(st::text).families());
+#else
+		result.setFontFamilies(QStringList{ u"Consolas"_q } + font(st::text).families());
+#endif
+		break;
+	case ChatWords::Mark::Hidden: break;
+	}
+	return result;
+}
+
 void drawCovered(QPainter &p, const QTextLayout &area, QColor ink) {
 	const auto text = area.text();
 	ink.setAlpha(70);

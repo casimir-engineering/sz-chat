@@ -522,18 +522,8 @@ private:
 		// So many would make every drawing slow.
 		if (_words.marks.size() > 1000) return;
 		for (const auto &one : _words.marks) {
-			auto format = QTextCharFormat();
-			switch (one.mark) {
-			case ChatWords::Mark::Bold: format.setFontWeight(ChatUi::font(st::text, true).weight()); break;
-			case ChatWords::Mark::Italic: format.setFontItalic(true); break;
-			case ChatWords::Mark::Strike: format.setFontStrikeOut(true); break;
-			case ChatWords::Mark::Code:
-			case ChatWords::Mark::Block:
-				format.setFontFamilies(QStringList{ u"Menlo"_q, u"Consolas"_q } + ChatUi::font(st::text).families());
-				break;
-			case ChatWords::Mark::Hidden: continue;
-			}
-			_styles.append({ one.start, one.end - one.start, format });
+			if (one.mark == ChatWords::Mark::Hidden) continue;
+			_styles.append({ one.start, one.end - one.start, wordsFormat(one.mark) });
 		}
 	}
 

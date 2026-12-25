@@ -52,6 +52,14 @@ bool letter(QChar one) {
 	return digit(one) || (one >= u'A' && one <= u'Z') || (one >= u'a' && one <= u'z');
 }
 
+// Written on the first line of a block of code, it isn't shown.
+bool language(const QString &line) {
+	static const auto known = QStringList{ u"bash"_s, u"c"_s, u"cpp"_s, u"css"_s, u"go"_s, u"html"_s, u"java"_s,
+		u"javascript"_s, u"js"_s, u"json"_s, u"kotlin"_s, u"python"_s, u"rust"_s, u"sh"_s, u"sql"_s, u"swift"_s,
+		u"text"_s, u"ts"_s, u"typescript"_s, u"xml"_s, u"yaml"_s };
+	return known.contains(line.trimmed().toLower());
+}
+
 QString mask(QString text, int from, int to) {
 	for (auto i = from; i < to; ++i) {
 		if (!text.at(i).isSpace() && text.at(i) != kFrom && text.at(i) != kTo) text[i] = kCovered;
@@ -106,6 +114,11 @@ public:
 		return std::move(_done);
 	}
 
+	QList<Span> spans() {
+		walk(0, _size, {});
+		return std::move(_spans);
+	}
+
 private:
 	struct Range {
 		int from = 0, to = 0;
@@ -143,13 +156,11 @@ private:
 				_words += _raw.at(at++);
 				continue;
 			}
+			_spans.append({ mark, at, start, end, std::min(end + int(sign->text.size()), to) });
 			if (mark == Mark::Block) {
 				finish(false);
 				auto body = _raw.mid(start, end - start);
-				static const auto languages = QStringList{ u"bash"_s, u"c"_s, u"cpp"_s, u"css"_s, u"go"_s, u"html"_s, u"java"_s,
-					u"javascript"_s, u"js"_s, u"json"_s, u"kotlin"_s, u"python"_s, u"rust"_s, u"sh"_s, u"sql"_s, u"swift"_s,
-					u"text"_s, u"ts"_s, u"typescript"_s, u"xml"_s, u"yaml"_s };
-				if (const auto first = body.indexOf(u'\n'); first >= 0 && languages.contains(body.left(first).trimmed().toLower())) {
+				if (const auto first = body.indexOf(u'\n'); first >= 0 && language(body.left(first))) {
 					body = body.mid(first + 1);
 				}
 				while (body.startsWith(u'\n')) body.remove(0, 1);
@@ -271,10 +282,88 @@ private:
 	qsizetype _next = 0;
 	QString _words;
 	QList<Marked> _marks;
+	QList<Span> _spans;
 	bool _any = false;
 	Words _done;
 
 };
+
+// A text as its letters, each with the looks it has: one bit for every mark.
+struct Letters {
+	QString text;
+	QList<int> looks;
+	int from = 0, to = 0; // The chosen ones.
+};
+
+int bit(Mark mark) {
+	return 1 << int(mark);
+}
+
+Letters lettersOf(const QString &raw, int from, int to) {
+	auto sign = QList<bool>(raw.size(), false);
+	auto looks = QList<int>(raw.size(), 0);
+	for (const auto &one : spans(raw)) {
+		for (auto i = one.from; i < one.start; ++i) sign[i] = true;
+		for (auto i = one.end; i < one.to; ++i) sign[i] = true;
+		for (auto i = one.start; i < one.end; ++i) looks[i] |= bit(one.mark);
+	}
+	auto result = Letters();
+	for (auto i = 0; i <= raw.size(); ++i) {
+		if (i == from) result.from = int(result.text.size());
+		if (i == to) result.to = int(result.text.size());
+		if (i == raw.size() || sign.at(i)) continue;
+		result.text += raw.at(i);
+		result.looks.append(looks.at(i));
+	}
+	return result;
+}
+
+// Those next to each other with the same look, from the letter given.
+Marked runAt(const Letters &letters, int at, Mark mark) {
+	auto from = at, to = at + 1;
+	while (from > 0 && (letters.looks.at(from - 1) & bit(mark))) --from;
+	while (to < letters.looks.size() && (letters.looks.at(to) & bit(mark))) ++to;
+	return { mark, from, to };
+}
+
+constexpr auto kMarks = std::array{ Mark::Hidden, Mark::Bold, Mark::Italic, Mark::Strike, Mark::Code, Mark::Block };
+
+// Writes the signs again. Nothing if one look would end in the middle of another.
+std::optional<Edited> written(const Letters &letters) {
+	auto runs = QList<Marked>();
+	for (const auto mark : kMarks) {
+		for (auto i = 0; i < letters.looks.size();) {
+			if (!(letters.looks.at(i) & bit(mark))) {
+				++i;
+				continue;
+			}
+			runs.append(runAt(letters, i, mark));
+			i = runs.back().end;
+		}
+	}
+	// The longer one is outside.
+	std::stable_sort(runs.begin(), runs.end(), [](const Marked &a, const Marked &b) {
+		return a.start != b.start ? a.start < b.start : a.end > b.end;
+	});
+	const auto signOf = [](Mark mark) {
+		return std::find_if(kSigns.begin(), kSigns.end(), [&](const Sign &one) { return one.mark == mark; })->text;
+	};
+	auto result = Edited();
+	auto open = QList<Marked>();
+	auto next = qsizetype();
+	for (auto i = 0; i <= letters.text.size(); ++i) {
+		if (i == letters.to) result.to = int(result.text.size());
+		while (!open.isEmpty() && open.back().end == i) result.text += signOf(open.takeLast().mark);
+		for (; next < runs.size() && runs.at(next).start == i; ++next) {
+			if (!open.isEmpty() && runs.at(next).end > open.back().end) return {};
+			open.append(runs.at(next));
+			result.text += signOf(runs.at(next).mark);
+		}
+		if (i == letters.from) result.from = int(result.text.size());
+		if (i < letters.text.size()) result.text += letters.text.at(i);
+	}
+	return open.isEmpty() ? std::optional(result) : std::nullopt;
+}
 
 bool isCut(const QString &raw) {
 	return raw.size() >= kCut || raw.trimmed().endsWith(u'…');
@@ -295,6 +384,108 @@ QString Words::masked() const {
 Words read(const QString &raw, bool cut) {
 	if (signless(raw)) return { raw, {}, links(raw) };
 	return Reader(clean(raw), cut).read();
+}
+
+QList<Span> spans(const QString &raw) {
+	// Without those that turn the text all places would be others.
+	return std::any_of(raw.begin(), raw.end(), turns) || signless(raw) ? QList<Span>() : Reader(raw, false).spans();
+}
+
+std::optional<Edited> toggled(const QString &raw, int from, int to, Mark mark) {
+	auto letters = lettersOf(raw, std::min(from, to), std::max(from, to));
+	const auto &text = letters.text;
+	auto a = letters.from, b = letters.to;
+	while (a < b && text.at(a).isSpace()) ++a;
+	while (a < b && text.at(b - 1).isSpace()) --b;
+	if (a == b) return {};
+	const auto code = bit(Mark::Code) | bit(Mark::Block);
+	const auto wanted = mark == Mark::Code ? code : bit(mark);
+	const auto on = !std::all_of(letters.looks.begin() + a, letters.looks.begin() + b, [&](int look) { return look & wanted; });
+	const auto word = [&](int at) { return at >= 0 && at < text.size() && letter(text.at(at)); };
+	const auto number = [&](int at) { return at >= 0 && at < text.size() && digit(text.at(at)); };
+	const auto grow = [&] {
+		for (;;) {
+			const auto before = std::pair(a, b);
+			// Its signs would not be read inside a word.
+			if (mark == Mark::Italic) {
+				const auto part = [&](int at) { return word(at) || (at >= 0 && at < text.size() && text.at(at) == u'_'); };
+				if (part(a)) while (part(a - 1)) --a;
+				if (part(b - 1)) while (part(b)) ++b;
+			}
+			if (mark == Mark::Bold && number(a)) while (number(a - 1)) --a;
+			for (const auto other : kMarks) {
+				if (other == mark || (mark == Mark::Code && other != Mark::Hidden)) continue;
+				const auto whole = other == Mark::Code || other == Mark::Block;
+				for (auto i = a; i < b; ++i) {
+					if (!(letters.looks.at(i) & bit(other))) continue;
+					const auto run = runAt(letters, i, other);
+					i = run.end;
+					if (!whole && run.start <= a && run.end >= b) continue;
+					a = std::min(a, run.start);
+					b = std::max(b, run.end);
+				}
+			}
+			if (before == std::pair(a, b)) return;
+		}
+	};
+	grow();
+	auto kind = mark;
+	if (mark == Mark::Code) {
+		const auto body = QStringView(text).mid(a, b - a);
+		if (!on) {
+			// A block goes as a whole, with the lines it had for itself.
+			if (letters.looks.at(a) & bit(Mark::Block)) a = runAt(letters, a, Mark::Block).start;
+			if (letters.looks.at(b - 1) & bit(Mark::Block)) b = runAt(letters, b - 1, Mark::Block).end;
+			const auto first = letters.looks.at(a) & bit(Mark::Block), last = letters.looks.at(b - 1) & bit(Mark::Block);
+			for (auto i = a; i < b; ++i) letters.looks[i] &= ~code;
+			const auto drop = [&](int at, int count) {
+				letters.text.remove(at, count);
+				letters.looks.remove(at, count);
+				b -= count;
+			};
+			if (last && text.at(b - 1) == u'\n' && (b == text.size() || text.at(b) == u'\n')) drop(b - 1, 1);
+			if (const auto line = int(text.indexOf(u'\n', a)); first && line > a && line < b && language(text.mid(a, line - a))) drop(a, line - a);
+			if (first && a < b && text.at(a) == u'\n' && (!a || text.at(a - 1) == u'\n')) drop(a, 1);
+			if (a == b) return {};
+		} else {
+			// What was code already becomes one with it.
+			for (const auto one : { Mark::Code, Mark::Block }) {
+				if (letters.looks.at(a) & bit(one)) a = runAt(letters, a, one).start;
+				if (letters.looks.at(b - 1) & bit(one)) b = runAt(letters, b - 1, one).end;
+			}
+			if (body.contains(u'\n') || body.contains(u'`')) kind = Mark::Block;
+			for (auto i = a; i < b; ++i) letters.looks[i] = (letters.looks.at(i) & bit(Mark::Hidden)) | bit(kind);
+			if (kind == Mark::Block) {
+				// On lines of its own, so that its first word isn't taken for the name of a language.
+				for (const auto at : { b, a }) {
+					letters.text.insert(at, u'\n');
+					letters.looks.insert(at, letters.looks.at(at == b ? b - 1 : a));
+				}
+				b += 2;
+			}
+		}
+	} else {
+		for (auto i = a; i < b; ++i) letters.looks[i] = on ? letters.looks.at(i) | bit(mark) : letters.looks.at(i) & ~bit(mark);
+	}
+	// No look begins or ends with a gap.
+	for (const auto one : { Mark::Hidden, Mark::Bold, Mark::Italic, Mark::Strike }) {
+		for (auto i = 0; i < letters.looks.size(); ++i) {
+			if (!(letters.looks.at(i) & bit(one))) continue;
+			const auto run = runAt(letters, i, one);
+			for (auto j = run.start; j < run.end && letters.text.at(j).isSpace(); ++j) letters.looks[j] &= ~bit(one);
+			for (auto j = run.end; j > run.start && letters.text.at(j - 1).isSpace(); --j) letters.looks[j - 1] &= ~bit(one);
+			i = run.end;
+		}
+	}
+	letters.from = a;
+	letters.to = b;
+	auto result = written(letters);
+	if (!result) return {};
+	// It counts only if everybody reads it like that.
+	const auto after = lettersOf(result->text, result->from, result->to);
+	if (after.text != letters.text || after.looks != letters.looks) return {};
+	result->on = on;
+	return result;
 }
 
 QString plain(const QString &raw) {
