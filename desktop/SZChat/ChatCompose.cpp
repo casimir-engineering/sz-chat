@@ -1,3 +1,4 @@
+#include "ChatFind.h"
 #include "ChatRows.h"
 #include "ChatWindowState.h"
 #include "ChatPreview.h"
@@ -20,6 +21,7 @@ using namespace ChatUi;
 namespace {
 
 constexpr auto kChannelText = 8000; // Characters.
+constexpr auto kWideAt = QChar(0xFF20); // The @ of a Chinese keyboard.
 
 QStringList localFiles(const QMimeData *data) {
 	auto result = QStringList();
@@ -142,7 +144,7 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 	inputs->addWidget(attach);
 	composer = new Composer();
 	composer->submit = [this] {
-		if (mentions.box->isVisible()) takeSuggestion();
+		if (mentions.box->isVisible() && mentions.box->currentItem()) takeSuggestion();
 		else sendDraft();
 	};
 	composer->files = [this](const QMimeData *data, bool commit) { return takeFiles(data, commit); };
@@ -161,6 +163,9 @@ void ChatWindow::State::buildComposer(QVBoxLayout *chat) {
 		draft.nonce.clear();
 		refreshComposer();
 		suggestMembers();
+	});
+	connect(composer, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+		if (mentions.box->isVisible()) suggestMembers();
 	});
 	written->addWidget(composerBar);
 
@@ -712,42 +717,76 @@ bool ChatWindow::State::readyToSend(QStringList &paths) {
 	return true;
 }
 
-// The word being written after an @, if the cursor stands in one.
+// The word being written after an @, if the cursor stands in one. What looks like a mail address is none.
 static QString mentionWord(const QPlainTextEdit *edit, int *start = nullptr) {
 	const auto cursor = edit->textCursor();
 	const auto before = edit->toPlainText().left(cursor.position());
-	const auto at = before.lastIndexOf(u'@');
-	if (cursor.hasSelection() || at < 0 || (at > 0 && !before[at - 1].isSpace())) return {};
+	const auto at = std::max(before.lastIndexOf(u'@'), before.lastIndexOf(kWideAt));
+	if (cursor.hasSelection() || at < 0) return {};
+	const auto last = at ? before[at - 1] : QChar(u' ');
+	if (last.unicode() < 128 && (last.isLetterOrNumber() || u"._%+-"_q.contains(last))) return {};
 	const auto word = before.mid(at);
 	if (word.size() > 40 || word.contains(u'\n') || word.endsWith(u' ')) return {};
 	if (start) *start = at;
 	return word;
 }
 
+// In the person’s own groups: the members, as far as this device knows them, and whoever wrote what is shown.
+QStringList ChatWindow::State::mentionNames() const {
+	auto result = QStringList();
+	const auto add = [&](const QString &name) {
+		if (!name.isEmpty() && !result.contains(name)) result.append(name);
+	};
+	const auto guest = grouped && str(conversation, "distribution") == u"owner" && !flag(conversation, "is_creator");
+	const auto people = grouped && mentions.list.isEmpty() ? conversation[u"members"].toArray() : mentions.list;
+	for (const auto value : people) {
+		const auto person = value.toObject();
+		if (flag(person, "self") || flag(person, "left") || (guest && !flag(person, "creator"))) continue;
+		add(str(person, "name"));
+	}
+	if (guest) for (const auto value : shownItems()) {
+		const auto item = value.toObject();
+		if (flag(item, "outgoing")) continue;
+		// Someone who is no friend has a mark behind the name there, to tell two of the same name apart.
+		const auto name = str(item, "sender");
+		add(str(item, "sender_conversation_id").startsWith(u"member-"_q) ? name.section(u" · "_q, 0, -2) : name);
+	}
+	return result;
+}
+
 void ChatWindow::State::suggestMembers() {
-	const auto word = can("mention") ? mentionWord(composer) : QString();
+	const auto word = grouped || can("mention") ? mentionWord(composer) : QString();
 	mentions.box->hide();
 	if (word.isEmpty()) return;
-	if (mentions.chat != id) {
+	const auto whole = !grouped || flag(conversation, "has_more_members");
+	if (whole && mentions.chat != id) {
 		mentions.chat = id;
+		mentions.known = false;
 		mentions.list = {};
-		loadMembers(id, 0, {}, [this, chat = id](QJsonArray list, bool) {
+		loadMembers(grouped ? u"group:"_q + id : id, 0, {}, [this, chat = id](QJsonArray list, bool ok) {
 			if (id != chat) return;
+			if (!ok && list.isEmpty()) {
+				mentions.chat.clear(); // The next letter asks again.
+				return;
+			}
 			mentions.list = list;
+			mentions.known = true;
 			suggestMembers();
 		});
-		return;
 	}
+	const auto names = mentionNames();
 	mentions.box->clear();
-	for (const auto value : std::as_const(mentions.list)) {
-		const auto person = value.toObject();
-		const auto name = str(person, "name");
-		if (flag(person, "self") || name.isEmpty() || !name.contains(word.mid(1), Qt::CaseInsensitive)) continue;
+	for (const auto &name : names) {
+		if (!ListSearch::matches(name, word.mid(1))) continue;
 		mentions.box->addItem(name);
 		if (mentions.box->count() == 30) break;
 	}
+	if (names.isEmpty() && (!whole || mentions.known)) {
+		const auto nobody = new QListWidgetItem(tr("No members found"), mentions.box);
+		nobody->setFlags(Qt::NoItemFlags);
+	}
 	if (!mentions.box->count()) return;
-	mentions.box->setCurrentRow(0);
+	mentions.box->setCurrentRow(names.isEmpty() ? -1 : 0);
 	mentions.box->setFixedHeight(std::min(mentions.box->count(), 5) * mentions.box->sizeHintForRow(0) + st::gap);
 	mentions.box->show();
 }
@@ -761,7 +800,9 @@ void ChatWindow::State::takeSuggestion() {
 	auto cursor = composer->textCursor();
 	cursor.setPosition(start);
 	cursor.setPosition(start + int(word.size()), QTextCursor::KeepAnchor);
-	cursor.insertText(u"@"_q + item->text() + u" "_q);
+	const auto spaced = composer->document()->characterAt(start + int(word.size())) == u' ';
+	cursor.insertText(u"@"_q + item->text() + (spaced ? QString() : u" "_q));
+	if (spaced) cursor.movePosition(QTextCursor::NextCharacter);
 	composer->setTextCursor(cursor);
 	composer->setFocus();
 }

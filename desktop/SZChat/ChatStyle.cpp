@@ -190,7 +190,7 @@ void applyTheme(QWidget *window, const Colors &c) {
 			border: $line solid $muted; border-radius: $pad;
 		}
 		QListWidget::indicator:checked, QCheckBox::indicator:checked {
-			border-color: $accent; background: $accent;
+			border-color: $accent; background: $accent; image: url(:/szchat/checked.png);
 		}
 		QListWidget::item { padding: $gap; }
 		QListWidget::item:selected { background: $wash; color: $text; }
@@ -281,31 +281,8 @@ QPushButton *iconButton(QString name, QString text, QString icon) {
 	return result;
 }
 
-namespace {
-
-class SettingOption final : public QCheckBox {
-public:
-	explicit SettingOption(const QString &title) : QCheckBox(title) {
-		ChatHide::plain(this);
-	}
-
-private:
-	void paintEvent(QPaintEvent *event) override {
-		QCheckBox::paintEvent(event);
-		if (!isChecked()) return;
-		auto option = QStyleOptionButton();
-		initStyleOption(&option);
-		const auto rect = style()->subElementRect(QStyle::SE_CheckBoxIndicator, &option, this);
-		auto painter = QPainter(this);
-		TelegramUi::icon(u"check"_q, Qt::white).paint(&painter, rect);
-	}
-
-};
-
-}
-
 QCheckBox *settingCheck(QVBoxLayout *box, QString key, QString title, bool checked) {
-	const auto check = new SettingOption(title);
+	const auto check = ChatHide::plain(new QCheckBox(title));
 	check->setObjectName(key);
 	check->setCursor(Qt::PointingHandCursor);
 	check->setChecked(checked);

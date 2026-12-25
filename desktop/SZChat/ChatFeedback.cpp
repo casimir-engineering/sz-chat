@@ -195,7 +195,7 @@ bool ChatWindow::State::eventFilter(QObject *object, QEvent *event) {
 		if (taken) drop->acceptProposedAction();
 		return taken;
 	}
-	if (object == composer && event->type() == QEvent::KeyPress && mentions.box->isVisible()) {
+	if (object == composer && event->type() == QEvent::KeyPress && mentions.box->isVisible() && mentions.box->currentItem()) {
 		const auto key = static_cast<QKeyEvent*>(event)->key();
 		if (key == Qt::Key_Up || key == Qt::Key_Down) {
 			const auto count = mentions.box->count();

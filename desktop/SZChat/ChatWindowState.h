@@ -254,6 +254,7 @@ private:
 	void showPerson(const QString &member = {}, const QString &chat = {});
 	void loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done);
+	[[nodiscard]] QStringList mentionNames() const;
 	void suggestMembers();
 	void takeSuggestion();
 	struct {
@@ -286,6 +287,7 @@ private:
 	struct {
 		QString chat;
 		QJsonArray list;
+		bool known = false;
 		QListWidget *box = nullptr;
 	} mentions;
 	QWidget *extraBar = nullptr;

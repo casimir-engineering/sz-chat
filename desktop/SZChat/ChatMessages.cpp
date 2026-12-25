@@ -282,12 +282,14 @@ void ChatWindow::State::forward(const QStringList &keys) {
 
 void ChatWindow::State::loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done) {
-	const auto request = host->send(u"conversation_members"_q, { { u"conversation_id"_q, chat }, { u"offset"_q, offset } });
+	const auto own = chat.startsWith(u"group:"_q);
+	const auto request = own ? host->send(u"group_members"_q, { { u"group_id"_q, chat.mid(6) }, { u"offset"_q, offset } })
+		: host->send(u"conversation_members"_q, { { u"conversation_id"_q, chat }, { u"offset"_q, offset } });
 	callbacks.insert(request, [=, this](bool ok, QJsonObject page) {
 		auto list = before;
 		const auto next = page[u"members"].toArray();
 		for (const auto value : next) list.append(value);
-		if (ok && flag(page, "more") && !next.isEmpty() && list.size() < 2000) {
+		if (ok && flag(page, own ? "has_more_members" : "more") && !next.isEmpty() && list.size() < 2000) {
 			loadMembers(chat, int(list.size()), list, done);
 		} else {
 			done(list, ok);
