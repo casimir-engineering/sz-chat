@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -137,14 +139,20 @@ internal fun animatedPalette(target: ColorScheme): ColorScheme {
     )
 }
 
+/** The sky may get as light or as dark as a bubble. It then goes towards [clear] until the bubbles stand out from it as in Telegram. */
+private fun Color.apartFrom(bubble: Color, clear: Color): Color {
+    fun plain(color: Color) = maxOf(color.luminance(), bubble.luminance()) + .05f >= 1.19f * (minOf(color.luminance(), bubble.luminance()) + .05f)
+    return (0..20).map { lerp(this, clear, it / 20f) }.firstOrNull(::plain) ?: clear
+}
+
 @Composable
 internal fun chatBackdrop(): Brush {
     val style = LocalAppearance.current
     val sky = if (style.mode == DisplayMode.SUNSET) style.sky else null
-    val top by animateColorAsState(sky?.let { Color(it.top) } ?:
-        if (style.dark) Color(0xFF16222F) else Color(0xFFD8EBDE), tween(300), label = "Sky")
-    val bottom by animateColorAsState(sky?.let { Color(it.horizon) } ?:
-        if (style.dark) Color(0xFF0E1822) else Color(0xFFC3DFE7), tween(300), label = "Horizon")
+    val bubble = Tones.bubbleIn.now
+    val clear = if (style.dark) Color.Black else Tones.chatPage.day
+    val top by animateColorAsState(sky?.let { Color(it.top).apartFrom(bubble, clear) } ?: Tones.chatPage.now, tween(300), label = "Sky")
+    val bottom by animateColorAsState(sky?.let { Color(it.horizon).apartFrom(bubble, clear) } ?: Tones.chatPageEnd.now, tween(300), label = "Horizon")
     return Brush.verticalGradient(0f to top, 0.2f to top, 1f to bottom)
 }
 
@@ -159,7 +167,7 @@ internal fun bubbleShape(outgoing: Boolean): RoundedCornerShape {
 internal fun BoxScope.ChatPattern() {
     val context = LocalContext.current
     val alpha by androidx.compose.animation.core.animateFloatAsState(
-        if (LocalAppearance.current.pattern) .085f else 0f, tween(180), label = "Pattern")
+        if (!LocalAppearance.current.pattern) 0f else if (LocalAppearance.current.dark) .045f else .085f, tween(180), label = "Pattern")
     if (alpha > 0f) AsyncImage(model = remember(context) {
         ImageRequest.Builder(context).data(R.raw.default_pattern).decoderFactory(SvgDecoder.Factory()).build()
     }, contentDescription = null, modifier = Modifier.matchParentSize(), alpha = alpha,

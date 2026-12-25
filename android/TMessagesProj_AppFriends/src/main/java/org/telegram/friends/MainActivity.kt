@@ -14,7 +14,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -493,10 +492,10 @@ private fun MessengerScreens() {
                 else -> folders.state?.named(folders.tab)?.id
             }
             val shown = Shown(page, over)
-            AnimatedContent(shown, transitionSpec = {
-                val from = initialState.page
-                val to = targetState.page
-                screenChange(back = if (from == Page.Chats && to == Page.Chats) targetState.over == null
+            PageChange(shown, { before, after ->
+                val from = before.page
+                val to = after.page
+                if (from == Page.Chats && to == Page.Chats) after.over == null
                     else to == Page.Chats || from == Page.Cities || to == Page.Contacts && from != Page.Chats ||
                     (to == (from as? Page.Details)?.from) ||
                     (to == (from as? Page.GroupInfo)?.from) ||
@@ -505,8 +504,8 @@ private fun MessengerScreens() {
                     (to == (from as? Page.Folders)?.from) ||
                     (to == (from as? Page.Assistant)?.from) ||
                     (to == (from as? Page.Translation)?.from) ||
-                    (from != Page.Chats && to == Page.Settings))
-            }, label = "Navigation") { place ->
+                    (from != Page.Chats && to == Page.Settings)
+            }, "Navigation") { place ->
                 when (val current = place.page) {
                     Page.Chats -> holder.SaveableStateProvider(place.over?.let { "inbox/$it" } ?: "inbox") {
                         Inbox(visibleList, ready, library, { page = Page.Settings }, { page = Page.AddFriends }, { page = Page.Devices(current) },
@@ -619,7 +618,7 @@ private fun DraftScreen(id: String, library: ChatLibrary, display: @Composable (
 
 /** Room for a name and the line below it, also with large text. */
 @Composable
-internal fun headerHeight() = with(androidx.compose.ui.platform.LocalDensity.current) { maxOf(60.dp, 24.sp.toDp() * 2 + 4.dp) }
+internal fun headerHeight() = with(androidx.compose.ui.platform.LocalDensity.current) { maxOf(Sizes.bar, 24.sp.toDp() * 2 + 4.dp) }
 
 /** The picture of an open chat, beside its name. Until the chat is known, its place stays free, so that the name doesn't move. */
 @Composable
@@ -664,7 +663,7 @@ fun Header(title: String, subtitle: String = "", back: (() -> Unit)? = null, rou
 private val LocalButtonWidth = compositionLocalOf { 48.dp }
 
 @Composable
-fun TelegramButton(icon: Int, description: String, tint: Color = MaterialTheme.colorScheme.primary,
+fun TelegramButton(icon: Int, description: String, tint: Color = Tones.barIcon.now,
                    enabled: Boolean = true, sendOnRelease: Boolean = false, onClick: () -> Unit) {
     AndroidView(factory = { context ->
         val button = if (sendOnRelease) ComposerSendButton(context) else ImageButton(context)
@@ -694,38 +693,12 @@ internal fun TelegramTheme(content: @Composable () -> Unit) {
             insets.isAppearanceLightNavigationBars = !dark
         }
     }
-    val context = LocalContext.current
-    val palette = remember(dark) {
-        val asset = if (dark) "night.attheme" else "day.attheme"
-        val values = context.assets.open(asset).bufferedReader().useLines { lines ->
-            lines.mapNotNull { line -> line.substringAfter('=').toIntOrNull()?.let { line.substringBefore('=') to Color(it) } }.toMap()
-        }
-        val base = if (dark) darkColorScheme() else lightColorScheme()
-        val surface = values.getValue("actionBarDefault")
-        val inset = values["windowBackgroundGray"] ?: Color(0xFFF1F3F5)
-        val accent = values.getValue("chat_messagePanelSend")
-        base.copy(
-            surfaceContainer = surface,
-            surfaceContainerLow = surface,
-            surfaceContainerHigh = surface,
-            surfaceContainerHighest = inset,
-            surfaceTint = Color.Transparent,
-            secondary = accent,
-            secondaryContainer = accent.copy(alpha = 0.13f),
-            onSecondaryContainer = accent,
-            primary = values.getValue("chat_messagePanelSend"),
-            onPrimary = Color.White,
-            primaryContainer = values.getValue("chat_outBubble"),
-            onPrimaryContainer = values.getValue("chat_messageTextOut"),
-            surface = values.getValue("actionBarDefault"),
-            surfaceVariant = values.getValue("chat_inBubble"),
-            onSurface = values["chats_name"] ?: Color(0xFF18252F),
-            onSurfaceVariant = values["chats_message"] ?: Color(0xFF75808B),
-            background = values.getValue("chat_wallpaper"),
-            outlineVariant = if (dark) Color(0xFF34383E) else Color(0xFFE2E6EA),
-        )
-    }
+    val palette = remember(dark) { lookColors(dark) }
     CompositionLocalProvider(LocalAppearance provides appearance) {
-        MaterialTheme(colorScheme = animatedPalette(palette), content = content)
+        MaterialTheme(animatedPalette(palette), lookShapes, lookType) {
+            // A touched row gets as dark as Telegram's (listSelector).
+            CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration(rippleAlpha =
+                androidx.compose.material.ripple.RippleAlpha(.1f, .1f, .04f, .06f)), content = content)
+        }
     }
 }

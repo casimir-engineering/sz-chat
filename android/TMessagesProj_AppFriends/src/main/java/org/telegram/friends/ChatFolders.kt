@@ -1,7 +1,6 @@
 package org.telegram.friends
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -62,7 +61,7 @@ internal fun ChatFolders(store: FolderStore, directory: Map<String, JSONObject>,
         ?: base.named(only)?.let { FolderEdit(base, it, it.chats) }) }
     fun cancel() { if (initial != null || only != null) back() else edit = null }
     BackHandler(edit != null) { cancel() }
-    AnimatedContent(edit, transitionSpec = { screenChange(back = targetState == null) }, label = "Folder editor") { editing ->
+    PageChange(edit, { _, to -> to == null }, "Folder editor") { editing ->
         if (editing != null) EditFolder(store, editing, directory, plugins, shared, ::cancel) { saved ->
             if (initial != null) {
                 store.tab = saved?.id

@@ -35,6 +35,14 @@ internal class MessageField(context: Context) : EditText(context) {
             field = value
         }
 
+    /** Told where the cursor is, or -1 while text is selected. */
+    var moved: ((Int) -> Unit)? = null
+
+    override fun onSelectionChanged(start: Int, end: Int) {
+        super.onSelectionChanged(start, end)
+        moved?.invoke(if (start == end) end else -1)
+    }
+
     private var menu: ActionMode? = null
 
     override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? =

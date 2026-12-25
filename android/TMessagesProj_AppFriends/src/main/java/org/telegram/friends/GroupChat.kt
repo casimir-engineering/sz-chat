@@ -99,6 +99,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val available = feed?.searchable == true && data?.string("state") in setOf("active", "unavailable")
     val search = rememberHistorySearch((feed as? GroupFeed)?.account.orEmpty(), HistoryScope(group = id),
         available, extended = available, query = { checkNotNull(feed).search(it) }) { feed?.seek(it) }
+    val places = remember(history) { placesOf(history) }
     var away by remember(id) { mutableStateOf(false) }
     TranslateVisible(id, list, history, data?.optJSONObject("translate"))
     val target = groupReadTarget(data, history.firstOrNull())
@@ -134,7 +135,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     Column(Modifier.fillMaxSize()) {
         if (chosen.isNotEmpty()) Header(chosen.size.toString(), back = { picked = emptySet() }) {
             TelegramButton(R.drawable.msg_copy, "Copy") {
-                copyPrivateText(context, "Messages", chosen.map(::copyText).filter { it.isNotBlank() }.joinToString("\n"))
+                copyPrivateText(context, "Messages", chosen.map { plainWords(copyText(it)) }.filter { it.isNotBlank() }.joinToString("\n"))
                 picked = emptySet()
             }
             TelegramButton(R.drawable.msg_forward, "Forward") { forward = chosen.mapNotNull(::forwarded) }
@@ -170,7 +171,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                     away = followMessages(list, history, sent, data.string("highlight_item_id"), quiet, maxHeight)
                     LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
-                        contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
                         items(history, key = { it.string("item_id") }) { item ->
                             if (isNewLine(item)) { NewMessagesLine(); return@items }
                             MessageBubble(item, info, true, send,
@@ -197,6 +198,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                     else if (command != null) pending =
                                         PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
                                 },
+                                place = places[item.string("item_id")] ?: Place.ALONE,
                                 modifier = Modifier.animateItem(null, tween(160), null))
                         }
                         if (more) item { EarlierRow(earlier) }

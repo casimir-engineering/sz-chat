@@ -272,10 +272,15 @@ internal fun SearchList(search: HistorySearch) {
                     }
                     val color = MaterialTheme.colorScheme.primary
                     Text(buildAnnotatedString {
-                        for (part in hit.entries("excerpt")) {
+                        val parts = hit.entries("excerpt")
+                        val seen = veiled(parts.joinToString("") { it.string("text") })
+                        var at = 0
+                        for (part in parts) {
+                            val words = seen.substring(at, at + part.string("text").length)
+                            at += words.length
                             if (part.optBoolean("match")) withStyle(SpanStyle(color, fontWeight = FontWeight.Bold)) {
-                                append(part.string("text"))
-                            } else append(part.string("text"))
+                                append(words)
+                            } else append(words)
                         }
                     }, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }

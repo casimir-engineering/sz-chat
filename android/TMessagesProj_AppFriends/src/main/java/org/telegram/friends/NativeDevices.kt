@@ -1,7 +1,6 @@
 package org.telegram.friends
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -131,7 +130,7 @@ internal fun NativeDevices(profile: JSONObject?, settings: JSONObject?, back: ()
 
     var query by remember { mutableStateOf("") }
     BackHandler(enabled = linking, onBack = ::closeJoin)
-    AnimatedContent(linking, transitionSpec = { screenChange(back = !targetState) }, label = "Link a device") { joining ->
+    PageChange(linking, { _, to -> !to }, "Link a device") { joining ->
         Column(Modifier.fillMaxSize()) {
             Header(if (joining) join?.string("title").orEmpty().ifBlank { "Link a device" } else "Devices",
                 back = if (joining) ::closeJoin else back)

@@ -56,9 +56,9 @@ internal fun ChangeablePicture(own: Boolean, original: String, enabled: Boolean,
     var menu by remember { mutableStateOf(false) }
     Box {
         PictureButton(enabled, { if (own) menu = true else choose() }, picture = picture)
-        androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
-            androidx.compose.material3.DropdownMenuItem({ Text("Choose photo") }, { menu = false; choose() })
-            androidx.compose.material3.DropdownMenuItem({ Text(original) }, { menu = false; remove() })
+        DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem({ Text("Choose photo") }, { menu = false; choose() })
+            DropdownMenuItem({ Text(original) }, { menu = false; remove() })
         }
     }
 }

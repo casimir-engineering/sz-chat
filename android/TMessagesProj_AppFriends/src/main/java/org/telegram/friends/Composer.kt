@@ -42,6 +42,8 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
         else draft.text.toByteArray().size > state.optInt("max_text_bytes", 32768)
     val overLimit = remember(draft.text) { tooLong(draft) }
     var editor by remember { mutableStateOf<EditText?>(null) }
+    // Where the cursor is, or -1 while text is selected.
+    var cursor by remember(id) { mutableIntStateOf(-1) }
     val attaches = features == null || "photo" in features || "file" in features
     // Pictures being read that were pasted or came from the keyboard. Send waits for them.
     var reading by remember(id) { mutableIntStateOf(0) }
@@ -138,7 +140,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
             }
         }
     }
-    if (features != null && "mention" in features) MentionChoices(id, draft.body) { draft = draft.withBody(it) }
+    if (group != null || features != null && "mention" in features) MentionChoices(id, group, draft.body, cursor, editor)
     if (overLimit) Text("Message is too long.", Modifier.padding(8.dp), color = colors.error)
     val voice = rememberVoiceInput(id, draftState, group == null && (features == null || "voice" in features), enabled && !picking && reading == 0 && !paused,
         report, ::submit)
@@ -175,7 +177,10 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
                 }
             }
         }
-        MessageEditor(draftState, state.string("placeholder"), enabled, take = ::take) { editor = it }
+        MessageEditor(draftState, state.string("placeholder"), enabled, take = ::take) { field ->
+            editor = field
+            (field as? MessageField)?.moved = { cursor = it }
+        }
         }
         val sends = enabled && !picking && reading == 0 && !paused && !overLimit && !draft.empty && !voice.busy
         VoiceOrSend(voice, draft.empty, sends) {
@@ -186,33 +191,12 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
 
 internal fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
 
-private val mention = Regex("""(?:^|\s)@([^\s@]{0,40})$""")
-
-/** The members whose name begins like what is written after @. */
-@Composable
-private fun MentionChoices(id: String, body: String, choose: (String) -> Unit) {
-    val typed = mention.find(body)?.groupValues?.get(1) ?: return
-    val members = remember(id) { ChatMembers(id) }
-    LaunchedEffect(members) { while (members.more && !members.failed) members.load() }
-    val matches = remember(members.people, typed) {
-        members.people.filter { !it.optBoolean("self") && found(typed, it.string("name")) }.take(30)
-    }
-    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
-        items(matches, key = { it.string("id") }) { person ->
-            val name = person.string("name")
-            Row(Modifier.fillMaxWidth().clickable { choose(body.dropLast(typed.length) + name + " ") }
-                .padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                FriendsAvatar(person.optJSONObject("avatar") ?: remember(name) { initialsAvatar(name) }, 32.dp)
-                Text(name, Modifier.padding(start = 12.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
 @Composable
 internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder: String, enabled: Boolean,
                                     memoryOnly: Boolean = false, take: ((GivenPictures) -> Unit)? = null, editor: (EditText) -> Unit = {}) {
     var draft by draftState
+    // The name is in the header already.
+    val hint = if (placeholder.startsWith("Message ")) "Message" else placeholder
     val colors = MaterialTheme.colorScheme
     val messageSize = LocalAppearance.current.textSize.sp
     val forget = KeyboardPrivacy.of(androidx.compose.ui.platform.LocalContext.current).on
@@ -237,7 +221,7 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
         }
     }, update = {
         it.textSize = messageSize.value
-        if (it.hint != placeholder) it.hint = placeholder
+        if (it.hint != hint) it.hint = hint
         if (it.isEnabled != enabled) it.isEnabled = enabled
         it.take = take
         it.forgetful(forget)
@@ -245,7 +229,7 @@ internal fun RowScope.MessageEditor(draftState: MutableState<Draft>, placeholder
         it.setHintTextColor(colors.onSurfaceVariant.toArgb())
         editor(it)
         if (it.text.toString() != draft.body) it.replaceBody(draft.body)
-    }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shown = { draft.body.isEmpty() && isLabel(placeholder) })
+    }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shown = { draft.body.isEmpty() && isLabel(hint) })
 }
 
 private fun EditText.replaceBody(value: String) {

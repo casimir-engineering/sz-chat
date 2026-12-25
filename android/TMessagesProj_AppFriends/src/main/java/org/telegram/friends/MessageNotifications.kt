@@ -293,7 +293,7 @@ internal object MessageNotifications : NotificationPresenter {
         val own = if (latest.kind == "group") GroupPictures.of(latest.thread.removePrefix("group:")) else linked?.optJSONObject("avatar")
         val icon = avatar(context, latest.title, own?.takeIf { it.string("kind") == "image" }?.string("path").orEmpty())
         val count = (old?.number ?: 0) + batch.size
-        val builder = base(context).setContentTitle(latest.title).setContentText(latest.body)
+        val builder = base(context).setContentTitle(latest.title).setContentText(previewWords(latest.body))
             .setLargeIcon(icon).setWhen(card?.`when`?.takeIf { again } ?: System.currentTimeMillis()).setShowWhen(true)
             .setContentIntent(openChat(context, tag)).setDeleteIntent(action(context, DISMISS, tag, revision))
             .setNumber(count).setSilent(again || latest.silent)
@@ -320,7 +320,7 @@ internal object MessageNotifications : NotificationPresenter {
                     if (!group) setIcon(IconCompat.createWithBitmap(icon))
                 }.build()
                 val timestamp = runCatching { Instant.parse(item.time).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
-                style.addMessage(splitReply(text)?.body ?: text, timestamp, person)
+                style.addMessage(previewWords(splitReply(text)?.body ?: text), timestamp, person)
             }
             builder.setStyle(style)
             if (latest.reply != null || latest.kind == "group") {

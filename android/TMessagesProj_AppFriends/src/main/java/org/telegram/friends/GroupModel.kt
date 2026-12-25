@@ -134,8 +134,10 @@ internal fun groupBubbles(snapshot: JSONObject): List<JSONObject> {
             .put("highlighted", target.isNotBlank() && historyId == target)
             .put("direction", if (outgoing) "out" else "in").put("text", row.string("text"))
             .put("sender", if (outgoing) "" else row.string("sender")).put("sender_id", if (outgoing) "" else sender)
-            .put("status", JSONObject().put("label", status))
-            .put("time_label", clockLabel(sentAt))
+            .put("status", JSONObject().put("label", status).put("state", if (outgoing) row.string("state") else "")
+                // The creator passes it on, so it is no longer only here.
+                .put("sent", outgoing && row.string("state") == "accepted_by_owner"))
+            .put("time_label", clockLabel(sentAt)).put("sent_ms", row.optLong("sent_at") * 1000)
             .put("edited", row.optBoolean("edited")).putOpt("reactions", row.optJSONArray("reactions"))
             .putOpt("translation", row.optJSONObject("translation"))
             .apply {
