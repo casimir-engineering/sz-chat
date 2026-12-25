@@ -131,7 +131,10 @@ internal fun copyText(item: JSONObject): String = when (item.string("kind")) {
 /** The text of a voice message, once it was asked for. */
 internal fun voiceWords(item: JSONObject) = item.optJSONObject("transcript")?.string("text").orEmpty()
 
-private val inline = setOf("accept_offer", "fetch_from_friend", "retry_item", "open", "open_file", "load_item")
+/** What gets a file that isn’t here, from whoever has it. */
+internal val downloads = setOf("accept_offer", "fetch_from_friend", "fetch_from_device")
+
+private val inline = setOf("accept_offer", "fetch_from_friend", "fetch_from_device", "retry_item", "open", "open_file", "load_item")
 private val destructive = setOf("decline_offer", "cancel_transfer", "cancel_message", "recall_message")
 
 // Taking a message back brings its own question, which ActionConfirmation shows.
@@ -154,7 +157,7 @@ internal fun messageCommand(item: JSONObject, action: JSONObject): MessageComman
     val message = item.string("kind") == "message"
     if (!transfer && !message) return null
     val command = when (name) {
-        "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_friend" ->
+        "accept_offer", "decline_offer", "cancel_transfer", "fetch_from_friend", "fetch_from_device" ->
             if (transfer) MessageCommand(name, "transfer_id", item.string("transfer_id")) else null
         "cancel_message" -> if (message) MessageCommand(name, "message_id", item.string("item_id")) else null
         "recall_message", "edit_message" -> MessageCommand(name, "item_id", item.string("item_id"))

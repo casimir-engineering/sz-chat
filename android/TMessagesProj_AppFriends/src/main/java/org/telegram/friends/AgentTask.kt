@@ -66,8 +66,7 @@ internal class Outcome(val told: JSONObject, val line: String? = null, val undo:
 
 /** An action that has been looked at and is ready to be done. The card shows [title] and [detail]. */
 internal class Prepared(val title: String, val detail: String = "", val button: String = "Do it",
-                        /** The names and texts that must all stand in the person's own words for it to count as asked for. */
-                        val named: List<String> = emptyList(), val always: Boolean = true,
+                        val always: Boolean = true,
                         /** The chats where others see it. Even what is always allowed is asked for unless the person named them. */
                         val to: List<String> = emptyList(),
                         /** Can be undone, but lets others in meanwhile. Asked for once the task read what others wrote. */
@@ -127,17 +126,6 @@ internal class Refs {
         data?.optJSONObject("chats")?.let { all -> all.keys().asSequence().sortedBy { it.drop(1).toInt() }.forEach { chats[it] = all.getString(it) } }
         private = data?.optBoolean("private") == true
     }
-}
-
-/** Whether [words] asks for exactly this, in the person's own words and without a "not" anywhere. */
-internal fun askedFor(words: String, tool: ToolSpec, named: List<String>): Boolean {
-    fun flat(text: String) = plain(text).replace(Regex("[\\s\"“”„«»‘’']+"), " ").trim()
-    val said = flat(words)
-    val parts = said.split(Regex("[^\\p{L}\\p{N}]+")).toSet()
-    val not = setOf("not", "don", "dont", "never", "without", "nicht", "nie", "kein", "keine", "ohne", "ne", "pas", "jamais", "sans")
-    if (parts.any { it in not } || listOf("别", "不", "勿").any { it in said }) return false
-    if (tool.words.isEmpty() || tool.words.none { word -> flat(word).let { if (it.all { c -> c.code < 0x2E80 }) it in parts else it in said } }) return false
-    return named.isNotEmpty() && named.all { standsIn(said, flat(it)) }
 }
 
 /** Whether an answer says that something can't be done, in the languages people use most here. */
@@ -295,11 +283,10 @@ internal class AgentTask(
         web(tool.name, given)
         val action = hands.prepare(tool.name, given)
         if (tool.kind == ToolKind.ASK) {
-            val asked = foreign && askedFor(words, tool, action.named)
-            val unsure = !action.to.all(hands::clearly)
-            if (!action.always || tool.name !in allowed || foreign && !asked || unsure) {
+            val unsure = action.to.isNotEmpty() && !hands.clearly(action.to)
+            if (!action.always || tool.name !in allowed || foreign || unsure) {
                 when (hold(Pause.Card(action.title, action.detail, action.button,
-                    if (action.always && tool.name !in allowed) tool.always else "", action.always && tool.name in allowed && foreign && !asked, action.rows,
+                    if (action.always && tool.name !in allowed) tool.always else "", action.always && tool.name in allowed && foreign, action.rows,
                     unsure = action.always && tool.name in allowed))) {
                     Pause.Card.Reply.NO -> { declined = true; return failure("The person doesn’t want this. Don’t try it another way.") }
                     Pause.Card.Reply.ALWAYS -> allowed.add(tool.name)

@@ -81,7 +81,6 @@ internal class ToolSpec(row: JSONObject) {
     val about = row.getString("about")
     /** What "Always allow this" stands for, after "lets me". Empty where it isn't offered. */
     val always = row.string("always")
-    val words = if (row.has("words")) row.strings("words") else emptyList()
     val fields = row.getJSONObject("takes").let { takes ->
         takes.keys().asSequence().map { ToolField(it.removeSuffix("?"), it.endsWith("?"), takes.getString(it)) }.toList()
     }

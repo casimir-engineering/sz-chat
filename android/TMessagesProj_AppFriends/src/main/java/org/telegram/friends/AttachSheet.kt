@@ -129,7 +129,7 @@ internal fun cameraFile(context: Context, name: String): File {
     return File(File(root, UUID.randomUUID().toString()).apply { mkdirs() }, name)
 }
 
-private fun shareAuthority(context: Context) = "${context.packageName}.szfriends.share"
+internal fun shareAuthority(context: Context) = "${context.packageName}.szfriends.share"
 internal fun shared(context: Context, file: File) = FileProvider.getUriForFile(context, shareAuthority(context), file)
 
 /** Once a photo from the camera has been copied for sending, the camera's own one goes. */
@@ -140,12 +140,12 @@ internal fun forgetShot(context: Context, uri: Uri) {
 /**
  * What the paper clip opens while [open]: the phone's latest photos, its camera, its gallery and its files.
  * [room]: how many more can be sent. [files] gets what was chosen in another app
- * or is null where only photos can be sent. [take] gets what was picked, in that order.
+ * or is null where only photos can be sent. [videos]: whether those can be sent too. [take] gets what was picked, in that order.
  * It stays in the composition while closed, because the camera and the gallery answer after that.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: ((List<Uri>) -> Unit)?, report: (String?) -> Unit, note: String = "", take: (List<Uri>) -> Unit) {
+internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: ((List<Uri>) -> Unit)?, report: (String?) -> Unit, note: String = "", videos: Boolean = files != null, take: (List<Uri>) -> Unit) {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val prefs = remember { context.getSharedPreferences("attach", Context.MODE_PRIVATE) }
@@ -193,7 +193,7 @@ internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: ((L
     }
     fun openGallery() {
         close()
-        val request = PickVisualMediaRequest(if (files == null) ActivityResultContracts.PickVisualMedia.ImageOnly
+        val request = PickVisualMediaRequest(if (!videos) ActivityResultContracts.PickVisualMedia.ImageOnly
             else ActivityResultContracts.PickVisualMedia.ImageAndVideo)
         try { if (room > 1) several.launch(request) else one.launch(request) }
         catch (_: Exception) { report("Couldn’t open your photos.") }
@@ -215,7 +215,7 @@ internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: ((L
     }
     val shots by produceState<List<Shot>?>(null, allowed, looked) {
         value = if (allowed == PhotoAccess.NONE) emptyList() else withContext(Dispatchers.IO) {
-            runCatching { latest(context, videos = files != null) }.getOrDefault(emptyList())
+            runCatching { latest(context, videos) }.getOrDefault(emptyList())
         }
     }
     // “Files” then opens SZ Files, which only has what is on this phone.
@@ -258,10 +258,8 @@ internal fun AttachSheet(open: Boolean, room: Int, close: () -> Unit, files: ((L
             if (picked.isEmpty()) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = if (elsewhere) 0.dp else 10.dp), Arrangement.SpaceEvenly) {
                 Source(R.drawable.msg_photos, "Gallery", ::openGallery)
                 Source(R.drawable.msg_camera, "Camera") { openCamera(false) }
-                if (files != null) {
-                    Source(R.drawable.msg_videocall, "Video") { openCamera(true) }
-                    Source(R.drawable.msg_sendfile, "Files") { close(); chooser.open() }
-                }
+                if (videos) Source(R.drawable.msg_videocall, "Video") { openCamera(true) }
+                if (files != null) Source(R.drawable.msg_sendfile, "Files") { close(); chooser.open() }
             }
             if (picked.isEmpty() && elsewhere) TextButton({ close(); chooser.elsewhere() }, Modifier.align(Alignment.CenterHorizontally)) {
                 Text("Files from Drive or another app")

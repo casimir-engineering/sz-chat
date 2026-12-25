@@ -21,23 +21,64 @@ internal const val DEFAULT_MODEL = "openai/gpt-4.1-mini"
 /**
  * One message of a conversation. [told] is what the model reads where that is more than the person sees. [pictures] stay
  * in memory only; [gone] is how many there were when the conversation was saved. [blind]: answered while it couldn’t read
- * chats, from nothing but what goes along then.
+ * chats, from nothing but what goes along then. [files]: what was attached.
+ * [away]: its pictures don’t go along any more.
  */
-internal data class Turn(val user: Boolean, val text: String, val told: String = text, val pictures: List<ByteArray> = emptyList(), val gone: Int = 0, val blind: Boolean = false) {
-    /** [look]: with its pictures. */
-    fun encode(look: Boolean = true) = JSONObject().put("role", if (user) "user" else "assistant").put("content", when {
-        pictures.isNotEmpty() && look -> withPictures(told, pictures)
+internal data class Turn(val user: Boolean, val text: String, val told: String = text, val pictures: List<ByteArray> = emptyList(), val gone: Int = 0, val blind: Boolean = false,
+                         val files: List<Attachment> = emptyList(), val away: Boolean = false) {
+    /** [look]: with its pictures. [parts]: what goes along of its files. */
+    fun encode(look: Boolean = true, parts: List<JSONObject> = emptyList()) = JSONObject().put("role", if (user) "user" else "assistant").put("content", when {
+        files.isNotEmpty() -> withPictures(if (pictures.size + gone > 0 && !(look && !away)) (told + "\n\n" + goneNote(pictures.size + gone)).trim() else told,
+            if (look && !away) pictures else emptyList()).apply { parts.forEach(::put) }
+        pictures.isNotEmpty() && look && !away -> withPictures(told, pictures)
         pictures.size + gone > 0 -> (told + "\n\n" + goneNote(pictures.size + gone)).trim()
         else -> told
     })
+    /** Without its pictures and files, which it only shows. */
+    fun left() = copy(away = pictures.isNotEmpty(), files = files.map { if (it.inside is Inside.Closed || it.inside is Inside.Gone) it else Attachment(it.name, Inside.Gone) })
     /** A picture counts about as much as the model reads for it. */
-    val size get() = told.toByteArray().size + pictures.size * 6000
+    val size get() = told.toByteArray().size + if (away) 0 else pictures.size * 6000
 }
 
-/** The turns for a request, with the pictures of the newest two messages that have some. Without any if the model can’t [look]. */
-internal fun List<Turn>.encoded(look: Boolean): List<JSONObject> {
-    val looked = filter { it.pictures.isNotEmpty() }.takeLast(2)
-    return map { turn -> turn.encode(look && looked.any { it === turn }) }
+/** So many pictures of a conversation go along, those of the newest messages first. */
+private const val PICTURES = 12
+
+/** [turns] as they go along with a request, the first of them being the one at [from]. */
+internal class Going(val turns: List<Turn>, val from: Int)
+
+/** The newest of these turns that a model has room for, with as many of their files and pictures. Those of the newest messages come first. */
+internal fun List<Turn>.going(takes: Takes): Going {
+    val room = Room(takes)
+    var pictures = PICTURES
+    var full = false
+    var going = newest(room.talk).ifEmpty { takeLast(1) }.asReversed().map { turn ->
+        if (turn.files.isEmpty() && turn.pictures.isEmpty()) return@map turn
+        if (!turn.away) pictures -= turn.pictures.size
+        val away = turn.pictures.isNotEmpty() && (turn.away || full || pictures < 0)
+        if (!full && !room.fit(shares(turn.files, takes))) full = true
+        turn.copy(away = away, files = if (full) turn.left().files else turn.files)
+    }.asReversed()
+    fun size(turn: Turn) = turn.size + shares(turn.files, takes).sumOf { it.size }
+    var size = going.sumOf(::size)
+    // What is oldest goes first, always with its answer. The question itself stays.
+    while (size > room.all && going.size > 1) {
+        val next = (1 until going.size).firstOrNull { going[it].user } ?: break
+        size -= going.take(next).sumOf(::size)
+        going = going.drop(next)
+    }
+    return Going(going, this.size - going.size)
+}
+
+/** The turns for a request. Without pictures if the model can’t [look]. */
+internal suspend fun List<Turn>.encoded(look: Boolean, takes: Takes?): List<JSONObject> = withContext(Dispatchers.Default) {
+    val last = indexOfLast { it.files.isNotEmpty() }
+    mapIndexed { index, turn ->
+        val parts = if (takes == null) emptyList() else shares(turn.files, takes).flatMap { it.parts() }
+        // Most models keep what comes again and again for a while by themselves, which costs less. Those of Anthropic want to be told how far.
+        if (index == last && takes?.model?.startsWith("anthropic/") == true) turn.encode(look, parts + JSONObject().put("type", "text").put("text", "(This was the last file.)")
+            .put("cache_control", JSONObject().put("type", "ephemeral")))
+        else turn.encode(look, parts)
+    }
 }
 
 /** The newest of these turns that fit in [bytes], starting with a question. */
@@ -56,7 +97,7 @@ internal suspend fun room(model: String, used: Int, wanted: Int): Int {
     return (most - used).coerceIn(0, wanted.toLong()).toInt()
 }
 private const val SMALL = 72_000
-private const val LARGE = 400_000
+internal const val LARGE = 400_000
 
 internal const val KEY_REFUSED = "OpenRouter doesn’t accept your key."
 
@@ -104,7 +145,8 @@ internal suspend fun openRouterAnswer(key: String, body: JSONObject): JSONObject
             403 -> throw ModelFailure("OpenRouter refused this request. Try other words or another model.", 403)
             402 -> throw ModelFailure("OpenRouter needs more credits.", 402)
             429 -> throw ModelFailure("Too many requests. Try again later.", 429, connection.getHeaderField("Retry-After")?.toLongOrNull())
-            400, 404 -> throw ModelFailure("This model can’t be used here. Choose another one.")
+            400, 404 -> throw ModelFailure("This model can’t be used here. Choose another one.", 400)
+            413 -> throw ModelFailure("This message is too large. Remove a file or a picture.", 413)
             else -> throw ModelFailure("OpenRouter is unavailable. Try again later.")
         }
         val response = ByteArrayOutputStream()

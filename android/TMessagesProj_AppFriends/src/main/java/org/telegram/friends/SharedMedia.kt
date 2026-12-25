@@ -57,8 +57,6 @@ internal val LocalShowShared = compositionLocalOf<(String, String, SharedKind) -
 /** What can be in a chat at all: with an older library a group of friends has nothing but text. */
 internal fun sharedKinds(chat: String) = if (chat.startsWith("group:") && "groups.files" !in FriendsHost.helperCapabilities()) listOf(SharedKind.LINKS) else SharedKind.entries
 
-private val downloads = setOf("accept_offer", "fetch_from_friend")
-
 internal class SharedItem(val item: JSONObject, val day: String, val link: String = "") {
     val key = item.string("item_id") + "|" + link
 }
@@ -195,7 +193,7 @@ internal fun SharedMedia(chat: String, title: String, first: SharedKind, ready: 
         val action = item.entries("actions").firstOrNull { it.string("action") in downloads } ?: return null
         val command = messageCommand(item, action) ?: return null
         return {
-            if (oneTap(item) || command.name == "fetch_from_friend") send(command)
+            if (oneTap(item) || command.name != "accept_offer") send(command)
             else pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
         }
     }

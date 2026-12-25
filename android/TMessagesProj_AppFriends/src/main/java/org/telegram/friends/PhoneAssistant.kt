@@ -143,7 +143,7 @@ class AssistantMessage(
     val sentAt: String?,
 )
 
-private class AssistantTarget(val id: String, val ref: String, val row: JSONObject) {
+private class AssistantTarget(val id: String, val ref: String, val row: JSONObject, val all: Map<String, JSONObject>) {
     val name get() = row.string("title").ifBlank { "Unnamed chat" }
     val group get() = ref.startsWith("group:")
 }
@@ -277,8 +277,8 @@ abstract class BasePhoneAssistantService : AppFunctionService() {
     private suspend fun chats(account: String): List<AssistantTarget> {
         val able = FriendsHost.helperCapabilities()
         val groups = if ("groups" in able) view("groups") else null
-        return accessibleChats(chatDirectory(friends { currentOrdinaryChats() }, groups))
-            .map { (ref, row) -> AssistantTarget(noticeTag(account, ref), ref, row) }
+        val all = chatDirectory(friends { currentOrdinaryChats() }, groups)
+        return accessibleChats(all).map { (ref, row) -> AssistantTarget(noticeTag(account, ref), ref, row, all) }
     }
 
     private suspend fun chat(account: String, id: String) = chats(account).firstOrNull { it.id == id }
@@ -294,6 +294,7 @@ abstract class BasePhoneAssistantService : AppFunctionService() {
     private suspend fun messages(chat: AssistantTarget): List<AssistantMessage> {
         var day = ""
         var clock = ""
+        val asked = mutableMapOf<String, Boolean>()
         return items(chat).mapNotNull { item ->
             val kind = item.string("kind")
             if (kind == "day") { day = item.string("label"); clock = "" }
@@ -302,7 +303,7 @@ abstract class BasePhoneAssistantService : AppFunctionService() {
             val raw = item.string("text")
             val reply = splitReply(raw)
             AssistantMessage(
-                sender = if (item.string("direction") == "out") null else item.string("sender").ifBlank { chat.name },
+                sender = if (item.string("direction") == "out") null else if (chat.group && blockedIn(chat.ref, item.string("sender_id"), chat.all, asked)) MEMBER else item.string("sender").ifBlank { chat.name },
                 text = (reply?.body ?: raw).ifBlank { null },
                 quotedText = reply?.quote,
                 fileName = item.optJSONObject("file")?.string("name")?.ifBlank { null },

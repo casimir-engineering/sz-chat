@@ -53,7 +53,7 @@ internal fun reading(context: Context, account: String, agent: Agent): String {
 /** The same while reading is on, whether it is now or not. */
 internal fun Allowed.reading(agent: Agent): String {
     val rights = this
-    val grant = rights.whole(agent.grant)
+    val grant = counted(rights.whole(agent.grant))
     val chats = rights.summary(grant)
     return when {
         !grant.granted -> "Can’t read your chats"
@@ -64,6 +64,23 @@ internal fun Allowed.reading(agent: Agent): String {
 }
 
 internal fun isBlocked(row: JSONObject) = row.optBoolean("blocked")
+
+/** Stands in a group for someone the person blocked. No agent gets their name. */
+internal const val MEMBER = "Member"
+
+/**
+ * Whether the person blocked this member of a [group], by ID, as a name can change. Whoever has no chat in [chats] is
+ * looked up, once for all of [asked], and counts as blocked if that fails.
+ */
+internal suspend fun blockedIn(group: String, member: String, chats: Map<String, JSONObject>, asked: MutableMap<String, Boolean>): Boolean {
+    if (member.isEmpty() || member == "you") return false
+    chats[member]?.let { return isBlocked(it) }
+    return asked.getOrPut("$group/$member") {
+        try { isBlocked(FriendsHost.call("person", JSONObject().put("conversation_id", group).put("member_id", member))) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { true }
+    }
+}
 
 /** Every chat the Assistant can act on, also those of linked apps. Feedback channels stay outside it. */
 internal fun assistantChats(directory: Map<String, JSONObject>) = directory.filterValues {
@@ -86,9 +103,14 @@ private object Conversations {
         SealedFile(context, "szchat.assistant.1", "AssistantChat", "szchat.assistant.1/$account/$agent")
 
     class Saved(val turns: List<Turn>, val draft: String, val refs: JSONObject?)
+    /** Only the name is kept, and why a file couldn't be read: attaching that one again wouldn't help. */
+    private fun filed(file: Attachment): Any = (file.inside as? Inside.Closed)?.let { JSONObject().put("name", file.name).put("why", it.why) } ?: file.name
+    private fun filed(turn: JSONObject) = turn.optJSONArray("files")?.let { all -> (0 until all.length()).map { all.get(it) } }.orEmpty().map {
+        if (it is JSONObject) Attachment(it.getString("name"), Inside.Closed(it.getString("why"))) else Attachment(it.toString(), Inside.Gone)
+    }
     suspend fun read(context: Context, account: String, agent: String): Saved? = scope.async {
         val data = file(context, account, agent).read()?.let { JSONObject(String(it, Charsets.UTF_8)) } ?: return@async null
-        Saved(data.entries("turns").map { Turn(it.getBoolean("user"), it.getString("text"), it.optString("told", it.getString("text")), gone = it.optInt("pictures"), blind = it.optBoolean("blind")) },
+        Saved(data.entries("turns").map { Turn(it.getBoolean("user"), it.getString("text"), it.optString("told", it.getString("text")), gone = it.optInt("pictures"), blind = it.optBoolean("blind"), files = filed(it)) },
             data.string("draft"), data.optJSONObject("refs"))
     }.await()
 
@@ -98,7 +120,7 @@ private object Conversations {
             if (turns.isEmpty() && draft.isEmpty()) return@launch file.delete()
             var left = LIMIT
             val rows = turns.takeLastWhile { left -= it.size + it.text.length; left >= 0 }.map { turn ->
-                JSONObject().put("user", turn.user).put("text", turn.text).apply { if (turn.told != turn.text) put("told", turn.told); if (turn.pictures.size + turn.gone > 0) put("pictures", turn.pictures.size + turn.gone); if (turn.blind) put("blind", true) }
+                JSONObject().put("user", turn.user).put("text", turn.text).apply { if (turn.told != turn.text) put("told", turn.told); if (turn.pictures.size + turn.gone > 0) put("pictures", turn.pictures.size + turn.gone); if (turn.blind) put("blind", true); if (turn.files.isNotEmpty()) put("files", JSONArray(turn.files.map(::filed))) }
             }
             file.write(JSONObject().put("turns", JSONArray(rows)).put("draft", draft).putOpt("refs", refs).toString().toByteArray())
         }
@@ -133,6 +155,10 @@ internal class AssistantSession(val account: String, private val context: Contex
     var typing = false
     val turns = mutableStateListOf<Turn>()
     val draft = mutableStateOf(Draft())
+    /** What is in the files of [draft]. Its pictures aren't in here. */
+    val inside = mutableStateMapOf<java.io.File, Attachment>()
+    /** Lets go of [files], which aren't in [draft] any more. */
+    fun forget(files: List<java.io.File>) { files.forEach(inside::remove); discard(files) }
     /** What was done in this conversation, and what the person is asked now. */
     val lines = mutableStateListOf<DoneLine>()
     var pause by mutableStateOf<Pause<*>?>(null)
@@ -158,7 +184,8 @@ internal class AssistantSession(val account: String, private val context: Contex
         generation = null
         thinking = false
         turns.clear()
-        discard(draft.value.files)
+        forget(draft.value.files)
+        inside.clear()
         draft.value = Draft()
         lines.clear()
         pause = null

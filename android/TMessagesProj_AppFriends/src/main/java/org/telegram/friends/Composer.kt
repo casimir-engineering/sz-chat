@@ -219,7 +219,7 @@ internal fun Composer(id: String, draftState: MutableState<Draft>, state: JSONOb
     } } }
     }
     }
-    EmojiPanel(emoji, editor)
+    EmojiPanel(emoji, editor, enabled, report, stickerSender(id, group != null, features, enabled && deliver == null, report) { submitted() })
 }
 
 internal fun isPicture(file: java.io.File) = file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")

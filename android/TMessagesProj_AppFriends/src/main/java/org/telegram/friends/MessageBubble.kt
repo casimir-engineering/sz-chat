@@ -228,7 +228,7 @@ internal fun MessageBubble(
     val shown = wordsShown(key)
     val links = remember(read, shown) { messageParts(read).flatMap { part -> part.links.filter { shown || !part.hides(it) } } }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val opening = actions.firstOrNull { canRunInline(it) && it.string("action") in setOf("open", "open_file", "accept_offer") }
+    val opening = actions.firstOrNull { canRunInline(it) && (it.string("action") in setOf("open", "open_file") || it.string("action") in downloads) }
     if (inAlbum) {
         Box {
             AlbumPhoto(item, selected, onSelect, opening?.let { { onAction(it) } } ?: onFile) { menu = hasMenu }
@@ -244,6 +244,7 @@ internal fun MessageBubble(
     fun byTap(action: JSONObject) = when (action.string("action")) {
         "load_item" -> coming != null
         "accept_offer" -> voice && (waits || oneTap)
+        "fetch_from_friend", "fetch_from_device" -> voice
         "cancel_transfer" -> voice && !outgoing // Still in its menu.
         "open", "open_file" -> voice
         else -> false
@@ -314,7 +315,9 @@ internal fun MessageBubble(
                         else if (picture != null) Box {
                             PictureContent(item, picture, opening?.let { { onAction(it) } } ?: onFile) { menu = hasMenu }
                         } else if (waits && !voice && opening != null) PlaceToGet(item) { onAction(opening) }
-                        if (voice) VoiceContent(item, outgoing, waits || oneTap, opening?.takeIf { it.string("action") == "accept_offer" }?.let { { onAction(it) } })
+                        if (voice) opening?.takeIf { it.string("action") in downloads }.let { get ->
+                            VoiceContent(item, outgoing, waits || oneTap || get != null && get.string("action") != "accept_offer", get?.let { { onAction(it) } })
+                        }
                         // A sticker comes by itself and quickly, so nothing needs saying meanwhile.
                         if ((!sticker || item.optJSONObject("progress") == null) && !waits) FileContent(item, pictured, voice)
                         if (read.isNotBlank()) said()

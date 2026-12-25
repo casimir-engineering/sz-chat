@@ -16,9 +16,24 @@ internal enum class LinkedReach { UNASKED, YES, NO }
 internal fun Allowed.whole(grant: Access): Access =
     if (linkedChats.isEmpty()) grant else grant.copy(chats = grant.chats + linkedChats, titles = true, excerpts = true)
 
+/**
+ * [access] without the chats of linked apps that were deleted, only to count it for the person. They stay chosen: one of
+ * them counts again once somebody writes in it.
+ */
+internal fun counted(access: Access): Access {
+    if (access.chats.none(::isAppRef)) return access
+    // Older ones may be missing in the list.
+    val list = FriendsHost.list.value?.takeUnless { it.optBoolean("more_linked") } ?: return access
+    val there = list.entries("rows").mapTo(hashSetOf()) { it.string("conversation_id") }
+    return access.copy(chats = access.chats.filterTo(mutableSetOf()) { !isAppRef(it) || it in there })
+}
+
+/** Of the chats chosen one by one in linked apps, how many are there. */
+internal fun Allowed.linkedCount() = counted(Access(chats = linkedChats)).chats.size
+
 /** [grant] in words, for the person. */
 internal fun Allowed.summary(grant: Access) =
-    if (grant.all && linked != LinkedReach.YES && hasLinkedChats()) allBut(linkedChats.size) else grant.summary()
+    if (grant.all && linked != LinkedReach.YES && hasLinkedChats()) allBut(linkedCount()) else counted(grant).summary()
 
 /** All chats, but of linked apps only those [chosen] one by one. */
 internal fun allBut(chosen: Int) = if (chosen == 0) "all chats except your linked apps" else "all chats, but only $chosen from your linked apps"

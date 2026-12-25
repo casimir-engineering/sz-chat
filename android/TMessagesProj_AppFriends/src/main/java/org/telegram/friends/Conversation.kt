@@ -121,6 +121,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
     val showPerson = LocalShowPerson.current
     val tapCard = rememberCardTaps(id) { error = it }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
+    val stickers = rememberStickerActions(id) { error = it }
     VoiceStops(id) { data?.entries("items").orEmpty() }
     fun can(feature: String) = feature in features || !linked && feature == "quote"
     val chosen = remember(picked, data) { data?.entries("items").orEmpty().filter { it.string("item_id") in picked } }
@@ -262,11 +263,11 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 onInfo = if (data != null && !linked) messageInfoAction(HistoryScope(direct = id), item) else null,
                                 onReply = { draft.value = draft.value.replyingTo(it, item.string("item_id")) },
                                 onForward = { forward = listOf(it) },
-                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + if (data == null) emptyList() else pins.choices(item) + files.choices(item) + channel?.choices(item).orEmpty(),
+                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + if (data == null) emptyList() else pins.choices(item) + stickers.choices(item) + files.choices(item) + channel?.choices(item).orEmpty(),
                                 footer = channel?.footer(item, answer),
                                 place = places[item.string("item_id")] ?: Place.ALONE,
                                 onFile = if (data == null || !hasFile(item)) null else ({ files.open(item, data.entries("items")) }),
-                                chat = if (linked || data == null) "" else id,
+                                chat = if (linked) "" else id,
                                 oneTap = linked,
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onQuote = jump,
@@ -302,10 +303,11 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                             catch (cancel: CancellationException) { throw cancel }
                                             catch (_: Exception) { error = "Couldn’t download this. Try again." }
                                         }
-                                        command?.name == "fetch_from_friend" -> scope.launch {
+                                        command?.name == "fetch_from_friend" || command?.name == "fetch_from_device" -> scope.launch {
                                             try { FriendsHost.call(command.name, command.arguments()) }
                                             catch (cancel: CancellationException) { throw cancel }
-                                            catch (failure: Exception) { error = (failure as? app.shenzhen.friends.plugin.FriendsException)?.message ?: "Couldn’t get this file again. Try again." }
+                                            catch (failure: Exception) { error = (failure as? app.shenzhen.friends.plugin.FriendsException)?.message ?:
+                                                if (command.name == "fetch_from_device") "Couldn’t download this. Try again." else "Couldn’t get this file again. Try again." }
                                         }
                                         command != null && needsConfirmation(action) ->
                                             pending = PendingAction(item.string("item_id"), command, action.optJSONObject("confirm"))
@@ -329,6 +331,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                 }
             }
             if (search.list) SearchList(search, over)
+            stickers.Note(Modifier.align(Alignment.BottomCenter).padding(12.dp))
             notice?.let {
                 Snackbar(Modifier.align(Alignment.BottomCenter).padding(12.dp)) { Text(it) }
             }

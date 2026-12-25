@@ -31,7 +31,8 @@ internal fun groupFile(row: JSONObject, message: JSONObject): JSONObject = messa
     put("kind", "transfer")
     put("state", if (state == "sent") "delivered" else state)
     put("status_label", row.string("transfer_label"))
-    for (name in listOf("transfer_id", "media", "caption", "duration_ms", "file", "thumbnail", "progress", "meta_label", "album"))
+    for (name in listOf("transfer_id", "media", "caption", "duration_ms", "file", "thumbnail", "progress", "meta_label", "album",
+        "sticker", "width", "height", "my_sticker", "sticker_id"))
         if (!row.isNull(name)) put(name, row.get(name))
     if (optJSONObject("quote") == null) splitCaption(string("caption"))?.let {
         put("quote", JSONObject().put("text", it.quote)).put("caption", it.body)

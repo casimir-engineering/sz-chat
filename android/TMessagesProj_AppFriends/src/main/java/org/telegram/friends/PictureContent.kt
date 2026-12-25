@@ -140,7 +140,7 @@ internal fun PictureContent(item: JSONObject, shown: MessagePicture, open: (() -
     val video = isVideo(item)
     val progress = item.optJSONObject("progress")
     val waiting = progress == null && !hasFile(item) &&
-        (item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") == "accept_offer" })
+        (item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") in downloads })
     Box(Modifier.padding(top = 2.dp, bottom = 3.dp).then(pictureSize(shown))
         .clip(RoundedCornerShape(10.dp)).background(LocalContentColor.current.copy(alpha = .08f))
         .combinedClickable(onClickLabel = if (open == null) "Message options" else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",

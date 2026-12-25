@@ -76,9 +76,12 @@ internal fun EditText.insert(emoji: String) {
     setSelection((from + emoji.length).coerceAtMost(length()))
 }
 
-/** Stands below the writing field, as high as the keyboard was, so that the field stays where it is when they change places. */
+/**
+ * Stands below the writing field, as high as the keyboard was, so that the field stays where it is when they change places.
+ * [sticker] sends one of the person's stickers. Without it there are only emoji.
+ */
 @Composable
-internal fun EmojiPanel(state: EmojiPanelState, editor: EditText?) {
+internal fun EmojiPanel(state: EmojiPanelState, editor: EditText?, ready: Boolean = true, report: (String?) -> Unit = {}, sticker: ((OwnSticker) -> Unit)? = null) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
@@ -97,6 +100,7 @@ internal fun EmojiPanel(state: EmojiPanelState, editor: EditText?) {
     }
     if (state.phase == EmojiPanelState.Phase.CLOSED) return
     var searching by remember { mutableStateOf(false) }
+    var stickers by remember { mutableStateOf(prefs.getBoolean("stickers", false)) }
     val rise = remember { Animatable(if (keyboard > 0) 1f else 0f) }
     LaunchedEffect(state.phase) {
         when (state.phase) {
@@ -129,10 +133,14 @@ internal fun EmojiPanel(state: EmojiPanelState, editor: EditText?) {
         drawRect(ground, size = androidx.compose.ui.geometry.Size(size.width, size.height + bars.getBottom(this) * rise.value))
     }.clipToBounds().pointerInput(Unit) { }, Alignment.TopCenter) {
         Box(Modifier.fillMaxWidth().requiredHeight(maxOf(shown, 230.dp)).wrapContentHeight(Alignment.Top)) {
-            EmojiGrid(Modifier.fillMaxSize(), onSearch = { searching = it }, erase = {
-                editor?.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-                editor?.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
-            }) { editor?.insert(it) }
+            Column(Modifier.fillMaxSize()) {
+                if (sticker != null && stickers) StickerGrid(Modifier.weight(1f).fillMaxWidth(), ready, report, sticker)
+                else EmojiGrid(Modifier.weight(1f).fillMaxWidth(), onSearch = { searching = it }, erase = {
+                    editor?.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+                    editor?.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+                }) { editor?.insert(it) }
+                if (sticker != null && !searching) PanelParts(stickers) { stickers = it; prefs.edit { putBoolean("stickers", it) } }
+            }
         }
     }
 }

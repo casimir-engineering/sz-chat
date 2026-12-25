@@ -92,6 +92,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
     val sendable = remember(data) { groupSendable(data) }
     val chosen = remember(picked, messages) { messages.asReversed().filter { it.string("kind") in setOf("message", "transfer") && it.string("item_id") in picked } }
     val files = rememberFileActions({ forward = listOf(it) }) { error = it }
+    val stickers = rememberStickerActions(id) { error = it }
     VoiceStops(id) { messages }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
     val note = data?.string("files_note").orEmpty()
@@ -221,7 +222,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 onForward = { forward = listOf(it) },
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
                                 chatTranslated = data?.optJSONObject("translate")?.optBoolean("on") == true,
-                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + pins.choices(item) + files.choices(item),
+                                extra = translateChoices(id, item, data?.optJSONObject("translate")) + pins.choices(item) + stickers.choices(item) + files.choices(item),
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->
                                     change("react", item.string("item_id"), JSONObject().put("emoji", emoji), "Couldn’t react. Try again.")
@@ -254,6 +255,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                 }
             }
             if (search.list) SearchList(search, over)
+            stickers.Note(Modifier.align(Alignment.BottomCenter).padding(12.dp))
             notice?.let {
                 Snackbar(Modifier.align(Alignment.BottomCenter).padding(12.dp)) { Text(it) }
             }

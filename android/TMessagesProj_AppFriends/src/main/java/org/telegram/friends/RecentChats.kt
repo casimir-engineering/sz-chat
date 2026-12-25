@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-// UI only. A short tail without actions, paths of files or contact details paints
+// UI only. A short tail without actions (but for getting a file), paths of files (but for pictures and voice messages) or contact details paints
 // while the real open_conversation subscription starts. Never persisted.
 internal class RecentChats {
     private var account = ""
@@ -68,9 +68,19 @@ internal class RecentChats {
                 left -= it.string("text").length
                 row.put("translation", it)
             }
+            // What a voice message says, once it was written down.
+            item.optJSONObject("transcript")?.let { left -= it.string("text").length; row.put("transcript", it) }
             item.string("quote_translation").takeIf { it.isNotEmpty() }?.let { left -= it.length; row.put("quote_translation", it) }
             item.optJSONObject("thumbnail")?.let { row.put("thumbnail", it) }
             item.optJSONObject("file")?.let { row.put("file", JSONObject().put("name", it.string("name"))) }
+            // Without a picture they would first be a line of text. A video would take too long to read here.
+            if (item.optBoolean("sticker")) row.put("sticker", true)
+            if (item.optBoolean("sticker") || item.isNull("thumbnail") && isPhotoOrVideo(item) && !isVideo(item))
+                messagePicture(item)?.let { row.put("thumbnail", JSONObject().put("path", it.path).put("width", it.width).put("height", it.height)) }
+            // Each is a line of its own, and coming later it would push the chat up.
+            if (isVoice(item)) voiceFile(item)?.let { row.getJSONObject("file").put("path", it.path) }
+            item.entries("actions").filter { it.string("action") == "fetch_from_device" || it.string("action") == "fetch_from_friend" }
+                .takeIf { it.isNotEmpty() }?.let { row.put("transfer_id", item.string("transfer_id")).put("actions", JSONArray(it)) }
             if (left < 0) break
             rows += row
         }

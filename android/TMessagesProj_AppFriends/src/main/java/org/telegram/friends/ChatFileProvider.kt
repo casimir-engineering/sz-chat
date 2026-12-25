@@ -13,8 +13,8 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
 
-/** Where files of chats are: those that came, those sent from here, and a channel's. Never anything else of the account. */
-private val chatFolders = listOf("received", "Outgoing", "feedback/in", "feedback/out", "feedback/posts")
+/** Where files of chats are: those that came, those sent from here, the person's stickers, and a channel's. Never anything else of the account. */
+private val chatFolders = listOf("received", "Outgoing", "stickers", "feedback/in", "feedback/out", "feedback/posts")
 
 /** The file at [path], if it is one of a chat. */
 internal fun fileOfChats(context: Context, path: String): File {

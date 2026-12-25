@@ -68,7 +68,7 @@ internal fun givenName(context: Context, uri: Uri): String {
     val plain = name.map { if (it in "/\\" || it.isISOControl()) '_' else it }.joinToString("").trim().trimStart('.')
     val end = plain.substringAfterLast('.', "").takeIf { it.length in 1..12 }?.let { ".$it" }.orEmpty()
     // A name can have 255 bytes. Only a longer one is shortened, by whole letters.
-    var start = plain.removeSuffix(end)
+    var start = plain.removeSuffix(end).take(1000)
     while ((start + end).toByteArray().size > 200) start = start.substring(0, start.offsetByCodePoints(start.length, -1))
     return (start.trim() + end).ifBlank { "File" }
 }

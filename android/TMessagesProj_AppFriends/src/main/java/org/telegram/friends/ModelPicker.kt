@@ -105,6 +105,7 @@ internal object Models : ModelList() {
             val answer = fetch(ADDRESS)
             looks = looks(answer)
             eyes = answer.entries("data").associate { it.string("id") to ("image" in it.optJSONObject("architecture")?.strings("input_modalities").orEmpty()) }
+            papers = answer.entries("data").filter { "file" in it.optJSONObject("architecture")?.strings("input_modalities").orEmpty() }.mapTo(HashSet()) { it.string("id") }
             list = read(answer).also { check(it.isNotEmpty()) }
         }
     }
@@ -113,6 +114,13 @@ internal object Models : ModelList() {
     var assistant by mutableStateOf<String?>(null)
 
     private var eyes = emptyMap<String, Boolean>()
+    /** The models that read PDFs themselves. */
+    private var papers = emptySet<String>()
+    /** What [model] can take besides text. */
+    suspend fun takes(model: String): Takes {
+        val sees = sees(model)
+        return Takes(model, sees, if (sees == null) null else model in papers, list?.firstOrNull { it.id == model }?.context ?: 0)
+    }
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var asking: Job? = null
     /** Whether [model] can look at pictures. Null: not known, as the list can't be loaded or doesn't have it. */

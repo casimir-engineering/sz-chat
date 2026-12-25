@@ -137,6 +137,14 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     var reading by remember { mutableIntStateOf(0) }
     var looking by remember { mutableStateOf<java.io.File?>(null) }
     val edits = remember { Edits() }
+    var attaching by remember { mutableStateOf(false) }
+    // What goes along of the files, as it stands at each of them. Null while that isn't known.
+    val filed = session.draft.value.files.mapNotNull { file -> session.inside[file]?.let { file to it } }
+    var takes by remember(profile.model) { mutableStateOf<Takes?>(null) }
+    val holds = filed.isNotEmpty() || session.turns.any { it.files.isNotEmpty() }
+    LaunchedEffect(profile.model, holds, session.turns.size) { if (holds) takes = Models.takes(profile.model) }
+    val shares = remember(filed, takes, filed.map { it.second.refused }) { takes?.let { shares(filed.map { one -> one.second }, it) } }
+    val waits = filed.isNotEmpty() && shares == null
     val enabled = base != null && !store.busy && session.ready && !session.saving && !thinking && !busy
     val status = when {
         session.pause != null -> "Waiting for you"
@@ -145,7 +153,7 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     }
     fun send() {
         val files = session.draft.value.files
-        if (!enabled || reading > 0 || prompt.isBlank() && files.isEmpty()) return
+        if (!enabled || reading > 0 || waits || prompt.isBlank() && files.isEmpty()) return
         if (Translation.secret.isEmpty()) {
             // Perhaps the saved key only needs another moment.
             if (Translation.closed) scope.launch { Translation.reopen(); if (Translation.secret.isEmpty()) asking = true else again = true } else asking = true
@@ -163,21 +171,26 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
         if (files.isEmpty()) return session.ask(prompt)
         // More can be written meanwhile. It stays in the field.
         val words = session.draft.value.body
+        var failed = "Couldn’t read this picture. Remove it and try another one."
         busy = true
         scope.launch {
             try {
-                if (Models.sees(profile.model) == false) { session.notice = BLIND; return@launch }
-                val pictures = files.map { pictureForModel(it) }
-                session.ask(prompt, words, files, pictures)
+                val pictures = files.filter { it !in session.inside }
+                if (pictures.isNotEmpty() && Models.sees(profile.model) == false) { session.notice = BLIND; return@launch }
+                val seen = pictures.map { pictureForModel(it) }
+                val attached = files.mapNotNull { file -> session.inside[file]?.let { file to it } }
+                failed = "Couldn’t read a file. Remove it and attach it again."
+                load(attached)
+                session.ask(prompt, words, files, seen, attached.map { it.second })
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { session.notice = "Couldn’t read this picture. Remove it and try another one." }
+            catch (_: Exception) { session.notice = failed }
             finally { busy = false }
         }
     }
     /** Pictures that were pasted, came from the keyboard or were dropped on the field. */
     fun take(given: GivenPictures) {
         session.notice = null
-        if (session.draft.value.files.size + given.uris.size > MOST_PICTURES) { session.notice = "Add up to $MOST_PICTURES pictures to one message."; return }
+        if (session.draft.value.files.count { it !in session.inside } + given.uris.size > MOST_PICTURES) { session.notice = "Add up to $MOST_PICTURES pictures to one message."; return }
         if (given.uris.any { app.contentResolver.getType(it).orEmpty().startsWith("video/") }) { session.notice = "Only pictures can be added here."; return }
         reading++
         scope.launch {
@@ -188,6 +201,33 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
             catch (_: Exception) { session.notice = "Couldn’t read this picture."; return@launch }
             finally { reading-- }
             if (Models.sees(profile.model) == false && session.draft.value.files.isNotEmpty()) session.notice = BLIND
+        }
+    }
+    /** What was chosen in the attach menu. */
+    fun attach(uris: List<android.net.Uri>) {
+        session.notice = null
+        reading++
+        scope.launch {
+            try {
+                val room = (MOST_FILES - session.draft.value.files.size).coerceAtLeast(0)
+                val added = attach(app, uris.take(room))
+                var pictures = MOST_PICTURES - session.draft.value.files.count { it !in session.inside }
+                val (kept, over) = added.partition { it.file != null || pictures-- > 0 }
+                discard(over.map { it.copy })
+                kept.forEach { one -> one.file?.let { session.inside[one.copy] = it } }
+                session.draft.value = session.draft.value.let { it.withFiles(it.files + kept.map { one -> one.copy }) }
+                val asked = minOf(uris.size, room)
+                session.notice = when {
+                    over.isNotEmpty() -> "A message can have up to $MOST_PICTURES pictures. The others weren’t added."
+                    uris.size > room -> "A message can have up to $MOST_FILES files. The others weren’t added."
+                    added.size < asked -> unread(asked - added.size, asked)
+                    kept.any { it.file == null } && Models.sees(profile.model) == false -> BLIND
+                    else -> null
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (none: NoRoom) { session.notice = none.message }
+            catch (_: Exception) { session.notice = unread(uris.size, uris.size) }
+            finally { reading-- }
         }
     }
     /** Changes from before version 55. */
@@ -212,7 +252,9 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
     if (changing) AgentPicker(session, profile) { changing = false }
     if (settings) AssistantSettings(session, profile, { settings = false; agents = true }, { settings = false; changing = true },
         { settings = false; context = true }, { settings = false; asking = false }) { settings = false }
-    if (looking != null) SendPreview(session.draft, looking, edits, false, { looking = null }, if (enabled && reading == 0) ({ looking = null; send() }) else null)
+    if (looking != null) SendPreview(session.draft, looking, edits, false, { looking = null }, if (enabled && reading == 0 && !waits) ({ looking = null; send() }) else null)
+    AttachSheet(attaching, (MOST_FILES - session.draft.value.files.size).coerceAtLeast(1), { attaching = false }, ::attach, { session.notice = it },
+        "What you attach goes to OpenRouter and the company that runs the model, also with your next questions.", videos = false, take = ::attach)
     asking?.let { goOn -> AskKey({ asking = null }) { if (goOn) again = true } }
     LaunchedEffect(again, enabled) { if (again && enabled) { again = false; send() } }
     var editor by remember { mutableStateOf<EditText?>(null) }
@@ -292,7 +334,8 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                             val item = remember(turn) { JSONObject().put("kind", "message").put("text", turn.text)
                                 .put("direction", if (turn.user) "out" else "in") }
                             Column(Modifier.animateItem(placementSpec = tween(160)), Arrangement.spacedBy(3.dp)) {
-                                if (turn.pictures.isNotEmpty() || turn.gone > 0) SentPictures(turn.pictures, turn.gone)
+                                if (turn.pictures.isNotEmpty() || turn.gone > 0) SentPictures(turn.pictures, turn.gone, turn.away)
+                                if (turn.files.isNotEmpty()) SentFiles(turn.files, takes)
                                 if (turn.text.isNotBlank()) MessageBubble(item, {}, false, false, {}, {}, {})
                             }
                         }
@@ -302,11 +345,11 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
                             Column(Modifier.padding(12.dp)) {
                                 Text("Tell me what to do in SZ Chat: sort chats into folders, change a setting, find a message or write to a friend. " +
                                     "I ask you before anything reaches other people or can’t be undone.")
-                                if (!told) Text("What you write and the pictures you add here go to OpenRouter and the company that runs the model, together with this " +
+                                if (!told) Text("What you write and the pictures and files you add here go to OpenRouter and the company that runs the model, together with this " +
                                     "conversation, the names of your folders and the chats you let me read. We ask them not to keep it.",
                                     Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp)
                                 if (Translation.secret.isEmpty() && !Translation.closed) TextButton({ asking = false }) { Text("Set up OpenRouter") }
-                                if (!blind && reads.startsWith("Can’t")) TextButton({ context = true }) { Text("Choose chats I can read") }
+                                if (!blind && reads.startsWith("Can’t")) TextButton({ context = false }) { Text("Choose chats I can read") }
                             }
                         }
                     }
@@ -315,19 +358,22 @@ private fun AgentConversation(session: AssistantSession, profile: Agent, store: 
             if (base == null && store.failure != null) TextButton({ scope.launch { store.load() } }) { Text("Retry loading folders") }
             // What it can read, and for how long. A tap opens the page for exactly that.
             val now = session.using
-            if (base != null && !blind && (!reads.startsWith("Can’t") || !now.granted && !session.once.granted)) ReadRow(reads, enabled) { context = true }
+            if (base != null && !blind && (!reads.startsWith("Can’t") || !now.granted && !session.once.granted)) ReadRow(reads, enabled) { context = !reads.startsWith("Can’t") }
             if (now.granted) ReadRow("This message only: ${if (now.all && session.apart) allBut(now.chats.count(::isAppRef)) else now.summary()}", false)
             else if (!blind && session.once.granted) ReadRow("Next message only: ${session.once.summary()}", enabled, { session.clearContext() }) { context = false }
             val files = session.draft.value.files
-            if (files.isNotEmpty() || reading > 0) DraftPictures(files, reading > 0, enabled, { looking = it }) { gone -> session.draft.value = session.draft.value.let { it.withFiles(it.files - gone) }; discard(listOf(gone)) }
+            if (files.isNotEmpty() || reading > 0) DraftPictures(files, filed.associate { (file, _) -> file to shares?.getOrNull(filed.indexOfFirst { it.first == file })?.note }, reading > 0, enabled, { looking = it }) { gone -> session.draft.value = session.draft.value.let { it.withFiles(it.files - gone) }; session.forget(listOf(gone)) }
             Row(Modifier.fillMaxWidth().keepClear().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!blind) TelegramButton(R.drawable.input_attach, "Let it read chats for your next message", colors.onSurfaceVariant, enabled) { context = false }
+                TelegramButton(R.drawable.input_attach, "Attach photos or files", colors.onSurfaceVariant, enabled) {
+                    editor?.let { it.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0) }
+                    attaching = true
+                }
                 MessageEditor(session.draft, "Message", true, memoryOnly = true, take = { take(it) }) { editor = it }
                 if (thinking) TelegramButton(R.drawable.msg_cancel, "Stop generating") {
                     session.generation?.cancel()
                     session.clearContext()
                     session.notice = "Stopped."
-                } else TelegramButton(R.drawable.msg_send, "Send", colors.primary, enabled = enabled && reading == 0 && (prompt.isNotBlank() || files.isNotEmpty()), sendOnRelease = true, onClick = ::send)
+                } else TelegramButton(R.drawable.msg_send, "Send", colors.primary, enabled = enabled && reading == 0 && !waits && (prompt.isNotBlank() || files.isNotEmpty()), sendOnRelease = true, onClick = ::send)
             }
         }
     }

@@ -176,7 +176,7 @@ internal fun AlbumPhoto(item: JSONObject, selected: Boolean?, select: (() -> Uni
     val shown = messagePicture(item)
     val state = item.string("state")
     val video = isVideo(item)
-    val waiting = item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") == "accept_offer" }
+    val waiting = item.optJSONObject("get") != null || item.entries("actions").any { it.string("action") in downloads }
     val size = if (waiting) item.optJSONObject("file")?.string("size_label").orEmpty() else ""
     Box(Modifier.fillMaxSize().background(LocalContentColor.current.copy(alpha = .08f)).combinedClickable(
         onClickLabel = if (open == null) "Message options" else if (waiting) (if (video) "Get this video" else "Get this photo") else "Open",
