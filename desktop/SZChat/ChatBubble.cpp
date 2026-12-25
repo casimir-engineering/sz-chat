@@ -1114,6 +1114,14 @@ void pickAgain(QWidget *row, const PickedText &before) {
 	}
 }
 
+bool dropPicked() {
+	if (!MessageText::Chosen) return false;
+	// One in a chat that was left ends too, but nobody saw it.
+	const auto seen = MessageText::Chosen->isVisible();
+	MessageText::Chosen->choose(0, 0);
+	return seen;
+}
+
 bool copyPicked() {
 	const auto text = MessageText::Chosen ? MessageText::Chosen->chosen() : QString();
 	if (text.isEmpty()) return false;

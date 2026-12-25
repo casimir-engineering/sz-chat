@@ -182,6 +182,7 @@ ChatWindow::State::State(ChatWindow *window, FriendsClient *client)
 				call->showControls();
 				return;
 			}
+			if (dropPicked()) return;
 			if (!chosen.refs.isEmpty()) stopChoosing();
 			else if (pages->currentWidget() == info.page) closeInfo();
 			else if (mentions.box->isVisible()) mentions.box->hide();

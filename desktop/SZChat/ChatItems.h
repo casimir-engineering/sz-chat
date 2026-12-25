@@ -201,6 +201,8 @@ struct PickedText {
 // The same part of a message that was drawn anew.
 void pickAgain(QWidget *row, const PickedText &before);
 bool copyPicked();
+// Ends it. False if nothing chosen was to be seen.
+bool dropPicked();
 
 struct Bubble {
 	int limit = 0;

@@ -220,6 +220,7 @@ void ChatWindow::State::leaveTalk() {
 
 void ChatWindow::State::showTalk() {
 	showPending();
+	const auto part = pickedText();
 	clear(assistantMessages);
 	const auto &lines = agent->lines;
 	const auto done = [&](int after, bool rest) {
@@ -233,8 +234,12 @@ void ChatWindow::State::showTalk() {
 	for (auto i = 0; i != talk.turns.size(); ++i) {
 		const auto &turn = talk.turns.at(i);
 		appendAdded(turn);
-		appendAssistantTurn(turn.user ? u"user"_q : u"assistant"_q, turn.text);
+		appendAssistantTurn(turn.user ? u"user"_q : u"assistant"_q, turn.text, i);
 		done(i + 1, i + 1 == talk.turns.size());
+	}
+	for (auto i = 0; i < assistantMessages->count() && !part.item.isEmpty(); ++i) {
+		const auto row = assistantMessages->itemAt(i)->widget();
+		if (row && row->property("item").toString() == part.item) pickAgain(row, part);
 	}
 	agent->showPause();
 	showAccess();

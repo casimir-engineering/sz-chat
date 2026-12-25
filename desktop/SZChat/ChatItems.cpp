@@ -131,8 +131,8 @@ void Wallpaper::paintEvent(QPaintEvent *) {
 			p.fillRect(rect(), ChatBackground::brush(*tone, _dark, size()));
 			if (_lines.isNull()) _lines = TelegramUi::wallpaperLines(_dark ? QColor(255, 255, 255, 18) : QColor(0, 0, 0, 22), ratio);
 			p.fillRect(rect(), _lines);
-		} else if (!ChatBackground::photo().isNull()) {
-			ChatBackground::paintPhoto(p, ChatBackground::photo(), size(), _dark);
+		} else if (const auto photo = ChatBackground::shown(); !photo.isNull()) {
+			ChatBackground::paintPhoto(p, photo, size(), _dark);
 		} else {
 			p.fillRect(rect(), _brush);
 		}

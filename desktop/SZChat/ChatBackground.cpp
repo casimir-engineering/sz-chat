@@ -13,6 +13,7 @@
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QButtonGroup>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QGridLayout>
@@ -29,6 +30,7 @@ namespace {
 
 constexpr auto kSetting = u"chatBackground";
 constexpr auto kPhoto = u"photo";
+constexpr auto kBlur = u"chatBackgroundBlur";
 constexpr auto kLongest = 2560;
 
 QString file() {
@@ -38,11 +40,34 @@ QString file() {
 struct Kept {
 	bool read = false;
 	QImage image;
+	QImage soft; // Once it was wanted.
 };
 
 Kept &kept() {
 	static auto result = Kept();
 	return result;
+}
+
+bool blurred() {
+	return QSettings().value(kBlur, false).toBool();
+}
+
+// Every dot becomes the middle of those up to `reach` beside it. Beyond the edge its last dot goes on.
+void smear(const QRgb *from, QRgb *to, int count, int step, int reach) {
+	const auto at = [&](int i) { return from[std::clamp(i, 0, count - 1) * step]; };
+	auto red = 0, green = 0, blue = 0;
+	const auto add = [&](QRgb dot, int sign) {
+		red += sign * qRed(dot);
+		green += sign * qGreen(dot);
+		blue += sign * qBlue(dot);
+	};
+	const auto all = 2 * reach + 1;
+	for (auto i = -reach; i <= reach; ++i) add(at(i), 1);
+	for (auto i = 0; i != count; ++i) {
+		to[i * step] = qRgb(red / all, green / all, blue / all);
+		add(at(i + reach + 1), 1);
+		add(at(i - reach), -1);
+	}
 }
 
 // One choice: how it looks, with its name below.
@@ -136,9 +161,35 @@ const QImage &photo() {
 	return now.image;
 }
 
+QImage soft(const QImage &photo) {
+	if (photo.isNull()) return {};
+	// Smaller first: nothing fine is left of it anyway.
+	constexpr auto kSide = 900;
+	auto now = (std::max(photo.width(), photo.height()) > kSide
+		? photo.scaled(kSide, kSide, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+		: photo).convertToFormat(QImage::Format_RGB32);
+	auto next = QImage(now.size(), now.format());
+	const auto width = now.width(), height = now.height();
+	const auto step = int(now.bytesPerLine() / sizeof(QRgb));
+	// Three times in a row looks like a soft lens.
+	for (const auto reach : { 12, 12, 11 }) {
+		const auto a = reinterpret_cast<QRgb*>(now.bits()), b = reinterpret_cast<QRgb*>(next.bits());
+		for (auto y = 0; y != height; ++y) smear(a + y * step, b + y * step, width, 1, reach);
+		for (auto x = 0; x != width; ++x) smear(b + x, a + x, height, step, reach);
+	}
+	return now;
+}
+
+QImage shown() {
+	if (photo().isNull() || !blurred()) return photo();
+	auto &now = kept();
+	if (now.soft.isNull()) now.soft = soft(now.image);
+	return now.soft;
+}
+
 void setTone(const QString &key) {
 	QSettings().setValue(kSetting, key);
-	kept() = { true, {} };
+	kept() = { true, {}, {} };
 	QFile::remove(file());
 }
 
@@ -154,7 +205,7 @@ bool setPhoto(const QImage &photo) {
 	if (!out.open(QIODevice::WriteOnly)) return false;
 	out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
 	if (!flat.save(&out, "JPG", 90) || !out.commit()) return false;
-	kept() = { true, std::move(flat) };
+	kept() = { true, std::move(flat), {} };
 	QSettings().setValue(kSetting, QString(kPhoto));
 	return true;
 }
@@ -205,7 +256,7 @@ void choose(QWidget *over, bool dark, std::function<void()> changed) {
 	}
 	const auto own = new Swatch({ QString(kPhoto), QObject::tr("Photo"), {}, {} }, dark);
 	own->setProperty("tone", QString(kPhoto));
-	own->setPhoto(photo());
+	own->setPhoto(shown());
 	place(own);
 	own->setChecked(before == kPhoto);
 	box->addLayout(grid);
@@ -216,24 +267,33 @@ void choose(QWidget *over, bool dark, std::function<void()> changed) {
 	};
 	const auto pick = button(another(), u"backgroundPhoto"_q);
 	box->addWidget(pick, 0, Qt::AlignLeft);
+	const auto blur = settingCheck(box, u"backgroundBlur"_q, QObject::tr("Blur the photo"), blurred());
+	blur->setVisible(before == kPhoto);
+	QObject::connect(own, &QAbstractButton::toggled, blur, &QWidget::setVisible);
 	const auto failed = label({}, u"warning"_q, true);
 	failed->hide();
 	box->addWidget(failed);
 	box->addWidget(label(QObject::tr("Used in all your chats. Only you see it."), u"meta"_q, true));
 	const auto fresh = std::make_shared<QImage>();
+	const auto look = [=] {
+		const auto &photo = fresh->isNull() ? ChatBackground::photo() : *fresh;
+		own->setPhoto(blur->isChecked() ? soft(photo) : photo);
+	};
+	QObject::connect(blur, &QCheckBox::toggled, window, look);
 	QObject::connect(pick, &QPushButton::clicked, window, [=] {
 		const auto guard = QPointer<QDialog>(window);
 		const auto path = QFileDialog::getOpenFileName(window, QObject::tr("Choose photo"), {},
 			QObject::tr("Pictures") + u" (*.png *.jpg *.jpeg *.heic *.webp)"_q);
 		if (!guard || path.isEmpty()) return;
-		auto image = ChatPreview::chosen(path, kLongest);
+		const auto image = ChatPreview::chosen(path, kLongest);
 		failed->setText(QObject::tr("Couldn’t open this picture. Choose another one."));
 		failed->setVisible(image.isNull());
 		if (image.isNull()) return;
 		*fresh = image;
-		own->setPhoto(std::move(image));
+		look();
 		own->show();
 		own->setChecked(true);
+		own->setFocus();
 		pick->setText(another());
 	});
 	const auto actions = new QHBoxLayout();
@@ -247,17 +307,22 @@ void choose(QWidget *over, bool dark, std::function<void()> changed) {
 	box->addLayout(actions);
 	QObject::connect(save, &QPushButton::clicked, window, [=] {
 		const auto now = group->checkedButton() ? group->checkedButton()->property("tone").toString() : before;
-		if (now == kPhoto ? fresh->isNull() : now == before) return window->accept();
+		const auto other = now == kPhoto ? !fresh->isNull() : now != before;
+		const auto softer = now == kPhoto && blur->isChecked() != blurred();
+		if (!other && !softer) return window->accept();
 		if (now != kPhoto) {
 			setTone(now);
-		} else if (!setPhoto(*fresh)) {
+		} else if (other && !setPhoto(*fresh)) {
 			failed->setText(QObject::tr("Couldn’t save this photo. Check whether there’s enough space, then try again."));
 			failed->show();
 			return;
 		}
+		if (softer) QSettings().setValue(kBlur, blur->isChecked());
 		changed();
 		window->accept();
 	});
+	// Or the first one is outlined too, as if it were chosen.
+	if (const auto now = group->checkedButton()) now->setFocus();
 	window->open();
 }
 
