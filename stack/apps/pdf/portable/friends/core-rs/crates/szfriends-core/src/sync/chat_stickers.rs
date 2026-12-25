@@ -45,7 +45,7 @@ impl SyncEngine {
         }
         // Beside the pictures, where a start clears away what an end in between left.
         let part = picture.with_file_name(format!("{transfer}.part"));
-        stickers::second_name(&picture, &part).ok()?;
+        stickers::copy(&picture, &part).ok()?;
         let before = sync_log::state(&store.conn, &want_key(transfer)).unwrap_or(Value::Null);
         // It stays with the app, not in the person's Downloads.
         let _ = sync_log::set_state(&store.conn, &want_key(transfer), Value::Integer(ALL));

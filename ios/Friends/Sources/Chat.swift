@@ -183,11 +183,7 @@ struct Chat: View {
             Button("Call group") { DirectCalls.shared.startGroup(id) }
             Button("Cancel",role:.cancel) {}
         } message: {
-            if core.supportsGroupMedia {
-                Text("Your device mixes voices. Anyone can share video. Members may connect directly to keep talking after you leave.")
-            } else {
-                Text("Your device mixes voices. Only you can share video. The call ends when you leave.")
-            }
+            Text(core.supportsGroupMedia ? "The call can go on after you leave." : "Only you can share video. The call ends when you leave.")
         }
     }
 

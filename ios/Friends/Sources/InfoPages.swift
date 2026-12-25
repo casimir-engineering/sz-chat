@@ -112,11 +112,10 @@ private struct ChannelInfo: View {
                 VStack(spacing:10) {
                     ChannelIcon(size:100)
                     Text(name:title.nonempty ?? name).font(.title.weight(.medium)).multilineTextAlignment(.center)
-                    Button(action:message) { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(InfoButton()).padding(.top,6)
+                    InfoActions(mute:id,before:row) { Button(action:message) { Label("Message",systemImage:"bubble.left").shown() } }
                 }.infoHeader()
             }
             TranslateChat(id:id)
-            MuteChat(id:id,before:row)
             Section { Button(words:"Remove from chats",role:.destructive) { leaving = true } }
         }
         .screen("Channel info").navigationBarTitleDisplayMode(.inline)

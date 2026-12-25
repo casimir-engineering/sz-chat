@@ -49,7 +49,7 @@ import UIKit
         UIApplication.shared.connectedScenes.contains { scene in
             (scene as? UIWindowScene)?.windows.contains {
                 // A sheet or a question, or a call that takes the whole screen.
-                !$0.isHidden && ($0.rootViewController?.presentedViewController != nil || $0 is CallWindow && $0.accessibilityViewIsModal)
+                !$0.isHidden && ($0.rootViewController?.presentedViewController != nil || ($0 as? CallWindow)?.covers == true)
             } ?? false
         }
     }

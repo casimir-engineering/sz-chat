@@ -3,9 +3,13 @@ import AVFoundation
 
 /// During app sharing, only the persistent control bar intercepts touches. The underlying
 /// app remains interactive, including navigation, while screen sharing is active.
-final class CallWindow: UIWindow {
+final class CallWindow: CoverWindow {
     var sharing = false {
-        didSet { accessibilityViewIsModal = !sharing }
+        didSet {
+            guard sharing != oldValue else { return }
+            covers = !sharing
+            if sharing { giveKey() } else { takeKey() }
+        }
     }
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard sharing else { return super.point(inside:point, with:event) }

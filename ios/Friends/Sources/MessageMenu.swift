@@ -227,14 +227,13 @@ struct ChatMembersPage: View {
             Section {
                 VStack(spacing:10) {
                     PersonPicture(avatar:[header.object("avatar"),row.object("avatar")].first { !$0.isEmpty } ?? [:],name:header.text("title").nonempty ?? row.text("title"))
-                    Text(name:header.text("title").nonempty ?? row.text("title")).font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(name:header.text("title").nonempty ?? row.text("title")).font(.title.weight(.medium)).multilineTextAlignment(.center)
                     if total > 0 { Text(verbatim:"\(total.formatted()) members").foregroundStyle(.secondary) }
-                    Button { message(id) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(.borderless)
-                }.frame(maxWidth:.infinity).padding(.vertical,8)
+                    InfoActions(mute:id,before:row) { Button { message(id) } label: { Label("Message",systemImage:"bubble.left").shown() } }
+                }.infoHeader()
             }
             SharedMediaRow(chat:id,title:header.text("title").nonempty ?? row.text("title"))
             TranslateChat(id:id)
-            if !chat.isEmpty && !listed { MuteChat(id:id) }
             if listed { Section("Members") {
                 if let soFar = members.soFar(of:total) { Text(soFar).shown().font(.subheadline).foregroundStyle(.secondary) }
                 PickSearch(query:$query,count:max(total,members.people.count))

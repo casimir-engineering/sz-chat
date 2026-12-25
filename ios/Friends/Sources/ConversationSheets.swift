@@ -65,7 +65,7 @@ struct ConversationDetails: View {
                     }
                     .font(.subheadline)
                     .accessibilityHidden(route.text("label").isEmpty)
-                    HStack(spacing: 8) {
+                    InfoActions(mute: row.isEmpty ? nil : id, before: row) {
                         Button(action: message) { Label("Message", systemImage: "bubble.left").shown() }
                         if core.supportsCalls && ChatState.canForward(row, from: "") {
                             Button { DirectCalls.shared.start(id) } label: {
@@ -74,7 +74,6 @@ struct ConversationDetails: View {
                             Button { DirectCalls.shared.startVideo(id) } label: { Label("Video", systemImage: "video").shown() }
                         }
                     }
-                    .buttonStyle(InfoButton()).padding(.top, 6)
                 }
                 .infoHeader()
             }
@@ -91,7 +90,6 @@ struct ConversationDetails: View {
 
             SharedMediaRow(chat:id,title:title)
             TranslateChat(id:id)
-            if !row.isEmpty { MuteChat(id:id,before:row) }
             let handle = details.text("friends_id")
             if !handle.isEmpty {
                 Section(words:"Friends ID") {

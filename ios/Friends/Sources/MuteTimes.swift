@@ -95,6 +95,9 @@ final class MuteTimes {
         return "Until \(until.formatted(.dateTime.weekday(.wide))), \(time)"
     }
 
+    /// "Muted until 14:32".
+    static func muted(_ until: Date) -> String { "Muted " + words(until).prefix(1).lowercased() + words(until).dropFirst() }
+
     private static var morning: Date {
         let calendar = Calendar.current
         let day = calendar.date(byAdding:.day,value:1,to:Date()) ?? Date().addingTimeInterval(86_400)
@@ -110,58 +113,5 @@ final class MuteTimes {
         Button { choose(Date().addingTimeInterval(8 * 3600)) } label: { Text("For 8 hours").shown() }
         Button { choose(morning) } label: { Text(verbatim:words(morning)).shown() }
         Button { choose(nil) } label: { Text("Always").shown() }
-    }
-}
-
-/// The switch on the page of a person or chat. Turning it on asks for how long.
-struct MuteChat: View {
-    let id: String
-    /// What the list says, until the chat itself is there.
-    var before: JSON = [:]
-    @EnvironmentObject private var core: Friends
-    @State private var wanted: Bool?
-    @State private var failed = false
-    @State private var asking = false
-    /// Said once after unmuting.
-    @State private var told: String?
-
-    /// The chat that is open can be another one.
-    private var chat: JSON { before.isEmpty || core.chat.text("conversation_id") == id ? core.chat : before }
-
-    var body: some View {
-        let chat = chat
-        let muted = chat.flag("muted")
-        Section {
-            Toggle(isOn:Binding(get:{ wanted ?? muted },set:{ if $0 { asking = true } else { change(false) } })) {
-                VStack(alignment:.leading,spacing:2) {
-                    Words("Mute notifications")
-                    if wanted ?? muted, let folder = core.onlyMuted(with:chat) {
-                        Text(verbatim:FolderMute.with(folder)).font(.subheadline).foregroundStyle(.secondary)
-                    } else if !(wanted ?? muted), core.alwaysNotifies(despite:chat) != nil {
-                        Words("Always notifies").font(.subheadline).foregroundStyle(.secondary)
-                    } else if wanted ?? muted, let end = MuteTimes.end(chat) {
-                        Text(verbatim:MuteTimes.words(end)).shown().font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-            }.disabled(wanted != nil)
-                .onChange(of:muted) { _,now in wanted = nil; if now { told = nil } }
-        } footer: {
-            if failed { Words("Couldn’t change this. Try again.").foregroundStyle(.red) }
-            else if let told, !muted { Text(verbatim:told) }
-        }
-        .alert("Mute notifications",isPresented:$asking) {
-            MuteTimes.choices(folder:core.alwaysNotifies(despite:chat),follow:{ change(true,follow:true) }) { change(true,until:$0) }
-            Button("Cancel",role:.cancel) {}
-        }
-    }
-
-    private func change(_ value: Bool, until: Date? = nil, follow: Bool = false) {
-        let words = value ? nil : FolderMute.words([core.mutingFolder(chat)].compactMap { $0 },chats:1)
-        wanted = value
-        failed = false
-        let refused = { wanted = nil; failed = true }
-        let done = { if chat.flag("muted") == value { wanted = nil }; told = words }
-        if follow { MuteTimes.shared.follow(id,failure:refused,done:done) }
-        else if value { MuteTimes.shared.mute(id,until:until,failure:refused,done:done) } else { MuteTimes.shared.unmute(id,failure:refused,done:done) }
     }
 }

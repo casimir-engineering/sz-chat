@@ -213,9 +213,8 @@ final class AppLock: ObservableObject {
         // While the app isn’t in front it also covers what comes from the system, such as the choice of photos.
         let covers = locked || on && secure && !active
         if covers, window == nil, let scene {
-            let window = UIWindow(windowScene:scene)
+            let window = CoverWindow(windowScene:scene)
             window.windowLevel = Self.level
-            window.accessibilityViewIsModal = true
             window.rootViewController = UIHostingController(rootView:LockScreen().modifier(AppearanceModifier()))
             window.rootViewController?.view.backgroundColor = .systemBackground
             self.window = window
@@ -227,9 +226,10 @@ final class AppLock: ObservableObject {
         } else if !window.isHidden {
             let had = window.isKeyWindow
             window.isHidden = true
-            if had { scene?.windows.first { $0.windowLevel == .normal && $0.rootViewController != nil && !$0.isHidden }?.makeKey() }
+            if had { scene?.giveKey(from:window) }
         }
         Feedback.shared.place()
+        scene?.quietBelow()
     }
 
     private func takeKeyboard() {

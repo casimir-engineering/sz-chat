@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 use super::carried::{self, STICKERS};
-use super::{Result, Store};
+use super::{sync_log, Result, Store};
 use crate::sync::Kind;
 
 /// One each: what is known of the sticker, by its ID.
@@ -201,11 +202,25 @@ pub fn picture(state_dir: &Path, one: &Sticker) -> Option<PathBuf> {
     here.then_some(path)
 }
 
-/// The same bytes under a second name, which take no room and stay when the first is deleted; a copy where the system
-/// has no such names.
-pub(crate) fn second_name(from: &Path, to: &Path) -> std::io::Result<()> {
+/// What a sent sticker's file is called, beside the pictures of the collection: `sent-` and the picture's name. It is no
+/// second name (hard link) and in no folder of its own: the Mac and Windows apps open neither.
+const SENT: &str = "sent-";
+
+/// A file of its own with the same bytes and the same time. Where the disk can (APFS) it takes no room.
+pub(crate) fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_file(to);
-    std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()))
+    let made = std::fs::copy(from, to).and_then(|_| {
+        let file = std::fs::OpenOptions::new().write(true).open(to)?;
+        if let Ok(time) = std::fs::metadata(from).and_then(|m| m.modified()) {
+            let _ = file.set_modified(time);
+        }
+        // Before the only other one may go.
+        file.sync_all()
+    });
+    if made.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    made
 }
 
 /// The picture to send it from: messages keep pointing there, also when the sticker is removed from the collection.
@@ -214,41 +229,117 @@ pub fn to_send(state_dir: &Path, one: &Sticker) -> Option<PathBuf> {
     Some(beside(state_dir, &picture).unwrap_or(picture))
 }
 
-/// The picture under the name that messages keep.
+/// The copy of `picture` that messages keep.
 fn beside(state_dir: &Path, picture: &Path) -> Option<PathBuf> {
     let size = std::fs::symlink_metadata(picture).ok().filter(|m| m.is_file())?.len();
-    let folder = folder(state_dir).join("sent");
-    let path = folder.join(picture.file_name()?);
+    let path = folder(state_dir).join(format!("{SENT}{}", picture.file_name()?.to_str()?));
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size) {
         return Some(path);
     }
     let part = path.with_extension("part");
-    let made = std::fs::create_dir_all(&folder)
-        .and_then(|()| second_name(picture, &part))
-        .and_then(|()| std::fs::rename(&part, &path));
-    if made.is_err() {
+    if copy(picture, &part).and_then(|()| std::fs::rename(&part, &path)).is_err() {
         let _ = std::fs::remove_file(&part);
         return None;
     }
     Some(path)
 }
 
-/// Messages of library 71, or sent when there was no room for a second name, point at the collection's own picture.
-/// They get the other name before it goes. `None`: not all of them have it, so the picture stays.
-fn let_go(store: &Store, picture: &Path) -> Option<()> {
+/// Messages of library 71, or sent when there was no room for a copy, point at the collection's own picture (`place`
+/// empty), those of 72 and 73 at a second name in `sent`. They get the copy before that file goes. `None`: not all of
+/// them have it, so the file stays.
+fn let_go(store: &Store, picture: &Path, place: &str) -> Option<()> {
     // `_` is either system's separator.
-    let tail = format!("%stickers_{}", picture.file_name()?.to_str()?);
+    let tail = format!("%stickers_{place}{}", picture.file_name()?.to_str()?);
     let sql = "SELECT EXISTS(SELECT 1 FROM transfers WHERE outgoing=1 AND source_path LIKE ?1)";
     if !store.conn.query_row(sql, [&tail], |r| r.get::<_, bool>(0)).ok()? {
         return Some(());
     }
     let path = beside(&store.state_dir, picture)?;
     let time = super::transfer_files::modified_ns;
-    // A copy has a time of its own, and a file with another time than the message knows counts as changed.
+    // Not every disk keeps the time exactly, and a file with another time than the message knows counts as changed.
     let sql = "UPDATE transfers SET source_path=?2,
         source_mtime_ns=CASE WHEN source_mtime_ns=?3 THEN ?4 ELSE source_mtime_ns END
         WHERE outgoing=1 AND source_path LIKE ?1";
     store.conn.execute(sql, params![tail, path.to_str()?, time(picture), time(&path)]).ok().map(drop)
+}
+
+/// Set once everything 72 and 73 stored is put right.
+const RIGHT: &str = "stickers/own_files";
+/// For one pass: the chats wait for it.
+const RIGHT_TIME: Duration = Duration::from_millis(150);
+
+/// Libraries 72 and 73 gave sent stickers, and those in chats that came from the collection, second names. The Mac and
+/// Windows apps don't open a file that has any, the collection's own included. This is what is left to put right.
+#[derive(Debug, Default)]
+pub struct PutRight {
+    /// The last one is next.
+    files: Vec<PathBuf>,
+    failed: bool,
+}
+
+impl PutRight {
+    /// `None` if there is nothing to do. What fails is tried again at the next start.
+    pub fn new(store: &Store) -> Option<Self> {
+        let old = folder(&store.state_dir).join("sent");
+        let sent = std::fs::read_dir(&old).into_iter().flatten().flatten().map(|file| file.path());
+        if !old.exists() && matches!(sync_log::state(&store.conn, RIGHT), Ok(rusqlite::types::Value::Integer(1))) {
+            return None;
+        }
+        let list = all(&store.conn).unwrap_or_default();
+        let mut this = Self::default();
+        this.files.extend(list.iter().rev().filter_map(|one| picture(&store.state_dir, one)));
+        let sql = "SELECT received_path FROM transfers WHERE file_name GLOB 'sticker-*' AND received_path IS NOT NULL
+            ORDER BY created_at";
+        let received = store.conn.prepare(sql).and_then(|mut q| {
+            let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        });
+        this.failed = received.is_err();
+        // Those in the person's own folders were never given second names.
+        let ours = received.unwrap_or_default().into_iter().map(PathBuf::from).filter(|p| p.starts_with(&store.state_dir));
+        this.files.extend(ours);
+        this.files.retain(|path| path.is_file() && may_have_names(path));
+        this.files.extend(sent);
+        Some(this)
+    }
+
+    /// As much as fits in a moment. Whether that was all.
+    pub fn go_on(&mut self, store: &Store) -> bool {
+        let begun = Instant::now();
+        let old = folder(&store.state_dir).join("sent");
+        while let Some(path) = self.files.pop() {
+            let done = if path.parent() == Some(&old) {
+                let part = path.extension().is_some_and(|end| end == "part");
+                (part || let_go(store, &path, "sent_").is_some()) && std::fs::remove_file(&path).is_ok()
+            } else {
+                // Hidden: beside a received file any other name may be somebody's file.
+                let part = super::destination::part_path(&path);
+                let made = copy(&path, &part).and_then(|()| std::fs::rename(&part, &path)).is_ok();
+                if !made {
+                    let _ = std::fs::remove_file(&part);
+                }
+                made
+            };
+            self.failed |= !done;
+            if begun.elapsed() >= RIGHT_TIME && !self.files.is_empty() {
+                return false;
+            }
+        }
+        // Only when it is empty.
+        let _ = std::fs::remove_dir(&old);
+        if !self.failed {
+            let _ = sync_log::set_state(&store.conn, RIGHT, rusqlite::types::Value::Integer(1));
+        }
+        true
+    }
+}
+
+/// Whether the file has several names, or the system doesn't say.
+fn may_have_names(path: &Path) -> bool {
+    #[cfg(unix)]
+    return std::fs::symlink_metadata(path).is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1);
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 pub fn digest_of(path: &Path) -> Option<[u8; 32]> {
@@ -284,7 +375,9 @@ pub fn clean(store: &Store) {
     let kept: Vec<PathBuf> = list.iter().map(|one| path(&store.state_dir, one)).collect();
     for file in std::fs::read_dir(folder(&store.state_dir)).into_iter().flatten().flatten() {
         let path = file.path();
-        if !kept.contains(&path) && path.is_file() && let_go(store, &path).is_some() {
+        let name = file.file_name();
+        let sent = name.to_str().is_some_and(|name| name.starts_with(SENT) && !name.ends_with(".part"));
+        if !sent && !kept.contains(&path) && path.is_file() && let_go(store, &path, "").is_some() {
             let _ = std::fs::remove_file(path);
         }
     }

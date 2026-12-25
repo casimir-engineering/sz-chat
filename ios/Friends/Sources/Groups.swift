@@ -252,7 +252,8 @@ struct GroupInfo: View {
         List {
             let members = roster.people.filter { !$0.flag("left") }.filter { PickMatch.matches(query,$0.flag("self") ? "You" : $0.text("name")) }
             Section {
-                GroupIdentity(id:id,chat:chat,row:row) { message(id) }
+                // Nothing comes any more in a group that is over.
+                GroupIdentity(id:id,chat:chat,row:row,mutes:core.mutesGroups && (chat.isEmpty || !over)) { message(id) }
                 if roster.more {
                     Text("Showing \(roster.people.count) people. Search covers loaded pages.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -260,8 +261,6 @@ struct GroupInfo: View {
             }
             SharedMediaRow(chat:id,title:chat.object("header").text("title").nonempty ?? row.text("title"))
             TranslateChat(id:id)
-            // Nothing comes any more in a group that is over.
-            if core.mutesGroups && (chat.isEmpty || !over) { MuteChat(id:id,before:row) }
             if chat.isEmpty { ProgressView().frame(maxWidth:.infinity).listRowBackground(Color.clear) }
             else { Section("Members") {
                 PickSearch(query:$query,count:roster.people.count)
@@ -431,6 +430,7 @@ private struct GroupIdentity: View {
     let id: String
     let chat: JSON
     let row: JSON
+    let mutes: Bool
     let message: () -> Void
     @EnvironmentObject private var core: Friends
     @State private var painting = false
@@ -459,7 +459,7 @@ private struct GroupIdentity: View {
                          change:features.contains("picture") ? { painting = true } : nil) { picture(100) }
             Text(name:title).font(.title.weight(.medium)).multilineTextAlignment(.center)
             Text(verbatim:header.text("subtitle")).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            HStack(spacing:8) {
+            InfoActions(mute:mutes ? id : nil,before:row) {
                 Button(action:message) { Label("Message",systemImage:"bubble.left").shown() }
                 if features.contains("rename") {
                     Button {
@@ -467,7 +467,7 @@ private struct GroupIdentity: View {
                         naming = true
                     } label: { Label("Rename",systemImage:"pencil").shown() }
                 }
-            }.buttonStyle(InfoButton()).padding(.top,6)
+            }
         }
         .buttonStyle(.borderless).disabled(busy).infoHeader()
         .coveredSheet(isPresented:$painting) {

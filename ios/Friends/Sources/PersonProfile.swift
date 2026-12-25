@@ -26,6 +26,8 @@ struct PersonProfile: View {
             core.list.rows("rows").first { !person.member.isEmpty && $0.text("conversation_id") == person.member }?.object("avatar") ?? [:]
     }
 
+    private var row: JSON { core.list.rows("rows").first { $0.text("conversation_id") == person.conversation } ?? [:] }
+
     var body: some View {
         let name = facts.text("name").nonempty ?? person.name
         let here = facts.text("group_name")
@@ -40,8 +42,10 @@ struct PersonProfile: View {
                     if !here.isEmpty && here != name {
                         Text("In this group: \(here)").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
-                    if !chat.isEmpty && other {
-                        Button { message(chat) } label: { Label("Message",systemImage:"bubble.left").shown() }.buttonStyle(InfoButton()).padding(.top,6)
+                    if ownChat || !chat.isEmpty && other {
+                        InfoActions(mute:ownChat ? person.conversation : nil,before:row) {
+                            if !chat.isEmpty && other { Button { message(chat) } label: { Label("Message",systemImage:"bubble.left").shown() } }
+                        }
                     } else if starting || facts.flag("starting") {
                         Words("Opening the chat…").foregroundStyle(.secondary).frame(minHeight:58).padding(.top,6)
                     } else if facts.flag("can_start") && other {

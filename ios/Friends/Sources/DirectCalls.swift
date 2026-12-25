@@ -445,7 +445,6 @@ final class DirectCalls: ObservableObject {
             let window = CallWindow(windowScene:scene)
             scene.windows.forEach { $0.endEditing(true) }
             window.windowLevel = .normal + 1
-            window.accessibilityViewIsModal = true
             window.rootViewController = UIHostingController(rootView:CallPanel(phone:self, video:video))
             window.rootViewController?.view.backgroundColor = .clear
             window.backgroundColor = .clear
@@ -453,6 +452,8 @@ final class DirectCalls: ObservableObject {
             window.isHidden = false
             if window.alpha == 0 { UIView.animate(withDuration:0.2) { window.alpha = 1 } }
             panel = window
+            window.takeKey()
+            scene.quietBelow()
         }
         guard next.state == .active else { return }
         system.active()
@@ -612,7 +613,9 @@ final class DirectCalls: ObservableObject {
         audioRetries = 0
         stalls = 0
         lastStall = -.infinity
+        panel?.giveKey()
         panel?.isHidden = true
+        panel?.windowScene?.quietBelow()
         panel = nil
         authorized = nil
         deadline = nil
@@ -717,11 +720,8 @@ private struct CallPanel: View {
                                 .foregroundStyle(.white.opacity(0.8)).transition(.opacity)
                         }
                     } else if !call.host {
-                        let name = call.hostName.isEmpty ? "The host" : call.hostName
-                        Text(verbatim:name + (call.conferenceMedia
-                            ? " mixes voices. Anyone can share video. Members may connect directly if the host leaves."
-                            : " mixes voices. Only the host can share video."))
-                            .font(.footnote).fixedSize(horizontal:false,vertical:true)
+                        Text(verbatim:(call.hostName.nonempty ?? "Someone in the group") + " started this call.")
+                            .font(.footnote).lineLimit(2)
                     }
                 } else if !stage { Label(phone.withCamera ? "Video call" : "Voice call", systemImage:"lock.fill").shown().font(.subheadline) }
                 if !stage && !call.conference && call.state == .active {

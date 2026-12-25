@@ -39,6 +39,7 @@ final class Feedback: ObservableObject {
     func place() {
         let under = AppLock.shared.locked || (draft.map { !$0.overCall } ?? (Friends.shared.openedLink != nil))
         window?.windowLevel = .normal + (under ? 0.5 : 1.5)
+        window?.windowScene?.quietBelow()
     }
 
     func active(_ value: Bool) { covered = !value }
@@ -82,7 +83,7 @@ final class Feedback: ObservableObject {
         window?.makeKey()
     }
 
-    func closed() { windows.last?.makeKey() }
+    func closed() { windows.last { ($0 as? CallWindow)?.sharing != true }?.makeKey() }
 
     private static func draw(_ windows: [UIWindow], covers: [CGRect]) -> UIImage {
         let window = windows[0]
