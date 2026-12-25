@@ -92,6 +92,8 @@ final class Translation: ObservableObject {
         let job = reply.object("job")
         guard !job.isEmpty else { return }
         Task { @MainActor in
+            // The same work once more, after the connection failed.
+            if let wait = job["after"] as? Int, wait > 0 { try? await Task.sleep(for:.seconds(min(wait,60))) }
             let result = await answer(job)
             guard core.ready else { return }
             core.call("translate_result",result,showResultMessage:false,failure:{ _ in },done:work)
@@ -331,8 +333,8 @@ struct TranslationLine: View {
             case "language": return ("Not translated","Download \(language)",.download(translation.text("from")))
             case "key": return (own.key.isEmpty ? "Add your OpenRouter key to translate" : "OpenRouter doesn’t accept your key","Settings",.settings)
             case "credit": return ("Your OpenRouter credit is used up","",nil)
-            case "day": return ("No more translations today","",nil)
-            case "month": return ("No more translations this month","",nil)
+            case "day": return ("That’s all for today. Free translation works again tomorrow.","",nil)
+            case "long": return ("This message is too long to translate.","",nil)
             case "busy": return ("Too many translations right now. Try again in a minute.","",nil)
             default: return ("Couldn’t translate","Try again",.retry)
             }

@@ -28,7 +28,7 @@ struct ContactPerson: Identifiable, Equatable {
         return sorted(rows.compactMap { row in
             let id = row.text("conversation_id")
             guard !id.isEmpty, id != "you", !LinkedChat.outside(id), GroupChat.rawID(id) == nil, !id.hasPrefix("request:"),
-                  !["you","group"].contains(row.text("kind")), !row.flag("blocked"), row.object("waiting").isEmpty,
+                  !["you","group"].contains(row.text("kind")), !row.flag("blocked"), row.object("waiting").text("kind") != "request",
                   row.text("request_direction").isEmpty, seen.insert(id).inserted else { return nil }
             return ContactPerson(id:id,name:row.text("title"))
         })

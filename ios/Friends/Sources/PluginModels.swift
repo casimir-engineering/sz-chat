@@ -192,6 +192,12 @@ enum ChatTime {
         }
     }
 
+    /// In a sentence: “10:30”, “yesterday 10:30”, “Monday 10:30”.
+    static func moment(_ ms: Int) -> String {
+        let label = day(ms)
+        return label == "Today" ? clock(ms) : (label == "Yesterday" ? "yesterday" : label) + " " + clock(ms)
+    }
+
     static func list(_ ms: Int) -> String {
         let label = day(ms)
         return label == "Today" ? clock(ms) : label

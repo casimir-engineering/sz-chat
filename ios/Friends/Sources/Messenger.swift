@@ -104,6 +104,7 @@ private struct Root: View {
         #if SZ_ADHOC
         .modifier(WantedUpdate(active:phase == .active))
         #endif
+        .modifier(OpensNeeded(active:phase == .active))
         .onChange(of:core.supportsCalls, initial:true) { _,_ in DirectCalls.shared.lifecycle(phase) }
         .onChange(of: phase, initial:true) { _, phase in
             DirectCalls.shared.lifecycle(phase)
@@ -217,7 +218,7 @@ struct ChatList: View {
     }
 
     private var folders: [Entry] {
-        guard home, !selecting, !showArchive else { return [] }
+        guard home, !selecting, !showArchive, core.chatsReady else { return [] }
         let all = allRows.filter { !core.local.archived.contains($0.text("conversation_id")) }
         return (core.folderBook?.folders ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
             .map { folder in .folder(folder,all.filter { folder.ids.contains($0.text("conversation_id")) }) }
@@ -242,7 +243,7 @@ struct ChatList: View {
     }
 
     private var rows: [ChatRow] {
-        guard !home || core.foldersReady else { return [] }
+        guard !home || core.chatsReady else { return [] }
         let filed = filed
         let visible = allRows.filter {
             // Somebody who wants to be friends waits for an answer in the main list.
@@ -272,6 +273,11 @@ struct ChatList: View {
     }
 
     @ViewBuilder private var friendRows: some View {
+            if !selecting && !showArchive && currentFolder == nil && query.isEmpty {
+                let needs = core.needs.filter { activeApp == nil || $0.app == activeApp?.id }
+                ForEach(needs) { NeedCard(need:$0) }
+                if needs.isEmpty, let app = activeApp?.id, let link = core.link(app), link.kind != .needsYou { LinkLine(app:app) }
+            }
             ForEach((selecting || !home || showArchive ? [] : core.list.rows("join_requests")).indices, id: \.self) { i in
                 let item = core.list.rows("join_requests")[i]
                 VStack(alignment: .leading, spacing: 8) {
@@ -348,7 +354,7 @@ struct ChatList: View {
         .scrollContentBackground(.hidden)
         .background(Wallpaper(chat: false).ignoresSafeArea())
         .overlay {
-            if !core.ready || (home && !core.foldersReady) { ProgressView().accessibilityLabel("Starting SZ Chat") }
+            if !core.ready || (home && !core.chatsReady) { ProgressView().accessibilityLabel("Starting SZ Chat") }
             else if let folder = chosen, rows.isEmpty && query.isEmpty && !showArchive && !selecting {
                 ContentUnavailableView {
                     Label("No chats here",systemImage:"folder").shown()
