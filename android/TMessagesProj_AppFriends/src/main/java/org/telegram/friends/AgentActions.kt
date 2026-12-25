@@ -97,15 +97,23 @@ internal class AgentHands(
 
     fun situation(): String {
         val now = LocalDateTime.now()
-        val attached = once.scope(base, chats.keys)
+        val attached = if (blind) emptySet() else once.scope(base, chats.keys)
         return "It is ${now.format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm", Locale.ENGLISH))}, time zone ${ZoneId.systemDefault()}." +
             " The phone’s language is ${Locale.getDefault().getDisplayLanguage(Locale.ENGLISH)}." +
             (if (attached.isEmpty() || once.all) "" else " The person attached these chats to this request, and you may read them: " +
                 attached.take(200).joinToString { refs.chat(it) } + ".") +
-            (if (apart) " You may read all chats except those with a tab." else if (own) " You may read all chats." else "")
+            (if (apart) " You may read all chats except those with a tab." else if (own) " You may read all chats." else "") + turnedOff(off)
     }
 
+    /** What the person turned off for this agent. */
+    private val off get() = rights.off
+    /** Reading is off: whatever was allowed before counts again only once it is on. */
+    val blind get() = Ability.READ in off
+
+    val web get() = Ability.WEB !in off
+
     fun usable(tool: ToolSpec): Boolean {
+        if (off.any { tool.name in it.tools }) return false
         val able = FriendsHost.helperCapabilities()
         return when (tool.name) {
             "check_update" -> BuildConfig.UPDATE_ENABLED
@@ -129,20 +137,21 @@ internal class AgentHands(
     private fun meant(chat: String) = !isAppRef(chat) || rights.linked == LinkedReach.YES || chat in rights.linkedChats
     val all get() = agent.grant.all
     /** All chats but those of linked apps. */
-    private val own get() = everything || agent.grant.let { rights.reads && it.all && it.titles && it.excerpts }
+    private val own get() = !blind && (everything || agent.grant.let { rights.reads && it.all && it.titles && it.excerpts })
     /** All chats for this task only. [without]: not those of linked apps. */
-    private val everything get() = once.all && once.titles && once.excerpts
+    private val everything get() = !blind && once.all && once.titles && once.excerpts
     private var without = false
     fun reads(chat: String?): Boolean =
-        if (chat == null) everything || own && (rights.linked != LinkedReach.UNASKED || chats.keys.none(::isAppRef))
+        if (blind) false
+        else if (chat == null) everything || own && (rights.linked != LinkedReach.UNASKED || chats.keys.none(::isAppRef))
         else covers(once, chat) && !(without && isAppRef(chat) && chat !in session.using.chats) || always(chat)
     /** Also after this task. */
     private fun always(chat: String) = rights.reads && meant(chat) && covers(rights.whole(agent.grant), chat)
-    private fun named(chat: String) = reads(chat) || agent.grant.titles && meant(chat) && chat in chats && chat in agent.grant.scope(base, chats.keys)
+    private fun named(chat: String) = reads(chat) || !blind && agent.grant.titles && meant(chat) && chat in chats && chat in agent.grant.scope(base, chats.keys)
 
     /** This call needs chats of linked apps that an access from before would cover now, and the person wasn't asked about them yet. */
     fun unasked(tool: String, given: Map<String, Any>): Boolean {
-        if (!rights.reads || rights.linked != LinkedReach.UNASKED) return false
+        if (blind || !rights.reads || rights.linked != LinkedReach.UNASKED) return false
         fun open(chat: String) = isAppRef(chat) && !reads(chat) && covers(agent.grant, chat)
         return when (tool) {
             // Words of the person are looked for everywhere anyway.
@@ -299,7 +308,7 @@ internal class AgentHands(
 
     /** The first good one of an ordinary picture search. */
     private suspend fun searched(query: String): Picture {
-        for (one in PictureSearch.find(app.context, query).take(8)) {
+        for (one in PictureSearch.find(app.context, query, bingOnly = true).take(8)) {
             one.ready?.let { image -> return withContext(Dispatchers.Default) { Picture(jpeg(image), from = one.site) } }
             val image = try { WebFetch.picture(app.context, one.full) }
                 catch (_: WebFailure) { try { WebFetch.picture(app.context, one.small) } catch (_: WebFailure) { null } } ?: continue
@@ -320,7 +329,7 @@ internal class AgentHands(
         }
         given.text("search")?.let { return searched(it) }
         val icon = given.text("icon")
-        val wanted = given.text("describe") ?: if (icon != null) "" else throw ToolFailure("Say where the picture comes from: website, search, address, icon or describe.")
+        val wanted = given.text("describe") ?: if (icon != null) "" else throw ToolFailure("Say where the picture comes from: ${if (web) "website, search, address, " else ""}icon or describe.")
         if (icon != null) {
             val drawing = pictureIcons.firstOrNull { it.name.equals(icon, true) }
                 ?: throw ToolFailure("There is no icon $icon. There are: ${pictureIcons.joinToString { it.name }}.")
@@ -370,7 +379,8 @@ internal class AgentHands(
             val folder = folder(given.text("folder")!!)
             val add = given.chats("add").orEmpty()
             val more = opened(folder, add.filterNot { it in folder.chats })
-            Prepared("Put ${several(more)} into “${folder.name}”?", "I may read the chats in this folder, so I could read ${if (more.size == 1) "it" else "them"} too.", "Put in", must = more.isNotEmpty()) {
+            Prepared("Put ${several(more)} into “${folder.name}”?", if (blind) "If you let me read chats again, I could read ${if (more.size == 1) "it" else "them"} too."
+                else "I may read the chats in this folder, so I could read ${if (more.size == 1) "it" else "them"} too.", "Put in", must = more.isNotEmpty()) {
                 folderChats(folder, add, given.chats("remove").orEmpty())
             }
         }
@@ -458,8 +468,8 @@ internal class AgentHands(
         }
         return JSONObject().put("chats", JSONArray(list)).put("total", rows.size).apply {
             if (rows.size > from + shown.size) put("more_from", from + shown.size)
-            if (unnamed > 0) put("note", "You may not read the names of $unnamed of these. Act on them without names, or use ask_access if the task needs names.")
-            if (hidden > 0) put("not_searched", "$hidden chats whose names you may not read. Search with the person’s own words, or use ask_access.")
+            if (unnamed > 0) put("note", "You may not read the names of $unnamed of these. Act on them without names" + if (blind) "." else ", or use ask_access if the task needs names.")
+            if (hidden > 0) put("not_searched", "$hidden chats whose names you may not read. Search with the person’s own words" + if (blind) "." else ", or use ask_access.")
         }
     }
 
@@ -639,7 +649,7 @@ internal class AgentHands(
         val detail = listOfNotNull(
             left.takeIf { it.isNotEmpty() }?.let { gone -> (if (gone.size == 1) "1 chat leaves" else "${gone.size} chats leave") + " the folders they are in now: " +
                 plan.leave.keys.mapNotNull { before.named(it)?.name }.joinToString() + "." },
-            widened.takeIf { it.isNotEmpty() }?.let { "I may read some of these folders, so I could then also read: ${it.joinToString(transform = ::title)}." },
+            widened.takeIf { it.isNotEmpty() }?.let { (if (blind) "If you let me read chats again, I could then also read: " else "I may read some of these folders, so I could then also read: ") + it.joinToString(transform = ::title) + "." },
         ).joinToString("\n")
         val title = when {
             sorted.isEmpty() -> "Arrange your folders like this?"

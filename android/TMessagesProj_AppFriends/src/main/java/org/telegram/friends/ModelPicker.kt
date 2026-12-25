@@ -22,6 +22,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
@@ -100,12 +104,24 @@ internal object Models : ModelList() {
         if (list == null) {
             val answer = fetch(ADDRESS)
             looks = looks(answer)
+            eyes = answer.entries("data").associate { it.string("id") to ("image" in it.optJSONObject("architecture")?.strings("input_modalities").orEmpty()) }
             list = read(answer).also { check(it.isNotEmpty()) }
         }
     }
 
     /** The model of the agent that the person talked to last, or that comes first. */
     var assistant by mutableStateOf<String?>(null)
+
+    private var eyes = emptyMap<String, Boolean>()
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var asking: Job? = null
+    /** Whether [model] can look at pictures. Null: not known, as the list can't be loaded or doesn't have it. */
+    suspend fun sees(model: String): Boolean? {
+        // The connection itself can't be given up early, so nobody waits for it longer than this.
+        if (list == null && asking?.isActive != true) asking = background.launch { try { load() } catch (_: Exception) { } }
+        withTimeoutOrNull(4_000) { asking?.join() }
+        return eyes[model]
+    }
 
     /** The models that can see pictures, and about how many dollars it costs to choose one of a dozen. */
     private var looks = emptyMap<String, BigDecimal>()

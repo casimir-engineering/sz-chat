@@ -212,6 +212,7 @@ internal fun GroupContent(id: String, feed: GroupSession?, summary: JSONObject?,
                                 },
                                 onForward = { forward = listOf(it) },
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
+                                chatTranslated = data?.optJSONObject("translate")?.optBoolean("on") == true,
                                 extra = translateChoices(id, item, data?.optJSONObject("translate")) + pins.choices(item) + files.choices(item),
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onReact = if ("react" !in features || item.string("history_id").isBlank()) null else { emoji ->

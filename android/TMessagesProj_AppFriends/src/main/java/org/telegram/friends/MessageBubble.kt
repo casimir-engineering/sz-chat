@@ -141,6 +141,8 @@ internal fun MessageBubble(
     onFile: (() -> Unit)? = null,
     // What it quotes, in the reader's language.
     quoteInYours: String = "",
+    // The whole chat is translated: the bar at the top says so, not every message.
+    chatTranslated: Boolean = false,
 ) {
     val outgoing = item.string("direction") == "out"
     val file = item.string("kind") == "transfer"
@@ -204,6 +206,9 @@ internal fun MessageBubble(
     val both = translation?.optBoolean("uncertain") == true
     var original by remember(item.string("item_id")) { mutableStateOf(false) }
     val read = if (inYours.isEmpty() || both || original) words else inYours
+    // It has just come, and its translation is on the way: for a moment there are lines where the words will be.
+    val arriving = translation?.string("state") == "waiting" && translation.optBoolean("new")
+    val quiet = arriving || chatTranslated && !both && translation?.string("state") == "ready"
     val quotedWords = quoted?.string("text").orEmpty().ifBlank { quote?.quote.orEmpty() }
     val key = item.string("item_id")
     val shown = wordsShown(key)
@@ -235,7 +240,7 @@ internal fun MessageBubble(
     val offers = supportedActions(item).count { it.string("action") !in setOf("recall_message", "edit_message") && !byTap(it) } +
         transferOptions(item).size > primary.size && !pictured
     // The time stands on the last line of the words where nothing follows them.
-    val ending = read.isNotBlank() && !(both && inYours.isNotEmpty()) && translation == null && !(voice && chat.isNotEmpty()) && card == null &&
+    val ending = read.isNotBlank() && !(both && inYours.isNotEmpty()) && (translation == null || quiet) && !(voice && chat.isNotEmpty()) && card == null &&
         primary.isEmpty() && reactions.isEmpty() && footer == null && !offers && item.optJSONObject("partial") == null
     // Or beside the reactions, where those come last.
     val reacted = reactions.isNotEmpty() && footer == null && !offers
@@ -273,10 +278,10 @@ internal fun MessageBubble(
                     .padding(bubblePadding(outgoing, sticker))) {
                     val last = remember(read, ending, reacted) { LastLine() }
                     val timed = (ending || reacted) && !bare
-                    val said = @Composable {
+                    val said = @Composable { Box(Modifier.arriving(arriving, messageSize)) {
                         if (large != null) Text(read.trim(), fontSize = large.sp)
                         else MessageWords(read, key, messageSize, outgoing, if (ending) last else null) { menu = hasMenu }
-                    }
+                    } }
                     WithTime(if (timed) last else null, { MessageEnd(item, outgoing) }) {
                     item.string("sender").takeIf { it.isNotBlank() && place.first }?.let { name ->
                         OnlyItself { Text(name, if (onSender == null) Modifier else Modifier.clickable(onClickLabel = "Show profile", onClick = onSender),
@@ -312,7 +317,7 @@ internal fun MessageBubble(
                         HorizontalDivider(Modifier.padding(vertical = 6.dp), thickness = .5.dp, color = LocalContentColor.current.copy(alpha = .3f))
                         MessageWords(inYours, key, messageSize, outgoing) { menu = hasMenu }
                     }
-                    if (translation != null) TranslationLine(translation, original, { original = !original }) { onTranslate?.invoke() }
+                    if (translation != null && !quiet) TranslationLine(translation, original, { original = !original }) { onTranslate?.invoke() }
                     if (voice && chat.isNotEmpty()) VoiceLine(chat, item)
                     // Keep the main task visible. Destructive choices stay in
                     // the menu and go through the same confirmation logic.
@@ -349,9 +354,10 @@ internal fun MessageBubble(
                     }
                 }
             }
+            val turn = MenuChoice(if (original) "Show translation" else "Show original", R.drawable.msg_translate) { original = !original }
             ActionMenu(menu, { menu = false }, item, replyAction, forwardAction, onAction, more, onInfo, onReact, onDelete, onSelect,
-                if (inYours.isEmpty()) (if (quoteInYours.isEmpty()) extra
-                    else listOf(MenuChoice(if (original) "Show translation" else "Show original", R.drawable.msg_translate) { original = !original }) + extra) else listOf(MenuChoice("Copy translation", R.drawable.msg_copy) { copyPrivateText(context, "Message", plainWords(inYours)) }) + extra, choices)
+                if (inYours.isEmpty()) listOfNotNull(turn.takeIf { chatTranslated && translation == null && quoteInYours.isNotEmpty() }) + extra else listOfNotNull(MenuChoice("Copy translation", R.drawable.msg_copy) { copyPrivateText(context, "Message", plainWords(inYours)) },
+                    if (quiet) turn else null) + extra, choices)
         }
         // Over everything, so that no link or picture opens meanwhile.
         if (selected != null) Box(Modifier.matchParentSize().semantics { contentDescription = excerpt }.toggleable(selected) { onSelect?.invoke() })

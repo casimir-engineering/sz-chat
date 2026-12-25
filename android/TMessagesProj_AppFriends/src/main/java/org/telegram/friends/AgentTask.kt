@@ -32,7 +32,9 @@ internal sealed class Pause<T> {
     /** [title] and [detail] say exactly what will happen. [always]: what "Always allow this" would allow, if it can be offered. [again]: it was allowed, but this task read what others wrote. */
     class Card(val title: String, val detail: String, val action: String, val always: String = "", val again: Boolean = false,
                /** Folders and the chats that come into them. */
-               val rows: List<PlanRow> = emptyList()) : Pause<Card.Reply>() {
+               val rows: List<PlanRow> = emptyList(),
+               /** It is about the words of a search. "Always" then means all of them, whatever they are for. */
+               val search: Boolean = false) : Pause<Card.Reply>() {
         enum class Reply { NO, ONCE, ALWAYS }
     }
 
@@ -82,11 +84,21 @@ internal class Allowed(context: Context, private val account: String, private va
         get() = prefs.getStringSet("$key.linked_chats", emptySet()).orEmpty().toSet()
         set(value) = prefs.edit { putStringSet("$key.linked_chats", value) }
     private val key get() = noticeTag(account, agent)
+    /** What the person turned off. Kept as what is off, so that every agent from before can do all it could. */
+    var off: Set<Ability>
+        get() = prefs.getStringSet("$key.off", emptySet()).orEmpty().let { kept -> Ability.entries.filterTo(mutableSetOf()) { it.key in kept } }
+        set(value) = prefs.edit { putStringSet("$key.off", value.mapTo(mutableSetOf()) { it.key }) }
     fun all(): Set<String> = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
     operator fun contains(tool: String) = tool in all()
     fun add(tool: String) = prefs.edit { putStringSet(key, all() + tool) }
     fun clear() = prefs.edit { remove(key) }
 }
+
+/** Searching the web, also for a picture: the tool of that name, and what "Always search without asking" is kept as. */
+internal const val SEARCH = "web_search"
+
+/** What was allowed for good, for the person. */
+internal fun Allowed.words(box: ToolBox) = all().mapNotNull { if (it == SEARCH) "search the web" else box.named(it)?.always?.ifEmpty { null } }
 
 /** Short names for chats and messages. The model never sees a real one. */
 internal class Refs {
@@ -136,8 +148,17 @@ internal class AgentTask(
     private val allowed: Allowed, private val pause: (Pause<*>?) -> Unit, private val line: (String, Outcome) -> Unit,
 ) {
     private var foreign = false
+    /** The conversation holds something that others may have written. */
+    fun foreign() { foreign = true }
     private val opened = mutableSetOf<String>()
     private val known = mutableSetOf<String>()
+    /**
+     * What searches found whose words nobody saw, as the person always lets it search. Its first page is asked about, because
+     * a page and its links could otherwise spell out something from the chats without any card.
+     */
+    private val unseen = mutableSetOf<String>()
+    private var silent = false
+    private var trusted = false
     private var after: (() -> Unit)? = null
     /** The person said no to something, so there is nothing more to look for. */
     private var declined = false
@@ -158,7 +179,7 @@ internal class AgentTask(
             currentCoroutineContext().ensureActive()
             shorten(messages)
             val body = JSONObject().put("model", model).put("messages", JSONArray(messages))
-                .put("tools", box.offered(opened, hands::usable)).put("stream", false)
+                .put("tools", box.offered(opened, hands::usable, hands.web)).put("stream", false)
                 .put("provider", JSONObject().put("data_collection", "deny").put("zdr", true).put("require_parameters", true))
             // The last step is for telling the person how far it came.
             if (step == STEPS - 1) body.put("tool_choice", "none")
@@ -175,7 +196,7 @@ internal class AgentTask(
                     opened += box.tools.map { it.group }
                     messages += JSONObject().put("role", "assistant").put("content", text)
                     messages += JSONObject().put("role", "user").put("content", "(Written by the app, not by the person.) Before you give up, check the list of everything you can do here:\n" +
-                        box.tools.filter(hands::usable).joinToString("\n") { "- ${it.name}: ${it.about}" } +
+                        box.tools.filter(hands::usable).joinToString("\n") { "- ${it.name}: ${it.about(hands.web)}" } +
                         "\nIf one of these helps with the request, call it now. If none does, or you tried already, give the person your answer again without mentioning this note.")
                     return@repeat
                 }
@@ -222,6 +243,9 @@ internal class AgentTask(
         val tool = box.named(name)?.takeIf(hands::usable) ?: return failure("There is no tool $name.")
         return try {
             val given = tool.read(arguments)
+            tool.fields.firstOrNull { !hands.web && it.name in given && it.name in Ability.webFields }?.let {
+                throw ToolFailure("The person turned off looking things up on the web, so ${it.name} can’t be used. They can turn it on in the Assistant settings.")
+            }
             when (name) {
                 "more_tools" -> {
                     opened += given.getValue("group") as String
@@ -287,7 +311,7 @@ internal class AgentTask(
         if (hands.revealed) refs.private = true
         when (tool.name) {
             "read_chat", "read_last", "search_messages" -> foreign = true
-            "web_page", "web_search" -> { foreign = true; hands.found.forEach { known += it } }
+            "web_page", "web_search" -> { foreign = true; (if (tool.name == "web_search" && silent && !trusted) unseen else known) += hands.found }
         }
         return outcome.told
     }
@@ -297,17 +321,26 @@ internal class AgentTask(
      * before, are opened without asking.
      */
     private suspend fun web(tool: String, given: Map<String, Any>) {
-        val query = (given["words"] as String?)?.takeIf { tool == "web_search" } ?: given["search"] as String?
         val address = ((given["website"] ?: given["address"]) as String?)?.let { WebFetch.address(it) ?: throw ToolFailure("This address can’t be opened. Give a public website, such as example.com.") }
+        // Where a picture tool gets both, it opens the address and searches for nothing.
+        val query = if (address != null) null else (given["words"] as String?)?.takeIf { tool == "web_search" } ?: given["search"] as String?
+        silent = false
         if (!refs.private || query == null && address == null) return
         val said = plain(words)
         if (query != null) {
             if (plain(query).split(Regex("[^\\p{L}\\p{N}]+")).all { it in said }) return
+            if (SEARCH in allowed) { silent = true; return }
         } else if (address in known || plain(address!!.removePrefix("https://").removeSuffix("/")) in said) return
-        val card = if (query != null) Pause.Card("Search the web for this?", query, "Search")
+        val card = if (query != null) Pause.Card(if (tool == SEARCH) "Search the web for this?" else "Search the web for a picture of this?", query, "Search", search = true)
             else Pause.Card("Open this page?", address!!, "Open")
-        if (hold(card) == Pause.Card.Reply.NO) { declined = true; throw ToolFailure("The person doesn’t want this.") }
+        when (hold(card)) {
+            Pause.Card.Reply.NO -> { declined = true; throw ToolFailure("The person doesn’t want this.") }
+            Pause.Card.Reply.ALWAYS -> if (query != null) allowed.add(SEARCH)
+            Pause.Card.Reply.ONCE -> Unit
+        }
         address?.let(known::add)
+        // After this yes the rest of what was found is opened as ever.
+        if (address in unseen) { trusted = true; known += unseen; unseen.clear() }
     }
 
     private suspend fun read(chat: String?) {

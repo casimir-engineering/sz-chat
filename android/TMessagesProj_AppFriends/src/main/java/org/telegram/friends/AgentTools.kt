@@ -86,9 +86,12 @@ internal class ToolSpec(row: JSONObject) {
         takes.keys().asSequence().map { ToolField(it.removeSuffix("?"), it.endsWith("?"), takes.getString(it)) }.toList()
     }
 
-    fun schema(): JSONObject = JSONObject().put("type", "function").put("function", JSONObject()
-        .put("name", name).put("description", about).put("parameters", JSONObject().put("type", "object")
-            .put("properties", JSONObject().apply { fields.forEach { put(it.name, it.schema()) } })
+    /** Without [web], a picture tool says nothing of websites and searches. */
+    fun about(web: Boolean) = if (web || fields.none { it.name == "describe" }) about else about.substringBefore(" For a logo") + " Sources: icon with color, describe."
+
+    fun schema(web: Boolean): JSONObject = JSONObject().put("type", "function").put("function", JSONObject()
+        .put("name", name).put("description", about(web)).put("parameters", JSONObject().put("type", "object")
+            .put("properties", JSONObject().apply { fields.filter { web || it.name !in Ability.webFields }.forEach { put(it.name, it.schema()) } })
             .put("required", JSONArray(fields.filterNot { it.optional }.map { it.name })).put("additionalProperties", false)))
 
     fun read(arguments: String): Map<String, Any> {
@@ -128,13 +131,18 @@ internal class ToolBox(source: JSONObject) {
     fun named(name: String) = tools.firstOrNull { it.name == name }
 
     /** What the model is told about now: the basic ones and those of the groups it opened. */
-    fun offered(open: Set<String>, usable: (ToolSpec) -> Boolean): JSONArray = JSONArray(
-        tools.filter { (it.group.isEmpty() || it.group in open) && usable(it) }.map { tool ->
-            tool.schema().also { row ->
-                if (tool.name == "more_tools") row.getJSONObject("function")
-                    .put("description", tool.about + groups.entries.joinToString("; ", " ", ".") { "${it.key}: ${it.value}" })
+    fun offered(open: Set<String>, usable: (ToolSpec) -> Boolean, web: Boolean): JSONArray {
+        // A group with nothing in it isn't offered, and without any there are no more tools.
+        val more = groups.filterKeys { group -> tools.any { it.group == group && usable(it) } }
+        return JSONArray(tools.filter { (it.group.isEmpty() || it.group in open) && usable(it) && (it.name != "more_tools" || more.isNotEmpty()) }.map { tool ->
+            tool.schema(web).also { row ->
+                if (tool.name == "more_tools") row.getJSONObject("function").apply {
+                    put("description", tool.about + more.entries.joinToString("; ", " ", ".") { "${it.key}: ${it.value}" })
+                    getJSONObject("parameters").getJSONObject("properties").getJSONObject("group").put("enum", JSONArray(more.keys))
+                }
             }
         })
+    }
 
     companion object {
         private var shared: ToolBox? = null

@@ -261,6 +261,7 @@ internal fun Conversation(id: String, highlight: String?, draft: MutableState<Dr
                                 onTranslate = { Translation.once(id, item.string("item_id")) },
                                 onQuote = { anchor = it },
                                 quoteInYours = remember(item, history) { translatedQuote(item, history) },
+                                chatTranslated = display?.optJSONObject("translate")?.optBoolean("on") == true,
                                 onSender = item.string("sender_id").takeIf { isAppRef(id) && it.isNotBlank() }?.let { member ->
                                     ({ showPerson(PersonRef(id, member, item.string("sender"), item.optJSONObject("sender_avatar"))) })
                                 },

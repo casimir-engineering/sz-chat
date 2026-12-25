@@ -48,6 +48,12 @@ internal data class Agent(val id: String, val name: String, val model: String, v
 /** What an agent can read, for the person. */
 internal fun reading(context: Context, account: String, agent: Agent): String {
     val rights = Allowed(context, account, agent.id)
+    return if (Ability.READ in rights.off) "Can’t read your chats" else rights.reading(agent)
+}
+
+/** The same while reading is on, whether it is now or not. */
+internal fun Allowed.reading(agent: Agent): String {
+    val rights = this
     val grant = rights.whole(agent.grant)
     val chats = rights.summary(grant)
     return when {
@@ -81,7 +87,7 @@ private object Conversations {
     class Saved(val turns: List<Turn>, val draft: String, val refs: JSONObject?)
     suspend fun read(context: Context, account: String, agent: String): Saved? = scope.async {
         val data = file(context, account, agent).read()?.let { JSONObject(String(it, Charsets.UTF_8)) } ?: return@async null
-        Saved(data.entries("turns").map { Turn(it.getBoolean("user"), it.getString("text"), it.optString("told", it.getString("text"))) },
+        Saved(data.entries("turns").map { Turn(it.getBoolean("user"), it.getString("text"), it.optString("told", it.getString("text")), gone = it.optInt("pictures"), blind = it.optBoolean("blind")) },
             data.string("draft"), data.optJSONObject("refs"))
     }.await()
 
@@ -91,7 +97,7 @@ private object Conversations {
             if (turns.isEmpty() && draft.isEmpty()) return@launch file.delete()
             var left = LIMIT
             val rows = turns.takeLastWhile { left -= it.size + it.text.length; left >= 0 }.map { turn ->
-                JSONObject().put("user", turn.user).put("text", turn.text).apply { if (turn.told != turn.text) put("told", turn.told) }
+                JSONObject().put("user", turn.user).put("text", turn.text).apply { if (turn.told != turn.text) put("told", turn.told); if (turn.pictures.size + turn.gone > 0) put("pictures", turn.pictures.size + turn.gone); if (turn.blind) put("blind", true) }
             }
             file.write(JSONObject().put("turns", JSONArray(rows)).put("draft", draft).putOpt("refs", refs).toString().toByteArray())
         }
@@ -151,6 +157,7 @@ internal class AssistantSession(val account: String, private val context: Contex
         generation = null
         thinking = false
         turns.clear()
+        discard(draft.value.files)
         draft.value = Draft()
         lines.clear()
         pause = null
@@ -233,11 +240,13 @@ internal class AssistantSession(val account: String, private val context: Contex
         choose(agents.find { it.id == active?.id } ?: agents.first())
         return true
     }
-    suspend fun save(before: Agent?, name: String, model: String, grant: Access): Boolean {
+    /** [off]: what it can't do from now on, or null to leave that as it is. */
+    suspend fun save(before: Agent?, name: String, model: String, grant: Access, off: Set<Ability>? = null): Boolean {
         val fields = (before?.identify() ?: JSONObject()).put("name", name.trim())
             .put("model", model).put("grant", grant.encode())
         val result = request("assistant_agent_save", fields) ?: return false
         val next = Agent.read(result.getJSONObject("agent"))
+        if (off != null && context != null) Allowed(context, account, next.id).off = off
         agents = if (before == null) agents + next else agents.map { if (it.id == next.id) next else it }
         choose(next)
         return true

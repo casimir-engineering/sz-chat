@@ -15,9 +15,6 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.util.Log
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.CancellationException
@@ -104,18 +101,8 @@ internal object Quiet {
         return possible(context) && !proven(context) && prefs.getInt("asks", 0) >= 3 && since(prefs.getLong("asked", 0)) > MINUTE
     }
 
-    /** Said once, above the chats. */
-    enum class Late { Now, Always }
-    var late by mutableStateOf<Late?>(null)
-        private set
-    private fun judgeLate(context: Context) {
-        late = if (always(context) || prefs(context).getBoolean("told_late", false) || !unreached(context)) null
-            else if (lost(context)) Late.Now else Late.Always
-    }
-    fun lateTold(context: Context) {
-        prefs(context).edit { putBoolean("told_late", true) }
-        late = null
-    }
+    /** Messages waited here until the person opened the app, or no push arrives: the settings show what may help. */
+    fun held(context: Context) = prefs(context).getBoolean("held", false) || unreached(context)
 
     private var testing = false
     private fun doubts(context: Context) = prefs(context).contains("doubt")
@@ -202,6 +189,8 @@ internal object Quiet {
         prefs(context).edit {
             putLong("came", now()); putLong("ran", now()); remove("waited")
             remove("lost"); remove("doubt"); putInt("asks", 0)
+            // It started the app by itself.
+            if (!BackgroundCalls.visible) remove("held")
         }
         log("push came")
     }
@@ -214,14 +203,13 @@ internal object Quiet {
     fun ran(context: Context) = prefs(context).edit { putLong("ran", now()) }
 
     fun rested(context: Context) {
-        prefs(context).edit { putLong("rested", now()); putLong("ran", now()); putBoolean("known", true) }
+        prefs(context).edit { putLong("rested", now()); putLong("ran", now()) }
         log("at rest")
     }
 
     /** The person opened the app. What waited is there within a minute; anything later came by itself. */
     fun opened(context: Context, scope: CoroutineScope) = scope.launch {
         judge(context)
-        judgeLate(context)
         // Once more each time the person comes back, as pushes may arrive again on the same network.
         if (lost(context) && since(prefs(context).getLong("asked", 0)) > MINUTE) prefs(context).edit { putInt("asks", 0) }
         if (tries(context)) BackgroundCalls.testing(context) { attempt(context) }
@@ -230,7 +218,6 @@ internal object Quiet {
             if (BackgroundCalls.visible) prefs(context).edit { remove("rested") }
         }
         while (BackgroundCalls.visible) {
-            judgeLate(context)
             if (doubts(context) && !testing && tries(context)) BackgroundCalls.testing(context) { attempt(context) }
             if (askDue(context)) try { ask(context, rest = false, push = true) }
                 catch (e: CancellationException) { throw e }
@@ -262,29 +249,8 @@ internal object Quiet {
     private fun judge(context: Context) {
         val waited = prefs(context).getLong("waited", 0)
         if (waited == 0L || since(waited) < MINUTE) return
-        prefs(context).edit { remove("waited") }
-        val lack = lack(context) ?: return // Nothing to change on this phone.
-        if (!prefs(context).getBoolean("told_$lack", false)) tell = lack
+        prefs(context).edit { remove("waited"); putBoolean("held", true) }
     }
-
-    /** Messages waited, and this can change it. Said once. */
-    var tell by mutableStateOf<Lack?>(null)
-        private set
-    fun told(context: Context) {
-        tell?.let { prefs(context).edit { putBoolean("told_$it", true) } }
-        tell = null
-    }
-
-    /** What helps pushes on this phone and may be missing. */
-    enum class Lack { Start, Battery }
-    fun lack(context: Context) = when {
-        maker != null && autostart(context) != true -> Lack.Start
-        !exempt(context) -> Lack.Battery
-        else -> null
-    }
-
-    /** Not on the first visit: the app has been used and has rested before. */
-    fun offers(context: Context) = rests(context) && prefs(context).getBoolean("known", false)
 
     fun exempt(context: Context) =
         context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true

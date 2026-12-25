@@ -17,21 +17,22 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
-internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
+internal fun AgentPicker(session: AssistantSession, edit: Agent? = null, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf(false) }
-    var original by remember { mutableStateOf<Agent?>(null) }
+    var editing by remember { mutableStateOf(edit != null) }
+    var original by remember { mutableStateOf(edit) }
     var deleting by remember { mutableStateOf<Agent?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val dialogTitle = if (editing) if (original == null) "New agent" else "Edit agent" else "Agents"
     var name by remember(editing) { mutableStateOf(original?.name.orEmpty()) }
     var model by remember(editing) { mutableStateOf(original?.model ?: DEFAULT_MODEL) }
+    var off by remember(editing) { mutableStateOf(original?.let { Allowed(context, session.account, it.id).off }.orEmpty()) }
     var choosing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val valid = validGroupTitle(name) && name.trim().let { it.codePointCount(0, it.length) <= 48 } &&
         validModel(model) && session.agents.none { it.id != original?.id && it.name.equals(name.trim(), true) }
     AlertDialog(onDismissRequest = { if (!session.saving) close() }, title = { Text(dialogTitle) },
-        text = { Column {
+        text = { Column(if (editing) Modifier.verticalScroll(rememberScrollState()) else Modifier) {
             if (!editing && session.agents.size > 1) Text("Each agent has its own conversation.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
             session.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -41,7 +42,7 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
                 OutlinedTextField(model, { model = it.take(128) }, label = { Text("Model") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, isError = !validModel(model))
                 TextButton({ choosing = true }) { Text("Choose a model") }
-                if (original == null) Text("It can’t read your chats until you allow it.", Modifier.padding(top = 8.dp), fontSize = 14.sp)
+                AbilitySwitches(off, original?.let { Allowed(context, session.account, it.id).reading(it) }, !session.saving) { off = it }
             } else LazyColumn {
                 item { ListSearch(query, session.agents.size, Modifier.padding(top = 8.dp)) { query = it } }
                 val shown = session.agents.filter { found(query, it.name, it.model) }
@@ -66,11 +67,11 @@ internal fun AgentPicker(session: AssistantSession, close: () -> Unit) {
             }
         } }, confirmButton = {
             if (editing) TextButton(enabled = valid && !session.saving, onClick = {
-                scope.launch { if (session.save(original, name, model, original?.grant ?: Access())) close() }
+                scope.launch { if (session.save(original, name, model, original?.grant ?: Access(), off)) close() }
             }) { Text("Save") }
             else TextButton({ original = null; editing = true }, enabled = !session.saving) { Text("New agent") }
         }, dismissButton = {
-            TextButton({ if (editing) editing = false else close() }, enabled = !session.saving) { Text("Cancel") }
+            TextButton({ if (editing && edit == null) editing = false else close() }, enabled = !session.saving) { Text("Cancel") }
         })
     if (choosing) ModelPicker(model, { choosing = false }) { model = it; choosing = false }
     deleting?.let { agent ->

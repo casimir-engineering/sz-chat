@@ -193,6 +193,7 @@ private fun PluginAppsPanel(store: PluginStore, pictures: Boolean) {
                     Text(if (app.linked) "Unlink" else if (sender(app) != null) "Review and link" else "Link")
                 }
             }
+            if (app.linked) TranslateApp(app)
             HorizontalDivider(thickness = 0.5.dp)
         }
     }

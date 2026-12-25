@@ -25,14 +25,15 @@ internal class SearchPlan(val search: String, val site: String?)
 
 /** Finds pictures for some words. The text that comes back from the web is only ever read for addresses, never passed to a model. */
 internal object PictureSearch {
-    suspend fun find(context: Context, words: String, plan: SearchPlan? = null): List<FoundPicture> = supervisorScope {
+    /** [bingOnly]: the words go nowhere else, also not to a website that is named in them. */
+    suspend fun find(context: Context, words: String, plan: SearchPlan? = null, bingOnly: Boolean = false): List<FoundPicture> = supervisorScope {
         // A website that the person names leads straight there. No model has to guess it.
-        val typed = SiteLogo.named(words)
+        val typed = if (bingOnly) null else SiteLogo.named(words)
         val query = plan?.search ?: if (typed != null && ' ' !in words.trim()) "${FoundPicture.host(typed)} logo" else simple(words)
         val named = typed ?: plan?.site
         val site = async { caught { named?.let { onSite(context, it) }.orEmpty() } }
-        val searched = async { caught { bing(WebFetch.source(context, "https://www.bing.com/images/async?q=${coded(query)}&first=0&count=24&mmasync=1&adlt=strict")) } }
-        val free = async { caught { openverse(WebFetch.source(context, "https://api.openverse.org/v1/images/?q=${coded(query)}&page_size=10&license_type=modification")) } }
+        val searched = async { caught { bing(WebFetch.source(context, "https://www.bing.com/images/async?q=${coded(query)}&first=0&count=24&mmasync=1&adlt=strict", "bing.com")) } }
+        val free = async { if (bingOnly) Result.failure(WebFailure("Not asked")) else caught { openverse(WebFetch.source(context, "https://api.openverse.org/v1/images/?q=${coded(query)}&page_size=10&license_type=modification", "openverse.org")) } }
         val first = withTimeoutOrNull(if (typed != null) 25_000 else 12_000) { site.await() }
         val second = withTimeoutOrNull(12_000) { searched.await() }
         var all = first?.getOrNull().orEmpty() + second?.getOrNull().orEmpty()

@@ -323,6 +323,43 @@ internal fun TranslateChat(chat: String, translate: JSONObject?, modifier: Modif
     }
 }
 
+/** Under a linked app: every message others write there, in the reader's language. */
+@Composable
+internal fun TranslateApp(app: PluginApp) {
+    LaunchedEffect(app.id) {
+        try { Translation.load() }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* It shows what was known. */ }
+    }
+    if (!Translation.apps) return
+    val settings = LocalTranslationSettings.current
+    val state = Translation.state
+    val on = Translation.all(app.id)
+    var asking by remember(app.id) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch) { wanted ->
+        when {
+            !wanted -> Translation.app(app.id, false)
+            state?.optBoolean("on") == true || !Translation.chosen && Translation.free -> Translation.first { asking = true }
+            // It was turned off, or needs a key: that is done there.
+            else -> settings()
+        }
+    }.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Translate all chats", fontSize = 16.sp)
+            val to = state?.string("to").orEmpty().ifEmpty { phoneLanguage(state?.strings("languages").orEmpty()) }
+            Text("You see what others write in ${app.name} in ${languageName(to)}. You can turn a chat off in its info.",
+                fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(on, onCheckedChange = null)
+    }
+    if (asking) AlertDialog(onDismissRequest = { asking = false }, title = { Text("Translate all ${app.name} chats?") },
+        text = { Text("Messages others write in all your ${app.name} chats, also in new ones, " +
+            if (state?.string("engine") == "relay") "will be sent to our server, which translates them and doesn’t keep them."
+            else "will go to OpenRouter and the company behind the model. Your key pays for it.") },
+        dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
+        confirmButton = { TextButton({ asking = false; Translation.app(app.id, true) }) { Text("Translate all") } })
+}
+
 /** What a private chat says about its translation, for a page that doesn't show the chat itself. */
 @Composable
 internal fun chatTranslation(id: String, ready: Boolean): JSONObject? {

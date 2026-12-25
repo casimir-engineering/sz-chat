@@ -111,13 +111,17 @@ internal object WebFetch {
         override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int): Socket = throw IOException("Unsupported")
     }
 
-    /** [cut]: a longer answer is used up to [limit] instead of refused. */
-    private suspend fun get(context: Context, raw: String, accept: String, limit: Int, cut: Boolean): Answer = try {
+    /** A search engine and its own parts. Some words, such as "!w", make it pass the search on to another website. */
+    private fun within(host: String, engine: String) = host.equals(engine, true) || host.endsWith(".$engine", true)
+
+    /** [cut]: a longer answer is used up to [limit] instead of refused. [engine]: the answer comes from there or not at all. */
+    private suspend fun get(context: Context, raw: String, accept: String, limit: Int, cut: Boolean, engine: String? = null): Answer = try {
         withTimeout(40_000) { withContext(Dispatchers.IO) {
             val vpn = vpn(context)
             var next = address(raw) ?: throw WebFailure("This address can’t be opened. Only public https pages can.")
             repeat(HOPS + 1) {
                 val url = URL(next)
+                if (engine != null && !within(url.host, engine)) throw WebFailure("No answer")
                 val found = runInterruptible { InetAddress.getAllByName(url.host) }
                 if (found.isEmpty() || found.any { !public(it, vpn) }) throw WebFailure("${url.host} isn’t a public website.")
                 val connection = url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection
@@ -189,8 +193,8 @@ internal object WebFetch {
     }
 
     /** The text of a page or of a service's answer as it came, for those who know its form. */
-    suspend fun source(context: Context, url: String): String {
-        val answer = get(context, url, "text/html,application/json;q=0.9,application/xml;q=0.8,text/plain;q=0.7", PAGE, cut = true)
+    suspend fun source(context: Context, url: String, engine: String? = null): String {
+        val answer = get(context, url, "text/html,application/json;q=0.9,application/xml;q=0.8,text/plain;q=0.7", PAGE, cut = true, engine = engine)
         if (!answer.type.startsWith("text/") && listOf("html", "xml", "json").none { it in answer.type }) throw WebFailure("This isn’t a page that can be read.")
         return withContext(Dispatchers.Default) { decode(answer) }
     }
@@ -352,8 +356,8 @@ internal object WebFetch {
      */
     suspend fun search(context: Context, query: String, limit: Int = 8): List<WebHit> = supervisorScope {
         val words = URLEncoder.encode(query.trim().take(300), "UTF-8")
-        suspend fun ask(address: String, read: (String) -> List<WebHit>): List<WebHit> = withTimeoutOrNull(12_000) {
-            val page = decode(get(context, address, "text/html", PAGE, cut = true))
+        suspend fun ask(engine: String, address: String, read: (String) -> List<WebHit>): List<WebHit> = withTimeoutOrNull(12_000) {
+            val page = decode(get(context, address, "text/html", PAGE, cut = true, engine = engine))
             val hits = withContext(Dispatchers.Default) { read(page) }
             // A site that wants to know whether a person asks gave no answer. That is never got around.
             if (hits.isEmpty() && listOf("anomaly-modal", "captcha", "turnstile").any { page.contains(it, true) }) throw WebFailure("No answer")
@@ -362,10 +366,10 @@ internal object WebFetch {
         val answers = Channel<Result<List<WebHit>>>(2)
         suspend fun caught(act: suspend () -> List<WebHit>) = try { Result.success(act()) }
             catch (failure: WebFailure) { currentCoroutineContext().ensureActive(); Result.failure(failure) }
-        val first = launch { answers.send(caught { ask("https://html.duckduckgo.com/html/?q=$words", ::duck) }) }
+        val first = launch { answers.send(caught { ask("duckduckgo.com", "https://html.duckduckgo.com/html/?q=$words", ::duck) }) }
         val second = launch {
             withTimeoutOrNull(2_000) { first.join() }
-            answers.send(caught { ask("https://www.bing.com/search?q=$words", ::bing) })
+            answers.send(caught { ask("bing.com", "https://www.bing.com/search?q=$words", ::bing) })
         }
         try {
             val both = mutableListOf<Result<List<WebHit>>>()

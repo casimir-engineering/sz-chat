@@ -9,6 +9,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.shenzhen.friends.plugin.FriendsHost
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,6 +37,7 @@ internal object Translation {
     /** OpenRouter doesn't accept [secret]. */
     var refused by mutableStateOf(false)
         private set
+    private lateinit var app: Context
     private var owner = ""
     private var file: SealedFile? = null
     private val opening = Mutex()
@@ -60,7 +62,22 @@ internal object Translation {
 
     fun told() { notice = null }
 
-    suspend fun open(context: Context, account: String) = opening.withLock {
+    /** Messages that arrive are translated right away, also while no screen is open. */
+    fun install(context: Context) {
+        app = context.applicationContext
+        scope.launch {
+            combine(FriendsHost.ready, FriendsHost.list) { ready, list ->
+                // The number goes up with every message that waits for this app.
+                if (ready) list?.optJSONObject("footer")?.string("friends_id").orEmpty() to (list?.optLong("translate_work") ?: 0) else "" to 0L
+            }.distinctUntilChanged().collect { (account, work) ->
+                if (account.isBlank() || work == 0L) return@collect
+                open(account)
+                ask("translate_next", JSONObject())
+            }
+        }
+    }
+
+    suspend fun open(account: String) = opening.withLock {
         // While the library starts again there is no account for a moment.
         if (account.isBlank()) return@withLock
         if (account != owner) {
@@ -69,7 +86,7 @@ internal object Translation {
             closed = true
             refused = false
             owner = account
-            file = SealedFile(context, "szchat.translate.1", "TranslateKey", "szchat.translate.1/$account")
+            file = SealedFile(app, "szchat.translate.1", "TranslateKey", "szchat.translate.1/$account")
         }
         if (closed) read()
     }
@@ -112,6 +129,22 @@ internal object Translation {
     suspend fun chat(id: String, on: Boolean) {
         FriendsHost.call("translate_chat", JSONObject().put("conversation_id", id).put("on", on))
     }
+
+    /** Whether the library can translate all chats of a linked app. */
+    val apps get() = state?.has("apps") == true
+
+    /** Whether all chats of the linked app [id] are translated. */
+    fun all(id: String) = state?.optBoolean("on") == true && id in state?.strings("apps").orEmpty()
+
+    /** Translates all chats of the linked app [id], or no longer. The person has said yes to where the messages go. */
+    fun app(id: String, on: Boolean) = act {
+        FriendsHost.call("translate_app", JSONObject().put("app", id).put("on", on).apply { if (on) put("agreed", true) })
+        load()
+        round++
+    }
+
+    /** Asks whether our server may translate, where nobody was chosen yet, and goes on with [next]. */
+    fun first(next: () -> Unit) { if (!chosen && free) asks = next else next() }
 
     private fun act(work: suspend () -> Unit) {
         scope.launch {
@@ -173,8 +206,19 @@ internal object Translation {
     }
 
     private suspend fun finish(answer: JSONObject) {
-        var job = answer.optJSONObject("job")
-        while (job != null) job = FriendsHost.call("translate_result", work(job)).optJSONObject("job")
+        var job = answer.optJSONObject("job") ?: return
+        // Off screen the phone would sleep, or stop the app, in the middle of it.
+        BackgroundCalls.hold()
+        val lock = PushWake.awake(app, 60_000)
+        try {
+            while (true) {
+                delay(job.optLong("after").coerceIn(0, 5) * 1000) // The same once more, after a lost connection.
+                job = FriendsHost.call("translate_result", work(job)).optJSONObject("job") ?: break
+            }
+        } finally {
+            BackgroundCalls.release()
+            if (lock.isHeld) lock.release()
+        }
     }
 
     private suspend fun work(job: JSONObject): JSONObject {

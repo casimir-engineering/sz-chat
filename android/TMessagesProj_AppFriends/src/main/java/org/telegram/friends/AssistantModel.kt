@@ -18,10 +18,26 @@ import java.net.URL
 import java.net.HttpURLConnection
 
 internal const val DEFAULT_MODEL = "openai/gpt-4.1-mini"
-/** One message of a conversation. [told] is what the model reads where that is more than the person sees. */
-internal data class Turn(val user: Boolean, val text: String, val told: String = text) {
-    fun encode() = JSONObject().put("role", if (user) "user" else "assistant").put("content", told)
-    val size get() = told.toByteArray().size
+/**
+ * One message of a conversation. [told] is what the model reads where that is more than the person sees. [pictures] stay
+ * in memory only; [gone] is how many there were when the conversation was saved. [blind]: answered while it couldn’t read
+ * chats, from nothing but what goes along then.
+ */
+internal data class Turn(val user: Boolean, val text: String, val told: String = text, val pictures: List<ByteArray> = emptyList(), val gone: Int = 0, val blind: Boolean = false) {
+    /** [look]: with its pictures. */
+    fun encode(look: Boolean = true) = JSONObject().put("role", if (user) "user" else "assistant").put("content", when {
+        pictures.isNotEmpty() && look -> withPictures(told, pictures)
+        pictures.size + gone > 0 -> (told + "\n\n" + goneNote(pictures.size + gone)).trim()
+        else -> told
+    })
+    /** A picture counts about as much as the model reads for it. */
+    val size get() = told.toByteArray().size + pictures.size * 6000
+}
+
+/** The turns for a request, with the pictures of the newest two messages that have some. Without any if the model can’t [look]. */
+internal fun List<Turn>.encoded(look: Boolean): List<JSONObject> {
+    val looked = filter { it.pictures.isNotEmpty() }.takeLast(2)
+    return map { turn -> turn.encode(look && looked.any { it === turn }) }
 }
 
 /** The newest of these turns that fit in [bytes], starting with a question. */

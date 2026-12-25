@@ -75,13 +75,14 @@ private fun Question(card: Pause.Card) {
     if (card.rows.isNotEmpty()) PlanTree(card.rows)
     val note = when {
         card.again -> "I ask because I read text by other people for this."
+        card.search -> "“Always search without asking” lets me send any words to DuckDuckGo or Bing, also from chats I read. You can take it back in the Assistant settings."
         card.always.isNotEmpty() -> "“Always allow this” lets me ${card.always} without asking. You can take it back in the Assistant settings."
         else -> ""
     }
     if (note.isNotEmpty()) Text(note, Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
     FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
         TextButton({ card.answer.complete(Pause.Card.Reply.NO) }) { Text("Don’t") }
-        if (card.always.isNotEmpty()) TextButton({ card.answer.complete(Pause.Card.Reply.ALWAYS) }) { Text("Always allow this") }
+        if (card.search || card.always.isNotEmpty()) TextButton({ card.answer.complete(Pause.Card.Reply.ALWAYS) }) { Text(if (card.search) "Always search without asking" else "Always allow this") }
         Button({ card.answer.complete(Pause.Card.Reply.ONCE) }) { Text(card.action) }
     }
 }

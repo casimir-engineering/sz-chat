@@ -47,6 +47,7 @@ class Messenger : Application() {
         MessageNotifications.install(this)
         PhoneAssistant.install(this)
         MuteTimes.install(this)
+        Translation.install(this)
         ChatOrder.install(this)
         NeedsYouNotices.install(this)
         AppLock.started()
@@ -515,8 +516,7 @@ private fun MessengerScreens() {
         page == Page.Notifications || page == Page.Storage || page == Page.Mesh || page == Page.Privacy || page is Page.FriendsSee
     val profileData = if (accountPages) nativeView("profile") else null
     val settingsData = if (accountPages) nativeView("settings") else null
-    val translating = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    LaunchedEffect(account) { Translation.open(translating, account) }
+    LaunchedEffect(account) { Translation.open(account) }
     CompositionLocalProvider(LocalTranslationSettings provides { dismissInput(); page = Page.Translation(page) }, LocalScan provides scan,
         LocalCarriers provides carriers, LocalGroups provides groupList?.data,
         LocalShowShared provides { chat, title, kind -> dismissInput(); page = Page.Shared(account, chat, title, kind, page) },

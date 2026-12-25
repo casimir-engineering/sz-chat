@@ -429,8 +429,6 @@ internal fun Inbox(snapshot: JSONObject?, ready: Boolean, library: ChatLibrary,
                     if (groups?.failure == true) TextButton(onClick = { groups.revision++ }) { Text("Retry loading groups") }
                     val question = presenceQuestion(data)
                     if (question != null && search == null && !archive && folder == null && app == null && localIds.isEmpty()) PresenceQuestion(question, whatFriendsSee)
-                    else if (search == null && !archive && localIds.isEmpty() && combined?.entries("rows").orEmpty().any {
-                            it.string("drop_label").isNotBlank() && it.string("kind") != "you" }) SleepOffer()
                     library.warning?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
                     HorizontalPager(pager, Modifier.weight(1f), key = { tabs.getOrNull(it)?.id ?: "chats:$it" },
                         userScrollEnabled = tabs.size > 1 && search == null && localIds.isEmpty()) { place -> Column(Modifier.fillMaxSize()) {

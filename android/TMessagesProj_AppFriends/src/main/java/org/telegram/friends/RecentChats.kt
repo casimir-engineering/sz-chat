@@ -63,6 +63,12 @@ internal class RecentChats {
                 left -= value.length
                 if (value.isNotEmpty()) row.put(name, value)
             }
+            // As it was read. One that is on its way would look like that until the chat has loaded.
+            item.optJSONObject("translation")?.takeIf { it.string("state") == "ready" }?.let {
+                left -= it.string("text").length
+                row.put("translation", it)
+            }
+            item.string("quote_translation").takeIf { it.isNotEmpty() }?.let { left -= it.length; row.put("quote_translation", it) }
             item.optJSONObject("thumbnail")?.let { row.put("thumbnail", it) }
             item.optJSONObject("file")?.let { row.put("file", JSONObject().put("name", it.string("name"))) }
             if (left < 0) break
@@ -71,7 +77,7 @@ internal class RecentChats {
         rows.asReversed().forEach { tail.put(it) }
         if (tail.length() == 0) chats.remove(id)
         else chats[id] = Tail(JSONObject().put("items", tail).put("group", data.optBoolean("group"))
-            .put("member_count", data.optInt("member_count")), summary(current))
+            .put("member_count", data.optInt("member_count")).putOpt("translate", data.optJSONObject("translate")), summary(current))
         if (chats.size > 6) chats.remove(chats.keys.first())
     }
 }
