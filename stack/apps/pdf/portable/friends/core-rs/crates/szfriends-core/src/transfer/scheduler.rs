@@ -201,6 +201,9 @@ struct Lane {
     rtt: Duration,
     measured: bool,
     in_flight: u64,
+    /// `in_flight` would have gone below zero, and that was said (`take_miscounts`).
+    miscounted: bool,
+    miscount_told: bool,
     delivered: u64,
     delivered_at: Duration,
     progress_at: Duration,
@@ -297,6 +300,13 @@ impl Scheduler {
         self.lanes.values().filter(|l| l.route == route && l.measured && l.working()).map(|l| l.rate).sum()
     }
 
+    /// Lanes whose count of bytes under way would have gone below zero, each once: a fault here, which the count alone
+    /// no longer shows.
+    pub fn take_miscounts(&mut self) -> Vec<LaneId> {
+        let found = self.lanes.iter_mut().filter(|(_, l)| l.miscounted && !l.miscount_told);
+        found.map(|(id, lane)| (lane.miscount_told = true, *id).1).collect()
+    }
+
     /// What to do since the last call.
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
@@ -380,6 +390,12 @@ impl Scheduler {
     }
 
     fn add_lane(&mut self, lane: LaneId, index: u8, route: RouteMethod, now: Duration) {
+        // Said to be up once more (its group came after its first blocks): it goes on with what it holds. Made anew it
+        // would count from nothing while those blocks are still its own.
+        if let Some(known) = self.lanes.get_mut(&lane) {
+            known.index = index;
+            return;
+        }
         let (rate, rtt) = typical(route);
         // The first session is wherever the route racer put it; only a lane can be refused.
         let unused =
@@ -398,6 +414,8 @@ impl Scheduler {
                 rtt,
                 measured: false,
                 in_flight: 0,
+                miscounted: false,
+                miscount_told: false,
                 delivered: 0,
                 delivered_at: now,
                 progress_at: now,
@@ -510,7 +528,7 @@ impl Scheduler {
                 transfer.wanted_count -= 1;
                 transfer.unassigned.remove(&block);
                 let Some(placements) = transfer.open.remove(&block) else { continue };
-                transfer.open_bytes -= transfer.bytes(block);
+                transfer.open_bytes = transfer.open_bytes.saturating_sub(transfer.bytes(block));
                 // The copy that finished: the one whose last part was written first, else the first assigned. When
                 // no copy was sent whole, the receiver had the block from elsewhere (its own earlier version, another
                 // source, or parts of two copies, WP6): what is left of every copy is dropped, the winner's too.
@@ -534,7 +552,8 @@ impl Scheduler {
                     lane.delivered += p.bytes;
                     acked.push((p.lane, p.bytes));
                     let elapsed = now.saturating_sub(p.delivered_at).max(Duration::from_micros(100));
-                    lane.sample_rate(now, (lane.delivered - p.delivered) as f64 / elapsed.as_secs_f64());
+                    let delivered = lane.delivered.saturating_sub(p.delivered);
+                    lane.sample_rate(now, delivered as f64 / elapsed.as_secs_f64());
                     if let Some(sent) = p.sent_at {
                         lane.sample_rtt(now, now.saturating_sub(sent));
                     }

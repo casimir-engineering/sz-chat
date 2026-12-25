@@ -502,6 +502,9 @@ impl State {
         schedule.retain(&offers);
         schedule.scheduler.tick(now);
         let actions = schedule.scheduler.take_actions();
+        for lane in schedule.scheduler.take_miscounts() {
+            crate::log!("session #{lane}: more bytes came off its count than were on it (a fault in the block scheduler)");
+        }
         for action in actions {
             match action {
                 Action::Send { lane, transfer, block } => self.assign_block(head, lane, transfer, block),
