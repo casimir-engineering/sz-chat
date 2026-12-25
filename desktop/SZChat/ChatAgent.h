@@ -1,0 +1,306 @@
+#pragma once
+
+#include "ChatAgentFolders.h"
+#include "ChatWindowState.h"
+
+#include <QtCore/QPair>
+#include <QtCore/QVariantMap>
+
+// The Assistant at work: it asks the model, does what the model calls for with the app’s own means, and asks the person
+// where that is due. The library knows nothing of this and refuses agents the chats of linked apps; what the Assistant
+// here may read of those is kept on this computer.
+namespace ChatAgent {
+
+struct Access {
+	static Access read(const QJsonObject &grant);
+
+	[[nodiscard]] QJsonObject encode() const;
+	[[nodiscard]] bool some() const { return all || !chats.isEmpty() || !folders.isEmpty(); }
+	[[nodiscard]] bool granted() const { return some() && (titles || excerpts); }
+	[[nodiscard]] QString summary() const; // “3 chats and the chats in 1 folder”
+	[[nodiscard]] Access beyond(const Access &lasting) const; // What is left of it next to that.
+
+	bool all = false, titles = false, excerpts = false, shares = false;
+	QSet<QString> chats, folders;
+};
+
+// Whether “All chats”, or a folder, also means the chats of linked apps. An access from before there was this question
+// didn’t.
+enum class Linked {
+	Unasked,
+	Yes,
+	No,
+};
+
+// What the library doesn’t keep for an agent.
+class Rights final {
+public:
+	Rights() = default;
+	Rights(const QString &account, const QString &agent);
+	static void forget(const QString &account, const QString &agent = {});
+
+	// The access was given for names and whole conversations. Earlier it was less.
+	[[nodiscard]] bool reads() const;
+	void setReads(bool on);
+	[[nodiscard]] Linked linked() const;
+	void setLinked(Linked value);
+	// Those that were chosen one by one.
+	[[nodiscard]] QSet<QString> linkedChats() const;
+	void setLinkedChats(const QSet<QString> &refs);
+	// The tools whose card the person doesn’t want to see again.
+	[[nodiscard]] QStringList allowed() const;
+	void allow(const QString &tool);
+	void askAgain();
+
+private:
+	QString _key;
+
+};
+
+struct Chat {
+	QString ref, title;
+	QString tab, source; // The name of the linked app’s tab, and its icon.
+	bool together = false, invited = false, blocked = false, muted = false, unread = false;
+	int count = 0;
+	qint64 at = 0;
+};
+
+// Short names for chats and messages. The model never sees a real one.
+class Refs final {
+public:
+	QString chat(const QString &id);
+	QString message(const QString &chat, const QString &item);
+	[[nodiscard]] QString chatOf(const QString &ref) const;
+	// Puts names in place of references, for the person’s eyes only.
+	[[nodiscard]] QString shown(const QString &text, const std::function<QString(const QString&)> &title) const;
+	[[nodiscard]] QJsonObject save() const;
+	void load(const QJsonObject &data);
+	// Words that spoke of the chats by the numbers they had before.
+	[[nodiscard]] QString renumbered(const QString &text, const Refs &before) const;
+
+private:
+	QStringList _chats; // c1 is the first.
+	QList<QPair<QString, QString>> _messages;
+
+};
+
+using Back = std::function<Task<>(RunPtr)>;
+
+// One line of what was done, in the conversation.
+struct Line {
+	enum class State {
+		Done,
+		Undoing,
+		Undone,
+		Failed,
+	};
+	QString text, tool;
+	int after = 0; // How many turns stand above it.
+	Back back; // Takes it back.
+	State state = State::Done;
+	QPointer<QWidget> view;
+};
+
+// Something the person decides before the work goes on.
+struct Pause {
+	enum class Kind {
+		Card, // Exactly this is about to be done.
+		Reading, // May it read a chat, or all?
+		Linked, // An access from before linked apps were part of it.
+		Asking, // A question the model has.
+	};
+	struct Reply {
+		int choice = 0;
+		QString text;
+		bool lasting = false;
+	};
+	static constexpr auto kNo = 0;
+	static constexpr auto kYes = 1;
+	static constexpr auto kAlways = 2; // Also “All chats”.
+	static constexpr auto kWritten = -1; // Otherwise the place of an answer that was clicked.
+	static constexpr auto kSkipped = -2;
+
+	Kind kind = Kind::Card;
+	QString title, detail, action;
+	QString always; // What “Always allow this” would allow, if it can be offered.
+	bool again = false; // It was allowed, but this work read what others wrote.
+	QList<PlanRow> rows; // With names in place of references.
+	bool one = false; // It is about one chat, and
+	bool all = true; // all of them can be the answer as well.
+	QStringList choices;
+	Reply so; // What was chosen and written so far.
+	std::function<void(Reply)> answer;
+	QPointer<QWidget> view;
+};
+
+// For how long it can read: this once, or until the person turns it off.
+[[nodiscard]] QWidget *howLong(const QString &brief, bool lasting, std::function<void(bool)> change);
+
+struct Outcome {
+	QJsonObject told; // For the model.
+	QString line; // For the person.
+	Back back;
+	std::function<void()> open; // Once everything is done.
+};
+
+// Looked at and ready to be done.
+struct Prepared {
+	QString title, detail, button;
+	QStringList named; // What must stand in the person’s own words for it to count as asked for.
+	bool always = true;
+	bool opens = false; // Lets others in. Asked for once the work read what others wrote.
+	bool must = false; // Asked for each time.
+	QList<PlanRow> rows;
+	std::function<Task<Outcome>()> run;
+};
+
+}
+
+struct ChatWindow::State::Agent final : public QObject {
+	using Run = ChatAgent::RunPtr;
+	template <typename T = void>
+	using Task = ChatAgent::Task<T>;
+
+	explicit Agent(State *state);
+	~Agent() override;
+
+	[[nodiscard]] bool working() const { return run != nullptr; }
+	// The question is the last turn already.
+	void ask(const QString &prompt, const QString &key);
+	void stop();
+	// Ends everything at once: another account, another agent, or the end. The numbers of the chats belong to the
+	// conversation, and stay until that is saved or gone.
+	void leave();
+
+	// What it may read.
+	[[nodiscard]] ChatAgent::Rights rights() const;
+	[[nodiscard]] ChatAgent::Access grant() const;
+	// With the linked chats that were chosen one by one.
+	[[nodiscard]] ChatAgent::Access whole() const;
+	// What it can read until that is turned off, in words. Empty: nothing.
+	[[nodiscard]] QString reading();
+	// And for the next message, or for the one that is worked on.
+	[[nodiscard]] QString readingOnce() const;
+	[[nodiscard]] bool hasLinked() const;
+	void settings();
+	// Which chats, and for how long. `lasting`: what the person came for. They can change it there.
+	void access(bool lasting, QWidget *over = nullptr, std::function<void()> done = nullptr);
+	// `wider`: the person chose all chats or a folder, knowing that this includes linked apps.
+	void save(const QString &name, const QString &model, const ChatAgent::Access &next, bool wider, std::function<void(bool)> done);
+
+	// What it shows.
+	void showLine(const std::shared_ptr<ChatAgent::Line> &line);
+	void showPause();
+	void showState();
+
+	ChatAgent::Refs refs;
+	ChatAgent::Access once; // For the next message only.
+	QList<std::shared_ptr<ChatAgent::Line>> lines;
+
+private:
+	ChatAgent::Detached work(Run run, QString prompt, QString key);
+	ChatAgent::Detached undo(Run run, std::shared_ptr<ChatAgent::Line> line);
+	void putBack();
+	void dropPause();
+	[[nodiscard]] QSet<QString> scope(const ChatAgent::Access &access) const;
+	Task<QString> steps(Run run, QJsonArray messages, QString key);
+	Task<QJsonObject> askModel(Run run, QJsonObject body, QString key);
+	Task<QJsonObject> perform(Run run, QString name, QString arguments);
+	Task<QJsonObject> act(Run run, const ChatAgent::Tool *tool, QVariantMap given);
+	Task<QJsonObject> askPerson(Run run, QVariantMap given);
+	Task<ChatAgent::Pause::Reply> hold(Run run, std::shared_ptr<ChatAgent::Pause> question);
+	Task<> askToRead(Run run, QString chat);
+	Task<> askLinked(Run run);
+	void addLine(const QString &tool, const QString &text, ChatAgent::Back back = nullptr);
+	[[nodiscard]] QString situation();
+	[[nodiscard]] bool usable(const ChatAgent::Tool &tool) const;
+
+	// The library.
+	Task<QJsonObject> call(Run run, QString command, QJsonObject fields);
+	Task<QJsonObject> look(Run run, QString view, QJsonObject params); // Changes nothing, not even what is unread.
+	Task<ChatAgent::Folders> apply(Run run, std::function<QJsonArray(const ChatAgent::Folders&)> make);
+	Task<> loadOlder(Run run);
+	[[nodiscard]] QSet<QString> singles(); // Of linked apps, chosen one by one, and still there.
+	[[nodiscard]] static QString allBut(qsizetype chosen);
+	ChatAgent::Detached loadList(Run run, std::function<void()> done);
+	Task<> rest(Run run, int milliseconds);
+	[[nodiscard]] const ChatAgent::Folders &folders() const;
+	[[nodiscard]] bool inside(const ChatAgent::Access &access, const QString &chat) const;
+	[[nodiscard]] bool wouldInclude() const; // One more folder also means the linked apps in it.
+	[[nodiscard]] bool linkedIn(const QSet<QString> &folders) const;
+
+	// Access.
+	void refresh();
+	[[nodiscard]] bool covers(const ChatAgent::Access &access, const QString &chat) const;
+	[[nodiscard]] bool meant(const QString &chat) const;
+	[[nodiscard]] bool everything() const;
+	[[nodiscard]] bool own() const;
+	[[nodiscard]] bool reads(const QString &chat) const; // Empty: all.
+	[[nodiscard]] bool always(const QString &chat) const;
+	[[nodiscard]] bool named(const QString &chat) const;
+	[[nodiscard]] bool apart() const; // All chats may be read but those of linked apps.
+	[[nodiscard]] bool unasked(const QString &tool, const QVariantMap &given) const;
+	[[nodiscard]] QStringList needs(const QString &tool, const QVariantMap &given) const;
+	Task<> allow(Run run, QString chat, bool lasting, bool linked);
+	[[nodiscard]] QStringList opened(const ChatAgent::Folder &folder, const QStringList &add) const;
+
+	// The tools.
+	Task<ChatAgent::Prepared> prepare(Run run, QString tool, QVariantMap given);
+	[[nodiscard]] QString title(const QString &chat) const;
+	[[nodiscard]] QString several(const QStringList &chats) const;
+	[[nodiscard]] QString refOf(const QVariantMap &given, const QString &field = QStringLiteral("chat")) const;
+	[[nodiscard]] QStringList refsOf(const QVariantMap &given, const QString &field) const;
+	[[nodiscard]] bool said(const QString &query) const;
+	[[nodiscard]] QStringList matching(const QVariantMap &given) const;
+	QJsonObject findChats(const QVariantMap &given);
+	QJsonObject listFolders();
+	QJsonObject facts(const QString &chat);
+	Task<QJsonArray> items(Run run, QString chat);
+	Task<QJsonObject> readChat(Run run, QString chat, int count);
+	Task<QJsonObject> readLast(Run run, QStringList asked, int count);
+	Task<QJsonObject> search(Run run, QString words, QString chat);
+	Task<ChatAgent::Outcome> changeChats(Run run, QStringList refs, QVariantMap given);
+	Task<ChatAgent::Outcome> createFolder(Run run, QString name, QStringList refs, ChatAgent::Folder into);
+	Task<ChatAgent::Outcome> renameFolder(Run run, ChatAgent::Folder folder, QString name);
+	Task<ChatAgent::Outcome> changeFolder(Run run, ChatAgent::Folder folder, QStringList add, QStringList remove);
+	Task<ChatAgent::Outcome> moveFolder(Run run, QVariantMap given);
+	Task<ChatAgent::Outcome> deleteFolder(Run run, ChatAgent::Folder folder);
+	Task<ChatAgent::Outcome> planFolders(Run run, std::shared_ptr<ChatAgent::FolderPlan> plan, int revision);
+	ChatAgent::Prepared plan(const QVariantMap &given);
+	ChatAgent::Outcome page(const QVariantMap &given);
+	ChatAgent::Outcome dial(const QString &chat);
+
+	// The settings, by their names in the table. One that isn’t there on this computer is missing.
+	[[nodiscard]] QMap<QString, QString> settingsNow() const;
+	Task<ChatAgent::Outcome> changeSetting(Run run, QString name, QString value);
+	Task<> applySetting(Run run, QString name, QString value);
+
+	State *s = nullptr;
+	Run run;
+	Run beside; // For what goes on besides it: Undo, and filling a list.
+	qsizetype before = 0; // The lines there were when it began.
+	std::shared_ptr<ChatAgent::Pause> pause;
+	QHash<QString, std::function<void(QJsonObject)>> looking;
+	QHash<QString, ChatAgent::Chat> chats; // Every one it can act on, as of the last refresh().
+	QStringList order; // The newest first.
+	QHash<QString, ChatAgent::Chat> older; // Those of linked apps that the list leaves out.
+	qint64 olderAt = -1;
+
+	mutable ChatAgent::Folders sorted; // The folders as they are, read once,
+	mutable QJsonObject sortedFrom;
+	mutable QHash<QString, QSet<QString>> homes; // and in which of them a chat is.
+	bool sought = false; // These were asked for, to count the chosen ones.
+
+	// The work in hand.
+	ChatAgent::Access now; // For this message only. A folder is the chats that were in it then.
+	ChatAgent::Access given; // The same as the person chose it,
+	ChatAgent::Access first; // and without what they added during the work.
+	QString words; // The person’s own.
+	QSet<QString> groups; // Of tools, that were opened.
+	bool foreign = false; // Something others wrote was read.
+	bool declined = false; // The person said no to something, so there is nothing more to look for.
+	bool without = false; // “All chats” for this message leaves out linked apps.
+	bool saidNo = false; // The person left the linked apps out just now, so they aren’t asked about them again.
+	std::function<void()> after;
+
+};

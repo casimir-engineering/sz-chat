@@ -56,7 +56,6 @@ void ChatWindow::State::loadFolders(std::function<void()> then) {
 		const auto left = std::ranges::any_of(folders, [this](const QJsonValue &folder) { return folder[u"id"].toString() == leavingFolder; });
 		takeFolders(result);
 		if (left && !noticeOver) finishFolder();
-		if (!currentFolder.isEmpty() && !inArchive() && sourceApp().isEmpty() && folder(currentFolder).isEmpty()) currentFolder.clear();
 		refreshList();
 		if (then) then();
 	});
@@ -91,6 +90,42 @@ bool ChatWindow::State::inside(QString folder, const QString &outer) const {
 	return outer.isEmpty();
 }
 
+// The linked app that every chat in a folder is from, also the chats this device doesn’t show at the moment.
+QString ChatWindow::State::chatsFrom(const QString &folder) const {
+	auto result = QString();
+	for (const auto &chat : chatIds(this->folder(folder), true)) {
+		const auto app = chat.startsWith(u"app:"_q) ? chat.section(u':', 1, 1) : QString();
+		if (app.isEmpty() || (!result.isEmpty() && app != result)) return {};
+		result = app;
+	}
+	return result;
+}
+
+// A folder stands in the tab of the app that all its chats are from, together with the folders in it. Any other is in Chats.
+QString ChatWindow::State::tabOf(QString folder) const {
+	for (auto step = folderState[u"folders"_q].toArray().size(); step-- > 0;) {
+		const auto outer = parentOf(folder);
+		if (outer.isEmpty()) break;
+		folder = outer;
+	}
+	const auto app = chatsFrom(folder);
+	return linkedApp(app).isEmpty() ? QString() : app;
+}
+
+// The app whose tab is open, also while one of the folders in it is.
+QString ChatWindow::State::tabApp() const {
+	const auto app = sourceApp();
+	return !app.isEmpty() ? app : currentFolder.isEmpty() || inArchive() ? QString() : tabOf(currentFolder);
+}
+
+// Where the way back out of a folder leads.
+QString ChatWindow::State::outOf(const QString &folder) const {
+	const auto outer = parentOf(folder);
+	if (!outer.isEmpty()) return outer;
+	const auto app = tabOf(folder);
+	return app.isEmpty() ? QString() : u"app:"_q + app;
+}
+
 QString ChatWindow::State::folderPath(const QString &id) const {
 	auto names = QStringList();
 	for (auto one = id; !one.isEmpty() && names.size() < folderState[u"folders"_q].toArray().size(); one = parentOf(one)) {
@@ -102,11 +137,14 @@ QString ChatWindow::State::folderPath(const QString &id) const {
 // The way back out of the open folder, and a row for each folder in it. A row stands for the folder’s chats, which
 // aren’t in the list themselves: the newest message among them, its time and what is unread.
 void ChatWindow::State::renderFolders(const QString &query, const std::function<void(QWidget*, qint64, int, bool)> &place) {
-	if (!currentFolder.isEmpty()) {
+	const auto app = sourceApp();
+	const auto top = currentFolder.isEmpty() || !app.isEmpty(); // Not in a folder.
+	if (!top) {
+		const auto outer = parentOf(currentFolder);
 		const auto back = folderRow(u"closeFolder"_q,
 			inArchive() ? tr("Archived chats") : str(folder(currentFolder), "name"),
-			str(folder(parentOf(currentFolder)), "name"), palette);
-		connect(back, &QAbstractButton::clicked, this, [this] { chooseFolder(inArchive() ? QString() : parentOf(currentFolder)); });
+			outer.isEmpty() ? str(linkedApp(tabApp()), "name") : str(folder(outer), "name"), palette);
+		connect(back, &QAbstractButton::clicked, this, [this] { chooseFolder(inArchive() ? QString() : outOf(currentFolder)); });
 		rows->addWidget(back);
 		if (inArchive() || !nestedFolders) return;
 		back->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -120,7 +158,10 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 		auto view = ChatRow{ .key = u"folder-"_q + key, .title = str(data, "name") };
 		if (key.isEmpty() || !view.title.contains(query, Qt::CaseInsensitive)) continue;
 		// A search finds those further down as well.
-		if (query.isEmpty() ? parentOf(key) != currentFolder : key == currentFolder || !inside(key, currentFolder)) continue;
+		if (!top && (query.isEmpty() ? parentOf(key) != currentFolder : key == currentFolder || !inside(key, currentFolder))) continue;
+		if (top && query.isEmpty() && !parentOf(key).isEmpty()) continue;
+		if (!app.isEmpty() && tabOf(key) != app) continue;
+		if (top && app.isEmpty() && query.isEmpty() && !tabOf(key).isEmpty()) continue;
 		view.folder = view.quiet = true;
 		view.avatar = obj(data, "avatar");
 		view.about = tr("folder settings");
@@ -153,8 +194,8 @@ void ChatWindow::State::renderFolders(const QString &query, const std::function<
 		connect(line, &QAbstractButton::clicked, this, [=, this] {
 			if (!chooses(ref)) chooseFolder(key);
 		});
-		if (query.isEmpty() && (pin >= 0 || !currentFolder.isEmpty())) {
-			letDrag(line, ref, pin < 0 ? u"folders"_q : currentFolder.isEmpty() ? u"pins"_q : u"pinnedFolders"_q);
+		if (query.isEmpty() && (pin >= 0 || !top)) {
+			letDrag(line, ref, pin < 0 ? u"folders"_q : top ? u"pins"_q : u"pinnedFolders"_q);
 		}
 		line->setContextMenuPolicy(Qt::CustomContextMenu);
 		connect(line, &QWidget::customContextMenuRequested, this, [=, this](QPoint position) {
@@ -204,7 +245,9 @@ void ChatWindow::State::changeFolderPicture(const QString &id, QWidget *over, st
 }
 
 void ChatWindow::State::manageFolders(const QStringList &with, const QString &only, QString outer) {
-	const auto fresh = !outer.isEmpty(); // Only to make one in there.
+	// Without a chat a new folder wouldn’t be in the open tab, so there it asks for some of that app.
+	const auto tab = with.isEmpty() && only.isEmpty() && outer.isEmpty() ? sourceApp() : QString();
+	const auto fresh = !outer.isEmpty() || !tab.isEmpty(); // Only to make one in there.
 	if (outer.isEmpty() && with.isEmpty()) outer = currentFolder;
 	if (!nestedFolders || folder(outer).isEmpty()) outer.clear();
 	if (!online || !supportsFolders || dialog || (!only.isEmpty() && folder(only).isEmpty())) return;
@@ -281,10 +324,10 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 		item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
 		item->setCheckState(Qt::Unchecked);
 	};
-	for (const auto &value : inbox[u"rows"_q].toArray()) {
+	if (tab.isEmpty()) for (const auto &value : inbox[u"rows"_q].toArray()) {
 		if (!str(value.toObject(), "conversation_id").startsWith(u"request:"_q)) append(value.toObject(), false);
 	}
-	for (const auto &value : groupList[u"groups"_q].toArray()) append(value.toObject(), true);
+	if (tab.isEmpty()) for (const auto &value : groupList[u"groups"_q].toArray()) append(value.toObject(), true);
 	const auto selectedFolder = [=, this] {
 		const auto id = folder->currentData().toString();
 		for (const auto &value : folderState[u"folders"_q].toArray()) {
@@ -302,6 +345,7 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 		const auto name = str(row, "title");
 		const auto ref = str(row, "conversation_id");
 		const auto isChannel = ref.startsWith(u"channel:"_q);
+		if (!tab.isEmpty() && (isChannel || str(app, "id") != tab)) continue;
 		const auto item = new QListWidgetItem(appIcon(isChannel ? u"!channel"_q : str(app, "source"), str(app, "name")),
 			!isChannel && flag(row, "group") ? tr("Group · %1").arg(name) : name, chats);
 		item->setData(Qt::UserRole, ref);
@@ -310,7 +354,10 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 		item->setCheckState(Qt::Unchecked);
 	}
 	box->addWidget(chats, 1);
-	box->addWidget(label(tr("Chats in a folder no longer show in the main list."), u"meta"_q, true));
+	const auto from = str(linkedApp(!tab.isEmpty() ? tab : !outer.isEmpty() ? tabOf(outer) : with.isEmpty() ? QString() : tabApp()), "name");
+	box->addWidget(label(!tab.isEmpty() ? tr("Choose at least one chat. Chats in a folder no longer show under “%1”.").arg(from)
+		: !from.isEmpty() ? tr("Chats in a folder no longer show under “%1”.").arg(from)
+		: tr("Chats in a folder no longer show in the main list."), u"meta"_q, true));
 	ListSearch::above(chats, box, tr("Find chats"));
 	const auto footer = new QHBoxLayout();
 	const auto undo = control(u"undoAssistantFolders"_q,
@@ -334,14 +381,14 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 			});
 		});
 	undo->setEnabled(folderState[u"can_undo"_q].toBool());
-	undo->setVisible(only.isEmpty() && !fresh);
+	undo->setVisible(only.isEmpty() && !fresh && folderState[u"undo_count"_q].toInt() > 0);
 	if (undo->isHidden()) footer->addStretch(1);
 	footer->addWidget(undo, 1);
 	const auto remove = control(u"deleteFolder"_q, tr("Delete folder"), [=, this] {
 		const auto id = folder->currentData().toString();
 		if (id.isEmpty() || !confirm(tr("Delete folder “%1”?").arg(str(selectedFolder(), "name")),
 			deletedNote(id), tr("Delete folder"))) return;
-		const auto above = parentOf(id);
+		const auto above = outOf(id);
 		const auto request = host->send(u"chat_folders_apply"_q, {
 			{ u"revision"_q, folderRevision }, { u"agent"_q, false },
 			{ u"actions"_q, QJsonArray{QJsonObject{{u"op"_q, u"delete"_q}, {u"folder_id"_q, id}}} }
@@ -420,6 +467,15 @@ void ChatWindow::State::manageFolders(const QStringList &with, const QString &on
 			});
 		});
 	}, true);
+	if (!tab.isEmpty()) {
+		const auto ready = [=] {
+			auto any = false;
+			for (auto i = 0; i < chats->count() && !any; ++i) any = chats->item(i)->checkState() == Qt::Checked;
+			save->setEnabled(any);
+		};
+		connect(chats, &QListWidget::itemChanged, popup, ready);
+		ready();
+	}
 	footer->addWidget(save);
 	box->addLayout(footer);
 	const auto drawPicture = [=, this] {

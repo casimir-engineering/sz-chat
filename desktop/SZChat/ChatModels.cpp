@@ -19,9 +19,9 @@ constexpr auto kDetail = Qt::UserRole + 1;
 constexpr auto kNow = Qt::UserRole + 2;
 constexpr auto kLargest = 16 * 1024 * 1024;
 
-// What our own request asks for (assistant.rs). Without it the list would offer models that refuse it.
+// What our own request asks for. Without it the list would offer models that refuse it.
 constexpr auto kModels = "https://openrouter.ai/api/v1/models?output_modalities=text"
-	"&supported_parameters=structured_outputs&endpoints=/api/v1/chat/completions&zdr=true";
+	"&supported_parameters=tools&endpoints=/api/v1/chat/completions&zdr=true";
 
 // Dollars for a million tokens. Empty if it isn’t known.
 QString price(const QJsonValue &value) {

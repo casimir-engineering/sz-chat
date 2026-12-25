@@ -1,0 +1,459 @@
+#include "ChatAgent.h"
+#include "ChatRows.h"
+
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QSettings>
+
+#include <algorithm>
+
+// What the Assistant may read. The windows for it are in ChatAgentWindow.cpp.
+using namespace ChatUi;
+using namespace ChatAgent;
+
+namespace {
+
+QSet<QString> among(const QJsonValue &value) {
+	auto result = QSet<QString>();
+	for (const auto one : value.toArray()) result.insert(one.toString());
+	return result;
+}
+
+QJsonArray array(const QSet<QString> &values) {
+	auto sorted = QStringList(values.cbegin(), values.cend());
+	sorted.sort();
+	return QJsonArray::fromStringList(sorted);
+}
+
+QString digest(const QString &text) {
+	return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+}
+
+bool ofLinkedApp(const QString &ref) {
+	return ref.startsWith(u"app:"_q);
+}
+
+QSet<QString> onlyLinked(QSet<QString> refs) {
+	refs.removeIf([](const QString &ref) { return !ofLinkedApp(ref); });
+	return refs;
+}
+
+}
+
+Access Access::read(const QJsonObject &grant) {
+	return { flag(grant, "all"), flag(grant, "titles"), flag(grant, "excerpts"), flag(grant, "share_folders"),
+		among(grant[u"chat_ids"]), among(grant[u"folder_ids"]) };
+}
+
+QJsonObject Access::encode() const {
+	return { { u"all"_q, all }, { u"chat_ids"_q, all ? QJsonArray() : array(chats) }, { u"folder_ids"_q, all ? QJsonArray() : array(folders) },
+		{ u"titles"_q, titles }, { u"excerpts"_q, excerpts }, { u"share_folders"_q, shares } };
+}
+
+QString Access::summary() const {
+	if (all) return QObject::tr("all chats");
+	auto parts = QStringList();
+	if (!chats.isEmpty()) parts.append(chats.size() == 1 ? QObject::tr("1 chat") : QObject::tr("%1 chats").arg(chats.size()));
+	if (!folders.isEmpty()) parts.append(folders.size() == 1 ? QObject::tr("the chats in 1 folder") : QObject::tr("the chats in %1 folders").arg(folders.size()));
+	return parts.size() == 2 ? QObject::tr("%1 and %2").arg(parts.first(), parts.last()) : parts.value(0);
+}
+
+Access Access::beyond(const Access &lasting) const {
+	if (lasting.all) return {};
+	auto result = *this;
+	result.chats -= lasting.chats;
+	result.folders -= lasting.folders;
+	return result.some() ? result : Access();
+}
+
+Rights::Rights(const QString &account, const QString &agent)
+: _key(account.isEmpty() || agent.isEmpty() ? QString() : u"assistant/%1/%2/"_q.arg(digest(account), digest(agent))) {
+}
+
+void Rights::forget(const QString &account, const QString &agent) {
+	if (account.isEmpty()) return;
+	QSettings().remove(u"assistant/"_q + digest(account) + (agent.isEmpty() ? QString() : u'/' + digest(agent)));
+}
+
+bool Rights::reads() const {
+	return !_key.isEmpty() && QSettings().value(_key + u"reads"_q).toBool();
+}
+
+void Rights::setReads(bool on) {
+	if (!_key.isEmpty()) QSettings().setValue(_key + u"reads"_q, on);
+}
+
+Linked Rights::linked() const {
+	const auto value = _key.isEmpty() ? QString() : QSettings().value(_key + u"linked"_q).toString();
+	return value == u"yes" ? Linked::Yes : value == u"no" ? Linked::No : Linked::Unasked;
+}
+
+void Rights::setLinked(Linked value) {
+	if (!_key.isEmpty()) QSettings().setValue(_key + u"linked"_q, value == Linked::Yes ? u"yes"_q : value == Linked::No ? u"no"_q : QString());
+}
+
+QSet<QString> Rights::linkedChats() const {
+	const auto list = _key.isEmpty() ? QStringList() : QSettings().value(_key + u"chats"_q).toStringList();
+	return { list.cbegin(), list.cend() };
+}
+
+void Rights::setLinkedChats(const QSet<QString> &refs) {
+	if (!_key.isEmpty()) QSettings().setValue(_key + u"chats"_q, QStringList(refs.cbegin(), refs.cend()));
+}
+
+QStringList Rights::allowed() const {
+	return _key.isEmpty() ? QStringList() : QSettings().value(_key + u"allowed"_q).toStringList();
+}
+
+void Rights::allow(const QString &tool) {
+	if (!_key.isEmpty() && !allowed().contains(tool)) QSettings().setValue(_key + u"allowed"_q, allowed() + QStringList{ tool });
+}
+
+void Rights::askAgain() {
+	if (!_key.isEmpty()) QSettings().remove(_key + u"allowed"_q);
+}
+
+Rights ChatWindow::State::Agent::rights() const {
+	return { s->account, s->assistantAgentId };
+}
+
+Access ChatWindow::State::Agent::grant() const {
+	return Access::read(obj(s->assistantAgentData, "grant"));
+}
+
+Access ChatWindow::State::Agent::whole() const {
+	auto result = grant();
+	const auto more = rights().linkedChats();
+	if (more.isEmpty()) return result;
+	result.chats += more;
+	result.titles = result.excerpts = true;
+	return result;
+}
+
+// Every chat it can act on, also those of linked apps. Feedback channels stay outside it.
+void ChatWindow::State::Agent::refresh() {
+	chats.clear();
+	const auto moment = [](const QJsonObject &row) { return row[u"timestamp_ms"].toInteger(); };
+	for (const auto value : s->inbox[u"rows"].toArray()) {
+		const auto row = value.toObject();
+		const auto ref = str(row, "conversation_id");
+		if (ref.isEmpty() || ref == u"you" || ref.startsWith(u"request:"_q) || s->carrier(ref, false)
+			|| !str(row, "request_direction").isEmpty() || (!flag(row, "blocked") && !settled(row))) continue;
+		chats.insert(ref, { .ref = ref, .title = str(row, "title"), .blocked = flag(row, "blocked"), .muted = s->muted(ref),
+			.unread = flag(row, "unread"), .count = row[u"unread_count"].toInt(), .at = moment(row) });
+	}
+	for (const auto value : s->groupList[u"groups"].toArray()) {
+		const auto row = value.toObject();
+		const auto ref = u"group:"_q + str(row, "group_id");
+		const auto state = str(row, "state");
+		if (state == u"declined" || state == u"left") continue;
+		chats.insert(ref, { .ref = ref, .title = str(row, "title"), .together = true, .invited = state == u"invited", .muted = s->muted(ref),
+			.unread = flag(row, "unread"), .count = row[u"unread_count"].toInt(), .at = qint64(row[u"updated_at"].toDouble() * 1000) });
+	}
+	for (const auto value : s->plugin.rows) {
+		const auto row = value.toObject();
+		const auto ref = str(row, "conversation_id");
+		if (!ofLinkedApp(ref)) continue;
+		const auto app = obj(row, "app");
+		chats.insert(ref, { .ref = ref, .title = str(row, "title"), .tab = str(app, "name"), .source = str(app, "source"),
+			.together = flag(row, "group"), .muted = flag(row, "muted"), .unread = flag(row, "unread"),
+			.count = row[u"unread_count"].toInt(), .at = moment(row) });
+	}
+	for (const auto &one : older) if (!chats.contains(one.ref)) chats.insert(one.ref, one);
+	order = chats.keys();
+	std::ranges::sort(order, [this](const QString &a, const QString &b) {
+		const auto pinA = s->kept.pins.contains(a), pinB = s->kept.pins.contains(b);
+		const auto &one = *chats.constFind(a), &two = *chats.constFind(b);
+		return pinA != pinB ? pinA : one.at != two.at ? one.at > two.at : a < b;
+	});
+}
+
+bool ChatWindow::State::Agent::hasLinked() const {
+	return !older.isEmpty() || std::ranges::any_of(s->plugin.rows, [](const QJsonValue &row) { return ofLinkedApp(row[u"conversation_id"].toString()); });
+}
+
+// The older chats of linked apps are on this computer already: nothing is fetched for them.
+ChatAgent::Task<> ChatWindow::State::Agent::loadOlder(Run run) {
+	if (!s->plugin.more) {
+		older.clear();
+		olderAt = -1;
+		co_return;
+	}
+	const auto revision = s->plugin.revision;
+	if (olderAt == revision) co_return;
+	auto result = QHash<QString, Chat>();
+	const auto apps = s->plugin.apps;
+	try {
+		for (const auto value : apps) {
+			const auto app = value.toObject();
+			if (!flag(app, "linked")) continue;
+			for (auto offset = 0; offset < 5000;) {
+				const auto fields = QJsonObject{ { u"app_id"_q, str(app, "app_id") }, { u"offset"_q, offset } };
+				const auto part = co_await call(run, u"plugin_threads"_q, fields);
+				const auto threads = part[u"threads"].toArray();
+				offset += int(threads.size());
+				for (const auto thread : threads) {
+					const auto row = thread.toObject();
+					const auto ref = str(row, "ref");
+					if (!ofLinkedApp(ref)) continue;
+					const auto count = row[u"unread"].toInt();
+					result.insert(ref, { .ref = ref, .title = str(row, "title"), .tab = str(app, "name"), .source = str(app, "source"),
+						.together = flag(row, "group"), .muted = flag(row, "muted"), .unread = count > 0, .count = count,
+						.at = row[u"timestamp_ms"].toInteger() });
+				}
+				if (!flag(part, "more") || threads.isEmpty()) break;
+			}
+		}
+		older = result;
+		olderAt = revision;
+	} catch (const Refusal &) { // Those in the list are there.
+	} catch (const Refused &) {
+	}
+}
+
+ChatAgent::Detached ChatWindow::State::Agent::loadList(Run run, std::function<void()> done) {
+	try {
+		co_await loadOlder(run);
+	} catch (...) {
+		co_return;
+	}
+	refresh();
+	done();
+}
+
+QSet<QString> ChatWindow::State::Agent::scope(const Access &access) const {
+	auto result = QSet<QString>();
+	for (const auto &ref : order) {
+		if (access.all || access.chats.contains(ref)) result.insert(ref);
+	}
+	if (access.all || access.folders.isEmpty()) return result;
+	for (const auto &folder : folders().items) {
+		if (!access.folders.contains(folder.id)) continue;
+		for (const auto &ref : folder.chats) if (chats.contains(ref)) result.insert(ref);
+	}
+	return result;
+}
+
+bool ChatWindow::State::Agent::inside(const Access &access, const QString &chat) const {
+	if (!chats.contains(chat)) return false;
+	if (access.all || access.chats.contains(chat)) return true;
+	if (access.folders.isEmpty()) return false;
+	(void)folders();
+	return access.folders.intersects(homes.value(chat));
+}
+
+bool ChatWindow::State::Agent::covers(const Access &access, const QString &chat) const {
+	return access.titles && access.excerpts && inside(access, chat);
+}
+
+// Once the person said no to linked apps, or if they weren’t asked about folders from before, only they themselves
+// can include those.
+bool ChatWindow::State::Agent::wouldInclude() const {
+	return rights().linked() == Linked::Yes || (rights().linked() == Linked::Unasked && (!rights().reads() || !whole().some()));
+}
+
+bool ChatWindow::State::Agent::linkedIn(const QSet<QString> &some) const {
+	for (const auto &folder : folders().items) {
+		if (some.contains(folder.id) && std::ranges::any_of(folder.chats, ofLinkedApp)) return true;
+	}
+	return false;
+}
+
+// Whether the lasting access was given with this chat in mind.
+bool ChatWindow::State::Agent::meant(const QString &chat) const {
+	return !ofLinkedApp(chat) || rights().linked() == Linked::Yes || rights().linkedChats().contains(chat);
+}
+
+// All chats, for this message only.
+bool ChatWindow::State::Agent::everything() const {
+	return now.all && now.titles && now.excerpts;
+}
+
+// All chats but those of linked apps.
+bool ChatWindow::State::Agent::own() const {
+	if (everything()) return true;
+	const auto lasting = grant();
+	return rights().reads() && lasting.all && lasting.titles && lasting.excerpts;
+}
+
+bool ChatWindow::State::Agent::reads(const QString &chat) const {
+	if (chat.isEmpty()) return everything() || (own() && (rights().linked() != Linked::Unasked || !hasLinked()));
+	return (covers(now, chat) && !(without && ofLinkedApp(chat) && !now.chats.contains(chat))) || always(chat);
+}
+
+// Also after this message.
+bool ChatWindow::State::Agent::always(const QString &chat) const {
+	return rights().reads() && meant(chat) && covers(whole(), chat);
+}
+
+// An access from before covered names, perhaps with the newest message.
+bool ChatWindow::State::Agent::named(const QString &chat) const {
+	if (reads(chat)) return true;
+	const auto lasting = grant();
+	return lasting.titles && meant(chat) && inside(lasting, chat);
+}
+
+bool ChatWindow::State::Agent::apart() const {
+	if (!hasLinked() || rights().linked() == Linked::Yes) return false;
+	return everything() ? without : own();
+}
+
+// This call needs chats of linked apps that an access from before would cover now, and the person wasn’t asked about
+// them yet.
+bool ChatWindow::State::Agent::unasked(const QString &tool, const QVariantMap &given) const {
+	if (rights().linked() != Linked::Unasked) return false;
+	const auto lasting = grant();
+	if (!rights().reads()) {
+		// Such an access is for names. Whole conversations are asked for in full anyway.
+		if (tool != u"find_chats" || !lasting.titles || said(given[u"words"_q].toString())) return false;
+		const auto inside = scope(lasting);
+		return std::ranges::any_of(matching(given), [&](const QString &chat) { return ofLinkedApp(chat) && inside.contains(chat) && !named(chat); });
+	}
+	const auto open = [&](const QString &chat) { return ofLinkedApp(chat) && !reads(chat) && covers(lasting, chat); };
+	// Words of the person are looked for everywhere anyway.
+	if (tool == u"find_chats") return !said(given[u"words"_q].toString()) && std::ranges::any_of(matching(given), open);
+	if (tool == u"read_last") return std::ranges::any_of(refsOf(given, u"chats"_q), open);
+	if (tool == u"read_chat") return open(refOf(given));
+	if (tool == u"search_messages" || tool == u"ask_access") {
+		return given.contains(u"chat"_q) ? open(refOf(given)) : std::ranges::any_of(order, open);
+	}
+	return false;
+}
+
+// The chats that a call can only be done with access to. An empty one: all.
+QStringList ChatWindow::State::Agent::needs(const QString &tool, const QVariantMap &given) const {
+	if (tool == u"read_chat") return { refOf(given) };
+	if (tool == u"read_last") {
+		// Those the person left out are left out here too. Only a single one is asked for.
+		const auto asked = refsOf(given, u"chats"_q);
+		auto closed = QStringList();
+		for (const auto &chat : asked) {
+			if (!reads(chat) && (asked.size() == 1 || !ofLinkedApp(chat) || rights().linked() != Linked::No)) closed.append(chat);
+		}
+		return closed.size() > 1 ? QStringList{ QString() } : closed;
+	}
+	if (tool == u"search_messages") {
+		if (given.contains(u"chat"_q)) return { refOf(given) };
+		return std::ranges::none_of(order, [this](const QString &chat) { return reads(chat); }) ? QStringList{ QString() } : QStringList();
+	}
+	return {};
+}
+
+// Lets the agent read a chat, or all: for this message, or until the person changes it.
+ChatAgent::Task<> ChatWindow::State::Agent::allow(Run run, QString chat, bool lasting, bool linked) {
+	if (!lasting) {
+		if (chat.isEmpty()) {
+			without = !linked;
+			now.all = true;
+		} else {
+			now.chats.insert(chat);
+		}
+		now.titles = now.excerpts = true;
+		if (chat.isEmpty()) given.all = true;
+		else given.chats.insert(chat);
+		given.titles = given.excerpts = true;
+		s->showAccess();
+		co_return;
+	}
+	// An earlier choice covered names only, or the start of the newest message. It doesn’t grow by itself.
+	auto next = rights().reads() ? whole() : Access();
+	if (chat.isEmpty()) {
+		next.all = true;
+		next.folders.clear();
+		next.chats = onlyLinked(next.chats);
+	} else {
+		next.chats.insert(chat);
+	}
+	next.titles = next.excerpts = true;
+	const auto name = str(s->assistantAgentData, "name");
+	const auto model = s->assistantModel;
+	const auto wider = chat.isEmpty() && linked;
+	auto wait = Wait<bool>(run, [=, this](std::function<void(bool)> done) { save(name, model, next, wider, std::move(done)); }, 30000, false);
+	const auto saved = co_await wait;
+	if (saved && chat.isEmpty() && !linked) rights().setLinked(Linked::No);
+	s->showAccess();
+}
+
+void ChatWindow::State::Agent::save(const QString &name, const QString &model, const Access &next, bool wider, std::function<void(bool)> done) {
+	const auto id = s->assistantAgentId;
+	const auto linked = onlyLinked(next.chats);
+	// What is taken away is gone even if the rest can’t be saved.
+	auto held = rights();
+	if (!id.isEmpty()) held.setLinkedChats(held.linkedChats() & linked);
+	auto mine = next;
+	mine.chats -= linked;
+	if (!mine.some()) mine = {};
+	mine.shares = next.shares;
+	auto fields = QJsonObject{ { u"name"_q, name }, { u"model"_q, model }, { u"grant"_q, mine.encode() } };
+	if (!id.isEmpty()) {
+		fields.insert(u"agent_id"_q, id);
+		fields.insert(u"agent_version"_q, s->assistantAgentVersion);
+	}
+	const auto had = hasLinked();
+	const auto owner = s->account;
+	s->askQuietly(u"assistant_agent_save"_q, fields, [=, this](bool ok, QJsonObject result) {
+		const auto saved = obj(result, "agent");
+		const auto savedId = str(saved, "id");
+		if (!ok || savedId.isEmpty() || (!id.isEmpty() && id != savedId)) return done(false);
+		auto rights = Rights(owner, savedId);
+		rights.setLinkedChats(linked);
+		// Without a linked app nothing was said about any, so that is still asked when there is one.
+		if (wider && had) rights.setLinked(Linked::Yes);
+		rights.setReads(true);
+		for (auto i = qsizetype(); i != s->assistantAgents.size(); ++i) {
+			if (str(s->assistantAgents.at(i).toObject(), "id") != savedId) continue;
+			s->assistantAgents.removeAt(i);
+			break;
+		}
+		s->assistantAgents.append(saved);
+		s->selectAssistantAgent(savedId);
+		done(true);
+	});
+}
+
+// Chats that the agent could read for good once they are in this folder, or see the names of, and can’t now.
+QStringList ChatWindow::State::Agent::opened(const Folder &folder, const QStringList &add) const {
+	const auto lasting = grant();
+	auto result = QStringList();
+	const auto whole = rights().reads();
+	if (lasting.all || !(whole ? lasting.excerpts : lasting.titles) || !lasting.folders.contains(folder.id)) return result;
+	for (const auto &chat : add) {
+		if (!(whole ? always(chat) : inside(lasting, chat) && meant(chat)) && (!ofLinkedApp(chat) || rights().linked() == Linked::Yes)) result.append(chat);
+	}
+	return result;
+}
+
+QSet<QString> ChatWindow::State::Agent::singles() {
+	auto result = rights().linkedChats();
+	auto gone = result;
+	for (const auto value : s->plugin.rows) gone.remove(value[u"conversation_id"].toString());
+	gone.removeIf([this](const QString &ref) { return older.contains(ref); });
+	if (gone.isEmpty()) return result;
+	if (!s->plugin.more || olderAt >= 0) return result - gone;
+	// Those are older, or they aren’t there any more.
+	if (!std::exchange(sought, true)) loadList(beside, [this] { s->showAccess(); });
+	return result;
+}
+
+QString ChatWindow::State::Agent::allBut(qsizetype chosen) {
+	return chosen ? tr("all chats, but only %1 from your linked apps").arg(chosen) : tr("all chats except your linked apps");
+}
+
+QString ChatWindow::State::Agent::reading() {
+	auto all = whole();
+	const auto there = singles();
+	all.chats.removeIf([&](const QString &ref) { return ofLinkedApp(ref) && !there.contains(ref); });
+	if (!all.some()) return {};
+	const auto apart = rights().linked() != Linked::Yes && hasLinked();
+	const auto what = all.all && apart ? allBut(there.size())
+		: apart && linkedIn(all.folders) ? tr("%1 except those of your linked apps").arg(all.summary()) : all.summary();
+	return rights().reads() ? tr("Can read: %1, until you turn it off").arg(what)
+		: all.titles ? tr("Can see the names of: %1").arg(what) : QString();
+}
+
+QString ChatWindow::State::Agent::readingOnce() const {
+	const auto &what = working() ? given : once;
+	if (!what.some()) return {};
+	const auto part = working() && what.all && without && hasLinked() && rights().linked() != Linked::Yes;
+	return (working() ? tr("This message only: %1") : tr("Next message only: %1"))
+		.arg(part ? allBut(onlyLinked(what.chats).size()) : what.summary());
+}

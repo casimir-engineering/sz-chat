@@ -1,7 +1,9 @@
+#include "ChatScreen.h"
 #include "ChatWindowState.h"
 
 #include <QtGui/QPainter>
 #include <QtWidgets/QAbstractButton>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QScrollBar>
 
 using namespace ChatUi;
@@ -10,6 +12,7 @@ namespace {
 
 constexpr auto kRound = 44;
 constexpr auto kPages = 5; // Of earlier messages, to find the first new one.
+constexpr auto kRest = 300; // Milliseconds without movement: the list is at rest.
 
 bool incoming(const QJsonObject &item) {
 	return str(item, "direction") == u"in";
@@ -86,6 +89,9 @@ void ChatWindow::State::buildDown() {
 		bar->setValue(bar->maximum());
 	});
 	connect(history->verticalScrollBar(), &QScrollBar::valueChanged, this, &State::showDown);
+	seen.timer.setSingleShot(true);
+	connect(&seen.timer, &QTimer::timeout, this, &State::reportSeen);
+	connect(history->verticalScrollBar(), &QScrollBar::valueChanged, this, &State::watchSeen);
 }
 
 // Whether the messages can be shown. Not yet if the first new one is further up than what is loaded.
@@ -159,6 +165,48 @@ void ChatWindow::State::loadAbove() {
 	if (first.isEmpty() || first == place.asked) return;
 	place.asked = first;
 	askQuietly(u"load_earlier"_q, {{ u"subscription"_q, chatToken }}, [](bool, QJsonObject) {});
+}
+
+// Every movement starts the wait anew, so only a list at rest counts.
+void ChatWindow::State::watchSeen() {
+	if (seen.supported) seen.timer.start(kRest);
+}
+
+// Tells which message is the newest on the screen, in a chat with a friend.
+void ChatWindow::State::reportSeen() {
+	const auto front = online && !id.isEmpty() && !grouped && !linkedChat() && !channelChat() && str(conversation, "conversation_id") == id
+		&& pages->currentWidget() == thread && !layers->currentIndex() && thread->isVisible() && !w->isMinimized()
+		&& w->isActiveWindow() && !ChatScreen::away() && !QApplication::activeModalWidget();
+	if (!front || seen.chat != id) {
+		seen.chat = front ? id : QString();
+		seen.newest.clear();
+		seen.told.clear();
+	}
+	if (!front) return;
+	if (place.waiting || history->verticalScrollBar()->isSliderDown()) return watchSeen();
+	const auto view = history->viewport();
+	auto newest = QString();
+	auto theirs = QSet<QString>();
+	for (auto i = messages->count(); i-- > 0;) {
+		const auto line = messages->itemAt(i)->widget();
+		const auto key = line ? line->property("item").toString() : QString();
+		if (key.isEmpty()) continue;
+		// Half of it, or half a screen of a long one. A sliver at the edge isn’t read.
+		const auto shown = QRect(line->mapTo(view, QPoint()), line->size()).intersected(view->rect()).height();
+		if (shown <= 0 || 2 * shown < std::min(line->height(), view->height())) continue;
+		const auto item = itemWith(key);
+		const auto kind = str(item, "kind");
+		if (kind != u"message" && kind != u"transfer") continue;
+		if (newest.isEmpty()) newest = key;
+		if (incoming(item)) theirs.insert(key);
+	}
+	if (newest.isEmpty() || (newest == seen.newest && seen.told.contains(theirs))) return;
+	seen.newest = newest;
+	seen.told = theirs;
+	askQuietly(u"seen"_q, { { u"conversation_id"_q, id }, { u"item_id"_q, newest } }, [=, this, chat = id](bool ok, QJsonObject) {
+		// Told again with the next movement.
+		if (!ok && seen.chat == chat && seen.newest == newest) seen.newest.clear();
+	});
 }
 
 void ChatWindow::State::showDown() {

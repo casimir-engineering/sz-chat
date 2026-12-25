@@ -78,7 +78,11 @@ void ChatWindow::State::listFolders(QListWidget *list, const std::function<bool(
 		const auto inner = std::ranges::count_if(folderState[u"folders"_q].toArray(), [&](const QJsonValue &other) { return other[u"parent_id"].toString() == key; });
 		const auto chats = !count && inner ? (inner == 1 ? tr("1 folder") : tr("%1 folders").arg(inner))
 			: !count ? tr("No chats") : count == 1 ? tr("1 chat") : tr("%1 chats").arg(count);
-		const auto outer = folderPath(parentOf(key));
+		const auto outer = [&] {
+			const auto app = str(linkedApp(tabOf(key)), "name");
+			const auto path = folderPath(parentOf(key));
+			return app.isEmpty() ? path : path.isEmpty() ? app : app + u" › "_q + path;
+		}();
 		item->setText(str(data, "name") + u'\n' + (outer.isEmpty() ? chats : tr("In %1 · %2").arg(outer, chats)));
 		item->setData(Qt::UserRole, key);
 		item->setData(Qt::UserRole + 2, str(data, "name"));
@@ -251,7 +255,14 @@ void ChatWindow::State::moveFolder(const QString &key) {
 	box->addWidget(title);
 	const auto list = new QListWidget();
 	list->setObjectName(u"folderPlaces"_q);
-	if (!from.isEmpty()) (new QListWidgetItem(TelegramUi::icon(u"feedback"_q, palette.accent), tr("Chat list"), list))->setData(Qt::UserRole, QString());
+	// Out of its folder it goes where its own chats belong.
+	const auto app = linkedApp(chatsFrom(key));
+	const auto tab = str(app, "name");
+	if (!from.isEmpty()) {
+		const auto item = tab.isEmpty() ? new QListWidgetItem(TelegramUi::icon(u"feedback"_q, palette.accent), tr("Chat list"), list)
+			: new QListWidgetItem(appIcon(str(app, "source"), tab), tab, list);
+		item->setData(Qt::UserRole, QString());
+	}
 	listFolders(list, fits);
 	box->addWidget(list, 1);
 	const auto nowhere = !list->count();
@@ -290,8 +301,8 @@ void ChatWindow::State::moveFolder(const QString &key) {
 		}
 		auto back = where(from);
 		back.insert(u"index"_q, index);
-		const auto place = to.isEmpty() ? tr("“%1” moved to the chat list").arg(name)
-			: tr("“%1” moved to “%2”").arg(name, str(folder(to), "name"));
+		const auto place = to.isEmpty() && tab.isEmpty() ? tr("“%1” moved to the chat list").arg(name)
+			: tr("“%1” moved to “%2”").arg(name, to.isEmpty() ? tab : str(folder(to), "name"));
 		popup->accept();
 		applyFolders({ where(to) }, [=, this] { offer(place, tr("Undo"), [=, this] { applyFolders({ back }); }); });
 	};
@@ -359,8 +370,7 @@ void ChatWindow::State::deleteFolder(const QString &key) {
 	finishFolder();
 	if (nestedFolders) {
 		// The library can bring it back as it was.
-		const auto above = parentOf(key);
-		if (currentFolder == key) currentFolder = above;
+		if (currentFolder == key) currentFolder = outOf(key);
 		applyFolders({ QJsonObject{ { u"op"_q, u"delete"_q }, { u"folder_id"_q, key } } }, [=, this] {
 			offer(tr("Folder “%1” deleted").arg(name), tr("Undo"), [=, this] {
 				applyFolders({ QJsonObject{ { u"op"_q, u"restore"_q }, { u"folder_id"_q, key } } });
@@ -373,7 +383,7 @@ void ChatWindow::State::deleteFolder(const QString &key) {
 	}
 	leavingFolder = key;
 	saveKept();
-	if (currentFolder == key) currentFolder.clear();
+	if (currentFolder == key) currentFolder = outOf(key);
 	takeFolders(folderState);
 	refreshList();
 	offer(tr("Folder “%1” deleted").arg(name), tr("Undo"), [=, this] {
@@ -393,6 +403,7 @@ void ChatWindow::State::finishFolder() {
 }
 
 void ChatWindow::State::takeFolders(QJsonObject state) {
+	const auto tab = tabApp();
 	folderRevision = state[u"revision"_q].toInt();
 	if (!leavingFolder.isEmpty()) {
 		auto left = QJsonArray();
@@ -402,4 +413,7 @@ void ChatWindow::State::takeFolders(QJsonObject state) {
 		state.insert(u"folders"_q, left);
 	}
 	folderState = state;
+	if (currentFolder.isEmpty() || inArchive() || !sourceApp().isEmpty() || !folder(currentFolder).isEmpty()) return;
+	// The open folder is gone, but not the tab it was in.
+	currentFolder = tab.isEmpty() ? QString() : u"app:"_q + tab;
 }

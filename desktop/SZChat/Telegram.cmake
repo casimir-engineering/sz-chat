@@ -32,6 +32,7 @@ foreach(theme day-blue night)
 endforeach()
 
 szchat_resource("${CMAKE_CURRENT_LIST_DIR}/launcher.svg" launcher.svg)
+szchat_resource("${CMAKE_CURRENT_LIST_DIR}/assistant-tools.json" assistant-tools.json)
 szchat_resource("${_td_resources}/art/background.tgv" wallpaper.svgz)
 # poll_select_check in white, for the style sheet.
 szchat_resource("${CMAKE_CURRENT_LIST_DIR}/checked.png" checked.png)

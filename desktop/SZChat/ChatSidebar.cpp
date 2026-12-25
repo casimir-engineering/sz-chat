@@ -56,8 +56,9 @@ void ChatWindow::State::refreshList() {
 	createButton->setEnabled(online && groups);
 	menuSettings->setVisible(!meshOptions.isEmpty());
 	updateTabs();
-	folderButton->setVisible(supportsFolders && sourceApp().isEmpty());
-	assistantButton->setVisible(supportsFolders && sourceApp().isEmpty());
+	folderButton->setText(tabApp().isEmpty() ? tr("Folders") : tr("New folder"));
+	folderButton->setVisible(supportsFolders && (nestedFolders || tabApp().isEmpty() || !sourceApp().isEmpty()));
+	assistantButton->setVisible(supportsFolders && tabApp().isEmpty());
 	if (!online) {
 		rows->addWidget(heading(retries ? tr("Offline. Reconnecting…") : tr("Connecting…")));
 		if (retries > 1) {
@@ -77,6 +78,9 @@ void ChatWindow::State::refreshList() {
 			card->layout()->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
 			rows->addWidget(card);
 		}
+		const auto question = obj(inbox, "privacy_question");
+		if (question.isEmpty()) presence.answering = false;
+		else if (presence.supported && !presence.answering && !presence.settings.isEmpty()) rows->addWidget(privacyCard(question));
 		for (const auto value : inbox[u"join_requests"].toArray()) {
 			const auto request = value.toObject();
 			auto view = ChatRow{ u"joinRequest"_q, str(request, "title"), str(request, "subtitle") };
@@ -105,9 +109,11 @@ void ChatWindow::State::refreshList() {
 
 void ChatWindow::State::renderChats() {
 	const auto app = sourceApp();
+	const auto inFolder = app.isEmpty() && !currentFolder.isEmpty();
+	const auto within = tabApp();
 	const auto query = search->text().trimmed();
-	// Which chats the main list has isn’t known before the folders are.
-	if (supportsFolders && !foldersKnown && obj(inbox, "removed").isEmpty()) return;
+	// Which chats and folders the main list has isn’t known before the folders and the linked apps are.
+	if (((supportsFolders && !foldersKnown) || (plugin.enabled && !plugin.known)) && obj(inbox, "removed").isEmpty()) return;
 	struct Line {
 		qint64 moment = 0;
 		QWidget *tile = nullptr;
@@ -123,9 +129,10 @@ void ChatWindow::State::renderChats() {
 			: Line{ moment, tile, std::max(pin, 0), pin >= 0 ? 0 : amongUnread.contains(ref) ? 1 : 2 };
 	};
 	QSet<QString> folderMembers;
-	if (app.isEmpty()) {
-		const auto open = currentFolder.isEmpty() ? folderState[u"folders"_q].toArray() : QJsonArray{ folder(currentFolder) };
+	{
+		const auto open = inFolder ? QJsonArray{ folder(currentFolder) } : folderState[u"folders"_q].toArray();
 		for (const auto value : open) {
+			if (!app.isEmpty() && tabOf(value[u"id"].toString()) != app) continue;
 			// A search in an open folder finds the chats further down as well.
 			const auto below = !query.isEmpty() && value.toObject().contains(u"all_chat_ids"_q);
 			for (const auto member : value[below ? u"all_chat_ids" : u"chat_ids"].toArray()) folderMembers.insert(member.toString());
@@ -140,7 +147,7 @@ void ChatWindow::State::renderChats() {
 	auto archived = QStringList();
 	archive.folder = archive.quiet = true;
 	const auto found = !query.isEmpty() && !folderLines.isEmpty();
-	const auto subfolders = !currentFolder.isEmpty() && !folderLines.isEmpty();
+	const auto subfolders = inFolder && !folderLines.isEmpty();
 	if (!query.isEmpty() || subfolders) {
 		// The folders in an open one stand in the person’s order, the pinned ones first.
 		if (subfolders) std::ranges::stable_sort(folderLines, {}, &Line::pin);
@@ -197,6 +204,8 @@ void ChatWindow::State::renderChats() {
 			archived.append(str(summary, "title"));
 			return;
 		}
+		// The same in an app’s tab. What is archived isn’t in its folder, so it stays in the tab’s list.
+		if (!app.isEmpty() && query.isEmpty() && folderMembers.contains(ref) && !kept.archived.contains(ref) && !pending(summary)) return;
 		// A chat in a folder shows there. One that still waits for an answer shows here too.
 		if (app.isEmpty() && currentFolder.isEmpty() && query.isEmpty() && folderMembers.contains(ref)
 			&& !invited && !pending(summary)) return;
@@ -218,7 +227,7 @@ void ChatWindow::State::renderChats() {
 		};
 		view.mentioned = flag(summary, "mentioned") && !invited;
 		if (linked) view.count = summary[u"unread_count"].toInt();
-		if (app.isEmpty()) {
+		if (within.isEmpty()) {
 			view.source = str(from, "source");
 			view.app = str(from, "name");
 		}
@@ -231,6 +240,10 @@ void ChatWindow::State::renderChats() {
 		if (draft.text.isEmpty() && draft.paths.isEmpty() && obj(summary, "waiting").isEmpty()) {
 			const auto newest = str(summary, "newest_state");
 			view.sign = newest == u"delivered" ? u"sent"_q : newest;
+		}
+		if (const auto now = obj(summary, "presence"); !str(now, "typing").isEmpty()) {
+			view.detail = str(now, "short");
+			view.sign.clear();
 		}
 		const auto pin = kept.pins.indexOf(ref);
 		view.pinned = pin >= 0;
@@ -285,7 +298,7 @@ void ChatWindow::State::renderChats() {
 			send(u"load_earlier"_q, {{ u"subscription"_q, listToken }});
 		}));
 	}
-	if (count || found || subfolders || inbox.isEmpty()) return;
+	if (count || !lines.isEmpty() || found || subfolders || inbox.isEmpty()) return;
 	if (!query.isEmpty()) {
 		rows->addWidget(heading(tr("No matching chats")));
 	} else if (inArchive()) {

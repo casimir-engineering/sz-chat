@@ -52,6 +52,7 @@ void ChatWindow::State::updateTabs() {
 		entries.append({u"app:"_q+key,QString(name).replace(u'&',u"&&"_q)+(unread ? u" · "_q+TelegramUi::unread(unread) : QString()),
 			str(app,"source"),name,str(linkOf(key),"state")});
 	}
+	const auto open=tabApp().isEmpty() ? QString() : u"app:"_q+tabApp();
 	const QSignalBlocker block(appTabs);
 	while (appTabs->count()>entries.size()) appTabs->removeTab(appTabs->count()-1);
 	auto current=0;
@@ -62,9 +63,8 @@ void ChatWindow::State::updateTabs() {
 		appTabs->setTabData(i,entry.key);
 		appTabs->setTabIcon(i,entry.source.isEmpty() ? QIcon() : appIcon(entry.source,entry.name,entry.link));
 		appTabs->setAccessibleTabName(i,entry.link.isEmpty() ? QString() : entry.text+u", "_q
-			+(entry.link==u"ok" ? tr("connected") : entry.link==u"starting" ? tr("reconnecting")
-				: entry.link==u"down" ? tr("no new messages right now") : tr("needs you")));
-		if (entry.key==currentFolder) current=i;
+			+linkWords(entry.link));
+		if (entry.key==open) current=i;
 	}
 	if (!current && !sourceApp().isEmpty()) currentFolder.clear();
 	appTabs->setCurrentIndex(current);
@@ -72,46 +72,17 @@ void ChatWindow::State::updateTabs() {
 	refreshLink();
 }
 
-QJsonObject ChatWindow::State::linkOf(const QString &app) const {
-	if (!online) return {};
-	for (const auto value : inbox[u"link_state"_q].toArray()) {
-		auto row=value.toObject();
-		if (str(row,"app_id")!=app) continue;
-		const auto heard=qint64(row[u"heard_ms"].toDouble());
-		if (str(row,"state")==u"ok" && heard && QDateTime::currentMSecsSinceEpoch()-heard>120000) row[u"state"]=u"starting"_q;
-		return row;
-	}
-	return {};
-}
-
-// The line above the open app’s chats. A card that asks for something takes its place.
-void ChatWindow::State::refreshLink() {
-	const auto app=sourceApp();
-	const auto link=app.isEmpty() ? QJsonObject() : linkOf(app);
-	const auto state=str(link,"state");
-	const auto clock=[&](const char *field) {
-		const auto moment=qint64(link[field].toDouble());
-		if (!moment) return QString();
-		const auto when=QDateTime::fromMSecsSinceEpoch(moment);
-		const auto time=QLocale().toString(when.time(),QLocale::ShortFormat);
-		return when.date()==QDate::currentDate() ? time : QLocale().toString(when.date(),u"d MMM"_q)+u" "_q+time;
-	};
-	const auto checked=clock("checked_ms"), since=clock("since_ms");
-	const auto text=state==u"ok" ? (checked.isEmpty() ? tr("Connected") : tr("Connected · checked %1").arg(checked))
-		: state==u"starting" ? tr("Reconnecting…")
-		: state!=u"down" ? QString()
-		: since.isEmpty() ? tr("No new messages right now. They will arrive when the connection is back.")
-		: tr("No new messages since %1. They will arrive when the connection is back.").arg(since);
-	linkLine->setText(text);
-	linkLine->setVisible(!text.isEmpty() && needOf(app).isEmpty());
-}
-
 void ChatWindow::State::refreshApps() {
 	if (!plugin.enabled || !online || !obj(inbox,"removed").isEmpty()) return;
 	const auto req=host->send(u"plugin_apps"_q);
 	plugin.appsRequest=req;
 	callbacks.insert(req,[=,this](bool ok,QJsonObject result) {
-		if (!ok || req!=plugin.appsRequest) return;
+		if (req!=plugin.appsRequest) return;
+		const auto first=!std::exchange(plugin.known,true);
+		if (!ok) {
+			if (first) refreshList();
+			return;
+		}
 		const auto list=result["apps"].toArray();
 		if (list!=plugin.apps) {
 			plugin.apps=list;
@@ -120,6 +91,8 @@ void ChatWindow::State::refreshApps() {
 				const auto icon=value[u"icon"].toString();
 				if (!icon.isEmpty()) setAppPicture(value[u"source"].toString(),icon);
 			}
+			refreshList();
+		} else if (first) {
 			refreshList();
 		}
 		if (plugin.awaited.ready) openConnectedApp();
@@ -220,7 +193,7 @@ QJsonObject ChatWindow::State::needOf(const QString &app) const {
 
 // A linked app needs the person, for example to sign in again. It stands above everything else until they did.
 void ChatWindow::State::renderNeeds() {
-	const auto here=sourceApp();
+	const auto here=tabApp();
 	for (const auto value : inbox[u"needs_you"_q].toArray()) {
 		const auto need=value.toObject();
 		const auto app=str(need,"app_id");
@@ -301,6 +274,7 @@ void ChatWindow::State::linkApp(QJsonObject app) {
 	callbacks.insert(req,[=,this](bool ok,QJsonObject result) {
 		if (!ok) { notify(tr("Couldn’t update this app.")); return; }
 		plugin.appsRequest.clear();
+		plugin.known=true;
 		plugin.apps=result["apps"].toArray();
 		loadTranslation();
 		if (!grouped && (id==peer || (linked && (id.startsWith(u"app:"_q+key+u":"_q) || id.startsWith(u"request:"_q+key+u":"_q))))) closeConversation();

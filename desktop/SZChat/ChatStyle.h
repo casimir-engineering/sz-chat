@@ -45,6 +45,7 @@ void showAll(QLayout *layout);
 // The app’s own icon, for every place that shows this source.
 void setAppPicture(const QString &source, const QString &path);
 // With `link` it carries a dot that says whether its messages come in.
+void drawLinkDot(QPainter &p, const QRect &dot, const QString &link);
 QIcon appIcon(const QString &source, const QString &name, const QString &link = {});
 void reveal(QWidget *view);
 // Makes a picture or a name open something, by click and by keyboard, while this says it can.
