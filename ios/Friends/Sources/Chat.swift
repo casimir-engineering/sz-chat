@@ -376,7 +376,9 @@ struct Chat: View {
     private func beginning(_ item: JSON) -> String {
         let shown = (originals.contains(item.text("item_id")) ? nil : Translation.words(item)) ?? MessageContent(item).title
         let line = shown.split(whereSeparator:\.isWhitespace).joined(separator:" ")
-        return line.isEmpty ? "" : "“\(line.count > 90 ? line.prefix(90) + "…" : line[...])”"
+        let cut = line.count > 90 ? line.prefix(90) + "…" : line
+        // What isn’t text has a name of our own: Photo, Voice message.
+        return line.isEmpty || MessageContent(item).body.isEmpty ? cut : "“\(cut)”"
     }
 
     private func ask(_ keys: [String]) {

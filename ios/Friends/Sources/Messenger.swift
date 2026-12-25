@@ -177,6 +177,7 @@ struct ChatList: View {
     @State private var editor: FolderEdit?
     @State private var folderPick: FolderPick?
     @State private var nextEditor: FolderEdit?
+    @State private var folderChange: FolderChange?
     @State private var assistantChats: [String]?
     @State private var manage = false
     @State private var deleting: ChatRow?
@@ -403,6 +404,9 @@ struct ChatList: View {
             if selecting { selectionBar }
         }
         .overlay(alignment:.bottomTrailing) { if offersAssistant { assistantButton } }
+        .modifier(FolderNote(change:$folderChange))
+        // The bar for the selected chats is in the same place.
+        .onChange(of:selecting) { _,on in if on { folderChange = nil } }
         .onChange(of:core.folderBook) { _,next in
             if currentFolder != nil && next?.folder(currentFolder) == nil { leave() }
         }
@@ -460,9 +464,9 @@ struct ChatList: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
         .coveredSheet(item:$editor) { FolderEditor(edit:$0) }
         .coveredSheet(item:$folderPick,onDismiss:{ editor = nextEditor; nextEditor = nil }) { pick in
-            FolderChooser(folders:pick.book.folders) { folder in
-                if let folder { add(pick.chats,to:folder,in:pick.book) }
-                else { nextEditor = FolderEdit(book:pick.book,selected:pick.chats); finishSelection() }
+            FolderSheet(chats:pick.chats,title:pick.title) { folderChange = $0; finishSelection() } create: {
+                nextEditor = FolderEdit(book:core.folderBook ?? pick.book,selected:pick.chats)
+                folderPick = nil
             }
         }
         .navigationDestination(isPresented:$manage) { FolderManager() }
@@ -574,31 +578,11 @@ struct ChatList: View {
         }.disabled(selected.isEmpty || core.editingFolders).padding().background(.bar)
     }
 
-    @ViewBuilder private func folderChoice(_ book: FolderBook, _ ids: Set<String>) -> some View {
-        Button(words:"New folder") { editor = FolderEdit(book:book, selected:ids); finishSelection() }
-        ForEach(book.folders) { folder in
-            Button(folder.name) { add(ids,to:folder,in:book) }
-        }
-    }
-
-    private func add(_ ids: Set<String>, to folder: ChatFolder, in book: FolderBook) {
-        core.updateFolders(book, actions:[["op":"add","folder_id":folder.id,"chat_ids":ids.sorted()]]) { error in
-            if let error { core.notice = error }
-            else {
-                finishSelection()
-                if !inside { go(ChatDestination(folder:folder.id)) }
-            }
-        }
-    }
-
-    /// A menu can't be searched, so many folders open as a list.
-    @ViewBuilder private func addToFolder(_ book: FolderBook, _ ids: Set<String>) -> some View {
-        let label = Label("Add to folder",systemImage:"folder.badge.plus").shown()
-        if PickSearch.needed(book.folders.count) {
-            Button { folderPick = FolderPick(book:book,chats:ids) } label: { label }
-        } else {
-            Menu { folderChoice(book,ids) } label: { label }
-        }
+    private func addToFolder(_ book: FolderBook, _ ids: Set<String>) -> some View {
+        Button {
+            let one = ids.count == 1 ? allRows.first(where:{ $0.text("conversation_id") == ids.first })?.text("title").nonempty : nil
+            folderPick = FolderPick(book:book,chats:ids,title:one ?? (ids.count == 1 ? "1 chat" : "\(ids.count) chats"))
+        } label: { Label("Add to folder",systemImage:"folder.badge.plus").shown() }
     }
 
     @ViewBuilder private func folderOptions(_ id: String) -> some View {

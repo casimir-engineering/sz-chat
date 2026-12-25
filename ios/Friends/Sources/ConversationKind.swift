@@ -30,6 +30,8 @@ struct ChatFeatures: Equatable {
     let members: Bool
     let mention: Bool
     let react: Bool
+    /// What one can react with. Some apps know only a few.
+    let reactions: [String]
     /// Messages have a route and hops only between Friends.
     let info: Bool
     let contact: Bool
@@ -53,6 +55,8 @@ struct ChatFeatures: Equatable {
         quote = !linked || offered.contains("quote")
         members = linked ? offered.contains("members") && chat.flag("group") : !direct
         mention = linked && offered.contains("mention") && chat.flag("group")
+        let few = (chat["reaction_choices"] as? [String] ?? []).filter { !$0.isEmpty && $0.count <= 4 }
+        reactions = few.isEmpty ? ["👍","❤️","😂","😮","😢","🙏"] : Array(few.prefix(30))
         react = offered.contains("react")
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")

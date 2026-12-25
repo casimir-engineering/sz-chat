@@ -2,12 +2,14 @@ import SwiftUI
 
 struct ZoomedPhoto: UIViewRepresentable {
     let image: UIImage
+    /// How far it is pulled down while it isn’t zoomed; with a speed once it is let go.
+    var pull: ((CGFloat, CGFloat?) -> Void)?
     let toggle: () -> Void
 
     func makeUIView(context: Context) -> Viewer {
         let view = Viewer()
         view.delegate = view
-        view.backgroundColor = .black
+        view.backgroundColor = pull == nil ? .black : .clear
         view.showsHorizontalScrollIndicator = false
         view.showsVerticalScrollIndicator = false
         view.contentInsetAdjustmentBehavior = .never
@@ -20,10 +22,15 @@ struct ZoomedPhoto: UIViewRepresentable {
         single.require(toFail:double)
         view.addGestureRecognizer(single)
         view.addGestureRecognizer(double)
+        if pull != nil {
+            view.addGestureRecognizer(view.pulling)
+            view.panGestureRecognizer.require(toFail:view.pulling)
+        }
         return view
     }
     func updateUIView(_ view: Viewer, context: Context) {
         view.toggle = toggle
+        view.pull = pull
         if view.photo.image !== image {
             view.photo.image = image
             view.photo.isAccessibilityElement = true
@@ -35,6 +42,8 @@ struct ZoomedPhoto: UIViewRepresentable {
     final class Viewer: UIScrollView, UIScrollViewDelegate {
         let photo = UIImageView()
         var toggle: (() -> Void)?
+        var pull: ((CGFloat, CGFloat?) -> Void)?
+        lazy var pulling = UIPanGestureRecognizer(target:self,action:#selector(pulled(_:)))
         private var last = CGSize.zero
 
         override func layoutSubviews() {
@@ -71,6 +80,20 @@ struct ZoomedPhoto: UIViewRepresentable {
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
         func scrollViewDidZoom(_ scrollView: UIScrollView) { centerPhoto() }
+        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard gesture === pulling else { return super.gestureRecognizerShouldBegin(gesture) }
+            let way = pulling.velocity(in:window)
+            return zoomScale <= 1.01 && way.y > abs(way.x)
+        }
+        @objc func pulled(_ gesture: UIPanGestureRecognizer) {
+            let way = max(0,gesture.translation(in:window).y)
+            switch gesture.state {
+            case .changed: pull?(way,nil)
+            case .ended: pull?(way,gesture.velocity(in:window).y)
+            case .cancelled, .failed: pull?(0,0)
+            default: break
+            }
+        }
         @objc func toggleControls() { toggle?() }
         @objc func toggleZoom(_ tap: UITapGestureRecognizer) {
             if zoomScale > 1 {

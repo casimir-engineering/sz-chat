@@ -16,7 +16,6 @@ using namespace ChatUi;
 bool ChatWindow::State::can(const char *feature) const {
 	const auto name = QString::fromLatin1(feature);
 	const auto listed = conversation[u"features"].toArray().contains(name);
-	if (grouped && !kGroupFiles && (name == u"file" || name == u"photo" || name == u"voice")) return false;
 	if (linkedChat() || listed) return listed;
 	if (name == u"quote" || name == u"send") return true;
 	if (name == u"file" || name == u"photo" || name == u"voice") return !grouped && !id.isEmpty();
@@ -200,7 +199,7 @@ void ChatWindow::State::forward(const QStringList &keys) {
 		const auto row = value.toObject();
 		const auto takes = row[u"features"].toArray();
 		if (!flag(row, "can_send") || str(row, "state") != u"active"
-			|| (files && !kGroupFiles) || (files && !takes.contains(u"file"_q) && !(pictures && takes.contains(u"photo"_q)))) continue;
+			|| (files && !takes.contains(u"file"_q) && !(pictures && takes.contains(u"photo"_q)))) continue;
 		targets.append({ row, u"group:"_q + str(row, "group_id"), qint64(row[u"updated_at"].toDouble() * 1000) });
 	}
 	std::stable_sort(targets.begin(), targets.end(), [](const Target &a, const Target &b) { return a.moment > b.moment; });

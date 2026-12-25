@@ -148,7 +148,8 @@ struct AppConnection: Identifiable, Equatable {
     let status: Status
     var peer = ""
     var app = ""
-    var id: String { source }
+    /// The same app can come from two computers.
+    var id: String { source + "|" + peer }
     var pending: Bool { status == .requested || status == .accepted }
     var ended: Bool { status == .refused || status == .expired }
 

@@ -201,7 +201,7 @@ final class Translation: ObservableObject {
 
     /// Whether there is something in a message that the menu can offer to translate.
     static func can(_ item: JSON) -> Bool {
-        guard !item.text("item_id").isEmpty, ComingPicture.kind(item) == nil || !MessageContent(item).body.isEmpty, !["ready","waiting"].contains(item.object("translation").text("state")) else { return false }
+        guard !item.text("item_id").isEmpty, item.object("partial").isEmpty, ComingPicture.kind(item) == nil || !MessageContent(item).body.isEmpty, !["ready","waiting"].contains(item.object("translation").text("state")) else { return false }
         let words: String
         switch item.text("kind") {
         case "message": words = item.object("card").isEmpty && item.object("sticker").isEmpty ? item.text("text") : ""

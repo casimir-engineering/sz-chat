@@ -113,7 +113,7 @@ private:
 		QString nonce;
 		QJsonObject quote; // The message this answers.
 		QString editing; // The message whose text this replaces.
-		QJsonArray mentions; // Chosen after an @ in a linked chat, by ID and name.
+		QJsonArray mentions; // Chosen after an @ in a linked chat.
 		bool sending = false;
 	};
 	using Handler = std::function<void(bool, QJsonObject)>;
@@ -252,10 +252,12 @@ private:
 	// The member who wrote this, as the library names them.
 	QString senderKey(const QJsonObject &item) const;
 	// Without a member: the other person in a chat of two.
-	void showPerson(const QString &member = {}, const QString &chat = {});
+	// `place` is what the group’s list says about them.
+	void showPerson(const QString &member = {}, const QString &chat = {}, const QJsonObject &place = {});
+	void removeMember(const QString &group, const QJsonObject &member);
 	void loadMembers(const QString &chat, int offset, QJsonArray before,
 		std::function<void(QJsonArray, bool)> done);
-	[[nodiscard]] QJsonArray mentionPeople() const;
+	[[nodiscard]] QStringList mentionNames() const;
 	void suggestMembers();
 	void takeSuggestion();
 	struct {
@@ -387,6 +389,8 @@ private:
 		QTimer refresh, poll, look;
 	} plugin;
 	void newGroup();
+	void addPeople(const QJsonObject &group);
+	void leaveGroup(const QJsonObject &group);
 	// What others wrote, in the person’s language.
 	struct Translation {
 		bool supported = false;
@@ -550,6 +554,7 @@ private:
 	void showDraft(const QString &key);
 	void refreshComposer();
 	void attachFiles();
+	QString noFiles() const;
 	void sendDraft();
 	void onMessageAction(
 		const QJsonObject &item,
@@ -689,6 +694,7 @@ private:
 	QWidget *attachmentBar = nullptr;
 	ChatUi::Elided *attachmentNames = nullptr;
 	QLabel *attachmentNote = nullptr;
+	QLabel *closedNote = nullptr;
 	ChatUi::Composer *composer = nullptr;
 	QPushButton *sendButton = nullptr;
 	QPushButton *attach = nullptr;

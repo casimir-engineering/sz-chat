@@ -789,7 +789,7 @@ void ChatWindow::State::onReply(
 	const auto quiet = translation.quiet.remove(key);
 	if (!ok && !quiet) {
 		auto message = str(error, "message");
-		if (str(error, "code") == u"group_needs_update") {
+		if (message.isEmpty() && str(error, "code") == u"group_needs_update") {
 			message = tr("Someone in this group needs to update SZ Chat first.");
 		} else if (str(error, "code") == u"stale" && str(obj(error, "details"), "field") == u"comparison_code") {
 			message = tr("The code has changed. Compare the new one.");

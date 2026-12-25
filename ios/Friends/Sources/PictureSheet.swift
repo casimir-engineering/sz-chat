@@ -65,9 +65,7 @@ struct ChangeablePicture<Picture: View>: View {
     var body: some View {
         Button(action:change) {
             picture.overlay(alignment:.bottomTrailing) {
-                Image(systemName:"camera.fill").shown().font(.system(size:size * 0.12)).foregroundStyle(.white)
-                    .frame(width:size * 0.27,height:size * 0.27).background(Color.accentColor,in:Circle())
-                    .overlay(Circle().stroke(Color(uiColor:.secondarySystemGroupedBackground),lineWidth:2))
+                ChangeSign(size:size)
             }.contentShape(Circle())
         }.buttonStyle(.borderless).accessibilityLabel("Change picture")
     }

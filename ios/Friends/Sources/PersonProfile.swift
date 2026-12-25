@@ -33,7 +33,7 @@ struct PersonProfile: View {
         List {
             Section {
                 VStack(spacing:10) {
-                    PersonPicture(avatar:avatar)
+                    PersonPicture(avatar:avatar,name:name)
                     Text(verbatim:name).font(.title2.bold()).multilineTextAlignment(.center)
                     if !here.isEmpty && here != name {
                         Text("In this group: \(here)").foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -91,31 +91,13 @@ struct PersonSheet: View {
     }
 }
 
-/// A large picture. A tap shows all of it.
+/// The picture of somebody else. A tap shows all of it.
 struct PersonPicture: View {
     let avatar: JSON
-    @State private var whole = false
-    @Environment(\.scenePhase) private var phase
-
-    private var path: String { avatar.text("kind") == "image" ? avatar.text("path") : "" }
+    let name: String
 
     var body: some View {
-        Group {
-            let picture = Avatar(row:["avatar":avatar],size:132)
-            // A disabled button would be pale.
-            if path.isEmpty { picture } else { Button { whole = true } label: { picture }.buttonStyle(.plain).accessibilityLabel("Photo") }
-        }
-            .coveredSheet(isPresented:$whole) {
-                NavigationStack {
-                    ZStack {
-                        if let image = ChatPictures.image(path,side:2048) { ZoomedPhoto(image:image) {} }
-                    }
-                    .ignoresSafeArea().background(Color.black.ignoresSafeArea())
-                    .screen("Photo",title:"").navigationBarTitleDisplayMode(.inline).toolbarColorScheme(.dark,for:.navigationBar)
-                    .toolbar { Button(words:"Done") { whole = false } }
-                }
-                .overlay { if phase != .active { Color(uiColor:.systemBackground).ignoresSafeArea() } }
-            }
+        RoundPicture(path:avatar.text("kind") == "image" ? avatar.text("path") : "",name:name,size:132) { Avatar(row:["avatar":avatar],size:132) }
     }
 }
 

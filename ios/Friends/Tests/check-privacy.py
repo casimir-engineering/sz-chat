@@ -39,8 +39,8 @@ for swift in Path("Sources").glob("*.swift"):
                       "UIPasteboard.general.string = text"):
             assert code.count(write) == 1
             code = code.replace(write, "")
-        # Share in a message's menu: only the file of that message.
-        share = "UIActivityViewController(activityItems:[URL(fileURLWithPath:path)],applicationActivities:nil)"
+        # Share in a message's menu or under a large picture: only that file or that picture.
+        share = "UIActivityViewController(activityItems:[item],applicationActivities:nil)"
         assert code.count(share) == 1 and "guard PrivateMedia.directory(of:path) != nil" in code
         code = code.replace(share, "")
     if swift.name == "PastedPictures.swift":
