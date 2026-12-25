@@ -18,9 +18,9 @@ use crate::store::{modified_ns, sanitized_file_name, Store};
 
 /// How the person asked for a file: by itself, or with all the others.
 const ONE: i64 = 1;
-const ALL: i64 = 3;
+pub(super) const ALL: i64 = 3;
 
-fn want_key(transfer_id: &str) -> String {
+pub(super) fn want_key(transfer_id: &str) -> String {
     format!("want/{transfer_id}")
 }
 

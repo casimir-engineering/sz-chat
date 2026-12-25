@@ -164,6 +164,10 @@ pub(super) fn pass(state: &mut State) {
         }
     }
     look(state);
+    // Last, so that what this changes is looked at again: there may be more of them.
+    if state.devices.engine.stickers_in_chats(&state.store) {
+        state.changed();
+    }
 }
 
 fn look(state: &mut State) {
@@ -280,7 +284,7 @@ fn add(state: &mut State, id: &str, index: Option<usize>) -> Result<(), IntentEr
 pub(super) fn to_send(state: &mut State, req: &Value) -> Answer {
     let id = req["sticker_id"].as_str().ok_or_else(unknown)?;
     let one = stickers::get(state.store.connection(), id).ok_or_else(unknown)?;
-    let path = stickers::picture(state.store.state_dir(), &one).ok_or_else(|| IntentError::new("unavailable"))?;
+    let path = stickers::to_send(state.store.state_dir(), &one).ok_or_else(|| IntentError::new("unavailable"))?;
     let _ = stickers::sent(state.store.connection(), id, now_ms());
     state.schedule_sync_capture();
     look(state);

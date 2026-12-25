@@ -128,6 +128,8 @@ pub struct SearchHit {
     pub sent_at: f64,
     pub direction: Direction,
     pub text: String,
+    /// A file that has the terms only in the words it answers: nothing of its own is found.
+    pub only_answered: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -323,17 +325,25 @@ fn search_page(
             sent_at: row.get(3)?,
             direction: Direction::from_i64(row.get(4)?),
             text: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            only_answered: false,
         };
         // A file found by the words sent with it shows them.
         if hit.kind == ItemKind::Transfer {
-            let words = super::captions::of(conn, &hit.item_id).caption;
-            if let Some(words) = words.filter(|w| terms.iter().any(|t| fold(w).contains(t))) {
-                hit.text = words;
+            let has = |folded: String| terms.iter().any(|t| folded.contains(t));
+            if let Some(caption) = super::captions::of(conn, &hit.item_id).caption {
+                match super::quotes::words_with_file(&caption).filter(|words| has(crate::presentation::search::fold_item(words, true))) {
+                    Some(words) => hit.text = words.to_owned(),
+                    None => hit.only_answered = !has(fold(&hit.text)),
+                }
             }
+        } else if hit.conversation_id.starts_with("group:") && super::quotes::words_with_file(&hit.text).is_none() {
+            hit.only_answered = super::groups::files::is_file(conn, &hit.conversation_id[6..], &hit.item_id);
         }
         // The chat shows the translation.
         if let Some(one) = shown.get(&(hit.conversation_id.as_str(), hit.item_id.as_str())) {
             hit.text = (*one).to_owned();
+            // A group's file without own words has nothing to translate but what it answers.
+            hit.only_answered &= hit.kind == ItemKind::Message;
         }
         let group = if let Some(title) = row.get::<_,Option<String>>(7)? {
             let sender = if let Some(alias) = row.get::<_,Option<String>>(9)? {

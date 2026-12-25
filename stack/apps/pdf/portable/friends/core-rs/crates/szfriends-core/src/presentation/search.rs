@@ -172,6 +172,7 @@ pub fn search_messages(
     let facts = hits
         .into_iter()
         .take(limit)
+        .filter(|hit| !hit.only_answered)
         .map(|mut hit| {
             let message = hit.kind == ItemKind::Message;
             let answers = message && drop_quote(&mut hit.text);
@@ -315,6 +316,9 @@ impl SnapshotBuilder {
         let mut results = Vec::new();
         for row in hits.into_iter().take(limit) {
             let mut hit = row.hit;
+            if hit.only_answered {
+                continue;
+            }
             let message = hit.kind == ItemKind::Message;
             let answers = message && drop_quote(&mut hit.text);
             let match_ranges = hit_ranges(&hit.text, message, &terms);

@@ -86,8 +86,9 @@ fn fold(conn: &Connection, item: &str) -> Result<()> {
         .flatten();
     let Some(name) = name else { return Ok(()) };
     let mut folded = crate::presentation::search::fold_item(&name, false);
-    if let Some(caption) = of(conn, item).caption {
-        folded = format!("{folded}\n{}", crate::presentation::search::fold_item(&caption, true));
+    let caption = of(conn, item).caption;
+    if let Some(words) = caption.as_deref().and_then(super::quotes::words_with_file) {
+        folded = format!("{folded}\n{}", crate::presentation::search::fold_item(words, true));
     }
     conn.execute("UPDATE messages SET folded=?1 WHERE item_id=?2 AND folded IS NOT ?1", [&folded, item])?;
     Ok(())
