@@ -44,21 +44,6 @@ def kept():
     return subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True).stdout.split("\n")[:-1]
 
 
-@step("a photo with words")
-def _():
-    screen.window().close()
-    time.sleep(9)
-    path = photo("Boat.jpg")
-    answer = bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text="Our boat this morning",
-                    attachments=[{"path": str(path), "display_name": path.name}])
-    toast = screen.toast("Bo Lindgren")
-    say("answer:", answer, "words:", [w.element_info.name for w in toast.descendants(control_type="Text")], "kept:", kept())
-    shot("photo-words")
-    press(toast, "Move this notification")
-    time.sleep(3)
-    start()
-
-
 @step("taken back while it shows")
 def _():
     global cy
@@ -90,10 +75,12 @@ def _():
         shot(f"both-{turn}")
         say(turn, "both:", [w.element_info.name for w in toast.descendants(control_type="Text")], "kept while it shows:", kept())
         time.sleep(wait)
-        item = [m for m in bo.views[seen]["messages"] if m.get("media") == "photo" or "photo" in json.dumps(m)][-1]
+        fresh = bo.sub("group_conversation", group_id=group)
+        bo.wait(fresh, lambda d: any(path.name in json.dumps(m) for m in d.get("messages", [])), 20)
+        item = [m for m in bo.views[fresh]["messages"] if path.name in json.dumps(m)][-1]
         bo.ask("recall_message", conversation_id="group:" + group, item_id=item["history_id"])
         for _ in range(3):
-            time.sleep(3)
+            time.sleep(2)
             say(turn, "after taking it back:", kept())
         shot(f"back-{turn}")
         time.sleep(4)
