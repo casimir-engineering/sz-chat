@@ -19,6 +19,7 @@ struct WebLink {
 struct WebPage {
 	QString address, title, text;
 	QList<WebLink> links;
+	QList<WebLink> pictures = {};
 };
 
 class Web final {

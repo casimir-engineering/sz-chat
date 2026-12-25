@@ -102,6 +102,7 @@ struct Line {
 		Failed,
 	};
 	QString text, tool;
+	QImage picture;
 	int after = 0; // How many turns stand above it.
 	Back back; // Takes it back.
 	State state = State::Done;
@@ -132,6 +133,7 @@ struct Pause {
 	QString always; // What “Always allow this” would allow, if it can be offered.
 	bool again = false; // It was allowed, but this work read what others wrote.
 	QList<PlanRow> rows; // With names in place of references.
+	QImage picture;
 	bool one = false; // It is about one chat, and
 	bool all = true; // all of them can be the answer as well.
 	QStringList choices;
@@ -146,11 +148,26 @@ struct Pause {
 // For how long it can read: this once, or until the person turns it off.
 [[nodiscard]] QWidget *howLong(const QString &brief, bool lasting, std::function<void(bool)> change);
 
+// Where a picture comes from on the web, if it does.
+struct PictureSource {
+	QString text;
+	bool searched = false; // Words of a search. Else an address.
+};
+[[nodiscard]] PictureSource pictureSource(const QVariantMap &given);
+
+// A picture that is about to be used.
+struct FoundImage {
+	QJsonObject field; // As the library takes it.
+	QImage image;
+	QString from, cost; // Its website, or what it cost to generate.
+};
+
 struct Outcome {
 	QJsonObject told; // For the model.
 	QString line; // For the person.
 	Back back;
 	std::function<void()> open; // Once everything is done.
+	QImage picture = {}; // Shown beside the line.
 };
 
 // Looked at and ready to be done.
@@ -160,6 +177,7 @@ struct Prepared {
 	bool opens = false; // Lets others in. Asked for once the work read what others wrote.
 	bool must = false; // Asked for each time.
 	QList<PlanRow> rows;
+	QImage picture; // What it is about.
 	std::function<Task<Outcome>()> run;
 };
 
@@ -220,7 +238,7 @@ private:
 	Task<ChatAgent::Pause::Reply> hold(Run run, std::shared_ptr<ChatAgent::Pause> question);
 	Task<> askToRead(Run run, QString chat);
 	Task<> askLinked(Run run);
-	void addLine(const QString &tool, const QString &text, ChatAgent::Back back = nullptr);
+	void addLine(const QString &tool, const QString &text, ChatAgent::Back back = nullptr, const QImage &picture = {});
 	[[nodiscard]] QString situation();
 	[[nodiscard]] bool usable(const ChatAgent::Tool &tool) const;
 
@@ -305,10 +323,28 @@ private:
 	Task<QJsonObject> searchWeb(Run run, QString words);
 	Task<QJsonObject> readPage(Run run, QString address);
 
+	void know(const QString &address);
+
+	// Pictures.
+	Task<QImage> loadPicture(Run run, QString address);
+	Task<ChatAgent::FoundImage> findPicture(Run run, QString words, bool onSite);
+	Task<ChatAgent::FoundImage> generatePicture(Run run, QString words);
+	Task<ChatAgent::FoundImage> pictureFrom(Run run, QVariantMap given);
+	[[nodiscard]] std::optional<QJsonObject> folderPicture(const QString &folder) const; // To put it back.
+	[[nodiscard]] QString pictureFile(const QString &folder) const;
+	Task<> putFolderPicture(Run run, QString folder, QJsonObject picture);
+	Task<> undoFolderPicture(Run run, QString folder, QString mine, QString was, QJsonObject before);
+	Task<ChatAgent::Outcome> setFolderPicture(Run run, ChatAgent::Folder folder, ChatAgent::FoundImage next);
+	Task<ChatAgent::Prepared> changeFolderPicture(Run run, QVariantMap given);
+	Task<ChatAgent::Prepared> changeGroupPicture(Run run, QVariantMap given);
+	Task<ChatAgent::Prepared> changeMyPicture(Run run, QVariantMap given);
+
 	// The settings, by their names in the table. One that isn’t there on this computer is missing.
 	[[nodiscard]] QMap<QString, QString> settingsNow() const;
 	Task<ChatAgent::Outcome> changeSetting(Run run, QString name, QString value);
 	Task<> applySetting(Run run, QString name, QString value);
+
+	QHash<QString, QString> putBackAs; // The file a folder’s picture got when Undo put it back.
 
 	State *s = nullptr;
 	Run run;
@@ -333,6 +369,7 @@ private:
 	QString words; // The person’s own.
 	QSet<QString> groups; // Of tools, that were opened.
 	QSet<QString> known; // Addresses that were found, or that the person agreed to.
+	bool generating = false; // A picture that costs something is being made.
 	bool declined = false; // The person said no to something, so there is nothing more to look for.
 	bool without = false; // “All chats” for this message leaves out linked apps.
 	bool saidNo = false; // The person left the linked apps out just now, so they aren’t asked about them again.

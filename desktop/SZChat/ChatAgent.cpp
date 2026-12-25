@@ -157,7 +157,7 @@ void ChatWindow::State::Agent::ask(const QString &prompt, const QString &key) {
 	before = lines.size();
 	now = given = first = std::exchange(once, {});
 	words = prompt;
-	declined = without = saidNo = false;
+	declined = without = saidNo = generating = false;
 	groups.clear();
 	known.clear();
 	after = nullptr;
@@ -238,7 +238,7 @@ ChatAgent::Detached ChatWindow::State::Agent::work(Run run, QString prompt, QStr
 	} catch (const Gone &) {
 		co_return;
 	} catch (const Stopped &) {
-		problem = tr("Stopped.");
+		problem = generating ? tr("Stopped. OpenRouter may still charge for the picture.") : tr("Stopped.");
 	} catch (const NoAnswer &no) {
 		problem = no.text;
 		status = no.status;
@@ -434,6 +434,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 		result->always = always;
 		result->again = again;
 		result->rows = action.rows;
+		result->picture = action.picture;
 		return result;
 	};
 	if (tool->kind == ToolKind::Ask) {
@@ -460,7 +461,7 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 		auto shield = std::optional<ChatAgent::Run::Shield>();
 		if (tool->kind != ToolKind::Look) shield.emplace(run);
 		outcome = co_await action.run();
-		if (!outcome.line.isEmpty()) addLine(tool->name, outcome.line, outcome.back);
+		if (!outcome.line.isEmpty()) addLine(tool->name, outcome.line, outcome.back, outcome.picture);
 	}
 	if (outcome.open) after = outcome.open;
 	static const auto outside = QStringList{ u"read_chat"_q, u"read_last"_q, u"search_messages"_q, u"web_search"_q, u"web_page"_q };
@@ -471,9 +472,13 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::act(Run run, const Tool *
 // An address, or words that are searched for, can carry something away. Once there is something out of the person’s chats
 // or something others wrote in the conversation, only what they wrote themselves and what was found before goes out without asking.
 ChatAgent::Task<> ChatWindow::State::Agent::mayGoOut(Run run, QString tool, QVariantMap given) {
-	const auto search = tool == u"web_search";
-	if (!search && tool != u"web_page") co_return;
-	const auto wanted = search ? given[u"words"_q].toString() : Web::address(given[u"address"_q].toString());
+	const auto pictured = tool.endsWith(u"_picture"_q);
+	if (!pictured && tool != u"web_search" && tool != u"web_page") co_return;
+	const auto source = pictured ? pictureSource(given) : tool == u"web_search" ? PictureSource{ given[u"words"_q].toString(), true }
+		: PictureSource{ given[u"address"_q].toString(), false };
+	if (pictured && source.text.isEmpty()) co_return;
+	const auto search = source.searched;
+	const auto wanted = search ? source.text : Web::address(source.text);
 	if (wanted.isEmpty()) throw Refusal{ u"This address can’t be opened. Give a public website, such as example.com."_q };
 	if (!refs.personal && !refs.foreign) co_return;
 	static const auto between = QRegularExpression(u"[^\\p{L}\\p{N}]+"_q);
@@ -492,22 +497,29 @@ ChatAgent::Task<> ChatWindow::State::Agent::mayGoOut(Run run, QString tool, QVar
 			|| own.contains(u"://"_q + bare)) co_return;
 	}
 	const auto question = std::make_shared<Pause>();
-	question->title = search ? tr("Search the web for this?") : tr("Open this page?");
+	question->title = pictured ? (search ? tr("Search the web for a picture of this?") : tr("Get the picture from here?"))
+		: search ? tr("Search the web for this?") : tr("Open this page?");
 	question->detail = wanted;
-	question->action = search ? tr("Search") : tr("Open");
+	question->action = search ? tr("Search") : pictured ? tr("Get") : tr("Open");
 	const auto reply = co_await hold(run, question);
 	if (reply.choice == Pause::kNo) {
 		declined = true;
 		throw Refusal{ u"The person doesn’t want this. Go on without it."_q };
 	}
-	if (!search) known.insert(wanted);
+	if (!search) know(wanted);
+}
+
+// With the website it is on: its name alone says no more than the address did.
+void ChatWindow::State::Agent::know(const QString &address) {
+	known.insert(address);
+	known.insert(Web::address(QUrl(address).host(QUrl::FullyEncoded)));
 }
 
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::searchWeb(Run run, QString words) {
 	const auto hits = co_await web.search(run, words);
 	auto list = QJsonArray();
 	for (const auto &hit : hits) {
-		known.insert(hit.address);
+		know(hit.address);
 		list.append(QJsonObject{ { u"title"_q, hit.label }, { u"address"_q, hit.address }, { u"text"_q, hit.text } });
 	}
 	co_return QJsonObject{ { u"results"_q, list } };
@@ -515,13 +527,18 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::searchWeb(Run run, QStrin
 
 ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::readPage(Run run, QString address) {
 	const auto page = co_await web.page(run, address);
-	known.insert(page.address);
+	know(page.address);
 	auto links = QJsonArray();
 	for (const auto &link : page.links) {
-		known.insert(link.address);
+		know(link.address);
 		if (links.size() < 60) links.append(QJsonObject{ { u"label"_q, link.label }, { u"address"_q, link.address } });
 	}
-	co_return QJsonObject{ { u"address"_q, page.address }, { u"title"_q, page.title }, { u"text"_q, page.text.left(14000) }, { u"links"_q, links } };
+	auto pictures = QJsonArray();
+	for (const auto &picture : page.pictures) {
+		know(picture.address);
+		pictures.append(QJsonObject{ { u"label"_q, picture.label }, { u"address"_q, picture.address } });
+	}
+	co_return QJsonObject{ { u"address"_q, page.address }, { u"title"_q, page.title }, { u"pictures"_q, pictures }, { u"text"_q, page.text.left(14000) }, { u"links"_q, links } };
 }
 
 ChatAgent::Task<Pause::Reply> ChatWindow::State::Agent::hold(Run run, std::shared_ptr<Pause> question) {
@@ -582,8 +599,9 @@ ChatAgent::Task<> ChatWindow::State::Agent::askLinked(Run run) {
 	if (!yes) declined = saidNo = true;
 }
 
-void ChatWindow::State::Agent::addLine(const QString &tool, const QString &text, Back back) {
+void ChatWindow::State::Agent::addLine(const QString &tool, const QString &text, Back back, const QImage &picture) {
 	const auto line = std::make_shared<Line>();
+	line->picture = picture;
 	line->text = text;
 	line->tool = tool;
 	line->after = int(s->talk.turns.size());
