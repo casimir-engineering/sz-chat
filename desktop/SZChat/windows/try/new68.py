@@ -39,9 +39,9 @@ def speak(asked):
     done = sum(m["role"] == "assistant" for m in talk[since + 1:])
     results = [str(m["content"]) for m in talk[since + 1:] if m["role"] == "tool"]
     if "new version" in str(said) and done == 0:
-        names_ = [t["function"]["name"] for t in asked.get("tools", [])]
-        say("tools for it:", [n for n in names_ if "ver" in n or "app" in n or "update" in n or n == "more_tools"])
-        return use((next((n for n in names_ if "version" in n or "update" in n), "app_version"), {}))
+        return use(("more_tools", {"group": "app"}))
+    if "new version" in str(said) and done == 1:
+        return use(("check_update", {}))
     if results:
         say("told:", results[-1][:400])
     return {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "That is done."}}]}
@@ -181,6 +181,7 @@ def _():
         time.sleep(4)
     shot("version")
     say("in the window:", [n for n in names() if "pdate" in n or "ersion" in n])
+    click(text="Contacts") if [n for n in names() if n == "Contacts"] else None
 
 
 say("FAILED: " + ", ".join(failed) if failed else "all steps done")

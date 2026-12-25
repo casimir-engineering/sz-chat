@@ -90,10 +90,11 @@ QWidget *fileCard(const QString &name, const QString &note, int width, bool sent
 	if (!note.isEmpty()) {
 		const auto words = label(note, u"meta"_q);
 		words->ensurePolished();
-		// Without this it would break into as many lines as it can.
-		if (sent) words->setFixedWidth(std::min(width, words->sizeHint().width()));
+		// Without a fixed width it would break into as many lines as it can. On one line it needs neither.
+		const auto broken = !sent || words->sizeHint().width() > width;
+		if (sent && broken) words->setFixedWidth(width);
 		if (sent) words->setAlignment(Qt::AlignRight);
-		words->setWordWrap(true);
+		words->setWordWrap(broken);
 		box->addWidget(words);
 	}
 	return result;
