@@ -415,9 +415,10 @@ struct HistoryResults: View {
     @EnvironmentObject private var core: Friends
     @Environment(\.dismiss) private var dismiss
 
-    private func excerpt(_ hit: HistorySearch.Hit) -> AttributedString {
+    private func excerpt(_ hit: HistorySearch.Hit) -> Text {
+        let pieces = hit.excerpt.map { ($0.text("text"),$0.flag("match")) }
         var text = AttributedString()
-        for segment in MessageWords.excerpt(hit.excerpt.map { ($0.text("text"),$0.flag("match")) }) {
+        for segment in MessageWords.excerpt(pieces) {
             var part = AttributedString(segment.text)
             if segment.match {
                 part.inlinePresentationIntent = .stronglyEmphasized
@@ -425,7 +426,7 @@ struct HistoryResults: View {
             }
             text += part
         }
-        return text
+        return Text(text).accessibilityLabel(Text(verbatim:MessageWords.excerpt(pieces,as:MessageWords.covered).map(\.text).joined()))
     }
 
     private func row(_ hit: HistorySearch.Hit) -> some View {
@@ -440,7 +441,7 @@ struct HistoryResults: View {
             }
             Text(verbatim: hit.sender.isEmpty ? hit.time : hit.sender + " · " + hit.time)
                 .font(.caption).foregroundStyle(.secondary)
-            Text(excerpt(hit)).lineLimit(3).foregroundStyle(.primary)
+            excerpt(hit).lineLimit(3).foregroundStyle(.primary)
         }
     }
 

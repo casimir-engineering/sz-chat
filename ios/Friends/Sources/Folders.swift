@@ -139,14 +139,14 @@ struct FolderRow: View {
     }
     /// The chat’s name and its newest message, which may name the same person already.
     private static func preview(_ row: JSON) -> Text {
-        let title = row.text("title"), text = MessageWords.preview(row.text("subtitle"))
-        if text.hasPrefix(title + " ") { return Text(verbatim:text).foregroundStyle(.secondary) }
-        var said = text
-        if let end = text.range(of:": "), end.lowerBound > text.startIndex {
+        let title = row.text("title"), raw = row.text("subtitle"), text = MessageWords.preview(raw)
+        if text.hasPrefix(title + " ") { return MessageWords.line(raw).foregroundStyle(.secondary) }
+        let said = MessageWords.line(raw) { text in
+            guard let end = text.range(of:": "), end.lowerBound > text.startIndex else { return ": " + text }
             let name = text[..<end.lowerBound]
-            if title == name || title.hasPrefix(name + " ") { said = String(text[end.upperBound...]) }
+            return ": " + (title == name || title.hasPrefix(name + " ") ? String(text[end.upperBound...]) : text)
         }
-        return Text(verbatim:title).foregroundStyle(.primary) + Text(verbatim:": " + said).foregroundStyle(.secondary)
+        return Text(verbatim:title).foregroundStyle(.primary) + said.foregroundStyle(.secondary)
     }
 
     var body: some View {

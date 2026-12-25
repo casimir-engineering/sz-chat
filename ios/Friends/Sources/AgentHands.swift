@@ -248,7 +248,7 @@ extension Friends {
         let name = title(chat), same = order.filter { chats[$0]?.text("title") == name && tab($0) == tab(chat) }.count
         guard same > 1 else { return "" }
         if blocked.contains(chat) { return "\n\nYou have \(same) chats named “\(name)”. This one is with somebody you blocked." }
-        return "\n\nYou have \(same) chats named “\(name)”. The newest message in this one: " + (chats[chat]?.text("subtitle").nonempty.map { short($0,80) } ?? "none")
+        return "\n\nYou have \(same) chats named “\(name)”. The newest message in this one: " + (chats[chat]?.text("subtitle").nonempty.map { short(MessageWords.preview($0),80) } ?? "none")
     }
     /// The name of the tab of a linked app’s chat.
     func tab(_ chat: String) -> String? { chats[chat]?.object("app").text("name").nonempty }
@@ -498,8 +498,8 @@ extension Friends {
             guard ["message","transfer"].contains(item.text("kind")) else { return nil }
             let message = MessageContent(item)
             var told: JSON = ["message":refs.message(chat,item.text("item_id")),"from":sender(chat,item,closed)]
-            if let body = message.body.nonempty { told["text"] = String(body.prefix(4000)) }
-            if let quote = message.quote.nonempty { told["answers"] = short(quote,200) }
+            if let body = message.body.nonempty { told["text"] = String(self.told(body,item.text("item_id")).prefix(4000)) }
+            if let quote = message.quote.nonempty { told["answers"] = short(self.told(quote,item.object("quote").text("item_id")),200) }
             if let name = message.name.nonempty { told["file"] = name }
             if let kind = message.media.nonempty { told["kind"] = kind }
             if let words = VoiceText.words(item) { told["spoken"] = String(words.prefix(4000)) }
@@ -521,7 +521,7 @@ extension Friends {
             let items = try await items(chat).filter { ["message","transfer"].contains($0.text("kind")) }.suffix(count)
             let closed = await closed(chat,items.map { $0.text("sender_id") })
             rows.append(["chat":refs.chat(chat),"name":title(chat),"messages_oldest_first":items.map { item in
-                sender(chat,item,closed) + ": " + short(MessageContent(item).body.nonempty ?? VoiceText.words(item) ?? MessageContent(item).title,240)
+                sender(chat,item,closed) + ": " + short(told(MessageContent(item).body.nonempty ?? VoiceText.words(item) ?? MessageContent(item).title,item.text("item_id")),240)
             }])
         }
         var result: JSON = ["chats":rows]
@@ -550,7 +550,8 @@ extension Friends {
         var result: JSON = ["found":hits.map { hit -> JSON in
             let id = hit.id.conversation
             return ["chat":refs.chat(id),"name":title(id),"message":refs.message(id,hit.id.message ?? ""),"from":named.contains(hit.id) ? hit.sender : "Member","time":hit.time,
-                    "text":hit.excerpt.map { $0.text("text") }.joined()]
+                    "text":ShownWords.shared.items.contains(hit.id.message ?? "") ? hit.excerpt.map { $0.text("text") }.joined()
+                        : MessageWords.excerpt(hit.excerpt.map { ($0.text("text"),false) },as:MessageWords.withheld).map(\.text).joined()]
         }]
         if chat == nil && shut > 0 { result["not_searched"] = "\(shut) chats you may not read. Use ask_access if the task needs them." }
         return result

@@ -30,7 +30,7 @@ extension AgentHands {
         return Found(chat:chat,item:item,page:page)
     }
 
-    private func said(_ item: JSON, _ most: Int = 300) -> String { short(MessageContent(item).title.nonempty ?? "a file",most) }
+    private func said(_ item: JSON, _ most: Int = 300) -> String { short(MessageWords.preview(MessageContent(item).title).nonempty ?? "a file",most) }
 
     /// The chat as the person knows it, with the tab it is in.
     private func place(_ chat: String) -> String {
@@ -82,7 +82,7 @@ extension AgentHands {
             page = found.page
         } else { page = try await core.glance(chat) }
         try open(chat,page)
-        return Prepared(title:"Send to \(place(chat))?",detail:(draft.quote.isEmpty ? "" : "Your answer to “\(short(draft.quote,120))”:\n\n") + text + whichOne(chat),button:"Send") {
+        return Prepared(title:"Send to \(place(chat))?",detail:(draft.quote.isEmpty ? "" : "Your answer to “\(short(MessageWords.preview(draft.quote),120))”:\n\n") + text + whichOne(chat),button:"Send") {
             try await self.send(chat,draft)
             return Outcome(line:"Sent to \(self.quoted(chat)): \(self.short(text))")
         }
@@ -94,9 +94,9 @@ extension AgentHands {
         try sendable(text)
         try open(chat,await core.glance(chat))
         let draft = Draft(body:text)
-        return Prepared(title:"Forward to \(place(chat))?",detail:text + whichOne(chat),button:"Forward") {
+        return Prepared(title:"Forward to \(place(chat))?",detail:MessageWords.preview(text) + whichOne(chat),button:"Forward") {
             try await self.send(chat,draft)
-            return Outcome(line:"Forwarded to \(self.quoted(chat)): \(self.short(text))")
+            return Outcome(line:"Forwarded to \(self.quoted(chat)): \(self.short(MessageWords.preview(text)))")
         }
     }
 
@@ -118,7 +118,10 @@ extension AgentHands {
         let found = try await find(message)
         try sendable(text)
         guard found.item.rows("actions").contains(where:{ $0.text("action") == "edit_message" }) else { throw ToolFailure("This message can’t be changed any more.") }
-        return Prepared(title:"Change this message to \(place(found.chat))?",detail:"Now: \(short(MessageContent(found.item).body,300))\n\nNew: \(text)",button:"Change") {
+        let now = MessageContent(found.item).body
+        // It would write what stands for them into the message.
+        guard told(now,found.item.text("item_id")) == now else { throw ToolFailure("This message has hidden words that you don’t see, so you can’t change it. Offer to open the chat.") }
+        return Prepared(title:"Change this message to \(place(found.chat))?",detail:"Now: \(short(MessageWords.preview(now),300))\n\nNew: \(text)",button:"Change") {
             _ = try await self.core.ask("edit_message",["conversation_id":found.chat,"item_id":found.item.text("item_id"),"text":text])
             return Outcome(line:"Changed a message to \(self.quoted(found.chat)): \(self.short(text))")
         }

@@ -194,11 +194,12 @@ struct PicturePaste: UIViewRepresentable {
 
         /// A text view offers Paste for text only, whatever its paste configuration says. SwiftUI makes the field, so
         /// this one gets a class of its own that asks for pictures too. That looks at the kinds on the clipboard only.
+        private static var made = [String:AnyClass]()
         private static func offerPaste(in field: UITextView) {
             guard let old = object_getClass(field) else { return }
             let name = "SZPicturePaste_" + NSStringFromClass(old)
             guard !NSStringFromClass(old).hasPrefix("SZPicturePaste_") else { return }
-            if let made = objc_getClass(name) as? AnyClass { object_setClass(field,made); return }
+            if let made = made[name] { object_setClass(field,made); return }
             let action = #selector(UIResponder.canPerformAction(_:withSender:))
             guard let method = class_getInstanceMethod(old,action), let made = objc_allocateClassPair(old,name,0) else { return }
             typealias Can = @convention(c) (AnyObject, Selector, Selector, Any?) -> Bool
@@ -222,6 +223,7 @@ struct PicturePaste: UIViewRepresentable {
                 class_addMethod(made,build,imp_implementationWithBlock(now),method_getTypeEncoding(method))
             }
             objc_registerClassPair(made)
+            Self.made[name] = made
             object_setClass(field,made)
         }
 

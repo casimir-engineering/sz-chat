@@ -131,7 +131,7 @@ extension Chat {
             }
             ChatMessageField(text: Binding(get: { editing?.text ?? draft.body }, set: {
                 if editing == nil { revise(body: $0) } else { editing?.text = $0 }
-            }), focused: $focused, paste: features.photo && editing == nil ? paste : nil, cursor: cursor, end: offersStickers(features) ? 42 : 14)
+            }), focused: $focused, paste: features.photo && editing == nil ? paste : nil, cursor: cursor, end: offersStickers(features) ? 42 : 14, styles: features.styles)
                 .overlay(alignment:.bottomTrailing) {
                     if offersStickers(features) { StickerButton(open:stickersOpen,action:switchStickers).disabled(speaking) }
                 }
@@ -317,7 +317,7 @@ extension Chat {
         }
         .fullScreenCover(item:$attach.looking) { start in
             SendPreview(start:start,pictures:$pasted,words:Binding(get:{ draft.body },set:{ revise(body:$0) }),
-                        title:core.chat.object("header").text("title"),ready:!sending && !filling && !pasted.isEmpty) {
+                        title:core.chat.object("header").text("title"),ready:!sending && !filling && !pasted.isEmpty,styles:features.styles) {
                 guard attach.looking != nil else { return }
                 attach.looking = nil
                 Task { await ScreenCover.settled(); submit() }

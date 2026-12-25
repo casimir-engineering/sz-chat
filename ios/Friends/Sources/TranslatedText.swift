@@ -95,6 +95,6 @@ struct TranslatedQuotes {
     func words(in item: JSON) -> String? {
         let quote = MessageContent(item).quote
         guard !quote.isEmpty, !item.object("translation").flag("uncertain") else { return nil }
-        return words(of:item.object("quote").text("item_id").nonempty,quote) ?? (Translation.quote(item) ?? item.text("quote_translation").nonempty).map(Draft.excerpt)
+        return words(of:item.object("quote").text("item_id").nonempty,quote) ?? (Translation.quote(item) ?? item.text("quote_translation").nonempty.map { MessageWords.keep($0,like:quote,cut:true) }).map(Draft.excerpt)
     }
 }

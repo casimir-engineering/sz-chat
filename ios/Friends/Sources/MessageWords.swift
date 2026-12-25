@@ -20,7 +20,11 @@ struct MessageWords {
         var block = false
         var hidden: [Marked] { marks.filter { $0.mark == .hidden } }
         /// With other signs for what is hidden.
-        var masked: String { block ? text : MessageWords.mask(text,hidden.map { $0.start..<$0.end }) }
+        var masked: String { MessageWords.mask(text,hidden.map { $0.start..<$0.end }) }
+        /// As it is read aloud.
+        var spoken: String { said(MessageWords.covered) }
+        /// With `word` for each hidden part.
+        func said(_ word: String) -> String { MessageWords.mask(text,hidden.map { $0.start..<$0.end },as:word) }
     }
 
     let parts: [Part]
@@ -28,6 +32,36 @@ struct MessageWords {
     /// As it can be copied.
     var plain: String { parts.map(\.text).joined(separator:"\n") }
     var masked: String { parts.map(\.masked).joined(separator:"\n") }
+    /// Stands before words that are hidden as a whole. Nobody writes it, and it is never sent.
+    static let whole = "\u{e002}"
+    /// By its own: a sign that joins the letter before it can follow, and both then count as one letter.
+    static func isWhole(_ raw: String) -> Bool { raw.unicodeScalars.first == whole.unicodeScalars.first }
+
+    /// A translation can lose the signs around what is hidden. Then nobody can tell which words those are, and all of it stays hidden.
+    /// [cut]: the end of what was written is missing, as in a quote. [quote]: stands in front of it, and its end can be missing too.
+    static func keep(_ translation: String, like said: String, cut: Bool = false, quote: String = "") -> String {
+        guard !translation.isEmpty, hiding(quote + said) else { return translation }
+        func hidden(_ raw: String, _ cut: Bool) -> Int { Reader(clean(raw),cut:cut).parts().reduce(0) { $0 + $1.hidden.count } }
+        return hidden(translation,false) < hidden(quote,true) + hidden(said,cut) ? whole + translation : translation
+    }
+
+    /// [code]: whether there can be code in it. A piece out of the middle can begin inside code, and its signs then mean the opposite.
+    private static func parts(_ raw: String, cut: Bool = false, code: Bool = true) -> [Part] {
+        guard isWhole(raw) else { return Reader(clean(raw),cut:cut,code:code).parts() }
+        return Reader(clean(String(raw.unicodeScalars.dropFirst())),cut:cut,code:code).parts().map { part in
+            var part = part
+            part.marks = part.marks.filter { $0.mark != .hidden } + [Marked(mark:.hidden,start:0,end:part.text.utf16.count)]
+            return part
+        }
+    }
+
+    /// Whether there are signs for something hidden, also with others between or on them that nobody sees.
+    static func hiding(_ raw: String) -> Bool {
+        var last: UInt8 = 0
+        for unit in clean(raw).utf8 { if unit == 124 && last == 124 { return true }; last = unit }
+        return false
+    }
+
     var hides: Bool { parts.contains { !$0.hidden.isEmpty } }
 
     private final class Kept { let words: MessageWords; init(_ words: MessageWords) { self.words = words } }
@@ -35,31 +69,43 @@ struct MessageWords {
 
     static func read(_ raw: String) -> MessageWords {
         if let kept = known.object(forKey:raw as NSString) { return kept.words }
-        let words = MessageWords(parts:Reader(clean(raw)).parts())
+        let words = MessageWords(parts:parts(raw))
         known.setObject(Kept(words),forKey:raw as NSString)
         return words
     }
 
+    /// Its end may be missing. The rows of groups are cut off at 140 letters, without a sign for it.
+    private static func short(_ raw: String) -> Bool { raw.hasSuffix("…") || raw.count >= 130 }
+
     /// For one line elsewhere, such as a quote or the list of chats. What is hidden stays hidden, also where the end was cut off.
-    static func preview(_ raw: String) -> String {
-        guard Mark.allCases.contains(where:{ raw.contains($0.rawValue) }) || raw.unicodeScalars.contains(where:turns) else { return raw }
-        return MessageWords(parts:Reader(clean(raw),cut:raw.hasSuffix("…") || raw.count >= 240).parts()).masked
+    /// [spoken]: as it is read aloud.
+    static func preview(_ raw: String, spoken: Bool = false) -> String {
+        guard isWhole(raw) || hiding(raw) || Mark.allCases.contains(where:{ raw.contains($0.rawValue) }) || raw.unicodeScalars.contains(where:turns) else { return raw }
+        let words = parts(raw,cut:short(raw))
+        return words.map { spoken ? $0.spoken : $0.masked }.joined(separator:"\n")
     }
 
     /// The same for a piece out of the middle of a message, with the words that were searched for.
-    static func excerpt(_ pieces: [(text: String, match: Bool)]) -> [(text: String, match: Bool)] {
-        let raw = pieces.map(\.text).joined()
-        guard Mark.allCases.contains(where:{ raw.contains($0.rawValue) }) || raw.unicodeScalars.contains(where:turns) else { return pieces }
+    static func excerpt(_ pieces: [(text: String, match: Bool)], as word: String? = nil) -> [(text: String, match: Bool)] {
+        let pieces = pieces.map { (text:clean($0.text),match:$0.match) }, raw = pieces.map(\.text).joined()
+        guard hiding(raw) || Mark.allCases.contains(where:{ raw.contains($0.rawValue) }) || raw.unicodeScalars.contains(where:turns) else { return pieces }
         // Signs that nobody writes stand around what was found while the others are read.
         let from: Character = "\u{e000}", to: Character = "\u{e001}"
         var text = pieces.map { $0.match ? "\(from)\($0.text)\(to)" : $0.text }.joined()
         // It can begin in the middle of what is hidden.
-        if let end = text.range(of:Mark.hidden.rawValue), end.lowerBound > text.startIndex, !text[text.index(before:end.lowerBound)].isWhitespace,
-           end.upperBound == text.endIndex || !(text[end.upperBound].isLetter || text[end.upperBound].isNumber || text[end.upperBound] == from) {
-            text = Mark.hidden.rawValue + text.drop(while:{ $0.isWhitespace })
+        let hides = hiding(raw)
+        if raw.hasPrefix("…"), raw.contains("|||") { text = whole + text }
+        else if let end = text.range(of:Mark.hidden.rawValue), end.lowerBound > text.startIndex, !text[text.index(before:end.lowerBound)].isWhitespace {
+            let after = end.upperBound < text.endIndex ? text[end.upperBound] : nil
+            // Nobody can tell whether it begins or ends there.
+            if raw.hasPrefix("…"), let after, !after.isWhitespace { text = whole + text }
+            else if !(after.map { $0.isLetter || $0.isNumber || $0 == from } ?? false) {
+                text = Mark.hidden.rawValue + text.drop(while:{ $0.isWhitespace })
+            }
         }
         var found = [(text: String, match: Bool)](), piece = "", match = false
-        for letter in MessageWords(parts:Reader(clean(text),cut:true).parts()).masked {
+        let words = MessageWords(parts:parts(text,cut:true,code:!hides))
+        for letter in word.map({ word in words.parts.map { $0.said(word) }.joined(separator:"\n") }) ?? words.masked {
             if letter == from || letter == to {
                 if !piece.isEmpty { found.append((piece,match)); piece = "" }
                 match = letter == from
@@ -69,14 +115,33 @@ struct MessageWords {
         return found
     }
 
-    static func mask(_ text: String, _ places: [Range<Int>]) -> String {
+    /// What the Assistant gets, which would otherwise tell in its answer what the sender hid. The same words in every app.
+    static let withheld = "[hidden words]"
+    static func withheld(_ raw: String) -> String {
+        guard isWhole(raw) || hiding(raw) else { return raw }
+        let parts = parts(raw,cut:short(raw))
+        return parts.contains { !$0.hidden.isEmpty } ? parts.map { $0.said(withheld) }.joined(separator:"\n") : raw
+    }
+
+    /// The sign is one that the system's own font has.
+    static let cover: Character = "•"
+    static let covered = "hidden text"
+
+    /// [word]: stands for each part as a whole, not for each letter.
+    static func mask(_ text: String, _ places: [Range<Int>], as word: String? = nil) -> String {
         guard !places.isEmpty else { return text }
         let places = places.sorted { $0.lowerBound < $1.lowerBound }
-        var shown = "", at = 0, next = 0, until = 0
+        var shown = "", at = 0, next = 0, until = 0, said = false
         for letter in text {
             while next < places.count, places[next].lowerBound <= at { until = max(until,places[next].upperBound); next += 1 }
             let covered = at < until && !letter.isWhitespace
-            shown.append(covered ? "▒" : letter)
+            if let word {
+                if at < until {
+                    if !said { shown += (shown.last.map { !$0.isWhitespace } ?? false ? " " : "") + word }
+                } else { shown += (said && !letter.isWhitespace ? " " : "") + String(letter) }
+                said = at < until
+            // The signs around what a search found take no room.
+            } else if !covered || letter != "\u{e000}" && letter != "\u{e001}" { shown.append(covered ? cover : letter) }
             at += letter.utf16.count
         }
         return shown
@@ -106,6 +171,7 @@ struct MessageWords {
         private let raw: [UInt16]
         /// The end of the text is missing.
         private let cut: Bool
+        private let code: Bool
         private let addresses: [Range<Int>]
         private var next = 0
         private(set) var places = [Place]()
@@ -115,10 +181,11 @@ struct MessageWords {
         private static let order: [(mark: Mark, sign: [UInt16])] = [Mark.block,.code,.bold,.italic,.strike,.hidden].map { ($0,$0.sign) }
         private static let line = UInt16(10)
 
-        init(_ text: String, cut: Bool = false) {
+        init(_ text: String, cut: Bool = false, code: Bool = true) {
             let units = Array(text.utf16)
             raw = units
             self.cut = cut
+            self.code = code
             // An address keeps every sign in it.
             addresses = MessageLink.web(text).map { link in
                 var end = link.end
@@ -170,7 +237,8 @@ struct MessageWords {
                     words.append(raw[at]); at += 1; continue
                 }
                 let start = at + sign.count
-                guard let end = close(mark,sign,start,to) ?? (cut ? to : nil) else {
+                // Code whose end is missing stays as it was typed: read as code it would uncover what is hidden behind it.
+                guard let end = close(mark,sign,start,to) ?? (cut && mark != .code && mark != .block ? to : nil) else {
                     endless.insert(mark); words.append(raw[at]); at += 1; continue
                 }
                 places.append(Place(mark:mark,from:at,start:start,end:end,to:min(end + sign.count,to)))
@@ -199,7 +267,7 @@ struct MessageWords {
         private func opens(_ mark: Mark, _ sign: [UInt16], _ at: Int, _ to: Int, _ open: Set<Mark>) -> Bool {
             let start = at + sign.count
             if start >= to || mark == .block && !open.isEmpty { return false }
-            if mark == .block || mark == .code { return true }
+            if mark == .block || mark == .code { return code }
             if Self.space(raw[start]) { return false }
             let before = at > 0 ? raw[at - 1] : nil
             switch mark {

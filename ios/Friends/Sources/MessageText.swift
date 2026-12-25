@@ -43,6 +43,14 @@ extension MessageWords.Part {
     }
 }
 
+extension MessageWords {
+    /// One line elsewhere, as it is shown and as it is read aloud.
+    static func line(_ raw: String, _ change: (String) -> String = { $0 }) -> Text {
+        let shown = Text(verbatim:change(preview(raw))), spoken = change(preview(raw,spoken:true))
+        return hiding(raw) || isWhole(raw) ? shown.accessibilityLabel(Text(verbatim:spoken)) : shown
+    }
+}
+
 /// The messages whose hidden words were shown, until the app is closed.
 @MainActor final class ShownWords: ObservableObject {
     static let shared = ShownWords()
@@ -56,6 +64,11 @@ extension MessageWords.Part {
         return place.url
     }
     func show(_ item: String) { items.insert(item) }
+}
+
+extension AgentHands {
+    /// What the agent reads of a message: hidden words only once the person has seen them.
+    func told(_ raw: String, _ item: String) -> String { ShownWords.shared.items.contains(item) ? raw : MessageWords.withheld(raw) }
 }
 
 /// The words of a message.
@@ -75,19 +88,23 @@ struct MessageText: View {
     var body: some View {
         let words = MessageWords.read(raw)
         let covered = words.hides && !shown.items.contains(item)
+        Group {
         if words.parts.count == 1, !words.parts[0].block { line(words.parts[0],covered,last:true) }
         else {
             VStack(alignment:.leading,spacing:4) {
                 ForEach(words.parts.indices,id:\.self) { at in
-                    if words.parts[at].block { CodeBlock(text:words.parts[at].text) }
+                    if words.parts[at].block, !covered || words.parts[at].hidden.isEmpty { CodeBlock(text:words.parts[at].text) }
                     else { line(words.parts[at],covered,last:at == words.parts.count - 1) }
                 }
             }
         }
+        }.accessibilityActions { if covered { Button(words:"Show hidden text") { shown.show(item) } } }
     }
 
     private func line(_ part: MessageWords.Part, _ covered: Bool, last: Bool) -> Text {
-        let text = Text(part.styled(covered:covered && !part.hidden.isEmpty,show:ShownWords.address(item)))
+        let covered = covered && !part.hidden.isEmpty, plain = Text(part.styled(covered:covered,show:ShownWords.address(item)))
+        // One label for all of it: a text put together from a piece for each hidden part ends the app when there are many hundreds.
+        let text = covered ? plain.accessibilityLabel(Text(verbatim:part.spoken)) : plain
         return last ? tail.map { text + $0 } ?? text : text
     }
 }

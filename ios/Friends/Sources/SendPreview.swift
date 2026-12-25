@@ -14,6 +14,8 @@ struct SendPreview: View {
     @Binding var words: String
     let title: String
     let ready: Bool
+    /// Whether whoever gets the words sees bold ones as such. In other apps they would read the signs.
+    let styles: Bool
     let send: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -29,7 +31,8 @@ struct SendPreview: View {
     /// `file`: the photo it is made from, which isn’t what the draft has once it was changed before.
     private struct Editing { let id: String; let file: PendingMedia; let before: PhotoEdit; let drawing: Bool; let photo: EditedPhoto }
 
-    init(start: PreviewStart, pictures: Binding<[PastedPicture]>, words: Binding<String>, title: String, ready: Bool, send: @escaping () -> Void) {
+    init(start: PreviewStart, pictures: Binding<[PastedPicture]>, words: Binding<String>, title: String, ready: Bool, styles: Bool = false, send: @escaping () -> Void) {
+        self.styles = styles
         self.start = start
         _pictures = pictures
         _words = words
@@ -104,7 +107,7 @@ struct SendPreview: View {
             }
             if pictures.count > 1 { row }
             HStack(alignment:.bottom,spacing:6) {
-                TextField("Add a message",text:$words,axis:.vertical).background(PicturePaste(use:nil,styles:true)).focused($writing)
+                TextField("Add a message",text:$words,axis:.vertical).background(PicturePaste(use:nil,styles:styles)).focused($writing)
                     .autocorrectionDisabled().lineLimit(1...5).padding(.horizontal,14).padding(.vertical,9)
                     .background(Color(white:0.17),in:RoundedRectangle(cornerRadius:20))
                 SendButton(action:send).disabled(busy || !ready)

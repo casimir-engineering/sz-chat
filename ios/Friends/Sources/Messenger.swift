@@ -906,12 +906,12 @@ struct ChatList: View {
             }
         } message: {
             if let draft {
-                Text("Draft: ").foregroundStyle(.red) + Text(verbatim:MessageWords.preview(draft.body.isEmpty ? draft.quote : draft.body)).foregroundStyle(.secondary)
+                Text("Draft: ").foregroundStyle(.red) + MessageWords.line(draft.body.isEmpty ? draft.quote : draft.body).foregroundStyle(.secondary)
             } else if !row.object("presence").text("typing").isEmpty {
                 let now = row.object("presence")
                 Text(verbatim:now.text("short").nonempty ?? now.text("label")).foregroundStyle(.tint)
             } else {
-                Text(verbatim:MessageWords.preview(row.text("subtitle"))).foregroundStyle(.secondary)
+                MessageWords.line(row.text("subtitle")).foregroundStyle(.secondary)
             }
         } signs: {
             RouteBadge(row.object("route"))

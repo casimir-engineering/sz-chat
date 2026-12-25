@@ -46,6 +46,8 @@ struct ChatFeatures: Hashable {
     let deleteMessage: Bool
     /// Items can be marked as done.
     let mark: Bool
+    /// Bold words and the like arrive as such. Elsewhere the other person would read the signs.
+    let styles: Bool
     var attach: Bool { photo || file }
 
     init(_ chat: JSON, id: String) {
@@ -65,6 +67,7 @@ struct ChatFeatures: Hashable {
         react = offered.contains("react")
         info = !linked
         contact = direct && id != "you" && !id.hasPrefix("request:")
+        styles = !linked || channel || offered.contains("format")
         typing = contact || linked && !channel
         person = linked && !chat.flag("group")
         group = linked && chat.flag("group") && (channel || chat["features"] != nil)

@@ -182,13 +182,16 @@ final class Translation: ObservableObject {
         guard ready.text("state") == "ready" else { return nil }
         let text = ready.text("text")
         let own = item.text("kind") == "transfer" ? Draft.caption(item.text("caption")) : Draft.parse(item.text("text"))
-        guard !own.quote.isEmpty else { return ("",text) }
+        // What was hidden stays hidden, also where the translation lost the signs around it.
+        let whole = MessageWords.keep(text,like:own.body,quote:own.quote)
+        guard !own.quote.isEmpty else { return ("",whole) }
         // Whoever translates may lose the space after the sign, and the quote can get longer.
         let lines = text.components(separatedBy:"\n")
         let quoted = lines.prefix { $0.hasPrefix(">") || $0.hasPrefix("＞") }
         let words = lines.dropFirst(quoted.count).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !quoted.isEmpty, !words.isEmpty || own.body.isEmpty else { return ("",text) }
-        return (quoted.map { $0.dropFirst().trimmingCharacters(in:.whitespaces) }.joined(separator:"\n"),words)
+        guard !quoted.isEmpty, !words.isEmpty || own.body.isEmpty else { return ("",whole) }
+        return (MessageWords.keep(quoted.map { $0.dropFirst().trimmingCharacters(in:.whitespaces) }.joined(separator:"\n"),like:own.quote,cut:true),
+                MessageWords.keep(words,like:own.body))
     }
 
     /// Another number when a message starts to say that its translation takes long, which makes it higher.

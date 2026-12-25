@@ -512,7 +512,7 @@ struct Chat: View {
                         .font(.title2).foregroundStyle(active ? Color.accentColor : .secondary)
                     bubble.allowsHitTesting(false)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel([MessageContent(item).title,item.text("time_label")].filter { !$0.isEmpty }.joined(separator:", "))
+            }.buttonStyle(.plain).accessibilityLabel([MessageWords.preview(MessageContent(item).title,spoken:true),item.text("time_label")].filter { !$0.isEmpty }.joined(separator:", "))
                 .accessibilityAddTraits(active ? .isSelected : [])
         } else { bubble }
     }
