@@ -654,7 +654,7 @@ QString computerName() {
 	return QSysInfo::machineHostName();
 }
 
-bool share(QWidget *, const QString &path) {
+bool share(QWidget *, const QString &path, const QString &) {
 	return QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
 }
 #endif

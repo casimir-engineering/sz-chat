@@ -39,6 +39,7 @@ QMovie *movie(const QString &path, QSize size, QObject *parent);
 bool open(const QString &path);
 bool save(const QString &path, const QString &target);
 QString computerName();
-bool share(QWidget *parent, const QString &path);
+// With `words` for apps that take them, where the system can pass them on.
+bool share(QWidget *parent, const QString &path, const QString &words = {});
 
 }

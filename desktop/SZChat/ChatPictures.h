@@ -18,10 +18,12 @@ namespace ChatUi {
 // As the library takes it: square, small and with nothing in it but the picture.
 [[nodiscard]] QJsonObject pictureField(const QImage &picture);
 
-// Where a folder or a group gets another picture.
+// Where a folder, a group or the person gets another picture.
 struct PictureChange {
 	QString name;
 	bool group = false; // Else a folder.
+	bool person = false; // The person’s own picture: a photo or an animal.
+	int animal = -1; // Which one it is now.
 	bool own = false; // It has a picture that can be removed.
 	std::function<Avatar*(int size)> face; // As it is now.
 	std::function<void(QJsonObject picture, std::function<void(bool)> done)> set;
@@ -57,6 +59,7 @@ private:
 	class Preview;
 	QWidget *buildFirst();
 	QWidget *buildMaking();
+	QWidget *buildAnimals();
 	void choosePhoto();
 	void pick(int icon);
 	void use(const QImage &picture);

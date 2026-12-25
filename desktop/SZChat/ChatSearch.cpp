@@ -177,14 +177,23 @@ void ChatWindow::State::showMatches() {
 		const auto hit = result.toObject();
 		const auto target = str(hit, "message_id");
 		auto excerpt = QString();
-		for (const auto segment : hit[u"excerpt"].toArray()) {
-			excerpt += str(segment.toObject(), "text");
-		}
+		auto found = QList<std::pair<int, int>>();
 		const auto room = !str(hit, "group_id").isEmpty();
 		const auto sender = str(hit, "sender_label");
 		const auto chat = str(hit, "conversation_id");
 		const auto chosen = chat == (grouped ? u"group:"_q + id : id) && highlighted == target;
-		if (finder.global && room) excerpt.prepend(sender + u" · "_q);
+		if (finder.global && room) excerpt = sender.simplified() + u" · "_q;
+		for (const auto value : hit[u"excerpt"].toArray()) {
+			const auto segment = value.toObject();
+			const auto from = int(excerpt.size());
+			// The row has one line: every gap is one space, as simplified() makes it.
+			for (const auto letter : str(segment, "text")) {
+				if (!letter.isSpace()) excerpt += letter;
+				else if (!excerpt.isEmpty() && !excerpt.back().isSpace()) excerpt += u' ';
+			}
+			if (flag(segment, "match") && excerpt.size() > from) found.append({ from, int(excerpt.size()) - from });
+		}
+		if (!excerpt.isEmpty() && excerpt.back().isSpace()) excerpt.chop(1);
 		auto view = ChatRow{
 			u"match-"_q + target,
 			finder.global ? str(hit, "conversation_title") : sender,
@@ -195,6 +204,7 @@ void ChatWindow::State::showMatches() {
 			view.about = room ? tr("group info") : tr("contact info");
 			view.face = [=, this] { openInfo(chat); };
 		}
+		view.found = found;
 		const auto tile = rowButton(view, palette);
 		connect(tile, &QAbstractButton::clicked, this, [=, this] {
 			if (tile->isVisible()) jumpToMessage(hit);

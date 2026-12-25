@@ -80,6 +80,7 @@ struct ChatRow {
 	bool choosing = false; // Several rows are being chosen, and this can be one of them.
 	bool chosen = false;
 	std::function<void()> face; // Opens it. Without it the picture is part of the row.
+	QList<std::pair<int, int>> found = {}; // Where the words searched for are in the detail, and how long they are.
 };
 
 QAbstractButton *rowButton(const ChatRow &row, const Colors &c);

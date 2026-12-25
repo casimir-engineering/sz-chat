@@ -845,6 +845,19 @@ private:
 	QLineEdit *friendsId = nullptr;
 	ChatUi::Avatar *profileAvatar = nullptr;
 	QString ownPhoto;
+	// The person’s own picture, name and QR code, on the Profile page.
+	struct {
+		ChatUi::PictureButton *change = nullptr;
+		QLabel *heading = nullptr;
+		QPushButton *rename = nullptr;
+		QList<QPushButton*> row;
+		QWidget *naming = nullptr;
+		std::function<void()> code; // While it is open.
+	} own;
+	void buildOwnRow(QVBoxLayout *box);
+	void refreshOwn();
+	void changeOwnPicture();
+	void showOwnCode();
 	QLabel *identity = nullptr;
 	QLabel *idNote = nullptr;
 	QLabel *notice = nullptr;

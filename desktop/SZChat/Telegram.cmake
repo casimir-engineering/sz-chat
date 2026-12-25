@@ -63,6 +63,14 @@ foreach(file ${_pictures})
     szchat_resource("${file}" "picture-${name}.png")
 endforeach()
 
+# The animals that people choose as their picture, the same as on their other devices.
+file(GLOB _animals CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/animals/*.svg")
+foreach(file ${_animals})
+    get_filename_component(name "${file}" NAME_WE)
+    string(REGEX REPLACE "^0?([0-9]+)-.*" "\\1" number "${name}")
+    szchat_resource("${file}" "animal-${number}.svg")
+endforeach()
+
 function(szchat_telegram target)
     target_link_libraries(${target} PRIVATE SZChatTelegramUi)
     qt_add_resources(${target} "${target}_ui" PREFIX "/szchat" FILES ${_td_files})

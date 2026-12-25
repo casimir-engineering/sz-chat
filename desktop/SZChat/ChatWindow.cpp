@@ -592,6 +592,11 @@ void ChatWindow::State::clearAccount(bool keepDrafts) {
 	name->clear();
 	friendsId->clear();
 	identity->clear();
+	for (const auto one : own.row) one->setEnabled(false);
+	own.heading->clear();
+	own.heading->hide();
+	ownPhoto.clear();
+	own.change->setChange(false, palette);
 	idNote->clear();
 	search->clear();
 	closeConversation();
@@ -809,6 +814,7 @@ void ChatWindow::State::onSnapshot(QString key, QString view, QJsonObject data) 
 		const auto mine = obj(obj(data, "picture"), "avatar");
 		profileAvatar->setPerson(mine, name->text());
 		ownPhoto = str(mine, "kind") == u"image" ? str(mine, "path") : QString();
+		refreshOwn();
 		renderDevices();
 	} else if (key == info.token && (view == u"group_conversation" || view == u"details")) {
 		if (info.update) info.update(data);

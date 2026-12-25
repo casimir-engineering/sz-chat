@@ -18,6 +18,8 @@ struct Result {
 
 Result recognize(const QByteArray &data, bool withText = true);
 bool copy(const QString &value);
+// A QR code for this text, one pixel for each of its squares, with nothing around it.
+QImage code(const QString &text);
 
 // Shows the camera and reports the QR codes it sees, on the main thread, until destroyed.
 class Camera final {
