@@ -1,3 +1,4 @@
+mod background;
 mod max_filter;
 
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc};
@@ -564,6 +565,8 @@ pub struct Bbr3 {
     /// equivalent to BBR.loss_round_start: flag set to true at the very beginning of a round where
     /// loss occurred
     loss_round_start: bool,
+    /// szf: what this path loses all the time (`background.rs`).
+    background: background::Background,
     /// equivalent to BBR.drain_start_round: The value of round_count when Drain state started.
     drain_start_round: u64,
     /// Number of ack-eliciting packets the peer may receive before sending an immediate ACK,
@@ -695,6 +698,7 @@ impl Bbr3 {
             probe_rtt_round_done: false,
             prior_cwnd: 0,
             loss_round_start: false,
+            background: background::Background::new(),
             drain_start_round: 0,
             // Conservative defaults that match RFC 9000 §13.2.2 behavior (ACK every other
             // ack-eliciting packet) and the default QUIC `max_ack_delay` of 25ms. Overridden
@@ -706,6 +710,9 @@ impl Bbr3 {
 
     /// equivalent to BBRUpdateModelAndState <https://www.ietf.org/archive/id/draft-ietf-ccwg-bbr-05.html#section-5.2.3>
     fn update_model_and_state(&mut self, p: BbrPacket, now: Instant) {
+        if let Some(rate_sample) = self.rs {
+            self.background.round_trip(rate_sample.rtt);
+        }
         self.update_latest_delivery_signals();
         self.update_congestion_signals(p);
         self.update_ack_aggregation(now);
@@ -742,6 +749,9 @@ impl Bbr3 {
         if !self.loss_round_start {
             return;
         }
+        // szf: not for what the path loses anyway.
+        let more = self.background.loss_round_ends(self.round_count, self.lost, self.delivered, self.smss, LOSS_THRESH);
+        self.loss_in_round &= more;
         self.adapt_lower_bounds_from_congestion();
         self.loss_in_round = false;
     }
@@ -773,6 +783,8 @@ impl Bbr3 {
             self.round_count += 1;
             self.rounds_since_bw_probe += 1;
             self.round_start = true;
+            let calm = matches!(self.state, BbrState::ProbeBw(ProbeBwSubstate::Down | ProbeBwSubstate::Cruise));
+            self.background.round_begins(calm, self.lost, self.delivered);
         } else {
             self.round_start = false;
         }
@@ -890,6 +902,9 @@ impl Bbr3 {
             && self.in_recovery_for_a_full_round()
             && self.loss_events_in_round >= STARTUP_FULL_LOSS_CNT
             && self.is_inflight_too_high()
+            && self.rs.is_some_and(|rs| {
+                self.background.ends_startup(self.round_count, rs.lost, rs.tx_in_flight)
+            })
         {
             let mut new_inflight_hi = self.bdp.max(self.inflight_latest);
             if let Some(rate_sample) = self.rs
@@ -1535,10 +1550,16 @@ impl Bbr3 {
         self.undo_inflight_longterm = self.inflight_longterm;
     }
 
+    /// szf: [`LOSS_THRESH`] on top of what the path loses anyway, of so much in flight.
+    fn loss_thresh(&self, in_flight: u64) -> f64 {
+        LOSS_THRESH + self.background.usual(self.round_count, in_flight, self.smss)
+    }
+
     /// equivalent to IsInflightTooHigh <https://www.ietf.org/archive/id/draft-ietf-ccwg-bbr-05.html#section-5.5.10.2-1>
     fn is_inflight_too_high(&self) -> bool {
         if let Some(rate_sample) = self.rs {
-            return rate_sample.lost as f64 > rate_sample.tx_in_flight as f64 * LOSS_THRESH;
+            // szf: beyond what the path loses anyway.
+            return rate_sample.lost as f64 > rate_sample.tx_in_flight as f64 * self.loss_thresh(rate_sample.tx_in_flight);
         }
         false
     }
@@ -1551,7 +1572,8 @@ impl Bbr3 {
         };
         let inflight_prev = rate_sample.tx_in_flight.saturating_sub(packet_size) as f64;
         let lost_prev = rate_sample.lost.saturating_sub(packet_size) as f64;
-        let lost_prefix = (LOSS_THRESH * inflight_prev - lost_prev) / (1.0 - LOSS_THRESH);
+        let thresh = self.loss_thresh(rate_sample.tx_in_flight);
+        let lost_prefix = (thresh * inflight_prev - lost_prev) / (1.0 - thresh);
         (inflight_prev + lost_prefix) as u64
     }
 
@@ -1791,6 +1813,7 @@ impl Bbr3 {
     ) {
         // only process ecn here, regular packet loss is detected per packet in on_packet_lost.
         if is_ecn {
+            self.background.marked(self.round_count);
             self.lost += lost_bytes;
             let p_index_result = self.packets[space as usize]
                 .binary_search_by_key(&largest_lost_pn, |p| p.packet_number);

@@ -201,6 +201,11 @@ impl RoutesArea {
         self.online_trying.values().any(|trying| *trying)
     }
 
+    /// A call began or ended: the pace toward its person is set anew.
+    pub(crate) fn call_changed(&mut self) {
+        self.events += 1;
+    }
+
     /// The network changed: this device's status is read again at once, and every route's inputs changed.
     pub(crate) fn network_changed(&mut self) {
         self.system_network_at = Some(Instant::now());
@@ -394,8 +399,10 @@ impl State {
 
     /// iroh's hole punching toward the pair's devices while its relay alone carries them (`relay_hold.rs`).
     fn pace_holepunching(&mut self, key: &str, context: &inputs::Context, work: Work) {
-        let every = Some(self.punch_pace(key, work));
-        for id in self.pair_sessions(key, context) {
+        let sessions = self.pair_sessions(key, context);
+        let called = self.calls.calling(key) || sessions.iter().any(|id| self.calls.runs_on(*id));
+        let every = Some(self.punch_pace(key, if called { Work::Moving } else { work }));
+        for id in sessions {
             if let Some(peer) = self.sessions.map.get(&id).and_then(|s| s.meta.iroh_peer) {
                 crate::nearby::quic::set_holepunch_pace(&peer, every);
             }

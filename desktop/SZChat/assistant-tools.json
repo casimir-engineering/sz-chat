@@ -394,6 +394,7 @@
 		{
 			"name": "group_create",
 			"switch": "write",
+			"always": "create groups with friends you name",
 			"group": "groups",
 			"kind": "ask",
 			"about": "Creates a group and invites friends to it.",

@@ -90,7 +90,9 @@ QByteArray readPrivate(const QString &path, int limit) {
 	const auto files = (folders.size() == 1 && (own || folders[0] == "Downloads" || folders[0] == "avatars" || folders[0] == "pictures" || folders[0] == "stickers"))
 		|| (own && (folders[1] == "linked" || folders[1] == "groups" || folders[1] == "friends") && folders.size() <= 3);
 	const auto feedback = folders.size() == 3 && folders[0] == "feedback" && folders[1] == "in";
-	if (!files && !feedback && !saved) {
+	// In `sent` is what messages show, also after the sticker has left the collection. It is one file under several names.
+	const auto sticker = !folders.isEmpty() && folders[0] == "stickers" && (folders.size() == 1 || (folders.size() == 2 && folders[1] == "sent"));
+	if (!files && !feedback && !sticker && !saved) {
 		return {};
 	}
 	constexpr auto flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
@@ -116,7 +118,7 @@ QByteArray readPrivate(const QString &path, int limit) {
 	struct stat info;
 	auto input = QFile();
 	if (::fstat(file, &info) || !S_ISREG(info.st_mode) || info.st_uid != ::geteuid()
-		|| info.st_nlink != 1 || info.st_size <= 0 || info.st_size > limit
+		|| (info.st_nlink != 1 && !sticker) || info.st_size <= 0 || info.st_size > limit
 		|| !input.open(file, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
 		::close(file);
 		return {};

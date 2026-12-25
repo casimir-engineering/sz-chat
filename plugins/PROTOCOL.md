@@ -284,17 +284,20 @@ New calls, for linked chats:
   - Opening that page may bring a better picture or more lines a little later, with a new `plugins_revision`. The app asks for nothing. The person whose page it is learns nothing of it.
 - **Is the link working?** (capability `link_state`, announced by the app and the library): whether messages of a linked app come in, for a sign on its tab and a line above its chats.
   - The `list` snapshot has, beside `rows`, `link_state: [{app_id, state, since_ms?, cause?, checked_ms?, heard_ms?}]`, at most one per linked app, muted or not.
-  - `state`: `ok`; `starting`, it is being looked for, for two minutes at most, or the app over there is starting; `down`, nothing comes in, `since_ms` is the last sign of life of the person's computer, or since when the app over there gets nothing, and is missing if nobody knows; `needs_you`, the app has an
+  - `state`: `ok`; `starting`, for a minute now nothing was heard, or the app over there has been starting for a minute; `down`, nothing comes in, `since_ms` is the last sign of life of the person's computer, or since when the app over there gets nothing, and is missing if nobody knows; `needs_you`, the app has an
     open request (above), `since_ms` is when it began.
   - **A message that just came in counts more than all that:** for two minutes after one that was written within the two minutes before, the state is `ok`, unless the app says later that something is wrong. What is
     fetched from an app's past changes nothing.
-  - `starting` ends after two minutes, whoever said it: then it is `ok` or `down`. `since_ms` comes with it too: since when.
+  - **What lasts less than a minute is not told:** an app just opened or back in front, a short reconnect, an app over there that starts again. Until then the state is `ok`, without a new `checked_ms`. An app waits for nothing itself.
+    `down` stays until something is heard again, or the app was away.
+  - `starting` with the cause `looking` ends two minutes after the last sign of life: then it is `ok` or `down`. With the cause `app` it lasts as long as the app over there says so, many minutes if it has much to do, and becomes `down`
+    only when that app says it, or when its computer has been silent for two minutes. `since_ms` comes with it too: since when.
   - `cause`, only with `starting` and `down`, and only for a line of text: `looking`, this device looks for the person's computer; `computer`, that computer isn't reached; `app`, the computer is, and the app over there says so. Missing or
     unknown: say nothing about it.
   - **No row: nothing is known here, so show nothing.** That is so without Internet on this device, and on a device that gets these chats through another one of the person's.
   - `checked_ms`, only with `ok`: the app over there was really looked at then. Missing: say no time. The person's computer sends it about once a minute, so it moves on by itself.
-  - `heard_ms`: the last sign of life by this device's own clock, renewed at least once a minute while an app is in front. `ok` with a `heard_ms` of more than two minutes ago is drawn as `starting`:
-    the snapshot is from before this device slept. Apart from that an app works out nothing itself and keeps no old state.
+  - `heard_ms`: the last sign of life by this device's own clock, or since when it is looked for, renewed at least once a minute while an app is in front. Draw the state as it is, whatever `heard_ms` says: a snapshot from before
+    this device slept is replaced within a second or two. An app works out nothing itself and keeps no old state. (Until library 68 an old `heard_ms` was drawn as `starting`; an app that still does shows that for a moment after a pause.)
   - Nobody is notified of any of it.
   - Looked at only while an app with `link_state` is connected and, on a phone, in front: then the library keeps a link to that computer, as with a friend whose chat is open.
 - **Messages that disappear** (nothing to announce: the library takes them away itself, on every device).

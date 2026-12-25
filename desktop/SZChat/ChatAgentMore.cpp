@@ -103,9 +103,11 @@ ChatAgent::Task<QJsonObject> ChatWindow::State::Agent::groupFacts(Run run, QStri
 	if (s->changesGroups) for (const auto value : view[u"features"].toArray()) {
 		if (value == u"rename"_q || value == u"picture"_q) can.append(value);
 	}
+	auto known = QStringList();
+	for (const auto value : view[u"members"].toArray()) known.append(str(value.toObject(), "name"));
+	co_await learnBlocked(run, chat, known);
 	const auto closed = [&](const QJsonObject &one) {
-		const auto alias = str(one, "alias");
-		return blocked(str(one, "conversation_id")) || ofBlocked(alias.isEmpty() ? str(one, "name") : alias);
+		return blocked(str(one, "conversation_id")) || ofBlocked(chat, str(one, "name"));
 	};
 	auto count = 0;
 	auto names = QJsonArray();
@@ -140,7 +142,7 @@ Prepared ChatWindow::State::Agent::createGroup(Run run, const QString &name, con
 	result.title = tr("Create the group “%1”?").arg(name);
 	result.detail = tr("Invites %1").arg(everybody);
 	result.button = tr("Create");
-	result.always = false;
+	result.to = asked;
 	result.run = [=, this, once = token()]() -> ChatAgent::Task<Outcome> {
 		if (!friends()) throw Refusal{ u"The friend list changed. Look at it again."_q };
 		const auto fields = QJsonObject{ { u"title"_q, name }, { u"conversation_ids"_q, QJsonArray::fromStringList(asked) },

@@ -268,7 +268,8 @@ private:
 	// Access.
 	void refresh();
 	[[nodiscard]] bool blocked(const QString &chat) const;
-	[[nodiscard]] bool ofBlocked(const QString &name) const; // Somebody in a group.
+	[[nodiscard]] bool ofBlocked(const QString &chat, const QString &name) const; // Somebody in a group.
+	Task<> learnBlocked(Run run, QString chat, QStringList names); // Before their names are used.
 	[[nodiscard]] bool covers(const ChatAgent::Access &access, const QString &chat) const;
 	[[nodiscard]] bool meant(const QString &chat) const;
 	[[nodiscard]] bool everything() const;
@@ -289,7 +290,7 @@ private:
 	[[nodiscard]] QString refOf(const QVariantMap &given, const QString &field = QStringLiteral("chat")) const;
 	[[nodiscard]] QStringList refsOf(const QVariantMap &given, const QString &field) const;
 	[[nodiscard]] bool said(const QString &query) const;
-	[[nodiscard]] bool clearly(const QString &chat) const;
+	[[nodiscard]] bool clearly(const QStringList &some) const;
 	[[nodiscard]] QString sender(const QString &chat, const QString &name) const;
 	[[nodiscard]] QStringList matching(const QVariantMap &given) const;
 	QJsonObject findChats(const QVariantMap &given);
@@ -390,6 +391,7 @@ private:
 	QHash<QString, ChatAgent::Chat> chats; // Every one it can act on, as of the last refresh().
 	QStringList order; // The newest first.
 	QHash<QString, QString> fresh; // Names of those that aren’t in there yet: friend requests, and a group just made.
+	QHash<QString, bool> barred; // Whether somebody in a group is blocked, by the group and the number they have there.
 	QHash<QString, ChatAgent::Chat> older; // Those of linked apps that the list leaves out.
 	qint64 olderAt = -1;
 
