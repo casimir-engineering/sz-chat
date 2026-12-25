@@ -324,6 +324,42 @@ def _():
     return "see the picture"
 
 
+def compared():
+    """The same field in SZ Chat's and in another program's notification, right here; and without SZ Chat once one fails."""
+    from toast import answer, another, press
+    for turn in range(1, 5):
+        if screen.windows():
+            screen.window().close()
+        time.sleep(9 if turn == 1 else 2)
+        bo.ask("send_message", conversation_id=chat, client_token=token(), text=f"Tea or coffee {turn}?")
+        toast, own = answer("ours", f"Tea or coffee {turn}?", f"Tea{turn}")
+        press(toast, "Send" if own else "Move this notification")
+        time.sleep(3)
+        another()
+        toast, other = answer("another", "Milk or sugar?", "Milk")
+        press(toast, "Send" if other else "Move this notification")
+        time.sleep(3)
+        print(f"RESULT {turn}: ours took it at click {own or 'none'}; another program's took it at click {other or 'none'}", flush=True)
+        if not own or not other:
+            break
+    else:
+        return
+    subprocess.run([app, "--quit"], timeout=20)
+    time.sleep(3)
+    for _ in range(2):
+        another()
+        toast, other = answer("another", "Milk or sugar?", "Milk")
+        press(toast, "Send" if other else "Move this notification")
+        time.sleep(3)
+        print(f"RESULT SZ Chat has quit: another program's took it at click {other or 'none'}", flush=True)
+
+
+if sys.argv[3:] == ["compare"]:
+    compared()
+    bo.stop()
+    raise SystemExit
+
+
 @step("reply from a notification")
 def _():
     screen.window().close()

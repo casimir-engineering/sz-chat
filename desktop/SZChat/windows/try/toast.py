@@ -18,7 +18,6 @@ import screen
 from peer import Peer
 from screen import click, find, shot
 
-new, helper, work = (pathlib.Path(a).resolve() for a in sys.argv[1:4])
 home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "SZ Chat"
 names = {}
 
@@ -70,47 +69,53 @@ def press(toast, name):
     next(b for b in toast.descendants(control_type="Button") if (b.element_info.name or "").startswith(name)).click_input()
 
 
-print("installed", subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode, flush=True)
-subprocess.Popen([str(home / "SZ Chat.exe")])
-screen.window(60)
-time.sleep(12)
-bo = Peer(helper, work, "bo")
-bo.ask("set_name", name="Bo Lindgren")
-box = bo.sub("list")
-click("addFriends")
-click("friendsId")
-subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:CLIP"], env=dict(os.environ, CLIP=bo.friends_id()), check=True)
-keyboard.send_keys("^v{ENTER}")
-asking = lambda d: [r for r in d.get("rows", []) + d.get("requests", []) for a in r.get("actions", []) if a.get("action") == "accept_request"]
-chat = asking(bo.wait(box, asking, 120))[0]["conversation_id"]
-bo.ask("accept_request", conversation_id=chat)
-view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
-time.sleep(5)
-click("closeAdd")
-for turn in range(1, 7):
-    if screen.windows():
-        screen.window().close()
-    time.sleep(9)
-    bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text=f"Tea or coffee {turn}?")
-    toast, own = answer("ours", f"Tea or coffee {turn}?", f"Tea{turn}")
-    arrived = None
-    if own:
-        press(toast, "Send")
-        try:
-            bo.wait(view, lambda d: f"Tea{turn}" in str(d), 40)
-            arrived = True
-        except TimeoutError:
-            arrived = False
-    else:
-        press(toast, "Move this notification")
-    time.sleep(3)
-    another()
-    toast, other = answer("another", "Milk or sugar?", "Milk")
-    press(toast, "Send" if other else "Move this notification")
-    time.sleep(3)
-    print(f"RESULT {turn}: ours took it at click {own or 'none'}, Bo got it: {arrived}; another program's took it at click {other or 'none'}", flush=True)
-    if turn % 2:  # and with the window opened in between, as a person does
-        subprocess.Popen([str(home / "SZ Chat.exe")])
-        screen.window(30)
-        time.sleep(2)
-bo.stop()
+def main():
+    new, helper, work = (pathlib.Path(a).resolve() for a in sys.argv[1:4])
+    print("installed", subprocess.run([str(new), "/VERYSILENT", "/SUPPRESSMSGBOXES"]).returncode, flush=True)
+    subprocess.Popen([str(home / "SZ Chat.exe")])
+    screen.window(60)
+    time.sleep(12)
+    bo = Peer(helper, work, "bo")
+    bo.ask("set_name", name="Bo Lindgren")
+    box = bo.sub("list")
+    click("addFriends")
+    click("friendsId")
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:CLIP"], env=dict(os.environ, CLIP=bo.friends_id()), check=True)
+    keyboard.send_keys("^v{ENTER}")
+    asking = lambda d: [r for r in d.get("rows", []) + d.get("requests", []) for a in r.get("actions", []) if a.get("action") == "accept_request"]
+    chat = asking(bo.wait(box, asking, 120))[0]["conversation_id"]
+    bo.ask("accept_request", conversation_id=chat)
+    view = bo.ask("open_conversation", conversation_id=chat)["subscription"]
+    time.sleep(5)
+    click("closeAdd")
+    for turn in range(1, 7):
+        if screen.windows():
+            screen.window().close()
+        time.sleep(9)
+        bo.ask("send_message", conversation_id=chat, client_token=secrets.token_hex(16), text=f"Tea or coffee {turn}?")
+        toast, own = answer("ours", f"Tea or coffee {turn}?", f"Tea{turn}")
+        arrived = None
+        if own:
+            press(toast, "Send")
+            try:
+                bo.wait(view, lambda d: f"Tea{turn}" in str(d), 40)
+                arrived = True
+            except TimeoutError:
+                arrived = False
+        else:
+            press(toast, "Move this notification")
+        time.sleep(3)
+        another()
+        toast, other = answer("another", "Milk or sugar?", "Milk")
+        press(toast, "Send" if other else "Move this notification")
+        time.sleep(3)
+        print(f"RESULT {turn}: ours took it at click {own or 'none'}, Bo got it: {arrived}; another program's took it at click {other or 'none'}", flush=True)
+        if turn % 2:  # and with the window opened in between, as a person does
+            subprocess.Popen([str(home / "SZ Chat.exe")])
+            screen.window(30)
+            time.sleep(2)
+    bo.stop()
+
+
+if __name__ == "__main__":
+    main()
