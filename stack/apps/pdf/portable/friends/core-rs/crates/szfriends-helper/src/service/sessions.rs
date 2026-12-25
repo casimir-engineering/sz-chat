@@ -454,11 +454,15 @@ impl State {
             && !self.devices.exchanges.contains_key(&id)
     }
 
-    /// Ends the store batch; each file it published is acknowledged now, to the device that offered it.
-    pub(super) fn end_store_batch(&mut self) {
+    /// Ends the store batch; each file it published is acknowledged now, to the device that offered it. False when
+    /// what was written in it is not kept.
+    pub(super) fn end_store_batch(&mut self) -> bool {
         let published = match self.store.end_batch() {
             Ok(published) => published,
-            Err(error) => return log!("a store batch did not commit: {error}"),
+            Err(error) => {
+                log!("a store batch did not commit: {error}");
+                return false;
+            }
         };
         for file in published {
             match file.result {
@@ -476,6 +480,7 @@ impl State {
             }
             self.changed();
         }
+        true
     }
 
     /// Hands a session's queued writes to its link now (parts a group's first session queued on a lane).
