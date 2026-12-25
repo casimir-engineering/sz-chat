@@ -299,6 +299,7 @@ void ChatWindow::State::refreshComposer() {
 	const auto from = grouped ? QJsonObject() : obj(contact(id), "app");
 	if (const auto need = needOf(str(from, "id")); !from.isEmpty() && !need.isEmpty()) prompt = str(need, "title");
 	composer->setPlaceholderText(prompt.isEmpty() ? tr("Write a message…") : legible(prompt));
+	composer->viewport()->update(); // Qt goes on showing the words that were there before.
 	composer->setEnabled(allowed && !draft.sending);
 	attach->setVisible((can("file") || can("photo")) && !editing);
 	const auto only = can("photo") && !can("file") ? tr("Attach pictures") : tr("Attach files");

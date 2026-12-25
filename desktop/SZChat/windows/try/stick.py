@@ -74,10 +74,8 @@ def moves(box):
 
 
 def media(file):
-    """What an own program may leave out: the small picture, when it is one that moves."""
-    made = Media.of(file, sticker=True)
-    print(made.kind, made.mime, made.width, made.height, made.size, len(made.preview or b""), flush=True)
-    return made
+    """Windows doesn't know what a .webp is, so it is said here."""
+    return dataclasses.replace(Media.of(file, "photo", sticker=True), mime=f"image/{file.suffix[1:]}")
 
 
 @step("stickers in a chat")
