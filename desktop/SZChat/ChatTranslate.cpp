@@ -257,8 +257,14 @@ void ChatWindow::State::reportVisible() {
 
 // Does the piece of work the library handed out, and then the one that its answer holds.
 void ChatWindow::State::translateNext(const QJsonObject &answer) {
-	const auto job = obj(answer, "job");
+	auto job = obj(answer, "job");
 	if (job.isEmpty()) return;
+	// The same work once more, after a connection that didn’t come about.
+	const auto after = job.take(u"after"_q).toInt();
+	if (after > 0) {
+		QTimer::singleShot(std::min(after, 5) * 1000, this, [=, this] { translateNext({ { u"job"_q, job } }); });
+		return;
+	}
 	const auto guard = QPointer<State>(this);
 	const auto done = [=, this](QJsonObject result) {
 		if (!guard) return;

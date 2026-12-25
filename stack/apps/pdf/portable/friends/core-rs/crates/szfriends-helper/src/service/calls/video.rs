@@ -331,6 +331,10 @@ pub(super) struct Video {
     gallery: gallery::Gallery,
 }
 impl Video {
+    /// Whether either side shows a picture now.
+    pub(super) fn seen(&self) -> bool {
+        self.tx.source != 0 || self.rx.source != 0
+    }
     // Selection and label frames can arrive before the first video poll.
     pub(super) fn begin_guest(&mut self) {
         self.endpoint.guest = true;

@@ -127,7 +127,9 @@ namespace {
 bool eligible(const QJsonObject &row) {
 	const auto key = str(row, "conversation_id");
 	return !key.isEmpty() && key != u"you" && !flag(row, "blocked")
-		&& !str(row, "drop_label").isEmpty() && obj(row, "waiting").isEmpty();
+		&& !str(row, "drop_label").isEmpty()
+		// A file that waits to be accepted keeps nobody out.
+		&& (obj(row, "waiting").isEmpty() || str(obj(row, "waiting"), "kind") == u"offer");
 }
 
 QString consent(bool direct, const QString &creator = {}) {

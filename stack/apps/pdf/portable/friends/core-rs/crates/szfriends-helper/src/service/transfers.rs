@@ -12,7 +12,7 @@ use szfriends_core::store::disk::OutgoingFile;
 use szfriends_core::store::{new_identifier, unix_now, OutboxEntry, OutboxKind, OutboxState, TransferRecord};
 use szfriends_core::wire::{tag, CloseReason, Frame, FrameType};
 
-use super::{hex, unhex, State};
+use super::{captions, hex, unhex, State};
 
 /// Chunks queued in the channel ahead of the link: enough to keep it busy, few enough that a message overtakes them.
 const BULK_DEPTH: usize = 4;
@@ -89,6 +89,10 @@ impl State {
             .with(tag::NAME, record.file_name.as_bytes().to_vec())
             .with(tag::SIZE, record.size.to_be_bytes())
             .with(tag::DIGEST, record.digest);
+        // A group's: only to who takes them there; until then it waits.
+        if let Some(group) = self.store.group_file_field(&record.transfer_id).ok()? {
+            frame = frame.with(tag::GROUP_FILE, group);
+        }
         let kind = std::path::Path::new(&record.file_name).extension().and_then(|e| e.to_str()).unwrap_or_default();
         if !kind.is_empty() {
             frame = frame.with(tag::FILE_TYPE, kind.as_bytes().to_vec());
@@ -101,6 +105,7 @@ impl State {
                 frame = frame.with(tag::SHARE, share);
             }
         }
+        let frame = self.offer_with_words(&record, frame);
         Some((record.transfer_id, frame))
     }
 
@@ -154,9 +159,18 @@ impl State {
         };
         let Ok(digest) = <[u8; 32]>::try_from(digest) else { return };
         let file_type = frame.text(tag::FILE_TYPE);
-        let recorded =
-            self.store.record_incoming_offer(&wire, conversation, name, file_type, size, &digest, unix_now());
+        let group = frame.get(tag::GROUP_FILE);
+        let recorded = match group {
+            Some(group) => self.store.record_group_offer(&wire, conversation, name, file_type, size, &digest, group),
+            None => {
+                let sent_at = captions::offered_at(frame).unwrap_or_else(unix_now);
+                self.store.record_incoming_offer(&wire, conversation, name, file_type, size, &digest, sent_at)
+            }
+        };
         if recorded.is_ok() {
+            if group.is_none() {
+                captions::keep(&mut self.store, conversation, &wire, frame);
+            }
             self.live_path(carrier, conversation, &wire);
             self.offered_tree(id, frame, conversation, &wire);
             // Which of their devices offered it: the answer and the file go on the session with that one (ADR 0016).
@@ -170,6 +184,9 @@ impl State {
             self.send_on(id, &id_frame(FrameType::OfferReply, &bytes).with(tag::ACCEPT, [0]));
             return;
         };
+        if group.is_some() {
+            return self.group_files_pass(); // it belongs to a message of the group, not to this chat
+        }
         let mut automatic =
             self.store.person_with_conversation(conversation).ok().flatten().is_some_and(|p| p.auto_accept);
         // ADR 0029: a copy we asked this friend for is taken whatever automatic acceptance says.

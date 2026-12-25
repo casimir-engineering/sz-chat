@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use szfriends_core::presentation::{
     Audience, MentionDirectory, NotificationFacts, PeopleNotice, PersonFacts, SnapshotBuilder,
 };
+use szfriends_core::store::captions;
 use szfriends_core::store::changes::{Change, What};
 use szfriends_core::store::quotes::own_words;
 use szfriends_core::store::sync_log::YOU;
@@ -576,7 +577,9 @@ impl State {
             if gone {
                 burst.entries.retain(|e| e.id != change.item);
             }
-            for entry in burst.entries.iter_mut().filter(|e| e.id == change.item) {
+            // A file's words are looked up when it is shown.
+            let of_files = burst.kind != BurstKind::Messages;
+            for entry in burst.entries.iter_mut().filter(|e| e.id == change.item && !of_files) {
                 entry.text.clone_from(&change.text);
             }
         }
@@ -742,11 +745,16 @@ impl State {
             BurstKind::Offers | BurstKind::Received => {
                 let names: Vec<&str> = burst.entries.iter().map(|e| e.text.as_str()).collect();
                 let received = burst.kind == BurstKind::Received;
+                let conn = self.store.connection();
+                let words = burst.entries.iter().find_map(|e| captions::of(conn, &e.id).caption);
                 (
                     format!("file:{}", burst.entries[0].id),
                     "file",
                     "files",
-                    builder.notify_files(person, &names, received, preview),
+                    match words.filter(|_| preview) {
+                        Some(words) => builder.notify_captioned(person, &words),
+                        None => builder.notify_files(person, &names, received, preview),
+                    },
                     None,
                 )
             }
@@ -922,7 +930,7 @@ impl State {
             .notify
             .delivered
             .iter()
-            .filter(|(t, _)| t.as_str() != JOIN_THREAD && !t.starts_with("group:"))
+            .filter(|(t, _)| t.as_str() != JOIN_THREAD)
             .map(|(t, s)| (t.clone(), *s))
             .collect();
         for (thread, seen_unread) in threads {
@@ -932,11 +940,14 @@ impl State {
                 }
                 continue;
             }
-            let unread: i64 = self
-                .store
-                .connection()
-                .query_row("SELECT unread_count FROM friends WHERE conversation_id = ?1", [&thread], |r| r.get(0))
-                .unwrap_or(0);
+            let unread: i64 = match thread.strip_prefix("group:") {
+                Some(gid) => self.store.group_unread(gid),
+                None => self
+                    .store
+                    .connection()
+                    .query_row("SELECT unread_count FROM friends WHERE conversation_id = ?1", [&thread], |r| r.get(0))
+                    .unwrap_or(0),
+            };
             if unread > 0 {
                 self.notify.delivered.insert(thread, true);
             } else if seen_unread {

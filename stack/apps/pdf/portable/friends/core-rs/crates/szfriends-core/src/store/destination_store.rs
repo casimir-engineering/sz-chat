@@ -40,6 +40,10 @@ impl Store {
         self.publish_folders.insert(transfer_id.to_owned(), folder);
     }
 
+    pub(crate) fn has_publish_folder(&self, transfer_id: &str) -> bool {
+        self.publish_folders.contains_key(transfer_id)
+    }
+
     /// Where `transfer_id` publishes: its own folder (`set_publish_folder`), else the received folder's places.
     pub(crate) fn places_for(&self, transfer_id: &str) -> Places {
         match self.publish_folders.get(transfer_id) {
@@ -125,10 +129,14 @@ impl Store {
     /// The `received` view's rows: files published since the store records when (schema v10), newest first, at most
     /// 100, whose file still exists.
     pub fn received_files(&self) -> Vec<ReceivedFile> {
-        let sql = "SELECT transfer_id, received_path, file_name, received_at, received_via FROM transfers \
-                   WHERE received_at IS NOT NULL AND received_path IS NOT NULL \
-                   ORDER BY received_at DESC, transfer_id DESC";
-        let Ok(mut statement) = self.conn.prepare(sql) else { return Vec::new() };
+        let sql = format!(
+            "SELECT transfer_id, received_path, file_name, received_at, received_via FROM transfers \
+             WHERE received_at IS NOT NULL AND received_path IS NOT NULL AND {} AND {} \
+             ORDER BY received_at DESC, transfer_id DESC",
+            crate::store::groups::files::hidden(&self.conn),
+            crate::store::groups::files::no_copies(&self.conn)
+        );
+        let Ok(mut statement) = self.conn.prepare(&sql) else { return Vec::new() };
         let Ok(rows) = statement.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,

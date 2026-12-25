@@ -144,7 +144,7 @@ impl SyncEngine {
         let name = sanitized_file_name(&file.file_name);
         // Many at once stay with the app: they would fill the folder the person's own downloads go to.
         let together = self.is_file_requested_with_others(store, transfer_id);
-        let places = if together { store.own_places() } else { store.places() };
+        let places = if together && !store.has_publish_folder(transfer_id) { store.own_places() } else { store.places_for(transfer_id) };
         let (stored, _) = places.publish(path, &name, &mut |_| Ok(()))?;
         let recorded = sync_files::insert_copied_transfer(&store.conn, &file, &stored)
             .and_then(|()| mark_published(&store.conn, transfer_id, Some(ReceivedSource::Device)));

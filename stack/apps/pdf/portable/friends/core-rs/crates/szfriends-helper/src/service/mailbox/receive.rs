@@ -1,6 +1,7 @@
 //! An inbox is a source of authenticated Friends frames, never a second conversation database.
 //! Keep only ciphertext while disconnected or waiting for the person to accept a file.
 use super::*;
+use crate::service::captions;
 use std::fs::OpenOptions;
 use szfriends_core::store::{Direction, Item, ItemKind};
 use szfriends_core::wire::{tag, Frame, FrameType};
@@ -74,7 +75,7 @@ impl Mailbox {
                     return None;
                 }
                 if let Some(transfer) = self.waiting.get(&id) {
-                    if !person.auto_accept
+                    if (!person.auto_accept || state.store.is_group_transfer(transfer))
                         && state.store.transfer(transfer).ok()?.is_some_and(|r| {
                             r.conversation_id == person.conversation_id && r.state == TransferState::WaitingForYou
                         })
@@ -328,26 +329,31 @@ pub(super) fn offer(
 ) -> Option<szfriends_core::store::TransferRecord> {
     let digest = frame.get(tag::DIGEST)?.try_into().ok()?;
     let size = frame.integer(tag::SIZE)?;
-    let mut record = state
-        .store
-        .record_incoming_offer(
-            wire,
-            &person.conversation_id,
-            frame.text(tag::NAME)?,
-            frame.text(tag::FILE_TYPE),
-            size,
-            &digest,
-            unix_now(),
-        )
-        .ok()?;
+    let (conversation, name, file_type) =
+        (&person.conversation_id, frame.text(tag::NAME)?, frame.text(tag::FILE_TYPE));
+    let group = frame.get(tag::GROUP_FILE);
+    let mut record = match group {
+        Some(group) => state.store.record_group_offer(wire, conversation, name, file_type, size, &digest, group),
+        None => {
+            let sent_at = captions::offered_at(frame).unwrap_or_else(unix_now);
+            state.store.record_incoming_offer(wire, conversation, name, file_type, size, &digest, sent_at)
+        }
+    }
+    .ok()?;
     // A duplicate id cannot replace a previously accepted file with unrelated bytes.
     if record.digest != digest || record.size != size {
         return None;
     }
+    if group.is_none() {
+        captions::keep(&mut state.store, &person.conversation_id, wire, frame);
+    }
     if record.state == TransferState::WaitingForYou {
         state.sessions.offer_devices.insert(wire.to_owned(), *device);
         state.changed();
-        if person.auto_accept {
+        if group.is_some() {
+            state.group_files_pass();
+            record = state.store.transfer(wire).ok()??;
+        } else if person.auto_accept {
             state.accept_offer(wire, true);
             record = state.store.transfer(wire).ok()??;
         }

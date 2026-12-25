@@ -284,6 +284,8 @@ Lowercase dotted strings. Unknown ones are ignored on both sides.
 | `online` | Online friends (M2): the helper reaches friends over the Internet, and its words say so (§ Shared objects, Route, online). Absent in M1: no snapshot shows an Online or Connecting state or Internet wording |
 | `conversation.preview` | The `conversation_preview` view is implemented (§ Views): a host can show a conversation the moment the person opens it, from a snapshot taken before, without marking anything read |
 | `conversation.media` | `conversation_media` lists what a chat holds of one kind: photos and videos, files, links or voice messages. Only in the `welcome` of a chat app; without it the intent fails with `unknown_intent` or `not_allowed` |
+| `storage.chats` | `storage` and `clear_storage`: what the photos, voice messages and files of each chat take on this device, and deleting them. Only in the `welcome` of a chat app |
+| `calls.history` | Announced by the client too: a call with a friend is a line of the chat (§ Calls as lines of the chat). A client that does not announce it sees none |
 | `notifications` | This helper posts system notifications (§ Notifications): `set_focus`, `set_notifications`, `allow_notifications`, the settings' `notifications` and the list's `notifications` banner. Without it those intents fail with `unknown_intent` |
 | `folders.share` | Shared folders (§ Shared folders): `set_shared_folders`, `list_shared_folders`, `browse_shared`, `stat_shared` and `copy_shared`. Without it they fail with `unknown_intent` and hosts offer no sharing |
 | `groups`, `groups.owner` | Groups with friends, described with their views and intents in `docs/groups.md`. In a group the person created, an entry of `members` may carry `needs_update: true`: that member cannot get the invitation before they update their app. Absent: not known, or not so. A host that does not know the field shows them as waiting |
@@ -364,11 +366,13 @@ composer on the reply already shows the sent message. Field types are in § Sche
 | `stop_visibility` | — | Stop being visible now |
 | `search_messages` | `query`, `conversation_id?`, `limit?`, `offset?` | Local search of messages and transfer records: conversation search, and Cmd+K without `conversation_id`. No network |
 | `conversation_media` | `conversation_id`, `kind`, `before?`, `limit?` | A page of one kind of a chat's items, newest first: `media` (photos, videos and GIFs, without stickers), `voice` (voice messages), `files` (every other transfer except stickers, in any state) or `links` (messages, captions and cards with a web address). An item can be of two kinds. `conversation_id` is a friend, `you`, a linked chat (with `chats.linked`) or `group:<group_id>` (with `groups`); any other is `not_found` with `field` `conversation_id`. It answers once and is no subscription. It marks nothing read and gets no photo or file: `file.path` is null where the file is not on this device |
+| `storage` | — | What each chat's files take on this device, the largest first. Answers once |
+| `clear_storage` | `conversation_id?`, `kinds` | Deletes the received photos and videos (`media`), voice messages (`voice`) or files (`files`) of one chat, or of all when `conversation_id` is left out, on this device only. No message is deleted: a friend's file then reads "Moved or deleted", with Get again where that is possible, and one of a linked chat waits with Download. Left alone and counted in `kept`: what is on its way or waits for an answer, files in You, and copies of what the person sent. A group's chat is named `group:<group_id>`, has a null `avatar` without a picture, and its files wait for a tap (`accept_offer`) once cleared; there, what another member still waits for stays too. Files saved to Downloads or another folder of the person's are neither counted nor deleted |
 | `assistant_open_scope` | `scope` | Open scoped chat access for one assistant request: `scope.kind` `conversations` with `scope.conversation_ids`, or `all` |
 | `assistant_search` | `scope_id`, `query`, `limit?` | Search within the scope; bounded excerpts |
 | `assistant_read` | `scope_id`, `message_id`, `before?`, `after?` | Messages around one message within the scope |
 | `assistant_close_scope` | `scope_id` | End the scope (also ends with the connection or after 10 minutes) |
-| `delete_history` | `conversation_id?` | Delete one conversation's history, or all history without it, on every device of the profile (sync carries the deletion; ADR 0014). Keeps friends and received files |
+| `delete_history` | `conversation_id?` | Delete one conversation's history, or all history without it, on every device of the profile (sync carries the deletion; ADR 0014). With `group:<group_id>` one group's, where the group's `features` have `delete`; before capability `chats.delete` that answers `not_found`. Keeps friends, memberships and received files |
 | `reset_friends` | `confirm` | `confirm` must be `"reset"`. New identity and ID; deletes friends, history and pictures; keeps received files |
 | `disable` | — | This app turned Friends off; the helper exits at once if no other app with Friends on is connected |
 
@@ -567,6 +571,14 @@ acceptance). There is no separate inbox; requests and offers are rows.
   there is none. Only a status saying it did not arrive shows, and leads ("Not sent · You: hello"), so truncating a
   narrow row never cuts it; the route icon already says whether the friend is reachable. Views truncate at the end
   and draw the line of a row with `unread` in the text colour (or heavier) rather than the secondary one.
+- For a client with `calls.history` the subtitle is the call's line ("Missed voice call") when nothing was written or
+  sent after it, without a name in front.
+- `rows[].newest_state` is there only when the newest message or file is the person's own: `waiting` (still only on
+  this device: not sent yet, or a file that is offered and not taken), `sent` (it has left: it lies on the relay for
+  them, or the linked app took it), `delivered`, or `failed` (also a file they declined). Absent after theirs, after a
+  call, and for what was cancelled or taken back. Entries of `groups` and rows of linked chats have it too; in a group
+  `sent` means that at least one member has it or its creator passes it on, `delivered` that all have it. A value a
+  client does not know shows nothing.
 - `rows[].id_confirmed` is true when the Friends host confirmed that this person holds the Friends ID (ADR 0005,
   attestation): several people may answer one Add by ID, and only the holder's answer carries it. Views mark the
   row (a small check beside the title) with `id_confirmed_label` as its tooltip and accessible name; it is `null`
@@ -1408,6 +1420,26 @@ file history, with every friend and in You, are deleted from this computer, and 
 they connect. …", and a friend's Delete chat history note "Clears this chat on all your computers. Mei stays your
 friend." with a confirmation that begins the same way (`fixtures/snapshots/devices-settings.json`,
 `devices-details-mei.json`). A profile on one computer keeps the one-computer words.
+
+**Whether an own message has left this device** (clients that announce `chats.linked`). The `status` of an own message, and an
+own file itself, has `sent: true` or `false`: false while it is only here, true once it lies on the relay, the linked app took
+it, or it is delivered. Not in the chat with oneself, where nothing is sent to anybody. It says the same as `newest_state`.
+
+**Calls as lines of the chat** (`calls.history`). Every call with a friend that has ended is an item with `kind: "event"`,
+`event: "call"`, `text` as it is shown ("Voice call, 4 min", "Voice call, no answer", "Voice call, declined", "Missed voice
+call", the same with "Video call"), `timestamp_ms`, and `call: {outgoing, state, missed, seconds, video}`. `state` is `talked`,
+`no_answer` (one's own call; also when the other person declined, which they are not told), `declined` (on this side) or
+`missed`. `seconds` is 0 unless they talked. One call is one line on all of the person's devices: answered or declined on one,
+it is no missed call on another. It is never unread, is kept with the history and deleted with it, and brings a deleted chat
+back. Calls from before this version, and calls in groups, have no line.
+
+**A deleted chat leaves the list** (capability `chats.delete`). A friend and the chat with them are two things. After
+`delete_history` the friend's row in `list` has `chat_deleted: true` until something happens between the two again; the
+row stays, so a client can still offer the friend for a new chat, in a search or for a group, and leaves it out of its list
+of chats. A group is named as in `react`, `group:<group_id>`, and offers it with `delete` in its `features`; its entry in
+`groups` then has the same field. The person stays a member, messages the others do not have yet still reach them, and the
+next message brings the chat back without the old ones. An open request and an invitation never have the field. The chat of
+a linked app leaves `list` by itself and comes back the same way; the person's other devices follow for all three.
 
 ## Getting a file again
 
@@ -2869,6 +2901,15 @@ before?: string|null         # a result's cursor as it was; without it the newes
 limit?: integer
 ```
 
+```schema intent.storage
+```
+
+```schema intent.clear_storage
+conversation_id?: string     # left out: every chat; null and "" are refused
+kinds: array                 # at least one of "media", "voice", "files"
+kinds[]: string
+```
+
 ```schema intent.assistant_open_scope
 scope.kind: enum(conversations,all)
 scope.conversation_ids: array when scope.kind=conversations
@@ -3080,6 +3121,25 @@ result.more: bool
 result.cursor: string|null           # for before; null when more is false. It holds when messages come, or the last item is deleted
 result.kinds?: array                 # without before: which of the four the chat has anything of
 result.kinds[]: string
+```
+
+```schema result.storage
+result.chats: array
+result.chats[].conversation_id: string
+result.chats[].title: string
+result.chats[].avatar: @avatar
+result.chats[].media_bytes: integer  # this and the next two: what clear_storage would delete now
+result.chats[].voice_bytes: integer
+result.chats[].files_bytes: integer
+result.chats[].count: integer        # how many files those are
+result.chats[].kept_bytes: integer   # what it would leave
+result.messages_bytes: integer       # the messages themselves
+result.other_bytes: integer          # previews, stickers, pictures of people and chats
+```
+
+```schema result.clear_storage
+result.freed_bytes: integer
+result.kept: integer                 # files of these kinds that stayed
 ```
 
 ```schema result.assistant_open_scope

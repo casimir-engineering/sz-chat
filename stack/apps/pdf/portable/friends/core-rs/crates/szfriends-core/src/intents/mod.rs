@@ -308,6 +308,7 @@ pub enum Intent {
         offset: usize,
         limit: usize,
     },
+    /// One chat, one group (`group:<gid>`), or (none) everything.
     DeleteHistory {
         conversation_id: Option<String>,
     },

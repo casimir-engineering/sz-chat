@@ -33,6 +33,7 @@ impl State {
     pub(crate) fn frame(&mut self, id: u64, carrier: u64, frame: Frame) {
         if frame.frame_type == FrameType::Call {
             self.call_frame(id, &frame);
+            self.call_history();
             return;
         }
         // During handover the sender can promote an IK member before the

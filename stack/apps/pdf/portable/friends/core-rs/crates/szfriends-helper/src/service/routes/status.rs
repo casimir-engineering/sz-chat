@@ -24,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 // The two public builds shipped together. No URL, credential, contact identifier
 // or device platform is transmitted. Unverified remote numbers are never forwarded.
-const SZCHAT_RELEASE: [u32; 2] = [56, 54];
+const SZCHAT_RELEASE: [u32; 2] = [57, 56];
 
 impl State {
     /// The STATUS each session brought since the last pass; the newest by `seq` is kept per session.
@@ -59,6 +59,7 @@ impl State {
             self.changed();
         }
         if arrived {
+            self.learn_captions();
             self.routes.events += 1;
             self.schedule_group_devices(); // who takes part in groups with several devices (groups.rs)
         }
@@ -79,6 +80,20 @@ impl State {
         }
     }
 
+    /// Friends' and own devices whose app shows words with a file, and albums (`captions.rs`).
+    fn learn_captions(&mut self) {
+        let shows = |(id, status): (&u64, &Status)| {
+            let shown = status.shows & szfriends_core::wire::status::shows::CAPTIONS != 0;
+            shown.then(|| self.sessions.map.get(id)?.channel.remote_identity().copied()).flatten()
+        };
+        let devices: Vec<[u8; 32]> = self.routes.received.iter().filter_map(shows).collect();
+        for device in devices {
+            if szfriends_core::store::linked::note_captions(self.store.connection(), &device).unwrap_or(false) {
+                self.changed();
+            }
+        }
+    }
+
     /// What friends said of their devices and groups in this session.
     pub(in crate::service) fn said_group_devices(&self) -> Vec<(String, [u8; 8])> {
         let said = |(id, status): (&u64, &Status)| {
@@ -89,13 +104,25 @@ impl State {
         self.routes.received.iter().filter_map(said).collect()
     }
 
+    /// And what all of those take in groups.
+    pub(in crate::service) fn said_group_levels(&self) -> Vec<(String, [u8; 8], u8)> {
+        let said = |(id, status): (&u64, &Status)| {
+            let session = self.sessions.map.get(id)?;
+            let own = self.is_own_device(session.channel.remote_identity()?);
+            Some((session.conversation.clone()?, status.group_devices?, status.group_level?)).filter(|_| !own)
+        };
+        self.routes.received.iter().filter_map(said).collect()
+    }
+
     /// Friends whose device answered in a session in which this one said its own devices: they need not be asked for
     /// again ([`crate::service::State::groups_to_tell`]).
     pub(in crate::service) fn note_group_devices_told(&mut self) {
         let Some(mine) = self.store.group_devices() else { return };
+        let level = self.store.group_level();
         let told = |id: &u64| {
             let session = self.sessions.map.get(id)?;
-            let sent = self.routes.sent.get(id)?.facts.group_devices == Some(mine);
+            let facts = &self.routes.sent.get(id)?.facts;
+            let sent = facts.group_devices == Some(mine) && facts.group_level == level;
             session.conversation.clone().filter(|_| sent && self.routes.received.contains_key(id))
         };
         for conversation in self.status_sessions().iter().filter_map(told).collect::<Vec<_>>() {
@@ -184,8 +211,12 @@ impl State {
         let own = remote.is_some_and(|r| self.is_own_device(&r));
         let mut status = self.routes.local.clone();
         status.group_devices = self.routes.group_devices.1.filter(|_| !own);
+        status.group_level = self.routes.group_devices.2.filter(|_| status.group_devices.is_some());
         if self.clients.values().any(|c| c.audience.has("szchat.updates")) {
             status.szchat_release = Some(SZCHAT_RELEASE);
+        }
+        if self.shows_captions() {
+            status.shows |= szfriends_core::wire::status::shows::CAPTIONS;
         }
         // Our path to them over the Internet leaves around our VPN: their view must not put it through it.
         if self.path_through_our_vpn(id) == Some(false) {
@@ -265,7 +296,7 @@ impl State {
         }
         self.routes.status_checked_at = Some(now);
         if self.routes.group_devices.0 != self.store.version() {
-            self.routes.group_devices = (self.store.version(), self.store.group_devices());
+            self.routes.group_devices = (self.store.version(), self.store.group_devices(), self.store.group_level());
         }
         for &id in &ids {
             let Some(mut status) = self.status_for(id) else {

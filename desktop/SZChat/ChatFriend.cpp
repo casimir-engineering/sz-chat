@@ -227,6 +227,7 @@ void ChatWindow::State::friendFacts(
 
 void ChatWindow::State::friendAction(const QString &ref, const QJsonObject &action, const QString &digits) {
 	const auto command = str(action, "action");
+	if (command == u"delete_history" && deletes) return deleteChat(ref);
 	const auto ask = obj(action, "confirm");
 	const auto option = obj(ask, "option");
 	auto fields = QJsonObject{ { u"conversation_id"_q, ref } };

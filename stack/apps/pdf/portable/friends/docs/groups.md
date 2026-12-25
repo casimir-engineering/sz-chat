@@ -104,3 +104,21 @@ The debug preference defaults to off. Both modes return the same closed set of d
 `set_muted` for `group:<gid>` (service/groups.rs `mute_group`) keeps a mark `lm/` + 40 hex digits of SHA-256 of `group`, a zero byte and the group's ID, with a time that is odd while muted: the same mark a friend's chat has
 (`store/linked.rs`), so an older device of the person carries it on without knowing it. `mailbox/quiet.rs` names a waiting item's group under the sender's presence secret; a muted group is named with every member, so
 the host wakes no device for it. The group itself never hears of it.
+
+## Photos, files and voice messages
+
+Only in groups their creator distributes (`store/groups/files.rs`, `service/group_files.rs`).
+
+- **Who takes them.** Each device keeps a level per device in `group_level` (2: files), tells the person's others by the setting `gd/l/<device>`, and friends by STATUS inner field 16, one byte, the lowest level among the
+  person's devices. It counts only next to a field 15 that names just the devices this one knows of that friend. A person whose every device has level 2 takes files; levels only go up.
+- **The post.** A file is an ordinary signed text post, whose words say in an earlier app what was sent ("the caption", an empty line, "Photo. To receive files in groups, update SZ Chat on all your devices."), and a second part:
+  `[2,"file",gid,post,media,signature]`. `media` is a JSON text `{id, kind, name, size, digest, caption?, ms?, album?: [id, index], sides?: [width, height]}`; the signature, by the device that signed the post, is over
+  the JSON array `[gid, mid, name of the author in the post, media]` under the domain `SZFriends group file v1` and a zero byte. Which of the two forms goes is decided per recipient when the entry leaves (`files::dressed`). Unknown keys in `media` are ignored.
+  The person's other devices get both strings as `file` in `gd/h/…`.
+- **The bytes** go as ordinary offers, between the author and the creator and between the creator and a member, so live and through the mailbox like any file. The offer has frame field 65, the file's ID and the group's (16 bytes each),
+  and is sent only to people of level 2 who are in the group; otherwise its entry waits. `group_transfers` names these transfers: they are in no private chat, in no list of received files, in no notification and not in the sync of transfers.
+- **Without being asked for:** photos and voice messages up to 10 MB go from the author to the creator, and on to everybody in groups of up to 32 people. Anything else is asked for with `[2,"fetch",gid,file]`, which goes to the creator (from
+  the creator: to the author). A member's request for a file the creator has not got makes the creator ask the author. An offer is taken only from the creator or the author, and only if its size and digest are those in `media`; it may come up to three days before its post.
+- **Where it is.** `received/groups/<file id>/<name>` in the state directory, also on the author's device, whose original stays where it is. When it is here and the person has more devices, a record under an ID of its own (`copy`), in the person's own chat but without a
+  message, lets the others copy it with the ordinary device files. Taking the message back, or deleting it here, deletes the folder, the record and what is on its way.
+

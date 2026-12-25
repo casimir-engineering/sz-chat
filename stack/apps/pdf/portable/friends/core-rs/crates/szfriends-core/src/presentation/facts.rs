@@ -229,8 +229,12 @@ pub struct PersonFacts {
     pub last_preview_item_id: Option<String>,
     /// The newest message or file (a file received through a link included), which a friend's list row shows.
     pub last_message_item_id: Option<String>,
+    /// A call since then, for the apps that show calls in the chat.
+    pub last_call_item_id: Option<String>,
     /// How many files went together with that file: sent or received one after the other, a minute apart at most.
     pub last_message_files: i64,
+    /// The words that were sent with them.
+    pub last_message_words: Option<String>,
     pub request_at: Option<f64>,
     pub request_found_nearby: bool,
     /// An answer to our own Add by ID the host could not confirm: the ID we asked for.
@@ -246,6 +250,8 @@ pub struct PersonFacts {
     pub link_contact: bool,
     /// Taken off the list (`left_list_at`): the list skips them; their conversation and details still open.
     pub left_list: bool,
+    /// The person deleted this chat and nothing came since: a client's chat list leaves it out, its contacts don't.
+    pub chat_deleted: bool,
     /// The discovery methods that see this person nearby now (lan, p2p_wifi, bluetooth); empty when none do.
     pub found_methods: Vec<RouteMethod>,
     /// The routes carrying data now (ADR 0027 rule 7), the session's first, then its lanes'; empty when none says.
@@ -288,7 +294,9 @@ impl Default for PersonFacts {
             last_interaction_at: 0.0,
             last_preview_item_id: None,
             last_message_item_id: None,
+            last_call_item_id: None,
             last_message_files: 0,
+            last_message_words: None,
             request_at: None,
             request_found_nearby: false,
             unconfirmed_answer_id: None,
@@ -298,6 +306,7 @@ impl Default for PersonFacts {
             received_reveal_path: None,
             link_contact: false,
             left_list: false,
+            chat_deleted: false,
             found_methods: Vec::new(),
             carried: Vec::new(),
             vpn: None,
@@ -336,9 +345,17 @@ impl ItemFacts {
     /// The words of one's own message, unless it never went.
     pub fn may_edit(&self) -> bool {
         self.outgoing
-            && self.kind == ItemKind::Message
             && !self.cancelled
-            && !matches!(self.outbox_state, Some(OutboxState::Failed) | None)
+            && match self.kind {
+                ItemKind::Message => !matches!(self.outbox_state, Some(OutboxState::Failed) | None),
+                // Only the words; a file sent without any gets none.
+                ItemKind::Transfer => {
+                    let gone = Some(TransferState::Cancelled) == self.transfer_state
+                        || Some(TransferState::Failed) == self.transfer_state;
+                    self.caption.is_some() && !gone
+                }
+                ItemKind::Event => false,
+            }
     }
 }
 
@@ -388,6 +405,11 @@ pub struct ItemFacts {
     pub quote: Option<(Option<String>, String, bool)>,
     /// Set where an item is shown away from its conversation (message_status).
     pub conversation_id: Option<String>,
+    /// The words sent with a file; `said` also has those of its album, for a line that stands for all of it.
+    pub caption: Option<String>,
+    pub said: Option<String>,
+    /// The album a photo is part of: its name, the place there, and how many of it are in this chat.
+    pub album: Option<(String, u8, i64)>,
     /// Its author changed the words.
     pub edited: bool,
     /// Each emoji once, with how many chose it and whether the person did.

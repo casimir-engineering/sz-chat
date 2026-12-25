@@ -289,6 +289,19 @@ pub(super) fn settle(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Resu
     Ok(())
 }
 
+/// The message reads as `words` here; what was signed stays beside it.
+pub(super) fn shown_as(c: &Connection, gid: &str, sender: &Key, mid: &str, words: &str) -> Result<()> {
+    install(c)?;
+    let key = params![gid, sender, mid, words];
+    c.execute(
+        "INSERT OR IGNORE INTO group_first_words SELECT gid,sender,mid,body FROM group_history
+         WHERE gid=?1 AND sender=?2 AND mid=?3 AND body NOT IN('',char(0),?4)",
+        key,
+    )?;
+    let sql = "UPDATE group_history SET body=?4 WHERE gid=?1 AND sender=?2 AND mid=?3 AND body NOT IN('',char(0))";
+    c.execute(sql, key)?;
+    search::index_again(c, gid, sender, mid)
+}
 pub(super) fn forget_first(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<()> {
     if installed(c) {
         c.execute("DELETE FROM group_first_words WHERE gid=?1 AND sender=?2 AND mid=?3", params![gid, sender, mid])?;

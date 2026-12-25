@@ -341,6 +341,14 @@ pub(super) const CORE: &[(&str, &str)] = &[
     // Inside a transfer card's meta line and its spoken label, after the kind and size.
     ("transfer.auto", "accepted automatically"),
     // Conversation events and messages
+    ("event.call.talked.voice", "Voice call, {length}"),
+    ("event.call.talked.video", "Video call, {length}"),
+    ("event.call.no_answer.voice", "Voice call, no answer"),
+    ("event.call.no_answer.video", "Video call, no answer"),
+    ("event.call.declined.voice", "Voice call, declined"),
+    ("event.call.declined.video", "Video call, declined"),
+    ("event.call.missed.voice", "Missed voice call"),
+    ("event.call.missed.video", "Missed video call"),
     ("event.now_friends", "You are now friends"),
     ("event.verified", "You compared codes with {first}"),
     // The chat holds messages from before, taken with "Continue anyway", which the compared code says nothing about.
@@ -352,7 +360,7 @@ pub(super) const CORE: &[(&str, &str)] = &[
     ("event.removed", "You’re no longer friends"),
     ("event.spoken", "{text}, {moment}"),
     ("message.status.queued", "Sends when {first} is nearby"),
-    ("mailbox.stored", "Encrypted on relay · awaiting delivery"),
+    ("mailbox.stored", "Sent. {first} gets it when their device is online."),
     ("mailbox.confirming", "Checking relay delivery"),
     ("mailbox.full", "Relay full · waiting to send"),
     ("message.status.queued_online", "Sends when {first} is online or nearby"),

@@ -62,7 +62,7 @@ private:
 		if (!_count) return;
 		const auto text = _count > 999 ? u"999+"_q : QString::number(_count);
 		p.setFont(ChatUi::font(st::small, true));
-		const auto high = 20., wide = std::max(high, p.fontMetrics().horizontalAdvance(text) + 12.);
+		const auto high = 22., wide = std::max(high, p.fontMetrics().horizontalAdvance(text) + 12.);
 		const auto badge = QRectF(c.x() - wide / 2, 0, wide, high);
 		p.setPen(Qt::NoPen);
 		p.setBrush(_colors->accent);

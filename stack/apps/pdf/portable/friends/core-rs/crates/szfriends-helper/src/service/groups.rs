@@ -14,7 +14,7 @@ use szfriends_core::{
     wire::{tag, Frame, FrameType, Pattern},
 };
 
-fn error(e: StoreError) -> IntentError {
+pub(super) fn error(e: StoreError) -> IntentError {
     IntentError::new(match e {
         StoreError::NotFound => "not_found",
         StoreError::Stale => "stale",
@@ -167,6 +167,11 @@ impl State {
                 targets.extend(self.store.tell_group_devices(Some(&conversation)).unwrap_or_default());
                 // What waited for that, such as an invitation, goes now and not only in their next session.
                 targets.push(conversation);
+            }
+        }
+        for (conversation, devices, level) in self.said_group_levels() {
+            if self.store.friend_group_level(&conversation, devices, level).unwrap_or(false) {
+                self.changed();
             }
         }
         targets.extend(self.store.tell_group_devices(None).unwrap_or_default());
@@ -386,6 +391,10 @@ impl State {
         let (said, own) = self.store.group_words(gid, item).map_err(error)?.ok_or_else(missing)?;
         if kind != "react" && !own {
             return Err(IntentError::new("not_allowed"));
+        }
+        let seq = item.strip_prefix('h').and_then(|seq| seq.parse().ok());
+        if kind == "edit_message" && seq.is_some_and(|seq| self.store.group_file_of(gid, seq).is_some()) {
+            return Err(IntentError::new("unavailable"));
         }
         let (what, text) = match kind {
             "react" => {

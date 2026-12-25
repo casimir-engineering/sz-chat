@@ -120,6 +120,7 @@ impl State {
             sessions: sessions::Sessions::default(),
             calls: Default::default(),
             group_delivery: Default::default(),
+            group_files: Default::default(),
             nearby,
             online,
             #[cfg(feature = "online")]
@@ -205,6 +206,7 @@ impl State {
             Input::Intent(connection, frame, reply) => self.intent(&connection, &frame, reply),
             Input::Disconnected(id) => {
                 self.calls_disconnected(id);
+                self.call_history();
                 #[cfg(feature = "feedback")]
                 self.channels_unwatch(id);
                 self.clients.remove(&id);

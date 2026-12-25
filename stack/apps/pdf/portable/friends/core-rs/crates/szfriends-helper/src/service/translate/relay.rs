@@ -1,5 +1,5 @@
-//! The relay's translations (sz-translate/PROTOCOL.md § Relay): the texts sealed to the translating process of our
-//! relay, which hands them to Microsoft. Nothing says who asks, in which chat, or who wrote them.
+//! Our own server's translations (sz-translate/PROTOCOL.md § Our server): the texts sealed to the translating process
+//! there, which has a model beside it and hands them to nobody. Nothing says who asks, in which chat, or who wrote them.
 use super::Piece;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::ChaCha20Poly1305;
@@ -20,7 +20,10 @@ const ASK: &[u8; 5] = b"SZTR\x01";
 const ANSWER: &[u8; 5] = b"SZTA\x01";
 const STEPS: [usize; 4] = [1024, 4096, 16_384, 65_536];
 
-/// Where it is and the key texts are sealed to. A build without them has no such engine.
+/// Where it is, and the public half of the key texts are sealed to. The other half never left that server.
+const HOST: &str = "https://friends-iroh.numberslabs.com";
+const KEY: &str = "QUfghurvMNusMPKP6BK_VqNJf86q-hcdJcf5pt2P9Ds";
+
 #[derive(Clone)]
 pub(super) struct Config {
     origin: Origin,
@@ -32,9 +35,7 @@ impl Config {
         let test_home = std::env::var_os(crate::state::ENV_STATE_DIR).is_some();
         let (host, key) = match test_home {
             true => (std::env::var(ENV_TEST_HOST).ok()?, std::env::var(ENV_TEST_KEY).ok()?),
-            false => {
-                (option_env!("SZCHAT_TRANSLATE_HOST")?.to_owned(), option_env!("SZCHAT_TRANSLATE_KEY")?.to_owned())
-            }
+            false => (HOST.to_owned(), KEY.to_owned()),
         };
         Some(Self { origin: Origin::parse(&host, test_home)?, key: b64::decode_url(&key, 32)?.try_into().ok()? })
     }
@@ -44,6 +45,24 @@ impl Config {
         (Http::new(self.origin.clone(), Roots::System, cancel.clone()), cancel)
     }
 }
+
+/// What the server takes to translate `text`: 10 for a Chinese character. The same count as there.
+pub(super) fn cost(text: &str) -> usize {
+    text.chars()
+        .map(|c| {
+            if c < '\u{250}' {
+                3
+            } else if c < '\u{2e80}' {
+                5
+            } else {
+                10
+            }
+        })
+        .sum()
+}
+
+/// More is not translated: about 600 Chinese characters or 2,000 Latin letters.
+pub(super) const LONGEST: usize = 6000;
 
 /// HKDF-SHA256, one block.
 fn cipher(shared: &Key, what: &str, ephemeral: &Key, relay: &Key) -> Option<ChaCha20Poly1305> {
@@ -72,7 +91,10 @@ pub(super) struct Sealed {
 
 pub(super) fn seal(config: &Config, pieces: &[Piece]) -> Option<Sealed> {
     let texts: Vec<Value> = pieces.iter().map(|p| json!({"from":p.from,"text":p.words})).collect();
-    let json = serde_json::to_vec(&json!({"v":1,"to":pieces.first()?.to,"texts":texts})).ok()?;
+    let json = serde_json::to_vec(
+        &json!({"v":1,"to":pieces.first()?.to,"asked":pieces.iter().any(|p| p.asked),"texts":texts}),
+    )
+    .ok()?;
     let mut private = Zeroizing::new([0u8; 32]);
     szfriends_crypto::random_bytes(&mut private[..]);
     let ephemeral = x25519_public(&private);
@@ -96,7 +118,8 @@ pub(super) fn ask(http: &mut Http, sealed: &Sealed) -> Result<Vec<String>, Refus
         path: "/v1/translate",
         authorization: None,
         body: Some(&sealed.bytes),
-        wait: Duration::from_secs(15),
+        // Until it is our turn there, and then the longest text.
+        wait: Duration::from_secs(120),
         max: 256 * 1024,
     };
     let answer = http.call(&call).map_err(|_| ("offline", 15))?;
@@ -105,7 +128,8 @@ pub(super) fn ask(http: &mut Http, sealed: &Sealed) -> Result<Vec<String>, Refus
         let said: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         return Err(match said["error"].as_str() {
             Some("day") => ("day", wait),
-            Some("month") => ("month", wait),
+            Some("long") => ("long", 0),
+            Some("invalid") => ("failed", 0),
             _ => ("busy", wait),
         });
     }
@@ -114,7 +138,7 @@ pub(super) fn ask(http: &mut Http, sealed: &Sealed) -> Result<Vec<String>, Refus
         let plain = Zeroizing::new(plain);
         let length = u32::from_be_bytes(plain.get(..4)?.try_into().ok()?) as usize;
         let read: Value = serde_json::from_slice(plain.get(4..4usize.checked_add(length)?)?).ok()?;
-        read["texts"].as_array()?.iter().map(|t| t.as_str().map(str::to_owned)).collect()
+        read["texts"].as_array()?.iter().map(|t| Some(t.as_str().unwrap_or("").to_owned())).collect()
     };
     read().ok_or(("failed", 0))
 }

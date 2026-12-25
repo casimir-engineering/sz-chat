@@ -482,6 +482,10 @@ impl State {
     /// Delete history (`None`: every chat). With other computers on this profile it is a deletion every one of them
     /// applies, which sync carries; otherwise it is this store's alone. Transfers whose rows went stop at once.
     pub fn delete_history(&mut self, conversation: Option<&str>) -> Result<(), &'static str> {
+        // A file on its way can't arrive any more: the other person hears so instead of waiting for it.
+        for transfer_id in self.running_files(conversation).unwrap_or_default() {
+            let _ = self.act(0, szfriends_core::intents::Intent::CancelTransfer { transfer_id });
+        }
         let erased = if self.devices.engine.is_active(&self.store) {
             self.devices.engine.delete_history(&self.store, conversation).is_ok()
                 && (conversation.is_some() || self.store.clear_group_history().is_ok())
@@ -491,6 +495,9 @@ impl State {
         if !erased {
             return Err("internal");
         }
+        if let Some(conversation) = conversation {
+            self.notify_read(conversation);
+        }
         let store = &self.store;
         let kept = |transfer: &String| store.transfer(transfer).ok().flatten().is_some();
         for session in self.sessions.map.values_mut() {
@@ -499,6 +506,32 @@ impl State {
             session.block_senders.retain(|transfer, _| kept(transfer));
             session.block_receivers.retain(|transfer| kept(transfer));
         }
+        self.pump_sync();
+        self.changed();
+        Ok(())
+    }
+
+    fn running_files(&self, conversation: Option<&str>) -> szfriends_core::store::Result<Vec<String>> {
+        use szfriends_core::store::TransferState::{Offered, Receiving, Sending};
+        let connection = self.store.connection();
+        let mut statement = connection.prepare(&format!(
+            "SELECT transfer_id FROM transfers WHERE (?1 IS NULL OR conversation_id=?1) AND state IN (?2,?3,?4) AND {}",
+            szfriends_core::store::groups::files::hidden(connection)
+        ))?;
+        let states = (conversation, Offered as i64, Sending as i64, Receiving as i64);
+        let found = statement.query_map(states, |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(found)
+    }
+
+    /// The person deletes one group's messages, here and on their other devices. They stay a member, and whatever is
+    /// still on its way to the others goes on.
+    pub fn delete_group_history(&mut self, gid: &str) -> Result<(), &'static str> {
+        if !self.store.has_group(gid) {
+            return Err("not_found");
+        }
+        sync_history::delete_group_history(self.store.connection(), self.store.state_dir(), gid)
+            .map_err(|_| "internal")?;
+        self.notify_read(&format!("group:{gid}"));
         self.pump_sync();
         self.changed();
         Ok(())

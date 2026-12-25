@@ -64,7 +64,7 @@ impl SnapshotBuilder {
         if let Some(label) =
             item.mailbox_label.filter(|_| !matches!(outbox, OutboxState::Delivered | OutboxState::Failed))
         {
-            return Some(json!({"state":outbox_state_name(outbox),"label":self.strings.text(label)}));
+            return Some(json!({"state":outbox_state_name(outbox),"label":self.strings.text_with(label, &[("first", &self.first_name_for_person(person))])}));
         }
         let mut state = outbox_state_name(outbox);
         let mut key = format!("message.status.{state}");
@@ -261,9 +261,11 @@ impl SnapshotBuilder {
                     event.insert("text".into(), json!(text));
                     event.insert("time_label".into(), json!(s.clock_label(item.sent_at)));
                     event.insert("accessibility_label".into(), json!(spoken));
+                    self.add_call(&mut event, item);
                     event
                 }
             };
+            self.add_sent(&mut entry, item, person);
             self.add_changes(&mut entry, item, person);
             if new_day {
                 result.push(json!({
@@ -276,6 +278,8 @@ impl SnapshotBuilder {
             }
             previous = Some(item.sent_at);
             entry.insert("highlighted".into(), json!(highlight_item_id == Some(item.item_id.as_str())));
+            // For a client that groups by time: `time_label` is null within a burst, and has only minutes.
+            entry.insert("sent_ms".into(), json!((item.sent_at * 1000.0).round() as i64));
             result.push(Value::Object(entry));
         }
         result

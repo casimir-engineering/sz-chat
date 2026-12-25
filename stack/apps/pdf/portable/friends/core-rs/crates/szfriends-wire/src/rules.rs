@@ -54,6 +54,7 @@ const NAME_MAX: usize = 1024;
 const FILE_TYPE_MAX: usize = 256;
 const FRIENDS_ID_MAX: usize = 64;
 const OFFER_IDS_MAX: usize = 20 * 16;
+const OFFER_CAPTION_MAX: usize = 4096;
 const ID: FieldRule = rule(tag::ID, 16, 16, REQUIRED);
 const SENDER_KEY: FieldRule = rule(tag::SENDER_KEY, 32 + 96 + 64, 32 + 96 + 64, 0);
 const MAILBOX_KEY: FieldRule = rule(tag::MAILBOX_KEY, 32, 32, 0);
@@ -111,6 +112,11 @@ const OFFER: &[FieldRule] = &[
     rule(tag::DOCUMENT, 1, NAME_MAX, 0),
     rule(tag::DOCUMENT_PARTS, 12, 12, 0),
     rule(tag::SHARE, 1, OFFER_SHARE_MAX, 0),
+    rule(tag::GROUP_FILE, 32, 32, 0),
+    rule(tag::SENT_AT, 8, 8, 0),
+    rule(tag::TEXT, 1, OFFER_CAPTION_MAX, 0),
+    rule(tag::QUOTE, 16, 16, 0),
+    rule(tag::ALBUM, 18, 18, 0),
     SENDER_KEY,
     MAILBOX_KEY,
 ];

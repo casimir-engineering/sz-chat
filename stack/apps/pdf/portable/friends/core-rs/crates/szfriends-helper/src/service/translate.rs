@@ -1,8 +1,8 @@
 //! Automatic translation (sz-translate/PROTOCOL.md): what others wrote, in the reader's language. Off until the person
 //! turns it on. The library picks what is worth translating among what is on screen, keeps the results and hands out
 //! the work one piece at a time; an engine does it: the app with what its system offers (`device`), OpenRouter with the
-//! person's own key (`openrouter`, sent by the app), or our relay (`relay`). There is never a silent change from one to
-//! another, and what leaves the device does so only for chats turned on one by one. Compiled in with the `translate`
+//! person's own key (`openrouter`, sent by the app), or our own server (`relay`). There is never a silent change from one
+//! to another, and what leaves the device does so only for messages, chats or all chats the person chose. Compiled in with the `translate`
 //! feature only, which SZ Chat's builds turn on. Nothing of a text or a chat is ever logged.
 mod ask;
 mod relay;
@@ -27,6 +27,8 @@ pub(super) const CAPABILITY: &str = "translate.v1";
 pub(super) const SECOND: &str = "translate.v2";
 /// Said by an app whose device can translate by itself.
 const DEVICE: &str = "translate.device";
+/// Said by an app that tells the person what our own server is before the first text goes there.
+const OURS: &str = "translate.relay";
 
 /// Longer ones only when the person asks for one.
 const LONG: usize = 4000;
@@ -38,7 +40,7 @@ const KEPT: i64 = 20_000;
 /// How many of the newest messages say whether a chat is in another language, and how much of each.
 const GLANCE: (usize, usize) = (20, 200);
 /// An app that has not answered by then never will.
-const PATIENCE: Duration = Duration::from_secs(90);
+const PATIENCE: Duration = Duration::from_secs(150);
 
 /// There was nothing to translate after all: the message is shown as it is.
 const NOTHING: &str = "same";
@@ -506,11 +508,12 @@ impl State {
             return None;
         }
         let device = client.as_ref().is_some_and(|c| c.capabilities.contains(DEVICE));
+        let ours = client.as_ref().is_some_and(|c| c.capabilities.contains(OURS));
         let second = client.is_some_and(|c| c.capabilities.contains(SECOND));
         let answer = match kind {
             "voice_text" => self.voice_text(req),
-            "translate_state" => Ok(self.translate_state(device, second)),
-            "translate_set" => self.translate_set(req, device, second),
+            "translate_state" => Ok(self.translate_state(device, second, ours)),
+            "translate_set" => self.translate_set(req, device, second, ours),
             "translate_chat" => self.translate_chat(req, second),
             "translate_message" if second => self.translate_message(connection.id(), req, device),
             "translate_visible" => self.translate_visible(connection.id(), req, device),
@@ -525,10 +528,13 @@ impl State {
         None
     }
 
-    fn translate_state(&self, device: bool, second: bool) -> Value {
+    fn translate_state(&self, device: bool, second: bool, ours: bool) -> Value {
         let settings = self.translate.settings.clone().unwrap_or_default();
-        let offered =
-            [(Engine::Device, device), (Engine::OpenRouter, true), (Engine::Relay, self.translate.relay.is_some())];
+        let offered = [
+            (Engine::Device, device),
+            (Engine::OpenRouter, true),
+            (Engine::Relay, ours && self.translate.relay.is_some()),
+        ];
         let sql = "SELECT count(*) FROM translate_chats WHERE engine=?1 AND mode=1";
         let engine = settings.engine.map_or("", Engine::name);
         let chats: i64 = self.store.connection().query_row(sql, [engine], |r| r.get(0)).unwrap_or(0);
@@ -542,7 +548,7 @@ impl State {
         state
     }
 
-    fn translate_set(&mut self, req: &Value, device: bool, second: bool) -> Answer {
+    fn translate_set(&mut self, req: &Value, device: bool, second: bool, ours: bool) -> Answer {
         let before = self.translate.settings.clone().unwrap_or_default();
         let mut settings = before.clone();
         if let Some(to) = req.get("to") {
@@ -578,6 +584,10 @@ impl State {
         if settings.on && !there {
             return Err(field("engine"));
         }
+        // Only an app that tells the person what our server is may turn to it.
+        if settings.engine == Some(Engine::Relay) && before.engine != settings.engine && !ours {
+            return Err(field("engine"));
+        }
         if settings.on && settings.to.is_empty() {
             return Err(field("to"));
         }
@@ -601,7 +611,7 @@ impl State {
         self.translate.missing.clear();
         self.translate.forget_work();
         self.changed();
-        Ok(self.translate_state(device, second))
+        Ok(self.translate_state(device, second, ours))
     }
 
     fn translate_chat(&mut self, req: &Value, second: bool) -> Answer {
@@ -729,6 +739,11 @@ impl State {
         let languages: std::collections::BTreeSet<String> = pieces.iter().map(|(p, _)| p.from.clone()).collect();
         self.translate.pause = None;
         self.translate.missing.clear();
+        // What a tap asks for doesn't wait for the rest of a chat at our server.
+        let ours = settings.engine == Some(Engine::Relay) && pieces.iter().any(|(_, ready)| !ready);
+        if let Some(mut out) = self.translate.out.take_if(|o| ours && !o.pieces.iter().any(|p| p.asked)) {
+            std::mem::take(&mut out.pieces).into_iter().rev().for_each(|p| self.translate.queue.push_front(p));
+        }
         for piece in pieces.into_iter().rev().filter(|(_, ready)| !ready).map(|(piece, _)| piece) {
             self.translate.failed.remove(&piece.key);
             let out = self.translate.out.iter().flat_map(|o| &o.pieces);
@@ -794,7 +809,8 @@ impl State {
         self.translate.out = None;
         let settings = self.translate.settings.clone().unwrap_or_default();
         let Some(engine) = settings.engine else { return Value::Null };
-        let (many, long) = if engine == Engine::Device { (1, 0) } else { TOGETHER };
+        // Our server takes its time for each: one by one, so that each is seen when it is there.
+        let (many, long) = if engine == Engine::OpenRouter { TOGETHER } else { (1, 0) };
         let mut pieces: Vec<Piece> = Vec::new();
         let mut length = 0;
         while let Some(next) = self.translate.queue.front() {
@@ -803,8 +819,10 @@ impl State {
                 break;
             }
             let Some(piece) = self.translate.queue.pop_front() else { break };
-            if engine == Engine::Device && self.translate.missing.contains(&piece.from) {
-                self.translate.failed.insert(piece.key.clone(), (piece.source, "language", piece.from));
+            let missing = engine == Engine::Device && self.translate.missing.contains(&piece.from);
+            if missing || engine == Engine::Relay && relay::cost(&piece.words) > relay::LONGEST {
+                let reason = if missing { "language" } else { "long" };
+                self.translate.failed.insert(piece.key.clone(), (piece.source, reason, piece.from));
                 self.changed();
                 length = 0;
                 continue;

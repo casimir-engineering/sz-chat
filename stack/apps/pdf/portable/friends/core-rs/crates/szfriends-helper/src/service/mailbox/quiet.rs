@@ -47,6 +47,9 @@ impl State {
             }
             // What a linked app's sender sends as a file belongs to a message that was announced itself.
             OutboxKind::Offer => {
+                if self.store.is_group_transfer(entry.item_id.as_deref()?) {
+                    return None;
+                }
                 if body("?2='' AND instr(coalesce(body,''),char(10)||'SZP2 {')>0", "").is_some() {
                     return None;
                 }

@@ -110,6 +110,12 @@ impl SnapshotBuilder {
         NotificationWords { title: self.title_for_person(person), body }
     }
 
+    /// Files that came with words, which say more than the files' names.
+    pub fn notify_captioned(&self, person: &PersonFacts, words: &str) -> NotificationWords {
+        let body = self.strings.text_with("preview.file", &[("file", &self.notification_text(words))]);
+        NotificationWords { title: self.title_for_person(person), body }
+    }
+
     /// Files a friend offered together (`received` false) or that arrived together, accepted automatically (`received`
     /// true). Without previews no file name shows.
     pub fn notify_files(

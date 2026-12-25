@@ -6,7 +6,7 @@ use szfriends_identity::Identity;
 mod delivery;
 pub(super) use delivery::{append, enqueue};
 mod views;
-pub(super) use views::{summary, view};
+pub(super) use views::{author_name, summary, view};
 const DOMAIN: &str = "SZFriends group post v2\0";
 
 pub(super) fn install(c: &Connection) -> Result<()> {
@@ -255,37 +255,44 @@ impl Store {
         if !valid_text(text) {
             return Err(INVALID);
         }
-        self.write(|c| {
-            let t = Thread::load(c, gid)?;
-            if let Some(id) = c
-                .query_row("SELECT mid FROM group_history WHERE gid=?1 AND token=?2", params![gid, token], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()?
-            {
-                return Ok((id, vec![]));
-            }
-            require_devices(t.eligible(c, gid)?)?;
-            if t.state(c, gid)? != "active" {
-                return Err(StoreError::Stale);
-            }
-            let id = new_identifier();
-            let alias =
-                super::super::sync_records::profile(c)?.0.filter(|s| valid_title(s)).unwrap_or_else(|| "Member".into());
-            let words = [
-                json!(2),
-                json!("text"),
-                json!(gid),
-                json!(id),
-                json!(hex::encode(own::name(c)?)),
-                json!(alias),
-                json!(text),
-            ];
-            let signed = Value::Array(own::sign(c, identity, words.to_vec(), DOMAIN)?);
-            let targets = post(c, &t, &signed, unix_now(), Some(token))?;
-            Ok((id, targets))
-        })
+        self.write(|c| say(c, identity, gid, text, token))
     }
+}
+/// The person writes `text`: the message, and who gets it.
+pub(super) fn say(
+    c: &Connection,
+    identity: &Identity,
+    gid: &str,
+    text: &str,
+    token: &str,
+) -> Result<(String, Vec<String>)> {
+    let t = Thread::load(c, gid)?;
+    if let Some(id) = c
+        .query_row("SELECT mid FROM group_history WHERE gid=?1 AND token=?2", params![gid, token], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    {
+        return Ok((id, vec![]));
+    }
+    require_devices(t.eligible(c, gid)?)?;
+    if t.state(c, gid)? != "active" {
+        return Err(StoreError::Stale);
+    }
+    let id = new_identifier();
+    let alias = super::super::sync_records::profile(c)?.0.filter(|s| valid_title(s)).unwrap_or_else(|| "Member".into());
+    let words = [
+        json!(2),
+        json!("text"),
+        json!(gid),
+        json!(id),
+        json!(hex::encode(own::name(c)?)),
+        json!(alias),
+        json!(text),
+    ];
+    let signed = Value::Array(own::sign(c, identity, words.to_vec(), DOMAIN)?);
+    let targets = post(c, &t, &signed, unix_now(), Some(token))?;
+    Ok((id, targets))
 }
 
 pub(super) fn bytes<const N: usize>(v: &Value) -> Result<[u8; N]> {
@@ -372,7 +379,7 @@ pub(super) fn receive(
             Ok(targets)
         }
         // The person's other device has their answer, or this one's join is on its way.
-        ("change" | "text" | "title" | "picture", _) if previous == 0 || t.answer == 0 => Err(unknown(c)),
+        ("change" | "text" | "title" | "picture" | "file" | "fetch", _) if previous == 0 || t.answer == 0 => Err(unknown(c)),
         ("change", 11 | 13) if previous == 1 && t.answer == 1 => {
             let author = own::person(c, &bytes::<32>(&event[4])?)?;
             if author == t.me || (t.owner() && author != *device) || (!t.owner() && t.creator != *device) {
@@ -390,6 +397,17 @@ pub(super) fn receive(
             }
             post(c, &t, event, sent.min(unix_now() + 300.), None)
         }
+        // A post, which an earlier app gets alone, and what file it is.
+        ("file", 6) if previous == 1 && t.answer == 1 => {
+            let said = &event[3];
+            if said[0] != 2 || said[1] != "text" || said[2] != event[2] {
+                return Err(INVALID);
+            }
+            let targets = receive(c, conv, device, from, me, mid, sent, said)?;
+            files::take(c, gid, event)?;
+            Ok(targets)
+        }
+        ("fetch", 4) if previous == 1 && t.answer == 1 => files::wanted(c, gid, conv, &event[3]),
         _ => Err(INVALID),
     }
 }
@@ -441,6 +459,9 @@ fn post(c: &Connection, t: &Thread, event: &Value, sent: f64, token: Option<&str
             (named != author).then_some(named)
         ],
     )?;
+    if !targets.is_empty() && own::is_cleared(c, gid, &author, mid)? {
+        keep_one(c, gid, &wire, event.to_string().as_bytes())?;
+    }
     Ok(targets)
 }
 
@@ -449,7 +470,56 @@ pub(super) fn payload(c: &Connection, entry: &OutboxEntry) -> Result<Vec<u8>> {
     if !bytes.starts_with(b"[2,\"post\",") {
         return Ok(bytes.clone());
     }
-    signed(c, entry.item_id.as_deref().ok_or(INVALID)?)
+    let wire = entry.item_id.as_deref().ok_or(INVALID)?;
+    files::dressed(c, entry, signed(c, wire).or_else(|e| kept(c, wire)?.ok_or(e))?)
+}
+fn keeps(c: &Connection) -> Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_kept')";
+    Ok(c.query_row(sql, [], |r| r.get(0))?)
+}
+fn kept(c: &Connection, wire: &str) -> Result<Option<Vec<u8>>> {
+    if !keeps(c)? {
+        return Ok(None);
+    }
+    Ok(c.query_row("SELECT event FROM group_kept WHERE wire=?1", [wire], |r| r.get(0)).optional()?)
+}
+fn keep_one(c: &Connection, gid: &str, wire: &str, event: &[u8]) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS group_kept(wire TEXT PRIMARY KEY NOT NULL,
+           gid TEXT NOT NULL REFERENCES group_threads(gid) ON DELETE CASCADE, event BLOB NOT NULL) WITHOUT ROWID;",
+    )?;
+    c.execute("INSERT OR IGNORE INTO group_kept(wire,gid,event) VALUES(?1,?2,?3)", params![wire, gid, event])?;
+    Ok(())
+}
+/// Still to be handed to somebody: as SQL over `table.wire`.
+pub(super) fn on_its_way(table: &str) -> String {
+    format!(
+        "(EXISTS(SELECT 1 FROM outbox o WHERE o.kind={} AND o.item_id={table}.wire AND o.state NOT IN({},{}))
+        OR EXISTS(SELECT 1 FROM group_dispatch d WHERE d.wire={table}.wire))",
+        OutboxKind::Group as i64,
+        OutboxState::Delivered as i64,
+        OutboxState::Failed as i64
+    )
+}
+/// The person deletes this group's messages: those not everybody has yet still reach them, as their authors signed them.
+pub(super) fn keep(c: &Connection, gid: &str) -> Result<()> {
+    if !managed(c, gid)? {
+        return Ok(());
+    }
+    let mut q = c.prepare(&format!("SELECT wire FROM group_posts WHERE gid=?1 AND {}", on_its_way("group_posts")))?;
+    for wire in q.query_map([gid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()? {
+        if let Ok(event) = signed(c, &wire) {
+            keep_one(c, gid, &wire, &event)?;
+        }
+    }
+    Ok(())
+}
+/// Everybody has them now.
+fn forget_kept(c: &Connection) -> Result<()> {
+    if keeps(c)? {
+        c.execute(&format!("DELETE FROM group_kept WHERE NOT {}", on_its_way("group_kept")), [])?;
+    }
+    Ok(())
 }
 /// A post as its author signed it.
 fn signed(c: &Connection, wire: &str) -> Result<Vec<u8>> {
@@ -474,12 +544,16 @@ fn signed(c: &Connection, wire: &str) -> Result<Vec<u8>> {
     }
     serde_json::to_vec(&value).map_err(|_| INVALID)
 }
-/// Whether the post that is here was signed by its author, in a name that is theirs, whoever told of it.
-pub(super) fn genuine(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<bool> {
+/// The post that is here as its author signed it.
+pub(super) fn event_of(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<Option<Value>> {
     let sql = "SELECT wire FROM group_posts WHERE gid=?1 AND sender=?2 AND mid=?3";
     let wire: Option<String> = c.query_row(sql, params![gid, sender, mid], |r| r.get(0)).optional()?;
-    let Some(Ok(event)) = wire.map(|wire| signed(c, &wire)) else { return Ok(false) };
-    let event: Value = serde_json::from_slice(&event).map_err(|_| INVALID)?;
+    let Some(Ok(event)) = wire.map(|wire| signed(c, &wire)) else { return Ok(None) };
+    serde_json::from_slice(&event).map(Some).map_err(|_| INVALID)
+}
+/// Whether the post that is here was signed by its author, in a name that is theirs, whoever told of it.
+pub(super) fn genuine(c: &Connection, gid: &str, sender: &Key, mid: &str) -> Result<bool> {
+    let Some(event) = event_of(c, gid, sender, mid)? else { return Ok(false) };
     let theirs = own::person(c, &bytes::<32>(&event[4])?)? == *sender;
     Ok(theirs && own::signs(event.as_array().ok_or(INVALID)?, 7, DOMAIN).is_ok())
 }
@@ -506,6 +580,10 @@ pub(super) fn authorize(c: &Connection, entry: &OutboxEntry, event: &Value) -> R
         "join" if key == t.creator && t.answer == 1 => Ok(()),
         "decline" if key == t.creator && t.answer < 0 => Ok(()),
         "changes" | "devices" | "title" | "picture" if t.owner() && answer == 1 => Ok(()),
+        // Only to one who passes files on, or whose file it is.
+        "fetch" if answer == 1 && t.answer == 1 && (t.owner() || key == t.creator) => {
+            require_devices(files::level(c, &key)? >= files::TAKES)
+        }
         "change" if answer == 1 && t.answer == 1 => {
             let new = event.as_array().is_some_and(|e| e.len() > 11);
             let named = bytes::<32>(&event[4])?;

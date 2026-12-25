@@ -4,7 +4,9 @@
 use serde_json::{json, Map, Value};
 
 use super::avatar::Picture;
-use super::facts::{ItemFacts, ItemKind, PersonFacts, Relation, RouteKind, RouteMethod, SearchHitFacts};
+use super::facts::{
+    ItemFacts, ItemKind, PersonFacts, Relation, RouteKind, RouteMethod, SearchHitFacts, TransferState,
+};
 use super::items::without_final_period;
 use super::SnapshotBuilder;
 use crate::store::quotes::own_words;
@@ -185,6 +187,10 @@ impl SnapshotBuilder {
         if group.remove("may_change") == Some(json!(true)) {
             features.extend(["rename", "picture"]);
         }
+        // An invitation is answered instead.
+        if group.get("state").is_some_and(|state| state != "invited") {
+            features.push("delete");
+        }
         if !features.is_empty() {
             group.insert("features".into(), json!(features));
         }
@@ -204,6 +210,27 @@ impl SnapshotBuilder {
                 }
             }
         }
+    }
+
+    /// A group's message with a file, drawn as the same file is in any chat. `more`: the fields of its own.
+    pub fn group_file(&self, message: &mut Value, facts: &ItemFacts, sender: &str, more: Value) {
+        let from = person("", sender, &None, true);
+        let mut drawn = self.transfer_item(facts, &from);
+        let Some(message) = message.as_object_mut() else { return };
+        let mut actions = drawn.remove("actions").and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        // Its author's own: taken back like any message, but its words stay.
+        if message.get("actions").is_some_and(|a| a.as_array().is_some_and(|a| !a.is_empty())) {
+            actions.push(self.recall_action(true));
+        }
+        message.insert("kind".into(), json!("transfer"));
+        message.insert("actions".into(), Value::Array(actions));
+        let state = if facts.state() == TransferState::Delivered { json!("sent") } else { drawn["state"].clone() };
+        message.insert("transfer_state".into(), state);
+        message.insert("transfer_label".into(), drawn["status_label"].clone());
+        for name in ["file", "thumbnail", "progress", "meta_label", "time_label", "accessibility_label"] {
+            message.insert(name.into(), drawn.remove(name).unwrap_or_default());
+        }
+        message.extend(more.as_object().cloned().unwrap_or_default());
     }
 
     /// Delete for everyone, with what to ask first: a file saved elsewhere stays where it is.
@@ -330,7 +357,7 @@ impl SnapshotBuilder {
             spoken.push(s.text("list.spoken.unread"));
         }
         let takes = chat.can_send && chat.features.iter().any(|f| f == "photo" || f == "file") && self.rows_take_files();
-        with_app(json!({
+        let mut row = json!({
             "conversation_id": chat.id,
             "avatar": self.avatar_for_picture(&picture(&chat.picture), &chat.id, &chat.title),
             "title": chat.title,
@@ -353,7 +380,11 @@ impl SnapshotBuilder {
             "can_send": chat.can_send,
             "muted": chat.muted,
             "mentioned": chat.mentioned,
-        }), &chat.app)
+        });
+        if let Some(state) = newest.and_then(|item| super::newest::newest_linked_state(&item.facts)) {
+            row["newest_state"] = json!(state);
+        }
+        with_app(row, &chat.app)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -470,6 +501,11 @@ impl SnapshotBuilder {
     fn linked_request_error(&self, request: &LinkedRequest) -> Option<String> {
         let key = format!("linked.request.failed.{}", request.failed?);
         Some(self.strings.text_with(&key, &[("app", request.app.name.as_str())]))
+    }
+
+    /// Why there is no chat with somebody yet: `failed` or `gone`.
+    pub fn linked_start_error(&self, why: &str, app: &str, first: &str) -> String {
+        self.strings.text_with(&format!("linked.start.{why}"), &[("app", app), ("first", first)])
     }
 
     fn linked_request_actions(&self, request: &LinkedRequest) -> Vec<Value> {

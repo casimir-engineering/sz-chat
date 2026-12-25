@@ -91,6 +91,7 @@ QString ChatWindow::State::alertText(const QJsonObject &request) const {
 	if (kind == u"missed") return tr("Missed call");
 	if (kind == u"join" && names) return tr("Approve it only if you’re setting it up now.");
 	if (names && notifications.preview) return str(request, "body").simplified().left(512);
+	if (kind == u"needs_you") return tr("A linked app needs you.");
 	if (kind == u"file") return tr("New file");
 	if (kind == u"message" || kind == u"group") return tr("New message");
 	return tr("New notification");
@@ -303,6 +304,16 @@ bool ChatWindow::State::openAlertThread(const QString &target) {
 		if (!online || dialog) return false;
 		if (!currentCall.isEmpty()) showCall(false);
 		devicesPage();
+		return true;
+	}
+	if (target.startsWith(u"needs:"_q)) {
+		if (!online || dialog) return false;
+		if (!currentCall.isEmpty()) showCall(false);
+		const auto app = target.mid(6);
+		search->clear();
+		if (!sourceApp().isEmpty() && sourceApp() != app) chooseFolder();
+		list->verticalScrollBar()->setValue(0);
+		answerNeed(app);
 		return true;
 	}
 	const auto room = target.startsWith("group:");

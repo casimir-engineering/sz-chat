@@ -6,7 +6,7 @@
 
 use szfriends_identity::chain::DeviceChain;
 
-use super::bodies::ITEM_QUOTED;
+use super::bodies::{ITEM_ALBUM, ITEM_CAPTION, ITEM_PLACE, ITEM_QUOTED};
 use super::bodies::{
     apply_person_group, file_body, file_from_body, file_state_is_final, get_picture, item_from_body, outbox_body,
     outbox_from_body, person_group_body, profile_body, read_body,
@@ -203,7 +203,7 @@ impl SyncEngine {
                     return Applied::Failed;
                 }
             }
-            name if [linked::READ, linked::MUTE, linked::CHANGES].iter().any(|p| name.starts_with(p)) => {
+            name if [linked::READ, linked::MUTE, linked::CHANGES, linked::DELETED].iter().any(|p| name.starts_with(p)) => {
                 // Never a time to come: that would read what is not there yet.
                 let (at, most) = (linked::mark_time(value), (crate::store::unix_now() * 1000.0) as i64 + 300_000);
                 let at = if at > most { (most & !1) | (at & 1) } else { at };
@@ -316,7 +316,13 @@ impl SyncEngine {
         if let Some(quoted) = fields.string(ITEM_QUOTED) {
             let _ = crate::store::quotes::set(conn, &item.item_id, &quoted);
         }
-        done_if(sync_history::merge_synced_item(conn, &item, &event.author, event.seq).is_ok())
+        let merged = sync_history::merge_synced_item(conn, &item, &event.author, event.seq).is_ok();
+        let album = fields.string(ITEM_ALBUM).filter(|a| a.len() <= 64).map(|album| {
+            let place = u8::try_from(fields.u64(ITEM_PLACE)).unwrap_or(u8::MAX);
+            crate::store::captions::Place { album, place }
+        });
+        let file = crate::store::captions::File { caption: fields.string(ITEM_CAPTION), album };
+        done_if(merged && crate::store::captions::set(conn, &item.conversation_id, &item.item_id, &file).is_ok())
     }
 
     fn apply_read(&mut self, store: &Store, event: &Event, fields: &Fields) -> Applied {
@@ -514,6 +520,9 @@ impl SyncEngine {
         for id in &touched {
             self.note_changed(Some(id));
             self.recount_unread(store, id);
+        }
+        if event.scope.is_empty() || conversation.is_some() {
+            let _ = sync_history::note_chat_deleted(&store.conn, conversation.as_deref());
         }
         if let Some(id) = conversation {
             self.note_changed(Some(&id));

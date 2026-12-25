@@ -151,6 +151,10 @@ pub fn profile_body(name: Option<&str>, picture: &Picture, full: bool) -> Vec<u8
 
 /// An item's field for the message it answers (`store/quotes.rs`), which older helpers skip.
 pub(super) const ITEM_QUOTED: u8 = 12;
+/// The words sent with a file, its album and its place there.
+pub(super) const ITEM_CAPTION: u8 = 13;
+pub(super) const ITEM_ALBUM: u8 = 14;
+pub(super) const ITEM_PLACE: u8 = 15;
 
 pub fn item_body(item: &SyncItem) -> Vec<u8> {
     let mut fields = Fields::new();

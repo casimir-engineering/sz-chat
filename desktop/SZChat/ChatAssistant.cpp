@@ -83,7 +83,7 @@ void ChatWindow::State::buildAssistantPage() {
 	layout->setSpacing(0);
 	const auto header = panel(u"chatHeader"_q);
 	const auto top = new QHBoxLayout(header);
-	top->setContentsMargins(st::inset, st::gap, st::inset, st::gap);
+	top->setContentsMargins(st::gap, 0, st::inset, 0);
 	header->setFixedHeight(st::header);
 	const auto back = iconButton(u"assistantBack"_q, tr("Back to chats"), u"back"_q);
 	connect(back, &QPushButton::clicked, this, [this] {

@@ -1,4 +1,5 @@
 #include "ChatWindowState.h"
+#include "ChatRows.h"
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
@@ -105,23 +106,44 @@ void ChatWindow::State::chatMenu(const QString &ref, QPoint position) {
 	if (ref.startsWith(u"channel:"_q)) {
 		menu->addSeparator();
 		menu->addAction(tr("Remove from chats…"), this, [=, this] { removeChannel(ref); });
-	} else if (!ref.startsWith(u"group:"_q)) {
+	} else if (deletable(ref)) {
 		menu->addSeparator();
 		menu->addAction(tr("Delete chat…"), this, [=, this] { deleteChat(ref); });
 	}
 	menu->popup(position);
 }
 
+bool ChatWindow::State::deletable(const QString &ref) const {
+	if (ref.isEmpty() || ref.startsWith(u"channel:"_q)) return false;
+	const auto data = row(ref);
+	if (!ref.startsWith(u"group:"_q)) return ref != u"you" && !data.isEmpty() && !pending(data);
+	return deletes && str(data, "state") != u"invited" && data[u"features"].toArray().contains(u"delete"_q);
+}
+
 void ChatWindow::State::deleteChat(const QString &ref) {
 	const auto data = row(ref);
-	const auto app = str(obj(data, "app"), "name");
 	const auto name = str(data, "title");
-	if (!confirm(tr("Delete the chat with %1?").arg(name),
-		app.isEmpty() ? tr("Its messages are deleted from all your devices. %1 stays a friend.").arg(name)
-			: tr("Its messages are deleted from SZ Chat and stay in %1. The chat comes back with the next message.").arg(app),
-		tr("Delete"))) return;
+	const auto ours = ref.startsWith(u"group:"_q);
+	const auto linked = linkedRef(ref);
+	const auto text = ours ? tr("The messages are deleted on your devices. The others keep their copies.")
+			+ (str(data, "state") == u"active" ? u"\n\n"_q + tr("You stay in the group, and the chat comes back when somebody writes.") : QString())
+		: linked ? tr("The messages are deleted on your devices. The others keep their copies.")
+			+ u"\n\n"_q + tr("It comes back when somebody writes.")
+		: tr("The messages are deleted on your devices. %1 keeps their copy, and anything you sent that is still waiting to go won’t be sent.").arg(name)
+			+ u"\n\n"_q + tr("%1 stays in your contacts.").arg(name);
+	if (!confirm(ours || flag(data, "group") ? tr("Delete the chat “%1”?").arg(name) : tr("Delete your chat with %1?").arg(name),
+		text, tr("Delete"))) return;
 	send(u"delete_history"_q, {{ u"conversation_id"_q, ref }}, [=, this](bool ok, QJsonObject) {
-		if (ok && linkedChat() && id == ref) closeConversation();
+		if (!ok) return;
+		if (openRef() == ref || (pages->currentWidget() == info.page && info.ref == ref)) closeConversation();
+		// What only this app keeps of it.
+		kept.pins.removeAll(ref);
+		kept.archived.remove(ref);
+		saveKept();
+		drafts.remove(ours ? u"g/"_q + ref.mid(6) : u"p/"_q + ref);
+		saveDrafts();
+		clearAlerts(ref);
+		refreshList();
 	});
 }
 

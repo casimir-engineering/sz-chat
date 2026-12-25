@@ -247,6 +247,7 @@ void ChatWindow::State::refreshThread(bool jumping) {
 	const auto key = grouped ? u"messages"_q : u"items"_q;
 	const auto data = conversation[key].toArray();
 	auto match = QPointer<QWidget>(), begin = QPointer<QWidget>();
+	auto writer = QString(); // Who wrote the message above.
 	const auto limit = std::clamp(history->viewport()->width() * 3 / 4,
 		st::sideMin, st::messageLimit);
 	if (!complete) {
@@ -281,6 +282,11 @@ void ChatWindow::State::refreshThread(bool jumping) {
 			options.action = [=, this](QString command, QJsonObject offer) {
 				if (chatToken == active) onMessageAction(item, command, offer);
 			};
+			const auto kind = str(item, "kind");
+			const auto written = kind == u"message" || kind == u"transfer";
+			const auto who = !written ? QString() : str(item, "direction") + u'/' + senderKey(item) + u'/' + str(item, "sender");
+			options.joined = written && who == writer && handle != fresh.line;
+			writer = who;
 			const auto row = bubble(item, options);
 			// The line with the day keeps its key wherever it goes, so nothing is found by it.
 			if (str(item, "kind") != u"day") row->setProperty("item", handle);

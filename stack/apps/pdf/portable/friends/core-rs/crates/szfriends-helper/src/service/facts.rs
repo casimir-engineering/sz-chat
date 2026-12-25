@@ -9,10 +9,10 @@ use szfriends_core::presentation::{AnimalSet, Picture};
 use szfriends_core::presentation::{
     failure, IdState, ItemFacts, ItemKind, OutboxState, PersonFacts, ProfileFacts, RouteKind, RouteMethod, TransferState,
 };
-use szfriends_core::store::changes;
+use szfriends_core::store::{captions, changes};
 use szfriends_core::store::linked::hidden_sql;
 use szfriends_core::store::sync_records::Picture as StoredPicture;
-use szfriends_core::store::{devices, sync_files, Relation, ThumbnailSource};
+use szfriends_core::store::{calls, devices, sync_files, Relation, ThumbnailSource};
 use szfriends_core::sync::holds_transfer;
 use szfriends_identity::friends_id::{system_uniform, word_count_for_new_id, WordList};
 
@@ -94,6 +94,7 @@ impl State {
         facts.muted = super::plugins::chats::person_muted(self, person);
         facts.changes = person.relation == Relation::Friend
             && person.identity_key.is_some_and(|root| changes::taken_by(conn, &root));
+        facts.chat_deleted = szfriends_core::store::sync_history::chat_deleted(conn, &person.conversation_id);
         facts.request_at = person.request_at;
         facts.request_found_nearby = person.request_found_nearby;
         facts.unconfirmed_answer_id = person.unconfirmed_answer_id.clone();
@@ -102,9 +103,12 @@ impl State {
         if person.relation == Relation::Friend {
             facts.found_methods = self.found_methods_of(&person.conversation_id);
         }
+        let shown = szfriends_core::store::groups::files::hidden(conn);
         facts.offers_waiting = conn
             .query_row(
-                "SELECT count(*) FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2",
+                &format!(
+                    "SELECT count(*) FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2 AND {shown}"
+                ),
                 params![person.conversation_id, TransferState::WaitingForYou as i64],
                 |r| r.get(0),
             )
@@ -112,8 +116,10 @@ impl State {
         if facts.offers_waiting > 0 {
             facts.waiting_offer_name = conn
                 .query_row(
-                    "SELECT file_name FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2 \
-                     ORDER BY created_at DESC LIMIT 1",
+                    &format!(
+                        "SELECT file_name FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 AND state = ?2 \
+                         AND {shown} ORDER BY created_at DESC LIMIT 1"
+                    ),
                     params![person.conversation_id, TransferState::WaitingForYou as i64],
                     |r| r.get(0),
                 )
@@ -132,7 +138,9 @@ impl State {
             .optional()
             .ok()
             .flatten();
-        (facts.last_message_item_id, facts.last_message_files) = self.last_message(&person.conversation_id);
+        (facts.last_message_item_id, facts.last_message_files, facts.last_message_words) =
+            self.last_message(&person.conversation_id);
+        facts.last_call_item_id = self.last_call(&person.conversation_id, facts.last_message_item_id.as_deref());
         let verified: Option<(i64, Option<f64>)> = conn
             .query_row(
                 "SELECT verified, verified_at FROM friends WHERE conversation_id = ?1",
@@ -148,8 +156,10 @@ impl State {
         }
         facts.received_file_count = conn
             .query_row(
-                "SELECT count(*) FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 \
-                 AND received_path IS NOT NULL",
+                &format!(
+                    "SELECT count(*) FROM transfers WHERE conversation_id = ?1 AND outgoing = 0 \
+                     AND received_path IS NOT NULL AND {shown}"
+                ),
                 [&person.conversation_id],
                 |r| r.get(0),
             )
@@ -185,9 +195,19 @@ impl State {
             item.text = None;
             return item;
         }
-        item.edited = changed.edited;
+        if kind == ItemKind::Transfer {
+            let file = captions::of(conn, &row.item_id);
+            let (chat, own) = (&row.conversation_id, item.outgoing);
+            item.said = file.caption.clone().or_else(|| captions::of_album(conn, chat, own, &file.album.as_ref()?.album));
+            item.caption = file.caption;
+            item.album = file.album.and_then(|at| {
+                let count = captions::count(conn, chat, own, &at.album);
+                (count > 1).then_some((at.album, at.place, count))
+            });
+        }
+        item.edited = changed.edited && (kind == ItemKind::Message || item.caption.is_some());
         item.reactions = changed.reactions();
-        if kind == ItemKind::Message {
+        if kind != ItemKind::Event {
             item.quote = szfriends_core::store::quotes::of(conn, &row.item_id).map(|quoted| {
                 let said: Option<(Option<String>, i64)> = conn
                     .query_row(
@@ -198,6 +218,7 @@ impl State {
                     )
                     .optional()
                     .unwrap_or_default();
+                let said = said.map(|(text, direction)| (captions::of(conn, &quoted).caption.or(text), direction));
                 let written = super::plugins::chats::split_quote(row.body.as_deref().unwrap_or("")).map(|(q, _)| q);
                 match said {
                     Some((text, direction)) => {
@@ -210,6 +231,9 @@ impl State {
         }
         if let Some(arguments) = row.event_args.as_deref().and_then(|a| serde_json::from_str(a).ok()) {
             item.event_arguments = arguments;
+            if item.event_kind.as_deref() == Some(calls::EVENT) && calls::settled_elsewhere(conn, &row.conversation_id, &item.event_arguments) {
+                item.event_kind = Some(calls::ELSEWHERE.to_owned());
+            }
         }
         #[cfg(feature = "online")]
         if item.outgoing {
@@ -404,7 +428,9 @@ impl State {
     pub fn preview_items(&self, people: &[PersonFacts]) -> HashMap<String, ItemFacts> {
         let mut items = HashMap::new();
         for person in people {
-            for id in [&person.last_preview_item_id, &person.last_message_item_id].into_iter().flatten() {
+            for id in [&person.last_preview_item_id, &person.last_message_item_id, &person.last_call_item_id]
+                .into_iter()
+                .flatten() {
                 if items.contains_key(id) {
                     continue;
                 }
@@ -418,25 +444,40 @@ impl State {
 
     /// The newest message or file of a conversation (a file received through a link counts; other events do not),
     /// and how many files went with it: the same kind from the same side, each within a minute of the next.
-    fn last_message(&self, conversation_id: &str) -> (Option<String>, i64) {
+    fn last_message(&self, conversation_id: &str) -> (Option<String>, i64, Option<String>) {
         let clause = format!(
             "WHERE conversation_id = ?1 AND (kind != 2 OR event_kind = '{}')",
             szfriends_core::presentation::event::RECEIVED_LINK_FILE
         );
         let rows = item_rows(&self.store, &clause, conversation_id, 50);
-        let Some(newest) = rows.first() else { return (None, 0) };
-        let mut files = 0;
+        let Some(newest) = rows.first() else { return (None, 0, None) };
+        let (mut files, mut words, mut one_call) = (0, None, true);
         if newest.kind != 0 {
             let mut later = newest.sent_at;
             for row in rows.iter().take_while(|r| r.kind == newest.kind && r.direction == newest.direction) {
                 if later - row.sent_at > 60.0 {
                     break;
                 }
+                // The files of one message are a millisecond apart, and the words are on the first of them.
+                one_call &= later - row.sent_at < 0.01;
+                if one_call && words.is_none() && row.kind == 1 {
+                    words = captions::of(self.store.connection(), &row.item_id).caption;
+                }
                 later = row.sent_at;
                 files += 1;
             }
         }
-        (Some(newest.item_id.clone()), files)
+        (Some(newest.item_id.clone()), files, words)
+    }
+
+    /// The newest call, when nothing was written or sent after it.
+    fn last_call(&self, conversation_id: &str, message: Option<&str>) -> Option<String> {
+        let clause = format!("WHERE conversation_id = ?1 AND kind = 2 AND event_kind = '{}'", calls::EVENT);
+        // Two: one that rang here and was taken on another device has a line of its own beside that one's.
+        let rows = item_rows(&self.store, &clause, conversation_id, 2).into_iter();
+        let call = rows.map(|row| self.item_facts(row)).find(|item| item.event_kind.as_deref() == Some(calls::EVENT))?;
+        let since = message.and_then(|id| item_row(&self.store, conversation_id, id)).map(|row| row.sent_at);
+        since.is_none_or(|at| at <= call.sent_at).then_some(call.item_id)
     }
 
     /// This person's own profile; a first start draws a Friends ID (unreserved until a Friends host confirms it).

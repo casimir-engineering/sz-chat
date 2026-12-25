@@ -33,7 +33,7 @@ pub(in crate::store::groups) fn summary(c: &Connection, gid: &str) -> Result<Val
     Ok(data)
 }
 /// Who a line is from, as the view names them; empty for the person.
-fn author_name(c: &Connection, gid: &str, me: &Key, sender: &Key) -> Result<String> {
+pub(in crate::store::groups) fn author_name(c: &Connection, gid: &str, me: &Key, sender: &Key) -> Result<String> {
     if sender == me {
         return Ok(String::new());
     }

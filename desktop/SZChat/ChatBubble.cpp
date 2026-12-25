@@ -38,6 +38,49 @@ QJsonObject groupItem(const QJsonObject &message) {
 	return result;
 }
 
+namespace {
+
+QString statusWords(const QJsonObject &item) {
+	if (flag(item, "read")) return QObject::tr("Read");
+	const auto words = str(item, "status_label");
+	return words.isEmpty() ? str(obj(item, "status"), "label") : words;
+}
+
+}
+
+QString signOf(const QJsonObject &item) {
+	if (str(item, "direction") != u"out") return {};
+	const auto status = obj(item, "status");
+	const auto state = status.isEmpty() ? str(item, "state") : str(status, "state");
+	const auto sent = status.contains(u"sent"_q) ? status.value(u"sent"_q) : item.value(u"sent"_q);
+	if (state == u"failed" || state == u"declined") return u"failed"_q;
+	if (state == u"cancelled") return {};
+	if (flag(item, "read")) return u"read"_q;
+	if (state == u"delivered" || state == u"sent" || state == u"accepted_by_owner" || sent.toBool()) return u"sent"_q;
+	return sent.isBool() || state == u"queued" || state == u"connecting" || state == u"sending" || state == u"offered"
+		? u"waiting"_q : QString();
+}
+
+int drawSign(QPainter &p, const QString &sign, const QRect &area, QColor ink) {
+	if (sign.isEmpty()) return 0;
+	if (sign == u"failed") {
+		const auto side = 14;
+		const auto disc = QRectF(area.right() + 1 - side, area.center().y() + .5 - side / 2., side, side);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0xD94A4F));
+		p.drawEllipse(disc);
+		p.setPen(Qt::white);
+		p.setFont(font(11, true));
+		p.drawText(disc, Qt::AlignCenter, u"!"_q);
+		return side;
+	}
+	const auto size = sign == u"read" ? QSize(17, 10) : sign == u"sent" ? QSize(12, 10) : QSize(11, 11);
+	const auto name = sign == u"read" ? u"ticks"_q : sign == u"sent" ? u"tick"_q : u"waiting"_q;
+	TelegramUi::icon(name, ink).paint(&p, QRect(QPoint(area.right() + 1 - size.width(),
+		area.top() + (area.height() - size.height()) / 2), size));
+	return size.width();
+}
+
 Quote quoted(const QJsonObject &item) {
 	auto result = Quote{ {}, {}, {}, str(item, str(item, "kind") == u"transfer" ? "caption" : "text") };
 	const auto quote = obj(item, "quote");
@@ -114,6 +157,33 @@ QList<Link> links(const QString &text) {
 	return result;
 }
 
+// When it was sent, and at the end of it how far it got.
+class TimeText final : public QLabel {
+public:
+	TimeText(const QString &text, QString sign) : QLabel(text), _sign(std::move(sign)) {
+		setTextFormat(Qt::PlainText);
+		setProperty("kind", u"time"_q);
+		setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		const auto metrics = QFontMetrics(ChatUi::font(st::small));
+		const auto words = text.isEmpty() ? 0 : metrics.horizontalAdvance(text) + st::unit;
+		setFixedSize(words + (_sign.isEmpty() ? 0 : kSign), metrics.height());
+	}
+
+protected:
+	void paintEvent(QPaintEvent *event) override {
+		QLabel::paintEvent(event);
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		drawSign(p, _sign, rect(), palette().windowText().color());
+	}
+
+private:
+	static constexpr auto kSign = 18;
+	QString _sign;
+
+};
+
 class MessageText final : public QLabel, public ChatHide::Personal {
 public:
 	explicit MessageText(QString body) : _links(links(body)) {
@@ -131,7 +201,19 @@ public:
 	int heightForWidth(int width) const override {
 		if (width <= 0) return fontMetrics().height();
 		auto area = QTextLayout();
-		return arrange(area, width) + st::line;
+		const auto high = arrange(area, width) + st::line;
+		if (!_time || !area.lineCount()) return high;
+		const auto last = area.lineAt(area.lineCount() - 1);
+		const auto beside = !area.text().isRightToLeft() && last.naturalTextWidth() + st::gap + _time->width() <= width;
+		return beside ? high : high + _time->height();
+	}
+
+	// Stands behind the last word, or below it where there is no room.
+	void setTime(QLabel *time) {
+		_time = time;
+		time->setParent(this);
+		setProperty("time", st::gap + time->width());
+		updateGeometry();
 	}
 
 	QUrl linkAt(QPoint point) const {
@@ -150,6 +232,11 @@ public:
 	}
 
 protected:
+	void resizeEvent(QResizeEvent *event) override {
+		QLabel::resizeEvent(event);
+		if (_time) _time->move(width() - _time->width(), height() - _time->height());
+	}
+
 	void paintEvent(QPaintEvent *) override {
 		auto painter = QPainter(this);
 		const auto ink = palette().windowText().color();
@@ -207,6 +294,7 @@ private:
 
 	QList<Link> _links;
 	QUrl _pressed;
+	QLabel *_time = nullptr;
 
 };
 
@@ -420,12 +508,14 @@ public:
 				continue;
 			}
 			const auto metrics = text->fontMetrics();
-			for (const auto &line : text->text().split(u'\n')) {
+			const auto lines = text->text().split(u'\n');
+			for (const auto &line : lines) {
 				width = std::max(width, metrics.horizontalAdvance(line)
 					+ (text->property("beside").toBool() ? st::button + st::gap : 0));
 			}
+			width = std::max(width, metrics.horizontalAdvance(lines.last()) + text->property("time").toInt());
 		}
-		width = std::min(_limit, width + 2 * st::radius + st::unit);
+		width = std::min(_limit, width + 2 * st::bubbleSide + st::unit);
 		return { width, layout()->heightForWidth(width) };
 	}
 
@@ -445,7 +535,7 @@ bool isPicture(const QJsonObject &item) {
 QWidget *picture(const QJsonObject &item, int limit) {
 	const auto ratio = qApp->devicePixelRatio();
 	const auto sticker = flag(item, "sticker");
-	const auto bound = sticker ? QSize(160, 160) : QSize(std::min(limit - 2 * st::radius, st::sideMin), st::sideWidth);
+	const auto bound = sticker ? QSize(160, 160) : QSize(std::min(limit - 2 * st::bubbleSide, st::sideMin), st::sideWidth);
 	auto image = ChatPreview::thumbnail(filePath(item), bound * ratio);
 	const auto small = obj(item, "thumbnail");
 	const auto full = !image.isNull();
@@ -603,7 +693,7 @@ void addVoiceLine(QVBoxLayout *column, const Bubble &options, bool there) {
 QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	const auto root = new MessageLine();
 	const auto line = new QHBoxLayout(root);
-	line->setContentsMargins(0, 0, 0, 0);
+	line->setContentsMargins(0, options.joined ? 0 : st::bubbleApart, 0, 0);
 	line->setSpacing(0);
 	const auto kind = str(item, "kind");
 	if (kind != u"message" && kind != u"transfer") {
@@ -624,12 +714,13 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	// Words that belong to it need the bubble to be readable.
 	const auto bare = sticker && quote.text.isEmpty() && quote.sender.isEmpty() && quote.body.isEmpty() && !options.note;
 	const auto card = new BubbleCard(bare ? u"sticker"_q : mine ? u"outgoing"_q : u"incoming"_q, limit);
+	card->setProperty("joined", options.joined);
 	card->setAccessibleName(str(item, "accessibility_label"));
 	const auto column = new QVBoxLayout(card);
-	column->setContentsMargins(st::radius, st::gap, st::radius, st::gap);
+	column->setContentsMargins(st::bubbleSide, st::gap, st::bubbleSide, st::gap);
 	column->setSpacing(st::unit);
 	const auto sender = str(item, "sender");
-	if (!mine && !sender.isEmpty()) {
+	if (!mine && !sender.isEmpty() && !options.joined) {
 		const auto who = ChatHide::personal(bare ? notice(sender, limit) : label(sender, u"section"_q, true));
 		if (options.person) {
 			who->setObjectName(u"sender"_q);
@@ -707,7 +798,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 	if (body && !options.picking) addTranslation(column, item, options, doubtful ? meaning : QString());
 	if (voice && options.hears && !options.picking && !path.isEmpty() && quote.body.isEmpty()) addVoiceLine(column, options, !said.isEmpty());
 	if (!shared.isEmpty()) {
-		column->addWidget(sharedCard(item, std::min(limit - 2 * st::radius, st::sideWidth), [=](QString command) { action(command, {}); }));
+		column->addWidget(sharedCard(item, std::min(limit - 2 * st::bubbleSide, st::sideWidth), [=](QString command) { action(command, {}); }));
 	}
 	const auto reactions = item[u"reactions"].toArray();
 	if (!reactions.isEmpty()) {
@@ -725,7 +816,7 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 				action(u"react"_q, {{ u"emoji"_q, flag(reaction, "mine") ? QString() : emoji }});
 			});
 			const auto wide = QFontMetrics(ChatUi::font(st::small, true)).horizontalAdvance(chip->text()) + 2 * st::gap + 2 * st::unit;
-			if (!row || used + wide > limit - 2 * st::radius) {
+			if (!row || used + wide > limit - 2 * st::bubbleSide) {
 				row = new QHBoxLayout();
 				row->setSpacing(st::unit);
 				row->addStretch();
@@ -801,20 +892,30 @@ QWidget *bubble(const QJsonObject &item, const Bubble &options) {
 				[=] { action(command, offer); })->setObjectName(command + u"Action"_q);
 		}
 		if (options.remove) add(QObject::tr("Delete…"), u"delete_item"_q);
+		if (const auto meaning = statusWords(item); mine && !meaning.isEmpty()) {
+			menu->addSeparator();
+			menu->addAction(meaning)->setEnabled(false);
+		}
 		menu->popup(card->mapToGlobal(pos));
 	});
-	auto meta = str(item, "status_label");
-	if (meta.isEmpty()) meta = str(obj(item, "status"), "label");
+	const auto sign = signOf(item);
+	const auto status = statusWords(item);
+	const auto state = str(obj(item, "status"), "state");
+	// The sign says it. Only what one can’t see from it stays in words: why not, and when.
+	auto meta = sign == u"sent" || sign == u"read" || (sign == u"waiting" && state != u"queued" && str(item, "kind") != u"transfer") ? QString() : status;
 	if (image && !path.isEmpty() && !mine) meta.clear();
 	// Where earlier versions put files. That isn’t the Downloads folder a person knows.
 	if (!mine && path.contains(u"/SZChat/Friends/Downloads/"_q)) meta.clear();
 	if (flag(item, "edited")) meta.prepend(QObject::tr("Edited") + (meta.isEmpty() ? QString() : u" · "_q));
 	const auto stamp = timeLabel(item);
 	if (!stamp.isEmpty()) meta += (meta.isEmpty() ? QString() : u"   "_q) + stamp;
-	if (!meta.isEmpty()) {
-		const auto footer = bare ? notice(meta, limit) : label(meta, u"meta"_q, true);
-		if (!bare) footer->setAlignment(Qt::AlignRight);
-		column->addWidget(footer, 0, bare ? Qt::AlignRight : Qt::Alignment());
+	if (!meta.isEmpty() || !sign.isEmpty()) {
+		const auto last = column->count() ? column->itemAt(column->count() - 1)->widget() : nullptr;
+		if (body && last == body) {
+			body->setTime(new TimeText(meta, sign));
+		} else {
+			column->addWidget(bare ? static_cast<QWidget*>(notice(meta.isEmpty() ? status : meta, limit)) : new TimeText(meta, sign), 0, Qt::AlignRight);
+		}
 	}
 	for (const auto value : offers) {
 		const auto offer = value.toObject();

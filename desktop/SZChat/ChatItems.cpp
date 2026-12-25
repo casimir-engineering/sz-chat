@@ -209,11 +209,11 @@ protected:
 		auto p = QPainter(this);
 		p.setRenderHint(QPainter::Antialiasing);
 		p.fillRect(rect(), underMouse() || hasFocus() ? _c.hover : _c.surface);
-		const auto middle = st::inset + st::avatar / 2;
+		const auto middle = st::rowLeft + st::avatar / 2;
 		TelegramUi::icon(u"back"_q, _c.accent).paint(&p,
 			QRect(middle - st::icon / 2, (height() - st::icon) / 2, st::icon, st::icon));
 		const auto right = width() - st::inset;
-		const auto left = st::inset + st::avatar + st::gap + st::unit;
+		const auto left = st::rowText;
 		p.setFont(ChatUi::font(st::text, true));
 		p.setPen(_c.text);
 		const auto shown = p.fontMetrics().elidedText(_name.simplified(), Qt::ElideRight, right - left);
@@ -239,6 +239,8 @@ public:
 		const auto unread = _row.count ? QObject::tr("%1, %2 unread").arg(called).arg(_row.count) : called;
 		if (_row.folder) setAccessibleName(_row.detail.isEmpty() ? unread : unread + u", "_q + _row.detail);
 		else setAccessibleName((linked ? _row.title + u", "_q + _row.app : _row.title) + u", "_q + _row.detail
+			+ (_row.sign.isEmpty() ? QString() : u", "_q + (_row.sign == u"read" ? QObject::tr("Read") : _row.sign == u"failed" ? QObject::tr("Not sent")
+				: _row.sign == u"waiting" ? QObject::tr("Not sent yet") : QObject::tr("Sent")))
 			+ (_row.muted ? u", "_q + QObject::tr("Muted") : QString())
 			+ (_row.pinned ? u", "_q + QObject::tr("Pinned") : QString()));
 		setAccessibleDescription(_row.routes.accessible);
@@ -249,7 +251,7 @@ public:
 		const auto avatar = new Avatar(_row.avatar, _row.title, st::avatar);
 		if (_row.folder) avatar->setIcon(_row.icon, _c.accent, TelegramUi::contrastText(_c.accent));
 		if (!_row.source.isEmpty()) avatar->setApp(_row.source, _row.app, _row.appOnly);
-		const auto place = QPoint(st::inset, (st::row - st::avatar) / 2);
+		const auto place = QPoint(st::rowLeft, (st::row - st::avatar) / 2);
 		if (_row.face) {
 			const auto button = new PictureButton(avatar, _row.title + u", "_q + _row.about);
 			button->setObjectName(u"info-"_q + _row.key);
@@ -278,8 +280,8 @@ protected:
 		const auto fg = _row.selected ? QColor(Qt::white) : _c.text;
 		const auto muted = _row.selected ? fg : _c.muted;
 		p.fillRect(rect(), bg);
-		auto left = st::inset + st::avatar + st::gap + st::unit;
-		auto right = width() - st::inset;
+		const auto left = st::rowText;
+		auto right = width() - st::rowLeft - st::unit;
 		const auto text = [&](QString value, QColor ink, int x, int y,
 				int size, int limit, bool bold = false) {
 			p.setFont(ChatUi::font(size, bold));
@@ -292,21 +294,25 @@ protected:
 		auto time = QFontMetrics(ChatUi::font(st::meta)).horizontalAdvance(_row.time);
 		if (time) {
 			time += st::gap;
-			text(_row.time, muted, right - time + st::gap, st::row/2 - st::margin,
+			text(_row.time, muted, right - time + st::gap, st::rowName,
 				st::meta, time);
+		}
+		if (!_row.sign.isEmpty()) {
+			const auto beside = QRect(0, st::rowName, right - time, st::margin);
+			time += drawSign(p, _row.sign, beside, _row.selected ? fg : _c.accent) + st::gap;
 		}
 		if (_row.group) {
 			TelegramUi::icon(u"group"_q, fg).paint(&p,
-				QRect(left, st::inset, st::title, st::title));
+				QRect(left, st::rowName + 2, st::title, st::title));
 		}
 		const auto start = left + (_row.group ? st::icon : 0);
 		auto room = right - time - start;
 		if (_row.muted) {
 			room -= st::icon;
 			const auto wide = std::min(room, QFontMetrics(ChatUi::font(st::text, true)).horizontalAdvance(_row.title.simplified()));
-			TelegramUi::icon(u"mute"_q, muted).paint(&p, QRect(start + wide + st::unit, st::inset, st::title, st::title));
+			TelegramUi::icon(u"mute"_q, muted).paint(&p, QRect(start + wide + st::unit, st::rowName + 2, st::title, st::title));
 		}
-		text(_row.title, fg, start, st::row/2 - st::margin,
+		text(_row.title, fg, start, st::rowName,
 			st::text, room, true);
 		if (_row.count > 0) {
 			const auto value = TelegramUi::unread(_row.count);
@@ -314,7 +320,7 @@ protected:
 			const auto wide = qMax(st::title + st::line, p.fontMetrics().horizontalAdvance(value) + st::gap + st::line);
 			right -= wide;
 			const auto fill = _row.selected ? fg : (_row.muted || _row.quiet) ? _c.muted : _c.accent;
-			const auto pill = QRect(right, st::row/2 + st::line, wide, st::title + st::line);
+			const auto pill = QRect(right, st::rowDetail + 2, wide, st::title + st::line);
 			p.setPen(Qt::NoPen);
 			p.setBrush(fill);
 			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
@@ -325,20 +331,20 @@ protected:
 			right -= st::dot;
 			p.setPen(Qt::NoPen);
 			p.setBrush(_row.selected ? fg : _c.accent);
-			p.drawEllipse(right, st::row/2 + st::unit, st::dot, st::dot);
+			p.drawEllipse(right, st::rowDetail + (st::margin - st::dot) / 2, st::dot, st::dot);
 			right -= st::gap;
 		} else if (_row.pinned) {
 			right -= st::title;
 			TelegramUi::icon(u"pinned"_q, muted).paint(&p,
-				QRect(right, st::row/2 + st::unit, st::title, st::title));
+				QRect(right, st::rowDetail + 2, st::title, st::title));
 			right -= st::gap;
 		}
 		if (!_row.routes.icons.isEmpty()) {
 			right -= routesWidth(_row.routes);
-			drawRoutes(p, _row.routes, right, st::row/2 + st::line + st::margin/2, muted, _c.dark);
+			drawRoutes(p, _row.routes, right, st::rowDetail + st::margin / 2, muted, _c.dark);
 			right -= st::gap;
 		}
-		text(_row.detail, muted, left, st::row/2 + st::line,
+		text(_row.detail, muted, left, st::rowDetail,
 			st::text, qMax(0, right - left));
 	}
 

@@ -50,6 +50,7 @@ void ChatWindow::State::refreshList() {
 	addCount->move(st::button - addCount->width(), 0);
 	addCount->setVisible(requests);
 	createButton->setEnabled(online && groups);
+	menuSettings->setVisible(!meshOptions.isEmpty());
 	updateTabs();
 	folderButton->setVisible(supportsFolders && sourceApp().isEmpty());
 	assistantButton->setVisible(supportsFolders && sourceApp().isEmpty());
@@ -80,6 +81,7 @@ void ChatWindow::State::refreshList() {
 			connect(tile, &QAbstractButton::clicked, this, [this] { devicesPage(); });
 			rows->addWidget(tile);
 		}
+		renderNeeds();
 		renderConnections();
 		renderChats();
 	}
@@ -146,6 +148,8 @@ void ChatWindow::State::renderChats() {
 		const auto key = str(summary, isGroup ? "group_id" : "conversation_id");
 		if (key.isEmpty() || (!isGroup && carrier(key))) return;
 		const auto ref = isGroup ? u"group:"_q + key : key;
+		// Gone from the list until somebody writes. The search still finds it, and Contacts has the person.
+		if (query.isEmpty() && flag(summary, "chat_deleted") && !drafts.contains((isGroup ? u"g/"_q : u"p/"_q) + key)) return;
 		const auto from = obj(summary, "app");
 		const auto linked = linkedRef(ref);
 		const auto isChannel = linked && !ref.startsWith(u"app:"_q);
@@ -199,6 +203,11 @@ void ChatWindow::State::renderChats() {
 			view.source = u"!channel"_q;
 			view.app = view.title;
 			view.appOnly = true;
+		}
+		if (draft.text.isEmpty() && draft.paths.isEmpty()) {
+			const auto newest = str(summary, "newest_state");
+			view.sign = newest == u"delivered" ? u"sent"_q : newest;
+			if (view.sign == u"sent" && flag(obj(summary, "last_status"), "read")) view.sign = u"read"_q;
 		}
 		const auto pin = kept.pins.indexOf(ref);
 		view.pinned = pin >= 0;

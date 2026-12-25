@@ -5,11 +5,13 @@
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QHBoxLayout>
 
+#include <memory>
+
 using namespace ChatUi;
 
 namespace {
 
-constexpr auto kPicture = 128; // The pictures are small ones, usually 256 pixels.
+constexpr auto kPicture = 128; // The pictures are small ones, at most 640 pixels.
 
 }
 
@@ -44,14 +46,29 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from) {
 		box->setSpacing(st::inset);
 		const auto picture = new Avatar(obj(person, "avatar"), name, kPicture);
 		picture->setObjectName(u"personPicture"_q);
-		const auto path = str(obj(person, "avatar"), "path");
-		if (!path.isEmpty()) {
-			picture->setFocusPolicy(Qt::TabFocus);
-			picture->setToolTip(tr("Open picture"));
-			tappable(picture, [] { return true; }, [=, this, guard = QPointer<QDialog>(popup)] {
-				if (guard && !ChatPreview::show(guard, path, name)) notify(tr("Couldn’t open this picture."));
+		const auto path = std::make_shared<QString>();
+		const auto face = [=](const QJsonObject &data) {
+			picture->setPerson(data, name);
+			*path = str(data, "path");
+			picture->setFocusPolicy(path->isEmpty() ? Qt::NoFocus : Qt::TabFocus);
+			picture->setToolTip(path->isEmpty() ? QString() : tr("Open picture"));
+		};
+		face(obj(person, "avatar"));
+		tappable(picture, [=] { return !path->isEmpty(); }, [=, this, guard = QPointer<QDialog>(popup)] {
+			if (guard && !ChatPreview::show(guard, *path, name)) notify(tr("Couldn’t open this picture."));
+		});
+		// A sharper one may come while this is open.
+		const auto again = new QTimer(popup);
+		connect(again, &QTimer::timeout, popup, [=, this, seen = plugin.revision, last = std::make_shared<QJsonObject>(obj(person, "avatar"))]() mutable {
+			if (!online || seen == plugin.revision) return;
+			seen = plugin.revision;
+			askQuietly(u"person"_q, fields, [=, guard = QPointer<QDialog>(popup)](bool ok, QJsonObject now) {
+				if (!guard || !ok || obj(now, "avatar") == *last) return;
+				*last = obj(now, "avatar");
+				face(*last);
 			});
-		}
+		});
+		again->start(1000);
 		box->addWidget(picture, 0, Qt::AlignCenter);
 		const auto heading = ChatHide::personal(label(name, u"title"_q, true));
 		heading->setAlignment(Qt::AlignCenter);
@@ -62,8 +79,7 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from) {
 			line->setAlignment(Qt::AlignCenter);
 			box->addWidget(line);
 		}
-		const auto field = [&](const QString &title, const char *key) {
-			const auto value = str(person, key);
+		const auto field = [&](const QString &title, const QString &value, const QString &key) {
 			if (value.isEmpty()) return;
 			const auto row = new QHBoxLayout();
 			const auto words = new QVBoxLayout();
@@ -73,7 +89,7 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from) {
 			text->setTextInteractionFlags(Qt::TextSelectableByMouse);
 			words->addWidget(text);
 			row->addLayout(words, 1);
-			const auto copy = button(tr("Copy"), u"copy-"_q + QString::fromLatin1(key));
+			const auto copy = button(tr("Copy"), u"copy-"_q + key);
 			copy->setAccessibleName(tr("Copy %1").arg(title));
 			connect(copy, &QPushButton::clicked, copy, [=] {
 				QApplication::clipboard()->setText(value);
@@ -83,9 +99,13 @@ void ChatWindow::State::showPerson(const QString &member, const QString &from) {
 			row->addWidget(copy);
 			box->addLayout(row);
 		};
-		field(tr("Username"), "username");
-		field(tr("Phone"), "phone");
-		field(tr("Friends ID"), "friends_id");
+		field(tr("Username"), str(person, "username"), u"username"_q);
+		field(tr("Phone"), str(person, "phone"), u"phone"_q);
+		const auto more = person[u"details"].toArray();
+		for (auto i = 0; i < more.size(); ++i) {
+			field(str(more[i].toObject(), "label"), str(more[i].toObject(), "value"), u"detail%1"_q.arg(i));
+		}
+		field(tr("Friends ID"), str(person, "friends_id"), u"friends_id"_q);
 		const auto leave = [=, this](std::function<void()> next) {
 			popup->close();
 			if (below) below->close();
