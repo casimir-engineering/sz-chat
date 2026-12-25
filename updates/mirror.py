@@ -2,6 +2,7 @@
 """Pull public SZ Chat releases from GitHub into an unprivileged static mirror."""
 import argparse
 import fcntl
+from http.client import HTTPException
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from package_release import check_public_key, verified_manifest, fingerprint
-from protocol import EXTENSIONS, MAX_MANIFEST, MAX_ARTIFACT, OPTIONAL
+from protocol import EXTENSIONS, MAX_MANIFEST, MAX_ARTIFACT, OPTIONAL, delta_name
 
 ROOT = "https://github.com/casimir-engineering/sz-chat/releases/"
 KEY = Path(__file__).with_name("release-public.pem")
@@ -82,6 +83,21 @@ def pull(root, key=KEY, download=fetch):
                 target.parent.mkdir(exist_ok=True)
                 (stage / asset).chmod(0o644)
                 os.replace(stage / asset, target)
+            for delta in release.get("deltas", []):
+                # Here before the manifest names them. Without one of them, the apps take the whole package.
+                name = delta_name(platform, delta["from"])
+                expected = (delta["size"], delta["sha256"])
+                target = builds / str(build) / name
+                try:
+                    if not target.is_file() or fingerprint(target) != expected:
+                        download(name, stage / name, delta["size"])
+                        if fingerprint(stage / name) != expected:
+                            raise ValueError("difference does not match signed manifest")
+                        (stage / name).chmod(0o644)
+                        os.replace(stage / name, target)
+                except (OSError, ValueError, HTTPException) as error:
+                    (stage / name).unlink(missing_ok=True)
+                    print("Without", name + ":", error, flush=True)
             (stage / manifest).chmod(0o644)
             print("Verified", platform, build, flush=True)
         # Only a completely verified pair can advance latest. Keep the
@@ -99,6 +115,8 @@ def pull(root, key=KEY, download=fetch):
             files = [p for p in builds.glob("*/SZChat-" + platform + "." + suffix) if p.parent.name.isdigit()]
             for old in sorted(files, key=lambda p: int(p.parent.name), reverse=True)[3:]:
                 old.unlink()
+                for delta in old.parent.glob("SZChat-" + platform + "-from-*.zst"):
+                    delta.unlink()
                 if not any(old.parent.iterdir()):
                     old.parent.rmdir()
 

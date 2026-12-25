@@ -10,7 +10,9 @@ import stat
 import subprocess
 import tempfile
 
-from protocol import CHUNK, EXTENSIONS, MAX_ARTIFACT, MAX_MANIFEST, OPTIONAL, artifact_name, encode, unpack, validate
+import deltas
+from protocol import (CHUNK, EXTENSIONS, MAX_ARTIFACT, MAX_MANIFEST, OPTIONAL, ROOMY_MANIFEST, artifact_name, delta_name,
+                      encode, unpack, validate)
 
 
 def openssl(*args, data=None):
@@ -77,7 +79,7 @@ def files(stage, platform):
     return stage / f"SZChat-{platform}.json", stage / f"SZChat-{platform}.{EXTENSIONS[platform]}"
 
 
-def prepare(stage, key, public_key, platform, build, version, source, notes, previous):
+def prepare(stage, key, public_key, platform, build, version, source, notes, previous, bases=None, unpacked=None):
     filename = artifact_name(platform, build)
     if previous is not None:
         prior, _ = verified_manifest(files(previous, platform)[0], platform, public_key)
@@ -103,13 +105,32 @@ def prepare(stage, key, public_key, platform, build, version, source, notes, pre
             "file": filename,
             "notes": notes,
         }
-        validate(release)
-        payload = encode(release)
-        signature = openssl("dgst", "-sha256", "-sign", key, data=payload)
-        envelope = encode({
-            "payload": base64.b64encode(payload).decode("ascii"),
-            "signature": base64.b64encode(signature).decode("ascii"),
-        })
+        entries, target, made = [], None, []
+        if bases is not None:
+            try:
+                entries, target, made = deltas.make(platform, pending / "artifact", build, bases, pending / "deltas", unpacked)
+            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                # The apps then fetch the whole package, as before.
+                why = getattr(exc, "stderr", None) or str(exc)
+                print(f"No differences for {platform}:", " ".join((why.decode(errors="replace") if isinstance(why, bytes) else why).split()), flush=True)
+        while True:
+            if entries:
+                release["deltas"] = entries
+                if target:
+                    release["target"] = target
+            validate(release)
+            payload = encode(release)
+            signature = openssl("dgst", "-sha256", "-sign", key, data=payload)
+            envelope = encode({
+                "payload": base64.b64encode(payload).decode("ascii"),
+                "signature": base64.b64encode(signature).decode("ascii"),
+            })
+            if len(envelope) <= ROOMY_MANIFEST:
+                break
+            if not entries:
+                raise ValueError(f"the manifest for {platform} has {len(envelope)} bytes")
+            entries, made = entries[:-1], made[:-1]
+            release.pop("deltas"), release.pop("target", None)
         with (pending / "manifest").open("xb") as target:
             target.write(envelope)
             sync_file(target)
@@ -119,6 +140,10 @@ def prepare(stage, key, public_key, platform, build, version, source, notes, pre
         except FileExistsError:
             if fingerprint(artifact_path, limit=size) != (size, digest):
                 raise ValueError(f"a different artifact already exists for {platform}")
+        for entry, path in zip(entries, made):
+            os.chmod(path, 0o644)
+            os.replace(path, stage / delta_name(platform, entry["from"]))
+            print(f"{platform} from build {entry['from']}: {entry['size']:,} instead of {size:,} bytes", flush=True)
         sync_directory(stage)
         os.link(pending / "manifest", manifest_path)
         sync_directory(stage)
@@ -129,6 +154,9 @@ def verify(stage, public_key, platform):
     release, _ = verified_manifest(manifest_path, platform, public_key)
     if fingerprint(artifact_path, limit=release["size"]) != (release["size"], release["sha256"]):
         raise ValueError(f"{platform} artifact does not match its signed manifest")
+    for entry in release.get("deltas", []):
+        if fingerprint(stage / delta_name(platform, entry["from"]), limit=entry["size"]) != (entry["size"], entry["sha256"]):
+            raise ValueError(f"{platform} difference from build {entry['from']} does not match its signed manifest")
     return release
 
 
@@ -144,6 +172,7 @@ def main():
     parser.add_argument("--version")
     parser.add_argument("--artifact", type=Path)
     parser.add_argument("--notes")
+    parser.add_argument("--bases", type=Path, help="earlier packages of this platform, named by build, to make differences from")
     args = parser.parse_args()
     try:
         if args.verify:
@@ -164,7 +193,7 @@ def main():
             public_key.write_bytes(openssl("pkey", "-in", args.key, "-pubout"))
             check_public_key(public_key)
             prepare(args.stage, args.key, public_key, args.platform, args.build, args.version,
-                    args.artifact, args.notes or "", args.previous)
+                    args.artifact, args.notes or "", args.previous, args.bases)
             print(f"Packaged {args.platform} build {args.build}")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"package release: {exc}\n")
